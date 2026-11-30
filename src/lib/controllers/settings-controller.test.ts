@@ -711,6 +711,29 @@ describe('unlock method changes ask for the master password', () => {
     expect(feedback.state.value().notice).toMatchObject({ title: 'PIN saved' })
   })
 
+  it('keeps the newest status when an older refresh answers last', async () => {
+    const { controller, presence, stores } = harness()
+    stores.vault.patch({ status: { ...stores.vault.value().status, pinUnlockAvailable: true } })
+    let answerOld: (status: unknown) => void = () => {}
+    vaultApi.removeUnlockPin.mockResolvedValue({ keyChanged: true, backupsRemaining: 0 })
+    vaultApi.getVaultStatus.mockImplementationOnce(() => new Promise((resolve) => { answerOld = resolve }))
+    controller.togglePinUnlock()
+    controller.state.patch({ removePinPassword: 'fictional master password', removePinKit: 'FICT-IONA-LKIT' })
+    const removal = controller.confirmPinRemoval()
+    await vi.waitFor(() => expect(vaultApi.getVaultStatus).toHaveBeenCalledTimes(1))
+
+    vaultApi.setUnlockPin.mockResolvedValue(undefined)
+    vaultApi.getVaultStatus.mockResolvedValueOnce({ ...stores.vault.value().status, pinUnlockAvailable: true })
+    withPinEntered(controller)
+    controller.savePin()
+    presence.state.patch({ secret: 'fictional master password' })
+    await presence.confirm()
+    answerOld({ ...stores.vault.value().status, pinUnlockAvailable: false })
+    await removal
+
+    expect(stores.vault.value().status.pinUnlockAvailable).toBe(true)
+  })
+
   it('keeps the prompt open and shows a refusal from Rust', async () => {
     const { controller, presence } = harness()
     vaultApi.setUnlockPin.mockRejectedValue(new Error('Your current master password is not correct.'))

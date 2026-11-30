@@ -294,9 +294,13 @@ export function createSettingsController({ stores, feedback, modal, presence, on
     presence.askForPassword('set-pin', submitPin)
   }
 
+  let statusRefresh = 0
+
   async function refreshVaultStatus() {
+    const refresh = ++statusRefresh
     try {
-      vault.patch({ status: await getVaultStatus() })
+      const status = await getVaultStatus()
+      if (refresh === statusRefresh) vault.patch({ status })
     } catch {
       return
     }

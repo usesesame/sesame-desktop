@@ -14,8 +14,10 @@ export function createPresenceController() {
   })
   let retry: (() => Promise<void> | void) | null = null
   let submit: ((secret: string) => Promise<void>) | null = null
+  let prompt = 0
 
   function close() {
+    prompt += 1
     retry = null
     submit = null
     state.set({ open: false, intent: 'reveal-field', secret: '', error: '', working: false })
@@ -27,27 +29,30 @@ export function createPresenceController() {
       return error instanceof Error && error.message === PRESENCE_REQUIRED
     },
     ask(intent: PresenceIntent, run: () => Promise<void> | void) {
+      prompt += 1
       retry = run
       submit = null
       state.set({ open: true, intent, secret: '', error: '', working: false })
     },
     askForPassword(intent: PresenceIntent, run: (secret: string) => Promise<void>) {
+      prompt += 1
       retry = null
       submit = run
       state.set({ open: true, intent, secret: '', error: '', working: false })
     },
     async confirm() {
       const { secret, working } = state.value()
+      const asked = prompt
       if (submit && secret && !working) {
         const run = submit
         state.patch({ secret: '', working: true, error: '' })
         try {
           await run(secret)
         } catch (error) {
-          if (submit === run) state.patch({ error: messageFor(error), working: false })
+          if (prompt === asked) state.patch({ error: messageFor(error), working: false })
           return
         }
-        if (submit === run) close()
+        if (prompt === asked) close()
         return
       }
       const run = retry
@@ -56,10 +61,10 @@ export function createPresenceController() {
       try {
         await grantPresence(secret)
       } catch (error) {
-        if (retry === run) state.patch({ error: messageFor(error), working: false })
+        if (prompt === asked) state.patch({ error: messageFor(error), working: false })
         return
       }
-      if (retry !== run) return
+      if (prompt !== asked) return
       close()
       await run()
     },

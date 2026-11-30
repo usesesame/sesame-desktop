@@ -725,6 +725,7 @@ export async function setUnlockPin(pin: string, masterPassword: string): Promise
 export async function removeUnlockPin(masterPassword: string, recoveryKit: string): Promise<RemoveUnlockPinResult> {
   if (previewMode) {
     previewPinUnlockAvailable = false
+    previewHelloUnlockAvailable = false
     return { keyChanged: true, backupsRemaining: 0 }
   }
   return invoke<RemoveUnlockPinResult>('remove_unlock_pin', { request: { masterPassword, recoveryKit } })
