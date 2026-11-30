@@ -6,7 +6,7 @@
   import SyncJoinModal from './SyncJoinModal.svelte'
   import SyncConflictModal from './SyncConflictModal.svelte'
   import { syncController as syncPanel } from '../sync'
-  import { describeCoordinatorState, describeFloorCheck } from '../controllers/sync-controller'
+  import { FIRST_UPLOAD_RETRY, describeCoordinatorState, describeFloorCheck } from '../controllers/sync-controller'
 
   onMount(() => {
     void syncPanel.refresh()
@@ -48,12 +48,19 @@
 
   $: coordinatorNote = describeCoordinatorState($syncPanel.coordinator)
   $: stopped = $syncPanel.state === 'approved' && $syncPanel.coordinator.phase === 'halted'
-  $: statusLabel = $syncPanel.needsNewKey ? 'Needs the new key' : stopped ? 'Needs attention' : (stateLabels[$syncPanel.state] ?? 'Unknown')
+  $: refreshTrouble = $syncPanel.state === 'approved' && $syncPanel.refreshFailed && Boolean($syncPanel.loadError) && !stopped
+  $: statusLabel = $syncPanel.needsNewKey ? 'Needs the new key' : stopped || refreshTrouble ? 'Needs attention' : (stateLabels[$syncPanel.state] ?? 'Unknown')
   $: statusLine = $syncPanel.needsNewKey
     ? 'This device needs the new vault key before it can sync.'
     : stopped
       ? coordinatorNote
-      : [summary + '.', coordinatorNote].filter(Boolean).join(' ')
+      : refreshTrouble
+        ? $syncPanel.loadError
+        : [summary + '.', coordinatorNote].filter(Boolean).join(' ')
+  $: troubled = stopped || refreshTrouble || ($syncPanel.state === 'approved' && ['retrying', 'gave_up', 'busy'].includes($syncPanel.coordinator.phase))
+  $: transferNote = troubled ? '' : $syncPanel.lastTransfer
+  $: extraNote = $syncPanel.loadError && !statusLine.includes($syncPanel.loadError) ? $syncPanel.loadError : ''
+  $: uploadNote = $syncPanel.state === 'approved' && $syncPanel.firstUploadPending && !statusLine.includes(FIRST_UPLOAD_RETRY) && !extraNote.includes(FIRST_UPLOAD_RETRY) ? FIRST_UPLOAD_RETRY : ''
   $: nothingToReport = ($syncPanel.state === 'not_enrolled' || $syncPanel.state === 'joining') && !$syncPanel.alarm && !$syncPanel.loadError && !$syncPanel.lastTransfer
   $: floorCheck = describeFloorCheck($syncPanel.state, $syncPanel.floorCheckedAt)
   $: confirmation = describeConfirmation($syncPanel.state, $syncPanel.confirmedAt, others.length, $syncPanel.peerChecksSkipped)
@@ -115,11 +122,14 @@
               {$syncPanel.alarm} Sync is paused and nothing was changed on this device.
             </p>
           {/if}
-          {#if $syncPanel.loadError}
-            <p class="sync-note">{$syncPanel.loadError}</p>
+          {#if extraNote}
+            <p class="sync-note">{extraNote}</p>
           {/if}
-          {#if $syncPanel.lastTransfer}
-            <p class="sync-done">{$syncPanel.lastTransfer}</p>
+          {#if uploadNote}
+            <p class="sync-note">{uploadNote}</p>
+          {/if}
+          {#if transferNote}
+            <p class="sync-done">{transferNote}</p>
           {/if}
         </div>
         <div class="sync-actions">

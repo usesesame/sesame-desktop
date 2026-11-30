@@ -14,6 +14,8 @@ export interface SyncControllerState {
   working: boolean
   error: string
   loadError: string
+  refreshFailed: boolean
+  firstUploadPending: boolean
   lastTransfer: string
   enrolled: boolean
   state: string
@@ -112,6 +114,8 @@ const initialState: SyncControllerState = {
   working: false,
   error: '',
   loadError: '',
+  refreshFailed: false,
+  firstUploadPending: false,
   lastTransfer: '',
   enrolled: false,
   state: 'not_enrolled',
@@ -239,6 +243,9 @@ export function syncErrorText(error: unknown, fallback: string): string {
 
 export type SyncChromeTone = 'ok' | 'busy' | 'warn'
 
+export const SYNC_OFF_ACTION = 'After Sync is on, choose Sync now.'
+export const FIRST_UPLOAD_RETRY = 'Sync is on, but this vault is not on the server yet. Choose Sync now to upload it.'
+
 export function describeCoordinatorState(state: {
   phase: string
   halt: string
@@ -251,7 +258,7 @@ export function describeCoordinatorState(state: {
 }): string {
   if (state.phase === 'paused') return 'Sync is paused while the vault is locked.'
   if (state.phase === 'halted') {
-    if (state.reason) return state.reason
+    if (state.reason) return state.halt === 'sync_off' && !state.reason.includes('Sync now') ? `${state.reason} ${SYNC_OFF_ACTION}` : state.reason
     switch (state.halt) {
       case 'revoked':
         return 'This device was removed from the vault. Turn Sync off here and join again with a code.'
@@ -322,15 +329,28 @@ export interface SyncChromeStatus {
   action?: boolean
 }
 
+const TROUBLE_ACTIVITY: Record<string, SyncActivity> = {
+  retrying: 'offline',
+  gave_up: 'failing',
+  busy: 'waiting',
+  halted: 'attention',
+}
+
 export function describeSyncForChrome(
   state: Pick<SyncControllerState, 'enrolled' | 'state' | 'activity' | 'alarm' | 'needsNewKey'> & {
     coordinator?: Pick<SyncCoordinatorView, 'phase' | 'halt' | 'trouble'>
+    refreshFailed?: boolean
   },
 ): SyncChromeStatus | undefined {
   if (!state.enrolled || state.state !== 'approved') return undefined
   if (state.alarm) return { label: 'Synced vault · Devices disagree, sync paused', tone: 'warn', action: true }
   if (state.needsNewKey) return { label: 'Synced vault · Needs the new key', tone: 'warn', action: true }
-  switch (state.activity) {
+  const phase = state.coordinator?.phase ?? ''
+  const trouble = state.refreshFailed && phase !== 'halted' ? 'failing' : TROUBLE_ACTIVITY[phase]
+  const activity: SyncActivity = state.activity === 'syncing'
+    ? 'syncing'
+    : trouble ?? (state.refreshFailed && state.activity !== 'pending' ? 'failing' : state.activity)
+  switch (activity) {
     case 'pending':
       return { label: 'Synced vault · Changes not synced yet', tone: 'busy' }
     case 'syncing':
@@ -438,6 +458,7 @@ export function createSyncController() {
       store.patch({
         enrolled,
         state: local.state,
+        ...(local.state === 'approved' ? {} : { firstUploadPending: false }),
         activity: unsynced && activity !== 'syncing' ? marked : activity === 'pending' && !unsynced ? 'synced' : activity,
       })
       writeCache(enrolled, local.state)
@@ -464,13 +485,57 @@ export function createSyncController() {
         error: '',
         working: false,
         loadError: '',
+        refreshFailed: false,
+        ...(status.state === 'approved' ? {} : { firstUploadPending: false }),
       })
       await loadCoordinator()
     } catch (error) {
       store.patch({
         working: false,
+        refreshFailed: true,
         loadError:
           syncErrorText(error, 'Sesame could not read the Sync status.'),
+      })
+    }
+  }
+
+  function noteRun(status: SyncCoordinatorView): Partial<SyncControllerState> {
+    const { refreshFailed, firstUploadPending, coordinator: previous } = store.value()
+    const uploaded = firstUploadPending && status.phase === 'idle' && status.lastSuccessRevision > 0
+    const replaced = refreshFailed || uploaded
+    const movedOn = status.lastSuccessRevision !== previous.lastSuccessRevision || status.downloadsApplied > previous.downloadsApplied
+    return {
+      coordinator: status,
+      activity: activityFor(status),
+      ...(movedOn ? { lastTransfer: '' } : {}),
+      ...(refreshFailed ? { refreshFailed: false } : {}),
+      ...(uploaded ? { firstUploadPending: false } : {}),
+      ...(replaced ? { loadError: '' } : {}),
+    }
+  }
+
+  async function upload(first: boolean) {
+    store.patch({ working: true, error: '', loadError: '' })
+    try {
+      const result = await invoke<SyncTransferResult>('sync_upload_vault')
+      store.patch({ working: false, firstUploadPending: false, lastTransfer: describe('Uploaded', result) })
+      await refresh()
+    } catch (error) {
+      const coded = typeof error === 'string' && (error.startsWith('sync_conflict:') || error.startsWith('sync_fork:'))
+      if (!first || coded) {
+        fail(error)
+        return
+      }
+      const tooLarge = typeof error === 'string' && error.startsWith(TOO_LARGE_PREFIX)
+      const unanswered = typeof error === 'string' && error.startsWith(NO_ANSWER_PREFIX)
+      const reason = syncErrorText(error, 'Sesame could not upload this vault.')
+      const retry = !tooLarge && !unanswered
+      store.patch({
+        working: false,
+        activity: 'pending',
+        firstUploadPending: retry,
+        lastTransfer: '',
+        loadError: retry ? `${reason} ${FIRST_UPLOAD_RETRY}` : reason,
       })
     }
   }
@@ -546,7 +611,7 @@ export function createSyncController() {
         await invoke('sync_create_vault', { label })
         store.patch({ working: false, enableOpen: false, lastTransfer: 'Sync is on for this vault.' })
         await refresh()
-        await this.push()
+        await upload(true)
       } catch (error) {
         fail(error)
       }
@@ -568,6 +633,7 @@ export function createSyncController() {
         store.patch({
           working: false,
           joinOpen: false,
+          firstUploadPending: false,
           removalRecoveryKit: result.recoveryKit,
           lastTransfer: 'This device joined the synced vault.',
         })
@@ -635,7 +701,7 @@ export function createSyncController() {
       store.patch({ working: true, loadError: '' })
       try {
         await invoke('sync_disable', { masterPassword, force })
-        store.patch({ working: false, lastTransfer: 'This device left Sync. Your local vault is untouched.' })
+        store.patch({ working: false, firstUploadPending: false, lastTransfer: 'This device left Sync. Your local vault is untouched.' })
         await refresh()
       } catch (error) {
         store.patch({
@@ -743,7 +809,7 @@ export function createSyncController() {
         const status = recheck
           ? await invoke<SyncCoordinatorView>('sync_now', { recheck: true })
           : await invoke<SyncCoordinatorView>('sync_now')
-        store.patch({ coordinator: status, activity: activityFor(status), lastSyncedAt: status.phase === 'idle' ? Date.now() : store.value().lastSyncedAt })
+        store.patch({ ...noteRun(status), lastSyncedAt: status.phase === 'idle' ? Date.now() : store.value().lastSyncedAt })
         noteCoordinator(status)
         scheduleAfterBusy(status, runGeneration)
         if (status.halt === 'needs_new_key') store.patch({ needsNewKey: true })
@@ -814,7 +880,7 @@ export function createSyncController() {
       store.patch({ working: true, error: '' })
       try {
         const status = await invoke<SyncCoordinatorView>('sync_now', { manual: true })
-        store.patch({ working: false, coordinator: status })
+        store.patch({ working: false, ...noteRun(status) })
         noteCoordinator(status)
         scheduleAfterBusy(status, runGeneration)
         if (status.halt === 'conflict') {
@@ -865,7 +931,7 @@ export function createSyncController() {
       store.patch({ working: true, loadError: '' })
       try {
         await invoke('sync_reset_vault')
-        store.patch({ working: false, lastTransfer: 'Sesame Sync was reset for this account.' })
+        store.patch({ working: false, firstUploadPending: false, lastTransfer: 'Sesame Sync was reset for this account.' })
         await refresh()
       } catch (error) {
         store.patch({
@@ -904,14 +970,7 @@ export function createSyncController() {
       }
     },
     async push() {
-      store.patch({ working: true, error: '', loadError: '' })
-      try {
-        const result = await invoke<SyncTransferResult>('sync_upload_vault')
-        store.patch({ working: false, lastTransfer: describe('Uploaded', result) })
-        await refresh()
-      } catch (error) {
-        fail(error)
-      }
+      await upload(false)
     },
     /// Replaces the local vault after Rust verifies the envelope against the sending device's key.
     async pull() {
