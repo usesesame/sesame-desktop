@@ -108,6 +108,7 @@ export type { VaultEntrySummary as VaultEntry } from './generated/VaultEntrySumm
 export type { VaultStatus } from './generated/VaultStatus'
 
 export type { PlatformCapabilities } from './generated/PlatformCapabilities'
+export type { WebEngine } from './generated/WebEngine'
 export type { QuickAccessStatus } from './generated/QuickAccessStatus'
 export type { QuickAccessAction } from './generated/QuickAccessAction'
 export type { QuickAccessItem } from './generated/QuickAccessItem'

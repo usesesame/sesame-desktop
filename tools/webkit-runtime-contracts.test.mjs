@@ -113,3 +113,11 @@ test('a build owns the container of its own work folder and leaves a running one
   assert.doesNotMatch(script, /'rm', '--force'/)
   assert.ok(script.indexOf("state === 'running'") < script.indexOf("run('docker', ['rm', name])"))
 })
+
+test('the old engine notice uses the pinned WebKitGTK release as its floor', () => {
+  const source = readSource()
+  const engine = readFileSync(fileURLToPath(new URL('../src-tauri/src/adapters/platform/web_engine.rs', import.meta.url)), 'utf8')
+  const floor = engine.match(/pub const WEBKITGTK_FLOOR: \(u32, u32, u32\) = \((\d+), (\d+), (\d+)\);/)
+  assert.ok(floor, 'web_engine.rs declares WEBKITGTK_FLOOR')
+  assert.equal(floor.slice(1).join('.'), source.version)
+})
