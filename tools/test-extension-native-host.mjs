@@ -202,6 +202,10 @@ async function main() {
     return
   }
 
+  if (spawnSync('xdotool', ['version'], { stdio: 'ignore' }).status !== 0) {
+    throw new Error('The extension station needs xdotool to answer the native approval dialog. Install xdotool and run it again.')
+  }
+
   const options = parseArguments(process.argv.slice(2))
   if (!existsSync(options.extensionDirectory)) throw new Error(`The extension checkout is missing: ${options.extensionDirectory}`)
   const contract = readHostContract(options.extensionDirectory)

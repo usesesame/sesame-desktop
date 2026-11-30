@@ -360,8 +360,10 @@ test('the approver answers the native dialog for an approval and never for a ref
   assert.deepEqual(untouched, [])
 })
 
-test('the nightly station can answer the native dialog', () => {
+test('both stations can answer the native dialog', () => {
+  assert.match(stationJob, /\bxdotool\b/)
   assert.match(nightly, /\bxdotool\b/)
+  assert.match(read('tools', 'test-extension-native-host.mjs'), /spawnSync\('xdotool', \['version'\]/)
   assert.match(read('tools', 'test-extension-native-host.mjs'), /answerNativeDialog/)
 })
 
