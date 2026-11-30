@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { containerArguments, readSource, tarballName, verifyTarball } from './build-webkit-runtime.mjs'
 
 const recipe = fileURLToPath(new URL('./webkit-runtime/', import.meta.url))
-const read = (name) => readFileSync(join(recipe, name), 'utf8')
+const read = (name) => readFileSync(join(recipe, name), 'utf8').replace(/\r\n/g, '\n')
 
 test('the pinned source names a current release, both hashes and the upstream key', () => {
   const source = readSource()
