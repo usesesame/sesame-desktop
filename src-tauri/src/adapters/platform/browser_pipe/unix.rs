@@ -1122,26 +1122,47 @@ mod terminal_tests {
         )
     }
 
-    fn copy_of_this_executable(name: &str, change_one_byte: bool) -> PathBuf {
+    struct ExecutableCopy {
+        directory: PathBuf,
+        file: PathBuf,
+    }
+
+    impl Drop for ExecutableCopy {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.directory);
+        }
+    }
+
+    fn copy_of_this_executable(name: &str, change_one_byte: bool) -> ExecutableCopy {
         let directory = std::env::temp_dir().join(format!(
-            "sesame-terminal-test-{}-{name}",
+            "sesame-terminal-copy-{}-{name}",
             std::process::id()
         ));
         fs::create_dir_all(&directory).expect("a scratch directory");
-        let copy = directory.join("sesame");
+        let file = directory.join("sesame");
         let mut bytes = fs::read("/proc/self/exe").expect("this test binary");
         if change_one_byte {
             let middle = bytes.len() / 2;
             bytes[middle] ^= 0x01;
         }
-        fs::write(&copy, bytes).expect("a copy");
-        copy
+        fs::write(&file, bytes).expect("a copy");
+        ExecutableCopy { directory, file }
+    }
+
+    #[test]
+    fn a_copy_of_this_executable_is_removed_when_the_test_is_done() {
+        let directory = {
+            let copy = copy_of_this_executable("removed", false);
+            assert!(copy.file.exists());
+            copy.directory.clone()
+        };
+        assert!(!directory.exists());
     }
 
     #[test]
     fn a_copy_of_the_expected_executable_with_one_byte_changed_is_refused() {
         let changed = copy_of_this_executable("one-byte", true);
-        let expected = ExecutableIdentity::of_file(&changed).expect("an identity");
+        let expected = ExecutableIdentity::of_file(&changed.file).expect("an identity");
         let original =
             ExecutableIdentity::of_file(Path::new("/proc/self/exe")).expect("an identity");
         assert_eq!(expected.key().0, original.key().0);
@@ -1155,7 +1176,9 @@ mod terminal_tests {
         let socket = scratch_socket("same-bytes");
         serve_echo(
             &socket,
-            PeerIdentity::Contents(ExecutableIdentity::of_file(&unchanged).expect("an identity")),
+            PeerIdentity::Contents(
+                ExecutableIdentity::of_file(&unchanged.file).expect("an identity"),
+            ),
         );
         let mut client = open_terminal_request_at(&socket, &this_executable(), b"fictional")
             .expect("the request is written");
