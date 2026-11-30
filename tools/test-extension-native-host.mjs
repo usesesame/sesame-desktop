@@ -7,7 +7,7 @@ import process from 'node:process'
 import { UNSTAGED_TAURI_CONFIG, executableSuffix } from './browser-host.mjs'
 import { launchApp, openBridge, recordStep, stopApp } from './desktop-e2e-bridge.mjs'
 import { fictionalLogin, judgeApprovedFill, judgeRefusedFill, openJourney, promptCount, startFixtureServer, stationOriginPolicy } from './extension-journey.mjs'
-import { brokerSocketFits, createApprover, createCallQueue, isLoopbackOrigin, judgeStation, stationTargetDirectory, stationTauriConfig } from './extension-station.mjs'
+import { brokerSocketFits, createApprover, createCallQueue, isLoopbackOrigin, judgeStation, nativeDialogTitles, stationTargetDirectory, stationTauriConfig } from './extension-station.mjs'
 
 const root = resolve('.')
 const manifest = join(root, 'src-tauri', 'Cargo.toml')
@@ -202,6 +202,10 @@ async function main() {
     return
   }
 
+  if (spawnSync('xdotool', ['version'], { stdio: 'ignore' }).status !== 0) {
+    throw new Error('The extension station needs xdotool to answer the native approval dialog. Install xdotool and run it again.')
+  }
+
   const options = parseArguments(process.argv.slice(2))
   if (!existsSync(options.extensionDirectory)) throw new Error(`The extension checkout is missing: ${options.extensionDirectory}`)
   const contract = readHostContract(options.extensionDirectory)
@@ -231,7 +235,18 @@ async function main() {
   const call = createCallQueue((command, args) => bridge.call(command, args))
   const fixtures = [await startFixtureServer(), await startFixtureServer()]
   const desktop = launchApp({ binary: desktopExe, root: testRoot, bridge, log, env: desktopEnvironment })
-  const approver = createApprover({ call })
+  const answerNativeDialog = () => {
+    const titles = `^(${nativeDialogTitles.join('|')})$`
+    const answer = spawn('xdotool', ['search', '--sync', '--name', titles, 'windowfocus', '--sync', 'sleep', '1.6', 'key', 'Tab', 'Return'], { stdio: 'ignore' })
+    const timer = setTimeout(() => answer.kill(), 20000)
+    const answered = new Promise((resolveAnswer) => {
+      answer.on('exit', () => { clearTimeout(timer); resolveAnswer() })
+      answer.on('error', () => { clearTimeout(timer); resolveAnswer() })
+    })
+    answered.cancel = () => answer.kill()
+    return answered
+  }
+  const approver = createApprover({ call, answerNativeDialog })
   let failure = null
 
   try {

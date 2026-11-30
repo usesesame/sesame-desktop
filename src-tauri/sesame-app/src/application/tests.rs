@@ -103,6 +103,8 @@ pub(super) struct FakeEffects<'a> {
     epoch_advance_on_pin_write: Option<&'a VaultState>,
     copy_probe: Option<&'a VaultState>,
     sync: Option<(PathBuf, Coordinator)>,
+    native_answer: bool,
+    native_prompts: Mutex<Vec<crate::application::browser_fill_broker::NativePrompt>>,
     calls: Mutex<Vec<Effect>>,
 }
 
@@ -120,8 +122,23 @@ impl<'a> FakeEffects<'a> {
             epoch_advance_on_pin_write: None,
             copy_probe: None,
             sync: None,
+            native_answer: true,
+            native_prompts: Mutex::new(Vec::new()),
             calls: Mutex::new(Vec::new()),
         }
+    }
+
+    pub(super) fn refusing_natively(path: PathBuf) -> Self {
+        Self {
+            native_answer: false,
+            ..Self::new(path)
+        }
+    }
+
+    pub(super) fn native_prompts(
+        &self,
+    ) -> Vec<crate::application::browser_fill_broker::NativePrompt> {
+        self.native_prompts.lock().expect("native prompts").clone()
     }
 
     pub(super) fn with_sync(path: PathBuf, data_dir: PathBuf, coordinator: Coordinator) -> Self {
@@ -367,6 +384,22 @@ impl DesktopEffects for FakeEffects<'_> {
 
     fn record_browser_host_registration(&self, code: &'static str) {
         self.record(Effect::RecordBrowserHostRegistration(code.to_string()));
+    }
+
+    fn confirm_natively(
+        &self,
+        prompt: &crate::application::browser_fill_broker::NativePrompt,
+        still_waiting: &dyn Fn() -> bool,
+    ) -> bool {
+        assert!(
+            still_waiting(),
+            "the dialog opened for a request that is not waiting"
+        );
+        self.native_prompts
+            .lock()
+            .expect("native prompts")
+            .push(prompt.clone());
+        self.native_answer
     }
 
     fn emit_browser_approval_cancelled(

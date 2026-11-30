@@ -89,7 +89,7 @@ fn approved_change(vault: &TestVault) -> BrowserResponse {
     };
     let_delay_pass(&state, &clock);
     state
-        .decide(
+        .decide_as_confirmed(
             offer.approval.approval_id(),
             ApprovalDecision::Selected("login-a".to_string()),
         )
@@ -115,7 +115,7 @@ fn approved_create(vault: &TestVault, origin: &str) -> BrowserResponse {
     };
     let_delay_pass(&state, &clock);
     state
-        .decide(offer.approval.approval_id(), ApprovalDecision::Approved)
+        .decide_as_confirmed(offer.approval.approval_id(), ApprovalDecision::Approved)
         .expect("approved");
     let decision = offer.receiver.recv().expect("decision");
     complete_create_in_state(
@@ -256,7 +256,7 @@ fn a_denied_change_writes_nothing() {
     };
     let_delay_pass(&state, &clock);
     state
-        .decide(offer.approval.approval_id(), ApprovalDecision::Denied)
+        .decide_as_confirmed(offer.approval.approval_id(), ApprovalDecision::Denied)
         .expect("denied");
     let decision = offer.receiver.recv().expect("decision");
 
@@ -288,7 +288,7 @@ fn a_timed_out_change_cannot_be_decided_and_writes_nothing() {
     };
     state.expire_pending();
     assert_eq!(
-        state.decide(
+        state.decide_as_confirmed(
             offer.approval.approval_id(),
             ApprovalDecision::Selected("login-a".to_string())
         ),
@@ -311,7 +311,7 @@ fn a_disconnected_or_stale_change_writes_nothing() {
         };
         let_delay_pass(&state, &clock);
         state
-            .decide(
+            .decide_as_confirmed(
                 offer.approval.approval_id(),
                 ApprovalDecision::Selected("login-a".to_string()),
             )
@@ -472,7 +472,7 @@ fn a_create_on_a_never_save_site_is_refused_before_and_after_approval() {
     };
     let_delay_pass(&state, &clock);
     state
-        .decide(offer.approval.approval_id(), ApprovalDecision::Approved)
+        .decide_as_confirmed(offer.approval.approval_id(), ApprovalDecision::Approved)
         .expect("approved");
     let decision = offer.receiver.recv().expect("decision");
     {
@@ -514,7 +514,7 @@ fn a_denied_or_disconnected_create_writes_nothing() {
             ApprovalDecision::Approved
         };
         state
-            .decide(offer.approval.approval_id(), decision)
+            .decide_as_confirmed(offer.approval.approval_id(), decision)
             .expect("decided");
         let decision = offer.receiver.recv().expect("decision");
         let response = complete_create_in_state(
@@ -550,9 +550,19 @@ fn an_approval_too_soon_after_the_window_appears_is_refused() {
         BrowserReply::Approval(offer) => offer,
         BrowserReply::Response(_) => panic!("no approval"),
     };
-    assert!(state
-        .decide(offer.approval.approval_id(), ApprovalDecision::Approved)
-        .is_err());
+    assert_eq!(
+        state
+            .begin_native_confirmation(
+                offer.approval.approval_id(),
+                crate::application::browser_fill_broker::ConfirmedChoice::Approved,
+            )
+            .err(),
+        Some(crate::application::browser_fill::APPROVAL_TOO_SOON)
+    );
+    assert_eq!(
+        state.decide(offer.approval.approval_id(), ApprovalDecision::Approved),
+        Err(crate::application::browser_fill::APPROVAL_TOO_SOON)
+    );
 }
 
 #[test]
@@ -775,7 +785,7 @@ fn second_change(vault: &TestVault) -> BrowserResponse {
     assert_eq!(event.unconfirmed, vec!["login-a".to_string()]);
     let_delay_pass(&state, &clock);
     state
-        .decide(
+        .decide_as_confirmed(
             offer.approval.approval_id(),
             ApprovalDecision::Selected("login-a".to_string()),
         )
@@ -1179,7 +1189,7 @@ fn a_change_on_a_never_save_site_is_refused_before_and_after_approval() {
     };
     let_delay_pass(&state, &clock);
     state
-        .decide(
+        .decide_as_confirmed(
             offer.approval.approval_id(),
             ApprovalDecision::Selected("login-a".to_string()),
         )

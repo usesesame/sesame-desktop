@@ -342,3 +342,41 @@ test('the workflows and the harness share one command and one evidence folder', 
   const scripts = JSON.parse(read('package.json')).scripts
   assert.equal(scripts['desktop:host:test:linux'], 'node tools/test-extension-native-host.mjs')
 })
+
+test('the approver answers the native dialog for an approval and never for a refusal', async () => {
+  const approved = scriptedDesktop({ pending: { value: fillEvent() } })
+  const answered = []
+  const approver = createApprover({ call: approved.call, answerNativeDialog: async (kind) => { answered.push(kind) }, intervalMs: 1, pause: noPause })
+  approver.allow((candidate) => candidate === origin)
+  await settleApprover(approver)
+  assert.deepEqual(approver.approvals, [{ kind: 'fill', origin }])
+  assert.ok(answered.length >= 1 && answered.every((kind) => kind === 'fill'))
+
+  const refused = scriptedDesktop({ pending: { value: fillEvent({ origin: otherOrigin, candidates: [{ id: 'login-2', savedOrigin: otherOrigin }] }) } })
+  const untouched = []
+  const declining = createApprover({ call: refused.call, answerNativeDialog: async (kind) => { untouched.push(kind) }, intervalMs: 1, pause: noPause })
+  declining.allow((candidate) => candidate === origin)
+  await settleApprover(declining)
+  assert.deepEqual(untouched, [])
+})
+
+test('both stations can answer the native dialog', () => {
+  assert.match(stationJob, /\bxdotool\b/)
+  assert.match(nightly, /\bxdotool\b/)
+  assert.match(read('tools', 'test-extension-native-host.mjs'), /spawnSync\('xdotool', \['version'\]/)
+  assert.match(read('tools', 'test-extension-native-host.mjs'), /answerNativeDialog/)
+})
+
+test('an approval that fails early stops looking for the native dialog', async () => {
+  const desktop = scriptedDesktop({ pending: { value: fillEvent() }, rejectFirst: 1 })
+  let cancelled = 0
+  const approver = createApprover({
+    call: desktop.call,
+    answerNativeDialog: () => Object.assign(Promise.resolve(), { cancel: () => { cancelled += 1 } }),
+    intervalMs: 1,
+    pause: noPause,
+  })
+  approver.allow((candidate) => candidate === origin)
+  await settleApprover(approver)
+  assert.ok(cancelled >= 1)
+})

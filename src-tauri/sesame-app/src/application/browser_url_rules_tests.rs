@@ -383,7 +383,7 @@ fn a_version_five_approval_cannot_be_completed_as_a_site_match() {
     let approval = offer(fill_response_in_state(&vault.state, &state, &effects, &new));
     let_delay_pass(&state, &clock);
     state
-        .decide(
+        .decide_as_confirmed(
             approval.approval.approval_id(),
             ApprovalDecision::Selected("login-a".to_string()),
         )
@@ -419,7 +419,7 @@ fn an_approved_site_fill_releases_the_password_with_the_site_rule() {
     ));
     let_delay_pass(&state, &clock);
     state
-        .decide(
+        .decide_as_confirmed(
             approval.approval.approval_id(),
             ApprovalDecision::Selected("login-a".to_string()),
         )
@@ -456,7 +456,7 @@ fn approved_site_fill(
     ));
     let_delay_pass(&state, &clock);
     state
-        .decide(
+        .decide_as_confirmed(
             approval.approval.approval_id(),
             ApprovalDecision::Selected("login-a".to_string()),
         )
@@ -530,7 +530,7 @@ fn a_never_rule_set_while_a_totp_approval_is_open_releases_no_code() {
     assert_eq!(event.candidates[0].saved_origin, "https://northwind.test");
     let_delay_pass(&state, &clock);
     state
-        .decide(
+        .decide_as_confirmed(
             approval.approval.approval_id(),
             ApprovalDecision::Selected("login-a".to_string()),
         )

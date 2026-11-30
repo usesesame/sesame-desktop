@@ -295,6 +295,7 @@ jobs:
             dbus \
             bubblewrap \
             xdg-dbus-proxy \
+            xdotool \
             xvfb
 
       - name: Allow unprivileged user namespaces for the web view sandbox
@@ -322,6 +323,9 @@ jobs:
         run: |
           npm run desktop:lint:rust
           cargo test --manifest-path src-tauri/Cargo.toml --locked
+
+      - name: Prove the native approval dialog defaults to Cancel
+        run: xvfb-run -a env SESAME_XDOTOOL=xdotool cargo test --manifest-path src-tauri/Cargo.toml --locked -p sesame --lib native_confirm -- --ignored --test-threads=1
 
       # The host registers its manifests, unregisters them, and then completes
       # an authenticated native-messaging exchange with the live broker.
@@ -671,7 +675,8 @@ jobs:
             dbus \
             bubblewrap \
             xdg-dbus-proxy \
-            xvfb
+            xvfb \
+            xdotool
 
       - name: Allow unprivileged user namespaces for the web view sandbox
         run: |

@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use super::approval_slot::{ApprovalSlot, SlotClaim};
 use super::browser_fill::APPROVAL_TOO_SOON;
-use super::browser_fill_broker::{Clock, FocusDelay};
+use super::browser_fill_broker::{
+    prompt_text, Clock, FocusDelay, NativePrompt, APPROVAL_BUSY, APPROVAL_NOT_CONFIRMED,
+};
 use super::terminal_allowances::{SystemClock, UnverifiedProgram};
 use crate::cli_protocol::CliErrorCode;
 use crate::vault::random_id;
@@ -113,6 +115,92 @@ pub enum CliDecisionKind {
     Dismiss,
 }
 
+pub struct CliNativeConfirmation<'a> {
+    state: &'a CliApprovalState,
+    approval_id: String,
+    item: Option<String>,
+    allow_terminal: bool,
+}
+
+impl CliNativeConfirmation<'_> {
+    pub fn confirm(self) -> bool {
+        let mut inner = self.state.lock();
+        let still_pending = inner.pending.as_ref().is_some_and(|pending| {
+            pending.approval_id == self.approval_id && pending.deadline > Instant::now()
+        });
+        if still_pending && inner.confirming.as_deref() == Some(self.approval_id.as_str()) {
+            inner.confirmed = Some((
+                self.approval_id.clone(),
+                self.item.clone(),
+                self.allow_terminal,
+            ));
+            true
+        } else {
+            false
+        }
+    }
+}
+
+impl Drop for CliNativeConfirmation<'_> {
+    fn drop(&mut self) {
+        let mut inner = self.state.lock();
+        if inner.confirming.as_deref() == Some(self.approval_id.as_str()) {
+            inner.confirming = None;
+        }
+    }
+}
+
+fn terminal_prompt(
+    event: &CliApprovalRequestEvent,
+    item_id: Option<&str>,
+    allow_terminal: bool,
+) -> NativePrompt {
+    let asker = event
+        .terminal
+        .as_deref()
+        .map(prompt_text)
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "a terminal".to_string());
+    let item = item_id
+        .and_then(|id| event.candidates.iter().find(|candidate| candidate.id == id))
+        .map(|candidate| prompt_text(&candidate.title));
+    let field = event
+        .field
+        .as_deref()
+        .map(prompt_text)
+        .filter(|field| !field.is_empty());
+    let what = match (event.command, item, field) {
+        (CliCommandKind::List, _, _) => "the names of your saved items".to_string(),
+        (CliCommandKind::Totp, Some(item), _) => format!("the one-time code of {item}"),
+        (_, Some(item), Some(field)) => format!("the {field} of {item}"),
+        (_, Some(item), None) => format!(
+            "every field of {item} that is not hidden, such as its username and notes, while hidden fields such as the password stay in Sesame"
+        ),
+        (_, None, _) => "what it asked for".to_string(),
+    };
+    let verb = if event.copy { "copy" } else { "read" };
+    let mut message = format!("Let {asker} {verb} {what}?");
+    if event.remote {
+        message.push_str(" The request comes from a remote session.");
+    }
+    if let Some(program) = event.program.as_ref() {
+        let name = prompt_text(&program.reported_name);
+        if !name.is_empty() {
+            message.push_str(&format!(
+                " The program says it is {name}, which Sesame cannot verify."
+            ));
+        }
+    }
+    if allow_terminal {
+        message.push_str(" Sesame also stops asking this terminal for five minutes.");
+    }
+    NativePrompt {
+        title: "Answer a terminal request".to_string(),
+        message,
+        action: "Allow".to_string(),
+    }
+}
+
 #[derive(Deserialize, Clone, Debug, PartialEq, Eq, ts_rs::TS)]
 #[ts(export, optional_fields)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -170,6 +258,8 @@ struct CliInner {
     missing_forgiven: bool,
     clear_after_seconds: u64,
     approval_timeout: Duration,
+    confirming: Option<String>,
+    confirmed: Option<(String, Option<String>, bool)>,
 }
 
 impl CliInner {
@@ -185,6 +275,8 @@ impl CliInner {
             missing_forgiven: false,
             clear_after_seconds: DEFAULT_CLEAR_AFTER_SECONDS,
             approval_timeout: CLI_APPROVAL_TIMEOUT,
+            confirming: None,
+            confirmed: None,
         }
     }
 
@@ -381,6 +473,27 @@ impl CliApprovalState {
         allowance_revision: u64,
         presence_ready: bool,
     ) -> Result<(), &'static str> {
+        let approval_id = input.approval_id.clone();
+        let result = self.decide_once(input, allowance_revision, presence_ready);
+        if result.is_err() {
+            let mut inner = self.lock();
+            if inner
+                .confirmed
+                .as_ref()
+                .is_some_and(|(id, _, _)| *id == approval_id)
+            {
+                inner.confirmed = None;
+            }
+        }
+        result
+    }
+
+    fn decide_once(
+        &self,
+        input: CliDecisionInput,
+        allowance_revision: u64,
+        presence_ready: bool,
+    ) -> Result<(), &'static str> {
         let mut inner = self.lock();
         let (offered, not_found, terminal_allowed, hidden) = {
             let pending = inner.pending.as_ref().ok_or(APPROVAL_EXPIRED)?;
@@ -401,12 +514,21 @@ impl CliApprovalState {
                 hidden,
             )
         };
+        let confirmed_choice = inner
+            .confirmed
+            .as_ref()
+            .filter(|(id, _, _)| *id == input.approval_id)
+            .map(|(_, item, terminal)| (item.clone(), *terminal));
+        let confirmed = confirmed_choice.is_some();
         let decision = match input.decision {
             CliDecisionKind::Deny => CliDecision::Deny,
             CliDecisionKind::Dismiss | CliDecisionKind::Allow if not_found => CliDecision::Dismiss,
             CliDecisionKind::Dismiss => CliDecision::Deny,
             CliDecisionKind::Allow => {
-                if !inner.focus.is_ready() {
+                if inner.confirming.as_deref() == Some(input.approval_id.as_str()) {
+                    return Err(APPROVAL_BUSY);
+                }
+                if !confirmed && !inner.focus.is_ready() {
                     return Err(APPROVAL_TOO_SOON);
                 }
                 let item_id = match (&input.item_id, offered.as_slice()) {
@@ -428,6 +550,10 @@ impl CliApprovalState {
                 {
                     return Err(PRESENCE_NEEDED);
                 }
+                let grant_terminal = terminal_allowed && input.allow_terminal.unwrap_or(false);
+                if confirmed_choice != Some((item_id.clone(), grant_terminal)) {
+                    return Err(APPROVAL_NOT_CONFIRMED);
+                }
                 CliDecision::Allow {
                     item_id,
                     terminal_grant: (terminal_allowed && input.allow_terminal.unwrap_or(false))
@@ -447,6 +573,7 @@ impl CliApprovalState {
             Some(None) => Err(APPROVAL_EXPIRED),
             Some(Some(sent)) => {
                 inner.pending = None;
+                inner.confirmed = None;
                 if !sent {
                     return Err(APPROVAL_EXPIRED);
                 }
@@ -464,6 +591,96 @@ impl CliApprovalState {
                 Err(APPROVAL_EXPIRED)
             }
         }
+    }
+
+    pub fn begin_native_confirmation(
+        &self,
+        input: &CliDecisionInput,
+        presence_ready: bool,
+    ) -> Result<Option<(CliNativeConfirmation<'_>, NativePrompt)>, &'static str> {
+        let mut inner = self.lock();
+        let pending = inner.pending.as_ref().ok_or(APPROVAL_EXPIRED)?;
+        if pending.approval_id != input.approval_id || pending.deadline <= Instant::now() {
+            return Err(APPROVAL_EXPIRED);
+        }
+        if input.decision != CliDecisionKind::Allow || pending.not_found {
+            return Ok(None);
+        }
+        if !inner.focus.is_ready() {
+            return Err(APPROVAL_TOO_SOON);
+        }
+        let already_confirmed = inner
+            .confirmed
+            .as_ref()
+            .is_some_and(|(id, _, _)| *id == input.approval_id);
+        if inner.confirming.is_some() || already_confirmed {
+            return Err(APPROVAL_BUSY);
+        }
+        let item = match (&input.item_id, pending.offered.as_slice()) {
+            (Some(id), offered) if offered.contains(id) => Some(id.clone()),
+            (Some(_), _) => return Ok(None),
+            (None, [only]) => Some(only.clone()),
+            (None, []) => None,
+            (None, _) => return Ok(None),
+        };
+        let hidden = item.as_ref().is_some_and(|id| {
+            pending
+                .event
+                .candidates
+                .iter()
+                .any(|candidate| &candidate.id == id && candidate.field_hidden)
+        });
+        if hidden && !presence_ready {
+            return Err(PRESENCE_NEEDED);
+        }
+        let allow_terminal = pending.terminal_allowed && input.allow_terminal.unwrap_or(false);
+        let prompt = terminal_prompt(&pending.event, item.as_deref(), allow_terminal);
+        let item = item.clone();
+        inner.confirming = Some(input.approval_id.clone());
+        inner.confirmed = None;
+        Ok(Some((
+            CliNativeConfirmation {
+                state: self,
+                approval_id: input.approval_id.clone(),
+                item,
+                allow_terminal,
+            },
+            prompt,
+        )))
+    }
+
+    pub fn is_waiting_for_confirmation(&self, approval_id: &str) -> bool {
+        let inner = self.lock();
+        inner.confirming.as_deref() == Some(approval_id)
+            && inner.pending.as_ref().is_some_and(|pending| {
+                pending.approval_id == approval_id && pending.deadline > Instant::now()
+            })
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn decide_as_confirmed(
+        &self,
+        input: CliDecisionInput,
+        allowance_revision: u64,
+        presence_ready: bool,
+    ) -> Result<(), &'static str> {
+        let grant = input.allow_terminal.unwrap_or(false)
+            && self
+                .lock()
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.terminal_allowed);
+        let item = input.item_id.clone().or_else(|| {
+            self.lock()
+                .pending
+                .as_ref()
+                .and_then(|pending| match pending.offered.as_slice() {
+                    [only] => Some(only.clone()),
+                    _ => None,
+                })
+        });
+        self.lock().confirmed = Some((input.approval_id.clone(), item, grant));
+        self.decide(input, allowance_revision, presence_ready)
     }
 
     pub fn note_unanswered(&self) {

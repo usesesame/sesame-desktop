@@ -72,6 +72,28 @@ fn begin_fill(
             },
         )
         .expect("begin");
+    state
+        .publish(
+            &approval_id,
+            crate::application::browser_fill_broker::ApprovalEvent::Fill(
+                crate::application::browser_fill::BrowserFillRequestEvent {
+                    approval_id: approval_id.clone(),
+                    origin: "https://example.test".to_string(),
+                    hostname: "example.test".to_string(),
+                    candidates: vec![BrowserFillCandidate {
+                        id: "login-a".to_string(),
+                        title: "Example".to_string(),
+                        username: "fictional-user".to_string(),
+                        email: String::new(),
+                        saved_origin: "https://example.test".to_string(),
+                        match_kind: "exact",
+                    }],
+                    expires_in_seconds: 60,
+                    expires_at_unix_ms: 0,
+                },
+            ),
+        )
+        .expect("published");
     (approval_id, receiver)
 }
 
@@ -92,10 +114,32 @@ fn begin_save(
                 title: "Northwind".to_string(),
                 username: "fictional-user".to_string(),
                 password: Zeroizing::new("fictional-new-secret".to_string()),
-                candidates,
+                candidates: candidates.clone(),
             },
         )
         .expect("begin save");
+    state
+        .publish(
+            &approval_id,
+            crate::application::browser_fill_broker::ApprovalEvent::Save(
+                crate::application::browser_fill::BrowserSaveRequestEvent {
+                    approval_id: approval_id.clone(),
+                    origin: "https://northwind.example".to_string(),
+                    hostname: "northwind.example".to_string(),
+                    kind: if kind == SaveKind::Update {
+                        "update"
+                    } else {
+                        "new"
+                    },
+                    title: "Northwind".to_string(),
+                    username: "fictional-user".to_string(),
+                    candidates,
+                    expires_in_seconds: 60,
+                    expires_at_unix_ms: 0,
+                },
+            ),
+        )
+        .expect("published");
     (approval_id, receiver)
 }
 

@@ -84,7 +84,9 @@ function declineArguments(kind, event) {
 const tooSoon = /wait a moment/i
 const maximumEarlyAttempts = 80
 
-export function createApprover({ call, intervalMs = 150, pause = (milliseconds) => new Promise((resolveWait) => setTimeout(resolveWait, milliseconds)) }) {
+export const nativeDialogTitles = ['Fill a login', 'Save a login', 'Replace a saved password', 'Create a password']
+
+export function createApprover({ call, answerNativeDialog = async () => {}, intervalMs = 150, pause = (milliseconds) => new Promise((resolveWait) => setTimeout(resolveWait, milliseconds)) }) {
   let allowsOrigin = () => false
   let stopped = false
   let loop = null
@@ -106,7 +108,10 @@ export function createApprover({ call, intervalMs = 150, pause = (milliseconds) 
     }
     const wait = await call('get_browser_approval_wait')
     if (wait.ok && wait.value > 0) await pause(Math.min(wait.value, 1000) + 25)
+    const answering = answerNativeDialog(kind)
     const outcome = await call(decision.command, decision.args)
+    if (!outcome.ok) answering?.cancel?.()
+    await answering
     if (outcome.ok) {
       finished.add(event.approvalId)
       approvals.push({ kind, origin: event.origin })

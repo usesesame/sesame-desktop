@@ -6,6 +6,7 @@ use zeroize::Zeroizing;
 use crate::application::breach_scan::{
     BreachScanProgress, BreachScanState, BREACH_SCAN_FINISHED_EVENT, BREACH_SCAN_PROGRESS_EVENT,
 };
+use crate::application::browser_fill_broker::NativePrompt;
 use crate::application::sync::SyncStore;
 use crate::application::DesktopEffects;
 use crate::release::ReleasePresence;
@@ -154,6 +155,10 @@ impl DesktopEffects for DesktopHostEffects<'_> {
 
     fn record_browser_host_registration(&self, code: &'static str) {
         crate::diagnostics::record_browser_host_registration(self.app, code);
+    }
+
+    fn confirm_natively(&self, prompt: &NativePrompt, still_waiting: &dyn Fn() -> bool) -> bool {
+        crate::adapters::platform::native_confirm::confirm(self.app, prompt, still_waiting)
     }
 
     fn emit_browser_approval_cancelled(

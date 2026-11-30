@@ -50,6 +50,7 @@ jobs:
             dbus \
             bubblewrap \
             xdg-dbus-proxy \
+            xdotool \
             xvfb
 
       - name: Allow unprivileged user namespaces for the web view sandbox
