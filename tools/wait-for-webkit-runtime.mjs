@@ -4,6 +4,8 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 
+import { runtimeIsPublished } from './fetch-webkit-runtime.mjs'
+
 const run = promisify(execFile)
 
 export const runtimeCached = (caches, key, refs) => caches.some((cache) => cache.key === key && refs.includes(cache.ref))
@@ -16,15 +18,18 @@ const listCaches = async (repository, key) => {
 const main = async () => {
   const [key] = process.argv.slice(2)
   const repository = process.env.GITHUB_REPOSITORY
-  const refs = [process.env.GITHUB_REF, `refs/heads/${process.env.SESAME_DEFAULT_BRANCH ?? 'main'}`].filter(Boolean)
   if (!key || !repository) throw new Error('Usage: GITHUB_REPOSITORY=<owner/name> node tools/wait-for-webkit-runtime.mjs <cache key>')
   const deadline = Date.now() + Number(process.env.SESAME_WEBKIT_WAIT_MINUTES ?? 340) * 60_000
   for (;;) {
-    if (runtimeCached(await listCaches(repository, key), key, refs)) {
-      process.stdout.write(`The pinned WebKitGTK runtime ${key} is in the cache.\n`)
+    if (await runtimeIsPublished(repository, key)) {
+      process.stdout.write(`The pinned WebKitGTK runtime ${key} is published.\n`)
       return
     }
-    if (Date.now() > deadline) throw new Error(`The pinned WebKitGTK runtime ${key} never reached the cache. Check the WebKitGTK runtime workflow for this ref.`)
+    if (process.env.GITHUB_EVENT_NAME === 'pull_request' && runtimeCached(await listCaches(repository, key), key, [process.env.GITHUB_REF].filter(Boolean))) {
+      process.stdout.write(`This pull request's build of the WebKitGTK runtime ${key} is in its cache.\n`)
+      return
+    }
+    if (Date.now() > deadline) throw new Error(`The pinned WebKitGTK runtime ${key} was never published or cached. Check the WebKitGTK runtime workflow for this ref.`)
     process.stdout.write('Waiting for the WebKitGTK runtime workflow to finish its build.\n')
     await new Promise((resolve) => setTimeout(resolve, 60_000))
   }

@@ -125,12 +125,13 @@ jobs:
       - name: Pin the Linux bundling tools by version and hash
         run: node tools/prepare-linux-bundle-tools.mjs
 
-      - name: Restore the pinned WebKitGTK runtime that main built
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: webkit-runtime-output
-          key: webkit-runtime-${{ hashFiles('tools/webkit-runtime/**', 'tools/build-webkit-runtime.mjs') }}
-          fail-on-cache-miss: true
+      - name: Install Cosign to verify the pinned WebKitGTK runtime
+        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3, Cosign v3.1.4
+
+      - name: Fetch and verify the WebKitGTK runtime that main published
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/fetch-webkit-runtime.mjs --key "webkit-runtime-${{ hashFiles('tools/webkit-runtime/**', 'tools/build-webkit-runtime.mjs') }}" --out webkit-runtime-output
 
       - name: Build the immutable deb and rpm, which use the system WebKitGTK
         run: >-

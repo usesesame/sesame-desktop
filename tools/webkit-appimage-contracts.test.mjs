@@ -9,6 +9,8 @@ import { advisoryLinks, compareVersions, findMissingFixes, fixedVersions, shippe
 import { buildInventory, readBuildId } from './create-appimage-sbom.mjs'
 import { isLinkedFile, linkCheckFailure, missingLibraries, ownerLookupFailure, parseOwners, planInstall } from './install-webkit-runtime.mjs'
 import { runtimeCached } from './wait-for-webkit-runtime.mjs'
+import { archiveProblems, linkEscapes, publishedRelease, RUNTIME_SIGNER, runtimeAssets } from './fetch-webkit-runtime.mjs'
+import { selectPreviousLinuxRelease } from './previous-linux-release.mjs'
 
 const read = (...parts) => readFileSync(join(process.cwd(), ...parts), 'utf8')
 
@@ -126,7 +128,7 @@ for (const workflow of ['ci.yml', 'release-linux-early-access.yml']) {
   test(`${workflow} ships the pinned WebKitGTK only in the AppImage and checks it`, () => {
     const body = read('.github', 'workflows', workflow)
     const order = [
-      'fail-on-cache-miss: true',
+      'fetch-webkit-runtime.mjs --key',
       '--bundles deb,rpm\n',
       'install-webkit-runtime.mjs --runtime webkit-runtime-output',
       '--bundles appimage\n',
@@ -143,21 +145,80 @@ for (const workflow of ['ci.yml', 'release-linux-early-access.yml']) {
   })
 }
 
-test('a run that a newer push cannot cancel builds and keeps the runtime that CI and releases restore', () => {
+const jobOf = (body, name, next) => body.slice(body.indexOf(`\n  ${name}:\n`), next ? body.indexOf(`\n  ${next}:\n`) : undefined)
+
+test('only main publishes the runtime, from a job that never runs the WebKitGTK build', () => {
   const producer = read('.github', 'workflows', 'webkit-runtime.yml')
   assert.match(producer, /cancel-in-progress: false/)
   assert.match(producer, /pull_request:/)
   assert.match(producer, /push:\n\s+branches: \[main\]/)
-  assert.match(producer, /actions\/cache\/restore@[0-9a-f]{40}/)
-  assert.match(producer, /lookup-only: true/)
-  assert.match(producer, /actions\/cache\/save@[0-9a-f]{40}/)
-  assert.match(producer, /desktop:webkit:build/)
-  assert.equal(producer.split(cacheKey).length - 1, 2)
+  const build = jobOf(producer, 'build', 'publish')
+  const publish = jobOf(producer, 'publish')
+  assert.doesNotMatch(build, /permissions:/)
+  assert.match(producer.slice(0, producer.indexOf('\njobs:')), /permissions:\n\s+contents: read\n/)
+  assert.match(build, /desktop:webkit:build/)
+  assert.match(build, /fetch-webkit-runtime\.mjs --key "\$KEY" --check/)
+  assert.match(build, /name: Keep this pull request's runtime build\n\s+if: [^\n]*github\.event_name == 'pull_request'/)
+  assert.match(build, /name: Pack the runtime for publishing\n\s+id: pack\n\s+if: [^\n]*github\.event_name != 'pull_request' && github\.ref == 'refs\/heads\/main'/)
+  assert.match(publish, /if: github\.ref == 'refs\/heads\/main' && github\.event_name != 'pull_request' && needs\.build\.outputs\.packed == 'true'/)
+  assert.match(publish, /contents: write\n\s+id-token: write\n/)
+  assert.doesNotMatch(publish, /desktop:webkit:build|npm (ci|install|run)/)
+  assert.match(publish, /cosign sign-blob --yes "\$KEY\.tar\.gz" --bundle "\$KEY\.tar\.gz\.sigstore\.json"/)
+  assert.match(publish, /--prerelease \\\n\s+--latest=false/)
+  assert.match(publish, /fetch-webkit-runtime\.mjs --key "\$KEY" --out published-runtime-check/)
   const ci = read('.github', 'workflows', 'ci.yml')
-  const job = ci.slice(ci.indexOf('\n  webkit-runtime:'), ci.indexOf('\n  linux-bundles:'))
-  assert.match(job, /wait-for-webkit-runtime\.mjs "webkit-runtime-\$\{\{ hashFiles\('tools\/webkit-runtime\/\*\*', 'tools\/build-webkit-runtime\.mjs'\) \}\}"/)
-  assert.match(job, /actions: read/)
-  assert.doesNotMatch(job, /desktop:webkit:build|actions\/cache\/save/)
+  const wait = jobOf(ci, 'webkit-runtime', 'linux-bundles')
+  assert.match(wait, /wait-for-webkit-runtime\.mjs "webkit-runtime-\$\{\{ hashFiles\('tools\/webkit-runtime\/\*\*', 'tools\/build-webkit-runtime\.mjs'\) \}\}"/)
+  assert.doesNotMatch(wait, /desktop:webkit:build|actions\/cache\/save/)
+})
+
+test('CI falls back to a cached build only on a pull request, and a release never does', () => {
+  const ci = read('.github', 'workflows', 'ci.yml')
+  assert.match(ci, /fetch-webkit-runtime\.mjs --key "webkit-runtime-[^"]+" --out webkit-runtime-output \$\{\{ github\.event_name == 'pull_request' && '--allow-missing' \|\| '' \}\}/)
+  assert.match(ci, /name: Restore this pull request's own WebKitGTK runtime build\n\s+if: steps\.published-runtime\.outputs\.found != 'true' && github\.event_name == 'pull_request'/)
+  const runtimeJob = jobOf(ci, 'webkit-runtime', 'linux-bundles')
+  assert.ok(runtimeJob.indexOf('fetch-webkit-runtime.mjs') > runtimeJob.indexOf('wait-for-webkit-runtime.mjs'))
+  assert.match(runtimeJob, /name: webkit-runtime-verified/)
+  assert.match(jobOf(ci, 'linux-bundles', 'linux-installed'), /name: webkit-runtime-verified\n[\s\S]*tar -xf webkit-runtime-verified\.tar -C webkit-runtime-output --no-same-owner/)
+  const release = read('.github', 'workflows', 'release-linux-early-access.yml')
+  assert.match(release, /fetch-webkit-runtime\.mjs --key "webkit-runtime-[^"]+" --out webkit-runtime-output\n/)
+  assert.doesNotMatch(release, /--allow-missing|path: webkit-runtime-output/)
+})
+
+test('a runtime release is checked by name, signer, archive members and links', () => {
+  const key = `webkit-runtime-${'a'.repeat(64)}`
+  assert.deepEqual(runtimeAssets(key), { tag: key, tarball: `${key}.tar.gz`, bundle: `${key}.tar.gz.sigstore.json` })
+  assert.throws(() => runtimeAssets('webkit-runtime-../../etc'), /not a WebKitGTK runtime cache key/)
+  assert.equal(RUNTIME_SIGNER, 'https://github.com/usesesame/sesame-desktop/.github/workflows/webkit-runtime.yml@refs/heads/main')
+  const release = { tag_name: key, draft: false, prerelease: true, assets: [{ name: `${key}.tar.gz`, state: 'uploaded' }, { name: `${key}.tar.gz.sigstore.json`, state: 'uploaded' }] }
+  assert.equal(publishedRelease(release, key), true)
+  assert.equal(publishedRelease({ ...release, prerelease: false }, key), false)
+  assert.equal(publishedRelease({ ...release, draft: true }, key), false)
+  assert.equal(publishedRelease({ ...release, assets: release.assets.slice(0, 1) }, key), false)
+  assert.equal(publishedRelease({ ...release, assets: [release.assets[0], { ...release.assets[1], state: 'starter' }] }, key), false)
+  assert.equal(publishedRelease(null, key), false)
+  assert.deepEqual(archiveProblems(['./', './build-record.txt', './stage/', './stage/usr/lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0', './stage-sha256.txt']), [])
+  assert.deepEqual(archiveProblems(['./build-record.txt', './stage/../../etc/passwd', './stage-sha256.txt', './stage/']), ['./stage/../../etc/passwd leaves the runtime folder'])
+  assert.deepEqual(archiveProblems(['/etc/passwd', './build-record.txt', './stage/', './stage-sha256.txt']), ['/etc/passwd leaves the runtime folder'])
+  assert.deepEqual(archiveProblems(['./build-record.txt', './stage/', './stage-sha256.txt', './extra.sh']), ['./extra.sh is not part of a runtime'])
+  assert.deepEqual(archiveProblems(['./stage/']), ['the archive has no build-record.txt', 'the archive has no stage-sha256.txt'])
+  const root = '/fictional/runtime'
+  assert.equal(linkEscapes(root, `${root}/stage/usr/lib/libwebkit2gtk-4.1.so`, 'libwebkit2gtk-4.1.so.0'), false)
+  assert.equal(linkEscapes(root, `${root}/stage/usr/lib/libz.so`, '/usr/lib/libz.so.1'), true)
+  assert.equal(linkEscapes(root, `${root}/stage/usr/lib/escape`, '../../../../etc/shadow'), true)
+  assert.equal(linkEscapes(root, `${root}/stage/usr/lib/sibling`, '../../../../runtime-other/file'), true)
+})
+
+test('no app release tool mistakes a runtime release for a Sesame release', () => {
+  const key = `webkit-runtime-${'b'.repeat(64)}`
+  const app = { tag_name: 'v0.6.0', draft: false, prerelease: false, assets: [{ name: 'Sesame_0.6.0_amd64.deb', state: 'uploaded' }, { name: 'SHA256SUMS-linux', state: 'uploaded' }] }
+  const runtime = { tag_name: key, draft: false, prerelease: true, assets: [{ name: 'Sesame_0.7.0_amd64.deb', state: 'uploaded' }, { name: 'SHA256SUMS-linux', state: 'uploaded' }] }
+  assert.equal(selectPreviousLinuxRelease([[runtime, app]], '0.7.0').tag, 'v0.6.0')
+  assert.ok(!new RegExp('^v[0-9]+\\.[0-9]+\\.[0-9]+$').test(key))
+  assert.match(read('.github', 'workflows', 'update-freshness.yml'), /--exclude-pre-releases/)
+  for (const workflow of ['release-early-access.yml', 'release-linux-early-access.yml']) {
+    assert.match(read('.github', 'workflows', workflow), /tags: \['v\*\.\*\.\*'\]/)
+  }
 })
 
 test('the wait ends only on the exact runtime key in a cache this run can restore', () => {
