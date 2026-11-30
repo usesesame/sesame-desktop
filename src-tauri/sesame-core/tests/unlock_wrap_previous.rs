@@ -28,7 +28,7 @@ fn unlocked_session(path: &PathBuf) -> UnlockedVault {
 
 fn fictional_hello_wrap() -> HelloWrap {
     HelloWrap {
-        key_name: "sesame-vault-hello-fictional".to_string(),
+        key_name: "sesame-vault-hello-fictional-key_01".to_string(),
         ciphertext: "ZmljdGlvbmFsIGhlbGxvIGNpcGhlcnRleHQ".to_string(),
     }
 }

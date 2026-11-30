@@ -1,7 +1,22 @@
 //! Windows Hello unlock via the CNG Passport KSP; the private key never leaves the device.
 //! `NCryptDecrypt` requires a fresh Hello gesture; Sesame only ever sees success or failure.
 
-use crate::VaultResult;
+use crate::{VaultResult, HELLO_KEY_NAME_PREFIX};
+
+const KEY_ID_CHARS: usize = 16;
+
+pub fn is_sesame_key_name(key_name: &str) -> bool {
+    key_name
+        .strip_prefix(HELLO_KEY_NAME_PREFIX)
+        .is_some_and(|id| {
+            id.len() == KEY_ID_CHARS
+                && id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        })
+}
+
+const FOREIGN_KEY_NAME: &str = "This Windows Hello key does not belong to Sesame.";
 
 /// Neither field is secret alone: the name and ciphertext only work with a fresh gesture.
 pub struct HelloWrapMaterial {
@@ -274,26 +289,35 @@ mod win {
 
 #[cfg(windows)]
 pub fn create_and_wrap(key_name: &str, vault_key: &[u8; 32]) -> VaultResult<HelloWrapMaterial> {
+    if !is_sesame_key_name(key_name) {
+        return Err(FOREIGN_KEY_NAME.into());
+    }
     win::create_and_wrap(key_name, vault_key)
 }
 
 #[cfg(windows)]
 pub fn open_and_unwrap(key_name: &str, ciphertext: &[u8]) -> VaultResult<[u8; 32]> {
+    if !is_sesame_key_name(key_name) {
+        return Err(FOREIGN_KEY_NAME.into());
+    }
     win::open_and_unwrap(key_name, ciphertext)
 }
 
 #[cfg(windows)]
 pub fn delete_key(key_name: &str) {
-    win::delete_key(key_name)
+    if is_sesame_key_name(key_name) {
+        win::delete_key(key_name)
+    }
 }
 
 #[cfg(windows)]
 pub fn key_exists(key_name: &str) -> bool {
-    win::key_exists(key_name)
+    is_sesame_key_name(key_name) && win::key_exists(key_name)
 }
 
 #[cfg(not(windows))]
 pub fn create_and_wrap(_key_name: &str, _vault_key: &[u8; 32]) -> VaultResult<HelloWrapMaterial> {
+    let _ = FOREIGN_KEY_NAME;
     Err("Windows Hello unlock is available on Windows only.".into())
 }
 
@@ -308,4 +332,38 @@ pub fn delete_key(_key_name: &str) {}
 #[cfg(not(windows))]
 pub fn key_exists(_key_name: &str) -> bool {
     false
+}
+
+#[cfg(test)]
+mod key_name_tests {
+    use super::is_sesame_key_name;
+
+    #[test]
+    fn only_names_in_the_sesame_namespace_count_as_sesame_keys() {
+        for name in [
+            "sesame-vault-hello-AbCdEfGh01234567",
+            "sesame-vault-hello-fictional-key_01",
+            &format!("sesame-vault-hello-{}", crate::util::random_id()),
+        ] {
+            assert!(is_sesame_key_name(name), "{name}");
+        }
+        let too_long = "sesame-vault-hello-AbCdEfGh012345678";
+        for name in [
+            "",
+            "sesame-vault-hello-",
+            "victim-app//someone-elses-key",
+            "SESAME-VAULT-HELLO-AbCdEfGh01234567",
+            "x-sesame-vault-hello-AbCdEfGh01234567",
+            "sesame-vault-hello-AbCd//other",
+            "sesame-vault-hello-fictional",
+            "sesame-vault-hello-AbCdEfGh0123456",
+            "sesame-vault-hello-AbCd\\other",
+            "sesame-vault-hello-AbCd\u{0}",
+            "sesame-vault-hello-AbCd efgh",
+            "sesame-vault-hello-\u{0430}bcd",
+            too_long,
+        ] {
+            assert!(!is_sesame_key_name(name), "{name:?}");
+        }
+    }
 }

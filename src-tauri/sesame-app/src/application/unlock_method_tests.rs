@@ -85,7 +85,7 @@ fn store_hello_wrap(vault: &TestVault) {
     let mut session = vault.state.session.lock().expect("session lock");
     let session = session.as_mut().expect("session");
     session.hello_wrap = Some(HelloWrap {
-        key_name: "fictional-hello-key".to_string(),
+        key_name: "sesame-vault-hello-fictional-key_01".to_string(),
         ciphertext: URL_SAFE_NO_PAD.encode([3_u8; 64]),
     });
     persist_session(session).expect("persisted hello wrap");
@@ -843,4 +843,26 @@ fn a_locked_vault_reports_locked_before_asking_for_the_password() {
         disable_windows_hello_in_state(&state, &presence, password(MASTER_PASSWORD)),
         Err("Unlock your vault before turning off Windows Hello unlock.".to_string())
     );
+}
+
+#[test]
+fn the_hello_status_counts_only_a_key_name_sesame_created() {
+    let directory =
+        std::env::temp_dir().join(format!("sesame-hello-status-{}", crate::vault::random_id()));
+    std::fs::create_dir_all(&directory).expect("test directory");
+    let path = directory.join("vault.sesame");
+    for (name, expected) in [
+        ("sesame-vault-hello-fictional-key_01", true),
+        ("victim-app//someone-elses-key", false),
+        ("fictional-hello-key", false),
+    ] {
+        let file = serde_json::json!({ "helloWrap": { "keyName": name, "ciphertext": "AAAA" } });
+        std::fs::write(&path, serde_json::to_vec(&file).expect("json")).expect("written");
+        assert_eq!(
+            super::unlock::stored_vault_has_hello(&path),
+            expected,
+            "{name}"
+        );
+    }
+    std::fs::remove_dir_all(&directory).expect("removed test directory");
 }

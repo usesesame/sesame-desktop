@@ -292,7 +292,7 @@ fn credential_saves() -> [(&'static str, CredentialSave); 4] {
             set_hello_for_session(
                 session,
                 HelloWrap {
-                    key_name: "sesame-vault-hello-fictional".to_string(),
+                    key_name: "sesame-vault-hello-fictional-key_01".to_string(),
                     ciphertext: "ZmljdGlvbmFsIGhlbGxvIGNpcGhlcnRleHQ".to_string(),
                 },
             )
