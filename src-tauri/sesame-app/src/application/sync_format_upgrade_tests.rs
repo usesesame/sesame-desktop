@@ -235,7 +235,10 @@ fn an_edit_made_before_the_upgrade_still_conflicts_with_a_newer_server_copy() {
 
     devices.upgrade(false);
 
-    assert_eq!(devices.run(false), Err("sync_conflict:2".to_string()));
+    assert_eq!(
+        devices.run(false),
+        Err(crate::sync::failure::SyncFailure::conflict(2))
+    );
     assert_eq!(devices.uploads(), 2, "the conflicting side uploads nothing");
     assert_eq!(
         login_of(&devices.desktop).username,

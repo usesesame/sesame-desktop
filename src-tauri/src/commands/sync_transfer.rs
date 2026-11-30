@@ -4,6 +4,7 @@ use super::sync::local_data_dir;
 use crate::adapters::desktop_effects::DesktopHostEffects;
 use crate::adapters::network::sync::connect;
 use crate::application::sync::SyncStore;
+use crate::sync::failure::SyncFailure;
 use crate::sync::key_change::PreparedKeyChange;
 use crate::vault::VaultState;
 
@@ -38,7 +39,9 @@ async fn upload_vault(
     let store = SyncStore::new(local_data_dir(&app)?);
     store.require_no_pending_key_change()?;
     let client = connect(&app).await?;
-    crate::application::sync_transfer::upload_vault_in_state(&state, &store, &client).await
+    crate::application::sync_transfer::upload_vault_in_state(&state, &store, &client)
+        .await
+        .map_err(String::from)
 }
 
 #[tauri::command]
@@ -69,6 +72,7 @@ async fn download_vault(
         &DesktopHostEffects::new(&app),
     )
     .await
+    .map_err(String::from)
 }
 
 #[tauri::command]
@@ -255,9 +259,12 @@ pub async fn sync_now(
     state: tauri::State<'_, VaultState>,
     coordinator: tauri::State<'_, crate::sync::coordinator::Coordinator>,
     manual: Option<bool>,
+    recheck: Option<bool>,
 ) -> Result<SyncCoordinatorView, String> {
     if manual.unwrap_or(false) {
         coordinator.retry_after_user_action();
+    } else if recheck.unwrap_or(false) {
+        coordinator.recheck_stop();
     }
     if coordinator.halted_size().is_some() {
         if let Some(vault_bytes) = crate::application::sync::sync_size_in_state(&state) {
@@ -281,11 +288,11 @@ pub async fn sync_now(
 async fn run_one_transfer(
     app: &AppHandle,
     state: &tauri::State<'_, VaultState>,
-) -> Result<crate::sync::coordinator::Outcome, String> {
+) -> Result<crate::sync::coordinator::Outcome, SyncFailure> {
     use crate::sync::coordinator::Outcome;
 
-    let store = SyncStore::new(local_data_dir(app)?);
-    let Some(local) = store.load_state()? else {
+    let store = SyncStore::new(local_data_dir(app).map_err(SyncFailure::local)?);
+    let Some(local) = store.load_state().map_err(SyncFailure::local)? else {
         return Ok(Outcome::AlreadyCurrent);
     };
     let client = connect(app).await?;

@@ -703,7 +703,7 @@
   <meta name="description" content="Local-first password and recovery vault." />
 </svelte:head>
 
-<AppChrome syncStatusLabel={syncChrome?.label} syncTone={syncChrome?.tone ?? 'ok'} keepInTray={$settings.keepInTray} idleWarningSeconds={$unlockState.idleWarningSeconds} onStayUnlocked={unlockController.clearIdleWarning} preview={$vault.status.preview} recoveryRequestPending={$vault.status.unlocked && recoveryRequestPending($settingsState.recoveryReplacement)} onReviewRecoveryRequest={() => { settingsController.openRecoveryKitSettings(); navigate('settings') }} />
+<AppChrome syncStatusLabel={syncChrome?.label} syncTone={syncChrome?.tone ?? 'ok'} syncAction={syncChrome?.action ?? false} onOpenSync={() => { settingsController.openSyncSettings(); navigate('settings') }} keepInTray={$settings.keepInTray} idleWarningSeconds={$unlockState.idleWarningSeconds} onStayUnlocked={unlockController.clearIdleWarning} preview={$vault.status.preview} recoveryRequestPending={$vault.status.unlocked && recoveryRequestPending($settingsState.recoveryReplacement)} onReviewRecoveryRequest={() => { settingsController.openRecoveryKitSettings(); navigate('settings') }} />
 
 {#if $unlockState.isWorking && !$vault.status.unlocked}
   <main class="loading-screen state-panel" aria-live="polite">

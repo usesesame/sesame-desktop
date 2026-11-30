@@ -758,6 +758,7 @@ fn the_coordinator_view_reports_the_halt_without_the_service() {
         last_success_revision: None,
         consecutive_failures: 3,
         downloads_applied: 2,
+        trouble: None,
     };
     let view = coordinator_view(&status);
 
@@ -872,4 +873,29 @@ fn a_pending_join_is_reported_as_joining_before_history_is_read() {
     assert!(!view.enrolled);
     assert_eq!(view.vault_epoch, 4);
     assert_eq!(server.requests().len(), 1);
+}
+
+#[test]
+fn turning_sync_on_while_a_payment_is_due_names_the_payment_and_not_downloads() {
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let server = TestServer::start(|request| match request.path.as_str() {
+        "/v1/sync/state" => Reply::json(404, &json!({"error":{"code":"sync_vault_not_found"}})),
+        "/v1/sync/vault" => Reply::json(402, &json!({"error":{"code":"sync_payment_due"}})),
+        other => panic!("unexpected route {other}"),
+    });
+    let client = SyncClient::hosted_for_tests(&server.base(), "fictional-token", "unused");
+    let error = block_on(create_vault_in_state(
+        &vault.state,
+        &store,
+        &client,
+        "Fictional laptop",
+    ))
+    .map(|_| ())
+    .expect_err("a payment due stops the create");
+    assert_eq!(error, sesame_sync::wire::PAYMENT_DUE_CREATE);
+    assert!(!error.contains("download"));
+    assert!(error.contains("Sync plan page"));
+    assert!(store.load_state().expect("state").is_none());
 }

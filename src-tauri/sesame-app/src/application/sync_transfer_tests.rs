@@ -206,7 +206,7 @@ fn an_upload_on_a_locked_vault_sends_nothing_and_keeps_the_sync_state() {
     assert_eq!(
         block_on(upload_vault_in_state(&vault.state, &store, &client))
             .expect_err("a locked vault cannot upload"),
-        "Unlock Sesame before syncing."
+        crate::sync::failure::SyncFailure::locked()
     );
     assert_eq!(store.load_state().expect("state"), Some(state));
     assert!(
@@ -233,7 +233,7 @@ fn upload_against(
     vault: &TestVault,
     snapshot: Reply,
 ) -> (
-    Result<(), String>,
+    Result<(), crate::sync::failure::SyncFailure>,
     TestServer,
     SyncState,
     SyncStore,
@@ -272,7 +272,7 @@ fn a_vault_over_the_sync_limit_uploads_nothing_and_names_its_size() {
         upload_against(&vault, Reply::json(500, &json!({})));
 
     let refusal = result.expect_err("an oversized vault cannot upload");
-    let (vault_bytes, limit_bytes) = size_refusal(&refusal);
+    let (vault_bytes, limit_bytes) = size_refusal(&String::from(refusal.clone()));
     assert!(vault_bytes > limit_bytes);
     assert_eq!(limit_bytes, crate::sync::canonical::MAX_CIPHERTEXT_BYTES);
     assert!(!server
@@ -303,7 +303,7 @@ fn a_size_the_service_refuses_halts_with_this_vault_size() {
             upload_against(&vault, Reply::json(413, &json!({"error":{"code":code}})));
 
         let refusal = result.expect_err("the service refused the size");
-        let (vault_bytes, limit_bytes) = size_refusal(&refusal);
+        let (vault_bytes, limit_bytes) = size_refusal(&String::from(refusal.clone()));
         assert!(vault_bytes > 0, "{code}");
         assert!(
             vault_bytes < crate::sync::canonical::MAX_CIPHERTEXT_BYTES,
@@ -311,6 +311,52 @@ fn a_size_the_service_refuses_halts_with_this_vault_size() {
         );
         assert_eq!(limit_bytes, expected_limit, "{code}");
     }
+}
+
+#[test]
+fn an_upload_whose_answer_never_came_is_not_called_unreachable_and_keeps_the_pending_record() {
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let (result, server, _state, store, _scratch) = upload_against(&vault, Reply::disconnect());
+
+    let refusal = result.expect_err("no answer came back");
+    assert_eq!(
+        refusal,
+        crate::sync::failure::SyncFailure::Service(SyncError::NoAnswer)
+    );
+    let text = String::from(refusal);
+    assert!(text.starts_with("sync_no_answer:"), "{text}");
+    assert!(text.contains("may have taken"), "{text}");
+    assert!(!text.contains("could not reach"), "{text}");
+    assert_eq!(
+        server
+            .paths()
+            .iter()
+            .filter(|path| path.as_str() == "/v1/sync/snapshots")
+            .count(),
+        1
+    );
+    assert!(store
+        .load_state()
+        .expect("state")
+        .expect("saved")
+        .pending_upload
+        .is_some());
+}
+
+#[test]
+fn a_service_that_cannot_be_reached_before_the_upload_is_still_unreachable() {
+    let closed = crate::network::test_server::closed_port_base();
+    let client = SyncClient::for_tests(&closed, "fictional-token", "unused");
+    assert_eq!(
+        block_on(client.state()).map(|_| ()),
+        Err(SyncError::Unreachable)
+    );
+    let silent = TestServer::start(|_| Reply::disconnect());
+    let reader = SyncClient::for_tests(&silent.base(), "fictional-token", "unused");
+    assert_eq!(
+        block_on(reader.state()).map(|_| ()),
+        Err(SyncError::Unreachable)
+    );
 }
 
 #[test]
@@ -452,7 +498,10 @@ fn a_download_whose_payload_does_not_decrypt_leaves_the_vault_file_unchanged() {
             &effects,
         ))
         .expect_err("the payload must not decrypt"),
-        "The vault data could not be authenticated. Restore a known-good encrypted backup."
+        crate::sync::failure::SyncFailure::Local(
+            "The vault data could not be authenticated. Restore a known-good encrypted backup."
+                .into()
+        )
     );
     assert_eq!(
         std::fs::read(vault.path()).expect("vault bytes"),
@@ -642,7 +691,7 @@ fn leaving_a_vault_that_the_service_refuses_keeps_the_local_sync_state() {
             PASSWORD,
         ))
         .expect_err("the service refused the removal"),
-        "Sesame Sync could not complete that request."
+        sesame_sync::wire::SERVER_ERROR
     );
     assert_eq!(store.load_state().expect("state"), Some(state));
     assert_eq!(std::fs::read(vault.path()).expect("vault bytes"), before);
@@ -1158,13 +1207,21 @@ mod key_change_tests {
             SyncError::NotApproved,
             SyncError::NotActivated,
             SyncError::NotEntitled,
+            SyncError::PaymentDue,
             SyncError::NotFound,
             SyncError::StorageFull,
         ] {
             assert!(refused_before_commit(&refused), "{refused:?}");
         }
         for unknown in [
-            SyncError::Unavailable("offline".into()),
+            SyncError::SyncOff { hosted: true },
+            SyncError::CertificateUntrusted,
+            SyncError::ServerError,
+            SyncError::Unrecognized,
+            SyncError::SignatureRefused,
+            SyncError::Replayed,
+            SyncError::ServerFull { hosted: true },
+            SyncError::AccountSuspended { hosted: true },
             SyncError::Failed("timed out".into()),
             SyncError::Busy {
                 retry_after_secs: 5,
@@ -1175,6 +1232,7 @@ mod key_change_tests {
             SyncError::TooLarge,
             SyncError::LinkEnded,
             SyncError::Unreachable,
+            SyncError::NoAnswer,
         ] {
             assert!(!refused_before_commit(&unknown), "{unknown:?}");
         }
@@ -2599,7 +2657,10 @@ mod adoption_and_publish_tests {
     }
 
     impl TwoDevices {
-        fn run(&self, on_laptop: bool) -> Result<crate::sync::coordinator::Outcome, String> {
+        fn run(
+            &self,
+            on_laptop: bool,
+        ) -> Result<crate::sync::coordinator::Outcome, crate::sync::failure::SyncFailure> {
             let (vault, store, token) = if on_laptop {
                 (&self.laptop, &self.laptop_store, ACTING_TOKEN)
             } else {
@@ -2813,7 +2874,7 @@ mod adoption_and_publish_tests {
         assert!(coordinator.begin());
 
         let stopped = devices.run(true);
-        assert_eq!(stopped, Err("sync_locked".to_string()));
+        assert_eq!(stopped, Err(crate::sync::failure::SyncFailure::locked()));
         unlock_laptop(&coordinator);
         assert_eq!(
             stored_digest(),
@@ -2906,7 +2967,10 @@ mod adoption_and_publish_tests {
         });
 
         assert_eq!(devices.run(true), Ok(Outcome::Uploaded { revision: 2 }));
-        assert_eq!(devices.run(false), Err("sync_conflict:2".to_string()));
+        assert_eq!(
+            devices.run(false),
+            Err(crate::sync::failure::SyncFailure::conflict(2))
+        );
         assert_eq!(devices.uploads(), 2, "the conflicting side uploads nothing");
         assert_eq!(
             login_of(&devices.desktop).username,
@@ -2915,48 +2979,119 @@ mod adoption_and_publish_tests {
         );
     }
 
+    fn upload_a_snapshot_from_a_newer_sesame(devices: &TwoDevices) {
+        let identity = devices
+            .laptop_store
+            .this_identity()
+            .expect("laptop identity");
+        let local = devices
+            .laptop_store
+            .load_state()
+            .expect("state")
+            .expect("saved state");
+        let client = SyncClient::for_tests(&devices.server.base(), ACTING_TOKEN, &devices.instance);
+        let refreshed =
+            block_on(crate::application::sync::refresh(&client, &local)).expect("refreshed");
+        let plan = plan_header(
+            &identity.device_id,
+            &refreshed.update.list,
+            local.head.as_ref(),
+        )
+        .expect("plan");
+        let (key, mut document) = {
+            let session = devices.laptop.state.session.lock().expect("session lock");
+            let unlocked = session.as_ref().expect("unlocked");
+            (
+                unlocked.expose_vault_key(|key| Ok(*key)).expect("key"),
+                serde_json::to_value(&*unlocked.open_payload().expect("payload")).expect("json"),
+            )
+        };
+        document["fictionalFieldFromFormatTwelve"] = json!({"fictional": true});
+        let plaintext = serde_json::to_vec(&document).expect("bytes");
+        let blob =
+            crate::vault::crypto::encrypt_bytes(&key, &plaintext, &plan.aad()).expect("sealed");
+        let nonce = URL_SAFE_NO_PAD.decode(&blob.nonce).expect("nonce");
+        let ciphertext = URL_SAFE_NO_PAD
+            .decode(&blob.ciphertext)
+            .expect("ciphertext");
+        let header = build_header(&identity, &plan, &nonce, &ciphertext);
+        block_on(client.upload(&identity, &header, &ciphertext)).expect("accepted");
+    }
+
+    #[test]
+    fn a_snapshot_from_a_newer_sesame_stops_sync_and_leaves_this_vault_exactly_as_it_was() {
+        let devices = two_synced_devices();
+        upload_a_snapshot_from_a_newer_sesame(&devices);
+        let before = std::fs::read(devices.desktop.path()).expect("vault bytes");
+        let state_before = devices.desktop_store.load_state().expect("state");
+
+        let coordinator = crate::sync::coordinator::Coordinator::new();
+        assert!(coordinator.begin());
+        let failure = devices
+            .run(false)
+            .expect_err("the newer snapshot is refused");
+        assert_eq!(failure, crate::sync::failure::SyncFailure::newer_vault());
+        crate::application::sync_transfer::finish_run_in_state(
+            &devices.desktop.state,
+            Some(&devices.desktop_store),
+            &coordinator,
+            Err(failure),
+        );
+        let view = crate::application::sync::coordinator_view(&coordinator.status());
+        assert_eq!(view.phase, "halted");
+        assert_eq!(view.halt, "newer_vault");
+        assert!(
+            view.reason.contains("newer version of Sesame"),
+            "{}",
+            view.reason
+        );
+        assert!(
+            !coordinator.begin(),
+            "a newer vault is never retried on its own"
+        );
+        assert_eq!(
+            std::fs::read(devices.desktop.path()).expect("vault bytes"),
+            before
+        );
+        assert_eq!(
+            format!("{:?}", devices.desktop_store.load_state().expect("state")),
+            format!("{state_before:?}")
+        );
+        assert_eq!(vault_name_of(&devices.desktop), "Fictional vault");
+    }
+
     include!("sync_format_upgrade_tests.rs");
 }
 
 #[cfg(test)]
 mod coordinator_classification_tests {
     use super::*;
-    use crate::sync::coordinator::{Halt, Outcome};
+    use crate::application::sync::SyncFailure;
+    use crate::sync::coordinator::{Halt, Outcome, Trouble};
+
+    fn outcome_of(error: SyncError) -> Outcome {
+        classify_transfer_failure(&SyncFailure::Service(error))
+    }
 
     #[test]
     fn an_entitlement_code_halts_the_coordinator() {
-        let message = present(SyncError::NotEntitled);
         assert_eq!(
-            classify_transfer_failure(&message),
+            outcome_of(SyncError::NotEntitled),
             Outcome::Halt(Halt::NotEntitled)
         );
     }
 
     #[test]
-    fn the_word_subscription_in_a_message_no_longer_halts_anything() {
+    fn words_in_a_message_never_halt_anything() {
         for message in [
             "Your subscription has lapsed.",
-            "This account's Sesame subscription is not active.",
+            "sync_not_entitled:x",
             "subscription",
+            "This device is not approved to sync.",
         ] {
             assert_eq!(
-                classify_transfer_failure(message),
-                Outcome::Transient,
-                "{message}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_message_that_only_resembles_the_entitlement_code_does_not_halt() {
-        for message in [
-            "sync_not_entitled",
-            "x sync_not_entitled:",
-            "Sync_Not_Entitled:",
-        ] {
-            assert_eq!(
-                classify_transfer_failure(message),
-                Outcome::Transient,
+                classify_transfer_failure(&SyncFailure::local(message)),
+                Outcome::Transient(Trouble::Local),
                 "{message}"
             );
         }
@@ -2965,7 +3100,9 @@ mod coordinator_classification_tests {
     #[test]
     fn the_kill_switch_refusal_halts_as_incompatible_and_never_as_a_removed_device() {
         assert_eq!(
-            classify_transfer_failure(crate::sync::floor::REFUSAL),
+            classify_transfer_failure(&SyncFailure::from_floor(
+                crate::sync::floor::FloorRefusal::TooOld
+            )),
             Outcome::Halt(Halt::Incompatible)
         );
     }
@@ -2973,20 +3110,21 @@ mod coordinator_classification_tests {
     #[test]
     fn a_damaged_floor_file_halts_with_its_own_reason_and_not_as_an_old_version() {
         assert_eq!(
-            classify_transfer_failure(crate::sync::floor::DAMAGED_REFUSAL),
+            classify_transfer_failure(&SyncFailure::from_floor(
+                crate::sync::floor::FloorRefusal::Damaged
+            )),
             Outcome::Halt(Halt::FloorDamaged)
         );
     }
 
     #[test]
     fn a_device_that_has_not_taken_the_new_key_halts_with_its_own_reason_and_never_looks_offline() {
-        let message = "This device has not taken the new vault key yet. Open Sync and take it.";
         assert_eq!(
-            classify_transfer_failure(message),
+            classify_transfer_failure(&SyncFailure::not_activated()),
             Outcome::Halt(Halt::NeedsNewKey)
         );
         assert_eq!(
-            classify_transfer_failure(crate::application::sync::NOT_ACTIVATED),
+            outcome_of(SyncError::NotActivated),
             Outcome::Halt(Halt::NeedsNewKey)
         );
     }
@@ -2994,76 +3132,55 @@ mod coordinator_classification_tests {
     #[test]
     fn a_busy_or_rate_limited_service_waits_as_told_and_never_counts_as_a_failure() {
         assert_eq!(
-            classify_transfer_failure(&present(SyncError::Busy {
+            outcome_of(SyncError::Busy {
                 retry_after_secs: 7
-            })),
+            }),
             Outcome::Busy {
                 retry_after_secs: 7
             }
         );
         assert_eq!(
-            classify_transfer_failure(&present(SyncError::RateLimited {
+            outcome_of(SyncError::RateLimited {
                 retry_after_secs: 40
-            })),
+            }),
             Outcome::Busy {
                 retry_after_secs: 40
             }
         );
         assert_eq!(
-            classify_transfer_failure("sync_busy:999999:Sesame Sync is busy."),
+            outcome_of(SyncError::Busy {
+                retry_after_secs: 999_999
+            }),
             Outcome::Busy {
                 retry_after_secs: 300
             }
         );
         assert_eq!(
-            classify_transfer_failure("sync_busy:0:Sesame Sync is busy."),
+            outcome_of(SyncError::RateLimited {
+                retry_after_secs: 0
+            }),
             Outcome::Busy {
                 retry_after_secs: 1
             }
         );
-        for malformed in [
-            "sync_busy:",
-            "sync_busy:soon:Sesame Sync is busy.",
-            "sync_busy:-4:x",
-            "x sync_busy:5:y",
-        ] {
-            assert_eq!(
-                classify_transfer_failure(malformed),
-                Outcome::Transient,
-                "{malformed}"
-            );
-        }
     }
 
     #[test]
     fn a_vault_too_large_to_sync_halts_with_its_size_and_the_limit() {
         assert_eq!(
-            classify_transfer_failure(&crate::application::sync::too_large_message(
-                12_000_000, 10_485_760
-            )),
+            classify_transfer_failure(&SyncFailure::too_large(12_000_000, 10_485_760)),
             Outcome::Halt(Halt::TooLarge {
                 vault_bytes: 12_000_000,
                 limit_bytes: 10_485_760
             })
         );
         assert_eq!(
-            classify_transfer_failure(&present(SyncError::TooLarge)),
+            outcome_of(SyncError::TooLarge),
             Outcome::Halt(Halt::TooLarge {
                 vault_bytes: 0,
                 limit_bytes: crate::sync::canonical::MAX_CIPHERTEXT_BYTES
             })
         );
-        for malformed in [
-            "sync_too_large:",
-            "sync_too_large:big:10:x",
-            "sync_too_large:5",
-        ] {
-            assert_eq!(
-                classify_transfer_failure(malformed),
-                Outcome::Transient,
-                "{malformed}"
-            );
-        }
     }
 
     #[test]
@@ -3071,47 +3188,79 @@ mod coordinator_classification_tests {
         let message = present(SyncError::StorageFull);
         assert_eq!(message, crate::application::sync::STORAGE_FULL);
         assert!(!message.starts_with(crate::application::sync::TOO_LARGE_PREFIX));
-        assert!(!matches!(
-            classify_transfer_failure(&message),
-            Outcome::Halt(Halt::TooLarge { .. })
-        ));
+        assert_eq!(
+            outcome_of(SyncError::StorageFull),
+            Outcome::Halt(Halt::StorageFull)
+        );
     }
 
     #[test]
     fn an_ended_desktop_link_is_never_mistaken_for_a_removed_device() {
         assert_eq!(
-            classify_transfer_failure(&present(SyncError::LinkEnded)),
+            outcome_of(SyncError::LinkEnded),
             Outcome::Halt(Halt::LinkEnded)
         );
-        for message in [
-            "That saved login no longer exists.",
-            "The service no longer has this vault.",
+        assert_eq!(
+            outcome_of(SyncError::NotFound),
+            Outcome::Transient(Trouble::Unrecognized)
+        );
+        assert_eq!(
+            outcome_of(SyncError::Unreachable),
+            Outcome::Transient(Trouble::Unreachable)
+        );
+    }
+
+    #[test]
+    fn answers_that_need_a_person_are_never_retried_as_unreachable() {
+        for (status, code, halt) in [
+            (403, "sync_unavailable", Halt::SyncOff { hosted: true }),
+            (
+                423,
+                "account_suspended",
+                Halt::AccountSuspended { hosted: true },
+            ),
+            (507, "sync_server_full", Halt::ServerFull { hosted: true }),
+            (413, "sync_storage_limit_reached", Halt::StorageFull),
+            (401, "not_authenticated", Halt::LinkEnded),
+            (402, "sync_not_entitled", Halt::NotEntitled),
         ] {
-            assert_eq!(
-                classify_transfer_failure(message),
-                Outcome::Transient,
-                "{message}"
-            );
+            let body = serde_json::to_vec(&json!({"error":{"code":code}})).unwrap();
+            let error = sesame_sync::wire::classify(status, None, &body, true);
+            assert_eq!(outcome_of(error), Outcome::Halt(halt), "{status} {code}");
         }
         assert_eq!(
-            classify_transfer_failure(&present(SyncError::Unreachable)),
-            Outcome::Transient
+            classify_transfer_failure(&SyncFailure::from_capability(
+                crate::network::capabilities::CapabilityError::DesktopTooOld,
+                true
+            )),
+            Outcome::Halt(Halt::Incompatible)
         );
+    }
+
+    #[test]
+    fn an_answer_sesame_does_not_understand_is_retried_under_its_own_name() {
+        let body = serde_json::to_vec(&json!({"error":{"code":"fictional_new_code"}})).unwrap();
+        let error = sesame_sync::wire::classify(418, None, &body, true);
+        assert_eq!(outcome_of(error), Outcome::Transient(Trouble::Unrecognized));
     }
 
     #[test]
     fn other_terminal_answers_still_halt() {
         assert_eq!(
-            classify_transfer_failure("sync_conflict:7"),
+            classify_transfer_failure(&SyncFailure::conflict(7)),
             Outcome::Halt(Halt::Conflict { server_revision: 7 })
         );
         assert_eq!(
-            classify_transfer_failure("sync_locked"),
+            classify_transfer_failure(&SyncFailure::locked()),
             Outcome::Halt(Halt::Locked)
         );
         assert_eq!(
-            classify_transfer_failure("This device is not approved to sync."),
+            classify_transfer_failure(&SyncFailure::not_approved()),
             Outcome::Halt(Halt::Revoked)
+        );
+        assert_eq!(
+            classify_transfer_failure(&SyncFailure::Fork("x".into())),
+            Outcome::Halt(Halt::Fork)
         );
     }
 }

@@ -265,7 +265,7 @@ button.no-totp, .credential-button, .more-button {
    Layout: window chrome, brand marks, app shell (sidebar + workspace + topbar)
    ========================================================================= */
 .app-chrome { position: fixed; z-index: 100; top: 0; right: 0; left: 0; display: flex; height: 36px; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--chrome-border); color: var(--chrome-text); background: var(--chrome-bg); user-select: none; }
-.chrome-brand { display: flex; height: 100%; align-items: center; gap: 7px; padding-left: var(--space-3); font-size: var(--type-2); font-weight: var(--weight-bold); }
+.chrome-brand { display: flex; min-width: 0; height: 100%; align-items: center; gap: 7px; padding-left: var(--space-3); font-size: var(--type-2); font-weight: var(--weight-bold); }
 .chrome-drag-space { height: 100%; flex: 1; }
 /* A flex item between the two drag spaces, so it centres itself and stays out
    of the drag region rather than nested inside one. */
@@ -275,10 +275,12 @@ button.no-totp, .credential-button, .more-button {
 .chrome-mark { display: block; width: 17px; height: 17px; flex: none; }
 .chrome-separator { color: var(--chrome-separator); font-weight: var(--weight-regular); }
 .chrome-context { color: var(--chrome-sub); font-weight: var(--weight-regular); }
-.chrome-sync { display: inline-flex; align-items: center; gap: 7px; }
+.chrome-sync { display: inline-flex; min-width: 0; align-items: center; gap: 7px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chrome-sync-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--ok-text); }
 .chrome-sync-dot.busy { background: var(--chrome-sub); }
 .chrome-sync-dot.warn { background: var(--danger); }
+.chrome-sync-action { display: inline-flex; min-width: 0; max-width: 100%; align-items: center; gap: 7px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; border: 0; border-radius: var(--radius-sm); padding: 3px 6px; color: inherit; background: transparent; font: inherit; cursor: pointer; }
+.chrome-sync-action:hover { color: var(--chrome-text); background: var(--chrome-hover); }
 .window-controls { display: flex; height: 100%; }
 .window-control { display: grid; width: 46px; height: 100%; place-items: center; border: 0; color: var(--chrome-text); background: transparent; }
 .window-control:hover { background: var(--chrome-hover); }

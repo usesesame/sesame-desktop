@@ -32,6 +32,10 @@ pub fn write_service_connection(
     crate::vault::storage::atomic_replace(&path, &bytes)
 }
 
+pub fn service_connection_stored(app: &AppHandle) -> bool {
+    service_connection_path(app).is_ok_and(|path| path.exists())
+}
+
 pub fn read_service_connection(app: &AppHandle) -> VaultResult<ServiceConnectionFile> {
     read_service_connection_at(
         &service_connection_path(app)?,

@@ -10,6 +10,8 @@
   export let onReviewRecoveryRequest: () => void = () => {}
   export let syncStatusLabel: string | undefined = undefined
   export let syncTone: 'ok' | 'busy' | 'warn' = 'ok'
+  export let syncAction = false
+  export let onOpenSync: () => void = () => {}
 
   $: contextLabel = syncStatusLabel ?? (preview ? 'Preview mode' : 'Local vault')
 </script>
@@ -20,7 +22,13 @@
     <span>Sesame</span>
     <span class="chrome-separator">/</span>
     {#if syncStatusLabel}
-      <span class="chrome-context chrome-sync" role="status" aria-live="polite"><span class="chrome-sync-dot {syncTone}" aria-hidden="true"></span>{contextLabel}</span>
+      <span class="chrome-context chrome-sync" role="status" aria-live="polite">
+        {#if syncAction}
+          <button type="button" class="chrome-sync-action" aria-label={`${contextLabel}. Open Sync settings`} title="Open Sync settings" on:click={onOpenSync}><span class="chrome-sync-dot {syncTone}" aria-hidden="true"></span>{contextLabel}</button>
+        {:else}
+          <span class="chrome-sync-dot {syncTone}" aria-hidden="true"></span>{contextLabel}
+        {/if}
+      </span>
     {:else}
       <span class="chrome-context">{contextLabel}</span>
     {/if}

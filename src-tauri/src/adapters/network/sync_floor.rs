@@ -5,8 +5,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use super::account_service::read_limited;
 use super::ensure_crypto_provider;
 use super::public_updates::{candidate_trust, configured_endpoint};
-use crate::sync::floor::{floor_path, record_manifest_floor, require_allowed};
-use crate::vault::VaultResult;
+use crate::sync::floor::{check_allowed, floor_path, record_manifest_floor, FloorRefusal};
 
 const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -99,10 +98,10 @@ async fn refresh(data_dir: &Path) {
     let _ = record_manifest_floor(&floor_path(data_dir), &manifest, key, key_id, unix_now());
 }
 
-pub(crate) async fn require_sync_allowed(data_dir: &Path) -> VaultResult<()> {
+pub(crate) async fn require_sync_allowed(data_dir: &Path) -> Result<(), FloorRefusal> {
     refresh(data_dir).await;
     let can_fetch = configured_endpoint().is_ok() && candidate_trust().is_ok();
-    require_allowed(env!("CARGO_PKG_VERSION"), &floor_path(data_dir), can_fetch)
+    check_allowed(env!("CARGO_PKG_VERSION"), &floor_path(data_dir), can_fetch)
 }
 
 #[cfg(test)]

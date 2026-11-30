@@ -50,6 +50,8 @@ export interface SyncCoordinatorView {
   lastSuccessRevision: number
   consecutiveFailures: number
   downloadsApplied: number
+  trouble?: string
+  reason?: string
 }
 
 export interface SyncBackupView {
@@ -147,6 +149,26 @@ const CACHE_KEY = 'sesame-sync-cache-v1'
 const BACKGROUND_INTERVAL_MS = 5 * 60 * 1000
 const BACKOFF_FIRST_MS = 60 * 1000
 const BACKOFF_MAX_MS = 30 * 60 * 1000
+const RECHECK_MS = BACKOFF_MAX_MS
+const RECHECKABLE_HALTS = new Set([
+  'not_entitled',
+  'payment_due',
+  'incompatible',
+  'floor_damaged',
+  'link_ended',
+  'too_large',
+  'sync_off',
+  'account_suspended',
+  'storage_full',
+  'server_full',
+  'newer_vault',
+  'server_outdated',
+  'not_linked',
+])
+
+export function isRecheckableHalt(halt: string): boolean {
+  return RECHECKABLE_HALTS.has(halt)
+}
 
 export function autoSyncBackoffMs(failures: number): number {
   if (failures <= 0) return 0
@@ -176,10 +198,10 @@ function writeCache(enrolled: boolean, state: string) {
 
 const ENTITLEMENT_PREFIX = 'sync_not_entitled:'
 const BUSY_PREFIX = 'sync_busy:'
+const NO_ANSWER_PREFIX = 'sync_no_answer:'
 const TOO_LARGE_PREFIX = 'sync_too_large:'
 const MEBIBYTE = 1024 * 1024
 
-export const LINK_ENDED_TEXT = 'This desktop is no longer linked to your Sesame account. Link it again in Settings with a new one-time code. If Sync still does not resume, turn Sync off on this device and join again with a code from another device.'
 const TRASH_NOTE = 'Deleted items stay in the trash for 30 days and still count toward the vault\'s size.'
 
 function megabytes(bytes: number): string {
@@ -202,6 +224,7 @@ export function describeTooLarge(vaultBytes: number, limitBytes: number, stopped
 export function syncErrorText(error: unknown, fallback: string): string {
   const message = typeof error === 'string' ? error : fallback
   if (message.startsWith(ENTITLEMENT_PREFIX)) return message.slice(ENTITLEMENT_PREFIX.length)
+  if (message.startsWith(NO_ANSWER_PREFIX)) return message.slice(NO_ANSWER_PREFIX.length)
   if (message.startsWith(BUSY_PREFIX)) {
     const text = message.slice(BUSY_PREFIX.length).split(':').slice(1).join(':')
     return text || 'Sesame Sync is busy right now. Try again in a few seconds.'
@@ -223,14 +246,19 @@ export function describeCoordinatorState(state: {
   lastSuccessRevision: number
   vaultBytes?: number
   limitBytes?: number
+  trouble?: string
+  reason?: string
 }): string {
   if (state.phase === 'paused') return 'Sync is paused while the vault is locked.'
   if (state.phase === 'halted') {
+    if (state.reason) return state.reason
     switch (state.halt) {
       case 'revoked':
         return 'This device was removed from the vault. Turn Sync off here and join again with a code.'
       case 'not_entitled':
         return 'Your subscription does not cover Sesame Sync. You can still download and remove devices.'
+      case 'payment_due':
+        return 'Sesame Sync is paused because the last payment for your plan did not go through. Update your payment method on the Sync plan page of your Sesame account.'
       case 'incompatible':
         return 'Sesame Sync needs a newer version of this app.'
       case 'floor_damaged':
@@ -245,18 +273,18 @@ export function describeCoordinatorState(state: {
         return 'Unlock Sesame to keep syncing.'
       case 'too_large':
         return describeTooLarge(state.vaultBytes ?? 0, state.limitBytes ?? 0, true)
-      case 'link_ended':
-        return LINK_ENDED_TEXT
       default:
         return 'Sesame Sync stopped.'
     }
   }
   if (state.phase === 'gave_up') {
-    return 'Sesame could not reach your sync server after several tries. It tries again every 30 minutes, and Sync now tries right away.'
+    const reason = state.reason || 'Sesame could not sync.'
+    return `${reason} Sesame stopped after several tries. It tries again every 30 minutes, and Sync now tries right away.`
   }
   if (state.phase === 'busy') return 'Sesame Sync is busy right now. Sesame will try again shortly.'
   if (state.phase === 'retrying') {
-    return `Could not reach Sesame Sync. Trying again (${state.consecutiveFailures}).`
+    const reason = state.reason || 'Sesame could not sync.'
+    return `${reason} Sesame is trying again, attempt ${state.consecutiveFailures}.`
   }
   if (state.phase === 'working') return 'Syncing…'
   if (state.lastSuccessRevision > 0) return `Up to date at version ${state.lastSuccessRevision}.`
@@ -269,10 +297,39 @@ export function describeFloorCheck(state: string, floorCheckedAt: number): strin
   return `Sesame last checked the minimum Sync version on ${new Date(floorCheckedAt * 1000).toLocaleString()}.`
 }
 
-export function describeSyncForChrome(state: Pick<SyncControllerState, 'enrolled' | 'state' | 'activity' | 'alarm' | 'needsNewKey'>): { label: string; tone: SyncChromeTone } | undefined {
+const STOP_LABELS: Record<string, string> = {
+  conflict: 'Two devices changed this vault',
+  revoked: 'This device was removed',
+  not_entitled: 'Not included in your plan',
+  payment_due: 'Payment did not go through',
+  incompatible: 'Update Sesame to sync',
+  floor_damaged: 'Sync version file is damaged',
+  too_large: 'Vault too large to sync',
+  link_ended: 'Desktop is no longer linked',
+  sync_off: 'Sync is switched off',
+  account_suspended: 'Account suspended',
+  storage_full: 'No space left for this vault',
+  server_full: 'Sync server is full',
+  newer_vault: 'Cannot read this vault',
+  server_key_changed: 'Server key changed',
+  server_outdated: 'Sync server needs an update',
+  not_linked: 'Desktop is not linked',
+}
+
+export interface SyncChromeStatus {
+  label: string
+  tone: SyncChromeTone
+  action?: boolean
+}
+
+export function describeSyncForChrome(
+  state: Pick<SyncControllerState, 'enrolled' | 'state' | 'activity' | 'alarm' | 'needsNewKey'> & {
+    coordinator?: Pick<SyncCoordinatorView, 'phase' | 'halt' | 'trouble'>
+  },
+): SyncChromeStatus | undefined {
   if (!state.enrolled || state.state !== 'approved') return undefined
-  if (state.alarm) return { label: 'Synced vault · Devices disagree, sync paused', tone: 'warn' }
-  if (state.needsNewKey) return { label: 'Synced vault · Needs the new key', tone: 'warn' }
+  if (state.alarm) return { label: 'Synced vault · Devices disagree, sync paused', tone: 'warn', action: true }
+  if (state.needsNewKey) return { label: 'Synced vault · Needs the new key', tone: 'warn', action: true }
   switch (state.activity) {
     case 'pending':
       return { label: 'Synced vault · Changes not synced yet', tone: 'busy' }
@@ -281,11 +338,15 @@ export function describeSyncForChrome(state: Pick<SyncControllerState, 'enrolled
     case 'waiting':
       return { label: 'Synced vault · Server busy, will retry', tone: 'busy' }
     case 'offline':
-      return { label: 'Synced vault · Offline, will retry', tone: 'warn' }
+      return state.coordinator?.trouble && state.coordinator.trouble !== 'unreachable'
+        ? { label: 'Synced vault · Could not sync, will retry', tone: 'warn' }
+        : { label: 'Synced vault · Offline, will retry', tone: 'warn' }
     case 'failing':
       return { label: 'Synced vault · Could not sync, will retry', tone: 'warn' }
-    case 'attention':
-      return { label: 'Synced vault · Needs attention', tone: 'warn' }
+    case 'attention': {
+      const words = STOP_LABELS[state.coordinator?.halt ?? ''] ?? 'Needs attention'
+      return { label: `Synced vault · ${words}`, tone: 'warn', action: true }
+    }
     case 'synced':
       return { label: 'Synced vault · Up to date', tone: 'ok' }
     default:
@@ -422,6 +483,7 @@ export function createSyncController() {
   let lastAutoAttemptAt = 0
   let busyUntil = 0
   let generation = 0
+  let recheckOnStart = false
 
   function activityFor(status: SyncCoordinatorView): SyncActivity {
     switch (status.phase) {
@@ -659,7 +721,10 @@ export function createSyncController() {
       const runGeneration = generation
       const current = store.value()
       const sizeMayHaveChanged = vaultChangedSinceRun && current.coordinator.halt === 'too_large'
-      const halted = current.coordinator.phase === 'halted' && !sizeMayHaveChanged
+      const stoppedHere = current.coordinator.phase === 'halted' && !RECHECKABLE_HALTS.has(current.coordinator.halt)
+      const recheckDue = current.coordinator.phase === 'halted' && !stoppedHere && Date.now() - lastAutoAttemptAt >= RECHECK_MS
+      const recheck = (recheckOnStart && !stoppedHere) || recheckDue
+      const halted = current.coordinator.phase === 'halted' && !sizeMayHaveChanged && !recheck
       if (current.activity === 'syncing') {
         rerun = true
         return
@@ -672,9 +737,12 @@ export function createSyncController() {
       if (wait > 0 && Date.now() - lastAutoAttemptAt < wait) return
       lastAutoAttemptAt = Date.now()
       vaultChangedSinceRun = false
+      recheckOnStart = false
       store.patch({ activity: 'syncing' })
       try {
-        const status = await invoke<SyncCoordinatorView>('sync_now')
+        const status = recheck
+          ? await invoke<SyncCoordinatorView>('sync_now', { recheck: true })
+          : await invoke<SyncCoordinatorView>('sync_now')
         store.patch({ coordinator: status, activity: activityFor(status), lastSyncedAt: status.phase === 'idle' ? Date.now() : store.value().lastSyncedAt })
         noteCoordinator(status)
         scheduleAfterBusy(status, runGeneration)
@@ -703,6 +771,7 @@ export function createSyncController() {
     },
     startBackground() {
       const backgroundGeneration = ++generation
+      recheckOnStart = true
       void loadLocal().then(() => {
         if (backgroundGeneration === generation) void api.autoSync()
       })

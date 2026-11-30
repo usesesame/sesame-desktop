@@ -12,6 +12,7 @@ use crate::vault::types::{CustomServerPin, ServiceConnectionFile};
 use crate::vault::{VaultResult, SERVICE_CONNECTION_FORMAT_VERSION};
 
 const BOUND_TOKEN_PREFIX: &str = "sesame-server-token-v1\n";
+pub const NOT_LINKED: &str = "This desktop is not linked to a Sesame account or a Sync server. Link it in Settings, under Sync.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ServiceTarget {
@@ -116,11 +117,7 @@ pub fn read_service_connection_at(
     path: &std::path::Path,
     official_base_url: Option<&str>,
 ) -> VaultResult<ServiceConnectionFile> {
-    let bytes = crate::vault::util::require_file_with_limit(
-        path,
-        64 * 1024,
-        "No desktop account connection is stored on this device.",
-    )?;
+    let bytes = crate::vault::util::require_file_with_limit(path, 64 * 1024, NOT_LINKED)?;
     parse_service_connection(&bytes, official_base_url)
 }
 

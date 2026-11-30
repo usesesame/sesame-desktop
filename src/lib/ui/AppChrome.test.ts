@@ -27,6 +27,22 @@ test('a warning status gets the warning dot', () => {
   expect(document.querySelector('.chrome-sync-dot.warn')).toBeTruthy()
 })
 
+test('a stop the person must act on is a button that opens Sync settings', async () => {
+  const onOpenSync = vi.fn()
+  render(AppChrome, { syncStatusLabel: 'Synced vault · Two devices changed this vault', syncTone: 'warn', syncAction: true, onOpenSync })
+  const button = screen.getByRole('button', { name: 'Synced vault · Two devices changed this vault. Open Sync settings' })
+  expect(button.getAttribute('type')).toBe('button')
+  expect(button.querySelector('.chrome-sync-dot.warn')).toBeTruthy()
+  button.click()
+  expect(onOpenSync).toHaveBeenCalledTimes(1)
+  expect(screen.getByRole('status').textContent).toContain('Two devices changed this vault')
+})
+
+test('an ordinary status stays plain text with no button', () => {
+  render(AppChrome, { syncStatusLabel: 'Synced vault · Up to date', syncTone: 'ok' })
+  expect(screen.queryByRole('button', { name: /Open Sync settings/ })).toBeNull()
+})
+
 test('the sidebar footer follows the same vault label', () => {
   const props = { navigation: [], activeView: 'vault' as const, autoLockMinutes: 5, onNavigate: vi.fn(), onLock: vi.fn() }
   const { unmount } = render(Sidebar, { ...props })
