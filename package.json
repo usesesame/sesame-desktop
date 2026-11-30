@@ -55,6 +55,7 @@
     "desktop:host:test": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/test-extension-native-host.ps1",
     "desktop:host:test:linux": "node tools/test-extension-native-host.mjs",
     "desktop:host:pipe-test": "node tools/test-browser-host-pipe.mjs",
+    "desktop:webkit:build": "node tools/build-webkit-runtime.mjs",
     "desktop:linux:prerequisites": "node tools/check-linux-prerequisites.mjs",
     "desktop:linux:bundle-prerequisites": "node tools/check-linux-prerequisites.mjs --bundle",
     "desktop:linux:dev": "npm run desktop:linux:prerequisites && npm run tauri:dev:browser",

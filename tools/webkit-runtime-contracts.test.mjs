@@ -1,0 +1,85 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+
+import { containerArguments, readSource, tarballName, verifyTarball } from './build-webkit-runtime.mjs'
+
+const recipe = new URL('./webkit-runtime/', import.meta.url).pathname
+const read = (name) => readFileSync(join(recipe, name), 'utf8')
+
+test('the pinned source names a current release, both hashes and the upstream key', () => {
+  const source = readSource()
+  assert.equal(source.apiVersion, '4.1')
+  assert.equal(source.signingKeyFingerprint, '013A0127AC9C65B34FFA62526C1009B693975393')
+  assert.equal(tarballName(source), `webkitgtk-${source.version}.tar.xz`)
+  assert.ok(source.url.startsWith('https://webkitgtk.org/releases/'))
+  assert.equal(source.signatureUrl, `${source.url}.asc`)
+})
+
+test('a tarball that differs from the pinned hashes is refused', () => {
+  const source = readSource()
+  assert.throws(() => verifyTarball(Buffer.from('fictional tarball'), source), /does not match the pinned hashes/)
+})
+
+test('a source file with a loose pin is refused', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'sesame-webkit-source-'))
+  try {
+    const pinned = readSource()
+    const cases = [
+      [{ builderImage: 'ubuntu:24.04' }, /pinned by digest/],
+      [{ sha256: 'ABC' }, /SHA-256/],
+      [{ signingKeyFingerprint: '6C1009B693975393' }, /full key fingerprint/],
+      [{ aptSnapshot: 'latest' }, /UTC timestamp/],
+      [{ url: '' }, /needs url/],
+    ]
+    for (const [change, message] of cases) {
+      const file = join(folder, 'source.json')
+      writeFileSync(file, JSON.stringify({ ...pinned, ...change }))
+      assert.throws(() => readSource(file), message)
+    }
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
+test('the builder image matches the pinned digest', () => {
+  const source = readSource()
+  assert.match(read('Dockerfile'), new RegExp(`^FROM ${source.builderImage.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'))
+})
+
+test('the build checks the hash and the signature before it unpacks anything', () => {
+  const script = read('build-inside.sh')
+  const hash = script.indexOf('sha256sum --check --strict')
+  const signature = script.indexOf('VALIDSIG ${WEBKIT_KEY_FINGERPRINT}')
+  const unpack = script.indexOf('tar -xJf')
+  assert.ok(hash > 0 && signature > hash && unpack > signature)
+  assert.match(script, /^set -euo pipefail$/m)
+})
+
+test('the build keeps the Tauri interface and every engine default that Sesame relies on', () => {
+  const script = read('build-inside.sh')
+  assert.match(script, /-DUSE_GTK4=OFF/)
+  assert.match(script, /-DCMAKE_BUILD_TYPE=Release/)
+  for (const forbidden of ['ENABLE_JIT', 'ENABLE_BUBBLEWRAP_SANDBOX', 'ENABLE_WEBGL', 'USE_SKIA', 'ENABLE_MEDIA_SOURCE', 'ENABLE_MEDIA_STREAM', 'USE_SYSTEM_MALLOC']) {
+    assert.doesNotMatch(script, new RegExp(`-D${forbidden}=`), forbidden)
+  }
+})
+
+test('the container build has no network and no extra privileges', () => {
+  const source = readSource()
+  const args = containerArguments({ source, input: '/fictional/input', output: '/fictional/output', work: '/fictional/work', image: 'fictional-image' })
+  assert.deepEqual(args.slice(args.indexOf('--network'), args.indexOf('--network') + 2), ['--network', 'none'])
+  assert.ok(args.includes('no-new-privileges'))
+  assert.deepEqual(args.slice(args.indexOf('--cap-drop'), args.indexOf('--cap-drop') + 2), ['--cap-drop', 'ALL'])
+  assert.ok(args.includes('/fictional/input:/input:ro'))
+  assert.ok(args.includes('--detach'))
+  assert.ok(!args.includes('--rm'))
+})
+
+test('a rebuild reuses the unpacked source only for the same tarball', () => {
+  const script = read('build-inside.sh')
+  assert.match(script, /stamp="\$work\/source-\$\{WEBKIT_SHA256\}"/)
+  assert.ok(script.indexOf('if [ ! -f "$stamp" ]') < script.indexOf('tar -xJf'))
+})

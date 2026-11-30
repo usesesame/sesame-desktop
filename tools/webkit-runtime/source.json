@@ -1,0 +1,13 @@
+{
+  "name": "webkitgtk",
+  "version": "2.54.3",
+  "apiVersion": "4.1",
+  "url": "https://webkitgtk.org/releases/webkitgtk-2.54.3.tar.xz",
+  "signatureUrl": "https://webkitgtk.org/releases/webkitgtk-2.54.3.tar.xz.asc",
+  "sha256": "2779c1b46f88762e8400650271ba14452dc4e30b37059981552d8b562b7d0862",
+  "sha512": "92421344d97b6c6be6a69cb26863afa124b95b26b9787df3da5997fd5428b400c58fc9b5997c20b2949216d028a1be3b3cd7d4ca20e5bdf3fb6fa6b1ad6525d4",
+  "signingKeyFingerprint": "013A0127AC9C65B34FFA62526C1009B693975393",
+  "fixes": ["WSA-2026-0006", "WSA-2026-0007"],
+  "builderImage": "ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b",
+  "aptSnapshot": "20261128T000000Z"
+}
