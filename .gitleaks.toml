@@ -89,3 +89,14 @@ condition = "AND"
 regexTarget = "line"
 paths = ['''src-tauri/contracts/sync/v3/v3-fixture\.json$''']
 regexes = ['''"(signerKey|subjectSigningKey)": "[A-Za-z0-9_-]{43}"''']
+
+[[allowlists]]
+description = "Public fingerprint of the WebKitGTK release signing key"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+paths = [
+  '''tools/webkit-runtime/source\.json$''',
+  '''tools/webkit-runtime-contracts\.test\.mjs$''',
+]
+regexes = ['''013A0127AC9C65B34FFA62526C1009B693975393''']
