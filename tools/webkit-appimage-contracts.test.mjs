@@ -149,7 +149,10 @@ const jobOf = (body, name, next) => body.slice(body.indexOf(`\n  ${name}:\n`), n
 
 test('only main publishes the runtime, from a job that never runs the WebKitGTK build', () => {
   const producer = read('.github', 'workflows', 'webkit-runtime.yml')
-  assert.match(producer, /cancel-in-progress: false/)
+  assert.doesNotMatch(producer.slice(0, producer.indexOf('\njobs:')), /concurrency:/)
+  assert.match(jobOf(producer, 'build', 'publish'), /concurrency:\n\s+group: webkit-runtime-\$\{\{ needs\.key\.outputs\.key \}\}-\$\{\{ github\.ref \}\}\n\s+cancel-in-progress: false/)
+  assert.match(jobOf(producer, 'key', 'build'), /outputs:\n\s+key: \$\{\{ steps\.key\.outputs\.key \}\}/)
+  assert.match(jobOf(producer, 'key', 'build'), /key=webkit-runtime-\$\{\{ hashFiles\('tools\/webkit-runtime\/\*\*', 'tools\/build-webkit-runtime\.mjs'\) \}\}/)
   assert.match(producer, /pull_request:/)
   assert.match(producer, /push:\n\s+branches: \[main\]/)
   const build = jobOf(producer, 'build', 'publish')

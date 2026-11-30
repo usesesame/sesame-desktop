@@ -6,21 +6,35 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# A cold build takes hours, so a newer push waits for it instead of
-# cancelling it.
-concurrency:
-  group: webkit-runtime-${{ github.ref }}
-  cancel-in-progress: false
-
 permissions:
   contents: read
 
 jobs:
+  key:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Name the runtime after its recipe
+        id: key
+        run: echo "key=webkit-runtime-${{ hashFiles('tools/webkit-runtime/**', 'tools/build-webkit-runtime.mjs') }}" >> "$GITHUB_OUTPUT"
+
+  # A cold build takes hours. A second build of the same recipe waits for the
+  # first instead of cancelling it, and a different recipe builds alongside.
   build:
+    needs: key
+    concurrency:
+      group: webkit-runtime-${{ needs.key.outputs.key }}-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     outputs:
-      key: ${{ steps.key.outputs.key }}
+      key: ${{ needs.key.outputs.key }}
       packed: ${{ steps.pack.outputs.packed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,15 +45,11 @@ jobs:
         with:
           node-version-file: .node-version
 
-      - name: Name the runtime after its recipe
-        id: key
-        run: echo "key=webkit-runtime-${{ hashFiles('tools/webkit-runtime/**', 'tools/build-webkit-runtime.mjs') }}" >> "$GITHUB_OUTPUT"
-
       - name: Look for a published runtime
         id: published
         env:
           GH_TOKEN: ${{ github.token }}
-          KEY: ${{ steps.key.outputs.key }}
+          KEY: ${{ needs.key.outputs.key }}
         run: node tools/fetch-webkit-runtime.mjs --key "$KEY" --check
 
       # A pull request that changes the recipe keeps its build in its own
@@ -50,7 +60,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: webkit-runtime-output
-          key: ${{ steps.key.outputs.key }}
+          key: ${{ needs.key.outputs.key }}
           lookup-only: true
 
       - name: Make room for the WebKitGTK build
@@ -68,13 +78,13 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: webkit-runtime-output
-          key: ${{ steps.key.outputs.key }}
+          key: ${{ needs.key.outputs.key }}
 
       - name: Pack the runtime for publishing
         id: pack
         if: steps.published.outputs.found != 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
-          KEY: ${{ steps.key.outputs.key }}
+          KEY: ${{ needs.key.outputs.key }}
         run: |
           tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C webkit-runtime-output -cf - . | gzip -n > "$KEY.tar.gz"
           sha256sum "$KEY.tar.gz"
@@ -85,7 +95,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: webkit-runtime
-          path: ${{ steps.key.outputs.key }}.tar.gz
+          path: ${{ needs.key.outputs.key }}.tar.gz
           if-no-files-found: error
           retention-days: 7
 
