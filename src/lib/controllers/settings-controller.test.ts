@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ServiceConnectionStatus } from '../types'
 import { createAppStores } from '../stores/app-stores'
 import { createFeedbackController } from './feedback-controller'
@@ -27,6 +27,8 @@ const vaultApi = vi.hoisted(() => ({
   getDiagnosticStatus: vi.fn(),
   getScreenCaptureAllowed: vi.fn(),
   getServiceConnectionStatus: vi.fn(),
+  getServiceAccount: vi.fn(),
+  openSesamePage: vi.fn(),
   getVaultStatus: vi.fn(),
   getWebsiteIconCacheStatus: vi.fn(),
   getWebsiteIconsEnabled: vi.fn(),
@@ -87,6 +89,7 @@ beforeEach(() => {
   vaultApi.setTrayEnabled.mockResolvedValue(undefined)
   vaultApi.setNativeAutoLockMinutes.mockResolvedValue(undefined)
   vaultApi.setQuickAccessShortcut.mockResolvedValue(undefined)
+  vaultApi.checkDesktopUpdate.mockResolvedValue({ available: false, reached: true, supported: true, freshness: { state: 'confirmed', at: 1 } })
 })
 
 describe('website icon opt-in presence', () => {
@@ -630,25 +633,47 @@ describe('the first run Sync notice', () => {
 describe('the manual update check', () => {
   it('claims the latest version only when nothing contradicts it', async () => {
     const { controller, feedback } = harness()
-    vaultApi.checkDesktopUpdate.mockResolvedValue({ available: false })
+    vaultApi.checkDesktopUpdate.mockResolvedValue({ available: false, reached: true, supported: true, freshness: { state: 'confirmed', at: 1 } })
     await controller.checkForUpdate(true)
     expect(feedback.state.value().notice).toMatchObject({ title: 'No update available', message: 'You are running the latest version of Sesame.' })
   })
 
-  it('says it could not confirm updates when the freshness check is stale', async () => {
+  it('never claims the latest version when the check reached nothing', async () => {
+    for (const answer of [
+      { available: false, reached: false, supported: true, freshness: { state: 'confirmed', at: 1 }, problem: 'Sesame could not reach the signed update information. Check your connection and try again.' },
+      { available: false, reached: false, supported: true, problem: 'offline' },
+      { available: false, reached: false, supported: true },
+    ]) {
+      const { controller, feedback } = harness()
+      vaultApi.checkDesktopUpdate.mockResolvedValueOnce(answer)
+      await controller.checkForUpdate(true)
+      expect(feedback.state.value().notice?.message ?? '').not.toContain('latest version')
+      expect(feedback.state.value().errorMessage).toBe(answer.problem ?? 'Sesame could not reach the update information.')
+    }
+  })
+
+  it('reports a refused manifest even when the statement answered', async () => {
     const { controller, feedback } = harness()
-    vaultApi.checkDesktopUpdate.mockResolvedValue({ available: false, freshness: { state: 'unconfirmed' } })
+    vaultApi.checkDesktopUpdate.mockResolvedValueOnce({ available: false, reached: true, supported: true, freshness: { state: 'newer_exists', version: '0.7.1' }, problem: 'The update receipt did not verify.' })
     await controller.checkForUpdate(true)
-    const notice = feedback.state.value().notice
-    expect(notice?.title).toBe('Could not confirm updates')
-    expect(notice?.message).not.toContain('latest version')
+    expect(feedback.state.value().errorMessage).toBe('The update receipt did not verify.')
+    expect(controller.state.value().updateStatus?.freshness?.state).toBe('newer_exists')
+  })
+
+  it('says it could not reach the update information when the stored confirmation is stale', async () => {
+    const { controller, feedback } = harness()
+    vaultApi.checkDesktopUpdate.mockResolvedValue({ available: false, reached: false, supported: true, freshness: { state: 'unconfirmed' }, problem: 'offline' })
+    await controller.checkForUpdate(true)
+    expect(feedback.state.value().errorMessage).toBe('offline')
+    expect(feedback.state.value().notice?.message ?? '').not.toContain('latest version')
   })
 
   it('says a newer release exists when the update information is frozen', async () => {
     const { controller, feedback } = harness()
-    vaultApi.checkDesktopUpdate.mockResolvedValue({ available: false, freshness: { state: 'newer_exists', version: '0.4.9' } })
+    vaultApi.checkDesktopUpdate.mockResolvedValue({ available: false, reached: true, supported: true, freshness: { state: 'newer_exists', version: '0.4.9' } })
     await controller.checkForUpdate(true)
-    expect(feedback.state.value().notice?.title).toBe('A newer Sesame exists')
+    expect(feedback.state.value().notice).toBeNull()
+    expect(controller.state.value().updateStatus?.freshness?.state).toBe('newer_exists')
   })
 })
 
@@ -903,5 +928,326 @@ describe('unlock method changes ask for the master password', () => {
     expect(stores.vault.value().status.helloUnlockAvailable).toBe(true)
     expect(controller.state.value().helloWorking).toBe(false)
     expect(feedback.state.value().notice).toMatchObject({ title: 'Windows Hello unlock enabled' })
+  })
+})
+
+describe('automatic update checks', () => {
+  const DAY = 24 * 60 * 60 * 1000
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void
+    let reject!: (error: unknown) => void
+    const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no })
+    return { promise, resolve, reject }
+  }
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('checks once at start and once a day after that', async () => {
+    vi.useFakeTimers()
+    const { controller } = harness()
+    const stop = controller.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vaultApi.checkDesktopUpdate).toHaveBeenCalledTimes(1)
+    expect(controller.state.value().updateReachedAt).not.toBeNull()
+
+    await vi.advanceTimersByTimeAsync(DAY - 1000)
+    expect(vaultApi.checkDesktopUpdate).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(vaultApi.checkDesktopUpdate).toHaveBeenCalledTimes(2)
+    stop()
+    await vi.advanceTimersByTimeAsync(DAY)
+    expect(vaultApi.checkDesktopUpdate).toHaveBeenCalledTimes(2)
+  })
+
+  it('makes no request at start or later while the switch is off', async () => {
+    vi.useFakeTimers()
+    localStorage.setItem('sesame-update-checks', 'disabled')
+    const { controller } = harness()
+    const stop = controller.start()
+    await vi.advanceTimersByTimeAsync(3 * DAY)
+    expect(controller.state.value().updateChecksEnabled).toBe(false)
+    expect(vaultApi.checkDesktopUpdate).not.toHaveBeenCalled()
+    const timersWhenOff = vi.getTimerCount()
+    stop()
+
+    localStorage.setItem('sesame-update-checks', 'enabled')
+    const second = harness()
+    const stopSecond = second.controller.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.getTimerCount()).toBe(timersWhenOff + 1)
+    stopSecond()
+  })
+
+  it('turning the switch off stops the timer and turning it on checks right away', async () => {
+    vi.useFakeTimers()
+    const { controller } = harness()
+    const stop = controller.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vaultApi.checkDesktopUpdate).toHaveBeenCalledTimes(1)
+
+    controller.setUpdateChecks(false)
+    expect(localStorage.getItem('sesame-update-checks')).toBe('disabled')
+    await vi.advanceTimersByTimeAsync(2 * DAY)
+    expect(vaultApi.checkDesktopUpdate).toHaveBeenCalledTimes(1)
+
+    controller.setUpdateChecks(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(localStorage.getItem('sesame-update-checks')).toBe('enabled')
+    expect(vaultApi.checkDesktopUpdate).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(DAY)
+    expect(vaultApi.checkDesktopUpdate).toHaveBeenCalledTimes(3)
+    stop()
+  })
+
+  it('turning the switch off clears the timer and a stray tick does nothing', async () => {
+    vi.useFakeTimers()
+    const { controller } = harness()
+    const stop = controller.start()
+    await vi.advanceTimersByTimeAsync(0)
+    const timersWithChecks = vi.getTimerCount()
+    controller.setUpdateChecks(false)
+    expect(vi.getTimerCount()).toBe(timersWithChecks - 1)
+    await controller.checkForUpdate()
+    expect(vaultApi.checkDesktopUpdate).toHaveBeenCalledTimes(1)
+    stop()
+  })
+
+  it('retries a failed check within the hour', async () => {
+    vi.useFakeTimers()
+    vaultApi.checkDesktopUpdate.mockRejectedValueOnce(new Error('offline'))
+    const { controller } = harness()
+    const stop = controller.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vaultApi.checkDesktopUpdate).toHaveBeenCalledTimes(1)
+    expect(controller.state.value().updateReachedAt).toBeNull()
+    await vi.advanceTimersByTimeAsync(60 * 60 * 1000)
+    expect(vaultApi.checkDesktopUpdate).toHaveBeenCalledTimes(2)
+    expect(controller.state.value().updateReachedAt).not.toBeNull()
+    await vi.advanceTimersByTimeAsync(5 * 60 * 60 * 1000)
+    expect(vaultApi.checkDesktopUpdate).toHaveBeenCalledTimes(2)
+    stop()
+  })
+
+  it('counts the day on the wall clock, so time asleep still counts', async () => {
+    vi.useFakeTimers()
+    const { controller } = harness()
+    const stop = controller.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vaultApi.checkDesktopUpdate).toHaveBeenCalledTimes(1)
+    vi.setSystemTime(Date.now() + DAY + 1000)
+    await vi.advanceTimersByTimeAsync(60 * 60 * 1000)
+    expect(vaultApi.checkDesktopUpdate).toHaveBeenCalledTimes(2)
+    stop()
+  })
+
+  it('checks again when the clock was set back after a check', async () => {
+    vi.useFakeTimers()
+    const { controller } = harness()
+    const stop = controller.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vaultApi.checkDesktopUpdate).toHaveBeenCalledTimes(1)
+    vi.setSystemTime(Date.now() - 30 * DAY)
+    await vi.advanceTimersByTimeAsync(60 * 60 * 1000)
+    expect(vaultApi.checkDesktopUpdate).toHaveBeenCalledTimes(2)
+    stop()
+  })
+
+  it('makes a check the person starts wait for a running background check', async () => {
+    const { controller } = harness()
+    const pending = deferred<{ available: boolean; reached: boolean; supported: boolean }>()
+    vaultApi.checkDesktopUpdate.mockReturnValueOnce(pending.promise)
+    const background = controller.checkForUpdate()
+    const asked = controller.checkForUpdate(true)
+    await Promise.resolve()
+    expect(vaultApi.checkDesktopUpdate).toHaveBeenCalledTimes(1)
+    expect(controller.state.value().updateWorking).toBe(true)
+    pending.resolve({ available: false, reached: true, supported: true })
+    await background
+    await asked
+    expect(vaultApi.checkDesktopUpdate).toHaveBeenCalledTimes(2)
+    expect(controller.state.value().updateWorking).toBe(false)
+  })
+
+  it('drops a background result that arrives after the switch was turned off', async () => {
+    const { controller } = harness()
+    const pending = deferred<{ available: boolean; reached: boolean; supported: boolean; freshness?: { state: string; at?: number } }>()
+    vaultApi.checkDesktopUpdate.mockReturnValueOnce(pending.promise)
+    const running = controller.checkForUpdate()
+    controller.setUpdateChecks(false)
+    pending.resolve({ available: false, reached: true, supported: true, freshness: { state: 'confirmed', at: 1 } })
+    await running
+    expect(controller.state.value().updateReachedAt).toBeNull()
+  })
+
+  it('never starts a second background check while one is running', async () => {
+    const { controller } = harness()
+    const pending = deferred<{ available: boolean; reached: boolean; supported: boolean }>()
+    vaultApi.checkDesktopUpdate.mockReturnValueOnce(pending.promise)
+    const first = controller.checkForUpdate()
+    await controller.checkForUpdate()
+    expect(vaultApi.checkDesktopUpdate).toHaveBeenCalledTimes(1)
+    pending.resolve({ available: false, reached: true, supported: true })
+    await first
+    await controller.checkForUpdate()
+    expect(vaultApi.checkDesktopUpdate).toHaveBeenCalledTimes(2)
+  })
+
+  it('leaves an install alone', async () => {
+    const { controller } = harness()
+    controller.state.patch({ updateWorking: true, updateProgress: { downloadedBytes: 10, totalBytes: 100 } })
+    await controller.checkForUpdate()
+    expect(vaultApi.checkDesktopUpdate).not.toHaveBeenCalled()
+
+    controller.state.patch({ updateWorking: false, updateProgress: null })
+    const pending = deferred<{ available: boolean; reached: boolean; supported: boolean; version?: string }>()
+    vaultApi.checkDesktopUpdate.mockReturnValueOnce(pending.promise)
+    const running = controller.checkForUpdate()
+    controller.state.patch({ updateWorking: true, updateProgress: { downloadedBytes: 10, totalBytes: 100 }, updateStatus: { available: true, reached: true, supported: true, version: '0.7.1' } })
+    pending.resolve({ available: false, reached: true, supported: true })
+    await running
+    expect(controller.state.value()).toMatchObject({ updateWorking: true, updateProgress: { downloadedBytes: 10, totalBytes: 100 }, updateStatus: { available: true, reached: true, supported: true, version: '0.7.1' } })
+  })
+
+  it('keeps the last result and shows nothing when a background check fails', async () => {
+    const { controller, feedback } = harness()
+    vaultApi.checkDesktopUpdate.mockResolvedValueOnce({ available: false, reached: true, supported: true, freshness: { state: 'newer_exists', version: '0.7.1' } })
+    await controller.checkForUpdate()
+    const checkedAt = controller.state.value().updateReachedAt
+    vaultApi.checkDesktopUpdate.mockRejectedValueOnce(new Error('offline'))
+    await controller.checkForUpdate()
+    expect(controller.state.value().updateStatus).toEqual({ available: false, reached: true, supported: true, freshness: { state: 'newer_exists', version: '0.7.1' } })
+    expect(controller.state.value().updateReachedAt).toBe(checkedAt)
+    expect(feedback.state.value().errorMessage).toBe('')
+    expect(feedback.state.value().notice).toBeNull()
+  })
+
+  it('shows what the latest check says, because Rust remembers a newer version itself', async () => {
+    const { controller } = harness()
+    expect(controller.state.value().updateStatus).toBeNull()
+    vaultApi.checkDesktopUpdate.mockResolvedValueOnce({ available: false, reached: true, supported: true, freshness: { state: 'confirmed', at: 1 } })
+    await controller.checkForUpdate()
+    vaultApi.checkDesktopUpdate.mockResolvedValueOnce({ available: false, reached: false, supported: true, freshness: { state: 'newer_exists', version: '0.7.1' }, problem: 'offline' })
+    await controller.checkForUpdate()
+    expect(controller.state.value().updateStatus?.freshness?.state).toBe('newer_exists')
+    vaultApi.checkDesktopUpdate.mockResolvedValueOnce({ available: false, reached: false, supported: true, freshness: { state: 'confirmed', at: 1 }, problem: 'offline' })
+    await controller.checkForUpdate()
+    expect(controller.state.value().updateStatus?.reached).toBe(false)
+  })
+
+  it('says nothing about the latest version when a check the person starts finds a newer one', async () => {
+    const { controller, feedback } = harness()
+    vaultApi.checkDesktopUpdate.mockResolvedValueOnce({ available: false, reached: true, supported: true, freshness: { state: 'newer_exists', version: '0.7.1' } })
+    await controller.checkForUpdate(true)
+    expect(feedback.state.value().notice).toBeNull()
+    expect(feedback.state.value().errorMessage).toBe('')
+  })
+
+  it('shows what is stored when no check has reached anything yet', async () => {
+    const { controller, feedback } = harness()
+    vaultApi.checkDesktopUpdate.mockResolvedValueOnce({ available: false, reached: false, supported: true, freshness: { state: 'unconfirmed' }, problem: 'offline' })
+    await controller.checkForUpdate()
+    expect(controller.state.value().updateStatus?.freshness?.state).toBe('unconfirmed')
+    expect(controller.state.value().updateReachedAt).toBeNull()
+    expect(feedback.state.value().errorMessage).toBe('')
+  })
+
+  it('asks at most once an hour while every check fails', async () => {
+    vi.useFakeTimers()
+    vaultApi.checkDesktopUpdate.mockResolvedValue({ available: false, reached: false, supported: true, freshness: { state: 'unconfirmed' }, problem: 'offline' })
+    const { controller } = harness()
+    const stop = controller.start()
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(5 * 60 * 60 * 1000)
+    expect(vaultApi.checkDesktopUpdate).toHaveBeenCalledTimes(6)
+    stop()
+  })
+
+  it('checks again in the background when an install finds no update on offer', async () => {
+    const { controller, feedback } = harness()
+    vaultApi.downloadAndInstallDesktopUpdate.mockRejectedValueOnce(new Error('The update is no longer offered. Check again in a moment.'))
+    await controller.installUpdate()
+    await vi.waitFor(() => expect(vaultApi.checkDesktopUpdate).toHaveBeenCalledTimes(1))
+    expect(feedback.state.value().errorMessage).toBe('The update is no longer offered. Check again in a moment.')
+    expect(controller.state.value().updateWorking).toBe(false)
+  })
+
+  it('still reports a failed check the person started', async () => {
+    const { controller, feedback } = harness()
+    vaultApi.checkDesktopUpdate.mockRejectedValueOnce(new Error('This Sesame build cannot check for new versions.'))
+    await controller.checkForUpdate(true)
+    expect(feedback.state.value().errorMessage).toBe('This Sesame build cannot check for new versions.')
+    expect(controller.state.value().updateWorking).toBe(false)
+  })
+})
+
+describe('the linked account and its plan', () => {
+  const HOSTED = { state: 'connected', connected: true, online: true, syncAvailable: true, browserHelperAvailable: false, deviceName: 'Alex laptop' }
+  const OWN = { ...HOSTED, serverAddress: 'https://sync.example.test', serverName: 'Example server' }
+  const PAID = { email: 'alex@example.test', plan: { state: 'active', interval: 'monthly' } }
+
+  it('asks for the account only when linked to the Sesame account', async () => {
+    const { controller } = harness()
+    vaultApi.getServiceAccount.mockResolvedValue(PAID)
+    vaultApi.getServiceConnectionStatus.mockResolvedValueOnce(EMPTY_SERVICE)
+    await controller.refreshServiceConnection()
+    await Promise.resolve()
+    expect(vaultApi.getServiceAccount).not.toHaveBeenCalled()
+
+    vaultApi.getServiceConnectionStatus.mockResolvedValueOnce(OWN)
+    await controller.refreshServiceConnection()
+    await Promise.resolve()
+    expect(vaultApi.getServiceAccount).not.toHaveBeenCalled()
+    expect(controller.state.value().serviceAccount).toBeNull()
+
+    vaultApi.getServiceConnectionStatus.mockResolvedValueOnce(HOSTED)
+    await controller.refreshServiceConnection()
+    await vi.waitFor(() => expect(controller.state.value().serviceAccount).toEqual(PAID))
+  })
+
+  it('shows the plan as unavailable when the account read fails', async () => {
+    const { controller, feedback } = harness()
+    vaultApi.getServiceAccount.mockRejectedValue(new Error('offline'))
+    vaultApi.getServiceConnectionStatus.mockResolvedValueOnce(HOSTED)
+    await controller.refreshServiceConnection()
+    await vi.waitFor(() => expect(controller.state.value().serviceAccount).toEqual({ plan: { state: 'unavailable' } }))
+    expect(feedback.state.value().errorMessage).toBe('')
+  })
+
+  it('does not bring an old account back after a disconnect', async () => {
+    const { controller } = harness()
+    let answer!: (value: unknown) => void
+    vaultApi.getServiceAccount.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+    vaultApi.getServiceConnectionStatus.mockResolvedValueOnce(HOSTED)
+    await controller.refreshServiceConnection()
+    vaultApi.disconnectService.mockResolvedValue({ revokedOnServer: true })
+    await controller.unlinkService()
+    answer(PAID)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(controller.state.value().serviceAccount).toBeNull()
+  })
+
+  it('keeps the account and its plan when the disconnect fails', async () => {
+    const { controller } = harness()
+    vaultApi.getServiceAccount.mockResolvedValue(PAID)
+    vaultApi.getServiceConnectionStatus.mockResolvedValueOnce(HOSTED)
+    await controller.refreshServiceConnection()
+    await vi.waitFor(() => expect(controller.state.value().serviceAccount).toEqual(PAID))
+    vaultApi.disconnectService.mockRejectedValueOnce(new Error('The wallet is locked.'))
+    await controller.unlinkService()
+    expect(controller.state.value().serviceAccount).toEqual(PAID)
+  })
+
+  it('opens only the named account pages and reports a failure', async () => {
+    const { controller, feedback } = harness()
+    vaultApi.openSesamePage.mockResolvedValueOnce(undefined)
+    controller.openAccountPage('billing')
+    expect(vaultApi.openSesamePage).toHaveBeenCalledWith('billing')
+    vaultApi.openSesamePage.mockRejectedValueOnce(new Error('The Sesame website is not configured for this build.'))
+    controller.openAccountPage('account')
+    await vi.waitFor(() => expect(feedback.state.value().errorMessage).toBe('The Sesame website is not configured for this build.'))
   })
 })

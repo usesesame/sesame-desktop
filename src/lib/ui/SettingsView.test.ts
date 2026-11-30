@@ -5,6 +5,7 @@ import { platformCapabilities } from '../platform'
 import type { DesktopUpdateProgress, DesktopUpdateStatus, PlatformCapabilities } from '../types'
 import { SETTINGS_TABS } from '../settings-tabs'
 import SettingsView from './SettingsView.svelte'
+import { summarizeUpdates } from '../update-freshness-text'
 
 class ResizeObserverStub {
   observe() {}
@@ -65,49 +66,80 @@ function renderSettings(overrides: Record<string, unknown> = {}) {
     onRefreshBrowserIntegration: vi.fn(),
     onRepairBrowserIntegration: vi.fn(),
     onOpenWebsite: vi.fn(),
+    onSetUpdateChecks: vi.fn(),
+    onOpenAccountPage: vi.fn(),
     ...overrides,
   }
   render(SettingsView, { props } as never)
   return props
 }
 
-test('a platform without self-updates shows no update control and says how updates arrive', () => {
-  renderSettings({ tab: 'about' })
+function summary(status: DesktopUpdateStatus | null, selfUpdates: boolean, enabled = true) {
+  return summarizeUpdates({ status, enabled, selfUpdates, installed: '0.7.0' })
+}
+
+test('a platform without self-updates can check and says how to update', async () => {
+  const props = renderSettings({ tab: 'about', updateSummary: summary(null, false) })
 
   expect(screen.getByText(/Sesame does not update itself on this system/)).toBeTruthy()
-  expect(screen.queryByRole('button', { name: 'Check now' })).toBeNull()
-  expect(screen.queryByRole('button', { name: 'Install update' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Install and restart' })).toBeNull()
+  await fireEvent.click(screen.getByRole('button', { name: 'Check now' }))
+  expect(props.onCheckForUpdate).toHaveBeenCalledTimes(1)
+})
+
+test('a newer version on a platform without self-updates names it and offers no install', () => {
+  renderSettings({ tab: 'about', updateSummary: summary({ available: false, reached: true, supported: true, freshness: { state: 'newer_exists', version: '0.7.1' } }, false) })
+
+  expect(screen.getByText('Sesame 0.7.1 is available')).toBeTruthy()
+  expect(screen.getByText(/Update it the way you installed Sesame/)).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Install and restart' })).toBeNull()
 })
 
 test('a platform with self-updates can check the signed feed', async () => {
   platformCapabilities.set(linux({ desktopUpdates: true }))
-  const props = renderSettings({ tab: 'about', desktopUpdate: { available: false } satisfies DesktopUpdateStatus })
+  const props = renderSettings({ tab: 'about', updateSummary: summary({ available: false, reached: true, supported: true, freshness: { state: 'confirmed', at: 1_800_000_000 } }, true) })
 
-  const check = screen.getByRole('button', { name: 'Check now' })
-  expect(screen.queryByRole('button', { name: 'Install update' })).toBeNull()
-
-  await fireEvent.click(check)
+  expect(screen.getByText('Sesame 0.7.0 is up to date')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Install and restart' })).toBeNull()
+  await fireEvent.click(screen.getByRole('button', { name: 'Check now' }))
   expect(props.onCheckForUpdate).toHaveBeenCalledTimes(1)
 })
 
 test('an available update names the version and installs on request', async () => {
   platformCapabilities.set(linux({ desktopUpdates: true }))
-  const props = renderSettings({ tab: 'about', desktopUpdate: { available: true, version: '0.4.0' } })
+  const props = renderSettings({ tab: 'about', updateSummary: summary({ available: true, reached: true, supported: true, version: '0.7.1' }, true) })
 
-  expect(screen.getByText(/Version 0\.4\.0 is ready to install/)).toBeTruthy()
-
-  await fireEvent.click(screen.getByRole('button', { name: 'Install update' }))
+  expect(screen.getByText('Sesame 0.7.1 is ready to install')).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Install and restart' }))
   expect(props.onInstallUpdate).toHaveBeenCalledTimes(1)
 })
 
 test('an update in progress blocks a second request and reports the download', () => {
   platformCapabilities.set(linux({ desktopUpdates: true }))
   const progress: DesktopUpdateProgress = { downloadedBytes: 50, totalBytes: 100 }
-  renderSettings({ tab: 'about', desktopUpdate: { available: false }, updateWorking: true, updateProgress: progress })
+  renderSettings({ tab: 'about', updateSummary: summary({ available: true, reached: true, supported: true, version: '0.7.1' }, true), updateWorking: true, updateProgress: progress })
 
-  expect(screen.getByText(/Downloading verified update, 50% complete/)).toBeTruthy()
-  const checking = screen.getByRole('button', { name: 'Checking…' }) as HTMLButtonElement
-  expect(checking.disabled).toBe(true)
+  expect(screen.getByText(/Downloading the verified update, 50% complete/)).toBeTruthy()
+  const installing = screen.getByRole('button', { name: 'Installing…' }) as HTMLButtonElement
+  expect(installing.disabled).toBe(true)
+})
+
+test('the automatic check switch shows its state and flips it', async () => {
+  const props = renderSettings({ tab: 'about', updateChecksEnabled: false, updateSummary: summary(null, false, false) })
+
+  const toggle = screen.getByRole('switch', { name: 'Check for updates automatically' })
+  expect(toggle.getAttribute('aria-checked')).toBe('false')
+  await fireEvent.click(toggle)
+  expect(props.onSetUpdateChecks).toHaveBeenCalledWith(true)
+})
+
+test('About Sesame carries a dot only when asked to', () => {
+  renderSettings({ attention: ['about'] })
+  expect(screen.getByRole('tab', { name: 'About Sesame, needs attention' })).toBeTruthy()
+  cleanup()
+
+  renderSettings()
+  expect(screen.queryByText(/needs attention/)).toBeNull()
 })
 
 test('a Linux desktop that reports no screen lock source says the vault will not follow the screen lock', () => {
@@ -144,7 +176,7 @@ test.each([
   ['browser', ['Extension', 'Saving']],
   ['extras', ['Email aliases', 'Command line']],
   ['data', ['Your vault', 'Diagnostics']],
-  ['about', ['Version']],
+  ['about', ['Version', 'Sesame']],
 ])('the %s tab shows its own groups and no other tab\'s', (tab, headings) => {
   renderSettings({ tab })
 
@@ -193,11 +225,11 @@ test('each setting sits on its own tab', () => {
   renderSettings({ tab: 'account' })
   expect(screen.getAllByText('Pairing link or server address')).toHaveLength(1)
   expect(screen.queryByRole('heading', { name: 'Sesame Sync' })).toBeNull()
-  expect(screen.queryByText('Desktop updates')).toBeNull()
+  expect(screen.queryByText('Check for updates automatically')).toBeNull()
   cleanup()
 
   renderSettings({ tab: 'about' })
-  expect(screen.getAllByText('Desktop updates')).toHaveLength(1)
+  expect(screen.getAllByText('Check for updates automatically')).toHaveLength(1)
   expect(screen.queryByText('Theme')).toBeNull()
   expect(screen.queryByText('Pairing link or server address')).toBeNull()
 })
@@ -206,7 +238,7 @@ test('updates leave General for About Sesame', () => {
   platformCapabilities.set(linux({ desktopUpdates: true }))
   renderSettings({ tab: 'general' })
 
-  expect(screen.queryByText('Desktop updates')).toBeNull()
+  expect(screen.queryByText('Check for updates automatically')).toBeNull()
   expect(screen.queryByRole('button', { name: 'Check now' })).toBeNull()
 })
 
@@ -316,4 +348,67 @@ test('clicking a tab shows its panel', async () => {
   expect(screen.getByRole('tab', { name: 'Sync' }).getAttribute('aria-selected')).toBe('true')
   expect(screen.getByRole('heading', { name: 'Sesame Sync' })).toBeTruthy()
   expect(screen.queryByRole('heading', { name: 'Appearance' })).toBeNull()
+})
+
+const hosted = { state: 'connected' as const, connected: true, online: true, syncAvailable: true, browserHelperAvailable: false, deviceName: 'Alex laptop' }
+
+test('a linked account shows its email and its plan', () => {
+  platformCapabilities.set(linux({ accountLinking: true }))
+  renderSettings({ tab: 'account', serviceConnection: hosted, serviceAccount: { email: 'alex@example.test', plan: { state: 'active', interval: 'yearly', renewsAt: 1_827_828_000 } } })
+
+  expect(screen.getByText('alex@example.test')).toBeTruthy()
+  expect(screen.getByText('This desktop is linked as Alex laptop.')).toBeTruthy()
+  expect(groupHeadings()).toEqual(['Sesame account', 'Plan', 'Your own server'])
+  expect(screen.getByText('Sesame Sync, yearly')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Manage plan' })).toBeTruthy()
+})
+
+test('a failed payment shows the chip and one primary action that opens the payment page', async () => {
+  platformCapabilities.set(linux({ accountLinking: true }))
+  const props = renderSettings({ tab: 'account', serviceConnection: hosted, serviceAccount: { email: 'alex@example.test', plan: { state: 'payment_due', interval: 'monthly', graceEndsAt: Math.floor(Date.now() / 1000) + 86_400 } } })
+
+  expect(screen.getByText('Payment due')).toBeTruthy()
+  const pay = screen.getByRole('button', { name: 'Update payment' })
+  expect(pay.className).toContain('primary-button')
+  expect(document.querySelectorAll('.settings-panel .primary-button')).toHaveLength(1)
+  await fireEvent.click(pay)
+  expect(props.onOpenAccountPage).toHaveBeenCalledWith('billing')
+})
+
+test('a link to your own server shows no plan and no account email', () => {
+  platformCapabilities.set(linux({ accountLinking: true }))
+  renderSettings({ tab: 'account', serviceConnection: { ...hosted, serverAddress: 'https://sync.example.test', serverName: 'Example server' }, serviceAccount: { email: 'alex@example.test', plan: { state: 'active' } } })
+
+  expect(screen.queryByRole('heading', { name: 'Plan' })).toBeNull()
+  expect(screen.queryByText('alex@example.test')).toBeNull()
+})
+
+test('an account that is not linked shows no plan, and an old email never shows', () => {
+  platformCapabilities.set(linux({ accountLinking: true }))
+  renderSettings({ tab: 'account', serviceAccount: { email: 'alex@example.test', plan: { state: 'active' } } })
+
+  expect(screen.queryByRole('heading', { name: 'Plan' })).toBeNull()
+  expect(screen.queryByText('alex@example.test')).toBeNull()
+  expect(screen.getByText('Not linked')).toBeTruthy()
+  expect(screen.getAllByText('Sesame account')).toHaveLength(1)
+})
+
+test('Account carries a dot when asked to', () => {
+  renderSettings({ attention: ['account'] })
+  expect(screen.getByRole('tab', { name: 'Account, needs attention' })).toBeTruthy()
+  expect(screen.getByRole('tab', { name: 'About Sesame' })).toBeTruthy()
+})
+
+test('About Sesame links to the release notes when an update waits, and to the source', async () => {
+  const props = renderSettings({ tab: 'about', updateSummary: summary({ available: false, reached: true, supported: true, freshness: { state: 'newer_exists', version: '0.7.1' } }, false) })
+
+  await fireEvent.click(screen.getByRole('button', { name: /What’s new/ }))
+  expect(props.onOpenAccountPage).toHaveBeenCalledWith('releases')
+  await fireEvent.click(screen.getByRole('button', { name: /Source/ }))
+  expect(props.onOpenAccountPage).toHaveBeenCalledWith('source')
+  cleanup()
+
+  renderSettings({ tab: 'about', updateSummary: summary({ available: false, reached: true, supported: true, freshness: { state: 'confirmed', at: 1_800_000_000 } }, false) })
+  expect(screen.queryByRole('button', { name: /What’s new/ })).toBeNull()
+  expect(screen.getByText(/^The newest release was confirmed on /)).toBeTruthy()
 })

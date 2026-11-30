@@ -110,6 +110,8 @@ test('a desktop that is not linked sees the link step first and nothing to start
   expect(text(link)).toContain('Link it to your Sesame account, or pair it with your own server.')
   expect(text(link)).toContain('one-time code from usesesame.app/account')
   expect(within(link).getByLabelText('One-time desktop code')).toBeTruthy()
+  expect(within(link).getByText('Sesame account', { selector: 'strong' })).toBeTruthy()
+  expect(within(link).queryByText('Not linked')).toBeNull()
   expect(within(link).getByLabelText('Pairing link or server address')).toBeTruthy()
   expect(text(link)).not.toContain('Done')
 

@@ -133,6 +133,59 @@ pub fn open_external_url(
         .map_err(|_| "Sesame could not open that website.".to_string())
 }
 
+const ACCOUNT_PAGES: [(&str, &str); 2] = [("account", "/account"), ("billing", "/account/billing")];
+
+fn sesame_page_url(page: &str, configured_origin: Option<&str>) -> Option<url::Url> {
+    let path = ACCOUNT_PAGES
+        .iter()
+        .find(|(name, _)| *name == page)
+        .map(|(_, path)| *path)?;
+    let origin = allowed_external_url(configured_origin?).ok()?;
+    if origin.scheme() != "https" {
+        return None;
+    }
+    let link = origin.join(path).ok()?;
+    (link.origin() == origin.origin()
+        && link.path() == path
+        && link.query().is_none()
+        && link.fragment().is_none())
+    .then_some(link)
+}
+
+const PROJECT_PAGES: [(&str, &str); 2] = [
+    (
+        "releases",
+        "https://github.com/usesesame/sesame-desktop/releases",
+    ),
+    ("source", "https://github.com/usesesame/sesame-desktop"),
+];
+
+fn project_page_url(page: &str) -> Option<url::Url> {
+    PROJECT_PAGES
+        .iter()
+        .find(|(name, _)| *name == page)
+        .and_then(|(_, link)| url::Url::parse(link).ok())
+}
+
+fn require_main_window(label: &str) -> VaultResult<()> {
+    if label == "main" {
+        Ok(())
+    } else {
+        Err("This window cannot open external websites.".into())
+    }
+}
+
+#[tauri::command]
+pub fn open_sesame_page(app: AppHandle, window: WebviewWindow, page: String) -> VaultResult<()> {
+    require_main_window(window.label())?;
+    let link = project_page_url(&page)
+        .or_else(|| sesame_page_url(&page, option_env!("VITE_SESAME_SITE_ORIGIN")))
+        .ok_or("The Sesame website is not configured for this build.")?;
+    app.opener()
+        .open_url(link.as_str(), None::<&str>)
+        .map_err(|_| "Sesame could not open that website.".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,6 +214,64 @@ mod tests {
         );
         for code in ["", "SD 7K2MQ", "SD-7K2MQ&appVersion=1", &"A".repeat(65)] {
             assert_eq!(support_link_for(code, Some(SITE)), None, "{code}");
+        }
+    }
+
+    #[test]
+    fn only_the_fixed_account_pages_open_and_only_on_the_configured_site() {
+        assert_eq!(
+            sesame_page_url("account", Some(SITE)).map(String::from),
+            Some("https://site.example.test/account".to_string())
+        );
+        assert_eq!(
+            sesame_page_url("billing", Some(SITE)).map(String::from),
+            Some("https://site.example.test/account/billing".to_string())
+        );
+        for page in [
+            "",
+            "Account",
+            "billing ",
+            "../admin",
+            "https://elsewhere.example.test",
+            "support",
+        ] {
+            assert_eq!(sesame_page_url(page, Some(SITE)), None, "{page:?}");
+        }
+        assert_eq!(sesame_page_url("account", None), None);
+        assert_eq!(
+            sesame_page_url("account", Some("http://site.example.test")),
+            None
+        );
+        assert_eq!(
+            sesame_page_url("account", Some("https://user:secret@site.example.test")),
+            None
+        );
+        assert_eq!(
+            sesame_page_url("billing", Some("https://site.example.test/base/")).map(String::from),
+            Some("https://site.example.test/account/billing".to_string())
+        );
+    }
+
+    #[test]
+    fn the_project_pages_are_fixed_addresses() {
+        assert_eq!(
+            project_page_url("releases").map(String::from).as_deref(),
+            Some("https://github.com/usesesame/sesame-desktop/releases")
+        );
+        assert_eq!(
+            project_page_url("source").map(String::from).as_deref(),
+            Some("https://github.com/usesesame/sesame-desktop")
+        );
+        for page in ["", "Releases", "account", "https://github.com/elsewhere"] {
+            assert_eq!(project_page_url(page), None, "{page:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_main_window_opens_a_page() {
+        assert!(require_main_window("main").is_ok());
+        for label in ["quick-access", "Main", "", "main "] {
+            assert!(require_main_window(label).is_err(), "{label:?}");
         }
     }
 }

@@ -211,12 +211,20 @@ jobs:
           SESAME_UPDATER_PUBLIC_KEY: ${{ vars.SESAME_UPDATER_PUBLIC_KEY }}
           SESAME_RELEASE_CANDIDATE_PUBLIC_KEY: ${{ vars.SESAME_RELEASE_CANDIDATE_PUBLIC_KEY }}
           SESAME_RELEASE_CANDIDATE_KEY_ID: ${{ vars.SESAME_RELEASE_CANDIDATE_KEY_ID }}
+          SESAME_UPDATE_FRESHNESS_PUBLIC_KEY: ${{ vars.SESAME_UPDATE_FRESHNESS_PUBLIC_KEY }}
+          SESAME_UPDATE_FRESHNESS_KEY_ID: ${{ vars.SESAME_UPDATE_FRESHNESS_KEY_ID }}
         run: |
-          $required = 'SESAME_UPDATER_PUBLIC_KEY', 'SESAME_RELEASE_CANDIDATE_PUBLIC_KEY', 'SESAME_RELEASE_CANDIDATE_KEY_ID', 'SESAME_UPDATE_MANIFEST_URL'
+          $required = 'SESAME_UPDATER_PUBLIC_KEY', 'SESAME_RELEASE_CANDIDATE_PUBLIC_KEY', 'SESAME_RELEASE_CANDIDATE_KEY_ID', 'SESAME_UPDATE_MANIFEST_URL', 'SESAME_UPDATE_FRESHNESS_URL', 'SESAME_UPDATE_FRESHNESS_PUBLIC_KEY', 'SESAME_UPDATE_FRESHNESS_KEY_ID'
           foreach ($name in $required) {
             if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
               throw "$name is empty. The build would ship without a working updater."
             }
+          }
+          if ($env:SESAME_UPDATE_FRESHNESS_PUBLIC_KEY -cnotmatch '^[A-Za-z0-9_-]{43}$') {
+            throw "SESAME_UPDATE_FRESHNESS_PUBLIC_KEY is not a 32-byte base64url key."
+          }
+          if ($env:SESAME_UPDATE_FRESHNESS_KEY_ID -cnotmatch '^[A-Za-z0-9._-]{1,64}$') {
+            throw "SESAME_UPDATE_FRESHNESS_KEY_ID is not a valid key id."
           }
 
       - name: Build the immutable unsigned Windows installer

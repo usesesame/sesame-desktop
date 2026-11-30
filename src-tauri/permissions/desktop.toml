@@ -148,12 +148,13 @@ commands.allow = [
   "inspect_custom_server",
   "link_custom_server",
   "get_service_connection_status",
+  "get_service_account",
   "disconnect_service",
 ]
 
 [[permission]]
 identifier = "desktop-updater"
-description = "Deliberate public update checks and installation for the main window."
+description = "Public update checks and installation for the main window."
 commands.allow = [
   "check_desktop_update",
   "download_and_install_desktop_update",
@@ -177,7 +178,7 @@ commands.allow = [
 [[permission]]
 identifier = "external-navigation"
 description = "Rust-policy-checked external navigation for the main window."
-commands.allow = ["open_external_url"]
+commands.allow = ["open_external_url", "open_sesame_page"]
 
 [[permission]]
 identifier = "browser-approval"

@@ -13,6 +13,7 @@ const KEYS = {
   panelWidths: 'sesame-panel-widths',
   sortMode: 'sesame-sort-mode',
   quickAccessShortcut: 'sesame-quick-access-shortcut',
+  updateChecks: 'sesame-update-checks',
 } as const
 
 export const DEFAULT_QUICK_ACCESS_SHORTCUT = 'Ctrl+Alt+S'
@@ -179,4 +180,12 @@ export function storePanelWidths(widths: PanelWidths): void {
   write(KEYS.panelWidths, JSON.stringify({
     list: validWidth(widths.list, PANEL_WIDTH_LIMITS.list),
   }))
+}
+
+export function readUpdateChecks(): boolean {
+  return read(KEYS.updateChecks) !== 'disabled'
+}
+
+export function storeUpdateChecks(enabled: boolean): void {
+  write(KEYS.updateChecks, enabled ? 'enabled' : 'disabled')
 }

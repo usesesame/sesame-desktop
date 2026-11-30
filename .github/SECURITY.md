@@ -114,6 +114,15 @@ good-faith report that turns out to be out of scope is not held against you.
   PINs offline. Each extra PIN digit makes that search ten times longer.
 - A lost recovery kit cannot be recovered. A new one can only be issued with
   the master password after a 72-hour wait.
+- Sesame asks GitHub for the signed freshness statement when it starts, once
+  a day, and once an hour after a check that could not reach it, and Windows
+  also asks for the update manifest. GitHub sees the
+  IP address and the time of each check. The switch "Check for updates
+  automatically" in Settings, About Sesame stops these checks.
+- A desktop linked to a Sesame account asks the hosted service for the
+  account email and the Sync plan when it starts and each time Settings opens.
+  The request carries the desktop link token and nothing from the vault. A
+  desktop linked to your own server does not make it.
 - Sync is off until a person turns it on in Settings. The screen says that no
   independent review has happened. A service that refuses to answer, and a
   vault with a single device, are outside what Sync claims to prevent.

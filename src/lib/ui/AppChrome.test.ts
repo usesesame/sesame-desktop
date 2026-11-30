@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { cleanup, render, screen } from '@testing-library/svelte'
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
 import AppChrome from './AppChrome.svelte'
 import Sidebar from './Sidebar.svelte'
@@ -50,4 +50,26 @@ test('the sidebar footer follows the same vault label', () => {
   unmount()
   render(Sidebar, { ...props, vaultLabel: 'Synced vault' })
   expect(screen.getByText('Synced vault')).toBeTruthy()
+})
+
+test('the sidebar footer names the update state and opens About Sesame', async () => {
+  const onOpenAbout = vi.fn()
+  const props = { navigation: [], activeView: 'vault' as const, autoLockMinutes: 5, onNavigate: vi.fn(), onLock: vi.fn(), onOpenAbout }
+  const { unmount } = render(Sidebar, { ...props, updateFooter: 'Update available', updateAttention: true })
+  await fireEvent.click(screen.getByRole('button', { name: 'Update available' }))
+  expect(onOpenAbout).toHaveBeenCalledTimes(1)
+  unmount()
+  render(Sidebar, { ...props })
+  expect(screen.queryByRole('button', { name: /Update|Up to date|Could not check/ })).toBeNull()
+})
+
+test('the Settings icon says it needs attention and shows a dot in the narrow rail', () => {
+  const props = { navigation: [{ label: '', items: [{ id: 'settings' as const, label: 'Settings', icon: 'settings' }] }], activeView: 'vault' as const, autoLockMinutes: 5, onNavigate: vi.fn(), onLock: vi.fn() }
+  const { unmount } = render(Sidebar, { ...props, attentionViews: ['settings'] })
+  expect(screen.getByRole('button', { name: 'Settings, needs attention' })).toBeTruthy()
+  expect(document.querySelector('.nav-attention')).not.toBeNull()
+  unmount()
+  render(Sidebar, { ...props })
+  expect(screen.getByRole('button', { name: 'Settings' })).toBeTruthy()
+  expect(document.querySelector('.nav-attention')).toBeNull()
 })

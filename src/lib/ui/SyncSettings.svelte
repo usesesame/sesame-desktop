@@ -47,7 +47,7 @@
       onCheckAgain={() => void askForOffer(offerFor)}
     >
       <div class="settings-list sync-step-links">
-        <AccountConnectionSetting connection={serviceConnection} working={serviceWorking} available={serviceConnectionAvailable} onConnect={onLinkService} onDisconnect={onDisconnectService} onRefresh={onRefreshService} />
+        <AccountConnectionSetting unlinkedTitle="Sesame account" connection={serviceConnection} working={serviceWorking} available={serviceConnectionAvailable} onConnect={onLinkService} onDisconnect={onDisconnectService} onRefresh={onRefreshService} />
         <h4 class="sync-step-option">Your own server</h4>
         <CustomServerSetting connection={serviceConnection} working={serviceWorking} available={serviceConnectionAvailable} onInspect={onInspectServer} onConnect={onConnectServer} onDisconnect={onDisconnectService} onRefresh={onRefreshService} />
       </div>

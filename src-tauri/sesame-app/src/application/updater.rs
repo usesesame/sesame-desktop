@@ -100,7 +100,7 @@ pub fn update_status(checked: Option<UpdateRelease>) -> UpdateStatus {
 }
 
 pub fn require_available_update<T>(checked: Option<T>) -> VaultResult<T> {
-    checked.ok_or_else(|| "Sesame is already up to date.".to_string())
+    checked.ok_or_else(|| "The update is no longer offered. Check again in a moment.".to_string())
 }
 
 pub fn verify_artifact_digest(digest: &str, artifact: &ReceiptArtifact) -> VaultResult<()> {

@@ -10,6 +10,8 @@
   export let onConnect: (code: string) => void
   export let onDisconnect: () => void
   export let onRefresh: () => void
+  export let email: string | null = null
+  export let unlinkedTitle = 'Not linked'
 
   let desktopCode = ''
 
@@ -19,8 +21,9 @@
     onConnect(code)
   }
 
+  $: accountLine = connection.connected ? (email ? vaultText(email) : 'Linked') : unlinkedTitle
   $: description = connection.state === 'connected'
-    ? `Connected as ${vaultText(connection.deviceName) || 'this desktop'}.`
+    ? `This desktop is linked as ${vaultText(connection.deviceName) || 'this desktop'}.`
     : connection.state === 'suspended'
       ? 'This account is suspended. The local vault still works, and the link will resume when access is restored.'
       : connection.state === 'expired'
@@ -46,7 +49,7 @@
 
 <article class="settings-service-row">
   <div class="setting-copy">
-    <strong>Sesame account</strong>
+    <strong>{accountLine}</strong>
     <p>
       {#if !available}
         Account linking is available in the installed desktop app.

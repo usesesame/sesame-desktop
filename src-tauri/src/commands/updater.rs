@@ -1,7 +1,7 @@
 use crate::application::updater::{
     download_failure_message as describe_download_failure, require_available_update, update_status,
-    updater_trust, verify_artifact_digest, verify_update_manifest, DownloadFailureKind,
-    ReceiptArtifact, SizeRefusal, UpdateRelease,
+    updater_platform_for, updater_trust, verify_artifact_digest, verify_update_manifest,
+    DownloadFailureKind, ReceiptArtifact, SizeRefusal, UpdateRelease,
 };
 use crate::vault::VaultResult;
 use sha2::{Digest, Sha256};
@@ -18,6 +18,9 @@ pub struct DesktopUpdateStatus {
     pub version: Option<String>,
     pub body: Option<String>,
     pub freshness: Option<crate::adapters::network::update_freshness::UpdateFreshness>,
+    pub reached: bool,
+    pub problem: Option<String>,
+    pub supported: bool,
 }
 
 #[derive(Clone, serde::Serialize, ts_rs::TS)]
@@ -156,20 +159,119 @@ async fn check(app: &AppHandle) -> VaultResult<Option<VerifiedDesktopUpdate>> {
         .transpose()
 }
 
+const CANNOT_CHECK: &str = "This Sesame build cannot confirm whether it is up to date.";
+
+fn reads_update_manifest(os: &str) -> bool {
+    updater_platform_for(os).is_ok()
+}
+
+struct FetchedRelease {
+    version: String,
+    body: Option<String>,
+    raw_json: serde_json::Value,
+    signature: String,
+}
+
+enum ManifestCheck {
+    Skipped,
+    NoUpdate,
+    Verified(UpdateRelease),
+    Unreachable(String),
+    Refused(String),
+}
+
+fn classify_manifest(
+    fetched: VaultResult<Option<FetchedRelease>>,
+    verify: impl FnOnce(&FetchedRelease) -> VaultResult<()>,
+) -> ManifestCheck {
+    match fetched {
+        Err(error) => ManifestCheck::Unreachable(error),
+        Ok(None) => ManifestCheck::NoUpdate,
+        Ok(Some(release)) => match verify(&release) {
+            Err(refusal) => ManifestCheck::Refused(refusal),
+            Ok(()) => ManifestCheck::Verified(UpdateRelease {
+                version: release.version,
+                body: release.body,
+            }),
+        },
+    }
+}
+
 #[tauri::command]
 pub async fn check_desktop_update(app: AppHandle) -> VaultResult<DesktopUpdateStatus> {
-    let status = update_status(check(&app).await?.map(|update| UpdateRelease {
-        version: update.update.version,
-        body: update.update.body,
-    }));
+    let manifest = if reads_update_manifest(std::env::consts::OS) {
+        match updater_trust() {
+            Err(error) => ManifestCheck::Unreachable(error),
+            Ok(trust) => {
+                let fetched = crate::adapters::network::public_updates::check(&app)
+                    .await
+                    .map(|update| {
+                        update.map(|update| FetchedRelease {
+                            version: update.version,
+                            body: update.body,
+                            raw_json: update.raw_json,
+                            signature: update.signature,
+                        })
+                    });
+                classify_manifest(fetched, |release| {
+                    verify_update_manifest(
+                        &trust,
+                        &release.raw_json,
+                        &release.version,
+                        &release.signature,
+                    )
+                    .map(|_| ())
+                })
+            }
+        }
+    } else {
+        ManifestCheck::Skipped
+    };
+    let version = match &manifest {
+        ManifestCheck::Verified(release) => Some(release.version.clone()),
+        _ => None,
+    };
     let freshness =
-        crate::adapters::network::update_freshness::current(&app, status.version.as_deref()).await;
-    Ok(DesktopUpdateStatus {
+        crate::adapters::network::update_freshness::current(&app, version.as_deref()).await;
+    Ok(combine_update_check(manifest, freshness))
+}
+
+fn combine_update_check(
+    manifest: ManifestCheck,
+    freshness: Option<crate::adapters::network::update_freshness::CheckedFreshness>,
+) -> DesktopUpdateStatus {
+    let (release, refusal) = match manifest {
+        ManifestCheck::Verified(release) => (Some(release), None),
+        ManifestCheck::Refused(refusal) => (None, Some(refusal)),
+        ManifestCheck::Skipped | ManifestCheck::NoUpdate | ManifestCheck::Unreachable(_) => {
+            (None, None)
+        }
+    };
+    let supported = freshness.is_some();
+    let statement_reached = freshness.as_ref().is_some_and(|checked| checked.reached);
+    let reached = statement_reached || release.is_some();
+    let problem = if let Some(refusal) = refusal {
+        Some(refusal)
+    } else if release.is_some() {
+        None
+    } else if !supported {
+        Some(CANNOT_CHECK.to_string())
+    } else {
+        freshness
+            .as_ref()
+            .and_then(|checked| checked.problem)
+            .map(str::to_string)
+    };
+    let status = update_status(release);
+    DesktopUpdateStatus {
         available: status.available,
         version: status.version,
         body: status.body,
-        freshness,
-    })
+        freshness: freshness.map(|checked| checked.freshness),
+        reached,
+        problem,
+        supported,
+    }
 }
 
 #[tauri::command]
@@ -832,5 +934,153 @@ mod download_tests {
             ));
             assert_eq!(delivered, 1);
         }
+    }
+}
+
+#[cfg(test)]
+mod check_tests {
+    use super::{
+        classify_manifest, combine_update_check, reads_update_manifest, FetchedRelease,
+        ManifestCheck, UpdateRelease, CANNOT_CHECK,
+    };
+    use crate::adapters::network::update_freshness::{
+        CheckedFreshness, Standing, REFUSED, UNREACHABLE,
+    };
+
+    fn checked(
+        standing: Standing,
+        reached: bool,
+        problem: Option<&'static str>,
+    ) -> CheckedFreshness {
+        CheckedFreshness {
+            freshness: standing.into(),
+            reached,
+            problem,
+        }
+    }
+
+    fn newer() -> Standing {
+        Standing::Newer {
+            version: "0.7.1".into(),
+        }
+    }
+
+    fn current() -> Standing {
+        Standing::Current { at: 1_800_000_000 }
+    }
+
+    fn release(version: &str) -> UpdateRelease {
+        UpdateRelease {
+            version: version.into(),
+            body: None,
+        }
+    }
+
+    fn fetched(version: &str) -> FetchedRelease {
+        FetchedRelease {
+            version: version.into(),
+            body: None,
+            raw_json: serde_json::json!({}),
+            signature: "fictional".into(),
+        }
+    }
+
+    #[test]
+    fn only_the_platform_that_updates_itself_reads_the_update_manifest() {
+        assert!(reads_update_manifest("windows"));
+        assert!(!reads_update_manifest("linux"));
+        assert!(!reads_update_manifest("macos"));
+    }
+
+    #[test]
+    fn a_manifest_offers_an_update_only_after_its_receipt_verifies() {
+        assert!(matches!(
+            classify_manifest(Ok(Some(fetched("0.7.1"))), |_| Ok(())),
+            ManifestCheck::Verified(release) if release.version == "0.7.1"
+        ));
+        assert!(matches!(
+            classify_manifest(Ok(Some(fetched("0.7.1"))), |_| Err("refused".into())),
+            ManifestCheck::Refused(refusal) if refusal == "refused"
+        ));
+        assert!(matches!(
+            classify_manifest(Ok(None), |_| panic!("nothing to verify")),
+            ManifestCheck::NoUpdate
+        ));
+        assert!(matches!(
+            classify_manifest(Err("offline".into()), |_| panic!("nothing to verify")),
+            ManifestCheck::Unreachable(error) if error == "offline"
+        ));
+    }
+
+    #[test]
+    fn a_build_without_a_freshness_key_says_it_cannot_confirm_and_blames_no_connection() {
+        for manifest in [
+            ManifestCheck::Skipped,
+            ManifestCheck::NoUpdate,
+            ManifestCheck::Unreachable("offline".into()),
+        ] {
+            let status = combine_update_check(manifest, None);
+            assert!(!status.supported && !status.reached && !status.available);
+            assert_eq!(status.problem.as_deref(), Some(CANNOT_CHECK));
+        }
+    }
+
+    #[test]
+    fn the_statement_decides_and_its_problem_is_passed_on() {
+        let fresh =
+            combine_update_check(ManifestCheck::Skipped, Some(checked(newer(), true, None)));
+        assert!(fresh.reached && fresh.supported && fresh.problem.is_none());
+        assert_eq!(fresh.freshness.unwrap().state, "newer_exists");
+        let missed = combine_update_check(
+            ManifestCheck::Unreachable("offline".into()),
+            Some(checked(current(), false, Some(UNREACHABLE))),
+        );
+        assert!(!missed.reached);
+        assert_eq!(missed.problem.as_deref(), Some(UNREACHABLE));
+        assert_eq!(missed.freshness.unwrap().state, "confirmed");
+    }
+
+    #[test]
+    fn a_manifest_without_a_newer_version_proves_nothing_alone() {
+        let status = combine_update_check(
+            ManifestCheck::NoUpdate,
+            Some(checked(current(), false, Some(UNREACHABLE))),
+        );
+        assert!(!status.reached);
+        assert_eq!(status.problem.as_deref(), Some(UNREACHABLE));
+    }
+
+    #[test]
+    fn a_failed_manifest_is_answered_by_the_statement() {
+        let status = combine_update_check(
+            ManifestCheck::Unreachable("offline".into()),
+            Some(checked(current(), true, None)),
+        );
+        assert!(status.reached && status.problem.is_none());
+    }
+
+    #[test]
+    fn a_refused_manifest_never_offers_an_install_and_always_reports_the_refusal() {
+        let with_statement = combine_update_check(
+            ManifestCheck::Refused("refused".into()),
+            Some(checked(current(), true, None)),
+        );
+        assert!(!with_statement.available);
+        assert_eq!(with_statement.problem.as_deref(), Some("refused"));
+        let refused_statement = combine_update_check(
+            ManifestCheck::Skipped,
+            Some(checked(current(), false, Some(REFUSED))),
+        );
+        assert_eq!(refused_statement.problem.as_deref(), Some(REFUSED));
+    }
+
+    #[test]
+    fn a_verified_manifest_update_is_reported_as_ready() {
+        let status = combine_update_check(
+            ManifestCheck::Verified(release("0.7.1")),
+            Some(checked(current(), false, Some(UNREACHABLE))),
+        );
+        assert!(status.available && status.reached && status.problem.is_none());
+        assert_eq!(status.version.as_deref(), Some("0.7.1"));
     }
 }

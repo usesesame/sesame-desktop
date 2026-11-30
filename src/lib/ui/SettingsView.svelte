@@ -3,7 +3,8 @@
   import { tick } from 'svelte'
   import Icon from '../Icon.svelte'
   import { SETTINGS_TABS, type SettingsTabId } from '../settings-tabs'
-  import type { BrowserIntegrationStatus, DesktopUpdateProgress, DesktopUpdateStatus, DiagnosticStatus, RecoveryReplacementStatus, ServerInspection, ServiceConnectionStatus, Theme } from '../types'
+  import { summarizeUpdates, type UpdateSummary } from '../update-freshness-text'
+  import type { BrowserIntegrationStatus, DesktopUpdateProgress, DiagnosticStatus, RecoveryReplacementStatus, ServerInspection, ServiceAccount, ServiceConnectionStatus, Theme } from '../types'
   import GeneralSettings from './GeneralSettings.svelte'
   import SecuritySettings from './SecuritySettings.svelte'
   import BrowserSettings from './BrowserSettings.svelte'
@@ -86,11 +87,16 @@
   export let onDisconnectService: () => void
   export let onRefreshService: () => void
   export let serviceConnectionAvailable = true
-  export let desktopUpdate: DesktopUpdateStatus = { available: false }
   export let updateWorking = false
   export let updateProgress: DesktopUpdateProgress | null = null
   export let onCheckForUpdate: () => void
   export let onInstallUpdate: () => void
+  export let updateChecksEnabled = true
+  export let onSetUpdateChecks: (enabled: boolean) => void = () => {}
+  export let updateSummary: UpdateSummary = summarizeUpdates({ status: null, enabled: true, selfUpdates: false, installed: '' })
+  export let attention: SettingsTabId[] = []
+  export let serviceAccount: ServiceAccount | null = null
+  export let onOpenAccountPage: (page: 'account' | 'billing' | 'releases' | 'source') => void = () => {}
   export let browserIntegration: BrowserIntegrationStatus | null = null
   export let browserIntegrationWorking = false
   export let onRefreshBrowserIntegration: () => void
@@ -133,7 +139,7 @@
         on:click={() => (tab = item.id)}
         on:keydown={(event) => handleTabKeydown(event, index)}
       >
-        <Icon name={item.icon} size={16} strokeWidth={1.9} />{item.label}
+        <Icon name={item.icon} size={16} strokeWidth={1.9} />{item.label}{#if attention.includes(item.id)}<span class="settings-section-attention" aria-hidden="true"></span><span class="sr-only">, needs attention</span>{/if}
       </button>
     {/each}
   </div>
@@ -197,6 +203,8 @@
       />
     {:else if tab === 'account'}
       <AccountSettings
+        {serviceAccount}
+        {onOpenAccountPage}
         {serviceConnection}
         {serviceWorking}
         {serviceConnectionAvailable}
@@ -231,11 +239,14 @@
       />
     {:else if tab === 'about'}
       <AboutSettings
-        {desktopUpdate}
+        summary={updateSummary}
+        {updateChecksEnabled}
         {updateWorking}
         {updateProgress}
         {onCheckForUpdate}
         {onInstallUpdate}
+        {onSetUpdateChecks}
+        onOpenPage={onOpenAccountPage}
       />
     {/if}
     {/key}
