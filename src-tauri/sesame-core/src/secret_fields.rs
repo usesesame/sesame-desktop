@@ -10,6 +10,8 @@ use crate::types::{
 pub trait SecretSlots {
     fn visit_secrets(&mut self, visit: &mut dyn FnMut(&str, &mut String));
 
+    fn clear_bulk_data(&mut self) {}
+
     fn keep_secrets(&mut self, existing: &Self, kept: &[String])
     where
         Self: Sized + Clone,
@@ -139,6 +141,12 @@ impl SecretSlots for DocumentMetadata {
     fn visit_secrets(&mut self, visit: &mut dyn FnMut(&str, &mut String)) {
         visit("documentNumber", &mut self.document_number);
     }
+
+    fn clear_bulk_data(&mut self) {
+        for attachment in &mut self.attachments {
+            zeroize::Zeroize::zeroize(&mut attachment.data);
+        }
+    }
 }
 
 impl SecretSlots for CustomRecord {
@@ -163,6 +171,12 @@ impl SecretSlots for TaggedItem {
             TaggedItem::SoftwareLicense(item) => item.visit_secrets(visit),
             TaggedItem::Document(item) => item.visit_secrets(visit),
             TaggedItem::CustomRecord(item) => item.visit_secrets(visit),
+        }
+    }
+
+    fn clear_bulk_data(&mut self) {
+        if let TaggedItem::Document(item) = self {
+            item.clear_bulk_data();
         }
     }
 }
@@ -193,6 +207,7 @@ pub fn has_secret<T: SecretSlots + Clone>(item: &T) -> bool {
 }
 
 pub fn redact<T: SecretSlots>(item: &mut T) -> Vec<String> {
+    item.clear_bulk_data();
     let mut present = Vec::new();
     item.visit_secrets(&mut |key, value| {
         if !value.trim().is_empty() {
@@ -229,6 +244,31 @@ mod tests {
             },
         ];
         card
+    }
+
+    #[test]
+    fn redacting_a_document_drops_attachment_bytes_and_keeps_their_details() {
+        let mut document = DocumentMetadata::default();
+        document.document_number = format!("{CANARY}-number");
+        document.attachments = vec![crate::types::Attachment {
+            id: "attachment-a".to_string(),
+            filename: "fictional-scan.png".to_string(),
+            content_type: "image/png".to_string(),
+            size: 24,
+            data: format!("{CANARY}-scan").into_bytes(),
+        }];
+        let mut tagged = TaggedItem::Document(document.clone());
+
+        assert_eq!(redact(&mut document), vec!["documentNumber"]);
+        assert!(document.attachments[0].data.is_empty());
+        assert_eq!(document.attachments[0].filename, "fictional-scan.png");
+        assert_eq!(document.attachments[0].size, 24);
+
+        redact(&mut tagged);
+        assert!(matches!(
+            &tagged,
+            TaggedItem::Document(tagged) if tagged.attachments[0].data.is_empty()
+        ));
     }
 
     #[test]

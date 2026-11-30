@@ -261,6 +261,46 @@ fn a_document_save_keeps_its_attachments() {
     assert!(previous.attachments.is_empty());
 }
 
+fn document_of(item: &TaggedItem) -> Option<&crate::vault::DocumentMetadata> {
+    match item {
+        TaggedItem::Document(document) => Some(document),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_document_view_names_its_attachments_and_carries_no_bytes() {
+    let vault = vault();
+    let document_id =
+        save_document_in_state(document_input(None, "Fictional document"), &vault.state)
+            .expect("saved document")
+            .id;
+    let attachment_id = add_attachment(&vault, &document_id, "fictional.txt");
+
+    let view = record_view_in_state(&vault.state, &document_id, "document", document_of)
+        .expect("document view");
+    let json = serde_json::to_string(&view).expect("serialized view");
+    assert_eq!(view.record.attachments.len(), 1);
+    assert_eq!(view.record.attachments[0].id, attachment_id);
+    assert_eq!(view.record.attachments[0].filename, "fictional.txt");
+    assert_eq!(view.record.attachments[0].size, 20);
+    assert!(view.record.attachments[0].data.is_empty());
+    assert!(!json.contains("ZmljdGlvbmFsIGF0dGFjaG1lbnQ"), "{json}");
+
+    save_document_in_state(
+        document_input(Some(&document_id), "Fictional renamed document"),
+        &vault.state,
+    )
+    .expect("saved document");
+    let stored_payload = payload(&vault);
+    let stored = stored_payload
+        .documents
+        .iter()
+        .find(|document| document.id == document_id)
+        .expect("stored document");
+    assert_eq!(stored.attachments[0].data, b"fictional attachment");
+}
+
 #[test]
 fn an_attachment_above_the_size_limit_is_refused_without_writing() {
     let vault = vault();
