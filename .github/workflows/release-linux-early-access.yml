@@ -125,11 +125,30 @@ jobs:
       - name: Pin the Linux bundling tools by version and hash
         run: node tools/prepare-linux-bundle-tools.mjs
 
-      - name: Build the immutable Linux packages
+      - name: Restore the pinned WebKitGTK runtime that main built
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: webkit-runtime-output
+          key: webkit-runtime-${{ hashFiles('tools/webkit-runtime/**', 'tools/build-webkit-runtime.mjs') }}
+          fail-on-cache-miss: true
+
+      - name: Build the immutable deb and rpm, which use the system WebKitGTK
         run: >-
-          npx tauri build --bundles deb,rpm,appimage
+          npx tauri build --bundles deb,rpm
           --config '{"bundle":{"createUpdaterArtifacts":false,"useLocalToolsDir":true}}'
           -- --locked
+
+      - name: Put the pinned WebKitGTK in place for the AppImage
+        run: node tools/install-webkit-runtime.mjs --runtime webkit-runtime-output --record webkit-runtime-plan.json
+
+      - name: Build the immutable AppImage with the pinned WebKitGTK
+        run: >-
+          npx tauri build --bundles appimage
+          --config '{"bundle":{"createUpdaterArtifacts":false,"useLocalToolsDir":true}}'
+          -- --locked
+
+      - name: Put Ubuntu's WebKitGTK back for the deb and rpm checks
+        run: node tools/install-webkit-runtime.mjs --restore webkit-runtime-plan.json
 
       - name: Freeze the packages before the test build replaces the bundle
         run: |
@@ -191,6 +210,7 @@ jobs:
           version=$(node -p "require('./package.json').version")
           npm run supply-chain:sbom:appimage -- \
             --appimage "$(ls release-packages/*.AppImage)" \
+            --runtime webkit-runtime-output \
             --out "release-evidence/sesame-$version-appimage.cdx.json"
 
       - name: Audit the locked SBOM and the AppImage inventory against OSV advisories
@@ -199,6 +219,11 @@ jobs:
           npm run supply-chain:sbom:audit -- \
             --sbom "release-evidence/sesame-$version.cdx.json" \
             --sbom "release-evidence/sesame-$version-appimage.cdx.json"
+
+      - name: Check the bundled WebKitGTK against the upstream advisories
+        run: |
+          version=$(node -p "require('./package.json').version")
+          node tools/check-webkitgtk-advisories.mjs --sbom "release-evidence/sesame-$version-appimage.cdx.json"
 
       # The shipped binary has no test bridge, so vault behavior is proven on
       # the test-featured package through the same installed-package layout.

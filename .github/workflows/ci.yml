@@ -401,8 +401,43 @@ jobs:
         timeout-minutes: 20
         run: node tools/run-real-sync-station.mjs --server sesame-server
 
-  linux-bundles:
+  webkit-runtime:
     needs: [lint, typecheck]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+
+      - name: Look for the pinned WebKitGTK runtime from an earlier build
+        id: runtime
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: webkit-runtime-output
+          key: webkit-runtime-${{ hashFiles('tools/webkit-runtime/**', 'tools/build-webkit-runtime.mjs') }}
+
+      - name: Make room for the WebKitGTK build
+        if: steps.runtime.outputs.cache-hit != 'true'
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift
+          df -h /
+
+      - name: Build the pinned WebKitGTK runtime
+        if: steps.runtime.outputs.cache-hit != 'true'
+        run: npm run desktop:webkit:build -- --input webkit-runtime-input --work webkit-runtime-work --output webkit-runtime-output
+
+      - name: Keep the pinned WebKitGTK runtime for the bundle jobs
+        if: steps.runtime.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: webkit-runtime-output
+          key: webkit-runtime-${{ hashFiles('tools/webkit-runtime/**', 'tools/build-webkit-runtime.mjs') }}
+
+  linux-bundles:
+    needs: [lint, typecheck, webkit-runtime]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -468,11 +503,30 @@ jobs:
       - name: Pin the Linux bundling tools by version and hash
         run: node tools/prepare-linux-bundle-tools.mjs
 
-      - name: Build the Linux bundles
+      - name: Restore the pinned WebKitGTK runtime
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: webkit-runtime-output
+          key: webkit-runtime-${{ hashFiles('tools/webkit-runtime/**', 'tools/build-webkit-runtime.mjs') }}
+          fail-on-cache-miss: true
+
+      - name: Build the deb and rpm, which use the system WebKitGTK
         run: >-
-          npm run tauri -- build --bundles deb,rpm,appimage
+          npm run tauri -- build --bundles deb,rpm
           --config '{"bundle":{"createUpdaterArtifacts":false,"useLocalToolsDir":true}}'
           -- --locked
+
+      - name: Put the pinned WebKitGTK in place for the AppImage
+        run: node tools/install-webkit-runtime.mjs --runtime webkit-runtime-output --record webkit-runtime-plan.json
+
+      - name: Build the AppImage with the pinned WebKitGTK
+        run: >-
+          npm run tauri -- build --bundles appimage
+          --config '{"bundle":{"createUpdaterArtifacts":false,"useLocalToolsDir":true}}'
+          -- --locked
+
+      - name: Put Ubuntu's WebKitGTK back for the deb and rpm checks
+        run: node tools/install-webkit-runtime.mjs --restore webkit-runtime-plan.json
 
       # The test only has assertions on Linux, and the optimized build is the
       # one it exists to check, so it runs against the release artifacts above.
@@ -537,6 +591,7 @@ jobs:
           mkdir -p appimage-sbom
           npm run supply-chain:sbom:appimage -- \
             --appimage "$(ls src-tauri/target/release/bundle/appimage/*.AppImage)" \
+            --runtime webkit-runtime-output \
             --out appimage-sbom/sesame-appimage.cdx.json
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -566,6 +621,9 @@ jobs:
 
       - name: Audit the bundled AppImage libraries against OSV advisories
         run: npm run supply-chain:sbom:audit -- --sbom appimage-sbom/sesame-appimage.cdx.json
+
+      - name: Check the bundled WebKitGTK against the upstream advisories
+        run: node tools/check-webkitgtk-advisories.mjs --sbom appimage-sbom/sesame-appimage.cdx.json
 
   linux-installed:
     needs: [lint, typecheck]

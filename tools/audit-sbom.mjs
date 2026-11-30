@@ -140,7 +140,9 @@ const neverCompiled = (component) =>
   (component.properties ?? []).some(
     (property) => property.name === 'sesame:cargo-build' && property.value === 'never-compiled',
   )
-const audited = (component) => hasPurl(component) && !neverCompiled(component)
+export const checkedUpstream = (component) =>
+  typeof component.purl === 'string' && component.purl.startsWith('pkg:generic/webkitgtk@')
+const audited = (component) => hasPurl(component) && !neverCompiled(component) && !checkedUpstream(component)
 const propertyValues = (component, name) =>
   (component.properties ?? []).filter((property) => property.name === name).map((property) => property.value)
 

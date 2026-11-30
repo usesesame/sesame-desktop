@@ -301,7 +301,7 @@ test('native CI waits for quick checks and runs every Rust test in one Windows j
   const linuxJobs = ['linux-rust', 'linux-bundles', 'linux-installed']
   for (const name of [...windowsJobs, ...linuxJobs]) {
     const job = workflowJob(workflow, name)
-    assert.match(job, /needs: \[lint, typecheck\]/, name)
+    assert.match(job, name === 'linux-bundles' ? /needs: \[lint, typecheck, webkit-runtime\]/ : /needs: \[lint, typecheck\]/, name)
     const gated = withoutEvidenceUploadAlways(job)
     assert.doesNotMatch(gated, /continue-on-error:|^\s+if:/m, name)
   }

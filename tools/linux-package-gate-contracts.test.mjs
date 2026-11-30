@@ -498,7 +498,7 @@ test('the bundling tools are verified before the bundler can download its own', 
   for (const workflow of ['ci.yml', 'release-linux-early-access.yml']) {
     const body = await readFile(path.join(repository, '.github', 'workflows', workflow), 'utf8')
     const prepare = body.indexOf('prepare-linux-bundle-tools.mjs')
-    const build = body.indexOf('--bundles deb,rpm,appimage')
+    const build = body.indexOf('--bundles deb,rpm')
     assert.ok(prepare >= 0, `${workflow} does not run the pinned tool preparation`)
     assert.ok(prepare < build, `${workflow} must verify the bundling tools before the bundle build`)
     assert.match(body, /useLocalToolsDir":true/, `${workflow} does not keep bundling tools in the project target directory`)
