@@ -208,7 +208,9 @@ pub fn json_export_bytes(payload: &VaultPayload) -> VaultResult<Zeroizing<Vec<u8
 }
 
 pub fn csv_export_bytes(payload: &VaultPayload) -> VaultResult<Vec<u8>> {
-    let mut writer = csv::Writer::from_writer(Vec::new());
+    let mut writer = csv::WriterBuilder::new()
+        .quote_style(csv::QuoteStyle::Always)
+        .from_writer(Vec::new());
     writer
         .write_record([
             "name",
@@ -241,24 +243,29 @@ pub fn csv_export_bytes(payload: &VaultPayload) -> VaultResult<Vec<u8>> {
                 .join("\n"),
         );
         let custom_fields = safe_csv_cell(&joined_custom_fields);
+        let username = safe_csv_cell(&entry.username);
+        let email = safe_csv_cell(&entry.email);
+        let recovery_email = safe_csv_cell(entry.recovery_email.as_deref().unwrap_or_default());
+        let recovery_phone = safe_csv_cell(entry.recovery_phone.as_deref().unwrap_or_default());
+        let notes = safe_csv_cell(entry.notes.as_deref().unwrap_or_default());
         writer
             .write_record([
                 title.as_ref(),
                 url.as_ref(),
-                entry.username.as_str(),
-                entry.email.as_str(),
+                username.as_ref(),
+                email.as_ref(),
                 entry.password.as_str(),
                 folder.as_ref(),
                 entry.totp.as_deref().unwrap_or_default(),
                 joined_backup_codes.as_str(),
-                entry.recovery_email.as_deref().unwrap_or_default(),
-                entry.recovery_phone.as_deref().unwrap_or_default(),
+                recovery_email.as_ref(),
+                recovery_phone.as_ref(),
                 if entry.recovery_not_applicable {
                     "true"
                 } else {
                     "false"
                 },
-                entry.notes.as_deref().unwrap_or_default(),
+                notes.as_ref(),
                 custom_fields.as_ref(),
             ])
             .map_err(|_| "Sesame could not prepare the readable export.".to_string())?;
@@ -269,7 +276,9 @@ pub fn csv_export_bytes(payload: &VaultPayload) -> VaultResult<Vec<u8>> {
 }
 
 pub fn identities_csv_bytes(payload: &VaultPayload) -> VaultResult<Vec<u8>> {
-    let mut writer = csv::Writer::from_writer(Vec::new());
+    let mut writer = csv::WriterBuilder::new()
+        .quote_style(csv::QuoteStyle::Always)
+        .from_writer(Vec::new());
     writer
         .write_record([
             "label",
@@ -285,19 +294,21 @@ pub fn identities_csv_bytes(payload: &VaultPayload) -> VaultResult<Vec<u8>> {
         ])
         .map_err(|_| "Sesame could not prepare the readable export.".to_string())?;
     for identity in &payload.identities {
+        let cells = [
+            &identity.label,
+            &identity.full_name,
+            &identity.email,
+            &identity.phone,
+            &identity.address_line1,
+            &identity.address_line2,
+            &identity.city,
+            &identity.region,
+            &identity.postal_code,
+            &identity.country,
+        ]
+        .map(|value| safe_csv_cell(value));
         writer
-            .write_record([
-                identity.label.as_str(),
-                identity.full_name.as_str(),
-                identity.email.as_str(),
-                identity.phone.as_str(),
-                identity.address_line1.as_str(),
-                identity.address_line2.as_str(),
-                identity.city.as_str(),
-                identity.region.as_str(),
-                identity.postal_code.as_str(),
-                identity.country.as_str(),
-            ])
+            .write_record(cells.iter().map(|cell| cell.as_bytes()))
             .map_err(|_| "Sesame could not prepare the readable export.".to_string())?;
     }
     writer
