@@ -45,9 +45,9 @@ export const archiveProblems = (names) => {
 }
 
 export const linkEscapes = (root, link, target) => {
-  if (path.isAbsolute(target)) return true
-  const resolved = path.resolve(path.dirname(link), target)
-  return resolved !== root && !resolved.startsWith(`${root}${path.sep}`)
+  if (path.posix.isAbsolute(target)) return true
+  const resolved = path.posix.resolve(path.posix.dirname(link), target)
+  return resolved !== root && !resolved.startsWith(`${root}/`)
 }
 
 const findRelease = async (repository, key) => {
