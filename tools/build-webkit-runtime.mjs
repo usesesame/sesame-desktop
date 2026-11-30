@@ -60,11 +60,16 @@ const capture = (command, args) => {
   return result.stdout.trim()
 }
 
-export const containerName = (source) => `sesame-webkitgtk-build-${source.version}`
+export const containerName = (source, work) => `sesame-webkitgtk-build-${source.version}-${createHash('sha256').update(resolve(work)).digest('hex').slice(0, 12)}`
+
+export const containerState = (inspect) => {
+  if (inspect.status !== 0) return 'absent'
+  return inspect.stdout.trim() === 'true' ? 'running' : 'stopped'
+}
 
 export const containerArguments = ({ source, input, output, work, image, user }) => [
   'run', '--detach',
-  '--name', containerName(source),
+  '--name', containerName(source, work),
   '--user', user,
   '--env', 'HOME=/tmp',
   '--network', 'none',
@@ -94,8 +99,10 @@ const main = async () => {
   verifyTarball(readFileSync(tarball), source)
   const image = `sesame-webkitgtk-builder:${source.version}`
   run('docker', ['build', '--build-arg', `APT_SNAPSHOT=${source.aptSnapshot}`, '--tag', image, recipe])
-  const name = containerName(source)
-  spawnSync('docker', ['rm', '--force', name], { stdio: 'ignore' })
+  const name = containerName(source, work)
+  const state = containerState(spawnSync('docker', ['inspect', '--format', '{{.State.Running}}', name], { encoding: 'utf8' }))
+  if (state === 'running') throw new Error(`A WebKitGTK build is already running in ${work} as container ${name}.`)
+  if (state === 'stopped') run('docker', ['rm', name])
   run('docker', containerArguments({ source, input, output, work, image, user: `${process.getuid()}:${process.getgid()}` }))
   spawnSync('docker', ['logs', '--follow', name], { stdio: 'inherit' })
   const status = Number(capture('docker', ['wait', name]))

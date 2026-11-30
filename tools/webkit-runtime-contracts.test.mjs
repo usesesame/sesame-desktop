@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { containerArguments, readSource, tarballName, verifyTarball } from './build-webkit-runtime.mjs'
+import { containerArguments, containerName, containerState, readSource, tarballName, verifyTarball } from './build-webkit-runtime.mjs'
 
 const recipe = fileURLToPath(new URL('./webkit-runtime/', import.meta.url))
 const read = (name) => readFileSync(join(recipe, name), 'utf8').replace(/\r\n/g, '\n')
@@ -99,4 +99,17 @@ test('a rebuild reuses the unpacked source only for the same tarball', () => {
   const script = read('build-inside.sh')
   assert.match(script, /stamp="\$work\/source-\$\{WEBKIT_SHA256\}"/)
   assert.ok(script.indexOf('if [ ! -f "$stamp" ]') < script.indexOf('tar -xJf'))
+})
+
+test('a build owns the container of its own work folder and leaves a running one alone', () => {
+  const source = readSource()
+  assert.equal(containerName(source, '/fictional/work-a'), containerName(source, '/fictional/work-a'))
+  assert.notEqual(containerName(source, '/fictional/work-a'), containerName(source, '/fictional/work-b'))
+  assert.match(containerName(source, '/fictional/work-a'), /^sesame-webkitgtk-build-[0-9.]+-[0-9a-f]{12}$/)
+  assert.equal(containerState({ status: 1, stdout: '' }), 'absent')
+  assert.equal(containerState({ status: 0, stdout: 'true\n' }), 'running')
+  assert.equal(containerState({ status: 0, stdout: 'false\n' }), 'stopped')
+  const script = readFileSync(fileURLToPath(new URL('./build-webkit-runtime.mjs', import.meta.url)), 'utf8')
+  assert.doesNotMatch(script, /'rm', '--force'/)
+  assert.ok(script.indexOf("state === 'running'") < script.indexOf("run('docker', ['rm', name])"))
 })
