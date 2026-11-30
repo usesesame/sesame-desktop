@@ -209,7 +209,7 @@ fn a_fill_approval_that_outlives_the_vault_lock_releases_nothing() {
     };
     let_delay_pass(&state, &clock);
     state
-        .decide(
+        .decide_as_confirmed(
             offer.approval.approval_id(),
             ApprovalDecision::Selected("login-a".to_string()),
         )
@@ -252,7 +252,7 @@ fn a_denied_fill_approval_releases_no_secret() {
     };
     let_delay_pass(&state, &clock);
     state
-        .decide(offer.approval.approval_id(), ApprovalDecision::Denied)
+        .decide_as_confirmed(offer.approval.approval_id(), ApprovalDecision::Denied)
         .expect("denied");
     let decision = offer.receiver.recv().expect("decision");
 
@@ -285,7 +285,7 @@ fn a_timed_out_fill_approval_can_no_longer_be_decided_and_releases_nothing() {
     state.expire_pending();
 
     assert_eq!(
-        state.decide(
+        state.decide_as_confirmed(
             offer.approval.approval_id(),
             ApprovalDecision::Selected("login-a".to_string()),
         ),
@@ -333,7 +333,7 @@ fn a_card_approval_releases_only_the_requested_fields() {
     };
     let_delay_pass(&state, &clock);
     state
-        .decide(
+        .decide_as_confirmed(
             offer.approval.approval_id(),
             ApprovalDecision::Selected("card-a".to_string()),
         )
@@ -395,7 +395,7 @@ fn an_identity_approval_releases_only_the_requested_fields() {
     };
     let_delay_pass(&state, &clock);
     state
-        .decide(
+        .decide_as_confirmed(
             offer.approval.approval_id(),
             ApprovalDecision::Selected("identity-a".to_string()),
         )
@@ -454,7 +454,7 @@ fn a_totp_approval_releases_a_code_only_for_the_approved_origin() {
     };
     let_delay_pass(&state, &clock);
     state
-        .decide(
+        .decide_as_confirmed(
             offer.approval.approval_id(),
             ApprovalDecision::Selected("login-a".to_string()),
         )
@@ -1199,7 +1199,7 @@ mod totp_flow_tests {
         let (approval_id, receiver) = begin_totp(&state, "totp-1", 7);
         let_delay_pass(&state, &clock);
         assert_eq!(
-            state.decide(
+            state.decide_as_confirmed(
                 &approval_id,
                 ApprovalDecision::Selected("login-short".to_string()),
             ),
@@ -1231,7 +1231,7 @@ mod totp_flow_tests {
         assert!(state.pending_totp_request().is_some());
 
         state
-            .decide(
+            .decide_as_confirmed(
                 &approval_id,
                 ApprovalDecision::Selected("login-a".to_string()),
             )
@@ -1241,7 +1241,7 @@ mod totp_flow_tests {
         );
         assert!(state.pending_totp_request().is_none());
         assert_eq!(
-            state.decide(&approval_id, ApprovalDecision::Denied),
+            state.decide_as_confirmed(&approval_id, ApprovalDecision::Denied),
             Err("approvalExpired")
         );
         assert!(matches!(
@@ -1282,7 +1282,7 @@ mod totp_flow_tests {
         state.expire_pending();
 
         assert_eq!(
-            state.decide(&approval_id, ApprovalDecision::Denied),
+            state.decide_as_confirmed(&approval_id, ApprovalDecision::Denied),
             Err("approvalExpired")
         );
         assert!(state.pending_totp_request().is_none());

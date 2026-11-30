@@ -71,7 +71,7 @@ mod approval_tests {
         let_delay_pass(&state, &clock);
 
         state
-            .decide(
+            .decide_as_confirmed(
                 &approval_id,
                 ApprovalDecision::Selected("card-a".to_string()),
             )
@@ -100,7 +100,7 @@ mod approval_tests {
         let_delay_pass(&state, &clock);
 
         assert_eq!(
-            state.decide(
+            state.decide_as_confirmed(
                 &approval_id,
                 ApprovalDecision::Selected("card-b".to_string()),
             ),
@@ -152,12 +152,14 @@ mod approval_tests {
         let (approval_id, _receiver) = begin_fill(&state, "req-1", 7);
 
         assert_eq!(
-            state.decide("not-the-approval", ApprovalDecision::Denied),
+            state.decide_as_confirmed("not-the-approval", ApprovalDecision::Denied),
             Err("approvalExpired")
         );
-        assert!(state.decide(&approval_id, ApprovalDecision::Denied).is_ok());
+        assert!(state
+            .decide_as_confirmed(&approval_id, ApprovalDecision::Denied)
+            .is_ok());
         assert_eq!(
-            state.decide(&approval_id, ApprovalDecision::Denied),
+            state.decide_as_confirmed(&approval_id, ApprovalDecision::Denied),
             Err("approvalExpired")
         );
     }
@@ -169,7 +171,7 @@ mod approval_tests {
         let_delay_pass(&state, &clock);
 
         assert_eq!(
-            state.decide(
+            state.decide_as_confirmed(
                 "different-approval",
                 ApprovalDecision::Selected("login-a".to_string()),
             ),
@@ -178,7 +180,9 @@ mod approval_tests {
         assert!(state.is_bound(&approval_id, "req-1", &origin("https://example.test"), 7));
         assert!(receiver.try_recv().is_err());
 
-        assert!(state.decide(&approval_id, ApprovalDecision::Denied).is_ok());
+        assert!(state
+            .decide_as_confirmed(&approval_id, ApprovalDecision::Denied)
+            .is_ok());
         assert!(matches!(receiver.try_recv(), Ok(ApprovalDecision::Denied)));
     }
 
@@ -189,7 +193,7 @@ mod approval_tests {
         state.expire_pending();
 
         assert_eq!(
-            state.decide(&approval_id, ApprovalDecision::Denied),
+            state.decide_as_confirmed(&approval_id, ApprovalDecision::Denied),
             Err("approvalExpired")
         );
         assert!(state.save_payload_if_bound(&approval_id).is_none());
@@ -218,7 +222,7 @@ mod approval_tests {
         assert!(state.save_payload_if_bound(&approval_id).is_none());
         assert!(state.pending_save_request().is_none());
         assert_eq!(
-            state.decide(&approval_id, ApprovalDecision::Saved),
+            state.decide_as_confirmed(&approval_id, ApprovalDecision::Saved),
             Err("approvalExpired")
         );
     }
@@ -263,13 +267,18 @@ mod approval_tests {
             )
             .expect("begin save");
 
+        assert!(state.save_payload_if_bound(&approval_id).is_none());
+        state.confirm_for_tests(
+            &approval_id,
+            crate::application::browser_fill_broker::ConfirmedChoice::Save(None),
+        );
         let payload = state.save_payload_if_bound(&approval_id).expect("payload");
         assert_eq!(payload.password.as_str(), "fictional-secret");
         assert_eq!(payload.kind, SaveKind::Update);
         assert!(state.save_payload_if_bound("not-the-approval").is_none());
 
         state
-            .decide(&approval_id, ApprovalDecision::Saved)
+            .decide_as_confirmed(&approval_id, ApprovalDecision::Saved)
             .expect("decide");
         assert!(state.save_payload_if_bound(&approval_id).is_none());
     }
@@ -295,7 +304,7 @@ mod approval_tests {
         assert!(state.pending_save_request().is_none());
 
         state
-            .decide(&approval_id, ApprovalDecision::Denied)
+            .decide_as_confirmed(&approval_id, ApprovalDecision::Denied)
             .expect("decide");
         assert!(state.pending_fill_request().is_none());
     }
@@ -458,7 +467,42 @@ mod approval_delay_tests {
                 },
             )
             .expect("begin");
+        state
+            .publish(
+                &approval_id,
+                ApprovalEvent::Fill(crate::application::browser_fill::BrowserFillRequestEvent {
+                    approval_id: approval_id.clone(),
+                    origin: "https://example.test".to_string(),
+                    hostname: "example.test".to_string(),
+                    candidates: vec![crate::application::browser_fill::BrowserFillCandidate {
+                        id: "login-a".to_string(),
+                        title: "Example".to_string(),
+                        username: "fictional-user".to_string(),
+                        email: String::new(),
+                        saved_origin: "https://example.test".to_string(),
+                        match_kind: "exact",
+                    }],
+                    expires_in_seconds: 60,
+                    expires_at_unix_ms: 0,
+                }),
+            )
+            .expect("published");
         (approval_id, receiver)
+    }
+
+    fn approve(
+        state: &BrowserFillState,
+        approval_id: &str,
+        decision: ApprovalDecision,
+    ) -> Result<(), &'static str> {
+        if let ApprovalDecision::Selected(id) = &decision {
+            let (claim, _) = state.begin_native_confirmation(
+                approval_id,
+                crate::application::browser_fill_broker::ConfirmedChoice::Selected(id.clone()),
+            )?;
+            assert!(claim.confirm());
+        }
+        state.decide(approval_id, decision)
     }
 
     fn select(login_id: &str) -> ApprovalDecision {
@@ -478,13 +522,13 @@ mod approval_delay_tests {
         clock.advance(JUST_UNDER);
 
         assert_eq!(
-            state.decide(&approval_id, select("login-a")),
+            approve(&state, &approval_id, select("login-a")),
             Err(APPROVAL_TOO_SOON)
         );
         assert!(receiver.try_recv().is_err());
 
         clock.advance(Duration::from_millis(1));
-        assert!(state.decide(&approval_id, select("login-a")).is_ok());
+        assert!(approve(&state, &approval_id, select("login-a")).is_ok());
         assert!(matches!(
             receiver.try_recv(),
             Ok(ApprovalDecision::Selected(login_id)) if login_id == "login-a"
@@ -498,7 +542,7 @@ mod approval_delay_tests {
         clock.advance(JUST_UNDER);
 
         assert_eq!(
-            state.decide(&approval_id, select("login-a")),
+            approve(&state, &approval_id, select("login-a")),
             Err(APPROVAL_TOO_SOON)
         );
         assert!(state.is_bound(
@@ -510,7 +554,7 @@ mod approval_delay_tests {
         assert!(receiver.try_recv().is_err());
 
         clock.advance(Duration::from_millis(1));
-        assert!(state.decide(&approval_id, select("login-a")).is_ok());
+        assert!(approve(&state, &approval_id, select("login-a")).is_ok());
     }
 
     #[test]
@@ -522,18 +566,18 @@ mod approval_delay_tests {
         state.window_focus_changed(false);
         clock.advance(Duration::from_secs(5));
         assert_eq!(
-            state.decide(&approval_id, select("login-a")),
+            approve(&state, &approval_id, select("login-a")),
             Err(APPROVAL_TOO_SOON)
         );
 
         state.window_focus_changed(true);
         clock.advance(JUST_UNDER);
         assert_eq!(
-            state.decide(&approval_id, select("login-a")),
+            approve(&state, &approval_id, select("login-a")),
             Err(APPROVAL_TOO_SOON)
         );
         clock.advance(Duration::from_millis(1));
-        assert!(state.decide(&approval_id, select("login-a")).is_ok());
+        assert!(approve(&state, &approval_id, select("login-a")).is_ok());
     }
 
     #[test]
@@ -543,7 +587,7 @@ mod approval_delay_tests {
         clock.advance(Duration::from_secs(20));
 
         assert_eq!(
-            state.decide(&approval_id, select("login-a")),
+            approve(&state, &approval_id, select("login-a")),
             Err(APPROVAL_TOO_SOON)
         );
     }
@@ -568,10 +612,10 @@ mod approval_delay_tests {
         let (approval_id, receiver) = begin_fill(&state, "request-1");
         let_delay_pass(&state, &clock);
 
-        assert!(state.decide(&approval_id, select("login-a")).is_ok());
+        assert!(approve(&state, &approval_id, select("login-a")).is_ok());
         assert!(receiver.try_recv().is_ok());
         assert_eq!(
-            state.decide(&approval_id, select("login-a")),
+            approve(&state, &approval_id, select("login-a")),
             Err("approvalExpired")
         );
         assert!(receiver.try_recv().is_err());
@@ -593,14 +637,14 @@ mod approval_delay_tests {
         clock.advance(JUST_UNDER);
 
         assert_eq!(
-            state.decide(&approval_id, select("login-b")),
+            approve(&state, &approval_id, select("login-b")),
             Err(APPROVAL_TOO_SOON)
         );
         assert!(receiver.try_recv().is_err());
         assert_eq!(state.require_ready(&approval_id), Err(APPROVAL_TOO_SOON));
         clock.advance(Duration::from_millis(1));
         assert_eq!(
-            state.decide(&approval_id, select("login-b")),
+            approve(&state, &approval_id, select("login-b")),
             Err("selectionNotOffered")
         );
     }
@@ -614,7 +658,9 @@ mod approval_delay_tests {
         assert_eq!(state.require_ready(&approval_id), Err(APPROVAL_TOO_SOON));
         clock.advance(Duration::from_millis(1));
         assert_eq!(state.require_ready(&approval_id), Ok(()));
-        assert!(state.decide(&approval_id, ApprovalDecision::Saved).is_ok());
+        assert!(state
+            .decide_as_confirmed(&approval_id, ApprovalDecision::Saved)
+            .is_ok());
     }
 
     #[test]
@@ -625,7 +671,9 @@ mod approval_delay_tests {
         assert_eq!(state.require_ready(&approval_id), Ok(()));
 
         state.window_focus_changed(false);
-        assert!(state.decide(&approval_id, ApprovalDecision::Saved).is_ok());
+        assert!(state
+            .decide_as_confirmed(&approval_id, ApprovalDecision::Saved)
+            .is_ok());
         assert!(matches!(receiver.try_recv(), Ok(ApprovalDecision::Saved)));
     }
 
@@ -634,11 +682,11 @@ mod approval_delay_tests {
         let (state, clock) = focused_state();
         let (first, _receiver) = begin_fill(&state, "request-1");
         clock.advance(APPROVAL_FOCUS_DELAY);
-        assert!(state.decide(&first, select("login-a")).is_ok());
+        assert!(approve(&state, &first, select("login-a")).is_ok());
 
         let (second, _receiver) = begin_fill(&state, "request-2");
         assert_eq!(
-            state.decide(&second, select("login-a")),
+            approve(&state, &second, select("login-a")),
             Err(APPROVAL_TOO_SOON)
         );
         assert!(state.approval_wait() > Duration::ZERO);
@@ -663,4 +711,457 @@ fn revealing_a_login_secret_still_needs_presence() {
         reveal_login_secret_in_state(&vault.state, &presence, "login-a"),
         Err(PRESENCE_REQUIRED.to_string())
     );
+}
+
+#[cfg(test)]
+mod native_approval_tests {
+    use super::*;
+    use crate::application::browser_fill::{
+        resolve_browser_fill_in_state, ApprovalKind, BrowserFillCandidate, APPROVAL_BUSY_MESSAGE,
+    };
+    use crate::application::browser_fill_broker::{
+        prompt_text, ConfirmedChoice, NativePrompt, APPROVAL_BUSY, APPROVAL_NOT_CONFIRMED,
+    };
+    use crate::application::tests::{Effect, FakeEffects};
+
+    fn ready_fill(
+        title: &str,
+        username: &str,
+    ) -> (
+        BrowserFillState,
+        String,
+        std::sync::mpsc::Receiver<ApprovalDecision>,
+    ) {
+        let (state, clock) = state_with_clock();
+        let (approval_id, _, receiver) = state
+            .begin(
+                "request-native",
+                NormalizedOrigin::from_request("https://northwind.example").expect("origin"),
+                7,
+                ApprovalRequest::Fill {
+                    candidate_ids: HashSet::from(["login-a".to_string()]),
+                },
+            )
+            .expect("begin");
+        state
+            .publish(
+                &approval_id,
+                ApprovalEvent::Fill(BrowserFillRequestEvent {
+                    approval_id: approval_id.clone(),
+                    origin: "https://northwind.example".to_string(),
+                    hostname: "northwind.example".to_string(),
+                    candidates: vec![BrowserFillCandidate {
+                        id: "login-a".to_string(),
+                        title: title.to_string(),
+                        username: username.to_string(),
+                        email: String::new(),
+                        saved_origin: "https://northwind.example".to_string(),
+                        match_kind: "exact",
+                    }],
+                    expires_in_seconds: 60,
+                    expires_at_unix_ms: 0,
+                }),
+            )
+            .expect("published");
+        let_delay_pass(&state, &clock);
+        (state, approval_id, receiver)
+    }
+
+    fn effects() -> FakeEffects<'static> {
+        FakeEffects::new(std::env::temp_dir())
+    }
+
+    #[test]
+    fn an_approval_from_the_window_asks_natively_before_anything_is_sent() {
+        let (state, approval_id, receiver) = ready_fill("Northwind", "fictional-user");
+        let effects = effects();
+        assert_eq!(
+            resolve_browser_fill_in_state(
+                &state,
+                &effects,
+                &approval_id,
+                Some("login-a".to_string())
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            effects.native_prompts(),
+            vec![NativePrompt {
+                title: "Fill a login".to_string(),
+                message: "Fill Northwind as fictional-user on northwind.example? Sesame gives the browser this login's password.".to_string(),
+                action: "Fill".to_string(),
+            }]
+        );
+        assert!(
+            matches!(receiver.try_recv(), Ok(ApprovalDecision::Selected(id)) if id == "login-a")
+        );
+    }
+
+    #[test]
+    fn cancelling_the_native_dialog_denies_the_request() {
+        let (state, approval_id, receiver) = ready_fill("Northwind", "fictional-user");
+        let effects = FakeEffects::refusing_natively(std::env::temp_dir());
+        assert_eq!(
+            resolve_browser_fill_in_state(
+                &state,
+                &effects,
+                &approval_id,
+                Some("login-a".to_string())
+            ),
+            Ok(())
+        );
+        assert!(matches!(receiver.try_recv(), Ok(ApprovalDecision::Denied)));
+        assert!(effects
+            .calls()
+            .contains(&Effect::EmitBrowserApprovalCancelled {
+                kind: ApprovalKind::Fill,
+                approval_id: approval_id.clone(),
+                reason: "denied",
+            }));
+    }
+
+    #[test]
+    fn the_broker_refuses_an_approval_the_dialog_never_confirmed() {
+        let (state, approval_id, receiver) = ready_fill("Northwind", "fictional-user");
+        assert_eq!(
+            state.decide(
+                &approval_id,
+                ApprovalDecision::Selected("login-a".to_string())
+            ),
+            Err(APPROVAL_NOT_CONFIRMED)
+        );
+        assert!(receiver.try_recv().is_err());
+        assert_eq!(state.decide(&approval_id, ApprovalDecision::Denied), Ok(()));
+    }
+
+    #[test]
+    fn a_held_save_is_withheld_until_the_dialog_confirms_it() {
+        let (state, clock) = state_with_clock();
+        let (approval_id, _, _receiver) = state
+            .begin(
+                "save-native",
+                NormalizedOrigin::from_request("https://northwind.example").expect("origin"),
+                7,
+                ApprovalRequest::Save {
+                    kind: SaveKind::New,
+                    title: "Northwind".to_string(),
+                    username: "fictional-user".to_string(),
+                    password: Zeroizing::new("fictional-secret".to_string()),
+                    candidates: Vec::new(),
+                },
+            )
+            .expect("begin");
+        let_delay_pass(&state, &clock);
+        assert!(state.save_payload_if_bound(&approval_id).is_none());
+        assert_eq!(
+            state.decide(&approval_id, ApprovalDecision::Saved),
+            Err(APPROVAL_NOT_CONFIRMED)
+        );
+    }
+
+    #[test]
+    fn a_second_approval_while_the_dialog_is_open_is_refused() {
+        let (state, approval_id, _receiver) = ready_fill("Northwind", "fictional-user");
+        let (claim, _) = state
+            .begin_native_confirmation(
+                &approval_id,
+                crate::application::browser_fill_broker::ConfirmedChoice::Selected(
+                    "login-a".to_string(),
+                ),
+            )
+            .expect("first dialog");
+        assert_eq!(
+            state
+                .begin_native_confirmation(
+                    &approval_id,
+                    crate::application::browser_fill_broker::ConfirmedChoice::Selected(
+                        "login-a".to_string()
+                    )
+                )
+                .err(),
+            Some(APPROVAL_BUSY)
+        );
+        assert_eq!(
+            resolve_browser_fill_in_state(
+                &state,
+                &effects(),
+                &approval_id,
+                Some("login-a".to_string())
+            ),
+            Err(APPROVAL_BUSY_MESSAGE.to_string())
+        );
+        assert_eq!(
+            state.decide(
+                &approval_id,
+                ApprovalDecision::Selected("login-a".to_string())
+            ),
+            Err(APPROVAL_BUSY)
+        );
+        drop(claim);
+        assert!(state
+            .begin_native_confirmation(
+                &approval_id,
+                crate::application::browser_fill_broker::ConfirmedChoice::Selected(
+                    "login-a".to_string()
+                )
+            )
+            .is_ok());
+    }
+
+    #[test]
+    fn a_request_withdrawn_while_the_dialog_is_open_releases_nothing() {
+        let (state, approval_id, receiver) = ready_fill("Northwind", "fictional-user");
+        let (claim, _) = state
+            .begin_native_confirmation(
+                &approval_id,
+                crate::application::browser_fill_broker::ConfirmedChoice::Selected(
+                    "login-a".to_string(),
+                ),
+            )
+            .expect("dialog");
+        state.cancel_pending();
+        assert!(!claim.confirm());
+        assert!(matches!(receiver.try_recv(), Ok(ApprovalDecision::Denied)));
+        assert_eq!(
+            state.decide(
+                &approval_id,
+                ApprovalDecision::Selected("login-a".to_string())
+            ),
+            Err("approvalExpired")
+        );
+    }
+
+    #[test]
+    fn a_selection_the_request_did_not_offer_opens_no_dialog() {
+        let (state, approval_id, receiver) = ready_fill("Northwind", "fictional-user");
+        let effects = effects();
+        assert!(resolve_browser_fill_in_state(
+            &state,
+            &effects,
+            &approval_id,
+            Some("login-b".to_string())
+        )
+        .is_err());
+        assert!(effects.native_prompts().is_empty());
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(ApprovalDecision::InvalidSelection)
+        ));
+    }
+
+    #[test]
+    fn a_confirmed_approval_is_not_refused_for_the_focus_the_dialog_took() {
+        let (state, approval_id, receiver) = ready_fill("Northwind", "fictional-user");
+        let (claim, _) = state
+            .begin_native_confirmation(
+                &approval_id,
+                crate::application::browser_fill_broker::ConfirmedChoice::Selected(
+                    "login-a".to_string(),
+                ),
+            )
+            .expect("dialog");
+        state.window_focus_changed(false);
+        state.window_focus_changed(true);
+        assert!(claim.confirm());
+        assert_eq!(
+            state.decide(
+                &approval_id,
+                ApprovalDecision::Selected("login-a".to_string())
+            ),
+            Ok(())
+        );
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(ApprovalDecision::Selected(_))
+        ));
+    }
+
+    #[test]
+    fn the_dialog_cannot_be_requested_before_the_focus_delay() {
+        let (state, _clock) = state_with_clock();
+        state.window_focus_changed(true);
+        let (approval_id, _, _receiver) = state
+            .begin(
+                "request-early",
+                NormalizedOrigin::from_request("https://northwind.example").expect("origin"),
+                7,
+                ApprovalRequest::Fill {
+                    candidate_ids: HashSet::from(["login-a".to_string()]),
+                },
+            )
+            .expect("begin");
+        assert_eq!(
+            state
+                .begin_native_confirmation(
+                    &approval_id,
+                    crate::application::browser_fill_broker::ConfirmedChoice::Selected(
+                        "login-a".to_string()
+                    )
+                )
+                .err(),
+            Some(APPROVAL_TOO_SOON)
+        );
+    }
+
+    #[test]
+    fn website_text_cannot_reshape_the_dialog() {
+        assert_eq!(
+            prompt_text("North\u{0}wind\n\u{1b}[31mBank\t"),
+            "North wind [31mBank"
+        );
+        let long = "a".repeat(500);
+        let shortened = prompt_text(&long);
+        assert_eq!(shortened.chars().count(), 121);
+        assert!(shortened.ends_with('…'));
+        let (state, approval_id, _receiver) = ready_fill("Bank\r\nApprove now", "");
+        let (_claim, prompt) = state
+            .begin_native_confirmation(
+                &approval_id,
+                crate::application::browser_fill_broker::ConfirmedChoice::Selected(
+                    "login-a".to_string(),
+                ),
+            )
+            .expect("dialog");
+        assert_eq!(
+            prompt.message,
+            "Fill Bank Approve now on northwind.example? Sesame gives the browser this login's password."
+        );
+        assert!(!prompt.message.contains('\n'));
+    }
+
+    #[test]
+    fn a_confirmation_only_allows_the_decision_it_confirmed() {
+        let (state, approval_id, receiver) = ready_fill("Northwind", "fictional-user");
+        let (claim, _) = state
+            .begin_native_confirmation(
+                &approval_id,
+                ConfirmedChoice::Selected("login-a".to_string()),
+            )
+            .expect("dialog");
+        assert!(claim.confirm());
+        assert_eq!(
+            state.decide(&approval_id, ApprovalDecision::Approved),
+            Err(APPROVAL_NOT_CONFIRMED)
+        );
+        assert_eq!(
+            state.decide(&approval_id, ApprovalDecision::Saved),
+            Err(APPROVAL_NOT_CONFIRMED)
+        );
+        assert!(receiver.try_recv().is_err());
+        assert_eq!(
+            state.decide(
+                &approval_id,
+                ApprovalDecision::Selected("login-a".to_string())
+            ),
+            Err(APPROVAL_NOT_CONFIRMED)
+        );
+        let (again, _) = state
+            .begin_native_confirmation(
+                &approval_id,
+                ConfirmedChoice::Selected("login-a".to_string()),
+            )
+            .expect("a refused decision lets the person be asked again");
+        assert!(again.confirm());
+        assert_eq!(
+            state.decide(
+                &approval_id,
+                ApprovalDecision::Selected("login-a".to_string())
+            ),
+            Ok(())
+        );
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(ApprovalDecision::Selected(_))
+        ));
+    }
+
+    #[test]
+    fn a_confirmed_request_cannot_open_a_second_dialog_before_it_is_decided() {
+        let (state, approval_id, _receiver) = ready_fill("Northwind", "fictional-user");
+        let (claim, _) = state
+            .begin_native_confirmation(
+                &approval_id,
+                ConfirmedChoice::Selected("login-a".to_string()),
+            )
+            .expect("dialog");
+        assert!(claim.confirm());
+        assert_eq!(
+            state
+                .begin_native_confirmation(
+                    &approval_id,
+                    ConfirmedChoice::Selected("login-a".to_string()),
+                )
+                .err(),
+            Some(APPROVAL_BUSY)
+        );
+    }
+
+    #[test]
+    fn the_dialog_knows_when_its_request_stops_waiting() {
+        let (state, approval_id, _receiver) = ready_fill("Northwind", "fictional-user");
+        assert!(!state.is_waiting_for_confirmation(&approval_id));
+        let (claim, _) = state
+            .begin_native_confirmation(
+                &approval_id,
+                ConfirmedChoice::Selected("login-a".to_string()),
+            )
+            .expect("dialog");
+        assert!(state.is_waiting_for_confirmation(&approval_id));
+        state.cancel_pending();
+        assert!(!state.is_waiting_for_confirmation(&approval_id));
+        drop(claim);
+    }
+
+    #[test]
+    fn the_fill_prompt_warns_about_a_login_saved_for_another_address() {
+        let (state, clock) = state_with_clock();
+        let (approval_id, _, _receiver) = state
+            .begin(
+                "request-site",
+                NormalizedOrigin::from_request("https://shop.northwind.example").expect("origin"),
+                7,
+                ApprovalRequest::Fill {
+                    candidate_ids: HashSet::from(["login-a".to_string()]),
+                },
+            )
+            .expect("begin");
+        state
+            .publish(
+                &approval_id,
+                ApprovalEvent::Fill(BrowserFillRequestEvent {
+                    approval_id: approval_id.clone(),
+                    origin: "https://shop.northwind.example".to_string(),
+                    hostname: "shop.northwind.example".to_string(),
+                    candidates: vec![BrowserFillCandidate {
+                        id: "login-a".to_string(),
+                        title: "Northwind".to_string(),
+                        username: "fictional-user".to_string(),
+                        email: String::new(),
+                        saved_origin: "https://northwind.example".to_string(),
+                        match_kind: "site",
+                    }],
+                    expires_in_seconds: 60,
+                    expires_at_unix_ms: 0,
+                }),
+            )
+            .expect("published");
+        let_delay_pass(&state, &clock);
+        let (_claim, prompt) = state
+            .begin_native_confirmation(
+                &approval_id,
+                ConfirmedChoice::Selected("login-a".to_string()),
+            )
+            .expect("dialog");
+        assert!(prompt.message.ends_with(
+            " This login was saved for https://northwind.example, not for this exact address."
+        ));
+    }
+
+    #[test]
+    fn invisible_direction_and_zero_width_characters_are_removed() {
+        assert_eq!(
+            prompt_text("North\u{202E}wind\u{200B} Bank\u{2066}"),
+            "North wind Bank"
+        );
+    }
 }

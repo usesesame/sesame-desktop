@@ -120,7 +120,7 @@ fn canary_vault() -> TestVault {
 
 fn approve(state: &BrowserFillState, offer: &BrowserApprovalOffer, id: &str) -> ApprovalDecision {
     state
-        .decide(
+        .decide_as_confirmed(
             offer.approval.approval_id(),
             ApprovalDecision::Selected(id.to_string()),
         )

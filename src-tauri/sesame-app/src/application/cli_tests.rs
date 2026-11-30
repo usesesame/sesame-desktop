@@ -305,7 +305,7 @@ impl Harness {
     ) -> Result<(), &'static str> {
         self.approvals.window_focus_changed(true);
         self.clock.advance(Duration::from_secs(1));
-        self.approvals.decide(
+        self.approvals.decide_as_confirmed(
             CliDecisionInput {
                 approval_id: event.approval_id.clone(),
                 decision,
@@ -861,7 +861,7 @@ fn an_approval_without_presence_still_releases_no_hidden_value() {
             );
             harness
                 .approvals
-                .decide(
+                .decide_as_confirmed(
                     CliDecisionInput {
                         approval_id: event.approval_id.clone(),
                         decision: CliDecisionKind::Allow,
@@ -1746,7 +1746,7 @@ fn an_allowance_decided_before_forget_is_not_kept() {
         harness.clock.advance(Duration::from_secs(1));
         harness
             .approvals
-            .decide(
+            .decide_as_confirmed(
                 CliDecisionInput {
                     approval_id: event.approval_id.clone(),
                     decision: CliDecisionKind::Allow,
@@ -1993,7 +1993,7 @@ fn a_decision_turned_down_for_the_browser_keeps_the_clipboard_timeout() {
             harness.approvals.window_focus_changed(true);
             harness.clock.advance(Duration::from_secs(1));
             assert_eq!(
-                harness.approvals.decide(
+                harness.approvals.decide_as_confirmed(
                     CliDecisionInput {
                         approval_id: event.approval_id.clone(),
                         decision: CliDecisionKind::Allow,
@@ -2448,4 +2448,106 @@ fn terminal_refusals_do_not_count_as_uses_for_a_fill_approval() {
     assert_eq!(hint.denied_recently, 0);
     assert!(hint.items.iter().all(|item| item.released_here == 0));
     browser.revoke(&approval_id);
+}
+
+fn allow_input(event: &CliApprovalRequestEvent, allow_terminal: bool) -> CliDecisionInput {
+    CliDecisionInput {
+        approval_id: event.approval_id.clone(),
+        decision: CliDecisionKind::Allow,
+        item_id: None,
+        allow_terminal: Some(allow_terminal),
+        clear_after_seconds: None,
+    }
+}
+
+#[test]
+fn a_terminal_allow_the_dialog_never_confirmed_is_refused() {
+    let harness = Harness::new();
+    let effects = harness.effects();
+    harness.lock(&effects);
+    unlock_for_real(&harness, &effects);
+    let (replies, _) = harness.run_with(
+        &get(170, Some("password"), false),
+        &terminal(100),
+        |_, _| {
+            let event = harness.pending();
+            harness.approvals.window_focus_changed(true);
+            harness.clock.advance(Duration::from_secs(1));
+            assert_eq!(
+                harness.approvals.decide(
+                    allow_input(&event, false),
+                    harness.allowances.revision(),
+                    true
+                ),
+                Err(crate::application::browser_fill_broker::APPROVAL_NOT_CONFIRMED)
+            );
+            harness.deny();
+        },
+    );
+    assert!(!wire(&replies).contains(CANARY));
+}
+
+#[test]
+fn the_terminal_dialog_names_the_item_and_the_grant_and_is_asked_once() {
+    let harness = Harness::new();
+    let effects = harness.effects();
+    harness.lock(&effects);
+    unlock_for_real(&harness, &effects);
+    let (replies, _) =
+        harness.run_with(&get(171, Some("password"), true), &terminal(100), |_, _| {
+            let event = harness.pending();
+            harness.approvals.window_focus_changed(true);
+            harness.clock.advance(Duration::from_secs(1));
+            let (claim, prompt) = harness
+                .approvals
+                .begin_native_confirmation(&allow_input(&event, true), true)
+                .expect("dialog")
+                .expect("an allow needs the dialog");
+            assert_eq!(prompt.action, "Allow");
+            assert!(prompt.message.starts_with("Let "), "{}", prompt.message);
+            assert!(
+                prompt.message.contains(" copy the password of "),
+                "{}",
+                prompt.message
+            );
+            assert_eq!(
+                harness
+                    .approvals
+                    .begin_native_confirmation(&allow_input(&event, true), true)
+                    .err(),
+                Some(crate::application::browser_fill_broker::APPROVAL_BUSY)
+            );
+            drop(claim);
+            harness.deny();
+        });
+    assert!(!wire(&replies).contains(CANARY));
+}
+
+#[test]
+fn a_hidden_value_asks_for_the_password_before_the_dialog_opens() {
+    let harness = Harness::new();
+    let origin = terminal(100);
+    let effects = harness.effects();
+    harness.lock(&effects);
+    let (replies, _) = harness.run_with(
+        &get(172, Some("password"), false),
+        &origin,
+        |host, effects| {
+            wait_for(host, "unlockRequested");
+            unlock_for_real(&harness, effects);
+            let event = harness.pending();
+            assert!(event.needs_presence);
+            harness.approvals.window_focus_changed(true);
+            harness.clock.advance(Duration::from_secs(1));
+            assert_eq!(
+                harness
+                    .approvals
+                    .begin_native_confirmation(&allow_input(&event, false), false)
+                    .err(),
+                Some(super::cli_broker::PRESENCE_NEEDED)
+            );
+            harness.deny();
+        },
+    );
+    assert!(!wire(&replies).contains(CANARY));
 }

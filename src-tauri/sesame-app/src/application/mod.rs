@@ -126,6 +126,11 @@ pub trait DesktopEffects: Sync {
     fn discard_recovery_replacement(&self);
     fn reset_rollback_record(&self, vault_id: &str, revision: u64) -> VaultResult<()>;
     fn record_browser_host_registration(&self, code: &'static str);
+    fn confirm_natively(
+        &self,
+        prompt: &browser_fill_broker::NativePrompt,
+        still_waiting: &dyn Fn() -> bool,
+    ) -> bool;
     fn emit_browser_approval_cancelled(
         &self,
         kind: browser_fill::ApprovalKind,

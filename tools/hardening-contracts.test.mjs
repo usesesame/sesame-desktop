@@ -2119,3 +2119,16 @@ test('every value from the vault that a component draws goes through the directi
   assert.match(secret, /<bdi>\{value\}<\/bdi>/, 'a revealed secret is not isolated or is altered')
   assert.match(secret, /hasHiddenCharacters\(value\)/, 'a revealed secret with a hidden character is not called out')
 })
+
+test('every approval that can open the native dialog runs off the window thread', () => {
+  const support = read('src-tauri', 'src', 'commands', 'support.rs')
+  for (const name of ['fill', 'save', 'identity_fill', 'card_fill', 'totp_fill', 'change', 'create']) {
+    assert.match(support, new RegExp(`pub async fn resolve_browser_${name}\\([\\s\\S]*?off_window_thread\\(`), `resolve_browser_${name}`)
+  }
+  const terminal = read('src-tauri', 'src', 'commands', 'terminal.rs')
+  assert.match(terminal, /pub async fn resolve_terminal_request\([\s\S]*?off_window_thread\(/)
+  const dialog = read('src-tauri', 'src', 'adapters', 'platform', 'native_confirm.rs')
+  assert.match(dialog, /gtk_dialog_set_default_response\(dialog, GTK_RESPONSE_CANCEL\)/)
+  assert.match(dialog, /MB_DEFBUTTON2/)
+  assert.match(dialog, /c"%s"\.as_ptr\(\)/)
+})

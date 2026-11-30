@@ -10,7 +10,7 @@ use crate::vault::{
     Card, LoginInput, MatchRule, SaveLoginResult, VaultEntry, VaultResult, VaultState,
 };
 
-use super::browser_fill_broker::BrowserFillState;
+use super::browser_fill_broker::{BrowserFillState, ConfirmedChoice, APPROVAL_BUSY};
 use super::release_record::{browser_draft, record_in};
 use crate::vault::release_record::Outcome;
 
@@ -208,6 +208,12 @@ pub struct CardFillCandidate {
     title: String,
     brand: String,
     pub last_four: String,
+}
+
+impl CardFillCandidate {
+    pub fn title(&self) -> &str {
+        &self.title
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -425,10 +431,22 @@ pub fn resolve_browser_fill_in_state(
     if approval_id.is_empty() || approval_id.len() > 64 {
         return Err(APPROVAL_GONE.into());
     }
-    let denied = login_id.is_none();
-    let decision = login_id
-        .map(ApprovalDecision::Selected)
-        .unwrap_or(ApprovalDecision::Denied);
+    let decision = match login_id {
+        Some(id) => {
+            match natively_confirmed(
+                state,
+                effects,
+                ApprovalKind::Fill,
+                approval_id,
+                ConfirmedChoice::Selected(id.clone()),
+            )? {
+                Some(false) => ApprovalDecision::Denied,
+                _ => ApprovalDecision::Selected(id),
+            }
+        }
+        None => ApprovalDecision::Denied,
+    };
+    let denied = matches!(decision, ApprovalDecision::Denied);
     match state.decide(approval_id, decision) {
         Ok(()) => {
             effects.record_browser_host_registration(if denied {
@@ -459,10 +477,22 @@ pub fn resolve_browser_change_in_state(
     if approval_id.is_empty() || approval_id.len() > 64 {
         return Err(APPROVAL_GONE.into());
     }
-    let denied = login_id.is_none();
-    let decision = login_id
-        .map(ApprovalDecision::Selected)
-        .unwrap_or(ApprovalDecision::Denied);
+    let decision = match login_id {
+        Some(id) => {
+            match natively_confirmed(
+                state,
+                effects,
+                ApprovalKind::Change,
+                approval_id,
+                ConfirmedChoice::Selected(id.clone()),
+            )? {
+                Some(false) => ApprovalDecision::Denied,
+                _ => ApprovalDecision::Selected(id),
+            }
+        }
+        None => ApprovalDecision::Denied,
+    };
+    let denied = matches!(decision, ApprovalDecision::Denied);
     match state.decide(approval_id, decision) {
         Ok(()) => {
             effects.record_browser_host_registration(if denied {
@@ -497,6 +527,14 @@ pub fn resolve_browser_create_in_state(
     if approval_id.is_empty() || approval_id.len() > 64 {
         return Err(APPROVAL_GONE.into());
     }
+    let approved = approved
+        && natively_confirmed(
+            state,
+            effects,
+            ApprovalKind::Create,
+            approval_id,
+            ConfirmedChoice::Approved,
+        )? == Some(true);
     let decision = if approved {
         ApprovalDecision::Approved
     } else {
@@ -542,6 +580,20 @@ pub fn resolve_browser_save_in_state(
     }
 
     ensure_save_approval_ready(state, approval_id)?;
+    match natively_confirmed(
+        state,
+        effects,
+        ApprovalKind::Save,
+        approval_id,
+        ConfirmedChoice::Save(selected_id.clone()),
+    )? {
+        Some(true) => {}
+        Some(false) => {
+            resolve_save(state, effects, approval_id, false)?;
+            return Ok(None);
+        }
+        None => return Err(CHOOSE_UPDATE_TARGET.into()),
+    }
 
     let payload = save_payload(state, approval_id).ok_or(APPROVAL_EXPIRED)?;
 
@@ -661,10 +713,20 @@ pub fn resolve_browser_identity_fill_in_state(
     if approval_id.is_empty() || approval_id.len() > 64 {
         return Err(APPROVAL_GONE.into());
     }
-    let denied = identity_id.is_none();
-    let decision = identity_id
-        .map(ApprovalDecision::Selected)
-        .unwrap_or(ApprovalDecision::Denied);
+    let decision = match identity_id {
+        Some(id) => match natively_confirmed(
+            state,
+            effects,
+            ApprovalKind::Identity,
+            approval_id,
+            ConfirmedChoice::Selected(id.clone()),
+        )? {
+            Some(false) => ApprovalDecision::Denied,
+            _ => ApprovalDecision::Selected(id),
+        },
+        None => ApprovalDecision::Denied,
+    };
+    let denied = matches!(decision, ApprovalDecision::Denied);
     match state.decide(approval_id, decision) {
         Ok(()) => {
             effects.record_browser_host_registration(if denied {
@@ -699,10 +761,22 @@ pub fn resolve_browser_card_fill_in_state(
     if approval_id.is_empty() || approval_id.len() > 64 {
         return Err(APPROVAL_GONE.into());
     }
-    let denied = card_id.is_none();
-    let decision = card_id
-        .map(ApprovalDecision::Selected)
-        .unwrap_or(ApprovalDecision::Denied);
+    let decision = match card_id {
+        Some(id) => {
+            match natively_confirmed(
+                state,
+                effects,
+                ApprovalKind::Card,
+                approval_id,
+                ConfirmedChoice::Selected(id.clone()),
+            )? {
+                Some(false) => ApprovalDecision::Denied,
+                _ => ApprovalDecision::Selected(id),
+            }
+        }
+        None => ApprovalDecision::Denied,
+    };
+    let denied = matches!(decision, ApprovalDecision::Denied);
     match state.decide(approval_id, decision) {
         Ok(()) => {
             effects.record_browser_host_registration(if denied {
@@ -734,10 +808,22 @@ pub fn resolve_browser_totp_fill_in_state(
     if approval_id.is_empty() || approval_id.len() > 64 {
         return Err(APPROVAL_GONE.into());
     }
-    let denied = login_id.is_none();
-    let decision = login_id
-        .map(ApprovalDecision::Selected)
-        .unwrap_or(ApprovalDecision::Denied);
+    let decision = match login_id {
+        Some(id) => {
+            match natively_confirmed(
+                state,
+                effects,
+                ApprovalKind::Totp,
+                approval_id,
+                ConfirmedChoice::Selected(id.clone()),
+            )? {
+                Some(false) => ApprovalDecision::Denied,
+                _ => ApprovalDecision::Selected(id),
+            }
+        }
+        None => ApprovalDecision::Denied,
+    };
+    let denied = matches!(decision, ApprovalDecision::Denied);
     match state.decide(approval_id, decision) {
         Ok(()) => {
             effects.record_browser_host_registration(if denied {
@@ -814,6 +900,31 @@ pub fn verify_update_target(
         .any(|entry| entry.id == target_id && login_match(entry, &origin, true).is_some())
 }
 
+fn natively_confirmed(
+    state: &BrowserFillState,
+    effects: &dyn DesktopEffects,
+    kind: ApprovalKind,
+    approval_id: &str,
+    choice: ConfirmedChoice,
+) -> VaultResult<Option<bool>> {
+    if approval_id.is_empty() || approval_id.len() > 64 {
+        return Err(APPROVAL_GONE.into());
+    }
+    match state.begin_native_confirmation(approval_id, choice) {
+        Ok((claim, prompt)) => Ok(Some(
+            effects.confirm_natively(&prompt, &|| state.is_waiting_for_confirmation(approval_id))
+                && claim.confirm(),
+        )),
+        Err("selectionNotOffered") => Ok(None),
+        Err(error) => Err(rejected_decision(effects, kind, approval_id, error)),
+    }
+}
+
+const CHOOSE_UPDATE_TARGET: &str =
+    "Choose which saved login this update belongs to before confirming.";
+
+pub const APPROVAL_BUSY_MESSAGE: &str = "Sesame is already asking you about this request.";
+
 fn rejected_decision(
     effects: &dyn DesktopEffects,
     kind: ApprovalKind,
@@ -822,6 +933,9 @@ fn rejected_decision(
 ) -> String {
     if error == APPROVAL_TOO_SOON {
         return APPROVAL_TOO_SOON_MESSAGE.to_string();
+    }
+    if error == APPROVAL_BUSY {
+        return APPROVAL_BUSY_MESSAGE.to_string();
     }
     effects.emit_browser_approval_cancelled(kind, approval_id, "expired");
     APPROVAL_EXPIRED.to_string()
@@ -912,9 +1026,7 @@ fn save_login_update(
                 .iter()
                 .any(|candidate| candidate.id == *id)
         })
-        .ok_or_else(|| {
-            "Choose which saved login this update belongs to before confirming.".to_string()
-        })?;
+        .ok_or_else(|| CHOOSE_UPDATE_TARGET.to_string())?;
 
     let mut session = vault
         .session
