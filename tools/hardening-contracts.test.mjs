@@ -1677,6 +1677,7 @@ test('the sync commands hand their policy to the application module', () => {
   const routes = [
     [sync, 'sync_status', /sync_status_in_state\(/],
     [sync, 'sync_local_status', /local_status_in_state\(/],
+    [sync, 'sync_server_offers_sync', /server_offer\(/],
     [sync, 'sync_create_vault', /create_vault_in_state\(/],
     [sync, 'sync_reset_vault', /reset_vault_in_state\(/],
     [sync, 'sync_disable', /leave_vault\(/],

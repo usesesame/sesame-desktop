@@ -271,10 +271,11 @@ commands.allow = [
 
 [[permission]]
 identifier = "sync"
-description = "Sync commands for the main window. Each one does nothing on a device where Sync was never turned on."
+description = "Sync commands for the main window. On a device where Sync was never turned on, each one does nothing, except that sync_server_offers_sync reads the linked server's public signed settings."
 commands.allow = [
   "sync_status",
   "sync_local_status",
+  "sync_server_offers_sync",
   "sync_create_vault",
   "sync_disable",
   "sync_reset_vault",

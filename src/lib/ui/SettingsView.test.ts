@@ -140,7 +140,7 @@ test.each([
   ['general', ['Appearance', 'This app', 'Shortcuts']],
   ['security', ['This device', 'Your vault key']],
   ['browser', ['Extension', 'Saving']],
-  ['sync', ['Sesame account', 'Sesame Sync', 'Your own server']],
+  ['sync', ['Set up Sync', 'Sesame Sync']],
   ['extras', ['Email aliases', 'Command line']],
   ['data', ['Your vault', 'Diagnostics']],
 ])('the %s tab shows its own groups and no other tab\'s', (tab, headings) => {

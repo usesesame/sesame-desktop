@@ -411,10 +411,10 @@
           "markdownDescription": "The Activity record of secret releases and browser decisions, for the main window only."
         },
         {
-          "description": "Sync commands for the main window. Each one does nothing on a device where Sync was never turned on.",
+          "description": "Sync commands for the main window. On a device where Sync was never turned on, each one does nothing, except that sync_server_offers_sync reads the linked server's public signed settings.",
           "type": "string",
           "const": "sync",
-          "markdownDescription": "Sync commands for the main window. Each one does nothing on a device where Sync was never turned on."
+          "markdownDescription": "Sync commands for the main window. On a device where Sync was never turned on, each one does nothing, except that sync_server_offers_sync reads the linked server's public signed settings."
         },
         {
           "description": "Approvals, item choices and remembered terminal permissions for command line requests, for the main window only.",

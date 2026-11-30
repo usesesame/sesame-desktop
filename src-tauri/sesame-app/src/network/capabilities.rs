@@ -20,7 +20,7 @@ pub(crate) fn official_capability_public_key() -> VaultResult<String> {
         })
 }
 
-fn official_capability_key() -> VaultResult<VerifyingKey> {
+pub(crate) fn official_capability_key() -> VaultResult<VerifyingKey> {
     let encoded = official_capability_public_key()?;
     let key_bytes = URL_SAFE_NO_PAD
         .decode(encoded.as_str())

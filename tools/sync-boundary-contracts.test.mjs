@@ -56,7 +56,7 @@ test('Sync commands are registered once and permitted by the main window only', 
   const shared = lib.match(/macro_rules! sesame_invoke_handler \{[\s\S]*?\n\}/)
   assert.ok(shared, 'the shared invoke handler list is no longer a single macro this test can read')
   const registered = [...shared[0].matchAll(/commands::sync[a-z_]*::(sync_[a-z_]+)/g)].map((match) => match[1])
-  assert.equal(registered.length, 23, 'the registered Sync command list changed')
+  assert.equal(registered.length, 24, 'the registered Sync command list changed')
   assert.equal(new Set(registered).size, registered.length, 'a Sync command is registered twice')
   assert.doesNotMatch(lib.replace(shared[0], ''), /commands::sync/, 'a Sync command is registered outside the shared list')
   const permissions = read('src-tauri', 'permissions', 'desktop.toml')

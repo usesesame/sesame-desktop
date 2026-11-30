@@ -6,6 +6,7 @@ pub mod capabilities;
 pub mod email_alias;
 pub mod server_address;
 pub mod server_trust;
+pub mod sync_offer;
 pub mod time;
 
 #[cfg(any(test, feature = "test-support"))]

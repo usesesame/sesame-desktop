@@ -1152,3 +1152,36 @@ fn a_new_device_is_recorded_only_once_the_service_takes_its_key() {
         assert_eq!(paired_entries(&vault), recorded, "{status}");
     }
 }
+
+#[test]
+fn joining_while_a_payment_is_due_names_the_payment_and_not_downloads() {
+    let _pairing = pairing_state_guard();
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let effects = FakeEffects::new(PathBuf::new());
+    let server = TestServer::start(|request: &Recorded| match request.path.as_str() {
+        "/v1/sync/state" => Reply::json(403, &json!({"error":{"code":"sync_forbidden"}})),
+        "/v1/sync/pairings" => Reply::json(402, &json!({"error":{"code":"sync_payment_due"}})),
+        other => panic!("unexpected route {other}"),
+    });
+    let client = SyncClient::hosted_for_tests(&server.base(), "fictional-token", "unused");
+    reset_cancellation();
+    let result = block_on(join_with_code_in_state(
+        &vault.state,
+        &store,
+        &effects,
+        &client,
+        JoinRequest {
+            code: "ABCDEFGHJK",
+            label: "Fictional tablet",
+            master_password: PASSWORD,
+            pending: None,
+        },
+        || std::future::ready(()),
+    ));
+    let error = refusal(result);
+    assert_eq!(error, sesame_sync::wire::PAYMENT_DUE_JOIN);
+    assert!(!error.contains("download"));
+    assert!(error.contains("Sync plan page"));
+}

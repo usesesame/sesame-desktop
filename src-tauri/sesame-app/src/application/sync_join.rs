@@ -24,6 +24,7 @@ use crate::sync::state::SyncState;
 use crate::vault::VaultState;
 
 const APPROVAL_WAIT: Duration = Duration::from_secs(2 * 60);
+pub const CODE_EXPIRED: &str = "The code has expired and this device was not added. On the other device, choose Add a device again to get a new code, then type it here.";
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -190,12 +191,12 @@ where
             &offer.message,
         )
         .await
-        .map_err(present)?;
+        .map_err(crate::sync::failure::present_for_join)?;
 
     let answer = loop {
         cancelled()?;
         if started.elapsed() >= PAIRING_WINDOW {
-            return Err("The other device did not answer in time.".into());
+            return Err(CODE_EXPIRED.into());
         }
         let status = match client.pairing_status().await {
             Ok(status) => status,

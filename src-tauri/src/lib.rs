@@ -219,6 +219,7 @@ macro_rules! sesame_invoke_handler {
             website_icons::get_website_icon_cache_status,
             commands::sync::sync_status,
             commands::sync::sync_local_status,
+            commands::sync::sync_server_offers_sync,
             commands::sync::sync_create_vault,
             commands::sync::sync_disable,
             commands::sync::sync_reset_vault,

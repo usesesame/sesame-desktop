@@ -42,7 +42,7 @@ pub fn finish_adoption_in_state(
         let written = crate::sync::conflict_backup::write_verified(
             &directory,
             vault,
-            crate::sync::conflict_backup::Side::ThisDevice,
+            crate::sync::conflict_backup::Side::BeforeJoin,
             0,
             &local,
             &stamp,
