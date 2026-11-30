@@ -21,7 +21,7 @@ pub struct ChangeMasterPasswordRequest {
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoveUnlockPinResult {
     pub key_changed: bool,

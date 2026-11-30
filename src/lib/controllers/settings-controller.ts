@@ -310,7 +310,7 @@ export function createSettingsController({ stores, feedback, modal, presence, on
 
   function pinRemovalMessage(result: RemoveUnlockPinResult): string {
     if (!result.keyChanged) return 'Sync is on, so the vault kept its encryption key. Copies of the vault saved while the PIN was on still open with it.'
-    if (result.backupsRemaining === undefined || result.backupsRemaining === null) return 'The vault has a new encryption key. Sesame could not check whether it removed its backup copies in this vault folder, and any that remain still open with the old PIN.'
+    if (result.backupsRemaining === null) return 'The vault has a new encryption key. Sesame could not check whether it removed its backup copies in this vault folder, and any that remain still open with the old PIN.'
     if (result.backupsRemaining > 0) return `The vault has a new encryption key. Sesame could not remove ${result.backupsRemaining} backup ${result.backupsRemaining === 1 ? 'copy' : 'copies'} in this vault folder, which still ${result.backupsRemaining === 1 ? 'opens' : 'open'} with the old PIN.`
     return 'The vault has a new encryption key. Your master password and recovery kit stay the same.'
   }
@@ -339,13 +339,19 @@ export function createSettingsController({ stores, feedback, modal, presence, on
       const result = await removeUnlockPin(removePinPassword, removePinKit)
       state.patch({ removePinPassword: '', removePinKit: '' })
       modal.close('remove-pin')
-      vault.patch({ status: await getVaultStatus() })
+      vault.patch({ status: { ...vault.value().status, pinUnlockAvailable: false, helloUnlockAvailable: result.keyChanged ? false : vault.value().status.helloUnlockAvailable } })
       feedback.showNotice('PIN removed', pinRemovalMessage(result))
     } catch (error) {
       state.patch({ removePinPassword: '' })
       feedback.setError(error)
+      return
     } finally {
       state.patch({ pinWorking: false })
+    }
+    try {
+      vault.patch({ status: await getVaultStatus() })
+    } catch {
+      return
     }
   }
 

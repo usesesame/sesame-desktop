@@ -44,10 +44,10 @@ export function createPresenceController() {
         try {
           await run(secret)
         } catch (error) {
-          state.patch({ error: messageFor(error), working: false })
+          if (submit === run) state.patch({ error: messageFor(error), working: false })
           return
         }
-        close()
+        if (submit === run) close()
         return
       }
       const run = retry
@@ -56,9 +56,10 @@ export function createPresenceController() {
       try {
         await grantPresence(secret)
       } catch (error) {
-        state.patch({ error: messageFor(error), working: false })
+        if (retry === run) state.patch({ error: messageFor(error), working: false })
         return
       }
+      if (retry !== run) return
       close()
       await run()
     },

@@ -451,6 +451,8 @@ fn removing_a_pin_gives_the_vault_a_new_key_and_keeps_the_password_and_kit() {
     let epoch = vault.state.session_epoch();
     let effects = local_effects(&vault);
     let presence = ReleasePresence::default();
+    grant(&vault, &presence);
+    assert!(presence.require(epoch).is_ok());
     let spaced_kit = format!("  {}  ", vault.recovery_kit.to_ascii_lowercase());
 
     assert_eq!(
@@ -757,6 +759,7 @@ fn turning_on_windows_hello_with_the_master_password_gets_past_the_check() {
         password(MASTER_PASSWORD),
     );
     if cfg!(windows) {
+        assert_ne!(enabled, Err(WRONG_CURRENT_PASSWORD.to_string()));
         assert_eq!(enabled.is_ok(), session_has_hello(&vault));
     } else {
         let message = enabled.expect_err("no Windows Hello off Windows");

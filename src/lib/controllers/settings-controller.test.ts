@@ -746,9 +746,9 @@ describe('unlock method changes ask for the master password', () => {
   })
 
   it.each([
-    [{ keyChanged: false }, 'Sync is on, so the vault kept its encryption key. Copies of the vault saved while the PIN was on still open with it.'],
+    [{ keyChanged: false, backupsRemaining: null }, 'Sync is on, so the vault kept its encryption key. Copies of the vault saved while the PIN was on still open with it.'],
     [{ keyChanged: true, backupsRemaining: 2 }, 'The vault has a new encryption key. Sesame could not remove 2 backup copies in this vault folder, which still open with the old PIN.'],
-    [{ keyChanged: true }, 'The vault has a new encryption key. Sesame could not check whether it removed its backup copies in this vault folder, and any that remain still open with the old PIN.'],
+    [{ keyChanged: true, backupsRemaining: null }, 'The vault has a new encryption key. Sesame could not check whether it removed its backup copies in this vault folder, and any that remain still open with the old PIN.'],
   ])('says what the removal did not reach for %o', async (result, message) => {
     const { controller, stores, feedback } = harness()
     stores.vault.patch({ status: { ...stores.vault.value().status, pinUnlockAvailable: true } })
@@ -760,6 +760,20 @@ describe('unlock method changes ask for the master password', () => {
     await controller.confirmPinRemoval()
 
     expect(feedback.state.value().notice?.message).toBe(message)
+  })
+
+  it('keeps the removal notice when the status refresh fails afterwards', async () => {
+    const { controller, stores, feedback } = harness()
+    stores.vault.patch({ status: { ...stores.vault.value().status, pinUnlockAvailable: true, helloUnlockAvailable: true } })
+    vaultApi.removeUnlockPin.mockResolvedValue({ keyChanged: true, backupsRemaining: 1 })
+    vaultApi.getVaultStatus.mockRejectedValue(new Error('Sesame could not read the vault status.'))
+    controller.togglePinUnlock()
+    controller.state.patch({ removePinPassword: 'fictional master password', removePinKit: 'FICT-IONA-LKIT' })
+
+    await controller.confirmPinRemoval()
+
+    expect(feedback.state.value().notice?.message).toBe('The vault has a new encryption key. Sesame could not remove 1 backup copy in this vault folder, which still opens with the old PIN.')
+    expect(stores.vault.value().status).toMatchObject({ pinUnlockAvailable: false, helloUnlockAvailable: false })
   })
 
   it('clears both removal secrets when the vault locks', () => {

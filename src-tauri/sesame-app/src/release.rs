@@ -81,7 +81,7 @@ impl ReleasePresence {
         epoch: u64,
         proof: &SecretProof,
     ) -> VaultResult<()> {
-        self.await_cooldown()?;
+        let _checking = self.begin_secret_check()?;
         if !proof.opens(session)? {
             self.record_failure()?;
             return Err(WRONG_PASSWORD.into());
@@ -104,7 +104,7 @@ impl ReleasePresence {
         epoch: u64,
         secret: &str,
     ) -> VaultResult<()> {
-        self.await_cooldown()?;
+        let _checking = self.begin_secret_check()?;
         let verified = verify_master_password(session, secret);
         if verified.is_ok() {
             let mut grant = self.grant.lock().map_err(|_| LOCK_ERROR.to_string())?;

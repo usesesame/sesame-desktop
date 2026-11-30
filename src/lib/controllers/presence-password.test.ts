@@ -55,4 +55,20 @@ describe('a prompt that hands the password to its action', () => {
     expect(vaultApi.grantPresence).toHaveBeenCalledWith('fictional master password')
     expect(run).toHaveBeenCalled()
   })
+
+  it('leaves a newer prompt alone when an older action settles', async () => {
+    const presence = createPresenceController()
+    let finishFirst: (() => void) = () => {}
+    presence.askForPassword('set-pin', () => new Promise<void>((resolve) => { finishFirst = resolve }))
+    presence.state.patch({ secret: 'fictional master password' })
+    const first = presence.confirm()
+    presence.clearSecrets()
+    presence.askForPassword('turn-on-hello', vi.fn().mockResolvedValue(undefined))
+    presence.state.patch({ secret: 'fictional typed again' })
+
+    finishFirst()
+    await first
+
+    expect(presence.state.value()).toMatchObject({ open: true, intent: 'turn-on-hello', secret: 'fictional typed again' })
+  })
 })
