@@ -7,7 +7,8 @@ import { test } from 'node:test'
 import { checkedUpstream, collectSbomAdvisories } from './audit-sbom.mjs'
 import { advisoryLinks, compareVersions, findMissingFixes, fixedVersions, shippedVersion } from './check-webkitgtk-advisories.mjs'
 import { buildInventory, readBuildId } from './create-appimage-sbom.mjs'
-import { isLinkedFile, missingLibraries, parseOwners, planInstall } from './install-webkit-runtime.mjs'
+import { isLinkedFile, missingLibraries, ownerLookupFailure, parseOwners, planInstall } from './install-webkit-runtime.mjs'
+import { runtimeCached } from './wait-for-webkit-runtime.mjs'
 
 const read = (...parts) => readFileSync(join(process.cwd(), ...parts), 'utf8')
 
@@ -62,6 +63,10 @@ test('a bundled WebKitGTK is named by the pinned build only when its build id ma
     const foreign = await buildInventory(folder, { runtime, resolvePackage: async () => ({ name: 'webkit2gtk', version: '2.52.6' }) })
     assert.deepEqual(foreign.foreignRuntime, ['libwebkit2gtk-4.1.so.0'])
     assert.deepEqual(foreign.components, [])
+    writeFileSync(join(folder, 'usr', 'lib', 'libwebkit2gtk-4.1.so.0'), elfWithBuildId(pinned))
+    writeFileSync(join(folder, 'usr', 'lib', 'libwebkit2gtkinjectedbundle.so'), elfWithBuildId('cc'.repeat(20)))
+    const mixed = await buildInventory(folder, { runtime, resolvePackage: async () => ({ name: 'webkit2gtk', version: '2.52.6' }) })
+    assert.deepEqual(mixed.foreignRuntime, ['libwebkit2gtkinjectedbundle.so'])
   } finally {
     rmSync(folder, { recursive: true, force: true })
   }
@@ -138,14 +143,41 @@ for (const workflow of ['ci.yml', 'release-linux-early-access.yml']) {
   })
 }
 
-test('main builds and keeps the runtime that pull requests and releases restore', () => {
+test('a run that a newer push cannot cancel builds and keeps the runtime that CI and releases restore', () => {
+  const producer = read('.github', 'workflows', 'webkit-runtime.yml')
+  assert.match(producer, /cancel-in-progress: false/)
+  assert.match(producer, /pull_request:/)
+  assert.match(producer, /push:\n\s+branches: \[main\]/)
+  assert.match(producer, /actions\/cache\/restore@[0-9a-f]{40}/)
+  assert.match(producer, /lookup-only: true/)
+  assert.match(producer, /actions\/cache\/save@[0-9a-f]{40}/)
+  assert.match(producer, /desktop:webkit:build/)
+  assert.equal(producer.split(cacheKey).length - 1, 2)
   const ci = read('.github', 'workflows', 'ci.yml')
   const job = ci.slice(ci.indexOf('\n  webkit-runtime:'), ci.indexOf('\n  linux-bundles:'))
-  assert.match(job, /actions\/cache\/restore@[0-9a-f]{40}/)
-  assert.match(job, /actions\/cache\/save@[0-9a-f]{40}/)
-  assert.match(job, /desktop:webkit:build/)
-  assert.equal(job.split(cacheKey).length - 1, 2)
-  assert.match(ci, /push:\n\s+branches: \[main\]/)
+  assert.match(job, /wait-for-webkit-runtime\.mjs "webkit-runtime-\$\{\{ hashFiles\('tools\/webkit-runtime\/\*\*', 'tools\/build-webkit-runtime\.mjs'\) \}\}"/)
+  assert.match(job, /actions: read/)
+  assert.doesNotMatch(job, /desktop:webkit:build|actions\/cache\/save/)
+})
+
+test('the wait ends only on the exact runtime key in a cache this run can restore', () => {
+  const key = 'webkit-runtime-aaaa'
+  const refs = ['refs/pull/401/merge', 'refs/heads/main']
+  assert.equal(runtimeCached([], key, refs), false)
+  assert.equal(runtimeCached([{ key: 'webkit-runtime-aaaabbbb', ref: 'refs/heads/main' }], key, refs), false)
+  assert.equal(runtimeCached([{ key, ref: 'refs/pull/7/merge' }], key, refs), false)
+  assert.equal(runtimeCached([{ key, ref: 'refs/pull/401/merge' }], key, refs), true)
+  assert.equal(runtimeCached([{ key, ref: 'refs/heads/main' }], key, refs), true)
+})
+
+test('the installer stops when dpkg cannot say who owns the files it would replace', () => {
+  const unowned = Object.assign(new Error('Command failed'), { code: 1, stderr: 'dpkg-query: no path found matching pattern /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitGPUProcess\n', stdout: '' })
+  assert.equal(ownerLookupFailure({ stdout: 'libwebkit2gtk-4.1-0:amd64: /usr/lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0\n' }), null)
+  assert.equal(ownerLookupFailure(unowned), null)
+  assert.match(ownerLookupFailure(Object.assign(new Error('spawn dpkg-query ENOENT'), { code: 'ENOENT' })), /ENOENT/)
+  assert.match(ownerLookupFailure(Object.assign(new Error('Command failed'), { code: 2, stderr: 'dpkg-query: error: cannot access archive\n' })), /cannot access archive/)
+  assert.match(ownerLookupFailure(Object.assign(new Error('Command failed'), { code: null, signal: 'SIGKILL', stderr: '' })), /SIGKILL/)
+  assert.match(ownerLookupFailure(Object.assign(new Error('Command failed'), { code: 1, stderr: 'dpkg-query: error: database is locked\n' })), /database is locked/)
 })
 
 test('the installer names each library the pinned WebKitGTK needs and the system lacks', () => {

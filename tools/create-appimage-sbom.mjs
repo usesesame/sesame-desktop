@@ -97,7 +97,7 @@ export const readBuildId = (bytes) => {
   return notes.subarray(descStart, descStart + descSize).toString('hex')
 }
 
-const runtimeLibraryPattern = /^lib(?:webkit2gtk|javascriptcoregtk)-4\.1\.so/
+const runtimeLibraryPattern = /^lib(?:(?:webkit2gtk|javascriptcoregtk)-4\.1|webkit2gtkinjectedbundle)\.so/
 
 export const readRuntime = async (directory) => {
   const record = await readFile(path.join(directory, 'build-record.txt'), 'utf8')

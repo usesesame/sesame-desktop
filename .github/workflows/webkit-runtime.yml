@@ -1,0 +1,54 @@
+name: WebKitGTK runtime
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# A cold build takes hours and saves its cache only at the end, so a newer
+# push waits for it instead of cancelling it.
+concurrency:
+  group: webkit-runtime-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  webkit-runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+
+      - name: Look for the pinned WebKitGTK runtime from an earlier build
+        id: runtime
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: webkit-runtime-output
+          key: webkit-runtime-${{ hashFiles('tools/webkit-runtime/**', 'tools/build-webkit-runtime.mjs') }}
+          lookup-only: true
+
+      - name: Make room for the WebKitGTK build
+        if: steps.runtime.outputs.cache-hit != 'true'
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift
+          df -h /
+
+      - name: Build the pinned WebKitGTK runtime
+        if: steps.runtime.outputs.cache-hit != 'true'
+        run: npm run desktop:webkit:build -- --input webkit-runtime-input --work webkit-runtime-work --output webkit-runtime-output
+
+      - name: Keep the pinned WebKitGTK runtime for CI and releases
+        if: steps.runtime.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: webkit-runtime-output
+          key: webkit-runtime-${{ hashFiles('tools/webkit-runtime/**', 'tools/build-webkit-runtime.mjs') }}

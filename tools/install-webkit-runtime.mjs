@@ -33,6 +33,14 @@ export const parseOwners = (output) => {
   return owners
 }
 
+export const ownerLookupFailure = (result) => {
+  if (!(result instanceof Error)) return null
+  const unowned = /^dpkg-query: no path found matching pattern /
+  const unexpected = (result.stderr ?? '').split('\n').filter((line) => line.trim() && !unowned.test(line))
+  if (result.code === 1 && !result.signal && unexpected.length === 0) return null
+  return `dpkg-query could not say which packages own the pinned WebKitGTK files: ${result.signal ?? result.code ?? result.message}\n${unexpected.join('\n')}`.trim()
+}
+
 export const planInstall = (files, owners) => {
   const packages = new Set()
   const added = []
@@ -48,8 +56,10 @@ const ownersOf = async (files) => {
   const owners = new Map()
   for (let start = 0; start < files.length; start += 200) {
     const batch = files.slice(start, start + 200)
-    const result = await run('dpkg-query', ['-S', ...batch], { maxBuffer: 32 * 1024 * 1024 }).catch((error) => ({ stdout: error.stdout ?? '' }))
-    for (const [file, packages] of parseOwners(result.stdout)) owners.set(file, packages)
+    const result = await run('dpkg-query', ['-S', ...batch], { maxBuffer: 32 * 1024 * 1024 }).catch((error) => error)
+    const failure = ownerLookupFailure(result)
+    if (failure) throw new Error(failure)
+    for (const [file, packages] of parseOwners(result.stdout ?? '')) owners.set(file, packages)
   }
   return owners
 }
