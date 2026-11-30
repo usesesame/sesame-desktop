@@ -256,7 +256,8 @@ test('a device that already syncs shows no setup steps', async () => {
   expect(await screen.findByRole('button', { name: 'Sync now' })).toBeTruthy()
   expect(screen.queryByRole('heading', { name: 'Set up Sync' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Join with a code' })).toBeNull()
-  expect(screen.getByRole('heading', { name: 'Sesame account' })).toBeTruthy()
+  expect(screen.queryByRole('heading', { name: 'Sesame account' })).toBeNull()
+  expect(screen.queryByRole('heading', { name: 'Your own server' })).toBeNull()
 })
 
 test('the copy from before joining is listed with what opens it and no restore button', async () => {

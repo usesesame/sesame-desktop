@@ -72,7 +72,7 @@ function renderSettings(overrides: Record<string, unknown> = {}) {
 }
 
 test('a platform without self-updates shows no update control and says how updates arrive', () => {
-  renderSettings()
+  renderSettings({ tab: 'about' })
 
   expect(screen.getByText(/Sesame does not update itself on this system/)).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Check now' })).toBeNull()
@@ -81,7 +81,7 @@ test('a platform without self-updates shows no update control and says how updat
 
 test('a platform with self-updates can check the signed feed', async () => {
   platformCapabilities.set(linux({ desktopUpdates: true }))
-  const props = renderSettings({ desktopUpdate: { available: false } satisfies DesktopUpdateStatus })
+  const props = renderSettings({ tab: 'about', desktopUpdate: { available: false } satisfies DesktopUpdateStatus })
 
   const check = screen.getByRole('button', { name: 'Check now' })
   expect(screen.queryByRole('button', { name: 'Install update' })).toBeNull()
@@ -92,7 +92,7 @@ test('a platform with self-updates can check the signed feed', async () => {
 
 test('an available update names the version and installs on request', async () => {
   platformCapabilities.set(linux({ desktopUpdates: true }))
-  const props = renderSettings({ desktopUpdate: { available: true, version: '0.4.0' } })
+  const props = renderSettings({ tab: 'about', desktopUpdate: { available: true, version: '0.4.0' } })
 
   expect(screen.getByText(/Version 0\.4\.0 is ready to install/)).toBeTruthy()
 
@@ -103,7 +103,7 @@ test('an available update names the version and installs on request', async () =
 test('an update in progress blocks a second request and reports the download', () => {
   platformCapabilities.set(linux({ desktopUpdates: true }))
   const progress: DesktopUpdateProgress = { downloadedBytes: 50, totalBytes: 100 }
-  renderSettings({ desktopUpdate: { available: false }, updateWorking: true, updateProgress: progress })
+  renderSettings({ tab: 'about', desktopUpdate: { available: false }, updateWorking: true, updateProgress: progress })
 
   expect(screen.getByText(/Downloading verified update, 50% complete/)).toBeTruthy()
   const checking = screen.getByRole('button', { name: 'Checking…' }) as HTMLButtonElement
@@ -139,10 +139,12 @@ function groupHeadings(): string[] {
 test.each([
   ['general', ['Appearance', 'This app', 'Shortcuts']],
   ['security', ['This device', 'Your vault key']],
-  ['browser', ['Extension', 'Saving']],
+  ['account', ['Sesame account', 'Your own server']],
   ['sync', ['Set up Sync', 'Sesame Sync']],
+  ['browser', ['Extension', 'Saving']],
   ['extras', ['Email aliases', 'Command line']],
   ['data', ['Your vault', 'Diagnostics']],
+  ['about', ['Version']],
 ])('the %s tab shows its own groups and no other tab\'s', (tab, headings) => {
   renderSettings({ tab })
 
@@ -186,6 +188,33 @@ test('each setting sits on its own tab', () => {
   expect(screen.getAllByRole('switch', { name: 'Email aliases' })).toHaveLength(1)
   expect(screen.queryByText('Sites Sesame never saves')).toBeNull()
   expect(screen.queryByText('Pairing link or server address')).toBeNull()
+  cleanup()
+
+  renderSettings({ tab: 'account' })
+  expect(screen.getAllByText('Pairing link or server address')).toHaveLength(1)
+  expect(screen.queryByRole('heading', { name: 'Sesame Sync' })).toBeNull()
+  expect(screen.queryByText('Desktop updates')).toBeNull()
+  cleanup()
+
+  renderSettings({ tab: 'about' })
+  expect(screen.getAllByText('Desktop updates')).toHaveLength(1)
+  expect(screen.queryByText('Theme')).toBeNull()
+  expect(screen.queryByText('Pairing link or server address')).toBeNull()
+})
+
+test('updates leave General for About Sesame', () => {
+  platformCapabilities.set(linux({ desktopUpdates: true }))
+  renderSettings({ tab: 'general' })
+
+  expect(screen.queryByText('Desktop updates')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Check now' })).toBeNull()
+})
+
+test('the keyboard shortcut list names each key once', () => {
+  renderSettings({ tab: 'general' })
+
+  const keys = [...document.querySelectorAll('.shortcut-list dd')].map((item) => item.textContent)
+  expect(keys.filter((key) => key === '/')).toHaveLength(1)
 })
 
 test('the quick access shortcut joins the Shortcuts group where the platform has one', () => {
@@ -197,15 +226,15 @@ test('the quick access shortcut joins the Shortcuts group where the platform has
   expect(within(shortcuts).getByText('Keyboard shortcuts')).toBeTruthy()
 })
 
-test('the Sync tab shows the server connection group once', () => {
-  renderSettings({ tab: 'sync' })
+test('the Account section shows the server connection group once', () => {
+  renderSettings({ tab: 'account' })
 
   expect(screen.getAllByRole('heading', { name: 'Your own server' })).toHaveLength(1)
   expect(screen.getAllByText('Pairing link or server address')).toHaveLength(1)
 })
 
 test('a paired server of your own hides the Sesame account group', () => {
-  renderSettings({ tab: 'sync', serviceConnection: { state: 'connected', connected: true, online: true, syncAvailable: true, browserHelperAvailable: false, serverAddress: 'https://sync.example.test', serverName: 'Example server' } })
+  renderSettings({ tab: 'account', serviceConnection: { state: 'connected', connected: true, online: true, syncAvailable: true, browserHelperAvailable: false, serverAddress: 'https://sync.example.test', serverName: 'Example server' } })
 
   expect(screen.queryByRole('heading', { name: 'Sesame account' })).toBeNull()
   expect(screen.getByRole('heading', { name: 'Your own server' })).toBeTruthy()
@@ -234,51 +263,47 @@ test('the Sync tab opened by name is selected and labels its panel', () => {
   expect(screen.getByRole('heading', { name: 'Sesame Sync' })).toBeTruthy()
 })
 
-test('arrow keys, Home and End move between tabs and focus the new tab', async () => {
+test('arrow keys, Home and End move between sections and focus the new one', async () => {
   renderSettings()
   const names = SETTINGS_TABS.map((item) => item.label)
   const selected = () => screen.getAllByRole('tab').filter((tab) => tab.getAttribute('aria-selected') === 'true').map((tab) => tab.textContent?.trim())
 
+  expect(names).toEqual(['General', 'Security', 'Account', 'Sync', 'Browser', 'Extras', 'Data', 'About Sesame'])
   expect(screen.getAllByRole('tab').map((tab) => tab.textContent?.trim())).toEqual(names)
+  expect(screen.getByRole('tablist').getAttribute('aria-orientation')).toBe('vertical')
   expect(selected()).toEqual(['General'])
 
-  await fireEvent.keyDown(screen.getByRole('tab', { name: 'General' }), { key: 'ArrowRight' })
+  await fireEvent.keyDown(screen.getByRole('tab', { name: 'General' }), { key: 'ArrowDown' })
   expect(selected()).toEqual(['Security'])
   expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'Security' }))
   expect(screen.getByRole('heading', { name: 'This device' })).toBeTruthy()
 
-  await fireEvent.keyDown(screen.getByRole('tab', { name: 'Security' }), { key: 'ArrowRight' })
-  expect(selected()).toEqual(['Browser'])
-  expect(screen.getByRole('heading', { name: 'Saving' })).toBeTruthy()
+  await fireEvent.keyDown(screen.getByRole('tab', { name: 'Security' }), { key: 'ArrowDown' })
+  expect(selected()).toEqual(['Account'])
+  expect(screen.getByRole('heading', { name: 'Your own server' })).toBeTruthy()
 
-  await fireEvent.keyDown(screen.getByRole('tab', { name: 'Browser' }), { key: 'ArrowLeft' })
+  await fireEvent.keyDown(screen.getByRole('tab', { name: 'Account' }), { key: 'ArrowUp' })
   expect(selected()).toEqual(['Security'])
 
-  await fireEvent.keyDown(screen.getByRole('tab', { name: 'Security' }), { key: 'End' })
-  expect(selected()).toEqual([names.at(-1)])
-  expect(document.activeElement).toBe(screen.getByRole('tab', { name: names.at(-1) }))
+  await fireEvent.keyDown(screen.getByRole('tab', { name: 'Security' }), { key: 'ArrowRight' })
+  expect(selected()).toEqual(['Account'])
 
-  await fireEvent.keyDown(screen.getByRole('tab', { name: 'Data' }), { key: 'ArrowLeft' })
-  expect(selected()).toEqual(['Extras'])
-  expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'Extras' }))
-  expect(screen.getByRole('heading', { name: 'Email aliases' })).toBeTruthy()
+  await fireEvent.keyDown(screen.getByRole('tab', { name: 'Account' }), { key: 'End' })
+  expect(selected()).toEqual(['About Sesame'])
+  expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'About Sesame' }))
+  expect(screen.getByRole('heading', { name: 'Version' })).toBeTruthy()
 
-  await fireEvent.keyDown(screen.getByRole('tab', { name: 'Extras' }), { key: 'ArrowLeft' })
-  expect(selected()).toEqual(['Sync'])
+  await fireEvent.keyDown(screen.getByRole('tab', { name: 'About Sesame' }), { key: 'ArrowUp' })
+  expect(selected()).toEqual(['Data'])
 
-  await fireEvent.keyDown(screen.getByRole('tab', { name: 'Sync' }), { key: 'ArrowRight' })
-  expect(selected()).toEqual(['Extras'])
-
-  await fireEvent.keyDown(screen.getByRole('tab', { name: 'Extras' }), { key: 'End' })
-  expect(selected()).toEqual([names.at(-1)])
-
-  await fireEvent.keyDown(screen.getByRole('tab', { name: names.at(-1) }), { key: 'ArrowRight' })
+  await fireEvent.keyDown(screen.getByRole('tab', { name: 'Data' }), { key: 'ArrowDown' })
+  await fireEvent.keyDown(screen.getByRole('tab', { name: 'About Sesame' }), { key: 'ArrowDown' })
   expect(selected()).toEqual(['General'])
 
-  await fireEvent.keyDown(screen.getByRole('tab', { name: 'General' }), { key: 'ArrowLeft' })
-  expect(selected()).toEqual([names.at(-1)])
+  await fireEvent.keyDown(screen.getByRole('tab', { name: 'General' }), { key: 'ArrowUp' })
+  expect(selected()).toEqual(['About Sesame'])
 
-  await fireEvent.keyDown(screen.getByRole('tab', { name: names.at(-1) }), { key: 'Home' })
+  await fireEvent.keyDown(screen.getByRole('tab', { name: 'About Sesame' }), { key: 'Home' })
   expect(selected()).toEqual(['General'])
   expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'General' }))
 })

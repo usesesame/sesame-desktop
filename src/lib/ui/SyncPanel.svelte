@@ -22,7 +22,7 @@
   }
 
   const statusMessages: Record<string, string> = {
-    not_enrolled: 'Sync is not set up on this device',
+    not_enrolled: 'Start a synced vault or join one with a code',
     no_vault: 'This account has no synced vault yet',
     pairing: 'This device is waiting to join your synced vault',
     joining: 'Joining is paused and you can finish it here',

@@ -23,7 +23,6 @@
 
   $: settingUp = SETUP_STATES.has($syncController.state)
   $: linked = serviceConnection.connected
-  $: linkInSteps = settingUp && !linked
   $: offerFor = settingUp && linked ? serviceConnection.serverAddress || 'sesame-account' : ''
   $: if (offerFor !== askedFor) void askForOffer(offerFor)
 
@@ -54,23 +53,7 @@
       </div>
     </SyncSetupSteps>
   {/if}
-  {#if !linkInSteps && !serviceConnection.serverAddress}
-    <section class="settings-group" aria-labelledby="settings-group-sync-account">
-      <h3 id="settings-group-sync-account">Sesame account</h3>
-      <div class="settings-list">
-        <AccountConnectionSetting connection={serviceConnection} working={serviceWorking} available={serviceConnectionAvailable} onConnect={onLinkService} onDisconnect={onDisconnectService} onRefresh={onRefreshService} />
-      </div>
-    </section>
-  {/if}
   <SyncPanel />
-  {#if !linkInSteps}
-    <section class="settings-group" aria-labelledby="settings-group-sync-server">
-      <h3 id="settings-group-sync-server">Your own server</h3>
-      <div class="settings-list">
-        <CustomServerSetting connection={serviceConnection} working={serviceWorking} available={serviceConnectionAvailable} onInspect={onInspectServer} onConnect={onConnectServer} onDisconnect={onDisconnectService} onRefresh={onRefreshService} />
-      </div>
-    </section>
-  {/if}
 </div>
 
 <style>
