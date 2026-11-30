@@ -73,11 +73,18 @@ export const missingLibraries = (file, output) => output.split('\n')
   .filter(Boolean)
   .map((match) => `${file} needs ${match[1]}`)
 
+export const linkCheckFailure = (file, result) => {
+  if (!(result instanceof Error)) return null
+  return `ldd could not check ${file}: ${result.signal ?? result.code ?? result.message}${result.stderr ? `\n${result.stderr.trim()}` : ''}`
+}
+
 const checkLinks = async (files) => {
   const missing = []
   for (const file of files.filter(isLinkedFile)) {
     const result = await run('ldd', [file], { maxBuffer: 4 * 1024 * 1024 }).catch((error) => error)
-    missing.push(...missingLibraries(file, result.stdout ?? ''))
+    const failure = linkCheckFailure(file, result)
+    if (failure) throw new Error(failure)
+    missing.push(...missingLibraries(file, result.stdout))
   }
   if (missing.length > 0) throw new Error(`The pinned WebKitGTK needs libraries this system does not have:\n${missing.join('\n')}`)
 }

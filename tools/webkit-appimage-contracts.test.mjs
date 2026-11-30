@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { checkedUpstream, collectSbomAdvisories } from './audit-sbom.mjs'
 import { advisoryLinks, compareVersions, findMissingFixes, fixedVersions, shippedVersion } from './check-webkitgtk-advisories.mjs'
 import { buildInventory, readBuildId } from './create-appimage-sbom.mjs'
-import { isLinkedFile, missingLibraries, ownerLookupFailure, parseOwners, planInstall } from './install-webkit-runtime.mjs'
+import { isLinkedFile, linkCheckFailure, missingLibraries, ownerLookupFailure, parseOwners, planInstall } from './install-webkit-runtime.mjs'
 import { runtimeCached } from './wait-for-webkit-runtime.mjs'
 
 const read = (...parts) => readFileSync(join(process.cwd(), ...parts), 'utf8')
@@ -190,4 +190,12 @@ test('the installer names each library the pinned WebKitGTK needs and the system
     '/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitWebProcess needs libjxl.so.0.7',
   ])
   assert.deepEqual(missingLibraries('/usr/lib/x86_64-linux-gnu/libz.so.1', '\tlibc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x7f)\n'), [])
+})
+
+test('the installer stops when ldd cannot check a file', () => {
+  const file = '/usr/lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0.24.6'
+  assert.equal(linkCheckFailure(file, { stdout: '\tlibz.so.1 => /lib/x86_64-linux-gnu/libz.so.1 (0x7f)\n' }), null)
+  assert.match(linkCheckFailure(file, Object.assign(new Error('spawn ldd ENOENT'), { code: 'ENOENT' })), /ldd could not check .*libwebkit2gtk.*ENOENT/)
+  assert.match(linkCheckFailure(file, Object.assign(new Error('Command failed'), { code: 1, stderr: 'ldd: exited with unknown exit code (139)\n' })), /unknown exit code/)
+  assert.match(linkCheckFailure(file, Object.assign(new Error('Command failed'), { code: null, signal: 'SIGKILL' })), /SIGKILL/)
 })
