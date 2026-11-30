@@ -521,7 +521,7 @@ jobs:
 
       - name: Build the AppImage with the pinned WebKitGTK
         run: >-
-          npm run tauri -- build --bundles appimage
+          npm run tauri -- build --verbose --bundles appimage
           --config '{"bundle":{"createUpdaterArtifacts":false,"useLocalToolsDir":true}}'
           -- --locked
 

@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { checkedUpstream, collectSbomAdvisories } from './audit-sbom.mjs'
 import { advisoryLinks, compareVersions, findMissingFixes, fixedVersions, shippedVersion } from './check-webkitgtk-advisories.mjs'
 import { buildInventory, readBuildId } from './create-appimage-sbom.mjs'
-import { parseOwners, planInstall } from './install-webkit-runtime.mjs'
+import { isLinkedFile, missingLibraries, parseOwners, planInstall } from './install-webkit-runtime.mjs'
 
 const read = (...parts) => readFileSync(join(process.cwd(), ...parts), 'utf8')
 
@@ -146,4 +146,16 @@ test('main builds and keeps the runtime that pull requests and releases restore'
   assert.match(job, /desktop:webkit:build/)
   assert.equal(job.split(cacheKey).length - 1, 2)
   assert.match(ci, /push:\n\s+branches: \[main\]/)
+})
+
+test('the installer names each library the pinned WebKitGTK needs and the system lacks', () => {
+  assert.ok(isLinkedFile('/usr/lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0.24.6'))
+  assert.ok(isLinkedFile('/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitWebProcess'))
+  assert.ok(!isLinkedFile('/usr/lib/x86_64-linux-gnu/pkgconfig/webkit2gtk-4.1.pc'))
+  const output = '\tlinux-vdso.so.1 (0x00007ffd)\n\tlibavif.so.16 => not found\n\tlibz.so.1 => /lib/x86_64-linux-gnu/libz.so.1 (0x00007f)\n\tlibjxl.so.0.7 => not found\n'
+  assert.deepEqual(missingLibraries('/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitWebProcess', output), [
+    '/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitWebProcess needs libavif.so.16',
+    '/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitWebProcess needs libjxl.so.0.7',
+  ])
+  assert.deepEqual(missingLibraries('/usr/lib/x86_64-linux-gnu/libz.so.1', '\tlibc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x7f)\n'), [])
 })

@@ -56,6 +56,22 @@ const ownersOf = async (files) => {
 
 const sudo = (args) => run('sudo', args, { maxBuffer: 32 * 1024 * 1024 })
 
+export const isLinkedFile = (file) => /\.so(\.\d+)*$/.test(file) || /\/WebKit[A-Za-z]+Process$/.test(file)
+
+export const missingLibraries = (file, output) => output.split('\n')
+  .map((line) => line.match(/^\s*(\S+) => not found/))
+  .filter(Boolean)
+  .map((match) => `${file} needs ${match[1]}`)
+
+const checkLinks = async (files) => {
+  const missing = []
+  for (const file of files.filter(isLinkedFile)) {
+    const result = await run('ldd', [file], { maxBuffer: 4 * 1024 * 1024 }).catch((error) => error)
+    missing.push(...missingLibraries(file, result.stdout ?? ''))
+  }
+  if (missing.length > 0) throw new Error(`The pinned WebKitGTK needs libraries this system does not have:\n${missing.join('\n')}`)
+}
+
 const install = async (runtime, record) => {
   const stage = path.join(path.resolve(runtime), 'stage')
   const files = await listStagedFiles(stage)
@@ -64,6 +80,7 @@ const install = async (runtime, record) => {
   await writeFile(record, `${JSON.stringify(plan, null, 2)}\n`)
   await sudo(['cp', '-a', `${stage}/usr/.`, '/usr/'])
   await sudo(['ldconfig'])
+  await checkLinks(files)
   process.stdout.write(`Installed ${files.length} files of the pinned WebKitGTK over ${plan.packages.length} Ubuntu packages, with ${plan.added.length} new files.\n`)
 }
 

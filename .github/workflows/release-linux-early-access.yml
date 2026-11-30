@@ -143,7 +143,7 @@ jobs:
 
       - name: Build the immutable AppImage with the pinned WebKitGTK
         run: >-
-          npx tauri build --bundles appimage
+          npx tauri build --verbose --bundles appimage
           --config '{"bundle":{"createUpdaterArtifacts":false,"useLocalToolsDir":true}}'
           -- --locked
 

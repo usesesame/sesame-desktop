@@ -42,6 +42,8 @@ cmake -S "$source_dir" -B "$build_dir" -G Ninja \
   -DENABLE_MINIBROWSER=OFF \
   -DENABLE_WEBDRIVER=OFF \
   -DENABLE_SPEECH_SYNTHESIS=OFF \
+  -DUSE_AVIF=OFF \
+  -DUSE_JPEGXL=OFF \
   -DUSE_LIBBACKTRACE=OFF
 configured="$(date +%s)"
 ninja -C "$build_dir"

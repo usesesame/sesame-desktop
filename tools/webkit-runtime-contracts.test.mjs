@@ -77,6 +77,8 @@ test('the build checks the hash and the signature before it unpacks anything', (
 test('the build keeps the Tauri interface and every engine default that Sesame relies on', () => {
   const script = read('build-inside.sh')
   assert.match(script, /-DUSE_GTK4=OFF/)
+  assert.match(script, /-DUSE_AVIF=OFF/)
+  assert.match(script, /-DUSE_JPEGXL=OFF/)
   assert.match(script, /-DCMAKE_BUILD_TYPE=Release/)
   for (const forbidden of ['ENABLE_JIT', 'ENABLE_BUBBLEWRAP_SANDBOX', 'ENABLE_WEBGL', 'USE_SKIA', 'ENABLE_MEDIA_SOURCE', 'ENABLE_MEDIA_STREAM', 'USE_SYSTEM_MALLOC']) {
     assert.doesNotMatch(script, new RegExp(`-D${forbidden}=`), forbidden)
