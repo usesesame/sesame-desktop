@@ -77,6 +77,14 @@ pub fn service_client() -> VaultResult<reqwest::Client> {
 }
 
 pub fn client_for_base(base_url: &str) -> VaultResult<reqwest::Client> {
+    client_with_timeouts(base_url, None, Duration::from_secs(12))
+}
+
+pub fn client_with_timeouts(
+    base_url: &str,
+    connect: Option<Duration>,
+    total: Duration,
+) -> VaultResult<reqwest::Client> {
     let parsed = url::Url::parse(base_url)
         .map_err(|_| "Sesame account service URL is invalid.".to_string())?;
     let loopback_http = loopback_http(&parsed);
@@ -84,12 +92,16 @@ pub fn client_for_base(base_url: &str) -> VaultResult<reqwest::Client> {
         return Err("Sesame refuses to send an account token over an insecure network URL.".into());
     }
     ensure_crypto_provider();
-    reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .https_only(!loopback_http)
         .redirect(Policy::none())
-        .timeout(Duration::from_secs(12))
-        .build()
-        .map_err(|_| "Sesame could not prepare its account connection.".to_string())
+        .timeout(total);
+    match connect {
+        Some(connect) => builder.connect_timeout(connect),
+        None => builder,
+    }
+    .build()
+    .map_err(|_| "Sesame could not prepare its account connection.".to_string())
 }
 
 pub async fn read_limited(mut response: reqwest::Response, limit: usize) -> Option<Vec<u8>> {

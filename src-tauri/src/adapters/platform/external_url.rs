@@ -72,6 +72,20 @@ fn support_url_matches(requested: &url::Url, configured_origin: Option<&str>) ->
     })
 }
 
+fn support_link_for(code: &str, configured_origin: Option<&str>) -> Option<String> {
+    let origin = allowed_external_url(configured_origin?).ok()?;
+    let mut link = origin.join("/support").ok()?;
+    link.set_fragment(None);
+    link.query_pairs_mut()
+        .clear()
+        .append_pair("diagnosticCode", code);
+    support_url_matches(&link, configured_origin).then(|| link.to_string())
+}
+
+pub fn support_report_link(code: &str) -> Option<String> {
+    support_link_for(code, option_env!("VITE_SESAME_SITE_ORIGIN"))
+}
+
 #[tauri::command]
 pub fn open_external_url(
     app: AppHandle,
@@ -117,4 +131,36 @@ pub fn open_external_url(
     app.opener()
         .open_url(parsed.as_str(), None::<&str>)
         .map_err(|_| "Sesame could not open that website.".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SITE: &str = "https://site.example.test";
+
+    #[test]
+    fn a_report_code_becomes_an_allowlisted_support_link() {
+        let link = support_link_for("SD-7K2MQ-X9P4T", Some(SITE)).unwrap();
+        assert_eq!(
+            link,
+            "https://site.example.test/support?diagnosticCode=SD-7K2MQ-X9P4T"
+        );
+        assert!(support_url_matches(
+            &url::Url::parse(&link).unwrap(),
+            Some(SITE)
+        ));
+    }
+
+    #[test]
+    fn no_support_link_is_made_without_a_site_or_for_an_unsafe_code() {
+        assert_eq!(support_link_for("SD-7K2MQ-X9P4T", None), None);
+        assert_eq!(
+            support_link_for("SD-7K2MQ-X9P4T", Some("ftp://site.example.test")),
+            None
+        );
+        for code in ["", "SD 7K2MQ", "SD-7K2MQ&appVersion=1", &"A".repeat(65)] {
+            assert_eq!(support_link_for(code, Some(SITE)), None, "{code}");
+        }
+    }
 }

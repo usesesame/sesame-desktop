@@ -825,6 +825,7 @@ test('every file command resolves its path through a Rust-issued choice', () => 
     ['backups.rs', 'backups.rs', 'restore_backup'],
     ['imports.rs', 'imports.rs', 'preview_import'],
     ['support.rs', null, 'export_diagnostics'],
+    ['support.rs', null, 'save_diagnostics_report'],
   ]
   for (const [file, applicationFile, command] of commands) {
     const source = read('src-tauri', 'src', 'commands', file)
@@ -1056,7 +1057,7 @@ test('every diagnostic code the app can emit stays on the diagnostics allowlist'
     if (!allowedCode.has(code)) offenders.push(`settings-controller.ts dynamic mapping code ${code}`)
   }
 
-  for (const path of filesMatching(/\.rs$/, join(root, 'src-tauri', 'src'))) {
+  for (const path of [...filesMatching(/\.rs$/, join(root, 'src-tauri', 'src')), ...filesMatching(/\.rs$/, join(root, 'src-tauri', 'sesame-app', 'src'))]) {
     const text = readFileSync(path, 'utf8')
     for (const name of ['record_browser_host_registration', 'record_browser_host_process']) {
       for (const site of callSites(text, name, false)) {

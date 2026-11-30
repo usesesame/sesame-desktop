@@ -40,12 +40,22 @@ pub struct RecoveryReplacementStatus {
     pub time_confirmed: bool,
 }
 
-#[derive(Serialize, Debug, ts_rs::TS)]
+#[derive(Serialize, ts_rs::TS)]
 #[ts(export, optional_fields)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryReplacementResult {
     pub recovery_kit: String,
     pub backups_remaining: Option<usize>,
+}
+
+impl std::fmt::Debug for RecoveryReplacementResult {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RecoveryReplacementResult")
+            .field("recovery_kit", &"<withheld>")
+            .field("backups_remaining", &self.backups_remaining)
+            .finish()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -273,5 +283,21 @@ pub fn recovery_replacement_status(
         ready: confirmed
             .is_some_and(|time| recovery_replacement_ready(requested_at, time.earliest)),
         time_confirmed: confirmed.is_some(),
+    }
+}
+
+#[cfg(test)]
+mod debug_tests {
+    use super::RecoveryReplacementResult;
+
+    #[test]
+    fn a_printed_replacement_result_withholds_the_recovery_kit() {
+        let result = RecoveryReplacementResult {
+            recovery_kit: "K7Q2M-X9P4T-H3R5W-J8L2N-F6V8C".into(),
+            backups_remaining: Some(2),
+        };
+        let printed = format!("{result:?}");
+        assert!(!printed.contains("K7Q2M"));
+        assert!(printed.contains("Some(2)"));
     }
 }

@@ -64,6 +64,7 @@ import {
   setWebsiteIconsEnabled,
 } from '../vault'
 import { controllerStore } from './controller-store'
+import { forgetLateResult } from '../diagnostics-report'
 import type { FeedbackController } from './feedback-controller'
 import type { ModalController } from './modal-controller'
 import type { PresenceController } from './presence-controller'
@@ -767,6 +768,7 @@ export function createSettingsController({ stores, feedback, modal, presence, on
       feedback.clearError()
       try {
         state.patch({ serviceConnection: await linkDesktopService(code) })
+        forgetLateResult()
         feedback.showNotice('Desktop connected', 'This desktop is linked to your Sesame account. Sync is still unavailable.')
       } catch (error) {
         feedback.setError(error)
@@ -791,6 +793,7 @@ export function createSettingsController({ stores, feedback, modal, presence, on
       feedback.clearError()
       try {
         state.patch({ serviceConnection: await linkCustomServer(input, code, fingerprint) })
+        forgetLateResult()
         feedback.showNotice('Server connected', 'This desktop is paired with your server. Sync is still unavailable.')
         return true
       } catch (error) {
@@ -807,6 +810,7 @@ export function createSettingsController({ stores, feedback, modal, presence, on
         const ownServer = Boolean(state.value().serviceConnection.serverAddress)
         const outcome = await disconnectService()
         state.patch({ serviceConnection: emptyService })
+        forgetLateResult()
         if (outcome?.revokedOnServer === false) {
           feedback.setErrorMessage(`This desktop was disconnected, but Sesame could not tell the server, so the device may still be linked on the server. ${ownServer ? 'Revoke it in the server console.' : 'Revoke it in your Sesame account.'}`)
         } else {

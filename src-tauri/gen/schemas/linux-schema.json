@@ -387,10 +387,10 @@
           "markdownDescription": "Deliberate public update checks and installation for the main window."
         },
         {
-          "description": "Local diagnostic recording, review, export, and clearing for the main window.",
+          "description": "Local diagnostic recording, review, export, and clearing for the main window, and sending the report it reviewed to Sesame support.",
           "type": "string",
           "const": "diagnostics",
-          "markdownDescription": "Local diagnostic recording, review, export, and clearing for the main window."
+          "markdownDescription": "Local diagnostic recording, review, export, and clearing for the main window, and sending the report it reviewed to Sesame support."
         },
         {
           "description": "Rust-policy-checked external navigation for the main window.",

@@ -162,6 +162,10 @@ macro_rules! sesame_invoke_handler {
             commands::choose_diagnostics_destination,
             commands::export_diagnostics,
             commands::clear_diagnostics,
+            commands::prepare_diagnostics_report,
+            commands::send_diagnostics_report,
+            commands::save_diagnostics_report,
+            commands::close_diagnostics_report,
             adapters::platform::external_url::open_external_url,
             commands::get_browser_integration_status,
             commands::repair_browser_integration,
@@ -341,6 +345,7 @@ pub fn run() {
         .manage(rollback_guard::RollbackGuard::default())
         .manage(desktop_shell::DesktopShellState::default())
         .manage(clipboard::ClipboardGuard::default())
+        .manage(diagnostics::DiagnosticReportState::default())
         .setup(|app| {
             if let Some(public_key) =
                 adapters::network::public_updates::updater_public_key_if_configured()

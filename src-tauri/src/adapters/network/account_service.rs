@@ -8,7 +8,7 @@ use crate::vault::VaultResult;
 
 pub(crate) use sesame_app::network::account_service::*;
 
-fn service_connection_path(app: &AppHandle) -> VaultResult<PathBuf> {
+pub(crate) fn service_connection_path(app: &AppHandle) -> VaultResult<PathBuf> {
     let mut path = app
         .path()
         .app_local_data_dir()

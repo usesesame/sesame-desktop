@@ -6,6 +6,7 @@ import { createFeedbackController } from './feedback-controller'
 import { createModalController } from './modal-controller'
 import { createPresenceController } from './presence-controller'
 import { createSettingsController } from './settings-controller'
+import * as diagnostics from '../diagnostics-report'
 
 const vaultApi = vi.hoisted(() => ({
   cancelRecoveryReplacement: vi.fn(),
@@ -47,6 +48,7 @@ const vaultApi = vi.hoisted(() => ({
   setWebsiteIconsEnabled: vi.fn(),
 }))
 
+vi.mock('@tauri-apps/api/event', () => ({ listen: () => Promise.resolve(() => undefined) }))
 vi.mock('../vault', () => ({
   previewMode: false,
   PRESENCE_REQUIRED: 'presenceRequired',
@@ -521,6 +523,21 @@ describe('own server pairing', () => {
     await controller.inspectServer('https://sesame.example.test')
 
     expect(feedback.state.value().errorMessage).toBe('')
+  })
+})
+
+describe('a late diagnostics result when the link changes', () => {
+  it('is dropped when this desktop links, pairs with a server or disconnects', async () => {
+    const { controller } = harness()
+    const keep = () => diagnostics.keepLateResult(diagnostics.startSend(), { reportId: 'held-1', linkId: 'a1b2c3d4e5f60718', linkage: 'account', error: 'fictional failure' })
+    keep()
+    vaultApi.linkDesktopService.mockResolvedValue({ state: 'connected', connected: true, online: true, syncAvailable: false, browserHelperAvailable: false })
+    await controller.connectService('fictional-code')
+    expect(diagnostics.hasLateResult()).toBe(false)
+    keep()
+    vaultApi.disconnectService.mockResolvedValue({ revokedOnServer: true })
+    await controller.unlinkService()
+    expect(diagnostics.hasLateResult()).toBe(false)
   })
 })
 
