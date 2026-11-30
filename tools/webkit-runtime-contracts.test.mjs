@@ -3,10 +3,11 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 
 import { containerArguments, readSource, tarballName, verifyTarball } from './build-webkit-runtime.mjs'
 
-const recipe = new URL('./webkit-runtime/', import.meta.url).pathname
+const recipe = fileURLToPath(new URL('./webkit-runtime/', import.meta.url))
 const read = (name) => readFileSync(join(recipe, name), 'utf8')
 
 test('the pinned source names a current release, both hashes and the upstream key', () => {
@@ -69,7 +70,8 @@ test('the build keeps the Tauri interface and every engine default that Sesame r
 
 test('the container build has no network and no extra privileges', () => {
   const source = readSource()
-  const args = containerArguments({ source, input: '/fictional/input', output: '/fictional/output', work: '/fictional/work', image: 'fictional-image' })
+  const args = containerArguments({ source, input: '/fictional/input', output: '/fictional/output', work: '/fictional/work', image: 'fictional-image', user: '4242:4242' })
+  assert.deepEqual(args.slice(args.indexOf('--user'), args.indexOf('--user') + 2), ['--user', '4242:4242'])
   assert.deepEqual(args.slice(args.indexOf('--network'), args.indexOf('--network') + 2), ['--network', 'none'])
   assert.ok(args.includes('no-new-privileges'))
   assert.deepEqual(args.slice(args.indexOf('--cap-drop'), args.indexOf('--cap-drop') + 2), ['--cap-drop', 'ALL'])

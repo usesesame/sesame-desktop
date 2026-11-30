@@ -62,10 +62,10 @@ const capture = (command, args) => {
 
 export const containerName = (source) => `sesame-webkitgtk-build-${source.version}`
 
-export const containerArguments = ({ source, input, output, work, image }) => [
+export const containerArguments = ({ source, input, output, work, image, user }) => [
   'run', '--detach',
   '--name', containerName(source),
-  '--user', `${process.getuid()}:${process.getgid()}`,
+  '--user', user,
   '--env', 'HOME=/tmp',
   '--network', 'none',
   '--cap-drop', 'ALL',
@@ -81,6 +81,7 @@ export const containerArguments = ({ source, input, output, work, image }) => [
 ]
 
 const main = async () => {
+  if (process.platform !== 'linux') throw new Error('The WebKitGTK build runs only on Linux.')
   const { input, output, work } = parseArguments(process.argv.slice(2))
   const source = readSource()
   if (existsSync(output) && readdirSync(output).length > 0) throw new Error('The output folder must be new or empty.')
@@ -95,7 +96,7 @@ const main = async () => {
   run('docker', ['build', '--build-arg', `APT_SNAPSHOT=${source.aptSnapshot}`, '--tag', image, recipe])
   const name = containerName(source)
   spawnSync('docker', ['rm', '--force', name], { stdio: 'ignore' })
-  run('docker', containerArguments({ source, input, output, work, image }))
+  run('docker', containerArguments({ source, input, output, work, image, user: `${process.getuid()}:${process.getgid()}` }))
   spawnSync('docker', ['logs', '--follow', name], { stdio: 'inherit' })
   const status = Number(capture('docker', ['wait', name]))
   run('docker', ['rm', name])
