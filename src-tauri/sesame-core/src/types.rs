@@ -20,6 +20,14 @@ pub struct ChangeMasterPasswordRequest {
     pub new_password: String,
 }
 
+#[derive(Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[ts(export, optional_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveUnlockPinResult {
+    pub key_changed: bool,
+    pub backups_remaining: Option<usize>,
+}
+
 #[derive(Serialize, ts_rs::TS)]
 #[ts(export, optional_fields)]
 #[serde(rename_all = "camelCase")]
@@ -47,6 +55,20 @@ pub struct VaultStatus {
 #[serde(rename_all = "camelCase")]
 pub struct UnlockPinRequest {
     pub pin: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetUnlockPinRequest {
+    pub pin: String,
+    pub master_password: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveUnlockPinRequest {
+    pub master_password: String,
+    pub recovery_kit: String,
 }
 
 #[derive(Deserialize)]

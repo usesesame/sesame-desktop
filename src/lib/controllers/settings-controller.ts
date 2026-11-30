@@ -22,7 +22,7 @@ import {
   storeTheme,
 } from '../preferences'
 import type { AppStores } from '../stores/app-stores'
-import type { BrowserIntegrationStatus, DesktopUpdateProgress, DesktopUpdateStatus, DiagnosticStatus, RecoveryReplacementStatus, ServerInspection, ServiceConnectionStatus, Theme, WebsiteIconCacheStatus } from '../types'
+import type { BrowserIntegrationStatus, DesktopUpdateProgress, RemoveUnlockPinResult, DesktopUpdateStatus, DiagnosticStatus, RecoveryReplacementStatus, ServerInspection, ServiceConnectionStatus, Theme, WebsiteIconCacheStatus } from '../types'
 import {
   cancelRecoveryReplacement,
   changeMasterPassword,
@@ -66,6 +66,7 @@ import {
 import { controllerStore } from './controller-store'
 import type { FeedbackController } from './feedback-controller'
 import type { ModalController } from './modal-controller'
+import type { PresenceController } from './presence-controller'
 import { clearCachedWebsiteIcons } from '../website-icons'
 import { isTrivialPin, isValidPinLength, MAX_PIN_DIGITS, MIN_PIN_DIGITS } from '../pin-rules'
 import { noUpdateNotice } from '../update-freshness-text'
@@ -75,6 +76,7 @@ interface SettingsControllerOptions {
   stores: AppStores
   feedback: FeedbackController
   modal: ModalController
+  presence: PresenceController
   onPinSetupFinished: () => void
 }
 
@@ -82,7 +84,7 @@ const emptyDiagnostics: DiagnosticStatus = { exists: false, eventCount: 0, error
 const emptyService: ServiceConnectionStatus = { state: 'disconnected', connected: false, online: false, syncAvailable: false, browserHelperAvailable: false }
 const emptyWebsiteIconCache: WebsiteIconCacheStatus = { entryCount: 0, iconCount: 0, sizeBytes: 0 }
 
-export function createSettingsController({ stores, feedback, modal, onPinSetupFinished }: SettingsControllerOptions) {
+export function createSettingsController({ stores, feedback, modal, presence, onPinSetupFinished }: SettingsControllerOptions) {
   const { selection, settings, vault } = stores
   const state = controllerStore({
     betaOnboardingOpen: false,
@@ -103,6 +105,8 @@ export function createSettingsController({ stores, feedback, modal, onPinSetupFi
     pinSetupValue: '',
     pinSetupConfirm: '',
     pinWorking: false,
+    removePinPassword: '',
+    removePinKit: '',
     helloWorking: false,
     trayWorking: false,
     quickAccessShortcutWorking: false,
@@ -280,6 +284,88 @@ export function createSettingsController({ stores, feedback, modal, onPinSetupFi
     modal.open({ kind: 'pin-setup' })
   }
 
+  function savePin() {
+    const current = state.value()
+    if (current.pinWorking) return
+    if (!isValidPinLength(current.pinSetupValue)) return feedback.setErrorMessage(`Use a PIN of ${MIN_PIN_DIGITS} to ${MAX_PIN_DIGITS} digits.`)
+    if (isTrivialPin(current.pinSetupValue)) return feedback.setErrorMessage('Choose a PIN that is not one digit repeated or a run of digits in order.')
+    if (current.pinSetupValue !== current.pinSetupConfirm) return feedback.setErrorMessage('Those PINs do not match.')
+    feedback.clearError()
+    presence.askForPassword('set-pin', submitPin)
+  }
+
+  async function submitPin(masterPassword: string) {
+    state.patch({ pinWorking: true })
+    try {
+      await setUnlockPin(state.value().pinSetupValue, masterPassword)
+      vault.patch({ status: await getVaultStatus() })
+      modal.close('pin-setup')
+      state.patch({ pinSetupValue: '', pinSetupConfirm: '' })
+      feedback.showNotice('PIN saved', 'Use it the next time you unlock.')
+      onPinSetupFinished()
+    } finally {
+      state.patch({ pinWorking: false })
+    }
+  }
+
+  function pinRemovalMessage(result: RemoveUnlockPinResult): string {
+    if (!result.keyChanged) return 'Sync is on, so the vault kept its encryption key. Copies of the vault saved while the PIN was on still open with it.'
+    if (result.backupsRemaining === undefined || result.backupsRemaining === null) return 'The vault has a new encryption key. Sesame could not check whether it removed its backup copies in this vault folder, and any that remain still open with the old PIN.'
+    if (result.backupsRemaining > 0) return `The vault has a new encryption key. Sesame could not remove ${result.backupsRemaining} backup ${result.backupsRemaining === 1 ? 'copy' : 'copies'} in this vault folder, which still ${result.backupsRemaining === 1 ? 'opens' : 'open'} with the old PIN.`
+    return 'The vault has a new encryption key. Your master password and recovery kit stay the same.'
+  }
+
+  function togglePinUnlock() {
+    if (state.value().pinWorking) return
+    if (!vault.value().status.pinUnlockAvailable) return openPinSetup()
+    feedback.clearError()
+    state.patch({ removePinPassword: '', removePinKit: '' })
+    modal.open({ kind: 'remove-pin' })
+  }
+
+  function closePinRemoval() {
+    if (state.value().pinWorking) return
+    modal.close('remove-pin')
+    state.patch({ removePinPassword: '', removePinKit: '' })
+    feedback.clearError()
+  }
+
+  async function confirmPinRemoval() {
+    const { pinWorking, removePinPassword, removePinKit } = state.value()
+    if (pinWorking || !removePinPassword || !removePinKit.trim()) return
+    state.patch({ pinWorking: true })
+    feedback.clearError()
+    try {
+      const result = await removeUnlockPin(removePinPassword, removePinKit)
+      state.patch({ removePinPassword: '', removePinKit: '' })
+      modal.close('remove-pin')
+      vault.patch({ status: await getVaultStatus() })
+      feedback.showNotice('PIN removed', pinRemovalMessage(result))
+    } catch (error) {
+      state.patch({ removePinPassword: '' })
+      feedback.setError(error)
+    } finally {
+      state.patch({ pinWorking: false })
+    }
+  }
+
+  function toggleHelloUnlock() {
+    if (state.value().helloWorking) return
+    const turningOff = vault.value().status.helloUnlockAvailable
+    feedback.clearError()
+    presence.askForPassword(turningOff ? 'turn-off-hello' : 'turn-on-hello', async (masterPassword) => {
+      state.patch({ helloWorking: true })
+      try {
+        if (turningOff) await disableWindowsHello(masterPassword)
+        else await enableWindowsHello(masterPassword)
+        vault.patch({ status: await getVaultStatus() })
+        feedback.showNotice(turningOff ? 'Windows Hello unlock removed' : 'Windows Hello unlock enabled', turningOff ? 'Your master password or recovery kit is required next time.' : 'Use it the next time you unlock.')
+      } finally {
+        state.patch({ helloWorking: false })
+      }
+    })
+  }
+
   return {
     state,
     refreshDiagnosticStatus,
@@ -431,62 +517,11 @@ export function createSettingsController({ stores, feedback, modal, onPinSetupFi
       feedback.clearError()
       onPinSetupFinished()
     },
-    async savePin() {
-      const current = state.value()
-      if (current.pinWorking) return
-      if (!isValidPinLength(current.pinSetupValue)) return feedback.setErrorMessage(`Use a PIN of ${MIN_PIN_DIGITS} to ${MAX_PIN_DIGITS} digits.`)
-      if (isTrivialPin(current.pinSetupValue)) return feedback.setErrorMessage('Choose a PIN that is not one digit repeated or a run of digits in order.')
-      if (current.pinSetupValue !== current.pinSetupConfirm) return feedback.setErrorMessage('Those PINs do not match.')
-      state.patch({ pinWorking: true })
-      feedback.clearError()
-      try {
-        await setUnlockPin(current.pinSetupValue)
-        vault.patch({ status: await getVaultStatus() })
-        modal.close('pin-setup')
-        state.patch({ pinSetupValue: '', pinSetupConfirm: '' })
-        feedback.showNotice('PIN saved', 'Use it the next time you unlock.')
-        onPinSetupFinished()
-      } catch (error) {
-        feedback.setError(error)
-      } finally {
-        state.patch({ pinWorking: false })
-      }
-    },
-    async togglePinUnlock() {
-      if (state.value().pinWorking) return
-      if (!vault.value().status.pinUnlockAvailable) return openPinSetup()
-      state.patch({ pinWorking: true })
-      feedback.clearError()
-      try {
-        await removeUnlockPin()
-        vault.patch({ status: await getVaultStatus() })
-        feedback.showNotice('PIN removed', 'Your master password or recovery kit is required next time.')
-      } catch (error) {
-        feedback.setError(error)
-      } finally {
-        state.patch({ pinWorking: false })
-      }
-    },
-    async toggleHelloUnlock() {
-      if (state.value().helloWorking) return
-      state.patch({ helloWorking: true })
-      feedback.clearError()
-      try {
-        if (vault.value().status.helloUnlockAvailable) {
-          await disableWindowsHello()
-          vault.patch({ status: await getVaultStatus() })
-          feedback.showNotice('Windows Hello unlock removed', 'Your master password or recovery kit is required next time.')
-        } else {
-          await enableWindowsHello()
-          vault.patch({ status: await getVaultStatus() })
-          feedback.showNotice('Windows Hello unlock enabled', 'Use it the next time you unlock.')
-        }
-      } catch (error) {
-        feedback.setError(error)
-      } finally {
-        state.patch({ helloWorking: false })
-      }
-    },
+    savePin,
+    togglePinUnlock,
+    closePinRemoval,
+    confirmPinRemoval,
+    toggleHelloUnlock,
     async toggleTray() {
       if (state.value().trayWorking) return
       const next = !settings.value().keepInTray
@@ -795,6 +830,7 @@ export function createSettingsController({ stores, feedback, modal, onPinSetupFi
       modal.closeAll()
       state.patch({
         pinSetupValue: '', pinSetupConfirm: '', pinWorking: false, helloWorking: false,
+        removePinPassword: '', removePinKit: '',
         siteIconsWorking: false, siteIconsPresenceRequired: false, siteIconsPresencePassword: '',
         changeMasterPasswordStep: 'verify', currentMasterPassword: '', currentRecoveryKit: '', newMasterPassword: '',
         confirmNewMasterPassword: '', newRecoveryKit: '', newRecoveryConfirmed: false,

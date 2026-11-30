@@ -2247,6 +2247,7 @@ mod adoption_and_publish_tests {
                 if point == "adoptionSealed" {
                     crate::application::unlock::change_master_password_in_state(
                         state,
+                        &crate::release::ReleasePresence::default(),
                         &FakeEffects::new(changed_path.clone()),
                         crate::vault::ChangeMasterPasswordRequest {
                             current_password: Some(PASSWORD.to_string()),

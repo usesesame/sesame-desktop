@@ -4,6 +4,7 @@ import type { ServiceConnectionStatus } from '../types'
 import { createAppStores } from '../stores/app-stores'
 import { createFeedbackController } from './feedback-controller'
 import { createModalController } from './modal-controller'
+import { createPresenceController } from './presence-controller'
 import { createSettingsController } from './settings-controller'
 
 const vaultApi = vi.hoisted(() => ({
@@ -60,8 +61,9 @@ function harness() {
   const stores = createAppStores()
   const feedback = createFeedbackController()
   const modal = createModalController({ stores, feedback })
-  const controller = createSettingsController({ stores, feedback, modal, onPinSetupFinished: vi.fn() })
-  return { stores, feedback, controller }
+  const presence = createPresenceController()
+  const controller = createSettingsController({ stores, feedback, modal, presence, onPinSetupFinished: vi.fn() })
+  return { stores, feedback, controller, presence, modal }
 }
 
 beforeEach(() => {
@@ -653,5 +655,166 @@ describe('the clipboard timeout for terminal copies', () => {
     controller.setClipboardClearSeconds(10)
     await vi.waitFor(() => expect(feedback.state.value().errorMessage).toBe('Sesame could not apply the clipboard timeout to terminal copies. Choose it again to retry.'))
     expect(feedback.showNotice).not.toHaveBeenCalled()
+  })
+})
+
+describe('unlock method changes ask for the master password', () => {
+  const VALID_PIN = '135790'
+
+  function withPinEntered(controller: ReturnType<typeof harness>['controller']) {
+    controller.state.patch({ pinSetupValue: VALID_PIN, pinSetupConfirm: VALID_PIN })
+  }
+
+  it('asks for the master password before saving a PIN and keeps the PIN while it asks', () => {
+    const { controller, presence, feedback } = harness()
+    withPinEntered(controller)
+
+    controller.savePin()
+
+    expect(vaultApi.setUnlockPin).not.toHaveBeenCalled()
+    expect(presence.state.value()).toMatchObject({ open: true, intent: 'set-pin' })
+    expect(feedback.state.value().errorMessage).toBe('')
+    expect(controller.state.value()).toMatchObject({ pinSetupValue: VALID_PIN, pinSetupConfirm: VALID_PIN })
+  })
+
+  it('saves the PIN with the typed master password and grants nothing', async () => {
+    const { controller, presence, stores } = harness()
+    vaultApi.setUnlockPin.mockResolvedValue(undefined)
+    vaultApi.getVaultStatus.mockResolvedValue({ ...stores.vault.value().status, pinUnlockAvailable: true })
+    withPinEntered(controller)
+    controller.savePin()
+
+    presence.state.patch({ secret: 'fictional master password' })
+    await presence.confirm()
+
+    expect(vaultApi.grantPresence).not.toHaveBeenCalled()
+    expect(vaultApi.setUnlockPin).toHaveBeenCalledWith(VALID_PIN, 'fictional master password')
+    expect(presence.state.value().open).toBe(false)
+    expect(controller.state.value()).toMatchObject({ pinSetupValue: '', pinSetupConfirm: '', pinWorking: false })
+    expect(stores.vault.value().status.pinUnlockAvailable).toBe(true)
+  })
+
+  it('keeps the prompt open and shows a refusal from Rust', async () => {
+    const { controller, presence } = harness()
+    vaultApi.setUnlockPin.mockRejectedValue(new Error('Your current master password is not correct.'))
+    withPinEntered(controller)
+    controller.savePin()
+
+    presence.state.patch({ secret: 'fictional wrong password' })
+    await presence.confirm()
+
+    expect(vaultApi.setUnlockPin).toHaveBeenCalledTimes(1)
+    expect(presence.state.value()).toMatchObject({ open: true, secret: '', error: 'Your current master password is not correct.', working: false })
+    expect(controller.state.value()).toMatchObject({ pinSetupValue: VALID_PIN, pinWorking: false })
+  })
+
+  it('does not ask for the password when the PIN itself is refused', () => {
+    const { controller, presence, feedback } = harness()
+    controller.state.patch({ pinSetupValue: '111111', pinSetupConfirm: '111111' })
+
+    controller.savePin()
+
+    expect(presence.state.value().open).toBe(false)
+    expect(feedback.state.value().errorMessage).toBe('Choose a PIN that is not one digit repeated or a run of digits in order.')
+  })
+
+  it('opens the removal dialog instead of removing a PIN straight away', async () => {
+    const { controller, stores, modal } = harness()
+    stores.vault.patch({ status: { ...stores.vault.value().status, pinUnlockAvailable: true } })
+
+    controller.togglePinUnlock()
+
+    expect(vaultApi.removeUnlockPin).not.toHaveBeenCalled()
+    expect(modal.state.value().active).toEqual({ kind: 'remove-pin' })
+  })
+
+  it('removes the PIN with the master password and the recovery kit', async () => {
+    const { controller, stores, feedback, modal } = harness()
+    stores.vault.patch({ status: { ...stores.vault.value().status, pinUnlockAvailable: true } })
+    vaultApi.removeUnlockPin.mockResolvedValue({ keyChanged: true, backupsRemaining: 0 })
+    vaultApi.getVaultStatus.mockResolvedValue({ ...stores.vault.value().status, pinUnlockAvailable: false, helloUnlockAvailable: false })
+    controller.togglePinUnlock()
+    controller.state.patch({ removePinPassword: 'fictional master password', removePinKit: 'FICT-IONA-LKIT' })
+
+    await controller.confirmPinRemoval()
+
+    expect(vaultApi.removeUnlockPin).toHaveBeenCalledWith('fictional master password', 'FICT-IONA-LKIT')
+    expect(modal.state.value().active).toBeNull()
+    expect(stores.vault.value().status.pinUnlockAvailable).toBe(false)
+    expect(controller.state.value()).toMatchObject({ removePinPassword: '', removePinKit: '', pinWorking: false })
+    expect(feedback.state.value().notice).toMatchObject({ title: 'PIN removed', message: 'The vault has a new encryption key. Your master password and recovery kit stay the same.' })
+  })
+
+  it.each([
+    [{ keyChanged: false }, 'Sync is on, so the vault kept its encryption key. Copies of the vault saved while the PIN was on still open with it.'],
+    [{ keyChanged: true, backupsRemaining: 2 }, 'The vault has a new encryption key. Sesame could not remove 2 backup copies in this vault folder, which still open with the old PIN.'],
+    [{ keyChanged: true }, 'The vault has a new encryption key. Sesame could not check whether it removed its backup copies in this vault folder, and any that remain still open with the old PIN.'],
+  ])('says what the removal did not reach for %o', async (result, message) => {
+    const { controller, stores, feedback } = harness()
+    stores.vault.patch({ status: { ...stores.vault.value().status, pinUnlockAvailable: true } })
+    vaultApi.removeUnlockPin.mockResolvedValue(result)
+    vaultApi.getVaultStatus.mockResolvedValue({ ...stores.vault.value().status, pinUnlockAvailable: false })
+    controller.togglePinUnlock()
+    controller.state.patch({ removePinPassword: 'fictional master password', removePinKit: 'FICT-IONA-LKIT' })
+
+    await controller.confirmPinRemoval()
+
+    expect(feedback.state.value().notice?.message).toBe(message)
+  })
+
+  it('clears both removal secrets when the vault locks', () => {
+    const { controller } = harness()
+    controller.state.patch({ removePinPassword: 'fictional master password', removePinKit: 'FICT-IONA-LKIT' })
+
+    controller.clearSecrets()
+
+    expect(controller.state.value()).toMatchObject({ removePinPassword: '', removePinKit: '' })
+  })
+
+  it('keeps the dialog open, clears the password and shows a refusal', async () => {
+    const { controller, stores, feedback, modal } = harness()
+    stores.vault.patch({ status: { ...stores.vault.value().status, pinUnlockAvailable: true } })
+    vaultApi.removeUnlockPin.mockRejectedValue(new Error('That recovery kit is not correct.'))
+    controller.togglePinUnlock()
+    controller.state.patch({ removePinPassword: 'fictional master password', removePinKit: 'FICT-IONA-LKIT' })
+
+    await controller.confirmPinRemoval()
+
+    expect(modal.state.value().active).toEqual({ kind: 'remove-pin' })
+    expect(controller.state.value()).toMatchObject({ removePinPassword: '', removePinKit: 'FICT-IONA-LKIT', pinWorking: false })
+    expect(feedback.state.value().errorMessage).toBe('That recovery kit is not correct.')
+  })
+
+  it('does not call Rust without both secrets', async () => {
+    const { controller, stores } = harness()
+    stores.vault.patch({ status: { ...stores.vault.value().status, pinUnlockAvailable: true } })
+    controller.togglePinUnlock()
+    controller.state.patch({ removePinPassword: 'fictional master password', removePinKit: '   ' })
+
+    await controller.confirmPinRemoval()
+
+    expect(vaultApi.removeUnlockPin).not.toHaveBeenCalled()
+  })
+
+  it('turns Windows Hello on or off with the typed master password', async () => {
+    const { controller, presence, stores } = harness()
+    vaultApi.enableWindowsHello.mockResolvedValue(undefined)
+    vaultApi.disableWindowsHello.mockResolvedValue(undefined)
+    vaultApi.getVaultStatus.mockResolvedValue({ ...stores.vault.value().status, helloUnlockAvailable: true })
+
+    controller.toggleHelloUnlock()
+    expect(presence.state.value()).toMatchObject({ open: true, intent: 'turn-on-hello' })
+    presence.state.patch({ secret: 'fictional master password' })
+    await presence.confirm()
+    expect(vaultApi.enableWindowsHello).toHaveBeenCalledWith('fictional master password')
+    expect(stores.vault.value().status.helloUnlockAvailable).toBe(true)
+
+    controller.toggleHelloUnlock()
+    expect(presence.state.value()).toMatchObject({ open: true, intent: 'turn-off-hello' })
+    presence.state.patch({ secret: 'fictional master password' })
+    await presence.confirm()
+    expect(vaultApi.disableWindowsHello).toHaveBeenCalledWith('fictional master password')
+    expect(vaultApi.grantPresence).not.toHaveBeenCalled()
+    expect(controller.state.value().helloWorking).toBe(false)
   })
 })

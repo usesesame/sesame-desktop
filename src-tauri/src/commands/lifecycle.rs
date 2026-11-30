@@ -12,8 +12,8 @@ use crate::application::unlock::{
 use crate::release::ReleasePresence;
 use crate::vault::{
     ChangeMasterPasswordRequest, ChangeMasterPasswordResult, MasterPasswordRequest,
-    RecoveryKitRequest, UnlockPinRequest, VaultResult, VaultSetup, VaultSnapshot, VaultState,
-    VaultStatus,
+    RecoveryKitRequest, RemoveUnlockPinRequest, RemoveUnlockPinResult, SetUnlockPinRequest,
+    UnlockPinRequest, VaultResult, VaultSetup, VaultSnapshot, VaultState, VaultStatus,
 };
 
 pub(crate) const STOPPED_BEFORE_FINISHING: &str =
@@ -86,31 +86,62 @@ pub async fn unlock_recovery_vault(
 }
 
 #[tauri::command]
-pub async fn set_unlock_pin(app: AppHandle, request: UnlockPinRequest) -> VaultResult<()> {
-    let mut pin = Zeroizing::new(request.pin);
+pub async fn set_unlock_pin(app: AppHandle, request: SetUnlockPinRequest) -> VaultResult<()> {
     off_window_thread(app, move |app| {
         set_unlock_pin_in_state(
             &app.state::<VaultState>(),
+            &app.state::<ReleasePresence>(),
             &DesktopHostEffects::new(app),
-            std::mem::take(&mut *pin),
+            request,
         )
     })
     .await
 }
 
 #[tauri::command]
-pub fn remove_unlock_pin(app: AppHandle, state: State<'_, VaultState>) -> VaultResult<()> {
-    remove_unlock_pin_in_state(&state, &DesktopHostEffects::new(&app))
+pub async fn remove_unlock_pin(
+    app: AppHandle,
+    request: RemoveUnlockPinRequest,
+) -> VaultResult<RemoveUnlockPinResult> {
+    off_window_thread(app, move |app| {
+        remove_unlock_pin_in_state(
+            &app.state::<VaultState>(),
+            &app.state::<ReleasePresence>(),
+            &DesktopHostEffects::new(app),
+            request,
+        )
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn enable_windows_hello(state: State<'_, VaultState>) -> VaultResult<()> {
-    enable_windows_hello_in_state(&state)
+pub async fn enable_windows_hello(
+    app: AppHandle,
+    request: MasterPasswordRequest,
+) -> VaultResult<()> {
+    off_window_thread(app, move |app| {
+        enable_windows_hello_in_state(
+            &app.state::<VaultState>(),
+            &app.state::<ReleasePresence>(),
+            request,
+        )
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn disable_windows_hello(state: State<'_, VaultState>) -> VaultResult<()> {
-    disable_windows_hello_in_state(&state)
+pub async fn disable_windows_hello(
+    app: AppHandle,
+    request: MasterPasswordRequest,
+) -> VaultResult<()> {
+    off_window_thread(app, move |app| {
+        disable_windows_hello_in_state(
+            &app.state::<VaultState>(),
+            &app.state::<ReleasePresence>(),
+            request,
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -162,6 +193,7 @@ pub async fn change_master_password(
     off_window_thread(app, move |app| {
         change_master_password_in_state(
             &app.state::<VaultState>(),
+            &app.state::<ReleasePresence>(),
             &DesktopHostEffects::new(app),
             request,
         )

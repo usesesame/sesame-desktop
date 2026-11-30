@@ -4,6 +4,7 @@ import { controllerStore } from './controller-store'
 
 export type ActiveModal =
   | { kind: 'pin-setup' }
+  | { kind: 'remove-pin' }
   | { kind: 'change-master-password' }
   | { kind: 'import' }
   | { kind: 'restore' }

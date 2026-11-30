@@ -59,6 +59,22 @@ impl ReleasePresence {
         self.await_cooldown()
     }
 
+    pub fn begin_secret_check(&self) -> VaultResult<std::sync::MutexGuard<'_, ()>> {
+        let checking = self.checking.lock().map_err(|_| LOCK_ERROR.to_string())?;
+        self.await_cooldown()?;
+        Ok(checking)
+    }
+
+    pub fn count_wrong_secret(&self) -> VaultResult<()> {
+        self.record_failure()
+    }
+
+    pub fn count_right_secret(&self) -> VaultResult<()> {
+        let mut failures = self.failures.lock().map_err(|_| LOCK_ERROR.to_string())?;
+        *failures = 0;
+        Ok(())
+    }
+
     pub fn grant_with_proof(
         &self,
         session: &UnlockedVault,

@@ -698,6 +698,7 @@ fn without_recovery_wrap(vault: &TestVault) {
 fn change_password(state: &crate::vault::VaultState, path: &std::path::Path, to: &str) {
     super::unlock::change_master_password_in_state(
         state,
+        &crate::release::ReleasePresence::default(),
         &FakeEffects::new(path.to_path_buf()),
         crate::vault::ChangeMasterPasswordRequest {
             current_password: Some(MASTER_PASSWORD.to_string()),
@@ -776,31 +777,26 @@ fn a_pin_saved_while_the_master_password_changes_never_leaves_a_stale_pin_flag()
 }
 
 #[test]
-fn a_pin_prepared_before_a_key_change_wraps_the_new_key() {
+fn a_pin_prepared_before_a_key_change_is_refused() {
     let vault = TestVault::with_login("fictional-login", "https://northwind.example");
     without_recovery_wrap(&vault);
-    let wrapping_key = [4_u8; 32];
-    let wrap = crate::vault::key_proof::NewPinWrap::for_tests(wrapping_key);
+    let wrap = crate::vault::key_proof::NewPinWrap::for_tests([4_u8; 32]);
     let checked = checked_settings(&vault);
     change_password(&vault.state, vault.path(), NEW_PASSWORD);
-    super::unlock::apply_unlock_pin_in_state(
+    let before = std::fs::read(vault.path()).expect("vault bytes");
+
+    let saved = super::unlock::apply_unlock_pin_in_state(
         &vault.state,
         &FakeEffects::new(vault.path().to_path_buf()),
         &checked,
         &wrap,
-    )
-    .expect("PIN saved");
+    );
 
+    assert_eq!(saved, Err(VAULT_CHANGED_DURING_CHECK.to_string()));
     let session = vault.state.session.lock().expect("session lock");
-    let session = session.as_ref().expect("session");
-    let pin_wrap = session.pin_wrap.as_ref().expect("a PIN wrap");
-    let opened =
-        crate::vault::crypto::decrypt_bytes(&wrapping_key, &pin_wrap.key_wrap, PIN_WRAP_AAD)
-            .expect("the PIN wrap opens");
-    assert!(session
-        .expose_vault_key(|key| Ok(opened.as_slice() == key))
-        .expect("key"));
-    assert_eq!(vault.state.cached_pin_unlock(), Some(true));
+    assert!(session.as_ref().expect("session").pin_wrap.is_none());
+    assert_eq!(std::fs::read(vault.path()).expect("vault bytes"), before);
+    assert_ne!(vault.state.cached_pin_unlock(), Some(true));
 }
 
 #[test]

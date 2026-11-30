@@ -93,6 +93,9 @@ pub mod unlock_concurrency_tests;
 pub mod unlock_lifecycle_tests;
 
 #[cfg(test)]
+pub mod unlock_method_tests;
+
+#[cfg(test)]
 pub mod updater_tests;
 
 pub trait DesktopEffects: Sync {
