@@ -104,7 +104,7 @@ test('joining shows the wait and the error and cannot be submitted twice', () =>
 })
 
 test('the pairing code is grouped, counts down and says it never reaches the server', () => {
-  render(SyncPairingModal, { open: true, code: 'ABCDEFGHJK', phase: 'waiting', secondsLeft: 125, onClose: vi.fn(), onRetry: vi.fn() })
+  render(SyncPairingModal, { open: true, code: 'ABCDEFGHJK', phase: 'waiting', secondsLeft: 125, onClose: vi.fn(), onRetry: vi.fn(), onStart: vi.fn() })
   expect(screen.getByLabelText('Pairing code').textContent).toBe('ABCDE FGHJK')
   expect(document.body.textContent).toMatch(/expires in 2:05/)
   expect(document.body.textContent).toMatch(/never sent to the server/)
@@ -112,7 +112,7 @@ test('the pairing code is grouped, counts down and says it never reaches the ser
 
 test('a finished pairing names the device and offers Done', async () => {
   const onClose = vi.fn()
-  render(SyncPairingModal, { open: true, phase: 'done', doneLabel: 'Fictional phone', onClose, onRetry: vi.fn() })
+  render(SyncPairingModal, { open: true, phase: 'done', doneLabel: 'Fictional phone', onClose, onRetry: vi.fn(), onStart: vi.fn() })
   expect(screen.getByRole('status').textContent).toMatch(/Fictional phone was added to this vault/)
   await fireEvent.click(screen.getByRole('button', { name: 'Done' }))
   expect(onClose).toHaveBeenCalled()
@@ -120,7 +120,7 @@ test('a finished pairing names the device and offers Done', async () => {
 
 test('a failed pairing offers a new code and shows no old one', async () => {
   const onRetry = vi.fn()
-  render(SyncPairingModal, { open: true, phase: 'idle', error: 'Pairing was cancelled.', onClose: vi.fn(), onRetry })
+  render(SyncPairingModal, { open: true, phase: 'idle', error: 'Pairing was cancelled.', onClose: vi.fn(), onRetry, onStart: vi.fn() })
   expect(screen.queryByLabelText('Pairing code')).toBeNull()
   await fireEvent.click(screen.getByRole('button', { name: 'Show a new code' }))
   expect(onRetry).toHaveBeenCalled()

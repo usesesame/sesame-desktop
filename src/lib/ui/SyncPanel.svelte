@@ -429,7 +429,8 @@
   olderKeyRefused={$syncPanel.olderKeyRefused}
   bind:allowOlderKeys={$syncPanel.allowOlderKeys}
   onClose={syncPanel.closePairing}
-  onRetry={syncPanel.openPairing}
+  onRetry={syncPanel.askPairingPassword}
+  onStart={syncPanel.startPairing}
 />
 <SyncJoinModal
   open={$syncPanel.joinOpen}

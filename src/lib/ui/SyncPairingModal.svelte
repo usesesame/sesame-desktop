@@ -3,7 +3,7 @@
 
   export let open = false
   export let code = ''
-  export let phase: 'idle' | 'starting' | 'waiting' | 'done' = 'idle'
+  export let phase: 'idle' | 'password' | 'starting' | 'waiting' | 'done' = 'idle'
   export let secondsLeft = 0
   export let doneLabel = ''
   export let error = ''
@@ -11,6 +11,18 @@
   export let allowOlderKeys = false
   export let onClose: () => void
   export let onRetry: () => void
+  export let onStart: (masterPassword: string) => void
+
+  let password = ''
+
+  $: if (!open || phase !== 'password') password = ''
+
+  function start() {
+    if (!password) return
+    const entered = password
+    password = ''
+    onStart(entered)
+  }
 
   $: minutes = Math.floor(secondsLeft / 60)
   $: seconds = String(secondsLeft % 60).padStart(2, '0')
@@ -32,6 +44,15 @@
         <p class="pairing-note" role="status">
           The code works once and expires in {minutes}:{seconds}. It is never sent to the server.
         </p>
+      {:else if phase === 'password'}
+        <p class="modal-lede">
+          Enter your master password to show a pairing code. The new device gets this vault's key,
+          so Sesame also asks you to confirm it by name before it is added.
+        </p>
+        <label class="sync-field">
+          <span>Master password</span>
+          <input name="sync-pairing-master-password" type="password" bind:value={password} autocomplete="current-password" on:keydown={(event) => { if (event.key === 'Enter') start() }} />
+        </label>
       {:else if phase === 'starting'}
         <p class="modal-lede" role="status">Getting a code…</p>
       {:else}
@@ -49,6 +70,8 @@
         <button type="button" class="secondary-button" on:click={onClose}>Cancel</button>
         {#if phase === 'idle'}
           <button type="button" class="primary-button" on:click={onRetry}>Show a new code</button>
+        {:else if phase === 'password'}
+          <button type="button" class="primary-button" disabled={!password} on:click={start}>Show code</button>
         {/if}
       {/if}
     </div>
@@ -56,6 +79,25 @@
 {/if}
 
 <style>
+  .form-error {
+    margin-bottom: 0;
+  }
+  .sync-field {
+    display: grid;
+    gap: var(--space-2);
+    margin-top: var(--space-4);
+    color: var(--text);
+    font-size: var(--type-2);
+  }
+  .sync-field input {
+    width: min(100%, 20rem);
+    padding: 10px var(--space-3);
+    border: 1px solid var(--field-border);
+    border-radius: var(--radius-md);
+    color: var(--text);
+    background: var(--field-bg);
+    font-size: var(--type-3);
+  }
   .pairing-code {
     margin: var(--space-4) 0;
     color: var(--text-heading);

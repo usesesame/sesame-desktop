@@ -131,15 +131,34 @@ describe('the Sync preview controller', () => {
     answer({ sync_pairing_code: { code: 'K7Q2MHX9PD', expiresInSeconds: 540 }, sync_approve_with_code: approve, sync_cancel_pairing: {}, sync_status: status(), sync_coordinator_status: idle })
     const approveCalls = () => core.invoke.mock.calls.filter((call) => call[0] === 'sync_approve_with_code').map((call) => call[1])
     const sync = createSyncController()
-    await sync.openPairing()
+    sync.openPairing()
+    await sync.startPairing('fictional master password')
     expect(get(sync).olderKeyRefused).toBe(true)
     expect(approveCalls()).toEqual([{ allowClassical: false }])
 
     sync.setAllowOlderKeys(true)
-    await sync.openPairing()
+    sync.askPairingPassword()
+    await sync.startPairing('fictional master password')
     expect(approveCalls()).toEqual([{ allowClassical: false }, { allowClassical: true }])
     expect(get(sync).pairingPhase).toBe('done')
     expect(get(sync).olderKeyRefused).toBe(false)
+  })
+
+  it('keeps the person on the password step when the master password is wrong', async () => {
+    answer({
+      sync_pairing_code: () => { throw 'That master password is not correct.' },
+      sync_approve_with_code: { label: 'Phone' },
+      sync_cancel_pairing: {},
+      sync_status: status(),
+      sync_coordinator_status: idle,
+    })
+    const sync = createSyncController()
+    sync.openPairing()
+    await sync.startPairing('fictional wrong password')
+    expect(get(sync).pairingPhase).toBe('password')
+    expect(get(sync).pairingCode).toBe('')
+    expect(get(sync).error).toBe('That master password is not correct.')
+    expect(core.invoke.mock.calls.some((call) => call[0] === 'sync_approve_with_code')).toBe(false)
   })
 
   it('forgets the allowance when the pairing window is closed', async () => {
@@ -160,8 +179,11 @@ describe('the Sync preview controller', () => {
       sync_coordinator_status: idle,
     })
     const sync = createSyncController()
-    const pairing = sync.openPairing()
+    sync.openPairing()
+    expect(get(sync).pairingPhase).toBe('password')
+    const pairing = sync.startPairing('fictional master password')
     expect(get(sync).pairingPhase).toBe('starting')
+    expect(core.invoke).toHaveBeenCalledWith('sync_pairing_code', { masterPassword: 'fictional master password' })
     await vi.waitFor(() => expect(get(sync).pairingCode).toBe('K7Q2MHX9PD'))
     expect(get(sync).pairingPhase).toBe('waiting')
     finish({ label: 'Phone' })

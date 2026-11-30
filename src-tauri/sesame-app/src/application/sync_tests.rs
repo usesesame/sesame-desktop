@@ -11,8 +11,8 @@ use crate::application::sync::{
     KEY_CHANGE_PENDING,
 };
 use crate::application::sync_pairing::{
-    cancel_pairing, cancelled, clean_join_label, pairing_code, reset_cancellation, take_shown_code,
-    verify_master_password_now_in_state,
+    cancel_pairing, cancelled, clean_join_label, pairing_code_in_state, reset_cancellation,
+    take_shown_code, verify_master_password_now_in_state,
 };
 use crate::application::sync_recovery::{
     list_conflict_backups_in_state, restore_conflict_backup_in_state,
@@ -659,27 +659,27 @@ fn the_listing_skips_copies_this_key_cannot_open() {
 }
 
 #[test]
-fn a_shown_pairing_code_is_kept_until_it_is_cancelled_or_replaced() {
+fn a_shown_pairing_code_is_given_out_once_and_a_cancel_clears_it() {
     let _pairing = pairing_state_guard();
-    let first = pairing_code().expect("a code");
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let show = || pairing_code_in_state(&vault.state, PASSWORD);
+    let first = show().expect("a code");
     assert_eq!(first.expires_in_seconds, 600);
-    assert_eq!(take_shown_code().expect("shown"), first.code);
-    let second = pairing_code().expect("a replacement");
-    assert_eq!(take_shown_code().expect("shown"), second.code);
+    let second = show().expect("a replacement");
+    assert_eq!(*take_shown_code().expect("shown").code, second.code);
+    assert!(take_shown_code().is_err());
 
-    let third = pairing_code().expect("a code before cancel");
-    assert_eq!(take_shown_code().expect("shown"), third.code);
-
+    show().expect("a code before cancel");
     cancel_pairing().expect("cancelled");
-    let gone = take_shown_code().expect_err("a cancelled code is gone");
+    let gone = take_shown_code().err().expect("a cancelled code is gone");
     let refused = cancelled();
     reset_cancellation();
 
     assert_eq!(gone, "Show a pairing code on this device first.");
     assert_eq!(refused, Err("Pairing was cancelled.".to_string()));
-    let fourth = pairing_code().expect("a new code after cancel");
+    let fourth = show().expect("a new code after cancel");
     assert!(cancelled().is_ok());
-    assert_eq!(take_shown_code().expect("shown"), fourth.code);
+    assert_eq!(*take_shown_code().expect("shown").code, fourth.code);
 }
 
 #[test]

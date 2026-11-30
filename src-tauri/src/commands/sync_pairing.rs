@@ -1,14 +1,15 @@
 use std::time::Instant;
 
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 use super::sync::local_data_dir;
 use super::sync_adopt::SyncAdoptResult;
 use crate::adapters::desktop_effects::DesktopHostEffects;
 use crate::adapters::network::sync::connect;
+use crate::application::browser_fill_broker::NativePrompt;
 use crate::application::sync::SyncStore;
 use crate::application::sync_pairing::{
-    cancel_pairing, clear_shown_code, pairing_code, take_shown_code, PAIRING_POLL,
+    approval_still_wanted, cancel_pairing, pairing_code_in_state, take_shown_code, PAIRING_POLL,
 };
 use crate::vault::VaultState;
 
@@ -18,9 +19,27 @@ async fn pause() {
     let _ = tauri::async_runtime::spawn_blocking(|| std::thread::sleep(PAIRING_POLL)).await;
 }
 
+async fn confirm_on_this_device(
+    app: AppHandle,
+    prompt: NativePrompt,
+    session: u64,
+    attempt: u64,
+) -> bool {
+    tauri::async_runtime::spawn_blocking(move || {
+        let wanted = || approval_still_wanted(&app.state::<VaultState>(), session, attempt);
+        crate::adapters::platform::native_confirm::confirm(&app, &prompt, &wanted)
+    })
+    .await
+    .unwrap_or(false)
+}
+
 #[tauri::command]
-pub async fn sync_pairing_code() -> Result<PairingCodeView, String> {
-    pairing_code()
+pub async fn sync_pairing_code(
+    vault: tauri::State<'_, VaultState>,
+    master_password: String,
+) -> Result<PairingCodeView, String> {
+    let master_password = zeroize::Zeroizing::new(master_password);
+    pairing_code_in_state(&vault, &master_password)
 }
 
 #[tauri::command]
@@ -34,9 +53,7 @@ pub async fn sync_approve_with_code(
     vault: tauri::State<'_, VaultState>,
     allow_classical: Option<bool>,
 ) -> Result<ApprovedDeviceView, String> {
-    let outcome = approve(&app, &vault, allow_classical.unwrap_or(false)).await;
-    clear_shown_code();
-    outcome
+    approve(&app, &vault, allow_classical.unwrap_or(false)).await
 }
 
 async fn approve(
@@ -44,7 +61,7 @@ async fn approve(
     vault: &tauri::State<'_, VaultState>,
     allow_classical: bool,
 ) -> Result<ApprovedDeviceView, String> {
-    let code = take_shown_code()?;
+    let shown = take_shown_code()?;
     let started = Instant::now();
     let client = connect(app).await?;
     let store = SyncStore::new(local_data_dir(app)?);
@@ -55,11 +72,14 @@ async fn approve(
         &client,
         &identity,
         crate::application::sync_pairing::ApproveRequest {
-            code: &code,
+            code: &shown.code,
+            session: shown.session,
+            attempt: shown.attempt,
             started,
             allow_classical,
         },
         pause,
+        |prompt| confirm_on_this_device(app.clone(), prompt, shown.session, shown.attempt),
     )
     .await
 }
