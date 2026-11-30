@@ -50,6 +50,21 @@ test('the builder image matches the pinned digest', () => {
   assert.match(read('Dockerfile'), new RegExp(`^FROM ${source.builderImage.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'))
 })
 
+test('the builder image takes every package from the pinned snapshot', () => {
+  const dockerfile = read('Dockerfile')
+  assert.ok(dockerfile.includes(`-e 's#^URIs: http://\\(archive\\|security\\)\\.ubuntu\\.com/ubuntu/$#URIs: https://snapshot.ubuntu.com/ubuntu/'"$APT_SNAPSHOT"'/#'`))
+  assert.match(dockerfile, /! grep -v "\^URIs: https:\/\/snapshot\.ubuntu\.com\/ubuntu\/\$APT_SNAPSHOT\/\$"/)
+  assert.doesNotMatch(dockerfile, /APT::Snapshot/)
+  const commands = dockerfile.match(/apt-get [^\n&]*/g).map((command) => command.replace(/\s*\\$/, ''))
+  const unverified = commands.filter((command) => command.includes('Verify-Peer=false'))
+  assert.deepEqual(unverified, [
+    'apt-get -o Acquire::https::Verify-Peer=false update',
+    'apt-get -o Acquire::https::Verify-Peer=false install -y --no-install-recommends ca-certificates',
+  ])
+  const firstVerified = dockerfile.indexOf('apt-get update')
+  assert.ok(firstVerified > dockerfile.lastIndexOf('Verify-Peer=false') && firstVerified < dockerfile.indexOf('build-dep'))
+})
+
 test('the build checks the hash and the signature before it unpacks anything', () => {
   const script = read('build-inside.sh')
   const hash = script.indexOf('sha256sum --check --strict')
