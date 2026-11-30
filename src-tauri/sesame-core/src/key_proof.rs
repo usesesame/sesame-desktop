@@ -26,6 +26,7 @@ pub struct KeySettings {
     kdf: KdfParams,
     key_wrap: CipherBlob,
     recovery: Option<(KdfParams, CipherBlob)>,
+    pin: Option<PinWrap>,
 }
 
 impl KeySettings {
@@ -38,11 +39,16 @@ impl KeySettings {
                 .recovery_kdf
                 .clone()
                 .zip(session.recovery_wrap.clone()),
+            pin: session.pin_wrap.clone(),
         }
     }
 
     pub fn has_recovery(&self) -> bool {
         self.recovery.is_some()
+    }
+
+    pub fn same_pin(&self, session: &UnlockedVault) -> bool {
+        same_json(&self.pin, &session.pin_wrap)
     }
 
     pub fn same_session(&self, session: &UnlockedVault) -> bool {
@@ -162,6 +168,17 @@ impl NewRecoveryKit {
         Ok((self.kdf.clone(), wrap))
     }
 
+    pub fn keeping(recovery_kit: &str) -> VaultResult<Self> {
+        let kit = Zeroizing::new(recovery_kit.trim().to_ascii_uppercase());
+        let kdf = default_kdf_params();
+        let wrapping_key = Zeroizing::new(derive_key(&kit, &kdf)?);
+        Ok(Self {
+            kit,
+            kdf,
+            wrapping_key,
+        })
+    }
+
     pub fn kit_for_display(&self) -> String {
         self.kit.to_string()
     }
@@ -218,6 +235,13 @@ impl NewKeyWraps {
         Ok(Self {
             master: NewMasterWrap::derive(new_password)?,
             recovery: NewRecoveryKit::generate()?,
+        })
+    }
+
+    pub fn keeping(master_password: &str, recovery_kit: &str) -> VaultResult<Self> {
+        Ok(Self {
+            master: NewMasterWrap::derive(master_password)?,
+            recovery: NewRecoveryKit::keeping(recovery_kit)?,
         })
     }
 

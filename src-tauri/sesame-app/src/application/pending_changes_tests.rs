@@ -1031,6 +1031,7 @@ fn a_master_password_change_keeps_every_notice() {
 
     super::unlock::change_master_password_in_state(
         &vault.state,
+        &crate::release::ReleasePresence::default(),
         &effects,
         ChangeMasterPasswordRequest {
             current_password: Some("fictional master password".to_string()),
@@ -1258,6 +1259,7 @@ fn change_master_password(vault: &TestVault) -> crate::vault::VaultResult<()> {
     let effects = FakeEffects::new(vault.path().to_path_buf());
     super::unlock::change_master_password_in_state(
         &vault.state,
+        &crate::release::ReleasePresence::default(),
         &effects,
         crate::vault::ChangeMasterPasswordRequest {
             current_password: Some("fictional master password".to_string()),

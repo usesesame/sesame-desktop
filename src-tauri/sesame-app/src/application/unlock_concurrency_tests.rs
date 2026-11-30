@@ -663,22 +663,21 @@ fn a_password_check_against_a_rotated_key_reports_the_change() {
 fn a_wrong_proof_for_the_presence_check_counts_toward_the_cooldown() {
     let vault = TestVault::with_login("fictional-login", "https://northwind.example");
     let presence = ReleasePresence::default();
-    let epoch = vault.state.session_epoch();
     let settings = {
         let session = vault.state.session.lock().expect("session lock");
         KeySettings::of(session.as_ref().expect("session"))
     };
     let wrong = SecretProof::master_password(&settings, WRONG_PASSWORD).expect("derived");
     let right = SecretProof::master_password(&settings, MASTER_PASSWORD).expect("derived");
-    let session = vault.state.session.lock().expect("session lock");
-    let session = session.as_ref().expect("session");
 
     for _ in 0..3 {
-        assert!(presence.grant_with_proof(session, epoch, &wrong).is_err());
+        assert!(presence
+            .grant_with_proof(&vault.state, &wrong, "locked")
+            .is_err());
     }
 
     assert_eq!(
-        presence.grant_with_proof(session, epoch, &right),
+        presence.grant_with_proof(&vault.state, &right, "locked"),
         Err("Too many attempts. Wait a moment and try again.".to_string())
     );
     assert_eq!(
@@ -698,6 +697,7 @@ fn without_recovery_wrap(vault: &TestVault) {
 fn change_password(state: &crate::vault::VaultState, path: &std::path::Path, to: &str) {
     super::unlock::change_master_password_in_state(
         state,
+        &crate::release::ReleasePresence::default(),
         &FakeEffects::new(path.to_path_buf()),
         crate::vault::ChangeMasterPasswordRequest {
             current_password: Some(MASTER_PASSWORD.to_string()),
@@ -776,31 +776,26 @@ fn a_pin_saved_while_the_master_password_changes_never_leaves_a_stale_pin_flag()
 }
 
 #[test]
-fn a_pin_prepared_before_a_key_change_wraps_the_new_key() {
+fn a_pin_prepared_before_a_key_change_is_refused() {
     let vault = TestVault::with_login("fictional-login", "https://northwind.example");
     without_recovery_wrap(&vault);
-    let wrapping_key = [4_u8; 32];
-    let wrap = crate::vault::key_proof::NewPinWrap::for_tests(wrapping_key);
+    let wrap = crate::vault::key_proof::NewPinWrap::for_tests([4_u8; 32]);
     let checked = checked_settings(&vault);
     change_password(&vault.state, vault.path(), NEW_PASSWORD);
-    super::unlock::apply_unlock_pin_in_state(
+    let before = std::fs::read(vault.path()).expect("vault bytes");
+
+    let saved = super::unlock::apply_unlock_pin_in_state(
         &vault.state,
         &FakeEffects::new(vault.path().to_path_buf()),
         &checked,
         &wrap,
-    )
-    .expect("PIN saved");
+    );
 
+    assert_eq!(saved, Err(VAULT_CHANGED_DURING_CHECK.to_string()));
     let session = vault.state.session.lock().expect("session lock");
-    let session = session.as_ref().expect("session");
-    let pin_wrap = session.pin_wrap.as_ref().expect("a PIN wrap");
-    let opened =
-        crate::vault::crypto::decrypt_bytes(&wrapping_key, &pin_wrap.key_wrap, PIN_WRAP_AAD)
-            .expect("the PIN wrap opens");
-    assert!(session
-        .expose_vault_key(|key| Ok(opened.as_slice() == key))
-        .expect("key"));
-    assert_eq!(vault.state.cached_pin_unlock(), Some(true));
+    assert!(session.as_ref().expect("session").pin_wrap.is_none());
+    assert_eq!(std::fs::read(vault.path()).expect("vault bytes"), before);
+    assert_ne!(vault.state.cached_pin_unlock(), Some(true));
 }
 
 #[test]
@@ -1016,4 +1011,36 @@ fn a_master_password_change_while_joining_stops_the_adoption() {
     let file = sesame_core::loader::VaultLoader::read(&path).expect("vault file");
     assert!(sesame_core::api::open_vault_with_password(&file, NEW_PASSWORD).is_ok());
     assert!(sesame_core::api::open_vault_with_password(&file, MASTER_PASSWORD).is_err());
+}
+
+#[test]
+fn a_presence_proof_waits_for_the_password_check_before_it_takes_the_session() {
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let presence = ReleasePresence::default();
+    let settings = {
+        let session = vault.state.session.lock().expect("session lock");
+        KeySettings::of(session.as_ref().expect("session"))
+    };
+    let right = SecretProof::master_password(&settings, MASTER_PASSWORD).expect("derived");
+    let checking = presence.begin_secret_check().expect("checking");
+
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| presence.grant_with_proof(&vault.state, &right, "locked"));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut session_free = false;
+        while std::time::Instant::now() < deadline {
+            if vault.state.session.try_lock().is_ok() {
+                session_free = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        drop(checking);
+        assert!(
+            session_free,
+            "the proof held the session while it waited for the password check"
+        );
+        assert_eq!(waiting.join().expect("joined"), Ok(()));
+    });
 }

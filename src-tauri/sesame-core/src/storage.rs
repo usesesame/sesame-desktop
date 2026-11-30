@@ -431,6 +431,76 @@ pub fn commit_master_password_rotation(
     })
 }
 
+pub const NO_PIN_TO_REMOVE: &str = "This vault has no PIN to remove.";
+pub const PIN_REMOVAL_NEEDS_KIT: &str =
+    "Finish recovery setup before removing the PIN, because removing it needs your recovery kit.";
+
+pub struct PinRevocationProofs {
+    master_password: SecretProof,
+    recovery_kit: SecretProof,
+}
+
+impl PinRevocationProofs {
+    pub fn master_password(&self) -> &SecretProof {
+        &self.master_password
+    }
+
+    pub fn recovery_kit(&self) -> &SecretProof {
+        &self.recovery_kit
+    }
+
+    pub fn confirm(&self, session: &UnlockedVault) -> VaultResult<()> {
+        self.master_password
+            .require(session, WRONG_CURRENT_PASSWORD)?;
+        self.recovery_kit.require(session, WRONG_RECOVERY_KIT)
+    }
+}
+
+pub fn require_removable_pin(session: &UnlockedVault) -> VaultResult<()> {
+    if session.pin_wrap.is_none() {
+        return Err(NO_PIN_TO_REMOVE.into());
+    }
+    if !session.setup_complete || session.recovery_wrap.is_none() {
+        return Err(PIN_REMOVAL_NEEDS_KIT.into());
+    }
+    Ok(())
+}
+
+pub fn prove_pin_revocation(
+    settings: &KeySettings,
+    master_password: &str,
+    recovery_kit: &str,
+) -> VaultResult<PinRevocationProofs> {
+    if !settings.has_recovery() {
+        return Err(PIN_REMOVAL_NEEDS_KIT.into());
+    }
+    Ok(PinRevocationProofs {
+        master_password: SecretProof::master_password(settings, master_password)?,
+        recovery_kit: SecretProof::recovery_kit(settings, recovery_kit)?,
+    })
+}
+
+pub fn revoke_unlock_pin_with(
+    session: &mut UnlockedVault,
+    proofs: &PinRevocationProofs,
+    wraps: &NewKeyWraps,
+) -> VaultResult<Option<usize>> {
+    require_removable_pin(session)?;
+    proofs.confirm(session)?;
+    let unchanged_kit = Zeroizing::new(rotate_vault_key_with(session, wraps)?);
+    drop(unchanged_kit);
+    Ok(prune_local_backups(session))
+}
+
+pub fn drop_unlock_pin_with(
+    session: &mut UnlockedVault,
+    proofs: &PinRevocationProofs,
+) -> VaultResult<()> {
+    require_removable_pin(session)?;
+    proofs.confirm(session)?;
+    remove_pin_for_session(session)
+}
+
 fn rotate_vault_key_with(session: &mut UnlockedVault, wraps: &NewKeyWraps) -> VaultResult<String> {
     let mut new_vault_key = Zeroizing::new([0_u8; 32]);
     fill_secret(&mut *new_vault_key)?;

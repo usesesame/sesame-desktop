@@ -59,13 +59,32 @@ impl ReleasePresence {
         self.await_cooldown()
     }
 
+    pub fn begin_secret_check(&self) -> VaultResult<std::sync::MutexGuard<'_, ()>> {
+        let checking = self.checking.lock().map_err(|_| LOCK_ERROR.to_string())?;
+        self.await_cooldown()?;
+        Ok(checking)
+    }
+
+    pub fn count_wrong_secret(&self) -> VaultResult<()> {
+        self.record_failure()
+    }
+
+    pub fn count_right_secret(&self) -> VaultResult<()> {
+        let mut failures = self.failures.lock().map_err(|_| LOCK_ERROR.to_string())?;
+        *failures = 0;
+        Ok(())
+    }
+
     pub fn grant_with_proof(
         &self,
-        session: &UnlockedVault,
-        epoch: u64,
+        state: &VaultState,
         proof: &SecretProof,
+        locked: &str,
     ) -> VaultResult<()> {
-        self.await_cooldown()?;
+        let _checking = self.begin_secret_check()?;
+        let session = state.session.lock().map_err(|_| LOCK_ERROR.to_string())?;
+        let session = session.as_ref().ok_or(locked)?;
+        let epoch = state.session_epoch();
         if !proof.opens(session)? {
             self.record_failure()?;
             return Err(WRONG_PASSWORD.into());
@@ -88,7 +107,7 @@ impl ReleasePresence {
         epoch: u64,
         secret: &str,
     ) -> VaultResult<()> {
-        self.await_cooldown()?;
+        let _checking = self.begin_secret_check()?;
         let verified = verify_master_password(session, secret);
         if verified.is_ok() {
             let mut grant = self.grant.lock().map_err(|_| LOCK_ERROR.to_string())?;

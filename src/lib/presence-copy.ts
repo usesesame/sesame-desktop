@@ -1,4 +1,4 @@
-export type PresenceIntent = 'reveal' | 'copy' | 'autotype' | 'enable-icons' | 'request-kit' | 'issue-kit' | 'reveal-field' | 'copy-field' | 'check-password' | 'unlock-note' | 'clear-activity' | 'shorten-activity'
+export type PresenceIntent = 'reveal' | 'copy' | 'autotype' | 'enable-icons' | 'request-kit' | 'issue-kit' | 'reveal-field' | 'copy-field' | 'check-password' | 'unlock-note' | 'clear-activity' | 'shorten-activity' | 'set-pin' | 'turn-on-hello' | 'turn-off-hello'
 
 export const presenceCopy: Record<PresenceIntent, { heading: string; description: string; action: string }> = {
   reveal: {
@@ -35,6 +35,21 @@ export const presenceCopy: Record<PresenceIntent, { heading: string; description
     heading: 'Keep activity for less time',
     description: 'Sesame asks for your master password again before it removes older entries from the activity record, because the record is how you can see what left the vault.',
     action: 'Remove older entries',
+  },
+  'set-pin': {
+    heading: 'Save this PIN',
+    description: 'Sesame asks for your master password before it adds a PIN, because a PIN is another way to open the vault on this device.',
+    action: 'Save PIN',
+  },
+  'turn-on-hello': {
+    heading: 'Turn on Windows Hello unlock',
+    description: 'Sesame asks for your master password before it adds Windows Hello, because it is another way to open the vault on this device.',
+    action: 'Turn on',
+  },
+  'turn-off-hello': {
+    heading: 'Turn off Windows Hello unlock',
+    description: 'Sesame asks for your master password before it changes how this vault opens.',
+    action: 'Turn off',
   },
   'check-password': {
     heading: 'Check this password',

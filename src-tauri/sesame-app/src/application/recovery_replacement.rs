@@ -232,14 +232,7 @@ pub fn complete_recovery_replacement_in_state(
     let settings = key_settings_in_state(state, LOCKED)?;
     let proof = SecretProof::master_password(&settings, &master_password)?;
     state.pause_for_test("replacementProofDerived");
-    {
-        let session = state
-            .session
-            .lock()
-            .map_err(|_| "Sesame could not read the vault session.".to_string())?;
-        let session = session.as_ref().ok_or(LOCKED)?;
-        presence.grant_with_proof(session, state.session_epoch(), &proof)?;
-    }
+    presence.grant_with_proof(state, &proof, LOCKED)?;
     let wraps = NewKeyWraps::derive(&master_password)?;
     drop(master_password);
     state.pause_for_test("replacementDerived");

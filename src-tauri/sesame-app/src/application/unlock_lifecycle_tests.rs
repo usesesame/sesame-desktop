@@ -183,6 +183,7 @@ fn changing_the_master_password_with_the_wrong_current_password_leaves_the_file_
 
     let error = change_master_password_in_state(
         &vault.state,
+        &crate::release::ReleasePresence::default(),
         &effects,
         password_request(Some(WRONG_PASSWORD), None),
     )
@@ -205,6 +206,7 @@ fn a_master_password_change_retires_the_other_unlock_methods() {
 
     let result = change_master_password_in_state(
         &vault.state,
+        &crate::release::ReleasePresence::default(),
         &effects,
         password_request(Some(MASTER_PASSWORD), None),
     )
@@ -393,16 +395,33 @@ fn lifecycle_commands_refuse_a_locked_vault_without_touching_effects() {
         Err("Unlock your vault before completing recovery setup.".to_string())
     );
     assert_eq!(
-        set_unlock_pin_in_state(&state, &effects, PIN.to_string()),
+        set_unlock_pin_in_state(
+            &state,
+            &ReleasePresence::default(),
+            &effects,
+            crate::vault::SetUnlockPinRequest {
+                pin: PIN.to_string(),
+                master_password: MASTER_PASSWORD.to_string(),
+            }
+        ),
         Err("Unlock your vault before setting a PIN.".to_string())
     );
     assert_eq!(
-        remove_unlock_pin_in_state(&state, &effects),
+        remove_unlock_pin_in_state(
+            &state,
+            &ReleasePresence::default(),
+            &effects,
+            crate::vault::RemoveUnlockPinRequest {
+                master_password: MASTER_PASSWORD.to_string(),
+                recovery_kit: "fictional kit".to_string(),
+            }
+        ),
         Err("Unlock your vault before removing the PIN.".to_string())
     );
     assert_eq!(
         change_master_password_in_state(
             &state,
+            &crate::release::ReleasePresence::default(),
             &effects,
             password_request(Some(MASTER_PASSWORD), None)
         )

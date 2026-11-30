@@ -88,4 +88,20 @@ describe('presence controller', () => {
     expect(grantPresence).toHaveBeenCalledTimes(1)
     expect(run).toHaveBeenCalledTimes(1)
   })
+
+  it('leaves a newer prompt open when an earlier action with the same callback finishes', async () => {
+    const presence = createPresenceController()
+    let finish: () => void = () => {}
+    const run = vi.fn(() => new Promise<void>((resolve) => { finish = resolve }))
+    presence.askForPassword('set-pin', run)
+    presence.state.patch({ secret: 'fictional master password' })
+    const first = presence.confirm()
+
+    presence.askForPassword('set-pin', run)
+    presence.state.patch({ secret: 'fictional second password' })
+    finish()
+    await first
+
+    expect(get(presence.state)).toEqual({ open: true, intent: 'set-pin', secret: 'fictional second password', error: '', working: false })
+  })
 })

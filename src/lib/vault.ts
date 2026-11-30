@@ -2,7 +2,7 @@ import { invoke as tauriInvoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { uniqueTags } from './vault-items'
-import type { BackupInspection, BackupSelection, BackupVerification, BreachCheckResult, BreachScanProgress, BreachScanReport, BrowserApprovalCancelled, BrowserChangeRequest, BrowserCreateRequest, PendingChangeList, PendingChangeView, BrowserCardFillCancelled, BrowserCardFillRequest, BrowserFillCancelled, BrowserFillRequest, BrowserIdentityFillCancelled, BrowserIdentityFillRequest, BrowserIntegrationStatus, BrowserSaveCancelled, BrowserSaveRequest, BrowserTotpFillCancelled, BrowserTotpFillRequest, Card, CardInput, ChangeMasterPasswordResult, ChosenFile, CustomRecord, CustomRecordInput, DeleteCardResult, DeleteCustomRecordResult, DeleteDocumentMetadataResult, DeleteIdentityResult, DeleteLoginResult, DeleteSecureNoteResult, DeleteSoftwareLicenseResult, DeleteSshKeyResult, DeleteWifiNetworkResult, DesktopUpdateProgress, DiagnosticStatus, DocumentMetadata, DocumentMetadataInput, DuplicateGroup, EmailAliasSettingsInput, EmailAliasStatus, Identity, IdentityInput, ImportAccounting, ImportPreviewResult, ImportResult, ImportSource, ItemPreview, LoginCard, LoginInput, LoginSummary, MasterPasswordRequest, MergeChoices, MergeComparison, MergeDuplicateLoginsResult, PasswordAnalysis, ItemKind, PlatformCapabilities, QuickAccessItem, QuickAccessStatus, RecoveryHealth, RecoveryReplacementResult, RecoveryReplacementStatus, RestoreBackupResult, RestoreHistoryVersionResult, RestoreTrashedItemResult, SaveCardResult, SecretView, SaveCustomRecordResult, SaveDocumentMetadataResult, SaveIdentityResult, SaveLoginResult, SaveSecureNoteResult, SaveSoftwareLicenseResult, SaveSshKeyResult, SaveWifiNetworkResult, SecureNote, SecureNoteInput, DisconnectOutcome, ServerInspection, ServiceConnectionStatus, SoftwareLicense, SoftwareLicenseInput, SshKey, SshKeyInput, TotpCodeEntry, TotpRefresh, VaultEntry, VaultItemSummary, VaultSetup, VaultSnapshot, VaultStatus, WebsiteIconCacheStatus, WifiNetwork, WifiNetworkInput } from './types'
+import type { BackupInspection, BackupSelection, BackupVerification, BreachCheckResult, BreachScanProgress, BreachScanReport, BrowserApprovalCancelled, BrowserChangeRequest, BrowserCreateRequest, PendingChangeList, PendingChangeView, BrowserCardFillCancelled, BrowserCardFillRequest, BrowserFillCancelled, BrowserFillRequest, BrowserIdentityFillCancelled, BrowserIdentityFillRequest, BrowserIntegrationStatus, BrowserSaveCancelled, BrowserSaveRequest, BrowserTotpFillCancelled, BrowserTotpFillRequest, Card, CardInput, ChangeMasterPasswordResult, ChosenFile, RemoveUnlockPinResult, CustomRecord, CustomRecordInput, DeleteCardResult, DeleteCustomRecordResult, DeleteDocumentMetadataResult, DeleteIdentityResult, DeleteLoginResult, DeleteSecureNoteResult, DeleteSoftwareLicenseResult, DeleteSshKeyResult, DeleteWifiNetworkResult, DesktopUpdateProgress, DiagnosticStatus, DocumentMetadata, DocumentMetadataInput, DuplicateGroup, EmailAliasSettingsInput, EmailAliasStatus, Identity, IdentityInput, ImportAccounting, ImportPreviewResult, ImportResult, ImportSource, ItemPreview, LoginCard, LoginInput, LoginSummary, MasterPasswordRequest, MergeChoices, MergeComparison, MergeDuplicateLoginsResult, PasswordAnalysis, ItemKind, PlatformCapabilities, QuickAccessItem, QuickAccessStatus, RecoveryHealth, RecoveryReplacementResult, RecoveryReplacementStatus, RestoreBackupResult, RestoreHistoryVersionResult, RestoreTrashedItemResult, SaveCardResult, SecretView, SaveCustomRecordResult, SaveDocumentMetadataResult, SaveIdentityResult, SaveLoginResult, SaveSecureNoteResult, SaveSoftwareLicenseResult, SaveSshKeyResult, SaveWifiNetworkResult, SecureNote, SecureNoteInput, DisconnectOutcome, ServerInspection, ServiceConnectionStatus, SoftwareLicense, SoftwareLicenseInput, SshKey, SshKeyInput, TotpCodeEntry, TotpRefresh, VaultEntry, VaultItemSummary, VaultSetup, VaultSnapshot, VaultStatus, WebsiteIconCacheStatus, WifiNetwork, WifiNetworkInput } from './types'
 
 const hasTauriInternals = typeof window !== 'undefined' && Boolean((window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__)
 export const previewMode = !hasTauriInternals
@@ -714,20 +714,21 @@ export async function unlockWithRecovery(recoveryKit: string): Promise<VaultSnap
   return invoke<VaultSnapshot>('unlock_recovery_vault', { request: { recoveryKit } })
 }
 
-export async function setUnlockPin(pin: string): Promise<void> {
+export async function setUnlockPin(pin: string, masterPassword: string): Promise<void> {
   if (previewMode) {
     previewPinUnlockAvailable = true
     return
   }
-  await invoke('set_unlock_pin', { request: { pin } })
+  await invoke('set_unlock_pin', { request: { pin, masterPassword } })
 }
 
-export async function removeUnlockPin(): Promise<void> {
+export async function removeUnlockPin(masterPassword: string, recoveryKit: string): Promise<RemoveUnlockPinResult> {
   if (previewMode) {
     previewPinUnlockAvailable = false
-    return
+    previewHelloUnlockAvailable = false
+    return { keyChanged: true, backupsRemaining: 0 }
   }
-  await invoke('remove_unlock_pin')
+  return invoke<RemoveUnlockPinResult>('remove_unlock_pin', { request: { masterPassword, recoveryKit } })
 }
 
 export async function unlockWithPin(pin: string): Promise<VaultSnapshot> {
@@ -738,20 +739,20 @@ export async function unlockWithPin(pin: string): Promise<VaultSnapshot> {
   return invoke<VaultSnapshot>('unlock_pin_vault', { request: { pin } })
 }
 
-export async function enableWindowsHello(): Promise<void> {
+export async function enableWindowsHello(masterPassword: string): Promise<void> {
   if (previewMode) {
     previewHelloUnlockAvailable = true
     return
   }
-  await invoke('enable_windows_hello')
+  await invoke('enable_windows_hello', { request: { masterPassword } })
 }
 
-export async function disableWindowsHello(): Promise<void> {
+export async function disableWindowsHello(masterPassword: string): Promise<void> {
   if (previewMode) {
     previewHelloUnlockAvailable = false
     return
   }
-  await invoke('disable_windows_hello')
+  await invoke('disable_windows_hello', { request: { masterPassword } })
 }
 
 export async function unlockWithWindowsHello(): Promise<VaultSnapshot> {

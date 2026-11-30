@@ -86,6 +86,7 @@
   import { describeSyncForChrome } from './lib/controllers/sync-controller'
   import ApprovalHost from './lib/ui/ApprovalHost.svelte'
   import PinSetupModal from './lib/ui/PinSetupModal.svelte'
+  import RemovePinModal from './lib/ui/RemovePinModal.svelte'
   import ChangeMasterPasswordModal from './lib/ui/ChangeMasterPasswordModal.svelte'
   import EntryContextMenu from './lib/ui/EntryContextMenu.svelte'
   import FolderManagerModal from './lib/ui/FolderManagerModal.svelte'
@@ -144,6 +145,7 @@
     stores: appStores,
     feedback: feedbackController,
     modal: modalController,
+    presence: presenceController,
     onPinSetupFinished: () => onPinSetupFinished(),
   })
   const settingsState = settingsController.state
@@ -1035,6 +1037,15 @@
         onEdit={feedbackController.clearError}
         onCancel={settingsController.closePinSetup}
         onSave={settingsController.savePin}
+      />
+    {:else if active?.kind === 'remove-pin'}
+      <RemovePinModal
+        bind:masterPassword={$settingsState.removePinPassword}
+        bind:recoveryKit={$settingsState.removePinKit}
+        errorMessage={$feedbackState.errorMessage}
+        working={$settingsState.pinWorking}
+        onCancel={settingsController.closePinRemoval}
+        onConfirm={() => void settingsController.confirmPinRemoval()}
       />
     {:else if active?.kind === 'change-master-password'}
       <ChangeMasterPasswordModal

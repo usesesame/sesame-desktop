@@ -20,13 +20,14 @@ pub fn pairing_state_guard() -> MutexGuard<'static, ()> {
 
 pub struct TestVault {
     pub state: VaultState,
+    pub recovery_kit: String,
     path: PathBuf,
     directory: PathBuf,
 }
 
 impl TestVault {
     pub fn with_login(id: &str, url: &str) -> Self {
-        let (opened, _) =
+        let (opened, recovery_kit) =
             create_vault(TEST_PASSWORD, "Fictional vault").expect("created test vault");
         let directory = std::env::temp_dir().join(format!("sesame-command-{}", random_id()));
         let path = directory.join("vault.sesame");
@@ -49,6 +50,7 @@ impl TestVault {
         *state.session.lock().expect("session lock") = Some(session);
         Self {
             state,
+            recovery_kit,
             path,
             directory,
         }

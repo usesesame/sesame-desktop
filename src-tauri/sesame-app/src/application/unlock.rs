@@ -6,21 +6,25 @@ use crate::application::lifecycle::{
     key_settings_in_state, unlock_with_derived_key, LOCKED_DURING_UNLOCK,
 };
 use crate::application::DesktopEffects;
+use crate::release::ReleasePresence;
 use crate::vault::crypto::decrypt_bytes;
 use crate::vault::key_proof::{
     KeySettings, NewKeyWraps, NewPinWrap, NewRecoveryKit, SecretProof, VAULT_CHANGED_DURING_CHECK,
 };
 use crate::vault::storage::{
     commit_master_password_rotation, complete_recovery_setup_with, derive_pin_wrapping_key,
-    prove_rotation_credentials, remove_hello_for_session, remove_pin_for_session,
-    resume_recovery_setup_with, set_hello_for_session, set_pin_with, validate_new_unlock_pin,
-    validate_unlock_pin, write_vault_file, RotationCredentials,
+    drop_unlock_pin_with, prove_pin_revocation, prove_rotation_credentials,
+    remove_hello_for_session, require_removable_pin, resume_recovery_setup_with,
+    revoke_unlock_pin_with, set_hello_for_session, set_pin_with, validate_new_unlock_pin,
+    validate_unlock_pin, write_vault_file, RotationCredentials, WRONG_CURRENT_PASSWORD,
+    WRONG_RECOVERY_KIT,
 };
 use crate::vault::throttle::PinAttemptGuard;
 use crate::vault::util::{random_id, read_file_with_limit};
 use crate::vault::windows_hello;
 use crate::vault::{
-    ChangeMasterPasswordRequest, ChangeMasterPasswordResult, HelloWrap, UnlockedVault, VaultResult,
+    ChangeMasterPasswordRequest, ChangeMasterPasswordResult, HelloWrap, MasterPasswordRequest,
+    RemoveUnlockPinRequest, RemoveUnlockPinResult, SetUnlockPinRequest, UnlockedVault, VaultResult,
     VaultSetup, VaultSnapshot, VaultState, VaultStatus, HELLO_KEY_NAME_PREFIX,
     MAX_VAULT_FILE_BYTES, PIN_WRAP_AAD,
 };
@@ -223,20 +227,26 @@ pub fn unlock_recovery_vault_in_state(
     Ok(snapshot)
 }
 
-pub fn set_unlock_pin_in_state(
+fn prove_master_password(
     state: &VaultState,
-    effects: &dyn DesktopEffects,
-    pin: String,
+    presence: &ReleasePresence,
+    settings: &KeySettings,
+    master_password: &str,
+    locked: &str,
 ) -> VaultResult<()> {
-    let pin = Zeroizing::new(pin);
-    validate_new_unlock_pin(&pin)?;
-    let checked = key_settings_in_state(state, SET_PIN_LOCKED)?;
-    let wrap = NewPinWrap::prepare(&pin)?;
-    drop(pin);
-    apply_unlock_pin_in_state(state, effects, &checked, &wrap)
+    let _checking = presence.begin_secret_check()?;
+    let proof = SecretProof::master_password(settings, master_password)?;
+    let session = state
+        .session
+        .lock()
+        .map_err(|_| "Sesame could not read the unlocked vault session.".to_string())?;
+    if proof.opens(session.as_ref().ok_or(locked)?)? {
+        presence.count_right_secret()
+    } else {
+        presence.count_wrong_secret()?;
+        Err(WRONG_CURRENT_PASSWORD.into())
+    }
 }
-
-const SET_PIN_LOCKED: &str = "Unlock your vault before setting a PIN.";
 
 fn same_session<'a>(
     session: &'a mut UnlockedVault,
@@ -249,6 +259,36 @@ fn same_session<'a>(
     }
 }
 
+fn unchanged_keys<'a>(
+    session: &'a mut UnlockedVault,
+    checked: &KeySettings,
+) -> VaultResult<&'a mut UnlockedVault> {
+    if checked.same_session(session) && checked.still_match(session) {
+        Ok(session)
+    } else {
+        Err(VAULT_CHANGED_DURING_CHECK.into())
+    }
+}
+
+pub fn set_unlock_pin_in_state(
+    state: &VaultState,
+    presence: &ReleasePresence,
+    effects: &dyn DesktopEffects,
+    request: SetUnlockPinRequest,
+) -> VaultResult<()> {
+    let pin = Zeroizing::new(request.pin);
+    let master_password = Zeroizing::new(request.master_password);
+    validate_new_unlock_pin(&pin)?;
+    let checked = key_settings_in_state(state, SET_PIN_LOCKED)?;
+    prove_master_password(state, presence, &checked, &master_password, SET_PIN_LOCKED)?;
+    drop(master_password);
+    let wrap = NewPinWrap::prepare(&pin)?;
+    drop(pin);
+    apply_unlock_pin_in_state(state, effects, &checked, &wrap)
+}
+
+const SET_PIN_LOCKED: &str = "Unlock your vault before setting a PIN.";
+
 pub fn apply_unlock_pin_in_state(
     state: &VaultState,
     effects: &dyn DesktopEffects,
@@ -260,7 +300,10 @@ pub fn apply_unlock_pin_in_state(
             .session
             .lock()
             .map_err(|_| "Sesame could not read the unlocked vault session.".to_string())?;
-        let session = same_session(session.as_mut().ok_or(SET_PIN_LOCKED)?, checked)?;
+        let session = unchanged_keys(session.as_mut().ok_or(SET_PIN_LOCKED)?, checked)?;
+        if !checked.same_pin(session) {
+            return Err(VAULT_CHANGED_DURING_CHECK.into());
+        }
         set_pin_with(session, wrap)?;
         state.pause_for_test("pinSaved");
         state.cache_pin_unlock(true);
@@ -270,33 +313,115 @@ pub fn apply_unlock_pin_in_state(
     Ok(())
 }
 
+const REMOVE_PIN_LOCKED: &str = "Unlock your vault before removing the PIN.";
+pub const PIN_REMOVAL_WAITS_FOR_KIT_REQUEST: &str =
+    "Finish or cancel the new recovery kit request before removing the PIN, because removing it changes the vault key.";
+
+fn sync_set_up(effects: &dyn DesktopEffects) -> bool {
+    effects
+        .sync_store()
+        .is_none_or(|store| store.state_path().exists() || store.identity_path().exists())
+}
+
 pub fn remove_unlock_pin_in_state(
     state: &VaultState,
+    presence: &ReleasePresence,
     effects: &dyn DesktopEffects,
-) -> VaultResult<()> {
+    request: RemoveUnlockPinRequest,
+) -> VaultResult<RemoveUnlockPinResult> {
+    let master_password = Zeroizing::new(request.master_password);
+    let recovery_kit = Zeroizing::new(request.recovery_kit);
     {
-        let mut session = state
+        let session = state
             .session
             .lock()
             .map_err(|_| "Sesame could not read the unlocked vault session.".to_string())?;
-        let session = session
-            .as_mut()
-            .ok_or("Unlock your vault before removing the PIN.")?;
-        remove_pin_for_session(session)?;
-        state.cache_pin_unlock(false);
+        require_removable_pin(session.as_ref().ok_or(REMOVE_PIN_LOCKED)?)?;
     }
-    crate::application::unlock::discard_pin_throttle_state(state, effects);
-    Ok(())
+    let change_key = !sync_set_up(effects);
+    if change_key && effects.recovery_replacement_path()?.exists() {
+        return Err(PIN_REMOVAL_WAITS_FOR_KIT_REQUEST.into());
+    }
+    let settings = key_settings_in_state(state, REMOVE_PIN_LOCKED)?;
+    let proofs = {
+        let _checking = presence.begin_secret_check()?;
+        let proofs = prove_pin_revocation(&settings, &master_password, &recovery_kit)?;
+        state.pause_for_test("pinRemovalProofDerived");
+        let session = state
+            .session
+            .lock()
+            .map_err(|_| "Sesame could not read the unlocked vault session.".to_string())?;
+        let session = session.as_ref().ok_or(REMOVE_PIN_LOCKED)?;
+        let password_opens = proofs.master_password().opens(session)?;
+        let kit_opens = proofs.recovery_kit().opens(session)?;
+        if !password_opens || !kit_opens {
+            presence.count_wrong_secret()?;
+            return Err(if password_opens {
+                WRONG_RECOVERY_KIT
+            } else {
+                WRONG_CURRENT_PASSWORD
+            }
+            .into());
+        }
+        presence.count_right_secret()?;
+        proofs
+    };
+    let wraps = if change_key {
+        Some(NewKeyWraps::keeping(&master_password, &recovery_kit)?)
+    } else {
+        None
+    };
+    drop(master_password);
+    drop(recovery_kit);
+    state.pause_for_test("pinRemovalDerived");
+    let mut guard = state
+        .session
+        .lock()
+        .map_err(|_| "Sesame could not read the unlocked vault session.".to_string())?;
+    let session = unchanged_keys(guard.as_mut().ok_or(REMOVE_PIN_LOCKED)?, &settings)?;
+    if change_key != !sync_set_up(effects) {
+        return Err(VAULT_CHANGED_DURING_CHECK.into());
+    }
+    if change_key && effects.recovery_replacement_path()?.exists() {
+        return Err(PIN_REMOVAL_WAITS_FOR_KIT_REQUEST.into());
+    }
+    let Some(wraps) = wraps else {
+        drop_unlock_pin_with(session, &proofs)?;
+        state.cache_pin_unlock(false);
+        drop(guard);
+        crate::application::unlock::discard_pin_throttle_state(state, effects);
+        return Ok(RemoveUnlockPinResult {
+            key_changed: false,
+            backups_remaining: None,
+        });
+    };
+    let backups_remaining = revoke_unlock_pin_with(session, &proofs, &wraps)?;
+    retire_unlock_methods_after_key_rotation(state, effects);
+    crate::application::release_record::open_release_record(state, session);
+    effects.report_key_page_fallback(session);
+    Ok(RemoveUnlockPinResult {
+        key_changed: true,
+        backups_remaining,
+    })
 }
 
-pub fn enable_windows_hello_in_state(state: &VaultState) -> VaultResult<()> {
+const HELLO_ON_LOCKED: &str = "Unlock your vault before turning on Windows Hello unlock.";
+const HELLO_OFF_LOCKED: &str = "Unlock your vault before turning off Windows Hello unlock.";
+
+pub fn enable_windows_hello_in_state(
+    state: &VaultState,
+    presence: &ReleasePresence,
+    request: MasterPasswordRequest,
+) -> VaultResult<()> {
+    let master_password = Zeroizing::new(request.master_password);
+    let checked = key_settings_in_state(state, HELLO_ON_LOCKED)?;
+    prove_master_password(state, presence, &checked, &master_password, HELLO_ON_LOCKED)?;
+    drop(master_password);
     let mut session = state
         .session
         .lock()
         .map_err(|_| "Sesame could not read the unlocked vault session.".to_string())?;
-    let session = session
-        .as_mut()
-        .ok_or("Unlock your vault before turning on Windows Hello unlock.")?;
+    let session = unchanged_keys(session.as_mut().ok_or(HELLO_ON_LOCKED)?, &checked)?;
     let key_name = format!("{HELLO_KEY_NAME_PREFIX}{}", random_id());
     let material =
         session.expose_vault_key(|key| windows_hello::create_and_wrap(&key_name, key))?;
@@ -309,14 +434,26 @@ pub fn enable_windows_hello_in_state(state: &VaultState) -> VaultResult<()> {
     Ok(())
 }
 
-pub fn disable_windows_hello_in_state(state: &VaultState) -> VaultResult<()> {
+pub fn disable_windows_hello_in_state(
+    state: &VaultState,
+    presence: &ReleasePresence,
+    request: MasterPasswordRequest,
+) -> VaultResult<()> {
+    let master_password = Zeroizing::new(request.master_password);
+    let checked = key_settings_in_state(state, HELLO_OFF_LOCKED)?;
+    prove_master_password(
+        state,
+        presence,
+        &checked,
+        &master_password,
+        HELLO_OFF_LOCKED,
+    )?;
+    drop(master_password);
     let mut session = state
         .session
         .lock()
         .map_err(|_| "Sesame could not read the unlocked vault session.".to_string())?;
-    let session = session
-        .as_mut()
-        .ok_or("Unlock your vault before turning off Windows Hello unlock.")?;
+    let session = unchanged_keys(session.as_mut().ok_or(HELLO_OFF_LOCKED)?, &checked)?;
     remove_hello_for_session(session)?;
     state.cache_hello_unlock(false);
     Ok(())
@@ -439,6 +576,7 @@ pub fn retire_unlock_methods_after_key_rotation(state: &VaultState, effects: &dy
 
 pub fn change_master_password_in_state(
     state: &VaultState,
+    presence: &ReleasePresence,
     effects: &dyn DesktopEffects,
     request: ChangeMasterPasswordRequest,
 ) -> VaultResult<ChangeMasterPasswordResult> {
@@ -447,6 +585,7 @@ pub fn change_master_password_in_state(
     let recovery_kit = request.recovery_kit.map(Zeroizing::new);
     let new_password = Zeroizing::new(request.new_password);
     let settings = key_settings_in_state(state, LOCKED)?;
+    let checking = presence.begin_secret_check()?;
     let proofs = prove_rotation_credentials(
         &settings,
         RotationCredentials {
@@ -462,8 +601,16 @@ pub fn change_master_password_in_state(
             .session
             .lock()
             .map_err(|_| "Sesame could not read the unlocked vault session.".to_string())?;
-        proofs.confirm(session.as_ref().ok_or(LOCKED)?)?;
+        match proofs.confirm(session.as_ref().ok_or(LOCKED)?) {
+            Ok(()) => presence.count_right_secret()?,
+            Err(error) if error == WRONG_CURRENT_PASSWORD || error == WRONG_RECOVERY_KIT => {
+                presence.count_wrong_secret()?;
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        }
     }
+    drop(checking);
     let wraps = NewKeyWraps::derive(&new_password)?;
     drop(new_password);
     state.pause_for_test("passwordChangeDerived");

@@ -273,7 +273,7 @@ test('recovery display and verification use separate guarded transitions', () =>
 test('PIN completion advances onboarding and the flow has no unrendered backup step', () => {
   const settingsSource = read(join(projectRoot, 'src', 'lib', 'controllers', 'settings-controller.ts'))
   assert.match(settingsSource, /closePinSetup\(\)[\s\S]*?onPinSetupFinished\(\)/)
-  assert.match(settingsSource, /async savePin\(\)[\s\S]*?onPinSetupFinished\(\)/)
+  assert.match(settingsSource, /async function submitPin\([^)]*\)[\s\S]*?onPinSetupFinished\(\)/)
   assert.doesNotMatch(onboardingControllerSource, /backup-prompt/)
 })
 
