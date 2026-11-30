@@ -294,11 +294,19 @@ export function createSettingsController({ stores, feedback, modal, presence, on
     presence.askForPassword('set-pin', submitPin)
   }
 
+  async function refreshVaultStatus() {
+    try {
+      vault.patch({ status: await getVaultStatus() })
+    } catch {
+      return
+    }
+  }
+
   async function submitPin(masterPassword: string) {
     state.patch({ pinWorking: true })
     try {
       await setUnlockPin(state.value().pinSetupValue, masterPassword)
-      vault.patch({ status: await getVaultStatus() })
+      vault.patch({ status: { ...vault.value().status, pinUnlockAvailable: true } })
       modal.close('pin-setup')
       state.patch({ pinSetupValue: '', pinSetupConfirm: '' })
       feedback.showNotice('PIN saved', 'Use it the next time you unlock.')
@@ -306,6 +314,7 @@ export function createSettingsController({ stores, feedback, modal, presence, on
     } finally {
       state.patch({ pinWorking: false })
     }
+    await refreshVaultStatus()
   }
 
   function pinRemovalMessage(result: RemoveUnlockPinResult): string {
@@ -348,11 +357,7 @@ export function createSettingsController({ stores, feedback, modal, presence, on
     } finally {
       state.patch({ pinWorking: false })
     }
-    try {
-      vault.patch({ status: await getVaultStatus() })
-    } catch {
-      return
-    }
+    await refreshVaultStatus()
   }
 
   function toggleHelloUnlock() {
@@ -364,11 +369,12 @@ export function createSettingsController({ stores, feedback, modal, presence, on
       try {
         if (turningOff) await disableWindowsHello(masterPassword)
         else await enableWindowsHello(masterPassword)
-        vault.patch({ status: await getVaultStatus() })
+        vault.patch({ status: { ...vault.value().status, helloUnlockAvailable: !turningOff } })
         feedback.showNotice(turningOff ? 'Windows Hello unlock removed' : 'Windows Hello unlock enabled', turningOff ? 'Your master password or recovery kit is required next time.' : 'Use it the next time you unlock.')
       } finally {
         state.patch({ helloWorking: false })
       }
+      await refreshVaultStatus()
     })
   }
 

@@ -77,11 +77,14 @@ impl ReleasePresence {
 
     pub fn grant_with_proof(
         &self,
-        session: &UnlockedVault,
-        epoch: u64,
+        state: &VaultState,
         proof: &SecretProof,
+        locked: &str,
     ) -> VaultResult<()> {
         let _checking = self.begin_secret_check()?;
+        let session = state.session.lock().map_err(|_| LOCK_ERROR.to_string())?;
+        let session = session.as_ref().ok_or(locked)?;
+        let epoch = state.session_epoch();
         if !proof.opens(session)? {
             self.record_failure()?;
             return Err(WRONG_PASSWORD.into());

@@ -26,6 +26,7 @@ pub struct KeySettings {
     kdf: KdfParams,
     key_wrap: CipherBlob,
     recovery: Option<(KdfParams, CipherBlob)>,
+    pin: Option<PinWrap>,
 }
 
 impl KeySettings {
@@ -38,11 +39,16 @@ impl KeySettings {
                 .recovery_kdf
                 .clone()
                 .zip(session.recovery_wrap.clone()),
+            pin: session.pin_wrap.clone(),
         }
     }
 
     pub fn has_recovery(&self) -> bool {
         self.recovery.is_some()
+    }
+
+    pub fn same_pin(&self, session: &UnlockedVault) -> bool {
+        same_json(&self.pin, &session.pin_wrap)
     }
 
     pub fn same_session(&self, session: &UnlockedVault) -> bool {

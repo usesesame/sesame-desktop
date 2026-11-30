@@ -721,6 +721,54 @@ fn a_pin_prepared_before_a_removal_is_not_saved_after_it() {
 }
 
 #[test]
+fn a_pin_prepared_before_a_removal_on_a_sync_device_is_not_saved_after_it() {
+    let vault = vault();
+    store_pin_wrap(&vault);
+    let checked = {
+        let session = vault.state.session.lock().expect("session lock");
+        crate::vault::key_proof::KeySettings::of(session.as_ref().expect("session"))
+    };
+    let removed = remove_unlock_pin_in_state(
+        &vault.state,
+        &ReleasePresence::default(),
+        &synced_effects(&vault),
+        right_removal(&vault),
+    )
+    .expect("removed the PIN");
+    assert!(!removed.key_changed);
+    let saved = super::unlock::apply_unlock_pin_in_state(
+        &vault.state,
+        &FakeEffects::new(vault.path().to_path_buf()),
+        &checked,
+        &crate::vault::key_proof::NewPinWrap::for_tests([4_u8; 32]),
+    );
+    assert_eq!(saved, Err(VAULT_CHANGED_DURING_CHECK.to_string()));
+    assert!(!session_has_pin(&vault));
+}
+
+#[test]
+fn a_pin_setup_survives_a_record_save_that_leaves_the_pin_alone() {
+    let vault = vault();
+    let checked = {
+        let session = vault.state.session.lock().expect("session lock");
+        crate::vault::key_proof::KeySettings::of(session.as_ref().expect("session"))
+    };
+    {
+        let mut session = vault.state.session.lock().expect("session lock");
+        let session = session.as_mut().expect("session");
+        persist_session(session).expect("saved the records");
+    }
+    let saved = super::unlock::apply_unlock_pin_in_state(
+        &vault.state,
+        &FakeEffects::new(vault.path().to_path_buf()),
+        &checked,
+        &crate::vault::key_proof::NewPinWrap::for_tests([4_u8; 32]),
+    );
+    assert_eq!(saved, Ok(()));
+    assert!(session_has_pin(&vault));
+}
+
+#[test]
 fn turning_windows_hello_on_or_off_without_the_master_password_is_refused() {
     let vault = vault();
     let presence = ReleasePresence::default();

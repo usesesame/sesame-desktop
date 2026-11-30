@@ -301,6 +301,9 @@ pub fn apply_unlock_pin_in_state(
             .lock()
             .map_err(|_| "Sesame could not read the unlocked vault session.".to_string())?;
         let session = unchanged_keys(session.as_mut().ok_or(SET_PIN_LOCKED)?, checked)?;
+        if !checked.same_pin(session) {
+            return Err(VAULT_CHANGED_DURING_CHECK.into());
+        }
         set_pin_with(session, wrap)?;
         state.pause_for_test("pinSaved");
         state.cache_pin_unlock(true);

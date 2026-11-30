@@ -694,6 +694,23 @@ describe('unlock method changes ask for the master password', () => {
     expect(stores.vault.value().status.pinUnlockAvailable).toBe(true)
   })
 
+  it('keeps a saved PIN when the status refresh fails afterwards', async () => {
+    const { controller, presence, stores, feedback } = harness()
+    vaultApi.setUnlockPin.mockResolvedValue(undefined)
+    vaultApi.getVaultStatus.mockRejectedValue(new Error('status unavailable'))
+    withPinEntered(controller)
+    controller.savePin()
+
+    presence.state.patch({ secret: 'fictional master password' })
+    await presence.confirm()
+
+    expect(vaultApi.setUnlockPin).toHaveBeenCalledTimes(1)
+    expect(presence.state.value()).toMatchObject({ open: false, error: '' })
+    expect(stores.vault.value().status.pinUnlockAvailable).toBe(true)
+    expect(controller.state.value()).toMatchObject({ pinSetupValue: '', pinSetupConfirm: '', pinWorking: false })
+    expect(feedback.state.value().notice).toMatchObject({ title: 'PIN saved' })
+  })
+
   it('keeps the prompt open and shows a refusal from Rust', async () => {
     const { controller, presence } = harness()
     vaultApi.setUnlockPin.mockRejectedValue(new Error('Your current master password is not correct.'))
@@ -830,5 +847,21 @@ describe('unlock method changes ask for the master password', () => {
     expect(vaultApi.disableWindowsHello).toHaveBeenCalledWith('fictional master password')
     expect(vaultApi.grantPresence).not.toHaveBeenCalled()
     expect(controller.state.value().helloWorking).toBe(false)
+  })
+
+  it('keeps a Windows Hello change when the status refresh fails afterwards', async () => {
+    const { controller, presence, stores, feedback } = harness()
+    vaultApi.enableWindowsHello.mockResolvedValue(undefined)
+    vaultApi.getVaultStatus.mockRejectedValue(new Error('status unavailable'))
+
+    controller.toggleHelloUnlock()
+    presence.state.patch({ secret: 'fictional master password' })
+    await presence.confirm()
+
+    expect(vaultApi.enableWindowsHello).toHaveBeenCalledTimes(1)
+    expect(presence.state.value()).toMatchObject({ open: false, error: '' })
+    expect(stores.vault.value().status.helloUnlockAvailable).toBe(true)
+    expect(controller.state.value().helloWorking).toBe(false)
+    expect(feedback.state.value().notice).toMatchObject({ title: 'Windows Hello unlock enabled' })
   })
 })
