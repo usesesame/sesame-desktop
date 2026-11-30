@@ -18,6 +18,7 @@ pub(crate) mod session_guard;
 pub(crate) mod system_path;
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) mod terminal_origin;
+pub(crate) mod web_engine;
 #[cfg(any(
     test,
     all(target_os = "linux", not(debug_assertions), not(feature = "wdio"))

@@ -19,6 +19,7 @@ pub struct PlatformCapabilities {
     account_linking: bool,
     desktop_updates: bool,
     window_controls: bool,
+    web_engine: Option<super::web_engine::WebEngine>,
 }
 
 fn desktop_updates_for(os: &str) -> bool {
@@ -40,6 +41,7 @@ pub fn get_platform_capabilities() -> PlatformCapabilities {
         account_linking: crate::vault::platform::device_protection_available(),
         desktop_updates: desktop_updates_for(std::env::consts::OS),
         window_controls: cfg!(windows),
+        web_engine: super::web_engine::running_web_engine(),
     }
 }
 

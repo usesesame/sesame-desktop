@@ -9,7 +9,8 @@
   import { clearEmailAliases, refreshEmailAliases } from './lib/email-aliases'
   import { clearReleaseRecord, onReleaseRecordChanged, setReleaseRecordRetention } from './lib/release-record-api'
   import { startActivityReports } from './lib/activity'
-  import { loadPlatformCapabilities } from './lib/platform'
+  import { loadPlatformCapabilities, platformCapabilities } from './lib/platform'
+  import { nextWebEngineNotice, WEB_ENGINE_NOTICE_TITLE, webEngineMessage, type WebEngineNoticeStage } from './lib/web-engine-notice'
   import type { ImportSource, NavigationGroup, ReleaseRecordStatus, View } from './lib/types'
   import { storeSortMode } from './lib/preferences'
   import { createFeedbackController } from './lib/controllers/feedback-controller'
@@ -108,6 +109,12 @@
   let onNativeVaultLocked = () => {}
   let onPinSetupFinished = () => {}
 
+  let webEngineNoticeStage: WebEngineNoticeStage = 'waiting'
+  $: {
+    const next = nextWebEngineNotice(webEngineNoticeStage, { unlocked: $vault.status.unlocked, noticeTitle: $feedbackState.notice?.title ?? null, engine: $platformCapabilities.webEngine })
+    webEngineNoticeStage = next.stage
+    if (next.show && $platformCapabilities.webEngine) feedbackController.showRefusal(WEB_ENGINE_NOTICE_TITLE, webEngineMessage($platformCapabilities.webEngine))
+  }
   const presenceController = createPresenceController()
   const presenceState = presenceController.state
   let approvalHeld = (_kind: ApprovalKind) => true

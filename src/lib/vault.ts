@@ -633,7 +633,11 @@ let previewNeverSaveSites: string[] = ['https://forum.example.test', 'https://ch
 const previewCapabilities: PlatformCapabilities = { os: 'windows', pinUnlock: true, biometricUnlock: true, autoType: true, browserIntegration: true, sessionAutoLock: true, systemIdle: true, screenLockMonitoring: true, quickAccessShortcut: true, accountLinking: true, desktopUpdates: true, windowControls: true }
 
 export async function getPlatformCapabilities(): Promise<PlatformCapabilities> {
-  if (previewMode) return previewCapabilities
+  if (previewMode) {
+    const engine = previewQuery('previewWebEngine')
+    if (engine === 'old' || engine === 'old-bundled') return { ...previewCapabilities, os: 'linux', webEngine: { version: '2.52.6', floor: '2.54.3', current: false, bundled: engine === 'old-bundled' } }
+    return previewCapabilities
+  }
   return invoke<PlatformCapabilities>('get_platform_capabilities')
 }
 

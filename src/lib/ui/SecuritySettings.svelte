@@ -4,6 +4,7 @@
   import { MAX_PIN_DIGITS, MIN_PIN_DIGITS } from '../pin-rules'
   import type { RecoveryReplacementStatus } from '../types'
   import { recoveryRequestPending } from '../recovery-replacement'
+  import { outdatedWebEngine, webEngineMessage } from '../web-engine-notice'
 
   export let autoLockMinutes = 5
   export let autoLockOptions: number[] = []
@@ -43,6 +44,11 @@
       <article>
         <div class="setting-copy"><strong>Automatic lock</strong><p>{$platformCapabilities.systemIdle ? 'Lock the vault after a period without keyboard or pointer activity.' : 'Lock the vault after a period without keyboard or pointer activity in Sesame. This desktop does not report when you are idle, so work in other programs does not count.'}</p></div>
         <div class="auto-lock-options" role="group" aria-label="Automatic lock delay" use:slidingSelection>{#each autoLockOptions as minutes (minutes)}<button type="button" class:active={autoLockMinutes === minutes} aria-pressed={autoLockMinutes === minutes} aria-label={`${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`} on:click={() => onSetAutoLockMinutes(minutes)}>{minutes}m</button>{/each}</div>
+      </article>
+      {/if}
+      {#if outdatedWebEngine($platformCapabilities.webEngine)}
+      <article>
+        <div class="setting-copy"><strong>Web engine</strong><p>{webEngineMessage($platformCapabilities.webEngine)}</p></div>
       </article>
       {/if}
       {#if $platformCapabilities.os === 'linux' && !$platformCapabilities.screenLockMonitoring}
