@@ -89,7 +89,7 @@
     {
       "name": "curve25519-dalek",
       "version": "5",
-      "reason": "Pairing a new device with a one-time code runs CPace on ristretto255. The crate is already in the lock file at 5.0.0 through ed25519-dalek and x25519-dalek, so this adds a direct edge and no new crate. The in-house implementation reproduces the IETF draft vectors."
+      "reason": "Pairing a new device with a one-time code runs CPace on ristretto255. The crate is already in the lock file through ed25519-dalek and x25519-dalek, so this adds a direct edge and no new crate. The in-house implementation reproduces the IETF draft vectors."
     },
     {
       "name": "ed25519-dalek",
@@ -98,7 +98,7 @@
     },
     {
       "name": "eslint",
-      "version": "10.14",
+      "version": "10.15",
       "source": "npm",
       "reason": "In use before this gate was adopted."
     },
@@ -137,7 +137,7 @@
     },
     {
       "name": "jsdom",
-      "version": "30.1",
+      "version": "31.0",
       "source": "npm",
       "reason": "In use before this gate was adopted."
     },
