@@ -93,6 +93,12 @@
         "expires": "2027-02-15"
       },
       {
+        "package": "libzstd",
+        "reason": "The AppImage bundles libzstd only because libelf, libdw and libsystemd link it. libelf and libdw decompress the debug sections of the libraries inside the AppImage, and libsystemd uses it for journal files, which Sesame never reads. No compressed data from outside Sesame reaches it. Ubuntu has published no fix for 24.04 and rates the advisory below high.",
+        "reviewed": "2026-11-30",
+        "expires": "2027-02-28"
+      },
+      {
         "package": "pixman",
         "reason": "Pixman composites what Cairo draws for GTK and the webview. Sesame's webview loads only its bundled pages under a content security policy of default-src 'self', so no remote page, script or stylesheet reaches it. The only outside image is a website icon, which Sesame decodes in Rust and hands to the webview as its own PNG of at most 256 pixels. Ubuntu has published no fix for 24.04 and rates the advisory below high.",
         "reviewed": "2026-11-17",
