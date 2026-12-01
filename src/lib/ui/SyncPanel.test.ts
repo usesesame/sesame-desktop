@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { cleanup, render, screen, waitFor } from '@testing-library/svelte'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
 import SyncPanel from './SyncPanel.svelte'
 
@@ -61,4 +61,23 @@ test('a server error and checks that do not verify each get their own line and n
   await waitFor(() => expect(screen.getByText('Sesame Sync is busy right now.')).toBeTruthy())
   expect(screen.getByText('The service sent a check from another device that does not verify, so Sesame ignored it.')).toBeTruthy()
   expect(screen.queryByRole('alert')).toBeNull()
+})
+
+test('turning Sync off on a removed device asks for the master password and sends it', async () => {
+  core.invoke.mockImplementation(async (command: string) => {
+    if (command === 'sync_status') return { ...status, state: 'removed' }
+    if (command === 'sync_coordinator_status') return idle
+    if (command === 'sync_disable') return null
+    throw new Error(`unexpected ${command}`)
+  })
+  render(SyncPanel)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Turn Sync off here' }))
+  expect(core.invoke.mock.calls.some((call) => call[0] === 'sync_disable')).toBe(false)
+  const confirm = screen.getByRole('button', { name: 'Turn Sync off' }) as HTMLButtonElement
+  expect(confirm.disabled).toBe(true)
+  await fireEvent.input(screen.getByLabelText('Master password'), { target: { value: 'fictional master password' } })
+  await fireEvent.click(confirm)
+  await waitFor(() =>
+    expect(core.invoke).toHaveBeenCalledWith('sync_disable', { masterPassword: 'fictional master password', force: true }),
+  )
 })

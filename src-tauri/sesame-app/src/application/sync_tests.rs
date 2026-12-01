@@ -5,10 +5,10 @@ use serde_json::json;
 
 use crate::application::sync::{
     clean_label, connection_ended_state, coordinator_view, create_vault_in_state,
-    device_is_removed, disable_needs_leave, local_payload_bytes, local_status_in_state,
-    needs_new_key, prepare_key_change_in_state, refuse_self_removal, reset_vault_in_state,
-    sync_status_in_state, upgrade_device_key_in_state, verify_master_password, SyncStore,
-    KEY_CHANGE_PENDING,
+    device_is_removed, disable_needs_leave, forget_sync_in_state, local_payload_bytes,
+    local_status_in_state, needs_new_key, prepare_key_change_in_state, refuse_self_removal,
+    reset_vault_in_state, sync_status_in_state, upgrade_device_key_in_state,
+    verify_master_password, SyncStore, KEY_CHANGE_PENDING,
 };
 use crate::application::sync_pairing::{
     cancel_pairing, cancelled, clean_join_label, pairing_code, reset_cancellation, take_shown_code,
@@ -436,9 +436,15 @@ fn reset_removes_only_the_local_sync_state_after_the_service_accepts() {
         "/v1/sync/reset" => Reply::bytes(204, Vec::new()),
         other => panic!("unexpected route {other}"),
     });
-    let client = SyncClient::for_tests(&server.base(), "fictional-token", "unused");
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
 
-    block_on(reset_vault_in_state(&store, &client)).expect("reset");
+    block_on(reset_vault_in_state(
+        &vault.state,
+        &store,
+        PASSWORD,
+        connect_to(server.base()),
+    ))
+    .expect("reset");
 
     assert!(store.load_state().expect("state").is_none());
     assert!(!store.upgrade_path().exists());
@@ -460,10 +466,104 @@ fn a_refused_reset_leaves_the_stored_sync_state_unchanged() {
         "/v1/sync/reset" => Reply::json(500, &json!({"error":{"code":"sync_failed"}})),
         other => panic!("unexpected route {other}"),
     });
-    let client = SyncClient::for_tests(&server.base(), "fictional-token", "unused");
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
 
-    assert!(block_on(reset_vault_in_state(&store, &client)).is_err());
+    assert!(block_on(reset_vault_in_state(
+        &vault.state,
+        &store,
+        PASSWORD,
+        connect_to(server.base())
+    ))
+    .is_err());
     assert_eq!(saved_state(&store), before);
+}
+
+fn enrolled_store(scratch: &Scratch) -> (SyncStore, SyncState) {
+    let store = scratch.store();
+    DeviceIdentity::generate()
+        .expect("identity")
+        .save(&store.identity_path())
+        .expect("saved identity");
+    let state = SyncState::new(VAULT, DEVICE);
+    store.save_state(&state).expect("saved state");
+    (store, state)
+}
+
+fn connect_to(base: String) -> impl FnOnce() -> std::future::Ready<Result<SyncClient, String>> {
+    move || {
+        std::future::ready(Ok(SyncClient::for_tests(
+            &base,
+            "fictional-token",
+            "unused",
+        )))
+    }
+}
+
+fn silent_server() -> TestServer {
+    TestServer::start(|request| panic!("nothing may reach the service: {}", request.path))
+}
+
+#[test]
+fn a_reset_with_a_wrong_or_empty_master_password_sends_nothing_and_keeps_sync() {
+    let scratch = Scratch::new();
+    let (store, before) = enrolled_store(&scratch);
+    let server = silent_server();
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+
+    for password in [WRONG_PASSWORD, ""] {
+        assert!(
+            block_on(reset_vault_in_state(
+                &vault.state,
+                &store,
+                password,
+                connect_to(server.base())
+            ))
+            .is_err(),
+            "{password:?}"
+        );
+    }
+
+    assert!(server.requests().is_empty());
+    assert_eq!(saved_state(&store), before);
+    assert!(store.identity_present());
+}
+
+#[test]
+fn a_reset_while_locked_sends_nothing_and_keeps_sync() {
+    let scratch = Scratch::new();
+    let (store, before) = enrolled_store(&scratch);
+    let server = silent_server();
+    let vault = locked_vault();
+
+    assert!(block_on(reset_vault_in_state(
+        &vault.state,
+        &store,
+        PASSWORD,
+        connect_to(server.base())
+    ))
+    .is_err());
+
+    assert!(server.requests().is_empty());
+    assert_eq!(saved_state(&store), before);
+}
+
+#[test]
+fn turning_sync_off_without_leaving_needs_the_master_password_and_an_unlocked_vault() {
+    let scratch = Scratch::new();
+    let (store, before) = enrolled_store(&scratch);
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let locked = locked_vault();
+
+    for password in [WRONG_PASSWORD, ""] {
+        assert!(forget_sync_in_state(&vault.state, &store, password).is_err());
+    }
+    assert!(forget_sync_in_state(&locked.state, &store, PASSWORD).is_err());
+    assert_eq!(saved_state(&store), before);
+    assert!(store.identity_present());
+
+    forget_sync_in_state(&vault.state, &store, PASSWORD).expect("turned off");
+    assert!(store.load_state().expect("state").is_none());
+    assert!(!store.identity_present());
 }
 
 fn write_backup(vault: &TestVault, store: &SyncStore, revision: u64) -> String {

@@ -844,7 +844,48 @@ pub async fn create_vault_in_state(
     Ok(view)
 }
 
-pub async fn reset_vault_in_state(store: &SyncStore, client: &SyncClient) -> Result<(), String> {
+pub fn require_master_password_in_state(
+    state: &VaultState,
+    master_password: &str,
+    locked: &str,
+) -> Result<(), String> {
+    let proof = master_password_proof(state, master_password, locked)?;
+    let session = state
+        .session
+        .lock()
+        .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
+    confirm_master_password(session.as_ref().ok_or(locked)?, &proof)
+}
+
+pub fn forget_sync_in_state(
+    state: &VaultState,
+    store: &SyncStore,
+    master_password: &str,
+) -> Result<(), String> {
+    require_master_password_in_state(
+        state,
+        master_password,
+        "Unlock Sesame before turning Sync off.",
+    )?;
+    store.forget_everything()
+}
+
+pub async fn reset_vault_in_state<Connect, Connecting>(
+    state: &VaultState,
+    store: &SyncStore,
+    master_password: &str,
+    connect: Connect,
+) -> Result<(), String>
+where
+    Connect: FnOnce() -> Connecting,
+    Connecting: std::future::Future<Output = Result<SyncClient, String>>,
+{
+    require_master_password_in_state(
+        state,
+        master_password,
+        "Unlock Sesame before resetting Sync.",
+    )?;
+    let client = connect().await?;
     let identity = store.this_identity()?;
     let server = client.state().await.map_err(present)?;
     client

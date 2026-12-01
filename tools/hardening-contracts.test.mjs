@@ -1733,6 +1733,31 @@ test('the sync commands hand their policy to the application module', () => {
     joinCommand.indexOf('join_preflight_in_state(') < joinCommand.indexOf('connect('),
     'the master password must be checked before the service is contacted',
   )
+  const disableCommand = braceBody(sync, sync.indexOf('fn sync_disable('))
+  assert.match(disableCommand, /forget_sync_in_state\(/, 'turning Sync off without leaving must check the master password')
+  assert.doesNotMatch(
+    disableCommand.split('} else {')[1] ?? '',
+    /forget_everything\(/,
+    'turning Sync off without leaving forgets the keys without the master password',
+  )
+  const resetCommand = braceBody(sync, sync.indexOf('fn sync_reset_vault('))
+  assert.match(resetCommand, /master_password/, 'sync_reset_vault takes no master password')
+  assert.ok(
+    resetCommand.indexOf('reset_vault_in_state(') < resetCommand.indexOf('connect('),
+    'sync_reset_vault contacts the service before the master password is checked',
+  )
+  const resetRule = braceBody(application, application.indexOf('pub async fn reset_vault_in_state'))
+  assert.ok(
+    resetRule.indexOf('require_master_password_in_state(') > -1 &&
+      resetRule.indexOf('require_master_password_in_state(') < resetRule.indexOf('connect()'),
+    'the reset rule must check the master password before it connects',
+  )
+  const forgetRule = braceBody(application, application.indexOf('pub fn forget_sync_in_state('))
+  assert.ok(
+    forgetRule.indexOf('require_master_password_in_state(') > -1 &&
+      forgetRule.indexOf('require_master_password_in_state(') < forgetRule.indexOf('forget_everything('),
+    'the turn off rule must check the master password before it forgets anything',
+  )
   assert.match(applicationJoin, /fn join_preflight_in_state\(/, 'the join preflight is missing from the application module')
   assert.match(applicationJoin, /verify_master_password_now_in_state\(/, 'the join preflight no longer checks the master password')
   assert.match(applicationJoin, /fn join_with_code_in_state/, 'the join rule is missing from the application module')

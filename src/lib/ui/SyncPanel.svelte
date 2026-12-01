@@ -44,6 +44,8 @@
   let keyPassword = ''
   let leaving = false
   let leavePassword = ''
+  let forgetting = false
+  let forgetPassword = ''
   let showBackups = false
 
   $: coordinatorNote = describeCoordinatorState($syncPanel.coordinator)
@@ -99,6 +101,12 @@
     leavePassword = ''
     leaving = false
   }
+
+  async function confirmForget() {
+    await syncPanel.leave(forgetPassword, true)
+    forgetPassword = ''
+    forgetting = false
+  }
 </script>
 
 <section class="settings-group" aria-labelledby="settings-group-sync">
@@ -148,7 +156,7 @@
             </button>
           {/if}
         {:else if $syncPanel.state === 'removed'}
-          <button type="button" class="secondary-button settings-manage" disabled={$syncPanel.working} on:click={() => syncPanel.leave('', true)}>
+          <button type="button" class="secondary-button settings-manage" disabled={$syncPanel.working || forgetting} on:click={() => (forgetting = true)}>
             Turn Sync off here
           </button>
         {/if}
@@ -157,6 +165,29 @@
         </button>
       </div>
     </article>
+    {#if forgetting && $syncPanel.state === 'removed'}
+      <div class="sync-own-code">
+        <strong>Turn Sync off on this device</strong>
+        <p>This device was removed from the vault. Enter your master password to forget its Sync keys here. Your local vault stays here.</p>
+        <input type="password" bind:value={forgetPassword} placeholder="Master password" aria-label="Master password" autocomplete="current-password" />
+        <div class="modal-actions">
+          <button
+            type="button"
+            class="secondary-button"
+            disabled={$syncPanel.working}
+            on:click={() => {
+              forgetting = false
+              forgetPassword = ''
+            }}
+          >
+            Cancel
+          </button>
+          <button type="button" class="primary-button" disabled={!forgetPassword || $syncPanel.working} on:click={confirmForget}>
+            Turn Sync off
+          </button>
+        </div>
+      </div>
+    {/if}
     {#if $syncPanel.needsNewKey}
       <div class="sync-own-code">
         <strong>Take the new vault key</strong>
