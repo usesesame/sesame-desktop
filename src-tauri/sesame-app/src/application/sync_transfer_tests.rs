@@ -248,6 +248,7 @@ fn upload_against(
     state.entries = labels(&vault_id, &[&identity]);
     state.activated_epoch = 1;
     store.save_state(&state).expect("saved state");
+    crate::test_support::seal_sync_keys(vault, &store);
     let server = TestServer::start(move |request: &Recorded| match request.path.as_str() {
         "/v1/sync/checkpoints" => checkpoint_not_found(),
         "/v1/sync/state" => Reply::json(200, &state_json(&vault_id, 1, 0, "approved", 1)),
@@ -415,6 +416,7 @@ fn a_download_whose_payload_does_not_decrypt_leaves_the_vault_file_unchanged() {
     };
     state.payload_digest = payload_digest(&digest_source);
     store.save_state(&state).expect("saved state");
+    crate::test_support::seal_sync_keys(&vault, &store);
     let before = std::fs::read(vault.path()).expect("vault bytes");
     let server = TestServer::start({
         let header_json = remote.header_json.clone();
@@ -489,6 +491,7 @@ fn status_fixture() -> StatusFixture {
     state.entries = labels(&vault_id, &[&identity, &other]);
     state.activated_epoch = 1;
     store.save_state(&state).expect("saved state");
+    crate::test_support::seal_sync_keys(&vault, &store);
     StatusFixture {
         vault,
         _scratch: scratch,
@@ -769,6 +772,7 @@ fn a_device_cannot_remove_itself() {
         .expect("saved identity");
     let server = TestServer::start(|_| panic!("a self removal must not reach the service"));
     let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    crate::test_support::seal_sync_keys(&vault, &store);
     let stored = store.this_identity(&vault.state).expect("identity");
 
     assert_eq!(
@@ -793,6 +797,7 @@ fn leaving_a_vault_that_the_service_refuses_keeps_the_local_sync_state() {
     state.entries = entries;
     state.activated_epoch = 1;
     store.save_state(&state).expect("saved state");
+    crate::test_support::seal_sync_keys(&vault, &store);
     let before = std::fs::read(vault.path()).expect("vault bytes");
     let server = TestServer::start(move |request: &Recorded| match request.path.as_str() {
         "/v1/sync/checkpoints" => checkpoint_not_found(),
@@ -905,6 +910,7 @@ fn a_rekey_needs_a_correct_master_password_before_any_service_change() {
     state.entries = entries;
     state.activated_epoch = 1;
     store.save_state(&state).expect("saved state");
+    crate::test_support::seal_sync_keys(&vault, &store);
     let before = std::fs::read(vault.path()).expect("vault bytes");
     let server = TestServer::start(|request: &Recorded| match request.path.as_str() {
         "/v1/sync/checkpoints" => checkpoint_not_found(),
@@ -1812,6 +1818,7 @@ mod save_after_disable_tests {
                 ..local
             };
             let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+            crate::test_support::seal_sync_keys(&vault, &checkpoint_store);
             block_on(record_checkpoint_if_due_in_state(
                 &vault.state,
                 &checkpoint_store,
@@ -2095,6 +2102,7 @@ mod adoption_and_publish_tests {
         local.activated_epoch = 1;
         state_digest(&vault, &mut local);
         store.save_state(&local).expect("saved state");
+        crate::test_support::seal_sync_keys(&vault, &store);
         let mut committed = entries.clone();
         committed.push(rotation.clone());
         let world = Arc::new(Mutex::new(FakeSyncWorld::new(&vault_id, committed, 2)));
@@ -2245,6 +2253,7 @@ mod adoption_and_publish_tests {
         local.activated_epoch = 1;
         state_digest(&vault, &mut local);
         store.save_state(&local).expect("saved state");
+        crate::test_support::seal_sync_keys(&vault, &store);
         let mut committed = entries;
         committed.push(rotation);
         let mut world = FakeSyncWorld::new(&vault_id, committed, 2);
@@ -2490,6 +2499,7 @@ mod adoption_and_publish_tests {
         acting_store
             .save_state(&acting_state)
             .expect("saved acting state");
+        crate::test_support::seal_sync_keys(&acting_vault, &acting_store);
         let world = Arc::new(Mutex::new(FakeSyncWorld::new(&vault_id, entries, 1)));
         {
             let mut world = world.lock().expect("world");
@@ -2572,6 +2582,7 @@ mod adoption_and_publish_tests {
         acting_store
             .save_state(&acting_state)
             .expect("saved acting state");
+        crate::test_support::seal_sync_keys(&acting_vault, &acting_store);
         let world = Arc::new(Mutex::new(FakeSyncWorld::new(
             &vault_id,
             entries.clone(),
@@ -2647,6 +2658,7 @@ mod adoption_and_publish_tests {
         recipient_store
             .save_state(&recipient_state)
             .expect("saved recipient state");
+        crate::test_support::seal_sync_keys(&recipient_vault, &recipient_store);
         world
             .lock()
             .expect("world")
@@ -2714,6 +2726,7 @@ mod adoption_and_publish_tests {
         acting_store
             .save_state(&acting_state)
             .expect("saved acting state");
+        crate::test_support::seal_sync_keys(&acting_vault, &acting_store);
         let mut world = FakeSyncWorld::new(&vault_id, entries.clone(), 1);
         world
             .tokens
@@ -2810,6 +2823,7 @@ mod adoption_and_publish_tests {
         recipient_store
             .save_state(&recipient_state)
             .expect("saved recipient state");
+        crate::test_support::seal_sync_keys(&recipient_vault, &recipient_store);
         world
             .lock()
             .expect("world")
@@ -2969,6 +2983,7 @@ mod adoption_and_publish_tests {
         laptop_store
             .save_state(&laptop_state)
             .expect("laptop state");
+        crate::test_support::seal_sync_keys(&laptop, &laptop_store);
         let mut desktop_state = SyncState::new(&vault_id, &desktop_identity.device_id);
         desktop_state.entries = entries.clone();
         desktop_state.activated_epoch = 1;
@@ -2976,6 +2991,7 @@ mod adoption_and_publish_tests {
         desktop_store
             .save_state(&desktop_state)
             .expect("desktop state");
+        crate::test_support::seal_sync_keys(&desktop, &desktop_store);
         let mut world = FakeSyncWorld::new(&vault_id, entries, 1);
         world
             .tokens

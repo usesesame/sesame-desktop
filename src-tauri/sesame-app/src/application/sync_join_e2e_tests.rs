@@ -450,7 +450,6 @@ fn a_device_with_older_keys_resets_sync_through_the_real_service_and_sets_it_up_
     std::fs::create_dir_all(&directory).expect("directory");
     let store = SyncStore::new(directory.clone());
     let vault = TestVault::with_login("fictional-login", "https://northwind.example");
-    crate::test_support::keep_older_keys_as_written();
 
     block_on(create_vault_in_state(
         &vault.state,

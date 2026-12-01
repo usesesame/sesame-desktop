@@ -173,14 +173,20 @@ pub fn test_update_candidate(
     }
 }
 
-thread_local! {
-    static OLDER_KEYS_STAY_OLDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
+pub fn seal_sync_keys(vault: &TestVault, store: &crate::application::sync::SyncStore) {
+    use crate::sync::identity::{DeviceIdentity, IdentityFiles};
 
-pub fn older_keys_stay_older() -> bool {
-    OLDER_KEYS_STAY_OLDER.with(std::cell::Cell::get)
-}
-
-pub fn keep_older_keys_as_written() {
-    OLDER_KEYS_STAY_OLDER.with(|flag| flag.set(true));
+    let mut identity = DeviceIdentity::load(&store.identity_path()).expect("older test keys");
+    let list = store
+        .load_join_state()
+        .expect("state")
+        .filter(|state| state.require_join_complete().is_ok())
+        .map(|state| state.list().expect("list"));
+    if let Some(list) = &list {
+        identity.pin_list(list);
+    }
+    let session = vault.state.session.lock().expect("session lock");
+    store
+        .save_identity_for(session.as_ref().expect("unlocked"), &identity)
+        .expect("sealed test keys");
 }

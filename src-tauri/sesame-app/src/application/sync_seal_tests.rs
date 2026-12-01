@@ -253,7 +253,6 @@ fn unlock(vault: &TestVault, folder: &Folder) {
 
 #[test]
 fn older_device_keys_and_an_older_journal_are_left_alone_and_never_used() {
-    crate::test_support::keep_older_keys_as_written();
     let vault = TestVault::with_login("fictional-login", "https://northwind.example");
     let vault_id = payload_of(&vault).vault_id.clone().expect("vault id");
     let folder = Folder::new();

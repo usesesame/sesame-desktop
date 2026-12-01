@@ -127,8 +127,6 @@ impl SyncStore {
         if !path.exists() {
             return Err("Set up Sesame Sync on this device first.".to_string());
         }
-        #[cfg(test)]
-        self.seal_older_test_keys_for(vault);
         let identity =
             vault.expose_vault_key(|key| crate::sync::identity::load_sealed(&path, key))?;
         self.require_pinned_list_for(vault, &identity)?;
@@ -147,28 +145,6 @@ impl SyncStore {
             Some(vault) => self.this_identity_for(vault).map(|_| ()),
             None => Ok(()),
         }
-    }
-
-    #[cfg(test)]
-    fn seal_older_test_keys_for(&self, vault: &UnlockedVault) {
-        use crate::sync::identity::IdentityFiles;
-
-        if !self.older_keys() || crate::test_support::older_keys_stay_older() {
-            return;
-        }
-        let Ok(mut identity) = DeviceIdentity::load(&self.identity_path()) else {
-            return;
-        };
-        let list = self
-            .load_join_state()
-            .ok()
-            .flatten()
-            .filter(|state| state.require_join_complete().is_ok())
-            .and_then(|state| state.list().ok());
-        if let Some(list) = &list {
-            identity.pin_list(list);
-        }
-        let _ = self.save_identity_for(vault, &identity);
     }
 
     fn require_pinned_list_for(

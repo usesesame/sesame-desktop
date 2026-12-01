@@ -440,7 +440,6 @@ fn a_reset_signed_with_older_keys_forgets_sync_on_this_device_after_the_service_
         other => panic!("unexpected route {other}"),
     });
     let vault = TestVault::with_login("fictional-login", "https://northwind.example");
-    crate::test_support::keep_older_keys_as_written();
     assert!(store.older_keys());
     assert!(block_on(reset_vault_in_state(
         &vault.state,
@@ -488,7 +487,6 @@ fn a_reset_for_a_vault_the_service_no_longer_has_still_forgets_sync_here() {
         other => panic!("unexpected route {other}"),
     });
     let vault = TestVault::with_login("fictional-login", "https://northwind.example");
-    crate::test_support::keep_older_keys_as_written();
 
     block_on(reset_vault_in_state(
         &vault.state,
