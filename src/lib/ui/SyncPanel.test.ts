@@ -41,3 +41,12 @@ test('a busy server keeps the active summary and says Sesame will try again', as
   expect(screen.getByText('Active')).toBeTruthy()
   expect(screen.getAllByRole('status')[0].textContent).toMatch(/^Sync is active/)
 })
+
+test('the recovery copy note says when copies are saved and how many are kept', async () => {
+  answer({})
+  render(SyncPanel)
+  await waitFor(() => expect(screen.getByText('Recovery copies')).toBeTruthy())
+  expect(screen.getByText(/before Sync replaces it and before you restore a copy/).textContent).toBe(
+    'Sesame saves a copy of this vault on this device before Sync replaces it and before you restore a copy. It keeps up to 12 copies and removes the oldest first.',
+  )
+})

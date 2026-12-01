@@ -461,6 +461,10 @@ fn a_download_whose_payload_does_not_decrypt_leaves_the_vault_file_unchanged() {
     );
     assert_eq!(store.load_state().expect("state"), Some(state));
     assert!(effects.calls().is_empty());
+    assert!(
+        !store.backup_dir().exists(),
+        "a snapshot that does not decrypt writes no recovery copy"
+    );
 }
 
 #[test]
@@ -2913,6 +2917,210 @@ mod adoption_and_publish_tests {
             "fictional-user-edited-on-the-desktop",
             "a conflict leaves the local edit in place"
         );
+    }
+
+    fn recovery_copies(store: &SyncStore) -> Vec<PathBuf> {
+        let Ok(entries) = std::fs::read_dir(store.backup_dir()) else {
+            return Vec::new();
+        };
+        let mut found: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().and_then(|value| value.to_str()) == Some("sesame"))
+            .collect();
+        found.sort();
+        found
+    }
+
+    fn copies_added(store: &SyncStore, before: &[PathBuf]) -> Vec<PathBuf> {
+        recovery_copies(store)
+            .into_iter()
+            .filter(|path| !before.contains(path))
+            .collect()
+    }
+
+    fn entry_ids(vault: &TestVault) -> Vec<String> {
+        let session = vault.state.session.lock().expect("session lock");
+        session
+            .as_ref()
+            .expect("unlocked")
+            .open_payload()
+            .expect("payload")
+            .entries
+            .iter()
+            .map(|entry| entry.id.clone())
+            .collect()
+    }
+
+    fn laptop_empties_the_vault(devices: &TwoDevices) {
+        use crate::sync::coordinator::Outcome;
+
+        devices.laptop.seed(|payload| payload.entries.clear());
+        assert_eq!(devices.run(true), Ok(Outcome::Uploaded { revision: 2 }));
+    }
+
+    #[test]
+    fn an_automatic_download_saves_the_vault_it_replaces_before_replacing_it() {
+        use crate::sync::coordinator::Outcome;
+
+        let devices = two_synced_devices();
+        let before = recovery_copies(&devices.desktop_store);
+        let replaced = entry_ids(&devices.desktop);
+        assert!(!replaced.is_empty());
+        laptop_empties_the_vault(&devices);
+
+        assert_eq!(devices.run(false), Ok(Outcome::Downloaded { revision: 2 }));
+
+        assert!(entry_ids(&devices.desktop).is_empty());
+        let added = copies_added(&devices.desktop_store, &before);
+        assert_eq!(added.len(), 1, "one copy before the replacement");
+        let name = added[0]
+            .file_name()
+            .expect("file name")
+            .to_string_lossy()
+            .into_owned();
+        assert!(name.contains("-this-device-1-"), "{name}");
+        let copy =
+            crate::sync::conflict_backup::read_verified(&added[0], &vault_key(&devices.desktop))
+                .expect("the copy opens with the vault key");
+        assert_eq!(copy.revision, 1);
+        let kept: Vec<String> = copy
+            .payload
+            .payload()
+            .entries
+            .iter()
+            .map(|entry| entry.id.clone())
+            .collect();
+        assert_eq!(kept, replaced, "the copy holds the vault as it was");
+    }
+
+    #[test]
+    fn a_download_that_cannot_save_a_recovery_copy_changes_nothing() {
+        let devices = two_synced_devices();
+        laptop_empties_the_vault(&devices);
+        let directory = devices.desktop_store.backup_dir();
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::write(&directory, b"not a folder").expect("blocking file");
+        let vault_bytes = std::fs::read(devices.desktop.path()).expect("vault bytes");
+        let state = devices.desktop_store.load_state().expect("state");
+        let replaced = entry_ids(&devices.desktop);
+
+        let refused = devices.run(false);
+
+        assert_eq!(
+            refused,
+            Err("Sesame could not create the recovery copy folder.".to_string())
+        );
+        assert_eq!(
+            std::fs::read(devices.desktop.path()).expect("vault bytes"),
+            vault_bytes
+        );
+        assert_eq!(entry_ids(&devices.desktop), replaced);
+        assert_eq!(devices.desktop_store.load_state().expect("state"), state);
+    }
+
+    #[test]
+    fn a_vault_whose_recovery_kit_was_never_verified_is_not_replaced_without_a_copy() {
+        let devices = two_synced_devices();
+        laptop_empties_the_vault(&devices);
+        {
+            let mut session = devices.desktop.state.session.lock().expect("session lock");
+            session.as_mut().expect("unlocked").setup_complete = false;
+        }
+        let before = recovery_copies(&devices.desktop_store);
+        let replaced = entry_ids(&devices.desktop);
+
+        assert_eq!(
+            devices.run(false),
+            Err("Verify your recovery kit before creating recovery copies.".to_string())
+        );
+        assert_eq!(entry_ids(&devices.desktop), replaced);
+        assert_eq!(recovery_copies(&devices.desktop_store), before);
+    }
+
+    #[test]
+    fn a_run_that_replaces_nothing_writes_no_recovery_copy() {
+        use crate::sync::coordinator::Outcome;
+
+        let devices = two_synced_devices();
+        let before = recovery_copies(&devices.desktop_store);
+
+        assert_eq!(devices.run(false), Ok(Outcome::AlreadyCurrent));
+        devices.laptop.seed(|payload| {
+            payload.vault_name = "Fictional vault renamed on the laptop".into();
+        });
+        devices.desktop.seed(|payload| {
+            payload.entries[0].username = "fictional-user-edited-on-the-desktop".into();
+        });
+        assert_eq!(devices.run(true), Ok(Outcome::Uploaded { revision: 2 }));
+        assert_eq!(devices.run(false), Err("sync_conflict:2".to_string()));
+
+        assert_eq!(recovery_copies(&devices.desktop_store), before);
+    }
+
+    #[test]
+    fn copies_stay_within_the_limit_and_the_new_one_is_kept() {
+        use crate::sync::coordinator::Outcome;
+
+        let devices = two_synced_devices();
+        let directory = devices.desktop_store.backup_dir();
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).expect("copy folder");
+        let limit = crate::sync::conflict_backup::MAX_BACKUPS;
+        for index in 0..limit {
+            let path = directory.join(format!("old-{index:02}.sesame"));
+            let file = std::fs::File::create(&path).expect("old copy");
+            file.set_modified(
+                std::time::SystemTime::now()
+                    - std::time::Duration::from_secs(3_600 + index as u64 * 60),
+            )
+            .expect("aged copy");
+        }
+        let before = recovery_copies(&devices.desktop_store);
+        laptop_empties_the_vault(&devices);
+
+        assert_eq!(devices.run(false), Ok(Outcome::Downloaded { revision: 2 }));
+
+        let after = recovery_copies(&devices.desktop_store);
+        assert_eq!(after.len(), limit);
+        assert_eq!(copies_added(&devices.desktop_store, &before).len(), 1);
+        assert!(
+            !after.contains(&directory.join(format!("old-{:02}.sesame", limit - 1))),
+            "the oldest copy makes room"
+        );
+    }
+
+    #[test]
+    fn a_download_cut_off_after_the_copy_is_finished_by_the_next_run() {
+        use crate::sync::coordinator::Outcome;
+
+        let devices = two_synced_devices();
+        laptop_empties_the_vault(&devices);
+        let before = recovery_copies(&devices.desktop_store);
+        let state = devices.desktop_store.load_state().expect("state");
+        let replaced = entry_ids(&devices.desktop);
+        let blocked = devices.desktop_store.backup_dir().join("blocked");
+        let original = {
+            std::fs::create_dir_all(devices.desktop_store.backup_dir()).expect("copy folder");
+            std::fs::write(&blocked, b"not a directory").expect("blocking file");
+            let mut session = devices.desktop.state.session.lock().expect("session lock");
+            let unlocked = session.as_mut().expect("unlocked");
+            std::mem::replace(&mut unlocked.path, blocked.join("vault.sesame"))
+        };
+
+        assert!(devices.run(false).is_err());
+        assert_eq!(entry_ids(&devices.desktop), replaced);
+        assert_eq!(copies_added(&devices.desktop_store, &before).len(), 1);
+        assert_eq!(devices.desktop_store.load_state().expect("state"), state);
+
+        {
+            let mut session = devices.desktop.state.session.lock().expect("session lock");
+            session.as_mut().expect("unlocked").path = original;
+        }
+        std::fs::remove_file(&blocked).expect("unblocked");
+        assert_eq!(devices.run(false), Ok(Outcome::Downloaded { revision: 2 }));
+        assert!(entry_ids(&devices.desktop).is_empty());
+        assert_eq!(copies_added(&devices.desktop_store, &before).len(), 2);
     }
 
     include!("sync_format_upgrade_tests.rs");

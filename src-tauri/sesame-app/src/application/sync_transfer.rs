@@ -250,6 +250,26 @@ async fn fetch_remote(client: &SyncClient, local: &SyncState) -> Result<Remote, 
     })
 }
 
+fn save_copy_before_replacing(
+    unlocked: &crate::vault::UnlockedVault,
+    store: &SyncStore,
+    effects: &dyn DesktopEffects,
+    applied_revision: u64,
+) -> Result<(), String> {
+    let (current, _) = local_payload_bytes(unlocked)?;
+    let directory = store.backup_dir();
+    let written = crate::sync::conflict_backup::write_verified(
+        &directory,
+        unlocked,
+        crate::sync::conflict_backup::Side::ThisDevice,
+        signed_revision(applied_revision),
+        &current,
+        &backup_stamp(),
+    )?;
+    crate::application::sync_recovery::prune_and_report(effects, &directory, &[written]);
+    Ok(())
+}
+
 pub async fn download_vault_in_state(
     state: &VaultState,
     store: &SyncStore,
@@ -282,6 +302,7 @@ pub async fn download_vault_in_state(
         }
         let authenticated = unlocked
             .expose_vault_key(|key| decrypt_remote(key, &remote.header, &remote.ciphertext))?;
+        save_copy_before_replacing(unlocked, store, effects, current_revision)?;
         let applied = apply_remote_payload(unlocked, authenticated.payload().clone())?;
         state.advance_session_epoch();
         applied

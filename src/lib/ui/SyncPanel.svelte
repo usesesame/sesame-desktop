@@ -189,7 +189,7 @@
       <article>
         <div class="setting-copy">
           <strong>Recovery copies</strong>
-          <p>Sesame saves a recovery copy before replacing a vault, and saves your current vault before you restore one.</p>
+          <p>Sesame saves a copy of this vault on this device before Sync replaces it and before you restore a copy. It keeps up to 12 copies and removes the oldest first.</p>
         </div>
         <button
           type="button"
