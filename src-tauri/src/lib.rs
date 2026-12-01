@@ -221,7 +221,6 @@ macro_rules! sesame_invoke_handler {
             commands::sync::sync_local_status,
             commands::sync::sync_create_vault,
             commands::sync::sync_disable,
-            commands::sync::sync_reset_vault,
             commands::sync_pairing::sync_pairing_code,
             commands::sync_pairing::sync_cancel_pairing,
             commands::sync_pairing::sync_approve_with_code,

@@ -82,20 +82,6 @@ pub async fn sync_disable(
     Ok(())
 }
 
-#[tauri::command]
-pub async fn sync_reset_vault(
-    app: AppHandle,
-    vault: tauri::State<'_, VaultState>,
-    master_password: String,
-) -> Result<(), String> {
-    let master_password = zeroize::Zeroizing::new(master_password);
-    let store = SyncStore::new(local_data_dir(&app)?);
-    crate::application::sync::reset_vault_in_state(&vault, &store, &master_password, || {
-        connect(&app)
-    })
-    .await
-}
-
 #[cfg(test)]
 mod status_tests {
     use crate::adapters::network::test_server::{Reply, TestServer};

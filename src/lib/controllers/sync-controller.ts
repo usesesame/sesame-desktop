@@ -808,20 +808,6 @@ export function createSyncController() {
         })
       }
     },
-    async resetVault(masterPassword: string) {
-      store.patch({ working: true, loadError: '' })
-      try {
-        await invoke('sync_reset_vault', { masterPassword })
-        store.patch({ working: false, lastTransfer: 'Sesame Sync was reset for this account.' })
-        await refresh()
-      } catch (error) {
-        store.patch({
-          working: false,
-          loadError:
-            syncErrorText(error, 'Sesame could not reset Sesame Sync.'),
-        })
-      }
-    },
     closeConflict() {
       store.patch({ conflictOpen: false, error: '', conflictDetailsError: '' })
     },
