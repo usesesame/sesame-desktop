@@ -259,9 +259,6 @@ impl Journal {
         let body = std::fs::read(path).map_err(|_| UNREADABLE.to_string())?;
         let stored: StoredJournal =
             serde_json::from_slice(&body).map_err(|_| UNREADABLE.to_string())?;
-        if stored.version == JOURNAL_VERSION {
-            return Self::from_legacy(stored, protector);
-        }
         if stored.version != SEALED_JOURNAL_VERSION
             || stored.protected_key.is_some()
             || stored.protected_recovery_kit.is_some()
@@ -316,30 +313,6 @@ impl Journal {
             recovery_kit,
             key: Zeroizing::new(key),
         })
-    }
-
-    pub fn migrate_with(
-        path: &Path,
-        protector: &dyn DeviceProtector,
-        session_key: &[u8; 32],
-    ) -> VaultResult<bool> {
-        let body = match std::fs::read(path) {
-            Ok(body) => body,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(_) => return Err(UNREADABLE.to_string()),
-        };
-        let stored: StoredJournal =
-            serde_json::from_slice(&body).map_err(|_| UNREADABLE.to_string())?;
-        if stored.version != JOURNAL_VERSION {
-            return Ok(false);
-        }
-        let legacy = Self::from_legacy(stored, protector)?;
-        legacy.save_sealed_with(path, protector, session_key)?;
-        let sealed = Self::load_sealed_with(path, protector, session_key)?;
-        if sealed.key() != legacy.key() || sealed.recovery_kit() != legacy.recovery_kit() {
-            return Err(UNREADABLE.to_string());
-        }
-        Ok(true)
     }
 
     fn checked_purpose(stored: &StoredJournal) -> VaultResult<Purpose> {
@@ -432,6 +405,7 @@ impl Journal {
         Self::from_legacy(stored, protector)
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     fn from_legacy(stored: StoredJournal, protector: &dyn DeviceProtector) -> VaultResult<Self> {
         if stored.version != JOURNAL_VERSION || stored.protected_seals.is_some() {
             return Err(UNREADABLE.to_string());
@@ -895,47 +869,17 @@ mod tests {
     }
 
     #[test]
-    fn a_version_one_journal_is_sealed_at_unlock_and_a_failed_write_keeps_it_readable() {
+    fn a_version_one_journal_is_refused_and_left_as_it_was() {
         let world = world();
         let (path, _) = saved(&world, "legacy");
-        assert!(Journal::load_sealed_with(&path, &TestProtector, &SESSION).is_ok());
-        let blocked = path.parent().unwrap().join("blocked");
-        std::fs::create_dir_all(&blocked).unwrap();
-        let moved = blocked.join(JOURNAL_FILE_NAME);
-        std::fs::copy(&path, &moved).unwrap();
-        let before = std::fs::read(&moved).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o555)).unwrap();
-        }
-        let refused = Journal::migrate_with(&moved, &TestProtector, &SESSION);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        assert!(refused.is_err());
-        assert_eq!(std::fs::read(&moved).unwrap(), before);
+        let before = std::fs::read(&path).unwrap();
+        assert!(Journal::load_with(&path, &TestProtector).is_ok());
 
         assert_eq!(
-            Journal::migrate_with(&path, &TestProtector, &SESSION),
-            Ok(true)
+            Journal::load_sealed_with(&path, &TestProtector, &SESSION).err(),
+            Some(UNREADABLE.to_string())
         );
-        let body: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(body["version"], 2);
-        assert!(body.get("protectedKey").is_none());
-        assert_eq!(
-            Journal::load_sealed_with(&path, &TestProtector, &SESSION)
-                .expect("sealed")
-                .key(),
-            [4u8; 32]
-        );
-        assert_eq!(
-            Journal::migrate_with(&path, &TestProtector, &SESSION),
-            Ok(false)
-        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

@@ -32,7 +32,3 @@ pub fn save_sealed(journal: &Journal, path: &Path, session_key: &[u8; 32]) -> Va
 pub fn load_sealed(path: &Path, session_key: &[u8; 32]) -> VaultResult<Journal> {
     Journal::load_sealed_with(path, &DEVICE_PROTECTOR, session_key)
 }
-
-pub fn migrate_to_sealed(path: &Path, session_key: &[u8; 32]) -> VaultResult<bool> {
-    Journal::migrate_with(path, &DEVICE_PROTECTOR, session_key)
-}

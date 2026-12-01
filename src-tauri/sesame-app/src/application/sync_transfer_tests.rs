@@ -677,16 +677,19 @@ fn a_take_new_key_resumes_from_an_interrupted_journal() {
     let mut committed_entries = entries.clone();
     committed_entries.push(rotation.clone());
     let journal_path = store.journal_path();
-    Journal::new(
+    let mut journal = Journal::new(
         &rotation,
         committed.head_digest(),
         &[4u8; 32],
         fictional_recovery(),
         1,
-    )
-    .save(&journal_path)
-    .expect("saved journal");
-    let mut journal = Journal::load(&journal_path).expect("journal");
+    );
+    {
+        let session = vault.state.session.lock().expect("session lock");
+        store
+            .save_journal_for(session.as_ref().expect("unlocked"), &journal)
+            .expect("saved journal");
+    }
     let mut local = SyncState::new(&vault_id, &acting.device_id);
     local.entries = entries;
     local.activated_epoch = 1;
@@ -1242,6 +1245,23 @@ mod key_change_tests {
         reconcile_key_change(&vault.state, &store, list, activated)
     }
 
+    fn reconcile_saved(
+        journal: &Journal,
+        path: &std::path::Path,
+        list: &DeviceList,
+        activated: u64,
+    ) -> Result<KeyChange, String> {
+        let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+        let store = SyncStore::new(path.parent().expect("folder").to_path_buf());
+        {
+            let session = vault.state.session.lock().expect("session lock");
+            store
+                .save_journal_for(session.as_ref().expect("unlocked"), journal)
+                .expect("saved");
+        }
+        reconcile_key_change(&vault.state, &store, list, activated)
+    }
+
     fn path(name: &str) -> PathBuf {
         let dir =
             std::env::temp_dir().join(format!("sesame-keychange-{name}-{}", std::process::id()));
@@ -1261,16 +1281,14 @@ mod key_change_tests {
     fn a_removal_in_the_list_hands_back_the_saved_key_and_keeps_the_journal_until_adoption() {
         let (removal, base, committed) = lists();
         let path = path("adopt");
-        Journal::new(
+        let journal = Journal::new(
             &removal,
             base.head_digest(),
             &[4u8; 32],
             fictional_recovery(),
             1,
-        )
-        .save(&path)
-        .expect("saved");
-        match reconcile(&path, &committed, 2) {
+        );
+        match reconcile_saved(&journal, &path, &committed, 2) {
             Ok(KeyChange::Adopt(journal)) => assert_eq!(journal.key(), [4u8; 32]),
             _ => panic!("expected the saved key"),
         }
@@ -1278,19 +1296,47 @@ mod key_change_tests {
     }
 
     #[test]
+    fn a_journal_the_device_protector_alone_wrote_is_never_adopted() {
+        let (removal, base, committed) = lists();
+        let path = path("planted");
+        Journal::new(
+            &removal,
+            base.head_digest(),
+            &[66u8; 32],
+            fictional_recovery(),
+            1,
+        )
+        .save(&path)
+        .expect("planted");
+        let planted = std::fs::read(&path).expect("bytes");
+
+        let error = match reconcile(&path, &committed, 2) {
+            Err(error) => error,
+            Ok(_) => panic!("a planted journal must not hand back a key"),
+        };
+
+        assert!(
+            error.contains("Turn Sesame Sync off on this device and pair it again."),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&path).expect("bytes"), planted);
+    }
+
+    #[test]
     fn a_removal_that_did_not_commit_drops_the_journal_and_says_nothing_changed() {
         let (removal, base, _) = lists();
         let path = path("not-done");
-        Journal::new(
+        let journal = Journal::new(
             &removal,
             base.head_digest(),
             &[4u8; 32],
             fictional_recovery(),
             1,
-        )
-        .save(&path)
-        .expect("saved");
-        assert!(matches!(reconcile(&path, &base, 1), Ok(KeyChange::NotDone)));
+        );
+        assert!(matches!(
+            reconcile_saved(&journal, &path, &base, 1),
+            Ok(KeyChange::NotDone)
+        ));
         assert!(!rekey_journal::is_pending(&path));
     }
 
@@ -1299,16 +1345,17 @@ mod key_change_tests {
     {
         let (removal, base, _) = lists();
         let path = path("stale");
-        Journal::new(
+        let journal = Journal::new(
             &removal,
             base.head_digest(),
             &[4u8; 32],
             fictional_recovery(),
             1,
-        )
-        .save(&path)
-        .expect("saved");
-        assert!(matches!(reconcile(&path, &base, 0), Ok(KeyChange::Proceed)));
+        );
+        assert!(matches!(
+            reconcile_saved(&journal, &path, &base, 0),
+            Ok(KeyChange::Proceed)
+        ));
         assert!(!rekey_journal::is_pending(&path));
     }
 
@@ -1399,28 +1446,27 @@ mod key_change_tests {
         let mut list = DeviceList::verify(&[create_entry(&creator, VAULT, &label)]).expect("list");
         let rotation = rotate_entry(&creator, &list).expect("rotation");
         let path = path("rotation");
-        Journal::new(
+        let journal = Journal::new(
             &rotation,
             list.head_digest(),
             &[4u8; 32],
             fictional_recovery(),
             1,
-        )
-        .save(&path)
-        .expect("saved");
-        assert!(matches!(reconcile(&path, &list, 1), Ok(KeyChange::NotDone)));
-        Journal::new(
+        );
+        assert!(matches!(
+            reconcile_saved(&journal, &path, &list, 1),
+            Ok(KeyChange::NotDone)
+        ));
+        let journal = Journal::new(
             &rotation,
             list.head_digest(),
             &[4u8; 32],
             fictional_recovery(),
             1,
-        )
-        .save(&path)
-        .expect("saved");
+        );
         list.extend(&rotation).expect("extend");
         assert!(matches!(
-            reconcile(&path, &list, 2),
+            reconcile_saved(&journal, &path, &list, 2),
             Ok(KeyChange::Adopt(_))
         ));
     }

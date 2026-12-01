@@ -158,10 +158,8 @@ impl SyncStore {
 
     pub fn seal_device_files_for(&self, vault: &UnlockedVault) -> VaultResult<()> {
         let identity = self.identity_path();
-        let journal = self.journal_path();
         vault.expose_vault_key(|key| {
             crate::sync::identity::migrate_to_sealed(&identity, key)?;
-            crate::sync::rekey_journal::migrate_to_sealed(&journal, key)?;
             Ok(())
         })
     }

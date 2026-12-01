@@ -258,7 +258,7 @@ fn unlock(vault: &TestVault, folder: &Folder) {
 }
 
 #[test]
-fn an_unlock_seals_older_device_keys_and_an_older_journal_under_the_vault_key() {
+fn an_unlock_seals_older_device_keys_and_refuses_an_older_journal() {
     let vault = TestVault::with_login("fictional-login", "https://northwind.example");
     let folder = Folder::new();
     let store = folder.store();
@@ -267,23 +267,30 @@ fn an_unlock_seals_older_device_keys_and_an_older_journal_under_the_vault_key() 
         .save(&store.identity_path())
         .expect("legacy identity");
     legacy_journal(&store);
+    let planted = std::fs::read(store.journal_path()).expect("journal bytes");
     assert_eq!(version_of(&store.identity_path()), 2);
     assert_eq!(version_of(&store.journal_path()), 1);
 
     unlock(&vault, &folder);
 
     assert_eq!(version_of(&store.identity_path()), 3);
-    assert_eq!(version_of(&store.journal_path()), 2);
+    assert_eq!(
+        std::fs::read(store.journal_path()).expect("journal bytes"),
+        planted,
+        "an unlock leaves a journal it did not seal as it found it"
+    );
     let key = key_of(&vault);
     let loaded = crate::sync::identity::load_sealed(&store.identity_path(), &key).expect("sealed");
     assert_eq!(loaded.signing_public_key(), identity.signing_public_key());
     assert_eq!(loaded.package_public_key(), identity.package_public_key());
-    assert_eq!(
-        crate::sync::rekey_journal::load_sealed(&store.journal_path(), &key)
-            .expect("sealed journal")
-            .key(),
-        [45u8; 32]
+    assert!(
+        crate::sync::rekey_journal::load_sealed(&store.journal_path(), &key).is_err(),
+        "a journal the device protector alone could write is not a key change"
     );
+    let session = vault.state.session.lock().expect("session lock");
+    assert!(store
+        .load_journal_for(session.as_ref().expect("unlocked"))
+        .is_err());
 }
 
 #[cfg(unix)]
