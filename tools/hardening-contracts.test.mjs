@@ -1097,9 +1097,15 @@ test('the vault key page fallback is reported once per installed key', () => {
   assert.match(vault, /record_vault_key_fallback\(app, "key_page_fallback"\)/)
   assert.match(diagnostics, /"key_page_fallback" => "warn"/)
 
-  for (const [name, rule] of [
+  for (const entry of ['change_master_password_in_state', 'change_master_password_before_a_key_change_in_state']) {
+    const entryStart = applicationUnlock.indexOf(`fn ${entry}(`)
+    assert.ok(entryStart >= 0, `${entry} is missing from the application unlock rules`)
+    assert.match(braceBody(applicationUnlock, entryStart), /change_master_password_with\(/, `${entry} does not run the shared password change`)
+    assert.match(braceBody(lifecycle, lifecycle.indexOf('fn change_master_password(')), new RegExp(`${entry}\\(`), `change_master_password does not run ${entry}`)
+  }
+  for (const [name, rule, called = rule] of [
     ['create_vault', 'create_vault_in_state'],
-    ['change_master_password', 'change_master_password_in_state'],
+    ['change_master_password', 'change_master_password_with', 'change_master_password_in_state'],
   ]) {
     const ruleStart = applicationUnlock.indexOf(`fn ${rule}(`)
     assert.ok(ruleStart >= 0, `${rule} is missing from the application unlock rules`)
@@ -1112,7 +1118,7 @@ test('the vault key page fallback is reported once per installed key', () => {
     assert.ok(commandStart >= 0, `${name} is missing from lifecycle.rs`)
     assert.match(
       braceBody(lifecycle, commandStart),
-      new RegExp(`${rule}\\(`),
+      new RegExp(`${called}\\(`),
       `${name} does not run the application rule`,
     )
   }

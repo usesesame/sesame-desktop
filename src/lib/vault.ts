@@ -677,6 +677,43 @@ export async function changeMasterPassword(currentPassword: string | null, recov
   return invoke<ChangeMasterPasswordResult>('change_master_password', { request: { currentPassword, recoveryKit, newPassword } })
 }
 
+export async function changeMasterPasswordBeforeKeyChange(currentPassword: string, recoveryKit: string, newPassword: string): Promise<ChangeMasterPasswordResult> {
+  return invoke<ChangeMasterPasswordResult>('change_master_password', { request: { currentPassword, recoveryKit, newPassword }, keepStagedKit: true })
+}
+
+export interface VaultKeyChangeReadiness {
+  syncOn: boolean
+  blocked: string
+}
+
+export async function vaultKeyChangeReadiness(): Promise<VaultKeyChangeReadiness> {
+  if (previewMode) return { syncOn: false, blocked: '' }
+  const local = await invoke<{ state: string }>('sync_local_status')
+  if (local.state !== 'approved') return { syncOn: false, blocked: '' }
+  try {
+    const status = await invoke<{ state: string; needsNewKey: boolean; devices: { state: string; newerKey: boolean }[] }>('sync_status')
+    if (status.state !== 'approved') return { syncOn: true, blocked: 'Sync needs attention on this device first. Open Sync in Settings.' }
+    if (status.needsNewKey) return { syncOn: true, blocked: 'This device has not finished an earlier vault key change. Finish it in Sync first.' }
+    if (status.devices.some((device) => device.state === 'approved' && !device.newerKey)) return { syncOn: true, blocked: 'Every device must have the newer key before the vault key can change. Open Sesame on each device first.' }
+    return { syncOn: true, blocked: '' }
+  } catch {
+    return { syncOn: true, blocked: 'Sesame could not reach the Sync server, so it cannot change the vault key now.' }
+  }
+}
+
+export async function stageVaultKeyChange(masterPassword: string): Promise<string> {
+  const staged = await invoke<{ recoveryKit: string }>('sync_prepare_key_change', { masterPassword })
+  return staged.recoveryKit
+}
+
+export async function runStagedVaultKeyChange(masterPassword: string): Promise<void> {
+  await invoke('sync_rotate_vault_key', { masterPassword })
+}
+
+export async function dropStagedVaultKeyChange(): Promise<void> {
+  await invoke('sync_cancel_key_change').catch(() => undefined)
+}
+
 export async function getRecoveryReplacementStatus(): Promise<RecoveryReplacementStatus> {
   if (previewMode) return { ready: false, timeConfirmed: true }
   return invoke<RecoveryReplacementStatus>('get_recovery_replacement_status')

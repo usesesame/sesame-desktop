@@ -173,6 +173,7 @@ pub fn test_update_candidate(
     }
 }
 
+#[cfg(test)]
 pub fn seal_sync_keys(vault: &TestVault, store: &crate::application::sync::SyncStore) {
     use crate::sync::identity::{DeviceIdentity, IdentityFiles};
 

@@ -22,7 +22,14 @@ pub struct PreparedRecovery {
 struct Staged {
     key: Zeroizing<[u8; 32]>,
     recovery: PreparedRecovery,
+    kit: Option<Zeroizing<String>>,
     at: Instant,
+}
+
+pub struct TakenKeyChange {
+    pub key: Zeroizing<[u8; 32]>,
+    pub recovery: PreparedRecovery,
+    pub kit: Option<Zeroizing<String>>,
 }
 
 #[derive(Default)]
@@ -32,16 +39,46 @@ pub struct PreparedKeyChange {
 
 impl PreparedKeyChange {
     pub fn stage(&self, key: &[u8; 32], recovery: PreparedRecovery, now: Instant) {
+        self.put(key, recovery, None, now);
+    }
+
+    pub fn stage_with_kit(
+        &self,
+        key: &[u8; 32],
+        recovery: PreparedRecovery,
+        kit: &str,
+        now: Instant,
+    ) {
+        self.put(key, recovery, Some(Zeroizing::new(kit.to_string())), now);
+    }
+
+    pub fn put_back(&self, taken: TakenKeyChange, now: Instant) {
+        self.put(&taken.key, taken.recovery, taken.kit, now);
+    }
+
+    fn put(
+        &self,
+        key: &[u8; 32],
+        recovery: PreparedRecovery,
+        kit: Option<Zeroizing<String>>,
+        now: Instant,
+    ) {
         if let Ok(mut guard) = self.staged.lock() {
             *guard = Some(Staged {
                 key: Zeroizing::new(*key),
                 recovery,
+                kit,
                 at: now,
             });
         }
     }
 
     pub fn take(&self, now: Instant) -> VaultResult<([u8; 32], PreparedRecovery)> {
+        let taken = self.take_all(now)?;
+        Ok((*taken.key, taken.recovery))
+    }
+
+    pub fn take_all(&self, now: Instant) -> VaultResult<TakenKeyChange> {
         let staged = self
             .staged
             .lock()
@@ -51,7 +88,20 @@ impl PreparedKeyChange {
         if now.saturating_duration_since(staged.at) > STAGED_LIFETIME {
             return Err(EXPIRED.to_string());
         }
-        Ok((*staged.key, staged.recovery.clone()))
+        Ok(TakenKeyChange {
+            key: staged.key,
+            recovery: staged.recovery,
+            kit: staged.kit,
+        })
+    }
+
+    pub fn staged_kit(&self, now: Instant) -> VaultResult<Zeroizing<String>> {
+        let guard = self.staged.lock().map_err(|_| NOT_READY.to_string())?;
+        let staged = guard.as_ref().ok_or_else(|| NOT_READY.to_string())?;
+        if now.saturating_duration_since(staged.at) > STAGED_LIFETIME {
+            return Err(EXPIRED.to_string());
+        }
+        staged.kit.clone().ok_or_else(|| NOT_READY.to_string())
     }
 
     pub fn discard(&self) {
@@ -136,5 +186,34 @@ mod tests {
         let now = Instant::now();
         staged.stage(&[5u8; 32], fictional_recovery(), now);
         assert!(staged.take(now + STAGED_LIFETIME).is_ok());
+    }
+
+    #[test]
+    fn a_staged_kit_can_be_read_without_taking_it_and_is_put_back_after_a_refusal() {
+        let staged = PreparedKeyChange::default();
+        let now = Instant::now();
+        staged.stage(&[4u8; 32], fictional_recovery(), now);
+        assert!(staged.staged_kit(now).is_err(), "staged without a kit");
+
+        staged.stage_with_kit(&[4u8; 32], fictional_recovery(), "FICTIONAL-KIT", now);
+        assert_eq!(
+            staged.staged_kit(now).expect("kit").as_str(),
+            "FICTIONAL-KIT"
+        );
+        assert!(staged.is_staged(), "reading the kit takes nothing");
+        assert!(staged
+            .staged_kit(now + STAGED_LIFETIME + Duration::from_secs(1))
+            .is_err());
+
+        let taken = staged.take_all(now).expect("taken");
+        assert!(!staged.is_staged());
+        assert!(staged.staged_kit(now).is_err());
+        staged.put_back(taken, now);
+        assert_eq!(
+            staged.staged_kit(now).expect("kit").as_str(),
+            "FICTIONAL-KIT"
+        );
+        let (key, _) = staged.take(now).expect("the same key");
+        assert_eq!(key, [4u8; 32]);
     }
 }

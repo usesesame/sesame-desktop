@@ -3630,6 +3630,249 @@ mod adoption_and_publish_tests {
         );
     }
 
+    const NEW_PASSWORD: &str = "fictional new master password 4471";
+
+    fn opens_the_vault_file(
+        vault: &TestVault,
+        credential: sesame_core::loader::Credential<'_>,
+    ) -> bool {
+        sesame_core::loader::VaultLoader::read(vault.path())
+            .and_then(|file| sesame_core::loader::VaultLoader::authenticate(&file, credential))
+            .is_ok()
+    }
+
+    struct PasswordAndKeyChange {
+        devices: TwoDevices,
+        effects_dir: PathBuf,
+        prepared: crate::sync::key_change::PreparedKeyChange,
+        kit: String,
+    }
+
+    impl PasswordAndKeyChange {
+        fn staged() -> Self {
+            let devices = two_synced_devices();
+            let effects_dir = devices
+                .laptop_store
+                .state_path()
+                .parent()
+                .expect("data folder")
+                .to_path_buf();
+            let prepared = crate::sync::key_change::PreparedKeyChange::default();
+            let kit = crate::application::sync::prepare_key_change_in_state(
+                &devices.laptop.state,
+                &devices.laptop_store,
+                &prepared,
+                PASSWORD,
+            )
+            .expect("staged")
+            .recovery_kit;
+            Self {
+                devices,
+                effects_dir,
+                prepared,
+                kit,
+            }
+        }
+
+        fn effects(&self) -> FakeEffects<'static> {
+            FakeEffects::new(self.devices.laptop.path().to_path_buf())
+                .syncing(self.effects_dir.clone())
+        }
+
+        fn change_the_password(
+            &self,
+        ) -> crate::vault::VaultResult<crate::vault::ChangeMasterPasswordResult> {
+            crate::application::unlock::change_master_password_before_a_key_change_in_state(
+                &self.devices.laptop.state,
+                &crate::release::ReleasePresence::default(),
+                &self.effects(),
+                &self.prepared,
+                crate::vault::ChangeMasterPasswordRequest {
+                    current_password: Some(PASSWORD.to_string()),
+                    recovery_kit: Some(self.devices.laptop.recovery_kit.clone()),
+                    new_password: NEW_PASSWORD.to_string(),
+                },
+            )
+        }
+
+        fn change_the_key(&self, base: &str) -> Result<(), String> {
+            let client = SyncClient::for_tests(base, ACTING_TOKEN, &self.devices.instance);
+            block_on(crate::application::sync_transfer::rekey_without_in_state(
+                &self.devices.laptop.state,
+                &self.devices.laptop_store,
+                &self.effects(),
+                &client,
+                crate::application::sync_transfer::RekeyRequest {
+                    prepared: &self.prepared,
+                    subject: None,
+                    master_password: NEW_PASSWORD,
+                    adopt_locally: true,
+                },
+            ))
+        }
+    }
+
+    #[test]
+    fn one_recovery_kit_opens_the_vault_after_the_password_change_and_after_the_key_change() {
+        use sesame_core::loader::Credential;
+
+        let change = PasswordAndKeyChange::staged();
+        let old_kit = change.devices.laptop.recovery_kit.clone();
+        let old_key = vault_key(&change.devices.laptop);
+
+        let changed = change.change_the_password().expect("password changed");
+
+        assert_eq!(changed.recovery_kit, change.kit, "the kit shown first");
+        assert!(!changed.key_changed);
+        assert_eq!(vault_key(&change.devices.laptop), old_key);
+        let laptop = &change.devices.laptop;
+        assert!(opens_the_vault_file(
+            laptop,
+            Credential::RecoveryKit(&change.kit)
+        ));
+        assert!(opens_the_vault_file(
+            laptop,
+            Credential::MasterPassword(NEW_PASSWORD)
+        ));
+        assert!(!opens_the_vault_file(
+            laptop,
+            Credential::RecoveryKit(&old_kit)
+        ));
+        assert!(!opens_the_vault_file(
+            laptop,
+            Credential::MasterPassword(PASSWORD)
+        ));
+
+        change
+            .change_the_key(&change.devices.server.base())
+            .expect("key changed");
+
+        assert_ne!(vault_key(laptop), old_key);
+        assert!(opens_the_vault_file(
+            laptop,
+            Credential::RecoveryKit(&change.kit)
+        ));
+        assert!(opens_the_vault_file(
+            laptop,
+            Credential::MasterPassword(NEW_PASSWORD)
+        ));
+        assert!(!opens_the_vault_file(
+            laptop,
+            Credential::RecoveryKit(&old_kit)
+        ));
+        assert!(!opens_the_vault_file(
+            laptop,
+            Credential::MasterPassword(PASSWORD)
+        ));
+        assert!(!change.prepared.is_staged());
+    }
+
+    #[test]
+    fn a_key_change_the_service_refuses_keeps_the_new_password_and_kit_and_can_be_tried_again() {
+        use sesame_core::loader::Credential;
+
+        let change = PasswordAndKeyChange::staged();
+        let old_key = vault_key(&change.devices.laptop);
+        change.change_the_password().expect("password changed");
+        let inner = handler(change.devices.world.clone());
+        let refusing = TestServer::start(move |request: &Recorded| {
+            if request.path == "/v1/sync/devices/rotate" {
+                Reply::json(409, &json!({"error":{"code":"sync_conflict"}}))
+            } else {
+                inner(request)
+            }
+        });
+
+        assert!(change.change_the_key(&refusing.base()).is_err());
+
+        let laptop = &change.devices.laptop;
+        assert_eq!(vault_key(laptop), old_key, "the vault key did not change");
+        assert!(opens_the_vault_file(
+            laptop,
+            Credential::RecoveryKit(&change.kit)
+        ));
+        assert!(opens_the_vault_file(
+            laptop,
+            Credential::MasterPassword(NEW_PASSWORD)
+        ));
+        assert!(!change.devices.laptop_store.pending_key_change());
+        assert_eq!(
+            change
+                .prepared
+                .staged_kit(std::time::Instant::now())
+                .expect("still staged")
+                .as_str(),
+            change.kit
+        );
+
+        change
+            .change_the_key(&change.devices.server.base())
+            .expect("the second try changes the key");
+        assert_ne!(vault_key(laptop), old_key);
+        assert!(opens_the_vault_file(
+            laptop,
+            Credential::RecoveryKit(&change.kit)
+        ));
+    }
+
+    #[test]
+    fn a_password_change_before_a_key_change_needs_a_staged_kit_and_sync() {
+        use sesame_core::loader::Credential;
+
+        let devices = two_synced_devices();
+        let data_dir = devices
+            .laptop_store
+            .state_path()
+            .parent()
+            .expect("data folder")
+            .to_path_buf();
+        let request = || crate::vault::ChangeMasterPasswordRequest {
+            current_password: Some(PASSWORD.to_string()),
+            recovery_kit: Some(devices.laptop.recovery_kit.clone()),
+            new_password: NEW_PASSWORD.to_string(),
+        };
+        let nothing_staged = crate::sync::key_change::PreparedKeyChange::default();
+        assert!(
+            crate::application::unlock::change_master_password_before_a_key_change_in_state(
+                &devices.laptop.state,
+                &crate::release::ReleasePresence::default(),
+                &FakeEffects::new(devices.laptop.path().to_path_buf()).syncing(data_dir),
+                &nothing_staged,
+                request(),
+            )
+            .is_err()
+        );
+        let staged = crate::sync::key_change::PreparedKeyChange::default();
+        staged.stage_with_kit(
+            &[8u8; 32],
+            crate::sync::key_change::fictional_recovery(),
+            "FICTI-ONALK-ITAAA-BBBBB-CCCCC",
+            std::time::Instant::now(),
+        );
+        let no_sync = Scratch::new();
+        assert_eq!(
+            crate::application::unlock::change_master_password_before_a_key_change_in_state(
+                &devices.laptop.state,
+                &crate::release::ReleasePresence::default(),
+                &FakeEffects::new(devices.laptop.path().to_path_buf())
+                    .syncing(no_sync.path.clone()),
+                &staged,
+                request(),
+            )
+            .err()
+            .as_deref(),
+            Some(crate::application::unlock::STAGED_KIT_NEEDS_SYNC)
+        );
+        assert!(opens_the_vault_file(
+            &devices.laptop,
+            Credential::MasterPassword(PASSWORD)
+        ));
+        assert!(opens_the_vault_file(
+            &devices.laptop,
+            Credential::RecoveryKit(&devices.laptop.recovery_kit)
+        ));
+    }
+
     include!("sync_format_upgrade_tests.rs");
 }
 

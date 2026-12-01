@@ -1128,7 +1128,7 @@ pub fn prepare_key_change_in_state(
     crate::vault::util::fill_secret(&mut key)?;
     let made = prepare_recovery(&key);
     let result = made.map(|(kit, recovery)| {
-        prepared.stage(&key, recovery, Instant::now());
+        prepared.stage_with_kit(&key, recovery, &kit, Instant::now());
         SyncPreparedKit { recovery_kit: kit }
     });
     key.zeroize();

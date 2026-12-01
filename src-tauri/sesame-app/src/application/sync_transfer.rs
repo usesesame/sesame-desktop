@@ -701,11 +701,12 @@ pub async fn rekey_without_in_state(
     }
     .map_err(present_proof)?;
     let mut new_key = zeroize::Zeroizing::new([0u8; 32]);
+    let mut staged_kit = None;
     let recovery = if adopt_locally {
-        let (mut key, recovery) = prepared.take(std::time::Instant::now())?;
-        *new_key = key;
-        key.zeroize();
-        Some(recovery)
+        let taken = prepared.take_all(std::time::Instant::now())?;
+        *new_key = *taken.key;
+        staged_kit = taken.kit;
+        Some(taken.recovery)
     } else {
         crate::vault::util::fill_secret(&mut *new_key)?;
         None
@@ -744,6 +745,16 @@ pub async fn rekey_without_in_state(
     if let Err(error) = posted {
         if adopt_locally && refused_before_commit(&error) {
             let _ = rekey_journal::forget(&journal_path);
+            if let Some(recovery) = recovery {
+                prepared.put_back(
+                    crate::sync::key_change::TakenKeyChange {
+                        key: new_key,
+                        recovery,
+                        kit: staged_kit,
+                    },
+                    std::time::Instant::now(),
+                );
+            }
         }
         return Err(present(error));
     }

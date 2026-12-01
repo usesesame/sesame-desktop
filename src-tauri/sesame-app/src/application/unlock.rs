@@ -584,11 +584,38 @@ pub fn retire_unlock_methods_after_key_rotation(state: &VaultState, effects: &dy
     state.advance_session_epoch();
 }
 
+pub const STAGED_KIT_NEEDS_SYNC: &str =
+    "Sync is off on this device, so there is no vault key change to do with the password change.";
+
 pub fn change_master_password_in_state(
     state: &VaultState,
     presence: &ReleasePresence,
     effects: &dyn DesktopEffects,
     request: ChangeMasterPasswordRequest,
+) -> VaultResult<ChangeMasterPasswordResult> {
+    change_master_password_with(state, presence, effects, request, None)
+}
+
+pub fn change_master_password_before_a_key_change_in_state(
+    state: &VaultState,
+    presence: &ReleasePresence,
+    effects: &dyn DesktopEffects,
+    prepared: &crate::sync::key_change::PreparedKeyChange,
+    request: ChangeMasterPasswordRequest,
+) -> VaultResult<ChangeMasterPasswordResult> {
+    if vault_key_choice(effects) != crate::vault::storage::VaultKeyChoice::Keep {
+        return Err(STAGED_KIT_NEEDS_SYNC.to_string());
+    }
+    let kit = prepared.staged_kit(std::time::Instant::now())?;
+    change_master_password_with(state, presence, effects, request, Some(kit))
+}
+
+fn change_master_password_with(
+    state: &VaultState,
+    presence: &ReleasePresence,
+    effects: &dyn DesktopEffects,
+    request: ChangeMasterPasswordRequest,
+    staged_kit: Option<Zeroizing<String>>,
 ) -> VaultResult<ChangeMasterPasswordResult> {
     const LOCKED: &str = "Unlock your vault before changing its master password.";
     let choice = vault_key_choice(effects);
@@ -622,7 +649,11 @@ pub fn change_master_password_in_state(
         }
     }
     drop(checking);
-    let wraps = NewKeyWraps::derive(&new_password)?;
+    let wraps = match &staged_kit {
+        Some(kit) => NewKeyWraps::keeping(&new_password, kit)?,
+        None => NewKeyWraps::derive(&new_password)?,
+    };
+    drop(staged_kit);
     drop(new_password);
     state.pause_for_test("passwordChangeDerived");
     let mut session = state

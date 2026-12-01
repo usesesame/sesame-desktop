@@ -10,6 +10,11 @@ import { createSettingsController } from './settings-controller'
 const vaultApi = vi.hoisted(() => ({
   cancelRecoveryReplacement: vi.fn(),
   changeMasterPassword: vi.fn(),
+  changeMasterPasswordBeforeKeyChange: vi.fn(),
+  dropStagedVaultKeyChange: vi.fn(),
+  runStagedVaultKeyChange: vi.fn(),
+  stageVaultKeyChange: vi.fn(),
+  vaultKeyChangeReadiness: vi.fn(),
   completeRecoveryReplacement: vi.fn(),
   getRecoveryReplacementStatus: vi.fn(),
   requestRecoveryReplacement: vi.fn(),
@@ -68,6 +73,8 @@ function harness() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vaultApi.vaultKeyChangeReadiness.mockResolvedValue({ syncOn: false, blocked: '' })
+  vaultApi.dropStagedVaultKeyChange.mockResolvedValue(undefined)
   localStorage.clear()
   Object.defineProperty(window, 'matchMedia', {
     writable: true,
@@ -235,6 +242,127 @@ describe('master password change', () => {
     await controller.saveChangedMasterPassword()
 
     expect(controller.state.value().newKeyChanged).toBe(false)
+  })
+
+  describe('with the vault key change ticked', () => {
+    const STAGED = 'FICTI-ONALS-TAGED-KITAA-BBBBB'
+    const NEW = 'fictional new password'
+
+    async function ticked() {
+      vaultApi.vaultKeyChangeReadiness.mockResolvedValue({ syncOn: true, blocked: '' })
+      const h = openChange()
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(h.controller.state.value().vaultKeyChangeOffered).toBe(true)
+      vaultApi.stageVaultKeyChange.mockResolvedValue(STAGED)
+      vaultApi.getVaultStatus.mockResolvedValue({})
+      h.controller.state.patch({ changeMasterPasswordStep: 'details', alsoChangeVaultKey: true, currentMasterPassword: 'fictional current password', currentRecoveryKit: KIT, newMasterPassword: NEW, confirmNewMasterPassword: NEW })
+      return h
+    }
+
+    it('shows the new kit first and changes nothing until it is confirmed', async () => {
+      const { controller } = await ticked()
+
+      await controller.saveChangedMasterPassword()
+
+      expect(vaultApi.stageVaultKeyChange).toHaveBeenCalledWith('fictional current password')
+      expect(controller.state.value().stagedRecoveryKit).toBe(STAGED)
+      expect(vaultApi.changeMasterPassword).not.toHaveBeenCalled()
+      expect(vaultApi.changeMasterPasswordBeforeKeyChange).not.toHaveBeenCalled()
+      await controller.confirmStagedRecoveryKit()
+      expect(vaultApi.changeMasterPasswordBeforeKeyChange).not.toHaveBeenCalled()
+    })
+
+    it('changes the password with the staged kit and then the vault key with the new password', async () => {
+      const { controller, feedback, modal } = await ticked()
+      vaultApi.changeMasterPasswordBeforeKeyChange.mockResolvedValue({ recoveryKit: STAGED, backupsRemaining: 0, keyChanged: false })
+      vaultApi.runStagedVaultKeyChange.mockResolvedValue(undefined)
+      await controller.saveChangedMasterPassword()
+      controller.state.patch({ stagedRecoveryConfirmed: true })
+
+      await controller.confirmStagedRecoveryKit()
+
+      expect(vaultApi.changeMasterPasswordBeforeKeyChange).toHaveBeenCalledWith('fictional current password', KIT, NEW)
+      expect(vaultApi.runStagedVaultKeyChange).toHaveBeenCalledWith(NEW)
+      expect(vaultApi.changeMasterPasswordBeforeKeyChange.mock.invocationCallOrder[0]).toBeLessThan(vaultApi.runStagedVaultKeyChange.mock.invocationCallOrder[0])
+      expect(controller.state.value().vaultKeyChange).toBe('changed')
+      expect(controller.state.value().newMasterPassword).toBe('')
+      controller.finishPasswordAndKeyChange()
+      expect(modal.state.value().active).toBeNull()
+      expect(feedback.state.value().notice?.title).toBe('Master password and vault key changed')
+      expect(vaultApi.dropStagedVaultKeyChange).not.toHaveBeenCalled()
+    })
+
+    it('keeps the new password for another try when the vault key change is refused', async () => {
+      const { controller, feedback } = await ticked()
+      vaultApi.changeMasterPasswordBeforeKeyChange.mockResolvedValue({ recoveryKit: STAGED, backupsRemaining: 0, keyChanged: false })
+      vaultApi.runStagedVaultKeyChange.mockRejectedValueOnce(new Error('Every device must have the newer key before the vault key can be changed.'))
+      await controller.saveChangedMasterPassword()
+      controller.state.patch({ stagedRecoveryConfirmed: true })
+      await controller.confirmStagedRecoveryKit()
+
+      expect(controller.state.value().vaultKeyChange).toBe('failed')
+      expect(controller.state.value().vaultKeyChangeError).toBe('Every device must have the newer key before the vault key can be changed.')
+      controller.cancelChangeMasterPassword()
+      expect(controller.state.value().passwordChangedBeforeKey).toBe(true)
+
+      vaultApi.runStagedVaultKeyChange.mockResolvedValueOnce(undefined)
+      await controller.retryVaultKeyChange()
+      expect(vaultApi.runStagedVaultKeyChange).toHaveBeenLastCalledWith(NEW)
+      expect(vaultApi.changeMasterPasswordBeforeKeyChange).toHaveBeenCalledTimes(1)
+      expect(controller.state.value().vaultKeyChange).toBe('changed')
+      expect(feedback.state.value().errorMessage).toBe('')
+    })
+
+    it('drops the staged key change when the window closes after a failed key change', async () => {
+      const { controller, feedback } = await ticked()
+      vaultApi.changeMasterPasswordBeforeKeyChange.mockResolvedValue({ recoveryKit: STAGED, backupsRemaining: 0, keyChanged: false })
+      vaultApi.runStagedVaultKeyChange.mockRejectedValue(new Error('Sesame could not reach the Sync server.'))
+      await controller.saveChangedMasterPassword()
+      controller.state.patch({ stagedRecoveryConfirmed: true })
+      await controller.confirmStagedRecoveryKit()
+
+      controller.finishPasswordAndKeyChange()
+
+      expect(vaultApi.dropStagedVaultKeyChange).toHaveBeenCalledTimes(1)
+      expect(feedback.state.value().notice?.title).toBe('Master password changed')
+      expect(controller.state.value().newMasterPassword).toBe('')
+    })
+
+    it('drops the staged key change and changes nothing when the kit step is cancelled', async () => {
+      const { controller } = await ticked()
+      await controller.saveChangedMasterPassword()
+
+      controller.cancelChangeMasterPassword()
+
+      expect(vaultApi.dropStagedVaultKeyChange).toHaveBeenCalledTimes(1)
+      expect(vaultApi.changeMasterPasswordBeforeKeyChange).not.toHaveBeenCalled()
+      expect(controller.state.value().stagedRecoveryKit).toBe('')
+    })
+
+    it('leaves the vault key alone when the password change is refused', async () => {
+      const { controller, feedback } = await ticked()
+      vaultApi.changeMasterPasswordBeforeKeyChange.mockRejectedValue(new Error('That recovery kit is not correct.'))
+      await controller.saveChangedMasterPassword()
+      controller.state.patch({ stagedRecoveryConfirmed: true })
+
+      await controller.confirmStagedRecoveryKit()
+
+      expect(vaultApi.runStagedVaultKeyChange).not.toHaveBeenCalled()
+      expect(controller.state.value().passwordChangedBeforeKey).toBe(false)
+      expect(feedback.state.value().errorMessage).toBe('That recovery kit is not correct.')
+    })
+
+    it('changes only the password when the box is not ticked or the key change is blocked', async () => {
+      const { controller } = await ticked()
+      vaultApi.changeMasterPassword.mockResolvedValue({ recoveryKit: 'FICTI-ONALN-EWKIT-AAAAA-BBBBB', backupsRemaining: 0, keyChanged: false })
+      controller.state.patch({ vaultKeyChangeBlocked: 'Sesame could not reach the Sync server, so it cannot change the vault key now.' })
+
+      await controller.saveChangedMasterPassword()
+
+      expect(vaultApi.stageVaultKeyChange).not.toHaveBeenCalled()
+      expect(vaultApi.changeMasterPassword).toHaveBeenCalledWith('fictional current password', KIT, NEW)
+    })
   })
 
   it('resets a forgotten password with the recovery kit alone', async () => {
