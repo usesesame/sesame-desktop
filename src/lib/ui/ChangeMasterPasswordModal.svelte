@@ -9,6 +9,7 @@
   export let confirmPassword = ''
   export let recoveryKit = ''
   export let backupsRemaining: number | null = null
+  export let keyChanged = true
   export let recoveryConfirmed = false
   export let errorMessage = ''
   export let working = false
@@ -46,7 +47,11 @@
   {#if showingRecoveryKit}
     <span class="confirm-icon"><Icon name="file-key" size={20} /></span>
     <h2 id="change-master-password-heading">Save this new kit</h2>
-    <p id="change-master-password-description">Your vault now uses a new encryption key. Your old recovery kit no longer opens it. Backups you exported or saved elsewhere still open with your old password. PIN and Windows Hello unlock were turned off and can be enabled again after you save this new kit.</p>
+    {#if keyChanged}
+      <p id="change-master-password-description">Your vault now uses a new encryption key. Your old recovery kit no longer opens it. Backups you exported or saved elsewhere still open with your old password. PIN and Windows Hello unlock were turned off and can be enabled again after you save this new kit.</p>
+    {:else}
+      <p id="change-master-password-description">Sync is on, so the vault kept its encryption key and your other devices can still open it. Your old password and recovery kit no longer open this vault, but copies saved before this change still open with them. To change the key itself, use Change vault key in Sync. PIN and Windows Hello unlock were turned off and can be enabled again after you save this new kit.</p>
+    {/if}
     {#if backupsRemaining === 0}
       <p class="backup-removal-note">Sesame removed its local backup copies in this vault folder.</p>
     {:else if backupsRemaining === null}

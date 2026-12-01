@@ -36,6 +36,7 @@
   export let issuedRecoveryConfirmed = false
   export let issuedBackupsPruned = false
   export let issuedBackupsRemaining: number | null = null
+  export let issuedKeyChanged = true
   export let onRequestRecoveryKit: () => void = () => {}
   export let onIssueRecoveryKit: () => void = () => {}
   export let onCancelRecoveryRequest: () => void = () => {}
@@ -253,7 +254,7 @@
   <PasswordPresenceModal intent={recoveryPresenceIntent} bind:presenceSecret={recoveryPresencePassword} bind:pruneBackups={recoveryPruneBackups} errorMessage={errorMessage} onConfirm={onConfirmRecoveryPresence} onCancel={onCancelRecoveryPresence} />
 {/if}
 {#if issuedRecoveryKit}
-  <IssuedRecoveryKitModal recoveryKit={issuedRecoveryKit} bind:confirmed={issuedRecoveryConfirmed} backupsPruned={issuedBackupsPruned} backupsRemaining={issuedBackupsRemaining} onDone={onFinishIssuedRecoveryKit} />
+  <IssuedRecoveryKitModal recoveryKit={issuedRecoveryKit} bind:confirmed={issuedRecoveryConfirmed} backupsPruned={issuedBackupsPruned} backupsRemaining={issuedBackupsRemaining} keyChanged={issuedKeyChanged} onDone={onFinishIssuedRecoveryKit} />
 {/if}
 {#if siteIconsPresenceRequired}
   <PasswordPresenceModal intent="enable-icons" bind:presenceSecret={siteIconsPresencePassword} errorMessage={errorMessage} onConfirm={onConfirmSiteIconsPresence} onCancel={onCancelSiteIconsPresence} />

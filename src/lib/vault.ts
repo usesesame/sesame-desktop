@@ -673,7 +673,7 @@ export async function unlockVault(request: MasterPasswordRequest, alreadyUnlocke
 }
 
 export async function changeMasterPassword(currentPassword: string | null, recoveryKit: string, newPassword: string): Promise<ChangeMasterPasswordResult> {
-  if (previewMode) return { recoveryKit: 'F9K4P-7XQ2M-T6V8C-H3R5W-J8L2N' }
+  if (previewMode) return { recoveryKit: 'F9K4P-7XQ2M-T6V8C-H3R5W-J8L2N', keyChanged: true }
   return invoke<ChangeMasterPasswordResult>('change_master_password', { request: { currentPassword, recoveryKit, newPassword } })
 }
 
@@ -696,7 +696,7 @@ export async function cancelRecoveryReplacement(): Promise<void> {
 }
 
 export async function completeRecoveryReplacement(masterPassword: string, pruneBackups: boolean): Promise<RecoveryReplacementResult> {
-  if (previewMode) return { recoveryKit: 'F9K4P-7XQ2M-T6V8C-H3R5W-J8L2N', backupsRemaining: pruneBackups ? 0 : undefined }
+  if (previewMode) return { recoveryKit: 'F9K4P-7XQ2M-T6V8C-H3R5W-J8L2N', backupsRemaining: pruneBackups ? 0 : undefined, keyChanged: true }
   return invoke<RecoveryReplacementResult>('complete_recovery_replacement', { masterPassword, pruneBackups })
 }
 

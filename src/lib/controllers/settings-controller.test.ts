@@ -218,6 +218,17 @@ describe('master password change', () => {
     expect(controller.state.value().newRecoveryKit).toBe('FICTI-ONALN-EWKIT-AAAAA-BBBBB')
   })
 
+  it('remembers when Sync kept the vault key through a password change', async () => {
+    const { controller } = openChange()
+    vaultApi.changeMasterPassword.mockResolvedValue({ recoveryKit: 'FICTI-ONALN-EWKIT-AAAAA-BBBBB', backupsRemaining: 0, keyChanged: false })
+    vaultApi.getVaultStatus.mockResolvedValue({})
+    controller.state.patch({ changeMasterPasswordStep: 'details', currentMasterPassword: 'fictional current password', currentRecoveryKit: KIT, newMasterPassword: 'fictional new password', confirmNewMasterPassword: 'fictional new password' })
+
+    await controller.saveChangedMasterPassword()
+
+    expect(controller.state.value().newKeyChanged).toBe(false)
+  })
+
   it('resets a forgotten password with the recovery kit alone', async () => {
     const { controller } = openChange()
     vaultApi.changeMasterPassword.mockResolvedValue({ recoveryKit: 'FICTI-ONALN-EWKIT-AAAAA-BBBBB', backupsRemaining: 0 })
@@ -304,6 +315,19 @@ describe('recovery kit replacement', () => {
     expect(vaultApi.completeRecoveryReplacement).toHaveBeenCalledWith('fictional master password', false)
     expect(controller.state.value().issuedBackupsPruned).toBe(false)
     expect(controller.state.value().recoveryPresencePassword).toBe('')
+  })
+
+  it('remembers when Sync kept the vault key through a recovery kit replacement', async () => {
+    const { controller } = harness()
+    vaultApi.grantPresence.mockResolvedValue(undefined)
+    vaultApi.getVaultStatus.mockResolvedValue({ exists: true, unlocked: true, preview: false, pinUnlockAvailable: false, helloUnlockAvailable: false, onboardingRequired: false })
+    vaultApi.completeRecoveryReplacement.mockResolvedValue({ recoveryKit: 'FICTI-ONALN-EWKIT-AAAAA-BBBBB', keyChanged: false })
+    controller.startRecoveryKitIssue()
+    controller.state.patch({ recoveryPresencePassword: 'fictional master password' })
+
+    await controller.confirmRecoveryPresence()
+
+    expect(controller.state.value().issuedKeyChanged).toBe(false)
   })
 
   it('asks the core to delete local backups when the box is checked and reports what remains', async () => {

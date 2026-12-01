@@ -698,7 +698,7 @@ fn change_password(state: &crate::vault::VaultState, path: &std::path::Path, to:
     super::unlock::change_master_password_in_state(
         state,
         &crate::release::ReleasePresence::default(),
-        &FakeEffects::new(path.to_path_buf()),
+        &FakeEffects::without_sync(path.to_path_buf()),
         crate::vault::ChangeMasterPasswordRequest {
             current_password: Some(MASTER_PASSWORD.to_string()),
             recovery_kit: None,

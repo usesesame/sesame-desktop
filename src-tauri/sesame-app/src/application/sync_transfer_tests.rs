@@ -3483,6 +3483,43 @@ mod adoption_and_publish_tests {
         );
     }
 
+    #[test]
+    fn a_master_password_change_on_one_device_leaves_the_vault_readable_on_the_other() {
+        use crate::sync::coordinator::Outcome;
+
+        let devices = two_synced_devices();
+        let data_dir = devices
+            .laptop_store
+            .state_path()
+            .parent()
+            .expect("data folder")
+            .to_path_buf();
+        let effects = FakeEffects::new(devices.laptop.path().to_path_buf()).syncing(data_dir);
+
+        let changed = crate::application::unlock::change_master_password_in_state(
+            &devices.laptop.state,
+            &crate::release::ReleasePresence::default(),
+            &effects,
+            crate::vault::ChangeMasterPasswordRequest {
+                current_password: Some(PASSWORD.to_string()),
+                recovery_kit: Some(devices.laptop.recovery_kit.clone()),
+                new_password: "fictional new master password 4471".to_string(),
+            },
+        )
+        .expect("changed");
+        assert!(!changed.key_changed);
+        devices.laptop.seed(|payload| {
+            payload.vault_name = "Fictional vault renamed after the change".into();
+        });
+
+        assert_eq!(devices.run(true), Ok(Outcome::Uploaded { revision: 2 }));
+        assert_eq!(devices.run(false), Ok(Outcome::Downloaded { revision: 2 }));
+        assert_eq!(
+            vault_name_of(&devices.desktop),
+            "Fictional vault renamed after the change"
+        );
+    }
+
     include!("sync_format_upgrade_tests.rs");
 }
 

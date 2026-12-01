@@ -130,6 +130,7 @@ export function createSettingsController({ stores, feedback, modal, presence, on
     issuedRecoveryKit: '',
     issuedBackupsPruned: false,
     issuedBackupsRemaining: null as number | null,
+    issuedKeyChanged: true,
     issuedRecoveryConfirmed: false,
     changeMasterPasswordStep: 'verify' as 'verify' | 'details',
     currentMasterPassword: '',
@@ -138,6 +139,7 @@ export function createSettingsController({ stores, feedback, modal, presence, on
     confirmNewMasterPassword: '',
     newRecoveryKit: '',
     newBackupsRemaining: null as number | null,
+    newKeyChanged: true,
     newRecoveryConfirmed: false,
     changingMasterPassword: false,
   })
@@ -253,7 +255,7 @@ export function createSettingsController({ stores, feedback, modal, presence, on
   function clearMasterPasswordState() {
     state.patch({
       changeMasterPasswordOpen: false, changeMasterPasswordStep: 'verify', currentMasterPassword: '', currentRecoveryKit: '', newMasterPassword: '',
-      confirmNewMasterPassword: '', newRecoveryKit: '', newBackupsRemaining: null, newRecoveryConfirmed: false, changingMasterPassword: false,
+      confirmNewMasterPassword: '', newRecoveryKit: '', newBackupsRemaining: null, newKeyChanged: true, newRecoveryConfirmed: false, changingMasterPassword: false,
     })
   }
 
@@ -650,7 +652,7 @@ export function createSettingsController({ stores, feedback, modal, presence, on
       try {
         const result = await changeMasterPassword(current.currentMasterPassword || null, current.currentRecoveryKit.trim().toUpperCase(), current.newMasterPassword)
         vault.patch({ status: await getVaultStatus() })
-        state.patch({ currentMasterPassword: '', currentRecoveryKit: '', newMasterPassword: '', confirmNewMasterPassword: '', newRecoveryKit: result.recoveryKit, newBackupsRemaining: result.backupsRemaining ?? null, recoveryReplacement: null })
+        state.patch({ currentMasterPassword: '', currentRecoveryKit: '', newMasterPassword: '', confirmNewMasterPassword: '', newRecoveryKit: result.recoveryKit, newBackupsRemaining: result.backupsRemaining ?? null, newKeyChanged: result.keyChanged !== false, recoveryReplacement: null })
       } catch (error) {
         feedback.setError(error)
       } finally {
@@ -702,7 +704,7 @@ export function createSettingsController({ stores, feedback, modal, presence, on
           const result = await completeRecoveryReplacement(current.recoveryPresencePassword, current.recoveryPruneBackups)
           state.patch({
             issuedRecoveryKit: result.recoveryKit, issuedRecoveryConfirmed: false, issuedBackupsPruned: current.recoveryPruneBackups,
-            issuedBackupsRemaining: result.backupsRemaining ?? null, recoveryReplacement: { ready: false, timeConfirmed: true },
+            issuedBackupsRemaining: result.backupsRemaining ?? null, issuedKeyChanged: result.keyChanged !== false, recoveryReplacement: { ready: false, timeConfirmed: true },
             recoveryPresenceIntent: null, recoveryPresencePassword: '', recoveryPruneBackups: false,
           })
           try {

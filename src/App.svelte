@@ -944,6 +944,7 @@
         bind:issuedRecoveryConfirmed={$settingsState.issuedRecoveryConfirmed}
         issuedBackupsPruned={$settingsState.issuedBackupsPruned}
         issuedBackupsRemaining={$settingsState.issuedBackupsRemaining}
+        issuedKeyChanged={$settingsState.issuedKeyChanged}
         onRequestRecoveryKit={settingsController.startRecoveryKitRequest}
         onIssueRecoveryKit={settingsController.startRecoveryKitIssue}
         onCancelRecoveryRequest={() => void settingsController.cancelRecoveryKitRequest()}
@@ -1063,6 +1064,7 @@
         bind:confirmPassword={$settingsState.confirmNewMasterPassword}
         bind:recoveryKit={$settingsState.newRecoveryKit}
         backupsRemaining={$settingsState.newBackupsRemaining}
+        keyChanged={$settingsState.newKeyChanged}
         bind:recoveryConfirmed={$settingsState.newRecoveryConfirmed}
         errorMessage={$feedbackState.errorMessage}
         working={$settingsState.changingMasterPassword}

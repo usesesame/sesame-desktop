@@ -1027,7 +1027,7 @@ fn a_master_password_change_keeps_every_notice() {
         session.recovery_kdf = None;
         crate::vault::storage::persist_session(session).expect("persisted");
     }
-    let effects = FakeEffects::new(vault.path().to_path_buf());
+    let effects = FakeEffects::without_sync(vault.path().to_path_buf());
 
     super::unlock::change_master_password_in_state(
         &vault.state,
@@ -1256,7 +1256,7 @@ fn without_recovery_wrap(vault: &TestVault) {
 }
 
 fn change_master_password(vault: &TestVault) -> crate::vault::VaultResult<()> {
-    let effects = FakeEffects::new(vault.path().to_path_buf());
+    let effects = FakeEffects::without_sync(vault.path().to_path_buf());
     super::unlock::change_master_password_in_state(
         &vault.state,
         &crate::release::ReleasePresence::default(),

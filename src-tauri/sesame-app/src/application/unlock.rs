@@ -317,7 +317,17 @@ const REMOVE_PIN_LOCKED: &str = "Unlock your vault before removing the PIN.";
 pub const PIN_REMOVAL_WAITS_FOR_KIT_REQUEST: &str =
     "Finish or cancel the new recovery kit request before removing the PIN, because removing it changes the vault key.";
 
-fn sync_set_up(effects: &dyn DesktopEffects) -> bool {
+pub(super) fn vault_key_choice(
+    effects: &dyn DesktopEffects,
+) -> crate::vault::storage::VaultKeyChoice {
+    if sync_set_up(effects) {
+        crate::vault::storage::VaultKeyChoice::Keep
+    } else {
+        crate::vault::storage::VaultKeyChoice::Replace
+    }
+}
+
+pub(super) fn sync_set_up(effects: &dyn DesktopEffects) -> bool {
     effects
         .sync_store()
         .is_none_or(|store| store.state_path().exists() || store.identity_path().exists())
@@ -581,6 +591,7 @@ pub fn change_master_password_in_state(
     request: ChangeMasterPasswordRequest,
 ) -> VaultResult<ChangeMasterPasswordResult> {
     const LOCKED: &str = "Unlock your vault before changing its master password.";
+    let choice = vault_key_choice(effects);
     let current_password = request.current_password.map(Zeroizing::new);
     let recovery_kit = request.recovery_kit.map(Zeroizing::new);
     let new_password = Zeroizing::new(request.new_password);
@@ -619,13 +630,17 @@ pub fn change_master_password_in_state(
         .lock()
         .map_err(|_| "Sesame could not read the unlocked vault session.".to_string())?;
     let session = session.as_mut().ok_or(LOCKED)?;
-    let rotation = commit_master_password_rotation(session, &proofs, &wraps)?;
+    if choice != vault_key_choice(effects) {
+        return Err(VAULT_CHANGED_DURING_CHECK.into());
+    }
+    let rotation = commit_master_password_rotation(session, &proofs, &wraps, choice)?;
     retire_unlock_methods_after_key_rotation(state, effects);
     crate::application::release_record::open_release_record(state, session);
     effects.report_key_page_fallback(session);
     Ok(ChangeMasterPasswordResult {
         recovery_kit: rotation.recovery_kit,
         backups_remaining: rotation.backups_remaining,
+        key_changed: rotation.key_changed,
     })
 }
 
