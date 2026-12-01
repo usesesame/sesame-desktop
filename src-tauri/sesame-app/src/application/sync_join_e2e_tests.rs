@@ -436,3 +436,77 @@ fn a_join_cut_after_activation_finishes_from_the_journal_through_the_real_servic
     world.assert_joined(&joined);
     assert_eq!(world.activations(), 1, "no second activation");
 }
+
+#[test]
+#[ignore = "needs a fresh Go test server named by SESAME_SYNC_E2E_URL and SESAME_SYNC_E2E_KEY"]
+fn a_device_with_older_keys_resets_sync_through_the_real_service_and_sets_it_up_again() {
+    use crate::application::sync::{create_vault_in_state, reset_vault_in_state};
+    use crate::sync::identity::IdentityFiles;
+
+    let upstream = std::env::var("SESAME_SYNC_E2E_URL").expect("url");
+    let instance = std::env::var("SESAME_SYNC_E2E_KEY").expect("key");
+    let client = || SyncClient::for_tests(&upstream, "fictional-laptop", &instance);
+    let directory = std::env::temp_dir().join(format!("sesame-e2e-reset-{}", random_id()));
+    std::fs::create_dir_all(&directory).expect("directory");
+    let store = SyncStore::new(directory.clone());
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    crate::test_support::keep_older_keys_as_written();
+
+    block_on(create_vault_in_state(
+        &vault.state,
+        &store,
+        &client(),
+        "Fictional laptop",
+    ))
+    .expect("created");
+    let first_device = store.this_identity(&vault.state).expect("keys");
+    assert!(
+        block_on(client().state()).is_ok(),
+        "the service has the vault"
+    );
+
+    first_device
+        .save(&store.identity_path())
+        .expect("the same keys in the older format");
+    assert!(store.older_keys());
+    assert_eq!(
+        store.this_identity(&vault.state).err().as_deref(),
+        Some(crate::sync::identity::OLDER_KEYS)
+    );
+
+    assert!(block_on(reset_vault_in_state(
+        &vault.state,
+        &store,
+        "fictional wrong password",
+        || std::future::ready(Ok(client())),
+    ))
+    .is_err());
+    assert!(
+        block_on(client().state()).is_ok(),
+        "a wrong password deletes nothing"
+    );
+
+    block_on(reset_vault_in_state(&vault.state, &store, PASSWORD, || {
+        std::future::ready(Ok(client()))
+    }))
+    .expect("reset");
+
+    assert!(matches!(
+        block_on(client().state()),
+        Err(SyncError::NotFound)
+    ));
+    assert!(!store.identity_present());
+    assert!(store.load_state().expect("state").is_none());
+
+    block_on(create_vault_in_state(
+        &vault.state,
+        &store,
+        &client(),
+        "Fictional laptop",
+    ))
+    .expect("set up again");
+    let second_device = store.this_identity(&vault.state).expect("new keys");
+    assert_ne!(second_device.device_id, first_device.device_id);
+    assert!(second_device.pinned_list().is_some());
+    let _ = std::fs::remove_dir_all(&directory);
+}

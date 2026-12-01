@@ -85,12 +85,13 @@ test('turning Sync off on a removed device asks for the master password and send
 test('a device with older Sync keys is asked for the master password before the synced copy is deleted', async () => {
   core.invoke.mockImplementation(async (command: string) => {
     if (command === 'sync_status') return { ...status, state: 'older_keys' }
-    if (command === 'sync_coordinator_status') return idle
+    if (command === 'sync_coordinator_status') return { ...idle, phase: 'halted', halt: 'set_up_again' }
     if (command === 'sync_reset_vault') return null
     throw new Error(`unexpected ${command}`)
   })
   render(SyncPanel)
   await fireEvent.click(await screen.findByRole('button', { name: 'Set Sync up again' }))
+  expect(screen.getByRole('status').textContent).toBe('This device made its Sync keys with an older Sesame, and this version cannot use them.')
   expect(screen.getByText(/This deletes the synced copy of your vault on the server/)).toBeTruthy()
   expect(core.invoke.mock.calls.some((call) => call[0] === 'sync_reset_vault')).toBe(false)
   const confirm = screen.getByRole('button', { name: 'Delete the synced copy and start again' }) as HTMLButtonElement
