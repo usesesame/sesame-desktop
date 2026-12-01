@@ -1568,9 +1568,9 @@ export async function getServiceConnectionStatus(): Promise<ServiceConnectionSta
   return invoke<ServiceConnectionStatus>('get_service_connection_status')
 }
 
-export async function linkDesktopService(code: string): Promise<ServiceConnectionStatus> {
+export async function linkDesktopService(code: string, masterPassword: string): Promise<ServiceConnectionStatus> {
   if (previewMode) throw new Error('Account linking is available in the installed desktop app, not preview mode.')
-  return invoke<ServiceConnectionStatus>('link_desktop_service', { code })
+  return invoke<ServiceConnectionStatus>('link_desktop_service', { code, masterPassword })
 }
 
 export async function inspectCustomServer(input: string): Promise<ServerInspection> {
@@ -1578,14 +1578,14 @@ export async function inspectCustomServer(input: string): Promise<ServerInspecti
   return invoke<ServerInspection>('inspect_custom_server', { input })
 }
 
-export async function linkCustomServer(input: string, code: string, confirmedFingerprint: string): Promise<ServiceConnectionStatus> {
+export async function linkCustomServer(input: string, code: string, confirmedFingerprint: string, masterPassword: string): Promise<ServiceConnectionStatus> {
   if (previewMode) throw new Error('Pairing with your own server is available in the installed desktop app, not preview mode.')
-  return invoke<ServiceConnectionStatus>('link_custom_server', { input, code, confirmedFingerprint })
+  return invoke<ServiceConnectionStatus>('link_custom_server', { input, code, confirmedFingerprint, masterPassword })
 }
 
-export async function disconnectService(): Promise<DisconnectOutcome> {
+export async function disconnectService(masterPassword: string): Promise<DisconnectOutcome> {
   if (previewMode) return { revokedOnServer: true }
-  return invoke<DisconnectOutcome>('disconnect_service')
+  return invoke<DisconnectOutcome>('disconnect_service', { masterPassword })
 }
 
 export async function checkDesktopUpdate(): Promise<import('./types').DesktopUpdateStatus> {

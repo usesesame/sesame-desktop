@@ -2201,3 +2201,19 @@ test('every Sync command that signs checks the unlocked session before it connec
   const lifecycle = read('src-tauri', 'sesame-app', 'src', 'application', 'lifecycle.rs')
   assert.match(lifecycle, /seal_device_files_for\(&unlocked\)/, 'an unlock no longer seals older device files')
 })
+
+test('linking and disconnecting an account check the master password before anything else', () => {
+  const account = read('src-tauri', 'src', 'adapters', 'network', 'account_api.rs')
+  for (const name of ['link_desktop_service', 'link_custom_server', 'disconnect_service']) {
+    const start = account.indexOf(`pub async fn ${name}(`)
+    assert.ok(start > -1, `${name} is missing`)
+    assert.match(account.slice(start, account.indexOf('{', start)), /master_password: String/, `${name} takes no master password`)
+    const body = braceBody(account, start)
+    const gate = body.indexOf('require_master_password_in_state(')
+    assert.ok(gate > -1, `${name} does not check the master password`)
+    for (const later of ['.await', 'read_service_connection(', 'remove_service_connection(', 'parse_custom_input(', 'validated_link_code(']) {
+      const at = body.indexOf(later)
+      assert.ok(at < 0 || gate < at, `${name} reaches ${later} before the master password is checked`)
+    }
+  }
+})

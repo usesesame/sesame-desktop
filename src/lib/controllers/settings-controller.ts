@@ -764,17 +764,17 @@ export function createSettingsController({ stores, feedback, modal, presence, on
         state.patch({ browserIntegrationWorking: false })
       }
     },
-    async connectService(code: string) {
-      state.patch({ serviceWorking: true })
+    connectService(code: string) {
       feedback.clearError()
-      try {
-        state.patch({ serviceConnection: await linkDesktopService(code) })
-        feedback.showNotice('Desktop connected', 'This desktop is linked to your Sesame account. Sync is still unavailable.')
-      } catch (error) {
-        feedback.setError(error)
-      } finally {
-        state.patch({ serviceWorking: false })
-      }
+      presence.askForPassword('link-account', async (masterPassword) => {
+        state.patch({ serviceWorking: true })
+        try {
+          state.patch({ serviceConnection: await linkDesktopService(code, masterPassword) })
+          feedback.showNotice('Desktop connected', 'This desktop is linked to your Sesame account. Sync is still unavailable.')
+        } finally {
+          state.patch({ serviceWorking: false })
+        }
+      })
     },
     async inspectServer(input: string): Promise<ServerInspection | null> {
       state.patch({ serviceWorking: true })
@@ -788,37 +788,38 @@ export function createSettingsController({ stores, feedback, modal, presence, on
         state.patch({ serviceWorking: false })
       }
     },
-    async connectServer(input: string, code: string, fingerprint: string): Promise<boolean> {
-      state.patch({ serviceWorking: true })
+    connectServer(input: string, code: string, fingerprint: string): Promise<boolean> {
       feedback.clearError()
-      try {
-        state.patch({ serviceConnection: await linkCustomServer(input, code, fingerprint) })
-        feedback.showNotice('Server connected', 'This desktop is paired with your server. Sync is still unavailable.')
-        return true
-      } catch (error) {
-        feedback.setError(error)
-        return false
-      } finally {
-        state.patch({ serviceWorking: false })
-      }
+      return new Promise<boolean>((resolve) => {
+        presence.askForPassword('link-server', async (masterPassword) => {
+          state.patch({ serviceWorking: true })
+          try {
+            state.patch({ serviceConnection: await linkCustomServer(input, code, fingerprint, masterPassword) })
+            feedback.showNotice('Server connected', 'This desktop is paired with your server. Sync is still unavailable.')
+            resolve(true)
+          } finally {
+            state.patch({ serviceWorking: false })
+          }
+        })
+      })
     },
-    async unlinkService() {
-      state.patch({ serviceWorking: true })
+    unlinkService() {
       feedback.clearError()
-      try {
-        const ownServer = Boolean(state.value().serviceConnection.serverAddress)
-        const outcome = await disconnectService()
-        state.patch({ serviceConnection: emptyService })
-        if (outcome?.revokedOnServer === false) {
-          feedback.setErrorMessage(`This desktop was disconnected, but Sesame could not tell the server, so the device may still be linked on the server. ${ownServer ? 'Revoke it in the server console.' : 'Revoke it in your Sesame account.'}`)
-        } else {
-          feedback.showNotice('Desktop disconnected', 'The account connection was removed from this device. Your vault is unchanged.')
+      presence.askForPassword('disconnect-service', async (masterPassword) => {
+        state.patch({ serviceWorking: true })
+        try {
+          const ownServer = Boolean(state.value().serviceConnection.serverAddress)
+          const outcome = await disconnectService(masterPassword)
+          state.patch({ serviceConnection: emptyService })
+          if (outcome?.revokedOnServer === false) {
+            feedback.setErrorMessage(`This desktop was disconnected, but Sesame could not tell the server, so the device may still be linked on the server. ${ownServer ? 'Revoke it in the server console.' : 'Revoke it in your Sesame account.'}`)
+          } else {
+            feedback.showNotice('Desktop disconnected', 'The account connection was removed from this device. Your vault is unchanged.')
+          }
+        } finally {
+          state.patch({ serviceWorking: false })
         }
-      } catch (error) {
-        feedback.setError(error)
-      } finally {
-        state.patch({ serviceWorking: false })
-      }
+      })
     },
     async exportLocalDiagnostics() {
       state.patch({ diagnosticWorking: true })

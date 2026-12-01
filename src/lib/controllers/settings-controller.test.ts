@@ -87,6 +87,14 @@ beforeEach(() => {
   vaultApi.setQuickAccessShortcut.mockResolvedValue(undefined)
 })
 
+const PASSWORD = 'fictional master password'
+
+async function typePassword(presence: ReturnType<typeof createPresenceController>) {
+  expect(presence.state.value().open).toBe(true)
+  presence.state.patch({ secret: PASSWORD })
+  await presence.confirm()
+}
+
 describe('website icon opt-in presence', () => {
   it('asks for the master password when an enable is refused', async () => {
     const { stores, controller, feedback } = harness()
@@ -514,25 +522,30 @@ describe('own server pairing', () => {
   })
 
   it('sends the confirmed fingerprint with the pairing and stores the result', async () => {
-    const { controller, feedback } = harness()
+    const { controller, feedback, presence } = harness()
     vaultApi.linkCustomServer.mockResolvedValue(CONNECTED)
 
-    const paired = await controller.connectServer('https://sesame.example.test/pair#code=x', '', INSPECTION.fingerprint)
+    const pairing = controller.connectServer('https://sesame.example.test/pair#code=x', '', INSPECTION.fingerprint)
+    expect(presence.state.value().intent).toBe('link-server')
+    expect(vaultApi.linkCustomServer).not.toHaveBeenCalled()
+    await typePassword(presence)
 
-    expect(paired).toBe(true)
-    expect(vaultApi.linkCustomServer).toHaveBeenCalledWith('https://sesame.example.test/pair#code=x', '', INSPECTION.fingerprint)
+    expect(await pairing).toBe(true)
+    expect(vaultApi.linkCustomServer).toHaveBeenCalledWith('https://sesame.example.test/pair#code=x', '', INSPECTION.fingerprint, PASSWORD)
     expect(controller.state.value().serviceConnection).toEqual(CONNECTED)
     expect(feedback.state.value().notice?.title).toBe('Server connected')
   })
 
-  it('keeps the disconnected state when the pairing is refused', async () => {
-    const { controller, feedback } = harness()
+  it('keeps the disconnected state and says why in the prompt when the pairing is refused', async () => {
+    const { controller, feedback, presence } = harness()
     vaultApi.linkCustomServer.mockRejectedValue(new Error('That desktop code is invalid, expired, or has already been used.'))
 
-    expect(await controller.connectServer('https://sesame.example.test', 'x', INSPECTION.fingerprint)).toBe(false)
+    void controller.connectServer('https://sesame.example.test', 'x', INSPECTION.fingerprint)
+    await typePassword(presence)
 
     expect(controller.state.value().serviceConnection).toEqual(EMPTY_SERVICE)
-    expect(feedback.state.value().errorMessage).toBe('That desktop code is invalid, expired, or has already been used.')
+    expect(presence.state.value().open).toBe(true)
+    expect(presence.state.value().error).toBe('That desktop code is invalid, expired, or has already been used.')
     expect(feedback.state.value().notice).toBeNull()
     expect(controller.state.value().serviceWorking).toBe(false)
   })
@@ -553,12 +566,16 @@ describe('disconnecting', () => {
   const OWN: ServiceConnectionStatus = { ...CONNECTED, serverAddress: 'https://sesame.example.test', serverFingerprint: 'a'.repeat(64) }
 
   it('says the device is gone from the server when the revocation was sent', async () => {
-    const { controller, feedback } = harness()
+    const { controller, feedback, presence } = harness()
     controller.state.patch({ serviceConnection: OWN })
     vaultApi.disconnectService.mockResolvedValue({ revokedOnServer: true })
 
-    await controller.unlinkService()
+    controller.unlinkService()
+    expect(presence.state.value().intent).toBe('disconnect-service')
+    expect(vaultApi.disconnectService).not.toHaveBeenCalled()
+    await typePassword(presence)
 
+    expect(vaultApi.disconnectService).toHaveBeenCalledWith(PASSWORD)
     expect(controller.state.value().serviceConnection).toEqual(EMPTY_SERVICE)
     expect(feedback.state.value().notice?.title).toBe('Desktop disconnected')
     expect(feedback.state.value().notice?.message).not.toMatch(/still be linked/)
@@ -566,11 +583,12 @@ describe('disconnecting', () => {
   })
 
   it('warns that an own server may still list the device when the revocation was not sent', async () => {
-    const { controller, feedback } = harness()
+    const { controller, feedback, presence } = harness()
     controller.state.patch({ serviceConnection: OWN })
     vaultApi.disconnectService.mockResolvedValue({ revokedOnServer: false })
 
-    await controller.unlinkService()
+    controller.unlinkService()
+    await typePassword(presence)
 
     expect(controller.state.value().serviceConnection).toEqual(EMPTY_SERVICE)
     expect(feedback.state.value().errorMessage).toMatch(/may still be linked on the server/)
@@ -578,11 +596,12 @@ describe('disconnecting', () => {
   })
 
   it('points an account link at the account when the revocation was not sent', async () => {
-    const { controller, feedback } = harness()
+    const { controller, feedback, presence } = harness()
     controller.state.patch({ serviceConnection: CONNECTED })
     vaultApi.disconnectService.mockResolvedValue({ revokedOnServer: false })
 
-    await controller.unlinkService()
+    controller.unlinkService()
+    await typePassword(presence)
 
     expect(feedback.state.value().errorMessage).toMatch(/may still be linked on the server/)
     expect(feedback.state.value().errorMessage).toMatch(/account/)
@@ -590,14 +609,15 @@ describe('disconnecting', () => {
   })
 
   it('keeps the connection on screen when the local removal fails', async () => {
-    const { controller, feedback } = harness()
+    const { controller, presence } = harness()
     controller.state.patch({ serviceConnection: OWN })
     vaultApi.disconnectService.mockRejectedValue(new Error('Sesame could not remove the desktop account connection.'))
 
-    await controller.unlinkService()
+    controller.unlinkService()
+    await typePassword(presence)
 
     expect(controller.state.value().serviceConnection).toEqual(OWN)
-    expect(feedback.state.value().errorMessage).toBe('Sesame could not remove the desktop account connection.')
+    expect(presence.state.value().error).toBe('Sesame could not remove the desktop account connection.')
   })
 })
 
@@ -910,5 +930,24 @@ describe('unlock method changes ask for the master password', () => {
     expect(stores.vault.value().status.helloUnlockAvailable).toBe(true)
     expect(controller.state.value().helloWorking).toBe(false)
     expect(feedback.state.value().notice).toMatchObject({ title: 'Windows Hello unlock enabled' })
+  })
+})
+
+describe('linking an account', () => {
+  const CONNECTED: ServiceConnectionStatus = { state: 'connected', connected: true, online: true, deviceName: 'Linux desktop', syncAvailable: false, browserHelperAvailable: false }
+
+  it('asks for the master password before it sends the code', async () => {
+    const { controller, feedback, presence } = harness()
+    vaultApi.linkDesktopService.mockResolvedValue(CONNECTED)
+
+    controller.connectService('fictional-code')
+    expect(presence.state.value().intent).toBe('link-account')
+    expect(vaultApi.linkDesktopService).not.toHaveBeenCalled()
+    await typePassword(presence)
+
+    expect(vaultApi.linkDesktopService).toHaveBeenCalledWith('fictional-code', PASSWORD)
+    expect(controller.state.value().serviceConnection).toEqual(CONNECTED)
+    expect(feedback.state.value().notice?.title).toBe('Desktop connected')
+    expect(controller.state.value().serviceWorking).toBe(false)
   })
 })

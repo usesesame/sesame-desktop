@@ -226,8 +226,16 @@ pub(crate) async fn redeem_official_link(
 #[tauri::command]
 pub async fn link_desktop_service(
     app: AppHandle,
+    vault: tauri::State<'_, crate::vault::VaultState>,
     code: String,
+    master_password: String,
 ) -> VaultResult<ServiceConnectionStatus> {
+    let master_password = zeroize::Zeroizing::new(master_password);
+    crate::application::sync::require_master_password_in_state(
+        &vault,
+        &master_password,
+        crate::application::sync::UNLOCK_FOR_ACCOUNT_LINK,
+    )?;
     let code = validated_link_code(&code)?;
     require_desktop_linking(APP_VERSION).await?;
     let api_base_url = service_api_base_url()?;
@@ -316,10 +324,18 @@ pub(crate) async fn pair_with_server(
 #[tauri::command]
 pub async fn link_custom_server(
     app: AppHandle,
+    vault: tauri::State<'_, crate::vault::VaultState>,
     input: String,
     code: String,
     confirmed_fingerprint: String,
+    master_password: String,
 ) -> VaultResult<ServiceConnectionStatus> {
+    let master_password = zeroize::Zeroizing::new(master_password);
+    crate::application::sync::require_master_password_in_state(
+        &vault,
+        &master_password,
+        crate::application::sync::UNLOCK_FOR_ACCOUNT_LINK,
+    )?;
     let parsed = parse_custom_input(&input)?;
     crate::application::sync::require_no_service_connection(read_service_connection(&app).is_ok())?;
     let client = client_for_base(parsed.address.as_str())?;
@@ -497,7 +513,17 @@ pub(crate) async fn revoke_on_server(target: &ServiceTarget, token: &str) -> boo
 }
 
 #[tauri::command]
-pub async fn disconnect_service(app: AppHandle) -> VaultResult<DisconnectOutcome> {
+pub async fn disconnect_service(
+    app: AppHandle,
+    vault: tauri::State<'_, crate::vault::VaultState>,
+    master_password: String,
+) -> VaultResult<DisconnectOutcome> {
+    let master_password = zeroize::Zeroizing::new(master_password);
+    crate::application::sync::require_master_password_in_state(
+        &vault,
+        &master_password,
+        crate::application::sync::UNLOCK_FOR_ACCOUNT_LINK,
+    )?;
     let connection = match read_service_connection(&app) {
         Ok(connection) => connection,
         Err(_) => {

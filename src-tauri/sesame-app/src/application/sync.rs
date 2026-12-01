@@ -270,6 +270,7 @@ impl SyncStore {
 }
 
 pub const UNLOCK_FOR_SYNC: &str = "Unlock Sesame before using Sync.";
+pub const UNLOCK_FOR_ACCOUNT_LINK: &str = "Unlock Sesame before changing the account connection.";
 pub const BUSY_PREFIX: &str = "sync_busy:";
 pub const FORK_PREFIX: &str = "sync_fork:";
 pub const HISTORY_NOT_KEPT: &str = "Sesame could not check the changes this device missed, because the service no longer has the history after the version on this device. This is expected after a long time away. Turn Sync off here, remove this device from another one and join again with a code.";
