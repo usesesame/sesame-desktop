@@ -50,3 +50,15 @@ test('the recovery copy note says when copies are saved and how many are kept', 
     'Sesame saves a copy of this vault on this device before Sync replaces it and before you restore a copy. It keeps up to 12 copies and removes the oldest first.',
   )
 })
+
+test('a server error and checks that do not verify each get their own line and no alarm', async () => {
+  core.invoke.mockImplementation(async (command: string) => {
+    if (command === 'sync_status') return { ...status, refreshError: 'sync_busy:30:Sesame Sync is busy right now.', invalidCheckpoints: 1 }
+    if (command === 'sync_coordinator_status') return idle
+    throw new Error(`unexpected ${command}`)
+  })
+  render(SyncPanel)
+  await waitFor(() => expect(screen.getByText('Sesame Sync is busy right now.')).toBeTruthy())
+  expect(screen.getByText('The service sent a check from another device that does not verify, so Sesame ignored it.')).toBeTruthy()
+  expect(screen.queryByRole('alert')).toBeNull()
+})

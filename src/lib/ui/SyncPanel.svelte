@@ -6,7 +6,7 @@
   import SyncJoinModal from './SyncJoinModal.svelte'
   import SyncConflictModal from './SyncConflictModal.svelte'
   import { syncController as syncPanel } from '../sync'
-  import { describeCoordinatorState, describeFloorCheck } from '../controllers/sync-controller'
+  import { describeCoordinatorState, describeFloorCheck, describeInvalidCheckpoints } from '../controllers/sync-controller'
 
   onMount(() => {
     void syncPanel.refresh()
@@ -112,6 +112,12 @@
           <p class="sync-alarm" role="alert">
             {$syncPanel.alarm} Sync is paused and nothing was changed on this device.
           </p>
+        {/if}
+        {#if $syncPanel.refreshError}
+          <p class="sync-note">{$syncPanel.refreshError}</p>
+        {/if}
+        {#if $syncPanel.invalidCheckpoints > 0}
+          <p class="sync-note">{describeInvalidCheckpoints($syncPanel.invalidCheckpoints)}</p>
         {/if}
         {#if $syncPanel.loadError}
           <p class="sync-note">{$syncPanel.loadError}</p>

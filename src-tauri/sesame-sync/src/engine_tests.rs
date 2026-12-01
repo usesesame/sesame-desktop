@@ -223,6 +223,48 @@ fn every_way_the_server_can_lie_about_history_is_refused() {
 }
 
 #[test]
+fn a_device_behind_the_kept_history_is_told_so_and_never_shown_a_fork() {
+    let world = world();
+    let first = header_by(&world, &world.laptop, None, 1);
+    let second = header_by(&world, &world.desktop, Some(&first), 2);
+    let third = header_by(&world, &world.laptop, Some(&second), 3);
+    let mut state = state_for(&world, &world.laptop);
+    state.head = Some(first.clone());
+
+    let kept = vec![served(&world, &third)];
+    let error = verify_server_view(&state, &instance_key(&world), &view(&kept, 3)).unwrap_err();
+    assert_eq!(error.kind, ProofKind::HistoryNotKept);
+    assert!(!error.to_string().contains("disagree"), "{error}");
+}
+
+#[test]
+fn a_gap_is_only_a_missing_range_and_anything_else_is_still_a_fork() {
+    let world = world();
+    let first = header_by(&world, &world.laptop, None, 1);
+    let second = header_by(&world, &world.desktop, Some(&first), 2);
+    let third = header_by(&world, &world.laptop, Some(&second), 3);
+    let forked_first = header_by(&world, &world.desktop, None, 8);
+    let unlinked_second = header_by(&world, &world.desktop, Some(&forked_first), 9);
+    let mut state = state_for(&world, &world.laptop);
+    state.head = Some(first.clone());
+    let key = instance_key(&world);
+
+    let unlinked = vec![served(&world, &unlinked_second)];
+    let error = verify_server_view(&state, &key, &view(&unlinked, 2)).unwrap_err();
+    assert_eq!(error.kind, ProofKind::History, "the next header must link");
+
+    let mut forged = third.clone();
+    forged.signature = URL_SAFE_NO_PAD.encode([7u8; 64]);
+    let forged = vec![served(&world, &forged)];
+    let error = verify_server_view(&state, &key, &view(&forged, 3)).unwrap_err();
+    assert_ne!(
+        error.kind,
+        ProofKind::HistoryNotKept,
+        "a header past a gap must verify before the gap is believed"
+    );
+}
+
+#[test]
 fn receipts_must_verify_under_the_pinned_instance_key() {
     let world = world();
     let first = header_by(&world, &world.laptop, None, 1);
@@ -630,6 +672,15 @@ mod peers {
         checkpoints: &[ServedCheckpoint],
         history: &[Header],
     ) -> super::super::canonical::ProofResult<Option<u64>> {
+        check_all(world, head, checkpoints, history).map(|outcome| outcome.confirmed_at)
+    }
+
+    fn check_all(
+        world: &World,
+        head: Option<&Header>,
+        checkpoints: &[ServedCheckpoint],
+        history: &[Header],
+    ) -> super::super::canonical::ProofResult<PeerCheck> {
         check_peer_checkpoints(
             &world.list,
             head,
@@ -777,30 +828,68 @@ mod peers {
         assert_eq!(error.kind, ProofKind::DeviceList);
     }
 
-    #[test]
-    fn a_forged_or_edited_checkpoint_is_invalid_and_never_a_fork_alarm() {
-        let world = world();
-        let first = header_by(&world, &world.laptop, None, 1);
+    fn invalid_records(world: &World, first: &Header) -> Vec<ServedCheckpoint> {
         let impostor = identity();
-        let mut forged = Checkpoint::observe(
+        let forged = impostor.sign_checkpoint(Checkpoint::observe(
             &world.list,
-            Some(&first),
+            Some(first),
             &world.desktop.device_id,
             NOW - 30,
-        );
-        forged = impostor.sign_checkpoint(forged);
-        let error = check(&world, Some(&first), &[served_checkpoint(forged)], &[]).unwrap_err();
-        assert_eq!(error.kind, ProofKind::Invalid);
-
-        let mut edited = observed(&world, &world.desktop, Some(&first), NOW - 30);
+        ));
+        let mut edited = observed(world, &world.desktop, Some(first), NOW - 30);
         edited.observed_at += 1;
-        let error = check(&world, Some(&first), &[served_checkpoint(edited)], &[]).unwrap_err();
-        assert_eq!(error.kind, ProofKind::Invalid);
-
-        let mut malformed = observed(&world, &world.desktop, Some(&first), NOW - 30);
+        let mut malformed = observed(world, &world.desktop, Some(first), NOW - 30);
         malformed.header_digest = "short".to_string();
-        let error = check(&world, Some(&first), &[served_checkpoint(malformed)], &[]).unwrap_err();
-        assert_eq!(error.kind, ProofKind::Invalid);
+        vec![
+            served_checkpoint(forged),
+            served_checkpoint(edited),
+            served_checkpoint(malformed),
+        ]
+    }
+
+    #[test]
+    fn a_forged_edited_or_malformed_checkpoint_is_skipped_and_counted_and_never_a_fork_alarm() {
+        let world = world();
+        let first = header_by(&world, &world.laptop, None, 1);
+
+        assert_eq!(
+            check_all(&world, Some(&first), &invalid_records(&world, &first), &[]),
+            Ok(PeerCheck {
+                confirmed_at: None,
+                invalid_records: 3,
+            })
+        );
+    }
+
+    #[test]
+    fn a_valid_checkpoint_after_an_invalid_one_still_confirms_or_raises_the_alarm() {
+        let world = world();
+        let first = header_by(&world, &world.laptop, None, 1);
+        let mut confirming = invalid_records(&world, &first);
+        confirming.push(served_checkpoint(observed(
+            &world,
+            &world.desktop,
+            Some(&first),
+            NOW - 10,
+        )));
+        assert_eq!(
+            check_all(&world, Some(&first), &confirming, &[]),
+            Ok(PeerCheck {
+                confirmed_at: Some(NOW - 10),
+                invalid_records: 3,
+            })
+        );
+
+        let second = header_by(&world, &world.desktop, Some(&first), 2);
+        let mut forking = invalid_records(&world, &first);
+        forking.push(served_checkpoint(observed(
+            &world,
+            &world.desktop,
+            Some(&second),
+            NOW - 10,
+        )));
+        let error = check_all(&world, Some(&first), &forking, &[]).unwrap_err();
+        assert_eq!(error.kind, ProofKind::History);
     }
 
     #[test]
@@ -838,13 +927,18 @@ mod peers {
     }
 
     #[test]
-    fn a_checkpoint_for_another_vault_is_refused() {
+    fn a_checkpoint_for_another_vault_is_skipped_and_counted() {
         let world = world();
         let mut other = Checkpoint::observe(&world.list, None, &world.desktop.device_id, NOW - 30);
         other.vault_id = "vault0000000000000002".to_string();
         let signed = world.desktop.sign_checkpoint(other);
-        let error = check(&world, None, &[served_checkpoint(signed)], &[]).unwrap_err();
-        assert_eq!(error.kind, ProofKind::Invalid);
+        assert_eq!(
+            check_all(&world, None, &[served_checkpoint(signed)], &[]),
+            Ok(PeerCheck {
+                confirmed_at: None,
+                invalid_records: 1,
+            })
+        );
     }
 
     #[test]

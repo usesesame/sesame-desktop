@@ -772,6 +772,22 @@ fn the_coordinator_view_reports_the_halt_without_the_service() {
 }
 
 #[test]
+fn history_the_service_no_longer_keeps_is_its_own_halt_in_the_coordinator_view() {
+    use crate::sync::coordinator::{Halt, Phase, Status};
+
+    let view = coordinator_view(&Status {
+        phase: Phase::Halted(Halt::HistoryNotKept),
+        pending: false,
+        last_success_revision: Some(4),
+        consecutive_failures: 0,
+        downloads_applied: 0,
+    });
+
+    assert_eq!(view.phase, "halted");
+    assert_eq!(view.halt, "history_not_kept");
+}
+
+#[test]
 fn the_coordinator_view_carries_the_wait_and_the_sizes_the_panel_shows() {
     use crate::sync::coordinator::{Halt, Phase, Status};
 

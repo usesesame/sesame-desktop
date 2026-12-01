@@ -467,6 +467,173 @@ fn a_download_whose_payload_does_not_decrypt_leaves_the_vault_file_unchanged() {
     );
 }
 
+struct StatusFixture {
+    vault: TestVault,
+    _scratch: Scratch,
+    store: SyncStore,
+    identity: DeviceIdentity,
+    other: DeviceIdentity,
+    state: SyncState,
+    vault_id: String,
+}
+
+fn status_fixture() -> StatusFixture {
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let vault_id = vault_id_of_test_vault(&vault);
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let identity = DeviceIdentity::generate().expect("identity");
+    let other = DeviceIdentity::generate().expect("other identity");
+    identity
+        .save(&store.identity_path())
+        .expect("saved identity");
+    let mut state = SyncState::new(&vault_id, &identity.device_id);
+    state.entries = labels(&vault_id, &[&identity, &other]);
+    state.activated_epoch = 1;
+    store.save_state(&state).expect("saved state");
+    StatusFixture {
+        vault,
+        _scratch: scratch,
+        store,
+        identity,
+        other,
+        state,
+        vault_id,
+    }
+}
+
+fn status_against(
+    fixture: &StatusFixture,
+    route: impl Fn(&str) -> Option<Reply> + Send + Sync + 'static,
+) -> crate::application::sync::SyncStatusView {
+    let vault_id = fixture.vault_id.clone();
+    let server = TestServer::start(move |request: &Recorded| {
+        if let Some(reply) = route(request.path.as_str()) {
+            return reply;
+        }
+        match request.path.as_str() {
+            "/v1/sync/checkpoints" => checkpoint_not_found(),
+            "/v1/sync/state" => Reply::json(200, &state_json(&vault_id, 1, 0, "approved", 1)),
+            path if path.starts_with("/v1/sync/device-list") => {
+                Reply::json(200, &json!({"entries": []}))
+            }
+            other => panic!("unexpected route {other}"),
+        }
+    });
+    let client = SyncClient::for_tests(&server.base(), "fictional-token", "unused");
+    block_on(crate::application::sync::sync_status_in_state(
+        &fixture.vault.state,
+        &fixture.store,
+        Some(fixture.state.clone()),
+        true,
+        &client,
+    ))
+    .expect("status")
+}
+
+#[test]
+fn a_server_error_while_refreshing_is_its_own_message_and_never_the_fork_alarm() {
+    let fixture = status_fixture();
+
+    let view = status_against(&fixture, |path| {
+        path.starts_with("/v1/sync/device-list").then(|| {
+            Reply::json(
+                503,
+                &json!({"error":{"code":"sync_unavailable","message":"busy"}}),
+            )
+        })
+    });
+
+    assert_eq!(view.alarm, None);
+    let message = view.refresh_error.expect("a refresh error");
+    assert!(
+        message.starts_with(crate::application::sync::BUSY_PREFIX),
+        "{message}"
+    );
+    assert_eq!(view.state, "approved");
+}
+
+#[test]
+fn a_device_list_that_breaks_the_chain_still_raises_the_fork_alarm() {
+    let fixture = status_fixture();
+    let stranger = DeviceIdentity::generate().expect("stranger");
+    let list = DeviceList::verify(&fixture.state.entries).expect("list");
+    let newcomer = DeviceIdentity::generate().expect("newcomer");
+    let forged = add_entry(
+        &stranger,
+        &list,
+        &NewDevice {
+            device_id: &newcomer.device_id,
+            signing_key: &URL_SAFE_NO_PAD.encode(newcomer.signing_public_key()),
+            package_key: &URL_SAFE_NO_PAD.encode(newcomer.package_public_key()),
+        },
+        &seal_label(
+            &[9u8; 32],
+            &fixture.vault_id,
+            &newcomer.device_id,
+            "Fictional phone",
+        )
+        .expect("label"),
+        0,
+    )
+    .expect("entry");
+    let served = serde_json::to_value(&forged).expect("entry json");
+
+    let view = status_against(&fixture, move |path| {
+        path.starts_with("/v1/sync/device-list")
+            .then(|| Reply::json(200, &json!({"entries": [served.clone()]})))
+    });
+
+    let alarm = view.alarm.expect("the fork alarm");
+    assert!(alarm.contains("disagree about the device list"), "{alarm}");
+    assert_eq!(view.refresh_error, None);
+}
+
+#[test]
+fn a_checkpoint_that_does_not_verify_is_reported_and_never_the_fork_alarm() {
+    let fixture = status_fixture();
+    let list = DeviceList::verify(&fixture.state.entries).expect("list");
+    let mut checkpoint =
+        fixture
+            .other
+            .sign_checkpoint(crate::sync::checkpoint::Checkpoint::observe(
+                &list,
+                None,
+                &fixture.other.device_id,
+                crate::application::sync::unix_now(),
+            ));
+    checkpoint.observed_at -= 1;
+    let served = serde_json::to_value(&checkpoint).expect("checkpoint json");
+    let _ = &fixture.identity;
+
+    let view = status_against(&fixture, move |path| {
+        (path == "/v1/sync/checkpoints")
+            .then(|| Reply::json(200, &json!({"checkpoints": [served.clone()]})))
+    });
+
+    assert_eq!(view.alarm, None);
+    assert_eq!(view.refresh_error, None);
+    assert_eq!(view.invalid_checkpoints, 1);
+    assert_eq!(view.confirmed_at, None);
+}
+
+#[test]
+fn history_the_service_no_longer_keeps_has_its_own_message_and_halt() {
+    use crate::sync::canonical::ProofError;
+    use crate::sync::coordinator::{Halt, Outcome};
+
+    let message =
+        crate::application::sync::present_proof(ProofError::history_not_kept("fictional detail"));
+    assert_eq!(message, crate::application::sync::HISTORY_NOT_KEPT);
+    assert!(!message.starts_with(crate::application::sync::FORK_PREFIX));
+    assert_eq!(
+        classify_transfer_failure(&message),
+        Outcome::Halt(Halt::HistoryNotKept)
+    );
+    let fork = crate::application::sync::present_proof(ProofError::history("fictional detail"));
+    assert_eq!(classify_transfer_failure(&fork), Outcome::Halt(Halt::Fork));
+}
+
 #[test]
 fn a_resolution_whose_local_vault_changed_is_refused_and_writes_nothing() {
     let vault = TestVault::with_login("fictional-login", "https://northwind.example");
@@ -542,6 +709,7 @@ fn a_take_new_key_resumes_from_an_interrupted_journal() {
         },
         confirmed_at: None,
         peer_checks_skipped: false,
+        invalid_checkpoints: 0,
     };
     let effects = FakeEffects::new(PathBuf::new());
     assert!(matches!(
@@ -1532,6 +1700,7 @@ mod save_after_disable_tests {
             },
             confirmed_at: None,
             peer_checks_skipped: false,
+            invalid_checkpoints: 0,
         };
         let started = Arc::new(Barrier::new(2));
         let release = Arc::new(Barrier::new(2));

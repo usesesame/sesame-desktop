@@ -139,6 +139,8 @@ impl SyncStore {
 }
 
 pub const BUSY_PREFIX: &str = "sync_busy:";
+pub const FORK_PREFIX: &str = "sync_fork:";
+pub const HISTORY_NOT_KEPT: &str = "This device was away too long for Sesame to check the changes it missed. Turn Sync off here, remove this device from another one and join again with a code.";
 pub const TOO_LARGE_PREFIX: &str = "sync_too_large:";
 pub const SEAL_OVERHEAD_BYTES: u64 = 16;
 
@@ -187,7 +189,8 @@ pub fn sync_size_in_state(state: &VaultState) -> Option<u64> {
 pub fn present_proof(error: ProofError) -> String {
     match error.kind {
         ProofKind::Invalid => error.to_string(),
-        ProofKind::DeviceList | ProofKind::History => format!("sync_fork:{error}"),
+        ProofKind::HistoryNotKept => HISTORY_NOT_KEPT.to_string(),
+        ProofKind::DeviceList | ProofKind::History => format!("{FORK_PREFIX}{error}"),
     }
 }
 
@@ -196,6 +199,7 @@ pub struct Refreshed {
     pub update: VerifiedUpdate,
     pub confirmed_at: Option<u64>,
     pub peer_checks_skipped: bool,
+    pub invalid_checkpoints: usize,
 }
 
 pub fn unix_now() -> u64 {
@@ -409,8 +413,10 @@ pub struct SyncStatusView {
     pub devices: Vec<SyncDeviceView>,
     pub needs_new_key: bool,
     pub alarm: Option<String>,
+    pub refresh_error: Option<String>,
     pub confirmed_at: Option<u64>,
     pub peer_checks_skipped: bool,
+    pub invalid_checkpoints: usize,
     pub floor_confirmed_at: Option<u64>,
 }
 
@@ -487,7 +493,7 @@ pub async fn refresh(client: &SyncClient, state: &SyncState) -> Result<Refreshed
         },
     )
     .map_err(present_proof)?;
-    let confirmed_at = match peer_checkpoints {
+    let peers = match peer_checkpoints {
         Some(checkpoints) if !checkpoints.is_empty() => {
             let (history, history_missing) =
                 history_for_peers(client, &update, &state.device_id, &checkpoints).await?;
@@ -504,13 +510,14 @@ pub async fn refresh(client: &SyncClient, state: &SyncState) -> Result<Refreshed
             )
             .map_err(present_proof)?
         }
-        _ => None,
+        _ => crate::sync::engine::PeerCheck::default(),
     };
     Ok(Refreshed {
         server,
         update,
-        confirmed_at,
+        confirmed_at: peers.confirmed_at,
         peer_checks_skipped,
+        invalid_checkpoints: peers.invalid_records,
     })
 }
 
@@ -591,8 +598,10 @@ pub fn status(state: &str) -> SyncStatusView {
         devices: Vec::new(),
         needs_new_key: false,
         alarm: None,
+        refresh_error: None,
         confirmed_at: None,
         peer_checks_skipped: false,
+        invalid_checkpoints: 0,
         floor_confirmed_at: None,
     }
 }
@@ -724,6 +733,7 @@ pub async fn sync_status_in_state(
         Ok(refreshed) => {
             view.confirmed_at = refreshed.confirmed_at;
             view.peer_checks_skipped = refreshed.peer_checks_skipped;
+            view.invalid_checkpoints = refreshed.invalid_checkpoints;
             let mut next = local.clone();
             next.entries = refreshed.update.entries.clone();
             if next.entries != local.entries {
@@ -733,7 +743,10 @@ pub async fn sync_status_in_state(
         }
         Err(message) => {
             let list = local.list().map_err(present_proof)?;
-            view.alarm = Some(message.trim_start_matches("sync_fork:").to_string());
+            match message.strip_prefix(FORK_PREFIX) {
+                Some(disagreement) => view.alarm = Some(disagreement.to_string()),
+                None => view.refresh_error = Some(message),
+            }
             (list, local.clone())
         }
     };
@@ -971,6 +984,7 @@ pub fn coordinator_view(status: &crate::sync::coordinator::Status) -> SyncCoordi
         Phase::Halted(Halt::Incompatible) => ("halted", "incompatible", 0),
         Phase::Halted(Halt::FloorDamaged) => ("halted", "floor_damaged", 0),
         Phase::Halted(Halt::Fork) => ("halted", "fork", 0),
+        Phase::Halted(Halt::HistoryNotKept) => ("halted", "history_not_kept", 0),
         Phase::Halted(Halt::Locked) => ("halted", "locked", 0),
         Phase::Halted(Halt::Conflict { server_revision }) => {
             ("halted", "conflict", *server_revision)

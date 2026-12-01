@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import { get } from 'svelte/store'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { autoSyncBackoffMs, createSyncController, describeCoordinatorState, describeFloorCheck, describeSyncForChrome, describeTooLarge, syncErrorText } from './sync-controller'
+import { autoSyncBackoffMs, createSyncController, describeCoordinatorState, describeFloorCheck, describeInvalidCheckpoints, describeSyncForChrome, describeTooLarge, syncErrorText } from './sync-controller'
 
 const core = vi.hoisted(() => ({ invoke: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => core)
@@ -55,6 +55,30 @@ describe('the Sync preview controller', () => {
     answer({ sync_status: status(), sync_coordinator_status: idle })
     await sync.refresh()
     expect(get(sync).confirmedAt).toBe(0)
+  })
+
+  it('keeps a server error and checks that do not verify apart from the disagreement alarm', async () => {
+    answer({
+      sync_status: status({ refreshError: 'sync_busy:30:Sesame Sync is busy right now.', invalidCheckpoints: 2 }),
+      sync_coordinator_status: idle,
+    })
+    const sync = createSyncController()
+    await sync.refresh()
+    const state = get(sync)
+    expect(state.alarm).toBe('')
+    expect(state.refreshError).toBe('Sesame Sync is busy right now.')
+    expect(state.invalidCheckpoints).toBe(2)
+    expect(describeSyncForChrome(state)?.label).not.toMatch(/Devices disagree/)
+    answer({ sync_status: status(), sync_coordinator_status: idle })
+    await sync.refresh()
+    expect(get(sync).refreshError).toBe('')
+    expect(get(sync).invalidCheckpoints).toBe(0)
+  })
+
+  it('names checks that do not verify by count', () => {
+    expect(describeInvalidCheckpoints(0)).toBe('')
+    expect(describeInvalidCheckpoints(1)).toBe('The service sent a check from another device that does not verify, so Sesame ignored it.')
+    expect(describeInvalidCheckpoints(3)).toBe('The service sent 3 checks from other devices that do not verify, so Sesame ignored them.')
   })
 
   it('keeps a disagreement between devices as an alarm and applies nothing', async () => {
@@ -331,6 +355,12 @@ describe('what Sesame says when the service is busy, full or unlinked', () => {
     }
   })
 
+  it('tells a device that was away too long to join again instead of saying devices disagree', () => {
+    const text = describeCoordinatorState({ phase: 'halted', halt: 'history_not_kept', consecutiveFailures: 0, lastSuccessRevision: 3 })
+    expect(text).toBe('This device was away too long for Sesame to check the changes it missed. Turn Sync off here, remove this device from another one and join again with a code.')
+    expect(text).not.toContain('disagree')
+  })
+
   it('tells an unlinked desktop to link again instead of saying it was removed', () => {
     const text = describeCoordinatorState({ phase: 'halted', halt: 'link_ended', consecutiveFailures: 0, lastSuccessRevision: 3 })
     expect(text).toContain('Link it again in Settings')
@@ -496,6 +526,18 @@ describe('syncing without being asked', () => {
     expect(core.invoke).not.toHaveBeenCalled()
     sync.vaultChanged()
     await vi.advanceTimersByTimeAsync(700)
+    expect(core.invoke.mock.calls.filter((call) => call[0] === 'sync_now')).toHaveLength(1)
+
+    answer({
+      sync_status: status({ refreshError: 'sync_busy:30:Sesame Sync is busy right now.' }),
+      sync_coordinator_status: idle,
+      sync_local_status: { state: 'approved', revision: 2, unsynced: true },
+      sync_now: idle,
+    })
+    const unreachable = approved()
+    await unreachable.refresh()
+    core.invoke.mockClear()
+    await unreachable.autoSync()
     expect(core.invoke.mock.calls.filter((call) => call[0] === 'sync_now')).toHaveLength(1)
 
     answer({ sync_local_status: { state: 'approved', revision: 2, unsynced: true }, sync_now: { ...idle, phase: 'halted', halt: 'fork' } })

@@ -19,6 +19,8 @@ export interface SyncControllerState {
   state: string
   needsNewKey: boolean
   alarm: string
+  refreshError: string
+  invalidCheckpoints: number
   confirmedAt: number
   peerChecksSkipped: boolean
   floorCheckedAt: number
@@ -88,6 +90,8 @@ interface SyncStatusView {
   devices: SyncDeviceView[]
   needsNewKey: boolean
   alarm: string | null
+  refreshError?: string | null
+  invalidCheckpoints?: number
   confirmedAt: number | null
   floorConfirmedAt?: number | null
   peerChecksSkipped?: boolean
@@ -115,6 +119,8 @@ const initialState: SyncControllerState = {
   state: 'not_enrolled',
   needsNewKey: false,
   alarm: '',
+  refreshError: '',
+  invalidCheckpoints: 0,
   confirmedAt: 0,
   floorCheckedAt: 0,
   peerChecksSkipped: false,
@@ -237,6 +243,8 @@ export function describeCoordinatorState(state: {
         return 'Sesame could not read its Sync version file. It repairs the file at the next update check. If Sync stays refused, close Sesame and delete sync-floor.json, sync-floor.json.tag and sync-floor.json.next in its local data folder.'
       case 'fork':
         return 'Your devices disagree about this vault. Sync is paused and nothing was changed here.'
+      case 'history_not_kept':
+        return 'This device was away too long for Sesame to check the changes it missed. Turn Sync off here, remove this device from another one and join again with a code.'
       case 'conflict':
         return 'Two devices changed this vault. Choose which version to keep.'
       case 'needs_new_key':
@@ -261,6 +269,12 @@ export function describeCoordinatorState(state: {
   if (state.phase === 'working') return 'Syncing…'
   if (state.lastSuccessRevision > 0) return `Up to date at version ${state.lastSuccessRevision}.`
   return ''
+}
+
+export function describeInvalidCheckpoints(count: number): string {
+  if (count <= 0) return ''
+  if (count === 1) return 'The service sent a check from another device that does not verify, so Sesame ignored it.'
+  return `The service sent ${count} checks from other devices that do not verify, so Sesame ignored them.`
 }
 
 export function describeFloorCheck(state: string, floorCheckedAt: number): string {
@@ -396,6 +410,8 @@ export function createSyncController() {
         state: status.state,
         needsNewKey: status.needsNewKey,
         alarm: status.alarm ?? '',
+        refreshError: status.refreshError ? syncErrorText(status.refreshError, status.refreshError) : '',
+        invalidCheckpoints: status.invalidCheckpoints ?? 0,
         confirmedAt: status.confirmedAt ?? 0,
         floorCheckedAt: status.floorConfirmedAt ?? 0,
         peerChecksSkipped: status.peerChecksSkipped ?? false,

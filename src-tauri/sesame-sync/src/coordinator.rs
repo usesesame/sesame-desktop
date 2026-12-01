@@ -8,6 +8,7 @@ pub enum Halt {
     Incompatible,
     FloorDamaged,
     Fork,
+    HistoryNotKept,
     Conflict { server_revision: i64 },
     NeedsNewKey,
     Locked,
@@ -425,6 +426,7 @@ mod tests {
             (Halt::FloorDamaged, true),
             (Halt::Revoked, false),
             (Halt::Fork, false),
+            (Halt::HistoryNotKept, false),
             (Halt::Conflict { server_revision: 3 }, false),
         ] {
             let coordinator = Coordinator::new();

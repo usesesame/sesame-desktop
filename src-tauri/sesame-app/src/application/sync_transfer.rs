@@ -782,6 +782,7 @@ pub async fn rekey_without_in_state(
                 },
                 confirmed_at: refreshed.confirmed_at,
                 peer_checks_skipped: refreshed.peer_checks_skipped,
+                invalid_checkpoints: refreshed.invalid_checkpoints,
             };
             let _ = upload_on_in_state(state, store, next.head.clone(), &next, client, after).await;
         }
@@ -1084,8 +1085,11 @@ pub fn classify_transfer_failure(message: &str) -> crate::sync::coordinator::Out
     if message == "sync_locked" || message.contains("Unlock Sesame") {
         return Outcome::Halt(Halt::Locked);
     }
-    if message.starts_with("sync_fork:") {
+    if message.starts_with(crate::application::sync::FORK_PREFIX) {
         return Outcome::Halt(Halt::Fork);
+    }
+    if message == crate::application::sync::HISTORY_NOT_KEPT {
+        return Outcome::Halt(Halt::HistoryNotKept);
     }
     if let Some(rest) = message.strip_prefix(BUSY_PREFIX) {
         if let Some(seconds) = rest
