@@ -353,7 +353,7 @@ jobs:
           path: sesame-server-older
           persist-credentials: false
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: sesame-server/go.mod
           cache: false
@@ -830,7 +830,7 @@ jobs:
 
       # Only so the pinned gitleaks CLI below can be built from source. No Go
       # code ships from this repository.
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.25'
           cache-dependency-path: .github/workflows/ci.yml
