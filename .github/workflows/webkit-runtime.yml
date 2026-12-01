@@ -1,0 +1,146 @@
+name: WebKitGTK runtime
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  key:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Name the runtime after its recipe
+        id: key
+        run: echo "key=webkit-runtime-${{ hashFiles('tools/webkit-runtime/**', 'tools/build-webkit-runtime.mjs') }}" >> "$GITHUB_OUTPUT"
+
+  # A cold build takes hours. A second build of the same recipe waits for the
+  # first instead of cancelling it, and a different recipe builds alongside.
+  build:
+    needs: key
+    concurrency:
+      group: webkit-runtime-${{ needs.key.outputs.key }}-${{ github.ref }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    outputs:
+      key: ${{ needs.key.outputs.key }}
+      packed: ${{ steps.pack.outputs.packed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+
+      - name: Look for a published runtime
+        id: published
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ needs.key.outputs.key }}
+        run: node tools/fetch-webkit-runtime.mjs --key "$KEY" --check
+
+      # A pull request that changes the recipe keeps its build in its own
+      # cache, which main and releases never read.
+      - name: Look for this pull request's runtime build
+        id: cached
+        if: steps.published.outputs.found != 'true' && github.event_name == 'pull_request'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: webkit-runtime-output
+          key: ${{ needs.key.outputs.key }}
+          lookup-only: true
+
+      - name: Make room for the WebKitGTK build
+        if: steps.published.outputs.found != 'true' && steps.cached.outputs.cache-hit != 'true'
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift
+          df -h /
+
+      - name: Build the pinned WebKitGTK runtime
+        if: steps.published.outputs.found != 'true' && steps.cached.outputs.cache-hit != 'true'
+        run: npm run desktop:webkit:build -- --input webkit-runtime-input --work webkit-runtime-work --output webkit-runtime-output
+
+      - name: Keep this pull request's runtime build
+        if: steps.published.outputs.found != 'true' && steps.cached.outputs.cache-hit != 'true' && github.event_name == 'pull_request'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: webkit-runtime-output
+          key: ${{ needs.key.outputs.key }}
+
+      - name: Pack the runtime for publishing
+        id: pack
+        if: steps.published.outputs.found != 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          KEY: ${{ needs.key.outputs.key }}
+        run: |
+          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C webkit-runtime-output -cf - . | gzip -n > "$KEY.tar.gz"
+          sha256sum "$KEY.tar.gz"
+          echo "packed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Hand the packed runtime to the publish job
+        if: steps.pack.outputs.packed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: webkit-runtime
+          path: ${{ needs.key.outputs.key }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.build.outputs.packed == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      KEY: ${{ needs.build.outputs.key }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: webkit-runtime
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3, Cosign v3.1.4
+
+      - name: Keylessly sign the runtime
+        run: cosign sign-blob --yes "$KEY.tar.gz" --bundle "$KEY.tar.gz.sigstore.json"
+
+      - name: Publish the runtime as a prerelease that is never the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./tools/webkit-runtime/source.json').version")
+          gh release create "$KEY" "$KEY.tar.gz" "$KEY.tar.gz.sigstore.json" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --latest=false \
+            --title "WebKitGTK $version runtime for the AppImage" \
+            --notes "Sesame's pinned build of WebKitGTK $version, which CI and the Linux release bundle into the AppImage. This is not a Sesame release."
+
+      - name: Fetch the published runtime the way CI and releases do
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/fetch-webkit-runtime.mjs --key "$KEY" --out published-runtime-check

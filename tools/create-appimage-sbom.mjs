@@ -59,6 +59,59 @@ const cString = (buffer, offset) => {
   return buffer.toString('utf8', offset, end === -1 ? buffer.length : end)
 }
 
+const findSection = (bytes, wanted) => {
+  if (!isElfSharedObject(bytes)) return null
+  const littleEndian = bytes[5] === 1
+  const is64 = bytes[4] === 2
+  const sectionOffset = is64 ? uint(bytes, 40, 8, littleEndian) : uint(bytes, 32, 4, littleEndian)
+  const sectionSize = is64 ? uint(bytes, 58, 2, littleEndian) : uint(bytes, 46, 2, littleEndian)
+  const sectionCount = is64 ? uint(bytes, 60, 2, littleEndian) : uint(bytes, 48, 2, littleEndian)
+  const namesIndex = is64 ? uint(bytes, 62, 2, littleEndian) : uint(bytes, 50, 2, littleEndian)
+  if (sectionOffset === 0 || sectionSize === 0 || sectionCount === 0 || namesIndex >= sectionCount) return null
+  const section = (index) => {
+    const base = sectionOffset + index * sectionSize
+    return {
+      name: uint(bytes, base, 4, littleEndian),
+      offset: is64 ? uint(bytes, base + 24, 8, littleEndian) : uint(bytes, base + 16, 4, littleEndian),
+      size: is64 ? uint(bytes, base + 32, 8, littleEndian) : uint(bytes, base + 20, 4, littleEndian),
+    }
+  }
+  const names = section(namesIndex)
+  const strings = bytes.subarray(names.offset, names.offset + names.size)
+  for (let index = 0; index < sectionCount; index += 1) {
+    const candidate = section(index)
+    if (cString(strings, candidate.name) === wanted) return bytes.subarray(candidate.offset, candidate.offset + candidate.size)
+  }
+  return null
+}
+
+export const readBuildId = (bytes) => {
+  const notes = findSection(bytes, '.note.gnu.build-id')
+  if (!notes || notes.length < 16) return null
+  const nameSize = notes.readUInt32LE(0)
+  const descSize = notes.readUInt32LE(4)
+  const type = notes.readUInt32LE(8)
+  const descStart = 12 + Math.ceil(nameSize / 4) * 4
+  if (type !== 3 || notes.toString('utf8', 12, 12 + nameSize).replace(/\0+$/, '') !== 'GNU') return null
+  if (descSize < 8 || descStart + descSize > notes.length) return null
+  return notes.subarray(descStart, descStart + descSize).toString('hex')
+}
+
+const runtimeLibraryPattern = /^lib(?:(?:webkit2gtk|javascriptcoregtk)-4\.1|webkit2gtkinjectedbundle)\.so/
+
+export const readRuntime = async (directory) => {
+  const record = await readFile(path.join(directory, 'build-record.txt'), 'utf8')
+  const version = record.match(/^version=(\d+\.\d+\.\d+)$/m)?.[1]
+  if (!version) throw new Error(`${directory} has no WebKitGTK version in build-record.txt.`)
+  const buildIds = new Map()
+  for (const library of await collectBundledLibraries(path.join(directory, 'stage'))) {
+    const id = readBuildId(await readFile(library.realPath))
+    if (id) buildIds.set(id, library.library)
+  }
+  if (buildIds.size === 0) throw new Error(`${directory} has no WebKitGTK libraries with build IDs.`)
+  return { version, buildIds }
+}
+
 export const readPackagingNote = (bytes) => {
   if (!isElfSharedObject(bytes)) return null
   const littleEndian = bytes[5] === 1
@@ -202,15 +255,30 @@ export const createDpkgResolver = ({ query = dpkgQuery } = {}) => {
   }
 }
 
-export const buildInventory = async (tree, { resolvePackage = createDpkgResolver() } = {}) => {
+export const buildInventory = async (tree, { resolvePackage = createDpkgResolver(), runtime = null } = {}) => {
   const libraries = await collectBundledLibraries(tree)
   const components = new Map()
   const unresolved = []
-  const byIdentity = { note: 0, dpkg: 0, library: 0 }
+  const foreignRuntime = []
+  const byIdentity = { runtime: 0, note: 0, dpkg: 0, library: 0 }
   for (const library of libraries) {
     const bytes = await readFile(library.realPath)
-    let identity = readPackagingNote(bytes)
-    let source = identity ? 'note' : null
+    let identity = null
+    let source = null
+    if (runtime) {
+      const buildId = readBuildId(bytes)
+      if (buildId && runtime.buildIds.has(buildId)) {
+        identity = { name: 'webkitgtk', version: runtime.version, purl: `pkg:generic/webkitgtk@${runtime.version}` }
+        source = 'runtime'
+      } else if (runtimeLibraryPattern.test(library.library)) {
+        foreignRuntime.push(library.library)
+        continue
+      }
+    }
+    if (!identity) {
+      identity = readPackagingNote(bytes)
+      source = identity ? 'note' : null
+    }
     if (!identity) {
       identity = await resolvePackage(library.names)
       if (identity) source = 'dpkg'
@@ -235,7 +303,7 @@ export const buildInventory = async (tree, { resolvePackage = createDpkgResolver
       type: 'library',
       name: identity.name,
       version: identity.version,
-      purl: `pkg:deb/ubuntu/${identity.name}@${identity.version}`,
+            purl: identity.purl ?? `pkg:deb/ubuntu/${identity.name}@${identity.version}`,
       identity: source,
       properties: [{ name: 'sesame:bundled-library', value: library.library }],
     })
@@ -246,7 +314,7 @@ export const buildInventory = async (tree, { resolvePackage = createDpkgResolver
       properties: [...component.properties, { name: 'sesame:identity', value: identity }],
     }))
     .sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version))
-  return { libraries: libraries.length, components: list, unresolved, byIdentity }
+  return { libraries: libraries.length, components: list, unresolved, foreignRuntime, byIdentity }
 }
 
 export const buildBom = ({ name, version, components }) => ({
@@ -267,6 +335,7 @@ const parseArguments = (argv) => {
     if (argv[index] === '--appimage') options.appimage = argv[++index]
     else if (argv[index] === '--tree') options.tree = argv[++index]
     else if (argv[index] === '--out') options.out = argv[++index]
+    else if (argv[index] === '--runtime') options.runtime = argv[++index]
     else throw new Error(`Unknown argument: ${argv[index]}`)
   }
   if (options.appimage && options.tree) throw new Error('Pass either --appimage or --tree, not both.')
@@ -288,11 +357,22 @@ const main = async () => {
     tree = path.join(workspace, 'squashfs-root')
   }
   try {
-    const inventory = await buildInventory(tree)
+    const runtime = options.runtime ? await readRuntime(path.resolve(options.runtime)) : null
+    const inventory = await buildInventory(tree, { runtime })
     await mkdir(path.dirname(out), { recursive: true })
     await writeFile(out, `${JSON.stringify(buildBom({ name: manifest.name, version: manifest.version, components: inventory.components }), null, 2)}\n`)
     process.stdout.write(`Inventoried ${inventory.libraries} bundled shared objects into ${inventory.components.length} components at ${out}\n`)
-    process.stdout.write(`Identity sources: package notes ${inventory.byIdentity.note}, dpkg ${inventory.byIdentity.dpkg}, library strings ${inventory.byIdentity.library}.\n`)
+    process.stdout.write(`Identity sources: pinned runtime ${inventory.byIdentity.runtime}, package notes ${inventory.byIdentity.note}, dpkg ${inventory.byIdentity.dpkg}, library strings ${inventory.byIdentity.library}.\n`)
+    if (inventory.foreignRuntime.length > 0) {
+      process.stderr.write(`WebKitGTK libraries that are not from the pinned runtime:\n${inventory.foreignRuntime.map((name) => `  ${name}`).join('\n')}\n`)
+      process.exitCode = 1
+      return
+    }
+    if (runtime && inventory.byIdentity.runtime === 0) {
+      process.stderr.write('The AppImage carries no library from the pinned WebKitGTK runtime.\n')
+      process.exitCode = 1
+      return
+    }
     if (inventory.unresolved.length > 0) {
       process.stderr.write(`Libraries with no readable version:\n${inventory.unresolved.map((name) => `  ${name}`).join('\n')}\n`)
       process.exitCode = 1
