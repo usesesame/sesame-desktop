@@ -172,3 +172,15 @@ pub fn test_update_candidate(
         match_kind: "exact",
     }
 }
+
+thread_local! {
+    static OLDER_KEYS_STAY_OLDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub fn older_keys_stay_older() -> bool {
+    OLDER_KEYS_STAY_OLDER.with(std::cell::Cell::get)
+}
+
+pub fn keep_older_keys_as_written() {
+    OLDER_KEYS_STAY_OLDER.with(|flag| flag.set(true));
+}

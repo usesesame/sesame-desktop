@@ -40,7 +40,6 @@ pub struct DeviceIdentity {
     encryption: EncryptionKeypair,
     hybrid: Option<HybridSecretKey>,
     pinned: Option<PinnedList>,
-    unsealed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,7 +67,6 @@ impl DeviceIdentity {
             encryption: EncryptionKeypair::generate()?,
             hybrid: Some(HybridSecretKey::generate()?),
             pinned: None,
-            unsealed: false,
         })
     }
 
@@ -91,10 +89,6 @@ impl DeviceIdentity {
     #[cfg(test)]
     pub fn has_hybrid_key(&self) -> bool {
         self.hybrid.is_some()
-    }
-
-    pub fn read_from_an_older_file(&self) -> bool {
-        self.unsealed
     }
 
     pub fn pinned_list(&self) -> Option<&PinnedList> {
@@ -290,7 +284,6 @@ impl DeviceIdentity {
             encryption,
             hybrid,
             pinned: None,
-            unsealed: true,
         })
     }
     fn secret_bytes(&self) -> Zeroizing<Vec<u8>> {
@@ -347,7 +340,6 @@ impl DeviceIdentity {
             encryption,
             hybrid,
             pinned: None,
-            unsealed: false,
         })
     }
 
@@ -382,9 +374,31 @@ impl DeviceIdentity {
             .map_err(|_| "Sesame could not read the device keys.".to_string())?;
         match read_sealed(&body, protector)? {
             Some((public, seals)) => open_sealed(public, &seals, vault_key),
+            None => Err(OLDER_KEYS.to_string()),
+        }
+    }
+
+    pub fn load_to_reset(
+        path: &Path,
+        protector: &dyn DeviceProtector,
+        vault_key: &[u8; 32],
+    ) -> VaultResult<Self> {
+        let body = std::fs::read(path)
+            .map_err(|_| "Sesame could not read the device keys.".to_string())?;
+        match read_sealed(&body, protector)? {
+            Some((public, seals)) => open_sealed(public, &seals, vault_key),
             None => Self::load_legacy(&body, protector),
         }
     }
+}
+
+pub const OLDER_KEYS: &str =
+    "This device's Sync keys were made by an older Sesame and can no longer be used. Open Sync and set it up again.";
+
+pub fn is_older_format(path: &Path, protector: &dyn DeviceProtector) -> bool {
+    std::fs::read(path)
+        .ok()
+        .is_some_and(|body| matches!(read_sealed(&body, protector), Ok(None)))
 }
 
 const SEALED_VERSION: u8 = 3;
@@ -580,35 +594,6 @@ pub fn pin_list(
     let mut identity = open_sealed(public, &seals, vault_key)?;
     identity.pin_list(list);
     identity.save_sealed(path, protector, vault_key)?;
-    Ok(true)
-}
-
-pub fn migrate(
-    path: &Path,
-    protector: &dyn DeviceProtector,
-    vault_key: &[u8; 32],
-    list: Option<&crate::devicelist::DeviceList>,
-) -> VaultResult<bool> {
-    let body = match std::fs::read(path) {
-        Ok(body) => body,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(_) => return Err("Sesame could not read the device keys.".to_string()),
-    };
-    if read_sealed(&body, protector)?.is_some() {
-        keep_seal_for(path, protector, vault_key)?;
-        return Ok(false);
-    }
-    let mut legacy = DeviceIdentity::load_legacy(&body, protector)?;
-    if let Some(list) = list {
-        legacy.pin_list(list);
-    }
-    legacy.save_sealed(path, protector, vault_key)?;
-    let sealed = DeviceIdentity::load_sealed(path, protector, vault_key)?;
-    if sealed.public_part().package_key != legacy.public_part().package_key
-        || sealed.public_part().signing_key != legacy.public_part().signing_key
-    {
-        return Err(crate::seal::SEAL_DAMAGED.to_string());
-    }
     Ok(true)
 }
 
@@ -1180,7 +1165,7 @@ mod sealed_tests {
             .expect("saved");
         add_seal(&path, &TestProtector, &OLD, &NEW).expect("second seal");
 
-        migrate(&path, &TestProtector, &OLD, None).expect("next unlock");
+        keep_seal_for(&path, &TestProtector, &OLD).expect("next unlock");
 
         assert!(DeviceIdentity::load_sealed(&path, &TestProtector, &OLD).is_ok());
         assert!(DeviceIdentity::load_sealed(&path, &TestProtector, &NEW).is_err());
@@ -1188,67 +1173,64 @@ mod sealed_tests {
     }
 
     #[test]
-    fn a_version_two_identity_moves_to_a_seal_with_the_same_keys() {
-        let path = scratch("migrate-two");
-        let identity = DeviceIdentity::generate().expect("identity");
-        identity.save_with(&path, &TestProtector).expect("legacy");
-        assert!(DeviceIdentity::load_sealed(&path, &TestProtector, &OLD).is_ok());
+    fn older_keys_files_are_refused_and_left_as_they_were() {
+        for (name, identity) in [
+            ("older-two", DeviceIdentity::generate().expect("identity")),
+            (
+                "older-one",
+                DeviceIdentity::generate()
+                    .expect("identity")
+                    .without_hybrid_key(),
+            ),
+        ] {
+            let path = scratch(name);
+            identity
+                .save_with(&path, &TestProtector)
+                .expect("older file");
+            let before = std::fs::read(&path).unwrap();
 
-        assert_eq!(migrate(&path, &TestProtector, &OLD, None), Ok(true));
+            assert!(is_older_format(&path, &TestProtector));
+            assert_eq!(
+                DeviceIdentity::load_sealed(&path, &TestProtector, &OLD)
+                    .err()
+                    .as_deref(),
+                Some(OLDER_KEYS)
+            );
+            assert_eq!(
+                load_or_create_sealed(&path, &TestProtector, &OLD)
+                    .err()
+                    .as_deref(),
+                Some(OLDER_KEYS)
+            );
+            add_seal(&path, &TestProtector, &OLD, &NEW).expect("nothing to seal");
+            keep_seal_for(&path, &TestProtector, &NEW).expect("nothing to drop");
+            assert_eq!(pin_list_is_refused(&path), Ok(false));
+            assert_eq!(std::fs::read(&path).unwrap(), before);
 
-        let body: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(body["version"], 3);
-        let loaded = DeviceIdentity::load_sealed(&path, &TestProtector, &OLD).expect("loaded");
-        opens_packages(&loaded, &identity);
-        assert_eq!(loaded.device_id, identity.device_id);
-        assert_eq!(migrate(&path, &TestProtector, &OLD, None), Ok(false));
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
-    }
-
-    #[test]
-    fn a_version_one_identity_moves_over_and_still_has_no_hybrid_key() {
-        let path = scratch("migrate-one");
-        let identity = DeviceIdentity::generate()
+            let to_reset =
+                DeviceIdentity::load_to_reset(&path, &TestProtector, &OLD).expect("for a reset");
+            assert_eq!(to_reset.device_id, identity.device_id);
+            assert!(to_reset.pinned_list().is_none());
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
+        let sealed = scratch("not-older");
+        DeviceIdentity::generate()
             .expect("identity")
-            .without_hybrid_key();
-        identity.save_with(&path, &TestProtector).expect("legacy");
-
-        assert_eq!(migrate(&path, &TestProtector, &OLD, None), Ok(true));
-
-        let loaded = DeviceIdentity::load_sealed(&path, &TestProtector, &OLD).expect("loaded");
-        assert!(!loaded.has_hybrid_key());
-        assert_eq!(loaded.package_public_key(), identity.package_public_key());
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+            .save_sealed(&sealed, &TestProtector, &OLD)
+            .expect("saved");
+        assert!(!is_older_format(&sealed, &TestProtector));
+        let _ = std::fs::remove_dir_all(sealed.parent().unwrap());
     }
 
-    #[test]
-    fn a_migration_that_cannot_write_keeps_the_old_file_for_the_next_unlock() {
-        let directory = scratch_dir("sesame-sealed-identity", "blocked");
-        let path = identity_path(&directory);
-        let identity = DeviceIdentity::generate().expect("identity");
-        identity.save_with(&path, &TestProtector).expect("legacy");
-        let before = std::fs::read(&path).unwrap();
-        let blocked = directory.join("blocked");
-        std::fs::create_dir_all(&blocked).unwrap();
-        let moved = blocked.join(IDENTITY_FILE_NAME);
-        std::fs::copy(&path, &moved).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o555)).unwrap();
-        }
-        let refused = migrate(&moved, &TestProtector, &OLD, None);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        assert!(refused.is_err());
-        assert_eq!(std::fs::read(&moved).unwrap(), before);
-        assert!(DeviceIdentity::load_sealed(&moved, &TestProtector, &OLD).is_ok());
-        assert_eq!(migrate(&moved, &TestProtector, &OLD, None), Ok(true));
-        let _ = std::fs::remove_dir_all(&directory);
+    fn pin_list_is_refused(path: &Path) -> VaultResult<bool> {
+        let creator = DeviceIdentity::generate().expect("creator");
+        let list = crate::devicelist::DeviceList::verify(&[crate::engine::create_entry(
+            &creator,
+            VAULT,
+            &crate::engine::seal_label(&[9u8; 32], VAULT, &creator.device_id, "D").expect("label"),
+        )])
+        .expect("list");
+        pin_list(path, &TestProtector, &OLD, &list)
     }
 
     #[test]

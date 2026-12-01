@@ -127,6 +127,8 @@ impl SyncStore {
         if !path.exists() {
             return Err("Set up Sesame Sync on this device first.".to_string());
         }
+        #[cfg(test)]
+        self.seal_older_test_keys_for(vault);
         let identity =
             vault.expose_vault_key(|key| crate::sync::identity::load_sealed(&path, key))?;
         self.require_pinned_list_for(vault, &identity)?;
@@ -147,14 +149,33 @@ impl SyncStore {
         }
     }
 
+    #[cfg(test)]
+    fn seal_older_test_keys_for(&self, vault: &UnlockedVault) {
+        use crate::sync::identity::IdentityFiles;
+
+        if !self.older_keys() || crate::test_support::older_keys_stay_older() {
+            return;
+        }
+        let Ok(mut identity) = DeviceIdentity::load(&self.identity_path()) else {
+            return;
+        };
+        let list = self
+            .load_join_state()
+            .ok()
+            .flatten()
+            .filter(|state| state.require_join_complete().is_ok())
+            .and_then(|state| state.list().ok());
+        if let Some(list) = &list {
+            identity.pin_list(list);
+        }
+        let _ = self.save_identity_for(vault, &identity);
+    }
+
     fn require_pinned_list_for(
         &self,
         vault: &UnlockedVault,
         identity: &DeviceIdentity,
     ) -> VaultResult<()> {
-        if identity.read_from_an_older_file() {
-            return Ok(());
-        }
         let joined = self
             .load_join_state()?
             .filter(|state| state.require_join_complete().is_ok());
@@ -212,22 +233,16 @@ impl SyncStore {
     }
 
     pub fn seal_device_files_for(&self, vault: &UnlockedVault) -> VaultResult<()> {
-        let identity = self.identity_path();
-        let list = match self.load_join_state()? {
-            Some(state) if state.require_join_complete().is_ok() => Some(
-                state
-                    .list()
-                    .map_err(|_| crate::sync::identity::LIST_NOT_PINNED.to_string())?,
-            ),
-            Some(_) => return self.drop_spare_seal_for(vault),
-            None if self.state_files_exist() => return self.drop_spare_seal_for(vault),
-            None => None,
-        };
-        vault
-            .expose_vault_key(|key| {
-                crate::sync::identity::migrate_to_sealed(&identity, key, list.as_ref())
-            })
-            .map(|_| ())
+        self.drop_spare_seal_for(vault)
+    }
+
+    pub fn older_keys(&self) -> bool {
+        crate::sync::identity::older_format(&self.identity_path())
+    }
+
+    pub fn identity_to_reset_for(&self, vault: &UnlockedVault) -> VaultResult<DeviceIdentity> {
+        let path = self.identity_path();
+        vault.expose_vault_key(|key| crate::sync::identity::load_to_reset(&path, key))
     }
 
     fn drop_spare_seal_for(&self, vault: &UnlockedVault) -> VaultResult<()> {
@@ -820,6 +835,18 @@ pub async fn sync_status_in_state(
     identity_present: bool,
     client: &SyncClient,
 ) -> Result<SyncStatusView, String> {
+    if store.require_pinned_list(vault).err().as_deref()
+        == Some(crate::sync::identity::LIST_NOT_PINNED)
+    {
+        let mut view = status("mismatch");
+        view.enrolled = true;
+        return Ok(view);
+    }
+    if store.older_keys() {
+        let mut view = status("older_keys");
+        view.enrolled = true;
+        return Ok(view);
+    }
     let Some(local) = local else {
         return initial_status(client, identity_present).await;
     };
@@ -1026,15 +1053,27 @@ where
         master_password,
         "Unlock Sesame before resetting Sync.",
     )?;
-    let identity = store.this_identity(state)?;
+    let identity = {
+        let session = state
+            .session
+            .lock()
+            .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
+        store.identity_to_reset_for(
+            session
+                .as_ref()
+                .ok_or("Unlock Sesame before resetting Sync.")?,
+        )?
+    };
     let client = connect().await?;
-    let server = client.state().await.map_err(present)?;
-    client
-        .reset(&identity, server.vault_epoch)
-        .await
-        .map_err(present)?;
-    store.forget_state()?;
-    store.forget_upgrade()
+    match client.state().await {
+        Ok(server) => client
+            .reset(&identity, server.vault_epoch)
+            .await
+            .map_err(present)?,
+        Err(SyncError::NotFound) => {}
+        Err(other) => return Err(present(other)),
+    }
+    store.forget_everything()
 }
 
 pub async fn upgrade_device_key_in_state(
@@ -1174,6 +1213,7 @@ pub fn coordinator_view(status: &crate::sync::coordinator::Status) -> SyncCoordi
         Phase::Halted(Halt::FloorDamaged) => ("halted", "floor_damaged", 0),
         Phase::Halted(Halt::Fork) => ("halted", "fork", 0),
         Phase::Halted(Halt::HistoryNotKept) => ("halted", "history_not_kept", 0),
+        Phase::Halted(Halt::SetUpAgain) => ("halted", "set_up_again", 0),
         Phase::Halted(Halt::Locked) => ("halted", "locked", 0),
         Phase::Halted(Halt::Conflict { server_revision }) => {
             ("halted", "conflict", *server_revision)

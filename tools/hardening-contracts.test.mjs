@@ -1683,6 +1683,7 @@ test('the sync commands hand their policy to the application module', () => {
     [sync, 'sync_status', /sync_status_in_state\(/],
     [sync, 'sync_local_status', /local_status_in_state\(/],
     [sync, 'sync_create_vault', /create_vault_in_state\(/],
+    [sync, 'sync_reset_vault', /reset_vault_in_state\(/],
     [sync, 'sync_disable', /leave_vault\(/],
     [transfer, 'sync_upload_vault', /upload_vault\(/],
     [transfer, 'sync_download_vault', /download_vault\(/],
@@ -1744,9 +1745,12 @@ test('the sync commands hand their policy to the application module', () => {
     /forget_everything\(/,
     'turning Sync off without leaving forgets the keys without the master password',
   )
-  assert.doesNotMatch(sync, /fn sync_reset_vault\(/, 'the window has no use for a reset command')
-  assert.doesNotMatch(read('src-tauri', 'src', 'lib.rs'), /sync_reset_vault/, 'sync_reset_vault is registered')
-  assert.doesNotMatch(read('src-tauri', 'permissions', 'desktop.toml'), /sync_reset_vault/, 'sync_reset_vault is permitted')
+  const resetCommand = braceBody(sync, sync.indexOf('fn sync_reset_vault('))
+  assert.match(resetCommand, /master_password/, 'sync_reset_vault takes no master password')
+  assert.ok(
+    resetCommand.indexOf('reset_vault_in_state(') < resetCommand.indexOf('connect('),
+    'sync_reset_vault contacts the service before the master password is checked',
+  )
   const resetRule = braceBody(application, application.indexOf('pub async fn reset_vault_in_state'))
   assert.ok(
     resetRule.indexOf('require_master_password_in_state(') > -1 &&

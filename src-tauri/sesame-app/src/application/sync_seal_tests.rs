@@ -236,12 +236,6 @@ fn legacy_journal(store: &SyncStore) {
     .expect("legacy journal");
 }
 
-fn version_of(path: &std::path::Path) -> u64 {
-    let body: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(path).expect("file")).expect("json");
-    body["version"].as_u64().expect("version")
-}
-
 fn unlock(vault: &TestVault, folder: &Folder) {
     vault.state.lock_for_lifecycle().expect("locked");
     crate::application::lifecycle::unlock_vault_in_state(
@@ -258,70 +252,87 @@ fn unlock(vault: &TestVault, folder: &Folder) {
 }
 
 #[test]
-fn an_unlock_seals_older_device_keys_and_refuses_an_older_journal() {
+fn older_device_keys_and_an_older_journal_are_left_alone_and_never_used() {
+    crate::test_support::keep_older_keys_as_written();
     let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let vault_id = payload_of(&vault).vault_id.clone().expect("vault id");
     let folder = Folder::new();
     let store = folder.store();
     let identity = DeviceIdentity::generate().expect("identity");
-    identity
-        .save(&store.identity_path())
-        .expect("legacy identity");
+    identity.save(&store.identity_path()).expect("older keys");
     legacy_journal(&store);
-    let planted = std::fs::read(store.journal_path()).expect("journal bytes");
-    assert_eq!(version_of(&store.identity_path()), 2);
-    assert_eq!(version_of(&store.journal_path()), 1);
+    let mut state = SyncState::new(&vault_id, &identity.device_id);
+    state.entries = vec![crate::sync::engine::create_entry(
+        &identity,
+        &vault_id,
+        &crate::sync::engine::seal_label(&key_of(&vault), &vault_id, &identity.device_id, "D")
+            .expect("label"),
+    )];
+    state.activated_epoch = 1;
+    store.save_state(&state).expect("state");
+    let keys = std::fs::read(store.identity_path()).expect("keys bytes");
+    let journal = std::fs::read(store.journal_path()).expect("journal bytes");
 
     unlock(&vault, &folder);
 
-    assert_eq!(version_of(&store.identity_path()), 3);
+    assert_eq!(std::fs::read(store.identity_path()).expect("keys"), keys);
     assert_eq!(
-        std::fs::read(store.journal_path()).expect("journal bytes"),
-        planted,
-        "an unlock leaves a journal it did not seal as it found it"
+        std::fs::read(store.journal_path()).expect("journal"),
+        journal
     );
-    let key = key_of(&vault);
-    let loaded = crate::sync::identity::load_sealed(&store.identity_path(), &key).expect("sealed");
-    assert_eq!(loaded.signing_public_key(), identity.signing_public_key());
-    assert_eq!(loaded.package_public_key(), identity.package_public_key());
-    assert!(
-        crate::sync::rekey_journal::load_sealed(&store.journal_path(), &key).is_err(),
-        "a journal the device protector alone could write is not a key change"
+    assert!(store.older_keys());
+    assert_eq!(
+        store.this_identity(&vault.state).err().as_deref(),
+        Some(crate::sync::identity::OLDER_KEYS)
     );
-    let session = vault.state.session.lock().expect("session lock");
-    assert!(store
-        .load_journal_for(session.as_ref().expect("unlocked"))
-        .is_err());
-}
-
-#[cfg(unix)]
-#[test]
-fn an_unlock_whose_migration_cannot_write_still_unlocks_and_the_next_one_migrates() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
-    let folder = Folder::new();
-    let store = folder.store();
-    DeviceIdentity::generate()
-        .expect("identity")
-        .save(&store.identity_path())
-        .expect("legacy identity");
-    let before = std::fs::read(store.identity_path()).expect("bytes");
-    std::fs::set_permissions(&folder.path, std::fs::Permissions::from_mode(0o555))
-        .expect("read only");
-
-    unlock(&vault, &folder);
-
-    std::fs::set_permissions(&folder.path, std::fs::Permissions::from_mode(0o755))
-        .expect("writable");
-    assert_eq!(std::fs::read(store.identity_path()).expect("bytes"), before);
-    assert!(
-        store.this_identity(&vault.state).is_ok(),
-        "the old file still works"
+    {
+        let session = vault.state.session.lock().expect("session lock");
+        assert!(store
+            .load_journal_for(session.as_ref().expect("unlocked"))
+            .is_err());
+    }
+    std::fs::remove_file(store.journal_path()).expect("no journal");
+    let server = TestServer::start(|_| Reply::json(500, &serde_json::json!({})));
+    let client = SyncClient::for_tests(&server.base(), "fictional-token", "unused");
+    let effects = FakeEffects::new(vault.path().to_path_buf());
+    assert_eq!(
+        block_on(crate::application::sync_transfer::upload_vault_in_state(
+            &vault.state,
+            &store,
+            &client,
+        ))
+        .err()
+        .as_deref(),
+        Some(crate::sync::identity::OLDER_KEYS)
     );
-
-    unlock(&vault, &folder);
-
-    assert_eq!(version_of(&store.identity_path()), 3);
+    assert_eq!(
+        block_on(crate::application::sync_transfer::download_vault_in_state(
+            &vault.state,
+            &store,
+            &client,
+            &effects,
+        ))
+        .err()
+        .as_deref(),
+        Some(crate::sync::identity::OLDER_KEYS)
+    );
+    let view = block_on(crate::application::sync::sync_status_in_state(
+        &vault.state,
+        &store,
+        Some(state),
+        true,
+        &client,
+    ))
+    .expect("status");
+    assert_eq!(view.state, "older_keys");
+    assert!(server.requests().is_empty(), "nothing reached the server");
+    assert_eq!(
+        crate::application::sync_transfer::classify_transfer_failure(
+            crate::sync::identity::OLDER_KEYS
+        ),
+        crate::sync::coordinator::Outcome::Halt(crate::sync::coordinator::Halt::SetUpAgain)
+    );
+    assert_eq!(std::fs::read(store.identity_path()).expect("keys"), keys);
 }
 
 #[test]
@@ -622,7 +633,22 @@ fn a_device_list_that_someone_else_began_is_refused_before_any_key_is_used() {
         refused.err().as_deref(),
         Some(crate::sync::identity::LIST_NOT_PINNED)
     );
+    let view = block_on(crate::application::sync::sync_status_in_state(
+        &vault.state,
+        &store,
+        Some(forged),
+        true,
+        &client,
+    ))
+    .expect("status");
+    assert_eq!(view.state, "mismatch");
     assert!(server.requests().is_empty(), "nothing reached the server");
+    assert_eq!(
+        crate::application::sync_transfer::classify_transfer_failure(
+            crate::sync::identity::LIST_NOT_PINNED
+        ),
+        crate::sync::coordinator::Outcome::Halt(crate::sync::coordinator::Halt::SetUpAgain)
+    );
 }
 
 #[test]
@@ -693,35 +719,4 @@ fn sealed_keys_with_no_pinned_position_do_not_work_with_a_complete_sync_state() 
         "the pinned position is covered by the seal"
     );
     let _ = state;
-}
-
-#[test]
-fn an_unlock_that_seals_older_keys_pins_the_list_it_finds() {
-    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
-    let vault_id = payload_of(&vault).vault_id.clone().expect("vault id");
-    let folder = Folder::new();
-    let store = folder.store();
-    let identity = DeviceIdentity::generate().expect("identity");
-    identity
-        .save(&store.identity_path())
-        .expect("legacy identity");
-    let mut state = SyncState::new(&vault_id, &identity.device_id);
-    state.entries = vec![crate::sync::engine::create_entry(
-        &identity,
-        &vault_id,
-        &label_for(&vault, &vault_id, &identity),
-    )];
-    state.activated_epoch = 1;
-    store.save_state(&state).expect("state");
-
-    unlock(&vault, &folder);
-
-    let loaded = store
-        .this_identity(&vault.state)
-        .expect("sealed and pinned");
-    let pinned = loaded.pinned_list().expect("pinned");
-    let list = state.list().expect("list");
-    assert_eq!(pinned.index, list.head());
-    assert_eq!(pinned.digest, list.head_digest());
-    assert_eq!(pinned.vault_id, vault_id);
 }

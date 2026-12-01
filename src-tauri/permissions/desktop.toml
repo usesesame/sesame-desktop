@@ -277,6 +277,7 @@ commands.allow = [
   "sync_local_status",
   "sync_create_vault",
   "sync_disable",
+  "sync_reset_vault",
   "sync_pairing_code",
   "sync_cancel_pairing",
   "sync_approve_with_code",

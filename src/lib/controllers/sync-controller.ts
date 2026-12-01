@@ -245,6 +245,8 @@ export function describeCoordinatorState(state: {
         return 'Your devices disagree about this vault. Sync is paused and nothing was changed here.'
       case 'history_not_kept':
         return 'Sesame could not check the changes this device missed, because the service no longer has the history after the version on this device. This is expected after a long time away. Turn Sync off here, remove this device from another one and join again with a code.'
+      case 'set_up_again':
+        return 'This device cannot use its Sync keys with the records saved here. Open Sync in Settings to set it up again.'
       case 'conflict':
         return 'Two devices changed this vault. Choose which version to keep.'
       case 'needs_new_key':
@@ -805,6 +807,20 @@ export function createSyncController() {
           working: false,
           loadError:
             syncErrorText(error, 'Sesame could not restore that copy.'),
+        })
+      }
+    },
+    async resetVault(masterPassword: string) {
+      store.patch({ working: true, loadError: '' })
+      try {
+        await invoke('sync_reset_vault', { masterPassword })
+        store.patch({ working: false, lastTransfer: 'Sync was reset for this account. Set it up again here, then add your other devices with a code.' })
+        await refresh()
+      } catch (error) {
+        store.patch({
+          working: false,
+          loadError:
+            syncErrorText(error, 'Sesame could not reset Sesame Sync.'),
         })
       }
     },

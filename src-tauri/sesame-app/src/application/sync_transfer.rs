@@ -1124,6 +1124,11 @@ pub fn classify_transfer_failure(message: &str) -> crate::sync::coordinator::Out
     if message == crate::application::sync::HISTORY_NOT_KEPT {
         return Outcome::Halt(Halt::HistoryNotKept);
     }
+    if message == crate::sync::identity::OLDER_KEYS
+        || message == crate::sync::identity::LIST_NOT_PINNED
+    {
+        return Outcome::Halt(Halt::SetUpAgain);
+    }
     if let Some(rest) = message.strip_prefix(BUSY_PREFIX) {
         if let Some(seconds) = rest
             .split(':')

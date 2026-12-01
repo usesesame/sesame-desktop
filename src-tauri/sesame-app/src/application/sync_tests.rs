@@ -418,7 +418,7 @@ fn a_successful_create_stores_the_first_device_and_reports_the_enrolled_status()
 }
 
 #[test]
-fn reset_removes_only_the_local_sync_state_after_the_service_accepts() {
+fn a_reset_signed_with_older_keys_forgets_sync_on_this_device_after_the_service_accepts() {
     let scratch = Scratch::new();
     let store = scratch.store();
     let identity = DeviceIdentity::generate().expect("identity");
@@ -440,6 +440,20 @@ fn reset_removes_only_the_local_sync_state_after_the_service_accepts() {
         other => panic!("unexpected route {other}"),
     });
     let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    crate::test_support::keep_older_keys_as_written();
+    assert!(store.older_keys());
+    assert!(block_on(reset_vault_in_state(
+        &vault.state,
+        &store,
+        "fictional wrong password",
+        connect_to(server.base()),
+    ))
+    .is_err());
+    assert!(
+        server.requests().is_empty(),
+        "a wrong password reaches no server"
+    );
+    assert!(store.identity_present());
 
     block_on(reset_vault_in_state(
         &vault.state,
@@ -449,9 +463,43 @@ fn reset_removes_only_the_local_sync_state_after_the_service_accepts() {
     ))
     .expect("reset");
 
+    assert!(server
+        .requests()
+        .iter()
+        .any(|request| request.path == "/v1/sync/reset"));
     assert!(store.load_state().expect("state").is_none());
     assert!(!store.upgrade_path().exists());
-    assert!(store.identity_present());
+    assert!(!store.identity_present(), "the older keys are gone");
+}
+
+#[test]
+fn a_reset_for_a_vault_the_service_no_longer_has_still_forgets_sync_here() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    DeviceIdentity::generate()
+        .expect("identity")
+        .save(&store.identity_path())
+        .expect("saved identity");
+    store
+        .save_state(&SyncState::new(VAULT, DEVICE))
+        .expect("saved state");
+    let server = TestServer::start(|request| match request.path.as_str() {
+        "/v1/sync/state" => Reply::json(404, &json!({"error":{"code":"sync_not_found"}})),
+        other => panic!("unexpected route {other}"),
+    });
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    crate::test_support::keep_older_keys_as_written();
+
+    block_on(reset_vault_in_state(
+        &vault.state,
+        &store,
+        PASSWORD,
+        connect_to(server.base()),
+    ))
+    .expect("reset");
+
+    assert!(!store.identity_present());
+    assert!(store.load_state().expect("state").is_none());
 }
 
 #[test]

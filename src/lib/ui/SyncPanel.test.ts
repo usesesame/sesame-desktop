@@ -81,3 +81,40 @@ test('turning Sync off on a removed device asks for the master password and send
     expect(core.invoke).toHaveBeenCalledWith('sync_disable', { masterPassword: 'fictional master password', force: true }),
   )
 })
+
+test('a device with older Sync keys is asked for the master password before the synced copy is deleted', async () => {
+  core.invoke.mockImplementation(async (command: string) => {
+    if (command === 'sync_status') return { ...status, state: 'older_keys' }
+    if (command === 'sync_coordinator_status') return idle
+    if (command === 'sync_reset_vault') return null
+    throw new Error(`unexpected ${command}`)
+  })
+  render(SyncPanel)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Set Sync up again' }))
+  expect(screen.getByText(/This deletes the synced copy of your vault on the server/)).toBeTruthy()
+  expect(core.invoke.mock.calls.some((call) => call[0] === 'sync_reset_vault')).toBe(false)
+  const confirm = screen.getByRole('button', { name: 'Delete the synced copy and start again' }) as HTMLButtonElement
+  expect(confirm.disabled).toBe(true)
+  await fireEvent.input(screen.getByLabelText('Master password'), { target: { value: 'fictional master password' } })
+  await fireEvent.click(confirm)
+  await waitFor(() =>
+    expect(core.invoke).toHaveBeenCalledWith('sync_reset_vault', { masterPassword: 'fictional master password' }),
+  )
+})
+
+test('a device whose Sync records do not match its keys can turn Sync off with the master password', async () => {
+  core.invoke.mockImplementation(async (command: string) => {
+    if (command === 'sync_status') return { ...status, state: 'mismatch' }
+    if (command === 'sync_coordinator_status') return idle
+    if (command === 'sync_disable') return null
+    throw new Error(`unexpected ${command}`)
+  })
+  render(SyncPanel)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Turn Sync off here' }))
+  expect(screen.getByText(/Sesame cannot trust the Sync records saved on this device\./)).toBeTruthy()
+  await fireEvent.input(screen.getByLabelText('Master password'), { target: { value: 'fictional master password' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Turn Sync off' }))
+  await waitFor(() =>
+    expect(core.invoke).toHaveBeenCalledWith('sync_disable', { masterPassword: 'fictional master password', force: true }),
+  )
+})

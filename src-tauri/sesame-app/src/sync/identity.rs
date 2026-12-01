@@ -45,12 +45,12 @@ pub fn keep_only_seal_for(path: &Path, key: &[u8; 32]) -> VaultResult<()> {
     sesame_sync::identity::keep_seal_for(path, &DEVICE_PROTECTOR, key)
 }
 
-pub fn migrate_to_sealed(
-    path: &Path,
-    key: &[u8; 32],
-    list: Option<&sesame_sync::devicelist::DeviceList>,
-) -> VaultResult<bool> {
-    sesame_sync::identity::migrate(path, &DEVICE_PROTECTOR, key, list)
+pub fn load_to_reset(path: &Path, key: &[u8; 32]) -> VaultResult<DeviceIdentity> {
+    DeviceIdentity::load_to_reset(path, &DEVICE_PROTECTOR, key)
+}
+
+pub fn older_format(path: &Path) -> bool {
+    sesame_sync::identity::is_older_format(path, &DEVICE_PROTECTOR)
 }
 
 pub fn pin_list(
