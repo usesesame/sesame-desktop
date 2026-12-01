@@ -46,9 +46,9 @@ async fn approve(
 ) -> Result<ApprovedDeviceView, String> {
     let code = take_shown_code()?;
     let started = Instant::now();
-    let client = connect(app).await?;
     let store = SyncStore::new(local_data_dir(app)?);
-    let identity = store.this_identity()?;
+    let identity = store.this_identity(vault)?;
+    let client = connect(app).await?;
     crate::application::sync_pairing::approve_in_state(
         vault,
         &store,

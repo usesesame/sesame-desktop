@@ -525,7 +525,7 @@ test('Sync does not post a checkpoint while a vault key change is unfinished', (
   const checkpoint = transfer.match(/pub async fn record_checkpoint_if_due_in_state\([\s\S]*?\n}\n/)
   assert.ok(checkpoint, 'record_checkpoint_if_due_in_state is no longer one function this test can read')
   assert.match(checkpoint[0], /require_no_pending_key_change\(\)/)
-  assert.match(transfer, /record_checkpoint_if_due_in_state\(store, client, &local, &refreshed\)/, 'the transfer rule no longer records a due checkpoint')
+  assert.match(transfer, /record_checkpoint_if_due_in_state\(state, store, client, &local, &refreshed\)/, 'the transfer rule no longer records a due checkpoint')
 })
 
 test('an upload or download connects again so the version floor and server pin are checked right before it', () => {

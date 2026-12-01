@@ -56,6 +56,7 @@ pub async fn sync_create_vault(
     label: String,
 ) -> Result<SyncStatusView, String> {
     let label = clean_label(&label)?;
+    crate::application::sync::require_unlocked(&vault, "Unlock Sesame before setting up Sync.")?;
     let client = connect(&app).await?;
     let store = SyncStore::new(local_data_dir(&app)?);
     crate::application::sync::create_vault_in_state(&vault, &store, &client, &label).await

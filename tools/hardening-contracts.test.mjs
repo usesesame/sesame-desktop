@@ -1139,6 +1139,11 @@ test('the vault key page fallback is reported once per installed key', () => {
   const syncPairingCommand = read('src-tauri', 'src', 'commands', 'sync_pairing.rs')
   assert.match(
     braceBody(applicationJoin, applicationJoin.indexOf('fn complete_join(')),
+    /adopt_join_journal\(/,
+    'the join rule does not finish through the join journal',
+  )
+  assert.match(
+    braceBody(applicationJoin, applicationJoin.indexOf('fn adopt_join_journal(')),
     /finish_adoption_in_state\(/,
     'the join rule does not adopt through the application rule that reports the key page fallback',
   )
@@ -2152,4 +2157,43 @@ test('every approval that can open the native dialog runs off the window thread'
   assert.match(dialog, /gtk_dialog_set_default_response\(dialog, GTK_RESPONSE_CANCEL\)/)
   assert.match(dialog, /MB_DEFBUTTON2/)
   assert.match(dialog, /c"%s"\.as_ptr\(\)/)
+})
+
+test('every Sync command that signs checks the unlocked session before it connects', () => {
+  const sources = {
+    sync: read('src-tauri', 'src', 'commands', 'sync.rs'),
+    transfer: read('src-tauri', 'src', 'commands', 'sync_transfer.rs'),
+    pairing: read('src-tauri', 'src', 'commands', 'sync_pairing.rs'),
+  }
+  const commands = [
+    ['sync', 'sync_create_vault'],
+    ['transfer', 'upload_vault'],
+    ['transfer', 'download_vault'],
+    ['transfer', 'sync_take_new_key'],
+    ['transfer', 'sync_remove_device'],
+    ['transfer', 'sync_rotate_vault_key'],
+    ['transfer', 'sync_upgrade_device_key'],
+    ['transfer', 'leave_vault'],
+    ['transfer', 'sync_resolve_conflict'],
+    ['transfer', 'run_one_transfer'],
+    ['pairing', 'approve'],
+    ['pairing', 'sync_join_with_code'],
+  ]
+  for (const [file, name] of commands) {
+    const source = sources[file]
+    const start = source.indexOf(`fn ${name}(`)
+    assert.ok(start >= 0, `${name} is missing`)
+    const body = braceBody(source, start)
+    const connect = body.indexOf('connect(')
+    assert.ok(connect >= 0, `${name} no longer connects`)
+    const checks = ['require_unlocked(', 'this_identity(', 'join_preflight_in_state(', 'reset_vault_in_state(']
+      .map((check) => body.indexOf(check))
+      .filter((index) => index >= 0)
+    assert.ok(checks.length > 0 && Math.min(...checks) < connect, `${name} connects before it checks the unlocked session`)
+  }
+  const application = read('src-tauri', 'sesame-app', 'src', 'application', 'sync.rs')
+  const identity = braceBody(application, application.indexOf('pub fn this_identity_for('))
+  assert.match(identity, /expose_vault_key\(\|key\| crate::sync::identity::load_sealed\(/, 'the device keys load without the vault key')
+  const lifecycle = read('src-tauri', 'sesame-app', 'src', 'application', 'lifecycle.rs')
+  assert.match(lifecycle, /seal_device_files_for\(&unlocked\)/, 'an unlock no longer seals older device files')
 })

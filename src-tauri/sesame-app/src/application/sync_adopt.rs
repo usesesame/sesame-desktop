@@ -7,6 +7,7 @@ use crate::sync::state::StateNames;
 use crate::vault::key_proof::NewMasterWrap;
 use crate::vault::{UnlockedVault, VaultPayload, VaultState};
 
+#[allow(clippy::too_many_arguments)]
 pub fn finish_adoption_in_state(
     state: &VaultState,
     store: &SyncStore,
@@ -15,6 +16,7 @@ pub fn finish_adoption_in_state(
     payload: VaultPayload,
     master_password: &str,
     vault_id: &str,
+    prepared: Option<(crate::sync::key_change::PreparedRecovery, String)>,
 ) -> Result<String, String> {
     const LOCKED: &str = "Unlock Sesame before joining a synced vault.";
     let proof = master_password_proof(state, master_password, LOCKED)?;
@@ -25,7 +27,11 @@ pub fn finish_adoption_in_state(
             .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
         confirm_master_password(session.as_ref().ok_or(LOCKED)?, &proof)?;
     }
-    let wraps = AdoptionWraps::seal(key, master_password, None)?;
+    let (prepared_recovery, prepared_kit) = match prepared {
+        Some((recovery, kit)) => (Some(recovery), Some(kit)),
+        None => (None, None),
+    };
+    let wraps = AdoptionWraps::seal(key, master_password, prepared_recovery)?;
     state.pause_for_test("adoptionSealed");
     let recovery_kit = {
         let mut session = state
@@ -49,7 +55,8 @@ pub fn finish_adoption_in_state(
         )?;
         crate::application::sync_recovery::prune_and_report(effects, &directory, &[written]);
         let _ = vault_id;
-        let recovery_kit = adopt_prepared(vault, wraps, payload)?
+        let recovery_kit = adopt_prepared(vault, wraps, payload, &store.identity_path())?
+            .or(prepared_kit)
             .ok_or_else(|| "Sesame could not prepare a recovery kit.".to_string())?;
         crate::application::release_record::open_release_record(state, vault);
         effects.report_key_page_fallback(vault);
@@ -129,13 +136,15 @@ impl KeptThroughAdoption {
     }
 }
 
+#[cfg(test)]
 pub fn adopt(
     vault: &mut UnlockedVault,
     key: [u8; 32],
     payload: VaultPayload,
     master_password: &str,
 ) -> Result<String, String> {
-    adopt_with(vault, key, payload, master_password, None)?
+    let no_identity = vault.path.with_file_name("no-sync-identity.sesame");
+    adopt_with(vault, key, payload, master_password, None, &no_identity)?
         .ok_or_else(|| "Sesame could not prepare a recovery kit.".to_string())
 }
 
@@ -180,11 +189,13 @@ pub fn adopt_with(
     payload: VaultPayload,
     master_password: &str,
     prepared: Option<crate::sync::key_change::PreparedRecovery>,
+    identity: &std::path::Path,
 ) -> Result<Option<String>, String> {
     adopt_prepared(
         vault,
         AdoptionWraps::seal(key, master_password, prepared)?,
         payload,
+        identity,
     )
 }
 
@@ -192,6 +203,7 @@ pub fn adopt_prepared(
     vault: &mut UnlockedVault,
     wraps: AdoptionWraps,
     payload: VaultPayload,
+    identity: &std::path::Path,
 ) -> Result<Option<String>, String> {
     let AdoptionWraps {
         key: sealed_key,
@@ -201,6 +213,11 @@ pub fn adopt_prepared(
         shown,
     } = wraps;
     let (recovery_wrap, recovery_kdf) = (recovery.wrap, recovery.kdf);
+    if identity.exists() {
+        vault.expose_vault_key(|current| {
+            crate::sync::identity::add_next_seal(identity, current, &sealed_key)
+        })?;
+    }
 
     let next_pending = crate::vault::pending_change::stage_for_new_key(
         vault,
@@ -238,5 +255,6 @@ pub fn adopt_prepared(
     if let Some(old) = previous.5 {
         crate::vault::windows_hello::delete_key(&old.key_name);
     }
+    let _ = vault.expose_vault_key(|key| crate::sync::identity::keep_only_seal_for(identity, key));
     Ok(shown)
 }

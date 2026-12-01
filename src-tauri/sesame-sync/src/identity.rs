@@ -9,7 +9,7 @@ use ed25519_dalek::SigningKey;
 use rand::rngs::SysRng;
 use rand::TryRng;
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::keys::{EncryptionKeypair, X25519_KEY_BYTES};
 use crate::xwing::SecretKey as HybridSecretKey;
@@ -136,6 +136,7 @@ impl DeviceIdentity {
         crate::keys::open_vault_key(sealed, &self.encryption, vault_id)
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     pub fn save_with(&self, path: &Path, protector: &dyn DeviceProtector) -> VaultResult<()> {
         protector.ensure_available()?;
         let mut signing_seed = self.signing.to_bytes();
@@ -177,20 +178,27 @@ impl DeviceIdentity {
             .map_err(|_| "Sesame could not save the device keys.".to_string())
     }
 
-    /// A file from another machine or user fails at the DPAPI unprotect, as intended.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn load_with(path: &Path, protector: &dyn DeviceProtector) -> VaultResult<Self> {
         let body = std::fs::read(path)
             .map_err(|_| "Sesame could not read the device keys.".to_string())?;
+        Self::load_legacy(&body, protector)
+    }
+
+    fn load_legacy(body: &[u8], protector: &dyn DeviceProtector) -> VaultResult<Self> {
         #[derive(Deserialize)]
         struct StoredVersion {
             version: u8,
         }
-        let probe: StoredVersion = serde_json::from_slice(&body)
+        let probe: StoredVersion = serde_json::from_slice(body)
             .map_err(|_| "Sesame could not read the device keys.".to_string())?;
+        if probe.version == SEALED_VERSION {
+            return Err(NEEDS_THE_VAULT_KEY.to_string());
+        }
         if probe.version != 1 && probe.version != 2 {
             return Err(WRITTEN_BY_NEWER_BUILD.to_string());
         }
-        let stored: StoredIdentity = serde_json::from_slice(&body)
+        let stored: StoredIdentity = serde_json::from_slice(body)
             .map_err(|_| "Sesame could not read the device keys.".to_string())?;
 
         let mut signing_seed = protector.unprotect(
@@ -242,21 +250,298 @@ impl DeviceIdentity {
             hybrid,
         })
     }
-}
+    fn secret_bytes(&self) -> Zeroizing<Vec<u8>> {
+        let mut bytes = Zeroizing::new(Vec::with_capacity(SIGNING_SEED_BYTES * 3));
+        let mut signing = self.signing.to_bytes();
+        bytes.extend_from_slice(&signing);
+        signing.zeroize();
+        let mut encryption = self.encryption.secret_bytes();
+        bytes.extend_from_slice(&encryption);
+        encryption.zeroize();
+        if let Some(hybrid) = &self.hybrid {
+            let mut seed = hybrid.seed_bytes();
+            bytes.extend_from_slice(&seed);
+            seed.zeroize();
+        }
+        bytes
+    }
 
-pub fn load_or_create_with(
-    path: &Path,
-    protector: &dyn DeviceProtector,
-) -> VaultResult<DeviceIdentity> {
-    match DeviceIdentity::load_with(path, protector) {
-        Ok(existing) => Ok(existing),
-        Err(error) if error == WRITTEN_BY_NEWER_BUILD => Err(error),
-        Err(_) => {
-            let generated = DeviceIdentity::generate()?;
-            generated.save_with(path, protector)?;
-            Ok(generated)
+    fn from_secret_bytes(device_id: String, bytes: &[u8], hybrid: bool) -> VaultResult<Self> {
+        const DAMAGED: &str = crate::seal::SEAL_DAMAGED;
+        let expected = if hybrid {
+            SIGNING_SEED_BYTES + X25519_KEY_BYTES + crate::xwing::SEED_BYTES
+        } else {
+            SIGNING_SEED_BYTES + X25519_KEY_BYTES
+        };
+        if bytes.len() != expected {
+            return Err(DAMAGED.to_string());
+        }
+        let mut signing_seed: [u8; SIGNING_SEED_BYTES] = bytes[..SIGNING_SEED_BYTES]
+            .try_into()
+            .map_err(|_| DAMAGED.to_string())?;
+        let signing = SigningKey::from_bytes(&signing_seed);
+        signing_seed.zeroize();
+        let mut encryption_secret: [u8; X25519_KEY_BYTES] = bytes
+            [SIGNING_SEED_BYTES..SIGNING_SEED_BYTES + X25519_KEY_BYTES]
+            .try_into()
+            .map_err(|_| DAMAGED.to_string())?;
+        let encryption = EncryptionKeypair::from_secret_bytes(encryption_secret);
+        encryption_secret.zeroize();
+        let hybrid = if hybrid {
+            let mut seed: [u8; crate::xwing::SEED_BYTES] = bytes
+                [SIGNING_SEED_BYTES + X25519_KEY_BYTES..]
+                .try_into()
+                .map_err(|_| DAMAGED.to_string())?;
+            let key = HybridSecretKey::from_seed(seed);
+            seed.zeroize();
+            Some(key)
+        } else {
+            None
+        };
+        Ok(Self {
+            device_id,
+            signing,
+            encryption,
+            hybrid,
+        })
+    }
+
+    fn public_part(&self) -> PublicPart {
+        PublicPart {
+            device_id: self.device_id.clone(),
+            signing_key: URL_SAFE_NO_PAD.encode(self.signing_public_key()),
+            package_key: URL_SAFE_NO_PAD.encode(self.package_public_key()),
+            hybrid: self.hybrid.is_some(),
         }
     }
+
+    pub fn save_sealed(
+        &self,
+        path: &Path,
+        protector: &dyn DeviceProtector,
+        vault_key: &[u8; 32],
+    ) -> VaultResult<()> {
+        let public = self.public_part();
+        let sealed =
+            crate::seal::seal(vault_key, SEAL_PURPOSE, &public.aad(), &self.secret_bytes())?;
+        write_sealed(path, protector, &public, &[sealed])
+    }
+
+    pub fn load_sealed(
+        path: &Path,
+        protector: &dyn DeviceProtector,
+        vault_key: &[u8; 32],
+    ) -> VaultResult<Self> {
+        let body = std::fs::read(path)
+            .map_err(|_| "Sesame could not read the device keys.".to_string())?;
+        match read_sealed(&body, protector)? {
+            Some((public, seals)) => open_sealed(public, &seals, vault_key),
+            None => Self::load_legacy(&body, protector),
+        }
+    }
+}
+
+const SEALED_VERSION: u8 = 3;
+const SEAL_PURPOSE: &str = "identity";
+const SEAL_AAD_LABEL: &str = "sesame-sync-v3-device-keys";
+const NEEDS_THE_VAULT_KEY: &str = "Unlock Sesame to use this device's Sync keys.";
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SealedIdentity {
+    version: u8,
+    device_id: String,
+    signing_key: String,
+    package_key: String,
+    hybrid: bool,
+    protected_seals: String,
+}
+
+struct PublicPart {
+    device_id: String,
+    signing_key: String,
+    package_key: String,
+    hybrid: bool,
+}
+
+impl PublicPart {
+    fn aad(&self) -> Vec<u8> {
+        crate::canonical::Canonical::new(SEAL_AAD_LABEL)
+            .text(&self.device_id)
+            .text(&self.signing_key)
+            .text(&self.package_key)
+            .number(u64::from(self.hybrid))
+            .bytes()
+    }
+}
+
+fn read_sealed(
+    body: &[u8],
+    protector: &dyn DeviceProtector,
+) -> VaultResult<Option<(PublicPart, Vec<crate::seal::Sealed>)>> {
+    #[derive(Deserialize)]
+    struct StoredVersion {
+        version: u8,
+    }
+    let probe: StoredVersion = serde_json::from_slice(body)
+        .map_err(|_| "Sesame could not read the device keys.".to_string())?;
+    if probe.version != SEALED_VERSION {
+        if probe.version > SEALED_VERSION {
+            return Err(WRITTEN_BY_NEWER_BUILD.to_string());
+        }
+        return Ok(None);
+    }
+    let stored: SealedIdentity =
+        serde_json::from_slice(body).map_err(|_| crate::seal::SEAL_DAMAGED.to_string())?;
+    let protected = URL_SAFE_NO_PAD
+        .decode(&stored.protected_seals)
+        .map_err(|_| crate::seal::SEAL_DAMAGED.to_string())?;
+    let opened = Zeroizing::new(protector.unprotect(&protected)?);
+    let seals: Vec<crate::seal::Sealed> =
+        serde_json::from_slice(&opened).map_err(|_| crate::seal::SEAL_DAMAGED.to_string())?;
+    Ok(Some((
+        PublicPart {
+            device_id: stored.device_id,
+            signing_key: stored.signing_key,
+            package_key: stored.package_key,
+            hybrid: stored.hybrid,
+        },
+        seals,
+    )))
+}
+
+fn open_sealed(
+    public: PublicPart,
+    seals: &[crate::seal::Sealed],
+    vault_key: &[u8; 32],
+) -> VaultResult<DeviceIdentity> {
+    let secrets = crate::seal::open(seals, vault_key, SEAL_PURPOSE, &public.aad())?;
+    let identity =
+        DeviceIdentity::from_secret_bytes(public.device_id.clone(), &secrets, public.hybrid)?;
+    let derived = identity.public_part();
+    if derived.signing_key != public.signing_key || derived.package_key != public.package_key {
+        return Err(crate::seal::SEAL_DAMAGED.to_string());
+    }
+    Ok(identity)
+}
+
+fn write_sealed(
+    path: &Path,
+    protector: &dyn DeviceProtector,
+    public: &PublicPart,
+    seals: &[crate::seal::Sealed],
+) -> VaultResult<()> {
+    protector.ensure_available()?;
+    let listed = Zeroizing::new(
+        serde_json::to_vec(seals)
+            .map_err(|_| "Sesame could not save the device keys.".to_string())?,
+    );
+    let stored = SealedIdentity {
+        version: SEALED_VERSION,
+        device_id: public.device_id.clone(),
+        signing_key: public.signing_key.clone(),
+        package_key: public.package_key.clone(),
+        hybrid: public.hybrid,
+        protected_seals: URL_SAFE_NO_PAD.encode(protector.protect(&listed)?),
+    };
+    let body = serde_json::to_vec(&stored)
+        .map_err(|_| "Sesame could not save the device keys.".to_string())?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|_| "Sesame could not save the device keys.".to_string())?;
+    }
+    sesame_core::storage::atomic_replace(path, &body)
+        .map_err(|_| "Sesame could not save the device keys.".to_string())
+}
+
+pub fn add_seal(
+    path: &Path,
+    protector: &dyn DeviceProtector,
+    current_key: &[u8; 32],
+    next_key: &[u8; 32],
+) -> VaultResult<()> {
+    let identity = DeviceIdentity::load_sealed(path, protector, current_key)?;
+    let public = identity.public_part();
+    let secrets = identity.secret_bytes();
+    let aad = public.aad();
+    let mut seals = vec![crate::seal::seal(
+        current_key,
+        SEAL_PURPOSE,
+        &aad,
+        &secrets,
+    )?];
+    if crate::seal::seal_id(next_key) != crate::seal::seal_id(current_key) {
+        seals.push(crate::seal::seal(next_key, SEAL_PURPOSE, &aad, &secrets)?);
+    }
+    write_sealed(path, protector, &public, &seals)
+}
+
+pub fn keep_seal_for(
+    path: &Path,
+    protector: &dyn DeviceProtector,
+    vault_key: &[u8; 32],
+) -> VaultResult<()> {
+    let body = match std::fs::read(path) {
+        Ok(body) => body,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err("Sesame could not read the device keys.".to_string()),
+    };
+    let Some((public, mut seals)) = read_sealed(&body, protector)? else {
+        return Ok(());
+    };
+    if seals.len() < 2 || !crate::seal::holds(&seals, vault_key) {
+        return Ok(());
+    }
+    open_sealed(
+        PublicPart {
+            device_id: public.device_id.clone(),
+            signing_key: public.signing_key.clone(),
+            package_key: public.package_key.clone(),
+            hybrid: public.hybrid,
+        },
+        &seals,
+        vault_key,
+    )?;
+    crate::seal::keep_only(&mut seals, vault_key);
+    write_sealed(path, protector, &public, &seals)
+}
+
+pub fn migrate(
+    path: &Path,
+    protector: &dyn DeviceProtector,
+    vault_key: &[u8; 32],
+) -> VaultResult<bool> {
+    let body = match std::fs::read(path) {
+        Ok(body) => body,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Err("Sesame could not read the device keys.".to_string()),
+    };
+    if read_sealed(&body, protector)?.is_some() {
+        keep_seal_for(path, protector, vault_key)?;
+        return Ok(false);
+    }
+    let legacy = DeviceIdentity::load_legacy(&body, protector)?;
+    legacy.save_sealed(path, protector, vault_key)?;
+    let sealed = DeviceIdentity::load_sealed(path, protector, vault_key)?;
+    if sealed.public_part().package_key != legacy.public_part().package_key
+        || sealed.public_part().signing_key != legacy.public_part().signing_key
+    {
+        return Err(crate::seal::SEAL_DAMAGED.to_string());
+    }
+    Ok(true)
+}
+
+pub fn load_or_create_sealed(
+    path: &Path,
+    protector: &dyn DeviceProtector,
+    vault_key: &[u8; 32],
+) -> VaultResult<DeviceIdentity> {
+    if path.exists() {
+        return DeviceIdentity::load_sealed(path, protector, vault_key);
+    }
+    let generated = DeviceIdentity::generate()?;
+    generated.save_sealed(path, protector, vault_key)?;
+    Ok(generated)
 }
 
 /// The keys are useless after revocation and must not linger.
@@ -287,6 +572,8 @@ mod hybrid_tests {
     use crate::keys::{seal_vault_key, seal_vault_key_hybrid};
     use crate::test_support::{scratch_dir, TestProtector};
     use crate::xwing::PUBLIC_KEY_BYTES;
+
+    const KEY: [u8; 32] = [21u8; 32];
 
     fn scratch(name: &str) -> PathBuf {
         identity_path(&scratch_dir("sesame-identity", name))
@@ -422,7 +709,7 @@ mod hybrid_tests {
             .expect("identity")
             .save_with(&path, &TestProtector)
             .expect("saved");
-        rewritten(&path, |body| body["version"] = serde_json::json!(3));
+        rewritten(&path, |body| body["version"] = serde_json::json!(4));
         let before = std::fs::read(&path).unwrap();
         assert!(DeviceIdentity::load_with(&path, &TestProtector).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
@@ -515,42 +802,34 @@ mod hybrid_tests {
     }
 
     #[test]
-    fn setup_keeps_a_file_from_a_newer_build_and_replaces_one_it_cannot_read() {
+    fn setup_keeps_every_existing_file_and_creates_keys_only_where_there_are_none() {
         let path = scratch("load-or-create");
-        let created = load_or_create_with(&path, &TestProtector).expect("created");
+        let created = load_or_create_sealed(&path, &TestProtector, &KEY).expect("created");
         assert!(created.has_hybrid_key());
         assert_eq!(
-            load_or_create_with(&path, &TestProtector)
+            load_or_create_sealed(&path, &TestProtector, &KEY)
                 .expect("loaded")
                 .device_id,
             created.device_id
         );
 
-        rewritten(&path, |body| body["version"] = serde_json::json!(3));
-        let before = std::fs::read(&path).unwrap();
-        assert!(load_or_create_with(&path, &TestProtector).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-
-        std::fs::write(
-            &path,
-            br#"{"version":3,"keys":"a layout this build does not know"}"#,
-        )
-        .unwrap();
+        rewritten(&path, |body| body["version"] = serde_json::json!(4));
         let before = std::fs::read(&path).unwrap();
         assert_eq!(
-            load_or_create_with(&path, &TestProtector).err().as_deref(),
+            load_or_create_sealed(&path, &TestProtector, &KEY)
+                .err()
+                .as_deref(),
             Some(WRITTEN_BY_NEWER_BUILD)
         );
         assert_eq!(std::fs::read(&path).unwrap(), before);
 
         std::fs::write(&path, b"damaged").unwrap();
-        let replaced = load_or_create_with(&path, &TestProtector).expect("replaced");
-        assert_ne!(replaced.device_id, created.device_id);
+        let before = std::fs::read(&path).unwrap();
+        assert!(load_or_create_sealed(&path, &TestProtector, &KEY).is_err());
         assert_eq!(
-            DeviceIdentity::load_with(&path, &TestProtector)
-                .expect("loads")
-                .device_id,
-            replaced.device_id
+            std::fs::read(&path).unwrap(),
+            before,
+            "a damaged file is kept"
         );
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
@@ -591,6 +870,317 @@ mod hybrid_tests {
                 .expect("a package sealed to the older key still opens"),
             vec![9u8; 32]
         );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+}
+
+#[cfg(test)]
+mod sealed_tests {
+    use super::*;
+    use crate::keys::seal_vault_key_hybrid;
+    use crate::test_support::{scratch_dir, TestProtector};
+
+    const OLD: [u8; 32] = [31u8; 32];
+    const NEW: [u8; 32] = [32u8; 32];
+    const VAULT: &str = "vaultAAAAAAAAAAAA01";
+
+    fn scratch(name: &str) -> PathBuf {
+        identity_path(&scratch_dir("sesame-sealed-identity", name))
+    }
+
+    fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+        haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+    }
+
+    fn opens_packages(identity: &DeviceIdentity, original: &DeviceIdentity) {
+        let sealed =
+            seal_vault_key_hybrid(&[9u8; 32], &original.package_public_key(), VAULT, 2).unwrap();
+        assert_eq!(
+            identity
+                .open_key_package(&sealed, VAULT, 2)
+                .expect("opened"),
+            vec![9u8; 32]
+        );
+        let entry = crate::engine::create_entry(identity, VAULT, "label");
+        let check = crate::engine::create_entry(original, VAULT, "label");
+        assert_eq!(entry.signature, check.signature, "the same signing key");
+    }
+
+    #[test]
+    fn a_sealed_identity_keeps_no_secret_that_the_device_protector_alone_opens() {
+        let path = scratch("no-secret");
+        let identity = DeviceIdentity::generate().expect("identity");
+        identity
+            .save_sealed(&path, &TestProtector, &OLD)
+            .expect("saved");
+        let body: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(body["version"], 3);
+        let unprotected = TestProtector
+            .unprotect(
+                &URL_SAFE_NO_PAD
+                    .decode(body["protected_seals"].as_str().unwrap())
+                    .unwrap(),
+            )
+            .unwrap();
+        let seals: Vec<crate::seal::Sealed> = serde_json::from_slice(&unprotected).unwrap();
+        let mut whole = [std::fs::read(&path).unwrap(), unprotected].concat();
+        for sealed in &seals {
+            whole.extend(URL_SAFE_NO_PAD.decode(&sealed.ciphertext).unwrap());
+        }
+        for secret in identity.secret_bytes().chunks(32) {
+            assert!(!contains(&whole, secret), "a secret is readable");
+            assert!(
+                !contains(&whole, URL_SAFE_NO_PAD.encode(secret).as_bytes()),
+                "a secret is readable as text"
+            );
+        }
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_sealed_identity_opens_with_its_vault_key_and_works_as_before() {
+        let path = scratch("opens");
+        let identity = DeviceIdentity::generate().expect("identity");
+        identity
+            .save_sealed(&path, &TestProtector, &OLD)
+            .expect("saved");
+        let loaded = DeviceIdentity::load_sealed(&path, &TestProtector, &OLD).expect("loaded");
+        assert_eq!(loaded.device_id, identity.device_id);
+        assert_eq!(loaded.package_public_key(), identity.package_public_key());
+        assert_eq!(loaded.signing_public_key(), identity.signing_public_key());
+        opens_packages(&loaded, &identity);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn another_vault_key_is_refused_and_the_file_is_kept() {
+        let path = scratch("other-key");
+        DeviceIdentity::generate()
+            .expect("identity")
+            .save_sealed(&path, &TestProtector, &OLD)
+            .expect("saved");
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(
+            DeviceIdentity::load_sealed(&path, &TestProtector, &NEW)
+                .err()
+                .as_deref(),
+            Some(crate::seal::SEALED_FOR_ANOTHER_KEY)
+        );
+        assert_eq!(
+            load_or_create_sealed(&path, &TestProtector, &NEW)
+                .err()
+                .as_deref(),
+            Some(crate::seal::SEALED_FOR_ANOTHER_KEY)
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    fn rewritten(path: &Path, change: impl FnOnce(&mut serde_json::Value)) {
+        let mut body: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        change(&mut body);
+        std::fs::write(path, serde_json::to_vec(&body).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_changed_seal_or_public_key_is_refused_and_nothing_is_made_in_its_place() {
+        let path = scratch("changed");
+        let identity = DeviceIdentity::generate().expect("identity");
+        let other = DeviceIdentity::generate().expect("other");
+        for change in [
+            Box::new(|body: &mut serde_json::Value| {
+                body["signing_key"] =
+                    serde_json::json!(URL_SAFE_NO_PAD.encode(other.signing_public_key()))
+            }) as Box<dyn Fn(&mut serde_json::Value)>,
+            Box::new(|body: &mut serde_json::Value| {
+                body["package_key"] =
+                    serde_json::json!(URL_SAFE_NO_PAD.encode(other.package_public_key()))
+            }),
+            Box::new(|body: &mut serde_json::Value| {
+                body["device_id"] = serde_json::json!("deviceZZZZZZZZZZZZ99")
+            }),
+            Box::new(|body: &mut serde_json::Value| body["hybrid"] = serde_json::json!(false)),
+            Box::new(|body: &mut serde_json::Value| {
+                body["protected_seals"] = serde_json::json!("AAAA")
+            }),
+        ] {
+            identity
+                .save_sealed(&path, &TestProtector, &OLD)
+                .expect("saved");
+            rewritten(&path, |body| change(body));
+            let before = std::fs::read(&path).unwrap();
+            assert!(DeviceIdentity::load_sealed(&path, &TestProtector, &OLD).is_err());
+            assert!(load_or_create_sealed(&path, &TestProtector, &OLD).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_seal_whose_keys_do_not_match_its_public_keys_is_refused() {
+        let path = scratch("mismatch");
+        let identity = DeviceIdentity::generate().expect("identity");
+        let other = DeviceIdentity::generate().expect("other");
+        let public = PublicPart {
+            device_id: identity.device_id.clone(),
+            ..other.public_part()
+        };
+        let seals =
+            vec![
+                crate::seal::seal(&OLD, SEAL_PURPOSE, &public.aad(), &identity.secret_bytes())
+                    .expect("sealed"),
+            ];
+        write_sealed(&path, &TestProtector, &public, &seals).expect("written");
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(
+            DeviceIdentity::load_sealed(&path, &TestProtector, &OLD)
+                .err()
+                .as_deref(),
+            Some(crate::seal::SEAL_DAMAGED)
+        );
+        assert!(load_or_create_sealed(&path, &TestProtector, &OLD).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn the_device_id_and_public_keys_read_without_any_key() {
+        let path = scratch("public");
+        let identity = DeviceIdentity::generate().expect("identity");
+        identity
+            .save_sealed(&path, &TestProtector, &OLD)
+            .expect("saved");
+        let body: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(body["device_id"], identity.device_id.as_str());
+        assert_eq!(
+            body["signing_key"],
+            URL_SAFE_NO_PAD
+                .encode(identity.signing_public_key())
+                .as_str()
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_second_seal_opens_with_the_next_key_and_the_old_one_goes_once_the_next_is_in_use() {
+        let path = scratch("reseal");
+        let identity = DeviceIdentity::generate().expect("identity");
+        identity
+            .save_sealed(&path, &TestProtector, &OLD)
+            .expect("saved");
+
+        add_seal(&path, &TestProtector, &OLD, &NEW).expect("second seal");
+        assert!(DeviceIdentity::load_sealed(&path, &TestProtector, &OLD).is_ok());
+        let next = DeviceIdentity::load_sealed(&path, &TestProtector, &NEW).expect("next key");
+        opens_packages(&next, &identity);
+
+        keep_seal_for(&path, &TestProtector, &NEW).expect("cleaned");
+        assert!(DeviceIdentity::load_sealed(&path, &TestProtector, &NEW).is_ok());
+        assert_eq!(
+            DeviceIdentity::load_sealed(&path, &TestProtector, &OLD)
+                .err()
+                .as_deref(),
+            Some(crate::seal::SEALED_FOR_ANOTHER_KEY)
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_key_change_that_never_committed_leaves_the_old_seal_and_drops_the_extra_one() {
+        let path = scratch("uncommitted");
+        DeviceIdentity::generate()
+            .expect("identity")
+            .save_sealed(&path, &TestProtector, &OLD)
+            .expect("saved");
+        add_seal(&path, &TestProtector, &OLD, &NEW).expect("second seal");
+
+        migrate(&path, &TestProtector, &OLD).expect("next unlock");
+
+        assert!(DeviceIdentity::load_sealed(&path, &TestProtector, &OLD).is_ok());
+        assert!(DeviceIdentity::load_sealed(&path, &TestProtector, &NEW).is_err());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_version_two_identity_moves_to_a_seal_with_the_same_keys() {
+        let path = scratch("migrate-two");
+        let identity = DeviceIdentity::generate().expect("identity");
+        identity.save_with(&path, &TestProtector).expect("legacy");
+        assert!(DeviceIdentity::load_sealed(&path, &TestProtector, &OLD).is_ok());
+
+        assert_eq!(migrate(&path, &TestProtector, &OLD), Ok(true));
+
+        let body: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(body["version"], 3);
+        let loaded = DeviceIdentity::load_sealed(&path, &TestProtector, &OLD).expect("loaded");
+        opens_packages(&loaded, &identity);
+        assert_eq!(loaded.device_id, identity.device_id);
+        assert_eq!(migrate(&path, &TestProtector, &OLD), Ok(false));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_version_one_identity_moves_over_and_still_has_no_hybrid_key() {
+        let path = scratch("migrate-one");
+        let identity = DeviceIdentity::generate()
+            .expect("identity")
+            .without_hybrid_key();
+        identity.save_with(&path, &TestProtector).expect("legacy");
+
+        assert_eq!(migrate(&path, &TestProtector, &OLD), Ok(true));
+
+        let loaded = DeviceIdentity::load_sealed(&path, &TestProtector, &OLD).expect("loaded");
+        assert!(!loaded.has_hybrid_key());
+        assert_eq!(loaded.package_public_key(), identity.package_public_key());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_migration_that_cannot_write_keeps_the_old_file_for_the_next_unlock() {
+        let directory = scratch_dir("sesame-sealed-identity", "blocked");
+        let path = identity_path(&directory);
+        let identity = DeviceIdentity::generate().expect("identity");
+        identity.save_with(&path, &TestProtector).expect("legacy");
+        let before = std::fs::read(&path).unwrap();
+        let blocked = directory.join("blocked");
+        std::fs::create_dir_all(&blocked).unwrap();
+        let moved = blocked.join(IDENTITY_FILE_NAME);
+        std::fs::copy(&path, &moved).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o555)).unwrap();
+        }
+        let refused = migrate(&moved, &TestProtector, &OLD);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert!(refused.is_err());
+        assert_eq!(std::fs::read(&moved).unwrap(), before);
+        assert!(DeviceIdentity::load_sealed(&moved, &TestProtector, &OLD).is_ok());
+        assert_eq!(migrate(&moved, &TestProtector, &OLD), Ok(true));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn the_sealed_file_carries_a_version_the_older_loader_refuses() {
+        let path = scratch("older-build");
+        DeviceIdentity::generate()
+            .expect("identity")
+            .save_sealed(&path, &TestProtector, &OLD)
+            .expect("saved");
+        let body: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let version = body["version"].as_u64().unwrap();
+        assert!(version != 1 && version != 2);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

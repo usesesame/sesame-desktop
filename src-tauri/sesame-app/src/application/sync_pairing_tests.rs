@@ -288,7 +288,11 @@ fn a_lost_activation_response_preserves_the_join_and_retry_uses_the_same_device(
     let first = block_on(finish_join_transaction(
         &client,
         &identity,
-        &package,
+        crate::application::sync_join::JoinActivation {
+            package_digest: &package.digest(),
+            epoch: package.vault_epoch,
+            already_activated: false,
+        },
         pending.clone(),
         |state| write_protected(&path, state),
         || {
@@ -310,7 +314,11 @@ fn a_lost_activation_response_preserves_the_join_and_retry_uses_the_same_device(
     block_on(finish_join_transaction(
         &client,
         &identity,
-        &package,
+        crate::application::sync_join::JoinActivation {
+            package_digest: &package.digest(),
+            epoch: package.vault_epoch,
+            already_activated: false,
+        },
         retained,
         |state| write_protected(&path, state),
         || {
@@ -344,7 +352,11 @@ fn a_pending_join_that_cannot_be_saved_does_not_activate_or_replace_the_vault() 
     let result = block_on(finish_join_transaction(
         &client,
         &identity,
-        &package,
+        crate::application::sync_join::JoinActivation {
+            package_digest: &package.digest(),
+            epoch: package.vault_epoch,
+            already_activated: false,
+        },
         pending,
         |_| Err("fictional write failure".into()),
         || -> Result<(), String> { panic!("the local vault must remain untouched") },
@@ -362,7 +374,11 @@ fn a_failed_vault_replacement_preserves_the_pending_join() {
     let result = block_on(finish_join_transaction(
         &client,
         &identity,
-        &package,
+        crate::application::sync_join::JoinActivation {
+            package_digest: &package.digest(),
+            epoch: package.vault_epoch,
+            already_activated: false,
+        },
         pending.clone(),
         |state| {
             *saved.borrow_mut() = Some(state.clone());

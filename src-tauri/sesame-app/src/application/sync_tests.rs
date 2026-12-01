@@ -247,7 +247,7 @@ fn a_pending_key_change_stops_preparation_and_upgrading() {
 
     let client = SyncClient::for_tests("http://127.0.0.1:1", "fictional-token", "unused");
     assert_eq!(
-        block_on(upgrade_device_key_in_state(&store, &client))
+        block_on(upgrade_device_key_in_state(&vault.state, &store, &client))
             .expect_err("a pending key change stops an upgrade"),
         KEY_CHANGE_PENDING
     );
@@ -335,7 +335,7 @@ fn a_locked_vault_does_not_create_a_synced_vault_and_leaves_the_service_untouche
         "Unlock Sesame before setting up Sync."
     );
     assert!(store.load_state().expect("state").is_none());
-    assert_eq!(server.requests().len(), 1);
+    assert!(server.requests().is_empty());
 }
 
 #[test]
@@ -371,7 +371,7 @@ fn a_vault_too_large_to_sync_is_refused_before_the_service_vault_exists() {
     assert_eq!(sizes[1], limit);
     assert!(store.load_state().expect("state").is_none());
     assert!(!store.identity_present());
-    assert_eq!(server.requests().len(), 1);
+    assert!(server.requests().is_empty());
 }
 
 #[test]
@@ -402,7 +402,10 @@ fn a_successful_create_stores_the_first_device_and_reports_the_enrolled_status()
     assert_eq!(saved.activated_epoch, 1);
     assert_eq!(
         saved.device_id,
-        store.this_identity().expect("identity").device_id
+        store
+            .this_identity(&vault.state)
+            .expect("identity")
+            .device_id
     );
     assert_eq!(
         server

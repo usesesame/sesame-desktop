@@ -962,6 +962,7 @@ fn a_join_whose_password_was_checked_before_a_lock_and_unlock_stops_the_adoption
         payload,
         MASTER_PASSWORD,
         &vault_id,
+        None,
     );
     clear_pause(&vault);
     let _ = std::fs::remove_dir_all(&store_dir);
@@ -1003,6 +1004,7 @@ fn a_master_password_change_while_joining_stops_the_adoption() {
         payload,
         MASTER_PASSWORD,
         &vault_id,
+        None,
     );
     *vault.state.test_pause.lock().expect("pause") = None;
     let _ = std::fs::remove_dir_all(&store_dir);

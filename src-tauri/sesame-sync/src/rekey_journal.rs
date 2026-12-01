@@ -13,7 +13,11 @@ use sesame_core::VaultResult;
 
 pub const JOURNAL_FILE_NAME: &str = "sync-rekey-journal.sesame";
 const JOURNAL_VERSION: u8 = 1;
+const SEALED_JOURNAL_VERSION: u8 = 2;
 const PURPOSE_ADOPTION: &str = "adoption";
+const PURPOSE_JOIN: &str = "join";
+const SEAL_PURPOSE: &str = "journal";
+const SEAL_AAD_LABEL: &str = "sesame-sync-v3-journal";
 const UNREADABLE: &str = "Sesame could not read the saved vault key change.";
 
 #[derive(Serialize, Deserialize)]
@@ -26,7 +30,8 @@ struct StoredJournal {
     base_head_digest: String,
     epoch_after: u64,
     created_at: u64,
-    protected_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    protected_key: Option<String>,
     #[serde(default)]
     recovery: Option<PreparedRecovery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -39,6 +44,8 @@ struct StoredJournal {
     prospective_payload_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     protected_recovery_kit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    protected_seals: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +58,7 @@ pub enum Outcome {
 pub enum Purpose {
     Rekey,
     Adoption,
+    Join,
 }
 
 pub struct Journal {
@@ -139,6 +147,224 @@ impl Journal {
         })
     }
 
+    pub fn for_join(
+        package: &KeyPackageV3,
+        list: &DeviceList,
+        key: &[u8; 32],
+        recovery: PreparedRecovery,
+        recovery_kit: String,
+        created_at: u64,
+    ) -> VaultResult<Self> {
+        let mut journal =
+            Self::for_adoption(package, list, key, recovery, recovery_kit, None, created_at)?;
+        journal.purpose = Purpose::Join;
+        Ok(journal)
+    }
+
+    fn purpose_text(&self) -> Option<&'static str> {
+        match self.purpose {
+            Purpose::Rekey => None,
+            Purpose::Adoption => Some(PURPOSE_ADOPTION),
+            Purpose::Join => Some(PURPOSE_JOIN),
+        }
+    }
+
+    fn seal_aad(
+        vault_id: &str,
+        entry_digest: &str,
+        epoch_after: u64,
+        purpose: Option<&str>,
+    ) -> Vec<u8> {
+        crate::canonical::Canonical::new(SEAL_AAD_LABEL)
+            .text(vault_id)
+            .text(entry_digest)
+            .number(epoch_after)
+            .text(purpose.unwrap_or_default())
+            .bytes()
+    }
+
+    fn sealed_secrets(&self) -> Zeroizing<Vec<u8>> {
+        let mut bytes = Zeroizing::new(Vec::with_capacity(64));
+        bytes.extend_from_slice(self.key.as_slice());
+        if let Some(kit) = &self.recovery_kit {
+            bytes.extend_from_slice(kit.as_bytes());
+        }
+        bytes
+    }
+
+    fn stored_facts(&self) -> StoredJournal {
+        StoredJournal {
+            version: SEALED_JOURNAL_VERSION,
+            vault_id: self.vault_id.clone(),
+            entry_index: self.entry_index,
+            entry_digest: self.entry_digest.clone(),
+            base_head_digest: self.base_head_digest.clone(),
+            epoch_after: self.epoch_after,
+            created_at: self.created_at,
+            protected_key: None,
+            recovery: self.recovery.clone(),
+            purpose: self.purpose_text().map(str::to_string),
+            package_digest: self.package_digest.clone(),
+            adopted_payload_digest: self.adopted_payload_digest.clone(),
+            prospective_payload_digest: self.prospective_payload_digest.clone(),
+            protected_recovery_kit: None,
+            protected_seals: None,
+        }
+    }
+
+    pub fn save_sealed_with(
+        &self,
+        path: &Path,
+        protector: &dyn DeviceProtector,
+        session_key: &[u8; 32],
+    ) -> VaultResult<()> {
+        protector.ensure_available()?;
+        let aad = Self::seal_aad(
+            &self.vault_id,
+            &self.entry_digest,
+            self.epoch_after,
+            self.purpose_text(),
+        );
+        let secrets = self.sealed_secrets();
+        let mut seals = vec![crate::seal::seal(
+            session_key,
+            SEAL_PURPOSE,
+            &aad,
+            &secrets,
+        )?];
+        if crate::seal::seal_id(&self.key) != crate::seal::seal_id(session_key) {
+            seals.push(crate::seal::seal(&self.key, SEAL_PURPOSE, &aad, &secrets)?);
+        }
+        let listed = Zeroizing::new(
+            serde_json::to_vec(&seals)
+                .map_err(|_| "Sesame could not save the vault key change.".to_string())?,
+        );
+        let mut stored = self.stored_facts();
+        stored.protected_seals = Some(URL_SAFE_NO_PAD.encode(protector.protect(&listed)?));
+        let body = serde_json::to_vec(&stored)
+            .map_err(|_| "Sesame could not save the vault key change.".to_string())?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|_| "Sesame could not save the vault key change.".to_string())?;
+        }
+        sesame_core::storage::atomic_replace(path, &body)
+            .map_err(|_| "Sesame could not save the vault key change.".to_string())
+    }
+
+    pub fn load_sealed_with(
+        path: &Path,
+        protector: &dyn DeviceProtector,
+        session_key: &[u8; 32],
+    ) -> VaultResult<Self> {
+        let body = std::fs::read(path).map_err(|_| UNREADABLE.to_string())?;
+        let stored: StoredJournal =
+            serde_json::from_slice(&body).map_err(|_| UNREADABLE.to_string())?;
+        if stored.version == JOURNAL_VERSION {
+            return Self::from_legacy(stored, protector);
+        }
+        if stored.version != SEALED_JOURNAL_VERSION
+            || stored.protected_key.is_some()
+            || stored.protected_recovery_kit.is_some()
+        {
+            return Err(UNREADABLE.to_string());
+        }
+        let purpose = Self::checked_purpose(&stored)?;
+        let protected = URL_SAFE_NO_PAD
+            .decode(stored.protected_seals.as_deref().ok_or(UNREADABLE)?)
+            .map_err(|_| UNREADABLE.to_string())?;
+        let listed = Zeroizing::new(
+            protector
+                .unprotect(&protected)
+                .map_err(|_| UNREADABLE.to_string())?,
+        );
+        let seals: Vec<crate::seal::Sealed> =
+            serde_json::from_slice(&listed).map_err(|_| UNREADABLE.to_string())?;
+        let aad = Self::seal_aad(
+            &stored.vault_id,
+            &stored.entry_digest,
+            stored.epoch_after,
+            stored.purpose.as_deref(),
+        );
+        let secrets = crate::seal::open(&seals, session_key, SEAL_PURPOSE, &aad)?;
+        if secrets.len() < 32 {
+            return Err(UNREADABLE.to_string());
+        }
+        let key: [u8; 32] = secrets[..32]
+            .try_into()
+            .map_err(|_| UNREADABLE.to_string())?;
+        let recovery_kit = if secrets.len() > 32 {
+            let text = std::str::from_utf8(&secrets[32..]).map_err(|_| UNREADABLE.to_string())?;
+            Some(Zeroizing::new(text.to_string()))
+        } else {
+            None
+        };
+        if purpose != Purpose::Rekey && recovery_kit.is_none() {
+            return Err(UNREADABLE.to_string());
+        }
+        Ok(Self {
+            vault_id: stored.vault_id,
+            entry_index: stored.entry_index,
+            entry_digest: stored.entry_digest,
+            base_head_digest: stored.base_head_digest,
+            epoch_after: stored.epoch_after,
+            created_at: stored.created_at,
+            recovery: stored.recovery,
+            purpose,
+            package_digest: stored.package_digest,
+            adopted_payload_digest: stored.adopted_payload_digest,
+            prospective_payload_digest: stored.prospective_payload_digest,
+            recovery_kit,
+            key: Zeroizing::new(key),
+        })
+    }
+
+    pub fn migrate_with(
+        path: &Path,
+        protector: &dyn DeviceProtector,
+        session_key: &[u8; 32],
+    ) -> VaultResult<bool> {
+        let body = match std::fs::read(path) {
+            Ok(body) => body,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(_) => return Err(UNREADABLE.to_string()),
+        };
+        let stored: StoredJournal =
+            serde_json::from_slice(&body).map_err(|_| UNREADABLE.to_string())?;
+        if stored.version != JOURNAL_VERSION {
+            return Ok(false);
+        }
+        let legacy = Self::from_legacy(stored, protector)?;
+        legacy.save_sealed_with(path, protector, session_key)?;
+        let sealed = Self::load_sealed_with(path, protector, session_key)?;
+        if sealed.key() != legacy.key() || sealed.recovery_kit() != legacy.recovery_kit() {
+            return Err(UNREADABLE.to_string());
+        }
+        Ok(true)
+    }
+
+    fn checked_purpose(stored: &StoredJournal) -> VaultResult<Purpose> {
+        let purpose = match stored.purpose.as_deref() {
+            None => Purpose::Rekey,
+            Some(PURPOSE_ADOPTION) => Purpose::Adoption,
+            Some(PURPOSE_JOIN) => Purpose::Join,
+            Some(_) => return Err(UNREADABLE.to_string()),
+        };
+        let lowest_epoch = if purpose == Purpose::Join { 1 } else { 2 };
+        if stored.vault_id.is_empty()
+            || stored.entry_index < 2
+            || stored.epoch_after < lowest_epoch
+            || stored.entry_digest.is_empty()
+        {
+            return Err(UNREADABLE.to_string());
+        }
+        if purpose != Purpose::Rekey
+            && (stored.recovery.is_none() || stored.package_digest.is_none())
+        {
+            return Err(UNREADABLE.to_string());
+        }
+        Ok(purpose)
+    }
+
     pub fn key(&self) -> [u8; 32] {
         *self.key
     }
@@ -154,6 +380,7 @@ impl Journal {
         ]
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     pub fn save_with(&self, path: &Path, protector: &dyn DeviceProtector) -> VaultResult<()> {
         protector.ensure_available()?;
         let mut protected = protector.protect(self.key.as_slice())?;
@@ -174,16 +401,14 @@ impl Journal {
             base_head_digest: self.base_head_digest.clone(),
             epoch_after: self.epoch_after,
             created_at: self.created_at,
-            protected_key: URL_SAFE_NO_PAD.encode(&protected),
+            protected_key: Some(URL_SAFE_NO_PAD.encode(&protected)),
             recovery: self.recovery.clone(),
-            purpose: match self.purpose {
-                Purpose::Rekey => None,
-                Purpose::Adoption => Some(PURPOSE_ADOPTION.to_string()),
-            },
+            purpose: self.purpose_text().map(str::to_string),
             package_digest: self.package_digest.clone(),
             adopted_payload_digest: self.adopted_payload_digest.clone(),
             prospective_payload_digest: self.prospective_payload_digest.clone(),
             protected_recovery_kit,
+            protected_seals: None,
         };
         protected.zeroize();
         let body = serde_json::to_vec(&stored)
@@ -196,32 +421,29 @@ impl Journal {
             .map_err(|_| "Sesame could not save the vault key change.".to_string())
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     pub fn load_with(path: &Path, protector: &dyn DeviceProtector) -> VaultResult<Self> {
         let body = std::fs::read(path).map_err(|_| UNREADABLE.to_string())?;
         let stored: StoredJournal =
             serde_json::from_slice(&body).map_err(|_| UNREADABLE.to_string())?;
-        if stored.version != JOURNAL_VERSION
-            || stored.vault_id.is_empty()
-            || stored.entry_index < 2
-            || stored.epoch_after < 2
-            || stored.entry_digest.is_empty()
-        {
+        if stored.version != JOURNAL_VERSION {
             return Err(UNREADABLE.to_string());
         }
-        let purpose = match stored.purpose.as_deref() {
-            None => Purpose::Rekey,
-            Some(PURPOSE_ADOPTION) => Purpose::Adoption,
-            Some(_) => return Err(UNREADABLE.to_string()),
-        };
-        if purpose == Purpose::Adoption
-            && (stored.recovery.is_none()
-                || stored.package_digest.is_none()
-                || stored.protected_recovery_kit.is_none())
+        Self::from_legacy(stored, protector)
+    }
+
+    fn from_legacy(stored: StoredJournal, protector: &dyn DeviceProtector) -> VaultResult<Self> {
+        if stored.version != JOURNAL_VERSION || stored.protected_seals.is_some() {
+            return Err(UNREADABLE.to_string());
+        }
+        let purpose = Self::checked_purpose(&stored)?;
+        if purpose == Purpose::Join
+            || (purpose == Purpose::Adoption && stored.protected_recovery_kit.is_none())
         {
             return Err(UNREADABLE.to_string());
         }
         let mut protected = URL_SAFE_NO_PAD
-            .decode(&stored.protected_key)
+            .decode(stored.protected_key.as_deref().ok_or(UNREADABLE)?)
             .map_err(|_| UNREADABLE.to_string())?;
         let opened = protector.unprotect(&protected);
         protected.zeroize();
@@ -550,5 +772,170 @@ mod tests {
             journal.outcome(&extended(&world.base, &entry)),
             Outcome::Discard
         );
+    }
+
+    const SESSION: [u8; 32] = [11u8; 32];
+    const STRANGER: [u8; 32] = [12u8; 32];
+
+    fn sealed_adoption(world: &World, name: &str) -> (PathBuf, Journal) {
+        let entry = removal(world, &world.base, &world.second);
+        let list = extended(&world.base, &entry);
+        let package = KeyPackageV3 {
+            vault_id: VAULT.to_string(),
+            sender_device_id: world.creator.device_id.clone(),
+            recipient_device_id: world.first.device_id.clone(),
+            vault_epoch: entry.epoch_after,
+            entry_digest: entry.digest(),
+            ciphertext: "fictional".to_string(),
+            signature: "fictional".to_string(),
+        };
+        let journal = Journal::for_adoption(
+            &package,
+            &list,
+            &[4u8; 32],
+            fictional_recovery(),
+            "FICTI-ONALK-ITAAA-AAAAA-AAAAA".to_string(),
+            None,
+            1_700_000_000,
+        )
+        .expect("journal");
+        let path = scratch(name);
+        journal
+            .save_sealed_with(&path, &TestProtector, &SESSION)
+            .expect("saved");
+        (path, journal)
+    }
+
+    #[test]
+    fn a_sealed_journal_keeps_no_key_or_kit_that_the_device_protector_alone_opens() {
+        let world = world();
+        let (path, _) = sealed_adoption(&world, "sealed-secret");
+        let body = std::fs::read(&path).unwrap();
+        let stored: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(stored["version"], 2);
+        let unprotected = TestProtector
+            .unprotect(
+                &URL_SAFE_NO_PAD
+                    .decode(stored["protectedSeals"].as_str().unwrap())
+                    .unwrap(),
+            )
+            .unwrap();
+        let seals: Vec<crate::seal::Sealed> = serde_json::from_slice(&unprotected).unwrap();
+        let mut whole = [body, unprotected].concat();
+        for sealed in &seals {
+            whole.extend(URL_SAFE_NO_PAD.decode(&sealed.ciphertext).unwrap());
+        }
+        for needle in [
+            [4u8; 32].to_vec(),
+            URL_SAFE_NO_PAD.encode([4u8; 32]).into_bytes(),
+            b"FICTI-ONALK-ITAAA".to_vec(),
+        ] {
+            assert!(
+                !whole
+                    .windows(needle.len())
+                    .any(|window| window == needle.as_slice()),
+                "a secret is readable"
+            );
+        }
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_sealed_journal_opens_with_the_old_session_key_and_with_its_own_key_only() {
+        let world = world();
+        let (path, journal) = sealed_adoption(&world, "sealed-open");
+        for key in [SESSION, [4u8; 32]] {
+            let loaded = Journal::load_sealed_with(&path, &TestProtector, &key).expect("opened");
+            assert_eq!(loaded.key(), journal.key());
+            assert_eq!(loaded.recovery_kit(), journal.recovery_kit());
+            assert_eq!(loaded.purpose, Purpose::Adoption);
+        }
+        let before = std::fs::read(&path).unwrap();
+        assert!(Journal::load_sealed_with(&path, &TestProtector, &STRANGER).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_join_journal_at_the_first_epoch_saves_and_opens() {
+        let world = world();
+        let joined = world
+            .base
+            .member(&world.first.device_id)
+            .expect("member")
+            .added_index;
+        let entry_digest = world.base.digest_at(joined).expect("digest").to_string();
+        let package = KeyPackageV3 {
+            vault_id: VAULT.to_string(),
+            sender_device_id: world.creator.device_id.clone(),
+            recipient_device_id: world.first.device_id.clone(),
+            vault_epoch: 1,
+            entry_digest,
+            ciphertext: "fictional".to_string(),
+            signature: "fictional".to_string(),
+        };
+        let journal = Journal::for_join(
+            &package,
+            &world.base,
+            &[4u8; 32],
+            fictional_recovery(),
+            "FICTI-ONALK-ITAAA-AAAAA-AAAAA".to_string(),
+            1_700_000_000,
+        )
+        .expect("journal");
+        let path = scratch("join");
+        journal
+            .save_sealed_with(&path, &TestProtector, &SESSION)
+            .expect("saved");
+        let loaded = Journal::load_sealed_with(&path, &TestProtector, &[4u8; 32]).expect("opened");
+        assert_eq!(loaded.purpose, Purpose::Join);
+        assert_eq!(loaded.epoch_after, 1);
+        assert_eq!(loaded.package_digest, Some(package.digest()));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_version_one_journal_is_sealed_at_unlock_and_a_failed_write_keeps_it_readable() {
+        let world = world();
+        let (path, _) = saved(&world, "legacy");
+        assert!(Journal::load_sealed_with(&path, &TestProtector, &SESSION).is_ok());
+        let blocked = path.parent().unwrap().join("blocked");
+        std::fs::create_dir_all(&blocked).unwrap();
+        let moved = blocked.join(JOURNAL_FILE_NAME);
+        std::fs::copy(&path, &moved).unwrap();
+        let before = std::fs::read(&moved).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o555)).unwrap();
+        }
+        let refused = Journal::migrate_with(&moved, &TestProtector, &SESSION);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert!(refused.is_err());
+        assert_eq!(std::fs::read(&moved).unwrap(), before);
+
+        assert_eq!(
+            Journal::migrate_with(&path, &TestProtector, &SESSION),
+            Ok(true)
+        );
+        let body: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(body["version"], 2);
+        assert!(body.get("protectedKey").is_none());
+        assert_eq!(
+            Journal::load_sealed_with(&path, &TestProtector, &SESSION)
+                .expect("sealed")
+                .key(),
+            [4u8; 32]
+        );
+        assert_eq!(
+            Journal::migrate_with(&path, &TestProtector, &SESSION),
+            Ok(false)
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

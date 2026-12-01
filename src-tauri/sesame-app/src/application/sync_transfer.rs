@@ -22,7 +22,7 @@ use crate::sync::engine::{
 };
 use crate::sync::header::Header;
 use crate::sync::key_change::PreparedKeyChange;
-use crate::sync::rekey_journal::{self, Journal, JournalFiles, Outcome, Purpose};
+use crate::sync::rekey_journal::{self, Journal, Outcome, Purpose};
 use crate::sync::request::KeyPackageV3;
 use crate::sync::state::{change_digest, payload_digest, StateNames, SyncState};
 use crate::vault::{VaultPayload, VaultResult, VaultState};
@@ -51,7 +51,7 @@ pub async fn upload_on_in_state(
     client: &SyncClient,
     refreshed: Refreshed,
 ) -> Result<SyncTransferResult, String> {
-    let identity = store.this_identity()?;
+    let identity = store.this_identity(state)?;
     let list = refreshed.update.list;
     let plan = plan_header(&identity.device_id, &list, previous.as_ref()).map_err(present_proof)?;
     let aad = plan.aad();
@@ -171,6 +171,7 @@ pub async fn upload_vault_in_state(
     client: &SyncClient,
 ) -> Result<SyncTransferResult, String> {
     store.require_no_pending_key_change()?;
+    crate::application::sync::require_unlocked(state, "Unlock Sesame before syncing.")?;
     let local = store
         .load_state()?
         .ok_or("Set up Sesame Sync on this device first.")?;
@@ -277,6 +278,7 @@ pub async fn download_vault_in_state(
     effects: &dyn DesktopEffects,
 ) -> Result<SyncTransferResult, String> {
     store.require_no_pending_key_change()?;
+    crate::application::sync::require_unlocked(state, "Unlock Sesame before syncing.")?;
     let local = store
         .load_state()?
         .ok_or("Set up Sesame Sync on this device first.")?;
@@ -334,7 +336,7 @@ pub async fn take_new_key_in_state(
     client: &SyncClient,
     master_password: String,
 ) -> Result<SyncTakeKeyResult, String> {
-    let identity = store.this_identity()?;
+    let identity = store.this_identity(state)?;
     let local = store
         .load_state()?
         .ok_or("Set up Sesame Sync on this device first.")?;
@@ -344,11 +346,7 @@ pub async fn take_new_key_in_state(
     }
     let list = &refreshed.update.list;
     let epoch = list.epoch();
-    match reconcile_key_change(
-        &store.journal_path(),
-        list,
-        refreshed.server.activated_epoch,
-    )? {
+    match reconcile_key_change(state, store, list, refreshed.server.activated_epoch)? {
         KeyChange::Adopt(mut journal) => {
             if journal.purpose == Purpose::Adoption
                 && refreshed.server.activated_epoch < journal.epoch_after
@@ -432,13 +430,13 @@ pub async fn take_new_key_in_state(
         let mut named = local.clone();
         named.remember_names(kept.names())?;
         store.save_state(&named)?;
-        journal.save(&store.journal_path())?;
-        adopt_prepared(unlocked, wraps, payload)?;
+        store.save_journal_for(unlocked, &journal)?;
+        adopt_prepared(unlocked, wraps, payload, &store.identity_path())?;
         state.advance_session_epoch();
         crate::application::release_record::open_release_record(state, unlocked);
         if journal.prospective_payload_digest.is_some() {
             journal.adopted_payload_digest = journal.prospective_payload_digest.take();
-            journal.save(&store.journal_path())?;
+            store.save_journal_for(unlocked, &journal)?;
         }
         (recovery_kit, kept)
     };
@@ -467,17 +465,48 @@ pub enum KeyChange {
     Proceed,
 }
 
+fn save_journal_in_state(
+    state: &VaultState,
+    store: &SyncStore,
+    journal: &Journal,
+) -> Result<(), String> {
+    let session = state
+        .session
+        .lock()
+        .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
+    store.save_journal_for(
+        session
+            .as_ref()
+            .ok_or(crate::application::sync::UNLOCK_FOR_SYNC)?,
+        journal,
+    )
+}
+
 pub fn reconcile_key_change(
-    path: &std::path::Path,
+    state: &VaultState,
+    store: &SyncStore,
     list: &DeviceList,
     activated_epoch: u64,
 ) -> Result<KeyChange, String> {
+    let path = store.journal_path();
+    let path = path.as_path();
     if !rekey_journal::is_pending(path) {
         return Ok(KeyChange::Proceed);
     }
-    let journal = Journal::load(path).map_err(|error| {
-        format!("{error} Turn Sesame Sync off on this device and pair it again.")
-    })?;
+    let journal = {
+        let session = state
+            .session
+            .lock()
+            .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
+        let unlocked = session
+            .as_ref()
+            .ok_or(crate::application::sync::UNLOCK_FOR_SYNC)?;
+        store.load_journal_for(unlocked)
+    }
+    .map_err(|error| format!("{error} Turn Sesame Sync off on this device and pair it again."))?;
+    if journal.purpose == Purpose::Join {
+        return Err("Finish joining the synced vault on this device first.".into());
+    }
     if journal.outcome(list) == Outcome::Adopt {
         return Ok(KeyChange::Adopt(Box::new(journal)));
     }
@@ -533,9 +562,9 @@ pub async fn adopt_journal_key_in_state(
             if kept.cleaned() {
                 journal.prospective_payload_digest =
                     kept.adopted_payload_digest().map(str::to_string);
-                journal.save(&store.journal_path())?;
+                store.save_journal_for(unlocked, journal)?;
             }
-            let kit = adopt_prepared(unlocked, wraps, payload)?;
+            let kit = adopt_prepared(unlocked, wraps, payload, &store.identity_path())?;
             state.advance_session_epoch();
             crate::application::release_record::open_release_record(state, unlocked);
             Ok((kit, kept))
@@ -545,7 +574,7 @@ pub async fn adopt_journal_key_in_state(
     if kept.cleaned() {
         journal.adopted_payload_digest = kept.adopted_payload_digest().map(str::to_string);
         journal.prospective_payload_digest = None;
-        journal.save(&store.journal_path())?;
+        save_journal_in_state(state, store, journal)?;
     }
     let recovery_kit = journal
         .recovery_kit()
@@ -631,7 +660,7 @@ pub async fn rekey_without_in_state(
         master_password,
         adopt_locally,
     } = request;
-    let identity = store.this_identity()?;
+    let identity = store.this_identity(state)?;
     store.require_no_pending_key_change()?;
     let local = store
         .load_state()?
@@ -701,7 +730,7 @@ pub async fn rekey_without_in_state(
             .and_then(|recovery| {
                 let journal =
                     Journal::new(&entry, list.head_digest(), &new_key, recovery, unix_now());
-                journal.save(&journal_path)?;
+                save_journal_in_state(state, store, &journal)?;
                 Ok(journal)
             });
         journal = Some(saved?);
@@ -739,17 +768,17 @@ pub async fn rekey_without_in_state(
                 if let Some(journal) = journal.as_mut() {
                     journal.prospective_payload_digest =
                         kept.adopted_payload_digest().map(str::to_string);
-                    journal.save(&journal_path)?;
+                    store.save_journal_for(unlocked, journal)?;
                 }
             }
-            adopt_prepared(unlocked, wraps, payload)?;
+            adopt_prepared(unlocked, wraps, payload, &store.identity_path())?;
             state.advance_session_epoch();
             crate::application::release_record::open_release_record(state, unlocked);
             kept.apply(&mut next);
             if clean {
                 if let Some(journal) = journal.as_mut() {
                     journal.adopted_payload_digest = journal.prospective_payload_digest.take();
-                    journal.save(&journal_path)?;
+                    store.save_journal_for(unlocked, journal)?;
                 }
             }
         }
@@ -931,6 +960,7 @@ pub async fn resolve_conflict_in_state(
 ) -> Result<SyncResolutionResult, String> {
     let keep_this = conflict_choice(&keep)?;
     store.require_no_pending_key_change()?;
+    crate::application::sync::require_unlocked(state, "Unlock Sesame before syncing.")?;
     let local = store
         .load_state()?
         .ok_or("Set up Sesame Sync on this device first.")?;
@@ -1145,6 +1175,7 @@ pub fn finish_run_in_state(
 }
 
 pub async fn record_checkpoint_if_due_in_state(
+    state: &VaultState,
     store: &SyncStore,
     client: &SyncClient,
     local: &SyncState,
@@ -1168,7 +1199,7 @@ pub async fn record_checkpoint_if_due_in_state(
     ) {
         return;
     }
-    let Ok(identity) = store.this_identity() else {
+    let Ok(identity) = store.this_identity(state) else {
         return;
     };
     let checkpoint = identity.sign_checkpoint(crate::sync::checkpoint::Checkpoint::observe(
@@ -1208,6 +1239,7 @@ where
 {
     use crate::sync::coordinator::Outcome;
 
+    crate::application::sync::require_unlocked(state, "sync_locked")?;
     let local = reconcile_pending_upload_in_state(store, client, local).await?;
     let server = client.state().await.map_err(present)?;
     let verified = local.clone();
@@ -1238,7 +1270,7 @@ where
             });
         }
         let refreshed = refresh(client, &local).await?;
-        record_checkpoint_if_due_in_state(store, client, &local, &refreshed).await;
+        record_checkpoint_if_due_in_state(state, store, client, &local, &refreshed).await;
         Ok(Outcome::AlreadyCurrent)
     }
     .await;
@@ -1246,13 +1278,14 @@ where
         if message.starts_with(crate::application::sync::FORK_PREFIX)
             || message == crate::application::sync::HISTORY_NOT_KEPT
         {
-            leave_evidence_after_fork_in_state(store, client, &verified, &server).await;
+            leave_evidence_after_fork_in_state(state, store, client, &verified, &server).await;
         }
     }
     outcome
 }
 
 async fn leave_evidence_after_fork_in_state(
+    state: &VaultState,
     store: &SyncStore,
     client: &SyncClient,
     verified: &SyncState,
@@ -1267,7 +1300,7 @@ async fn leave_evidence_after_fork_in_state(
     let Ok(list) = verified.list() else {
         return;
     };
-    let Ok(identity) = store.this_identity() else {
+    let Ok(identity) = store.this_identity(state) else {
         return;
     };
     let now = unix_now();

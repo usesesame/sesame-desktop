@@ -15,7 +15,7 @@ use crate::sync::engine::{
     seal_label, verify_server_view, PeerView, ServedCheckpoint, ServerView, VerifiedUpdate,
 };
 use crate::sync::header::{verify_header_chain, Header};
-use crate::sync::identity::{DeviceIdentity, IdentityFiles};
+use crate::sync::identity::DeviceIdentity;
 use crate::sync::key_change::PreparedKeyChange;
 use crate::sync::state::{StateNames, SyncState};
 use crate::vault::crypto::{default_kdf_params, derive_key, encrypt_bytes};
@@ -114,9 +114,56 @@ impl SyncStore {
         self.identity_path().exists()
     }
 
-    pub fn this_identity(&self) -> VaultResult<DeviceIdentity> {
-        DeviceIdentity::load(&self.identity_path())
-            .map_err(|_| "Set up Sesame Sync on this device first.".to_string())
+    pub fn this_identity(&self, state: &VaultState) -> VaultResult<DeviceIdentity> {
+        let session = state
+            .session
+            .lock()
+            .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
+        self.this_identity_for(session.as_ref().ok_or(UNLOCK_FOR_SYNC)?)
+    }
+
+    pub fn this_identity_for(&self, vault: &UnlockedVault) -> VaultResult<DeviceIdentity> {
+        let path = self.identity_path();
+        if !path.exists() {
+            return Err("Set up Sesame Sync on this device first.".to_string());
+        }
+        vault.expose_vault_key(|key| crate::sync::identity::load_sealed(&path, key))
+    }
+
+    pub fn save_identity_for(
+        &self,
+        vault: &UnlockedVault,
+        identity: &DeviceIdentity,
+    ) -> VaultResult<()> {
+        let path = self.identity_path();
+        vault.expose_vault_key(|key| crate::sync::identity::save_sealed(identity, &path, key))
+    }
+
+    pub fn save_journal_for(
+        &self,
+        vault: &UnlockedVault,
+        journal: &crate::sync::rekey_journal::Journal,
+    ) -> VaultResult<()> {
+        let path = self.journal_path();
+        vault.expose_vault_key(|key| crate::sync::rekey_journal::save_sealed(journal, &path, key))
+    }
+
+    pub fn load_journal_for(
+        &self,
+        vault: &UnlockedVault,
+    ) -> VaultResult<crate::sync::rekey_journal::Journal> {
+        let path = self.journal_path();
+        vault.expose_vault_key(|key| crate::sync::rekey_journal::load_sealed(&path, key))
+    }
+
+    pub fn seal_device_files_for(&self, vault: &UnlockedVault) -> VaultResult<()> {
+        let identity = self.identity_path();
+        let journal = self.journal_path();
+        vault.expose_vault_key(|key| {
+            crate::sync::identity::migrate_to_sealed(&identity, key)?;
+            crate::sync::rekey_journal::migrate_to_sealed(&journal, key)?;
+            Ok(())
+        })
     }
 
     pub fn pending_key_change(&self) -> bool {
@@ -138,6 +185,7 @@ impl SyncStore {
     }
 }
 
+pub const UNLOCK_FOR_SYNC: &str = "Unlock Sesame before using Sync.";
 pub const BUSY_PREFIX: &str = "sync_busy:";
 pub const FORK_PREFIX: &str = "sync_fork:";
 pub const HISTORY_NOT_KEPT: &str = "Sesame could not check the changes this device missed, because the service no longer has the history after the version on this device. This is expected after a long time away. Turn Sync off here, remove this device from another one and join again with a code.";
@@ -792,16 +840,6 @@ pub async fn create_vault_in_state(
     if store.load_state()?.is_some() {
         return Err("Sesame Sync is already set up on this device.".into());
     }
-    match client.state().await {
-        Err(SyncError::NotFound) => {}
-        Ok(_) => {
-            return Err(
-                "This account already has a synced vault. Join it with a code from another device."
-                    .into(),
-            )
-        }
-        Err(other) => return Err(present(other)),
-    }
     {
         let session = state
             .session
@@ -812,9 +850,18 @@ pub async fn create_vault_in_state(
             .ok_or("Unlock Sesame before setting up Sync.")?;
         require_sync_size(sync_size_of(unlocked)?)?;
     }
+    match client.state().await {
+        Err(SyncError::NotFound) => {}
+        Ok(_) => {
+            return Err(
+                "This account already has a synced vault. Join it with a code from another device."
+                    .into(),
+            )
+        }
+        Err(other) => return Err(present(other)),
+    }
     let path = store.identity_path();
-    let identity = crate::sync::identity::load_or_create(&path)?;
-    let (vault_id, sealed) = {
+    let (identity, vault_id, sealed) = {
         let session = state
             .session
             .lock()
@@ -823,10 +870,12 @@ pub async fn create_vault_in_state(
             .as_ref()
             .ok_or("Unlock Sesame before setting up Sync.")?;
         let vault_id = vault_id_of(unlocked)?;
+        let identity =
+            unlocked.expose_vault_key(|key| crate::sync::identity::load_or_create(&path, key))?;
         let sealed = unlocked.expose_vault_key(|key| {
             seal_label(key, &vault_id, &identity.device_id, label).map_err(present_proof)
         })?;
-        (vault_id, sealed)
+        (identity, vault_id, sealed)
     };
     let entry = create_entry(&identity, &vault_id, &sealed);
     DeviceList::verify(std::slice::from_ref(&entry)).map_err(present_proof)?;
@@ -842,6 +891,17 @@ pub async fn create_vault_in_state(
     view.enrolled = true;
     view.vault_epoch = 1;
     Ok(view)
+}
+
+pub fn require_unlocked(state: &VaultState, locked: &str) -> Result<(), String> {
+    let session = state
+        .session
+        .lock()
+        .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
+    if session.is_none() {
+        return Err(locked.to_string());
+    }
+    Ok(())
 }
 
 pub fn require_master_password_in_state(
@@ -885,8 +945,8 @@ where
         master_password,
         "Unlock Sesame before resetting Sync.",
     )?;
+    let identity = store.this_identity(state)?;
     let client = connect().await?;
-    let identity = store.this_identity()?;
     let server = client.state().await.map_err(present)?;
     client
         .reset(&identity, server.vault_epoch)
@@ -897,11 +957,12 @@ where
 }
 
 pub async fn upgrade_device_key_in_state(
+    state: &VaultState,
     store: &SyncStore,
     client: &SyncClient,
 ) -> Result<(), String> {
     store.require_no_pending_key_change()?;
-    let identity = store.this_identity()?;
+    let identity = store.this_identity(state)?;
     let local = store
         .load_state()?
         .ok_or("Set up Sesame Sync on this device first.")?;
@@ -916,7 +977,13 @@ pub async fn upgrade_device_key_in_state(
         return Err("This device already has the newer key.".into());
     }
     let identity = identity.with_hybrid_key()?;
-    identity.save(&store.identity_path())?;
+    {
+        let session = state
+            .session
+            .lock()
+            .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
+        store.save_identity_for(session.as_ref().ok_or(UNLOCK_FOR_SYNC)?, &identity)?;
+    }
     let entry = key_entry(
         &identity,
         list,

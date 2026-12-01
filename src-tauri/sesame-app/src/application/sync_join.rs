@@ -16,9 +16,10 @@ use crate::application::DesktopEffects;
 use crate::sync::client::{SyncClient, SyncError};
 use crate::sync::devicelist::DeviceListEntry;
 use crate::sync::engine::{verify_join, verify_server_view, JoinCheck, ServerView};
-use crate::sync::identity::{DeviceIdentity, IdentityFiles};
+use crate::sync::identity::DeviceIdentity;
 use crate::sync::pairing::ApproverIdentity;
 use crate::sync::pake::Offer;
+use crate::sync::rekey_journal::{Journal, Purpose};
 use crate::sync::request::KeyPackageV3;
 use crate::sync::state::SyncState;
 use crate::vault::VaultState;
@@ -82,12 +83,29 @@ where
         master_password,
         pending,
     } = request;
+    crate::application::sync::require_unlocked(
+        state,
+        "Unlock Sesame before joining a synced vault.",
+    )?;
     check_join_available(client).await?;
     let path = store.identity_path();
     if let Some(pending) = pending {
-        let identity = store.this_identity()?;
+        let identity = store.this_identity(state)?;
         if pending.device_id != identity.device_id {
             return Err("The stored joining device does not match this device's keys.".into());
+        }
+        if let Some(journal) = join_journal_for(state, store, &pending)? {
+            return adopt_join_journal(
+                state,
+                store,
+                effects,
+                client,
+                &identity,
+                pending,
+                journal,
+                master_password,
+            )
+            .await;
         }
         let (pending, package) = prepare_join(
             client,
@@ -108,12 +126,15 @@ where
         )
         .await;
     }
-    let identity = if path.exists() {
-        DeviceIdentity::load(&path)?
-    } else {
-        let identity = DeviceIdentity::generate()?;
-        identity.save(&path)?;
-        identity
+    let identity = {
+        let session = state
+            .session
+            .lock()
+            .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
+        let unlocked = session
+            .as_ref()
+            .ok_or(crate::application::sync::UNLOCK_FOR_SYNC)?;
+        unlocked.expose_vault_key(|key| crate::sync::identity::load_or_create(&path, key))?
     };
     let outcome = join(
         state,
@@ -358,18 +379,95 @@ pub async fn complete_join(
         .decode(&package.ciphertext)
         .map_err(|_| "The key package could not be read.".to_string())?;
     let mut opened = identity.open_key_package(&sealed, &approver.vault_id, package.vault_epoch)?;
-    let key: [u8; 32] = opened
-        .as_slice()
-        .try_into()
-        .map_err(|_| "The synced vault key is invalid.".to_string())?;
+    let key: Result<[u8; 32], _> = opened.as_slice().try_into();
     opened.zeroize();
+    let key =
+        zeroize::Zeroizing::new(key.map_err(|_| "The synced vault key is invalid.".to_string())?);
+    let list = crate::sync::devicelist::DeviceList::verify(&entries).map_err(present_proof)?;
+    let (recovery_kit, recovery) = crate::application::sync::prepare_recovery(&key)?;
+    let journal = Journal::for_join(
+        &package,
+        &list,
+        &key,
+        recovery,
+        recovery_kit,
+        crate::application::sync::unix_now(),
+    )?;
+    drop(key);
+    {
+        let session = state
+            .session
+            .lock()
+            .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
+        let unlocked = session
+            .as_ref()
+            .ok_or("Unlock Sesame before joining a synced vault.")?;
+        store.save_journal_for(unlocked, &journal)?;
+    }
+    state.pause_for_test("joinJournalSaved");
+    pending.entries = entries;
+    adopt_join_journal(
+        state,
+        store,
+        effects,
+        client,
+        identity,
+        pending,
+        journal,
+        master_password,
+    )
+    .await
+}
 
+fn join_journal_for(
+    state: &VaultState,
+    store: &SyncStore,
+    pending: &SyncState,
+) -> Result<Option<Journal>, String> {
+    if !store.pending_key_change() {
+        return Ok(None);
+    }
+    let journal = {
+        let session = state
+            .session
+            .lock()
+            .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
+        let unlocked = session
+            .as_ref()
+            .ok_or("Unlock Sesame before joining a synced vault.")?;
+        store.load_journal_for(unlocked)?
+    };
+    if journal.purpose != Purpose::Join || journal.vault_id != pending.vault_id {
+        crate::sync::rekey_journal::forget(&store.journal_path())?;
+        return Ok(None);
+    }
+    Ok(Some(journal))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn adopt_join_journal(
+    state: &VaultState,
+    store: &SyncStore,
+    effects: &dyn DesktopEffects,
+    client: &SyncClient,
+    identity: &DeviceIdentity,
+    mut pending: SyncState,
+    journal: Journal,
+    master_password: &str,
+) -> Result<SyncAdoptResult, String> {
+    let package_digest = journal
+        .package_digest
+        .clone()
+        .ok_or("Sesame could not read the saved join.")?;
     let server = client.state().await.map_err(present)?;
     if server.current_revision == 0 {
         return Err(
             "The other device has not uploaded the vault yet. Try again in a moment.".into(),
         );
     }
+    let known = u64::try_from(pending.entries.len())
+        .map_err(|_| "The stored device list is too long.".to_string())?;
+    let entries_after = client.device_list(known).await.map_err(present)?;
     let after = pending
         .head
         .as_ref()
@@ -381,7 +479,7 @@ pub async fn complete_join(
         &pending,
         client.instance_key(),
         &ServerView {
-            entries_after: &entries[pending.entries.len()..],
+            entries_after: &entries_after,
             headers: &headers,
             latest_revision: server.current_revision,
         },
@@ -400,21 +498,33 @@ pub async fn complete_join(
         nonce: head.nonce.clone(),
         ciphertext: snapshot.ciphertext.clone(),
     };
+    let key = zeroize::Zeroizing::new(journal.key());
     let authenticated =
         sesame_core::loader::VaultLoader::open_snapshot(head.version, &key, &blob, &head.aad())?;
     let payload = authenticated.payload().clone();
     let entry_count = payload.entries.len();
     let digest = digest_after_commit(&payload)?;
 
-    pending.entries = entries;
+    pending.entries = update.entries;
     pending.head = update.head;
     pending.payload_digest = digest;
     pending.receipt = update.receipt;
     let vault_id = pending.vault_id.clone();
+    let recovery = journal
+        .recovery
+        .clone()
+        .ok_or("Sesame could not read the saved join.")?;
+    let recovery_kit = journal
+        .recovery_kit()
+        .ok_or("Sesame could not read the saved join.")?;
     let recovery_kit = finish_join_transaction(
         client,
         identity,
-        &package,
+        JoinActivation {
+            package_digest: &package_digest,
+            epoch: journal.epoch_after,
+            already_activated: server.activated_epoch >= journal.epoch_after,
+        },
         pending,
         |state| store.save_state(state),
         || {
@@ -422,14 +532,16 @@ pub async fn complete_join(
                 state,
                 store,
                 effects,
-                key,
+                *key,
                 payload,
                 master_password,
                 &vault_id,
+                Some((recovery, recovery_kit)),
             )
         },
     )
     .await?;
+    crate::sync::rekey_journal::forget(&store.journal_path())?;
     Ok(SyncAdoptResult {
         entry_count,
         revision: head.revision,
@@ -437,21 +549,29 @@ pub async fn complete_join(
     })
 }
 
+pub struct JoinActivation<'a> {
+    pub package_digest: &'a str,
+    pub epoch: u64,
+    pub already_activated: bool,
+}
+
 pub async fn finish_join_transaction<T>(
     client: &SyncClient,
     identity: &DeviceIdentity,
-    package: &KeyPackageV3,
+    activation: JoinActivation<'_>,
     mut pending: SyncState,
     mut persist: impl FnMut(&SyncState) -> Result<(), String>,
     adopt: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
     persist(&pending)?;
-    client
-        .activate(identity, &package.digest())
-        .await
-        .map_err(present)?;
+    if !activation.already_activated {
+        client
+            .activate(identity, activation.package_digest)
+            .await
+            .map_err(present)?;
+    }
     let result = adopt()?;
-    pending.activated_epoch = package.vault_epoch;
+    pending.activated_epoch = activation.epoch;
     pending.pending_join = None;
     pending.pending_confirmation = None;
     persist(&pending)?;

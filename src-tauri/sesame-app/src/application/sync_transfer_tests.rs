@@ -174,6 +174,10 @@ fn served_remote(
     }
 }
 
+fn no_identity() -> PathBuf {
+    std::env::temp_dir().join("sesame-no-sync-identity.sesame")
+}
+
 fn checkpoint_not_found() -> Reply {
     Reply::json(404, &json!({"error":{"code":"sync_not_found"}}))
 }
@@ -209,13 +213,7 @@ fn an_upload_on_a_locked_vault_sends_nothing_and_keeps_the_sync_state() {
         "Unlock Sesame before syncing."
     );
     assert_eq!(store.load_state().expect("state"), Some(state));
-    assert!(
-        !server
-            .paths()
-            .iter()
-            .any(|path| path == "/v1/sync/snapshots"),
-        "a locked vault must send no upload"
-    );
+    assert!(server.requests().is_empty(), "a locked vault sends nothing");
 }
 
 fn size_refusal(message: &str) -> (u64, u64) {
@@ -713,7 +711,7 @@ fn a_take_new_key_resumes_from_an_interrupted_journal() {
     };
     let effects = FakeEffects::new(PathBuf::new());
     assert!(matches!(
-        reconcile_key_change(&journal_path, &with_rotation, 1),
+        reconcile_key_change(&vault.state, &store, &with_rotation, 1),
         Ok(KeyChange::Adopt(_))
     ));
     let old_key = {
@@ -767,7 +765,8 @@ fn a_device_cannot_remove_itself() {
         .save(&store.identity_path())
         .expect("saved identity");
     let server = TestServer::start(|_| panic!("a self removal must not reach the service"));
-    let stored = store.this_identity().expect("identity");
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let stored = store.this_identity(&vault.state).expect("identity");
 
     assert_eq!(
         crate::application::sync::refuse_self_removal(&stored.device_id, &identity.device_id)
@@ -971,6 +970,7 @@ fn joining_a_synced_vault_keeps_a_copy_and_reports_every_effect_in_order() {
         payload,
         PASSWORD,
         &vault_id,
+        None,
     )
     .expect("joined the synced vault");
 
@@ -1029,6 +1029,7 @@ fn joining_a_synced_vault_while_locked_writes_no_copy_and_touches_nothing() {
             payload,
             PASSWORD,
             &vault_id,
+            None,
         )
         .expect_err("a locked vault cannot join"),
         "Unlock Sesame before joining a synced vault."
@@ -1231,6 +1232,16 @@ mod key_change_tests {
         (removal, base, committed)
     }
 
+    fn reconcile(
+        path: &std::path::Path,
+        list: &DeviceList,
+        activated: u64,
+    ) -> Result<KeyChange, String> {
+        let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+        let store = SyncStore::new(path.parent().expect("folder").to_path_buf());
+        reconcile_key_change(&vault.state, &store, list, activated)
+    }
+
     fn path(name: &str) -> PathBuf {
         let dir =
             std::env::temp_dir().join(format!("sesame-keychange-{name}-{}", std::process::id()));
@@ -1243,10 +1254,7 @@ mod key_change_tests {
     fn without_a_journal_nothing_changes() {
         let (_, base, _) = lists();
         let path = path("none");
-        assert!(matches!(
-            reconcile_key_change(&path, &base, 1),
-            Ok(KeyChange::Proceed)
-        ));
+        assert!(matches!(reconcile(&path, &base, 1), Ok(KeyChange::Proceed)));
     }
 
     #[test]
@@ -1262,7 +1270,7 @@ mod key_change_tests {
         )
         .save(&path)
         .expect("saved");
-        match reconcile_key_change(&path, &committed, 2) {
+        match reconcile(&path, &committed, 2) {
             Ok(KeyChange::Adopt(journal)) => assert_eq!(journal.key(), [4u8; 32]),
             _ => panic!("expected the saved key"),
         }
@@ -1282,10 +1290,7 @@ mod key_change_tests {
         )
         .save(&path)
         .expect("saved");
-        assert!(matches!(
-            reconcile_key_change(&path, &base, 1),
-            Ok(KeyChange::NotDone)
-        ));
+        assert!(matches!(reconcile(&path, &base, 1), Ok(KeyChange::NotDone)));
         assert!(!rekey_journal::is_pending(&path));
     }
 
@@ -1303,10 +1308,7 @@ mod key_change_tests {
         )
         .save(&path)
         .expect("saved");
-        assert!(matches!(
-            reconcile_key_change(&path, &base, 0),
-            Ok(KeyChange::Proceed)
-        ));
+        assert!(matches!(reconcile(&path, &base, 0), Ok(KeyChange::Proceed)));
         assert!(!rekey_journal::is_pending(&path));
     }
 
@@ -1315,7 +1317,7 @@ mod key_change_tests {
         let (_, base, _) = lists();
         let path = path("unreadable");
         std::fs::write(&path, b"damaged").unwrap();
-        let error = match reconcile_key_change(&path, &base, 1) {
+        let error = match reconcile(&path, &base, 1) {
             Err(error) => error,
             Ok(_) => panic!("a damaged journal was accepted"),
         };
@@ -1406,10 +1408,7 @@ mod key_change_tests {
         )
         .save(&path)
         .expect("saved");
-        assert!(matches!(
-            reconcile_key_change(&path, &list, 1),
-            Ok(KeyChange::NotDone)
-        ));
+        assert!(matches!(reconcile(&path, &list, 1), Ok(KeyChange::NotDone)));
         Journal::new(
             &rotation,
             list.head_digest(),
@@ -1421,7 +1420,7 @@ mod key_change_tests {
         .expect("saved");
         list.extend(&rotation).expect("extend");
         assert!(matches!(
-            reconcile_key_change(&path, &list, 2),
+            reconcile(&path, &list, 2),
             Ok(KeyChange::Adopt(_))
         ));
     }
@@ -1497,6 +1496,7 @@ mod applied_digest_tests {
             payload.clone(),
             PASSWORD,
             Some(recovery.clone()),
+            &no_identity(),
         )
         .expect("adopted");
         assert!(shown.is_none());
@@ -1507,8 +1507,15 @@ mod applied_digest_tests {
             &key
         ));
 
-        let again =
-            adopt_with(&mut vault, key, payload, PASSWORD, Some(recovery)).expect("adopted again");
+        let again = adopt_with(
+            &mut vault,
+            key,
+            payload,
+            PASSWORD,
+            Some(recovery),
+            &no_identity(),
+        )
+        .expect("adopted again");
         assert!(again.is_none());
         assert!(
             recovery_opens(&vault, &kit, &key),
@@ -1530,7 +1537,7 @@ mod applied_digest_tests {
         let mut vault = session();
         let payload = vault.open_payload().expect("payload").clone();
         let key = [9u8; 32];
-        let kit = adopt_with(&mut vault, key, payload, PASSWORD, None)
+        let kit = adopt_with(&mut vault, key, payload, PASSWORD, None, &no_identity())
             .expect("adopted")
             .expect("a kit");
         assert!(recovery_opens(&vault, &kit, &key));
@@ -1557,7 +1564,15 @@ mod applied_digest_tests {
         )
         .expect("digest");
         let payload = vault.open_payload().expect("payload").clone();
-        adopt_with(&mut vault, [5u8; 32], payload, PASSWORD, None).expect("adopted");
+        adopt_with(
+            &mut vault,
+            [5u8; 32],
+            payload,
+            PASSWORD,
+            None,
+            &no_identity(),
+        )
+        .expect("adopted");
         state.payload_digest = kept.expect("a clean vault keeps its digest");
         assert!(!has_changes(&state, &vault));
     }
@@ -1581,7 +1596,15 @@ mod applied_digest_tests {
             None
         );
         let payload = vault.open_payload().expect("payload").clone();
-        adopt_with(&mut vault, [5u8; 32], payload, PASSWORD, None).expect("adopted");
+        adopt_with(
+            &mut vault,
+            [5u8; 32],
+            payload,
+            PASSWORD,
+            None,
+            &no_identity(),
+        )
+        .expect("adopted");
         assert!(has_changes(&state, &vault));
     }
 
@@ -1592,7 +1615,15 @@ mod applied_digest_tests {
         remote.vault_name = "Fictional vault from the first device".into();
         remote.revision = 12;
         let expected = digest_after_commit(&remote).expect("digest");
-        adopt_with(&mut vault, [6u8; 32], remote, PASSWORD, None).expect("adopted");
+        adopt_with(
+            &mut vault,
+            [6u8; 32],
+            remote,
+            PASSWORD,
+            None,
+            &no_identity(),
+        )
+        .expect("adopted");
         assert_eq!(
             crate::sync::state::change_digest(&vault.open_payload().expect("payload"))
                 .expect("digest"),
@@ -1624,7 +1655,15 @@ mod applied_digest_tests {
         )
         .expect("kept");
         let payload = vault.open_payload().expect("payload").clone();
-        adopt_with(&mut vault, [5u8; 32], payload, PASSWORD, None).expect("adopted");
+        adopt_with(
+            &mut vault,
+            [5u8; 32],
+            payload,
+            PASSWORD,
+            None,
+            &no_identity(),
+        )
+        .expect("adopted");
         kept.apply(&mut state);
 
         let new_key = vault.expose_vault_key(|key| Ok(*key)).expect("key");
@@ -1726,7 +1765,9 @@ mod save_after_disable_tests {
                 device_id: checkpoint_device,
                 ..local
             };
+            let vault = TestVault::with_login("fictional-login", "https://northwind.example");
             block_on(record_checkpoint_if_due_in_state(
+                &vault.state,
                 &checkpoint_store,
                 &client,
                 &local,
@@ -2860,6 +2901,7 @@ mod adoption_and_publish_tests {
                 payload,
                 PASSWORD,
                 None,
+                &no_identity(),
             )
             .expect("the desktop holds the same vault");
         }
@@ -3345,7 +3387,10 @@ mod adoption_and_publish_tests {
         let posted = posted_checkpoints(&devices);
         assert_eq!(posted.len(), before + 1, "one checkpoint as evidence");
         let evidence = posted.last().expect("evidence");
-        let identity = devices.desktop_store.this_identity().expect("identity");
+        let identity = devices
+            .desktop_store
+            .this_identity(&devices.desktop.state)
+            .expect("identity");
         assert_eq!(evidence.device_id, identity.device_id);
         evidence
             .verify_signature(&URL_SAFE_NO_PAD.encode(identity.signing_public_key()))
@@ -3397,7 +3442,10 @@ mod adoption_and_publish_tests {
         let posted = posted_checkpoints(&devices);
         assert_eq!(posted.len(), before + 1, "one checkpoint as evidence");
         let evidence = posted.last().expect("evidence");
-        let identity = devices.desktop_store.this_identity().expect("identity");
+        let identity = devices
+            .desktop_store
+            .this_identity(&devices.desktop.state)
+            .expect("identity");
         assert_eq!(evidence.device_id, identity.device_id);
         evidence
             .verify_signature(&URL_SAFE_NO_PAD.encode(identity.signing_public_key()))
@@ -3444,7 +3492,7 @@ mod adoption_and_publish_tests {
         std::fs::remove_file(devices.desktop_store.journal_path()).expect("journal removed");
         let desktop_id = devices
             .desktop_store
-            .this_identity()
+            .this_identity(&devices.desktop.state)
             .expect("identity")
             .device_id;
         devices
