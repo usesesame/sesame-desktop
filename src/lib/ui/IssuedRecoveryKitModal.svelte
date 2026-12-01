@@ -26,7 +26,7 @@
   {#if keyChanged}
     <p id="issued-recovery-kit-description">Your old recovery kit no longer opens this vault, and the vault has a new encryption key. Your master password still works. PIN and Windows Hello unlock are off until you set them up again. Write this kit down or store it outside Sesame.</p>
   {:else}
-    <p id="issued-recovery-kit-description">Your old recovery kit no longer opens this vault. Sync is on, so the vault kept its encryption key, and copies saved before today still open with the old kit. To change the key itself, use Change vault key in Sync. Your master password still works. PIN and Windows Hello unlock are off until you set them up again. Write this kit down or store it outside Sesame.</p>
+    <p id="issued-recovery-kit-description">Your old recovery kit no longer opens this vault. Sync is on, so the vault kept its encryption key. Someone who has the old kit and a copy of the vault saved before today can still read what you save from now on. Use Change vault key in Sync to stop that. Your master password still works. PIN and Windows Hello unlock are off until you set them up again. Write this kit down or store it outside Sesame.</p>
   {/if}
   {#if !backupsPruned}
     <p class="backup-removal-warning" role="alert">Backups made before today still open with your old recovery kit. Delete them or keep them offline.</p>
