@@ -244,7 +244,7 @@ export function describeCoordinatorState(state: {
       case 'fork':
         return 'Your devices disagree about this vault. Sync is paused and nothing was changed here.'
       case 'history_not_kept':
-        return 'This device was away too long for Sesame to check the changes it missed. Turn Sync off here, remove this device from another one and join again with a code.'
+        return 'Sesame could not check the changes this device missed, because the service no longer has the history after the version on this device. This is expected after a long time away. Turn Sync off here, remove this device from another one and join again with a code.'
       case 'conflict':
         return 'Two devices changed this vault. Choose which version to keep.'
       case 'needs_new_key':

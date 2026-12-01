@@ -1243,7 +1243,9 @@ where
     }
     .await;
     if let Err(message) = &outcome {
-        if message.starts_with(crate::application::sync::FORK_PREFIX) {
+        if message.starts_with(crate::application::sync::FORK_PREFIX)
+            || message == crate::application::sync::HISTORY_NOT_KEPT
+        {
             leave_evidence_after_fork_in_state(store, client, &verified, &server).await;
         }
     }

@@ -357,7 +357,7 @@ describe('what Sesame says when the service is busy, full or unlinked', () => {
 
   it('tells a device that was away too long to join again instead of saying devices disagree', () => {
     const text = describeCoordinatorState({ phase: 'halted', halt: 'history_not_kept', consecutiveFailures: 0, lastSuccessRevision: 3 })
-    expect(text).toBe('This device was away too long for Sesame to check the changes it missed. Turn Sync off here, remove this device from another one and join again with a code.')
+    expect(text).toBe('Sesame could not check the changes this device missed, because the service no longer has the history after the version on this device. This is expected after a long time away. Turn Sync off here, remove this device from another one and join again with a code.')
     expect(text).not.toContain('disagree')
   })
 

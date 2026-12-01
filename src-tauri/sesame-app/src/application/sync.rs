@@ -140,7 +140,7 @@ impl SyncStore {
 
 pub const BUSY_PREFIX: &str = "sync_busy:";
 pub const FORK_PREFIX: &str = "sync_fork:";
-pub const HISTORY_NOT_KEPT: &str = "This device was away too long for Sesame to check the changes it missed. Turn Sync off here, remove this device from another one and join again with a code.";
+pub const HISTORY_NOT_KEPT: &str = "Sesame could not check the changes this device missed, because the service no longer has the history after the version on this device. This is expected after a long time away. Turn Sync off here, remove this device from another one and join again with a code.";
 pub const TOO_LARGE_PREFIX: &str = "sync_too_large:";
 pub const SEAL_OVERHEAD_BYTES: u64 = 16;
 

@@ -3359,6 +3359,55 @@ mod adoption_and_publish_tests {
     }
 
     #[test]
+    fn a_device_whose_missed_history_is_gone_leaves_its_own_signed_checkpoint() {
+        use crate::sync::coordinator::Outcome;
+
+        let devices = two_synced_devices();
+        for (revision, name) in [
+            (2, "Fictional vault, second name"),
+            (3, "Fictional vault, third name"),
+            (4, "Fictional vault, fourth name"),
+        ] {
+            devices.laptop.seed(|payload| {
+                payload.vault_name = name.into();
+            });
+            assert_eq!(devices.run(true), Ok(Outcome::Uploaded { revision }));
+        }
+        devices
+            .world
+            .lock()
+            .expect("world")
+            .headers
+            .retain(|header| {
+                let revision = header["revision"].as_u64().unwrap_or(0);
+                revision == 1 || revision == 4
+            });
+        let before = posted_checkpoints(&devices).len();
+        let applied = devices
+            .desktop_store
+            .load_state()
+            .expect("state")
+            .expect("saved state");
+
+        let halted = devices
+            .run(false)
+            .expect_err("the history cannot be checked");
+
+        assert_eq!(halted, crate::application::sync::HISTORY_NOT_KEPT);
+        let posted = posted_checkpoints(&devices);
+        assert_eq!(posted.len(), before + 1, "one checkpoint as evidence");
+        let evidence = posted.last().expect("evidence");
+        let identity = devices.desktop_store.this_identity().expect("identity");
+        assert_eq!(evidence.device_id, identity.device_id);
+        evidence
+            .verify_signature(&URL_SAFE_NO_PAD.encode(identity.signing_public_key()))
+            .expect("signed by this device");
+        let head = applied.head.as_ref().expect("applied head");
+        assert_eq!(evidence.header_revision, 1);
+        assert_eq!(evidence.header_digest, head.digest());
+    }
+
+    #[test]
     fn a_failure_that_is_not_a_fork_leaves_no_evidence_checkpoint() {
         use crate::sync::coordinator::Outcome;
 
