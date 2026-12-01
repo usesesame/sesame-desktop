@@ -1210,32 +1210,83 @@ where
 
     let local = reconcile_pending_upload_in_state(store, client, local).await?;
     let server = client.state().await.map_err(present)?;
-    let (has_local_changes, local) = {
-        let mut session = state
-            .session
-            .lock()
-            .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
-        let unlocked = session.as_mut().ok_or("sync_locked")?;
-        super::sync::recall_format_upgrade(store, unlocked);
-        let changed = vault_has_local_changes(&local, unlocked)?;
-        let settled = super::sync::settle_format_upgrade(store, &local, unlocked)?;
-        (changed, settled.unwrap_or(local))
+    let verified = local.clone();
+    let outcome: Result<Outcome, String> = async {
+        let (has_local_changes, local) = {
+            let mut session = state
+                .session
+                .lock()
+                .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
+            let unlocked = session.as_mut().ok_or("sync_locked")?;
+            super::sync::recall_format_upgrade(store, unlocked);
+            let changed = vault_has_local_changes(&local, unlocked)?;
+            let settled = super::sync::settle_format_upgrade(store, &local, unlocked)?;
+            (changed, settled.unwrap_or(local))
+        };
+        if has_local_changes || must_publish_after_key_change(&local, &server) {
+            let transfer = reconnect().await?;
+            let result = upload_vault_in_state(state, store, &transfer).await?;
+            return Ok(Outcome::Uploaded {
+                revision: result.revision,
+            });
+        }
+        if server.current_revision > local.head_revision() {
+            let transfer = reconnect().await?;
+            let result = download_vault_in_state(state, store, &transfer, effects).await?;
+            return Ok(Outcome::Downloaded {
+                revision: result.revision,
+            });
+        }
+        let refreshed = refresh(client, &local).await?;
+        record_checkpoint_if_due_in_state(store, client, &local, &refreshed).await;
+        Ok(Outcome::AlreadyCurrent)
+    }
+    .await;
+    if let Err(message) = &outcome {
+        if message.starts_with(crate::application::sync::FORK_PREFIX) {
+            leave_evidence_after_fork_in_state(store, client, &verified, &server).await;
+        }
+    }
+    outcome
+}
+
+async fn leave_evidence_after_fork_in_state(
+    store: &SyncStore,
+    client: &SyncClient,
+    verified: &SyncState,
+    server: &crate::sync::client::StateView,
+) {
+    if server.device_state != "approved"
+        || server.activated_epoch != server.vault_epoch
+        || store.require_no_pending_key_change().is_err()
+    {
+        return;
+    }
+    let Ok(list) = verified.list() else {
+        return;
     };
-    if has_local_changes || must_publish_after_key_change(&local, &server) {
-        let transfer = reconnect().await?;
-        let result = upload_vault_in_state(state, store, &transfer).await?;
-        return Ok(Outcome::Uploaded {
-            revision: result.revision,
-        });
+    let Ok(identity) = store.this_identity() else {
+        return;
+    };
+    let now = unix_now();
+    let checkpoint = identity.sign_checkpoint(crate::sync::checkpoint::Checkpoint::observe(
+        &list,
+        verified.head.as_ref(),
+        &verified.device_id,
+        now,
+    ));
+    if client
+        .post_checkpoint(&identity, &checkpoint)
+        .await
+        .is_err()
+    {
+        return;
     }
-    if server.current_revision > local.head_revision() {
-        let transfer = reconnect().await?;
-        let result = download_vault_in_state(state, store, &transfer, effects).await?;
-        return Ok(Outcome::Downloaded {
-            revision: result.revision,
-        });
-    }
-    let refreshed = refresh(client, &local).await?;
-    record_checkpoint_if_due_in_state(store, client, &local, &refreshed).await;
-    Ok(Outcome::AlreadyCurrent)
+    let mut next = verified.clone();
+    next.last_checkpoint = Some(crate::sync::state::PostedCheckpoint {
+        device_list_index: checkpoint.device_list_index,
+        header_revision: checkpoint.header_revision,
+        at: now,
+    });
+    let _ = store.save_checkpoint_state(&next);
 }

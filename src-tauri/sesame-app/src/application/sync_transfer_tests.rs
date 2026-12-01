@@ -1771,6 +1771,7 @@ mod adoption_and_publish_tests {
         activated: HashMap<String, u64>,
         drop_activation_answer: bool,
         fail_next_upload: bool,
+        refuse_checkpoints: bool,
         instance: SigningKey,
     }
 
@@ -1789,6 +1790,7 @@ mod adoption_and_publish_tests {
                 activated: HashMap::new(),
                 drop_activation_answer: false,
                 fail_next_upload: false,
+                refuse_checkpoints: false,
                 instance: SigningKey::from_bytes(&[7u8; 32]),
             }
         }
@@ -1838,6 +1840,9 @@ mod adoption_and_publish_tests {
             let activated = world.activated.get(&device).copied().unwrap_or(0);
             match (request.method.as_str(), request.path.as_str()) {
                 ("GET", "/v1/sync/checkpoints") => checkpoint_not_found(),
+                ("POST", "/v1/sync/checkpoints") if world.refuse_checkpoints => {
+                    Reply::json(409, &json!({"error":{"code":"sync_conflict"}}))
+                }
                 ("POST", "/v1/sync/checkpoints") => Reply::json(200, &json!({})),
                 ("GET", "/v1/sync/state") => Reply::json(
                     200,
@@ -2768,6 +2773,7 @@ mod adoption_and_publish_tests {
         desktop_store: SyncStore,
         server: TestServer,
         instance: String,
+        world: Arc<Mutex<FakeSyncWorld>>,
         _scratch: [Scratch; 2],
     }
 
@@ -2895,7 +2901,7 @@ mod adoption_and_publish_tests {
             .insert(desktop_identity.device_id.clone(), 1);
         let instance = world.instance_key();
         let world = Arc::new(Mutex::new(world));
-        let server = TestServer::start(handler(world));
+        let server = TestServer::start(handler(world.clone()));
         let devices = TwoDevices {
             laptop,
             desktop,
@@ -2903,6 +2909,7 @@ mod adoption_and_publish_tests {
             desktop_store,
             server,
             instance,
+            world,
             _scratch: scratch,
         };
         assert_eq!(devices.run(true), Ok(Outcome::Uploaded { revision: 1 }));
@@ -3290,6 +3297,141 @@ mod adoption_and_publish_tests {
         assert_eq!(devices.run(false), Ok(Outcome::Downloaded { revision: 2 }));
         assert!(entry_ids(&devices.desktop).is_empty());
         assert_eq!(copies_added(&devices.desktop_store, &before).len(), 2);
+    }
+
+    fn posted_checkpoints(devices: &TwoDevices) -> Vec<crate::sync::checkpoint::Checkpoint> {
+        devices
+            .server
+            .requests()
+            .into_iter()
+            .filter(|request| request.method == "POST" && request.path == "/v1/sync/checkpoints")
+            .map(|request| {
+                let body: Value = serde_json::from_slice(&request.body).expect("checkpoint body");
+                serde_json::from_value(body["checkpoint"].clone()).expect("checkpoint")
+            })
+            .collect()
+    }
+
+    fn roll_the_service_back_to_revision_one(devices: &TwoDevices) {
+        use crate::sync::coordinator::Outcome;
+
+        devices.laptop.seed(|payload| {
+            payload.vault_name = "Fictional vault renamed on the laptop".into();
+        });
+        assert_eq!(devices.run(true), Ok(Outcome::Uploaded { revision: 2 }));
+        assert_eq!(devices.run(false), Ok(Outcome::Downloaded { revision: 2 }));
+        let mut world = devices.world.lock().expect("world");
+        world.revision = 1;
+        world.headers.truncate(1);
+    }
+
+    #[test]
+    fn a_device_that_finds_the_service_behind_it_leaves_its_own_signed_checkpoint() {
+        let devices = two_synced_devices();
+        roll_the_service_back_to_revision_one(&devices);
+        let before = posted_checkpoints(&devices).len();
+        let applied = devices
+            .desktop_store
+            .load_state()
+            .expect("state")
+            .expect("saved state");
+
+        let halted = devices.run(false).expect_err("a rollback is a fork");
+
+        assert!(
+            halted.starts_with(crate::application::sync::FORK_PREFIX),
+            "{halted}"
+        );
+        let posted = posted_checkpoints(&devices);
+        assert_eq!(posted.len(), before + 1, "one checkpoint as evidence");
+        let evidence = posted.last().expect("evidence");
+        let identity = devices.desktop_store.this_identity().expect("identity");
+        assert_eq!(evidence.device_id, identity.device_id);
+        evidence
+            .verify_signature(&URL_SAFE_NO_PAD.encode(identity.signing_public_key()))
+            .expect("signed by this device");
+        let head = applied.head.as_ref().expect("applied head");
+        assert_eq!(evidence.header_revision, 2);
+        assert_eq!(evidence.header_digest, head.digest());
+        let list = applied.list().expect("list");
+        assert_eq!(evidence.device_list_index, list.head());
+        assert_eq!(evidence.device_list_digest, list.head_digest());
+    }
+
+    #[test]
+    fn a_failure_that_is_not_a_fork_leaves_no_evidence_checkpoint() {
+        use crate::sync::coordinator::Outcome;
+
+        let devices = two_synced_devices();
+        devices.laptop.seed(|payload| {
+            payload.vault_name = "Fictional vault renamed on the laptop".into();
+        });
+        assert_eq!(devices.run(true), Ok(Outcome::Uploaded { revision: 2 }));
+        let before = posted_checkpoints(&devices).len();
+        let directory = devices.desktop_store.backup_dir();
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::write(&directory, b"not a folder").expect("blocking file");
+
+        let halted = devices.run(false).expect_err("no recovery copy");
+
+        assert!(!halted.starts_with(crate::application::sync::FORK_PREFIX));
+        assert_eq!(posted_checkpoints(&devices).len(), before);
+    }
+
+    #[test]
+    fn no_evidence_checkpoint_while_a_key_change_is_unfinished_or_the_device_is_not_activated() {
+        let devices = two_synced_devices();
+        roll_the_service_back_to_revision_one(&devices);
+        let before = posted_checkpoints(&devices).len();
+        std::fs::write(
+            devices.desktop_store.journal_path(),
+            b"fictional unfinished change",
+        )
+        .expect("journal");
+
+        assert!(devices.run(false).is_err());
+        assert_eq!(posted_checkpoints(&devices).len(), before);
+
+        std::fs::remove_file(devices.desktop_store.journal_path()).expect("journal removed");
+        let desktop_id = devices
+            .desktop_store
+            .this_identity()
+            .expect("identity")
+            .device_id;
+        devices
+            .world
+            .lock()
+            .expect("world")
+            .activated
+            .insert(desktop_id, 0);
+        assert!(devices.run(false).is_err());
+        assert_eq!(posted_checkpoints(&devices).len(), before);
+    }
+
+    #[test]
+    fn a_refused_evidence_checkpoint_keeps_the_fork_error_and_the_stored_record() {
+        let devices = two_synced_devices();
+        roll_the_service_back_to_revision_one(&devices);
+        let stored = devices
+            .desktop_store
+            .load_state()
+            .expect("state")
+            .expect("saved state")
+            .last_checkpoint;
+        devices.world.lock().expect("world").refuse_checkpoints = true;
+
+        let halted = devices.run(false).expect_err("a rollback is a fork");
+
+        assert!(halted.starts_with(crate::application::sync::FORK_PREFIX));
+        assert_eq!(
+            devices
+                .desktop_store
+                .load_state()
+                .expect("state")
+                .expect("saved state")
+                .last_checkpoint,
+            stored
+        );
     }
 
     include!("sync_format_upgrade_tests.rs");
