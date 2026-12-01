@@ -39,7 +39,20 @@ pub struct DeviceIdentity {
     signing: SigningKey,
     encryption: EncryptionKeypair,
     hybrid: Option<HybridSecretKey>,
+    pinned: Option<PinnedList>,
+    unsealed: bool,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PinnedList {
+    pub vault_id: String,
+    pub index: u64,
+    pub digest: String,
+}
+
+pub const LIST_NOT_PINNED: &str =
+    "This device's Sync records do not match its keys. Turn Sync off here and join again with a code.";
 
 impl DeviceIdentity {
     pub fn generate() -> VaultResult<Self> {
@@ -54,6 +67,8 @@ impl DeviceIdentity {
             signing,
             encryption: EncryptionKeypair::generate()?,
             hybrid: Some(HybridSecretKey::generate()?),
+            pinned: None,
+            unsealed: false,
         })
     }
 
@@ -76,6 +91,32 @@ impl DeviceIdentity {
     #[cfg(test)]
     pub fn has_hybrid_key(&self) -> bool {
         self.hybrid.is_some()
+    }
+
+    pub fn read_from_an_older_file(&self) -> bool {
+        self.unsealed
+    }
+
+    pub fn pinned_list(&self) -> Option<&PinnedList> {
+        self.pinned.as_ref()
+    }
+
+    pub fn pin_list(&mut self, list: &crate::devicelist::DeviceList) {
+        self.pinned = Some(PinnedList {
+            vault_id: list.vault_id().to_string(),
+            index: list.head(),
+            digest: list.head_digest().to_string(),
+        });
+    }
+
+    pub fn require_pinned(&self, list: &crate::devicelist::DeviceList) -> VaultResult<()> {
+        let pinned = self.pinned.as_ref().ok_or(LIST_NOT_PINNED)?;
+        if list.vault_id() != pinned.vault_id
+            || list.digest_at(pinned.index) != Some(pinned.digest.as_str())
+        {
+            return Err(LIST_NOT_PINNED.to_string());
+        }
+        Ok(())
     }
 
     pub fn with_hybrid_key(mut self) -> VaultResult<Self> {
@@ -248,6 +289,8 @@ impl DeviceIdentity {
             signing,
             encryption,
             hybrid,
+            pinned: None,
+            unsealed: true,
         })
     }
     fn secret_bytes(&self) -> Zeroizing<Vec<u8>> {
@@ -303,6 +346,8 @@ impl DeviceIdentity {
             signing,
             encryption,
             hybrid,
+            pinned: None,
+            unsealed: false,
         })
     }
 
@@ -312,6 +357,7 @@ impl DeviceIdentity {
             signing_key: URL_SAFE_NO_PAD.encode(self.signing_public_key()),
             package_key: URL_SAFE_NO_PAD.encode(self.package_public_key()),
             hybrid: self.hybrid.is_some(),
+            pinned: self.pinned.clone(),
         }
     }
 
@@ -354,24 +400,36 @@ struct SealedIdentity {
     signing_key: String,
     package_key: String,
     hybrid: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pinned: Option<PinnedList>,
     protected_seals: String,
 }
 
+#[derive(Clone)]
 struct PublicPart {
     device_id: String,
     signing_key: String,
     package_key: String,
     hybrid: bool,
+    pinned: Option<PinnedList>,
 }
 
 impl PublicPart {
     fn aad(&self) -> Vec<u8> {
-        crate::canonical::Canonical::new(SEAL_AAD_LABEL)
-            .text(&self.device_id)
+        let mut aad = crate::canonical::Canonical::new(SEAL_AAD_LABEL);
+        aad.text(&self.device_id)
             .text(&self.signing_key)
             .text(&self.package_key)
-            .number(u64::from(self.hybrid))
-            .bytes()
+            .number(u64::from(self.hybrid));
+        match &self.pinned {
+            Some(pinned) => aad
+                .number(1)
+                .text(&pinned.vault_id)
+                .number(pinned.index)
+                .text(&pinned.digest),
+            None => aad.number(0),
+        };
+        aad.bytes()
     }
 }
 
@@ -405,6 +463,7 @@ fn read_sealed(
             signing_key: stored.signing_key,
             package_key: stored.package_key,
             hybrid: stored.hybrid,
+            pinned: stored.pinned,
         },
         seals,
     )))
@@ -416,8 +475,9 @@ fn open_sealed(
     vault_key: &[u8; 32],
 ) -> VaultResult<DeviceIdentity> {
     let secrets = crate::seal::open(seals, vault_key, SEAL_PURPOSE, &public.aad())?;
-    let identity =
+    let mut identity =
         DeviceIdentity::from_secret_bytes(public.device_id.clone(), &secrets, public.hybrid)?;
+    identity.pinned = public.pinned.clone();
     let derived = identity.public_part();
     if derived.signing_key != public.signing_key || derived.package_key != public.package_key {
         return Err(crate::seal::SEAL_DAMAGED.to_string());
@@ -442,6 +502,7 @@ fn write_sealed(
         signing_key: public.signing_key.clone(),
         package_key: public.package_key.clone(),
         hybrid: public.hybrid,
+        pinned: public.pinned.clone(),
         protected_seals: URL_SAFE_NO_PAD.encode(protector.protect(&listed)?),
     };
     let body = serde_json::to_vec(&stored)
@@ -460,7 +521,12 @@ pub fn add_seal(
     current_key: &[u8; 32],
     next_key: &[u8; 32],
 ) -> VaultResult<()> {
-    let identity = DeviceIdentity::load_sealed(path, protector, current_key)?;
+    let body =
+        std::fs::read(path).map_err(|_| "Sesame could not read the device keys.".to_string())?;
+    let Some((stored, stored_seals)) = read_sealed(&body, protector)? else {
+        return Ok(());
+    };
+    let identity = open_sealed(stored, &stored_seals, current_key)?;
     let public = identity.public_part();
     let secrets = identity.secret_bytes();
     let aad = public.aad();
@@ -492,24 +558,36 @@ pub fn keep_seal_for(
     if seals.len() < 2 || !crate::seal::holds(&seals, vault_key) {
         return Ok(());
     }
-    open_sealed(
-        PublicPart {
-            device_id: public.device_id.clone(),
-            signing_key: public.signing_key.clone(),
-            package_key: public.package_key.clone(),
-            hybrid: public.hybrid,
-        },
-        &seals,
-        vault_key,
-    )?;
+    open_sealed(public.clone(), &seals, vault_key)?;
     crate::seal::keep_only(&mut seals, vault_key);
     write_sealed(path, protector, &public, &seals)
+}
+
+pub fn pin_list(
+    path: &Path,
+    protector: &dyn DeviceProtector,
+    vault_key: &[u8; 32],
+    list: &crate::devicelist::DeviceList,
+) -> VaultResult<bool> {
+    let body =
+        std::fs::read(path).map_err(|_| "Sesame could not read the device keys.".to_string())?;
+    let Some((public, seals)) = read_sealed(&body, protector)? else {
+        return Ok(false);
+    };
+    if seals.len() != 1 {
+        return Ok(false);
+    }
+    let mut identity = open_sealed(public, &seals, vault_key)?;
+    identity.pin_list(list);
+    identity.save_sealed(path, protector, vault_key)?;
+    Ok(true)
 }
 
 pub fn migrate(
     path: &Path,
     protector: &dyn DeviceProtector,
     vault_key: &[u8; 32],
+    list: Option<&crate::devicelist::DeviceList>,
 ) -> VaultResult<bool> {
     let body = match std::fs::read(path) {
         Ok(body) => body,
@@ -520,7 +598,10 @@ pub fn migrate(
         keep_seal_for(path, protector, vault_key)?;
         return Ok(false);
     }
-    let legacy = DeviceIdentity::load_legacy(&body, protector)?;
+    let mut legacy = DeviceIdentity::load_legacy(&body, protector)?;
+    if let Some(list) = list {
+        legacy.pin_list(list);
+    }
     legacy.save_sealed(path, protector, vault_key)?;
     let sealed = DeviceIdentity::load_sealed(path, protector, vault_key)?;
     if sealed.public_part().package_key != legacy.public_part().package_key
@@ -1099,7 +1180,7 @@ mod sealed_tests {
             .expect("saved");
         add_seal(&path, &TestProtector, &OLD, &NEW).expect("second seal");
 
-        migrate(&path, &TestProtector, &OLD).expect("next unlock");
+        migrate(&path, &TestProtector, &OLD, None).expect("next unlock");
 
         assert!(DeviceIdentity::load_sealed(&path, &TestProtector, &OLD).is_ok());
         assert!(DeviceIdentity::load_sealed(&path, &TestProtector, &NEW).is_err());
@@ -1113,7 +1194,7 @@ mod sealed_tests {
         identity.save_with(&path, &TestProtector).expect("legacy");
         assert!(DeviceIdentity::load_sealed(&path, &TestProtector, &OLD).is_ok());
 
-        assert_eq!(migrate(&path, &TestProtector, &OLD), Ok(true));
+        assert_eq!(migrate(&path, &TestProtector, &OLD, None), Ok(true));
 
         let body: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -1121,7 +1202,7 @@ mod sealed_tests {
         let loaded = DeviceIdentity::load_sealed(&path, &TestProtector, &OLD).expect("loaded");
         opens_packages(&loaded, &identity);
         assert_eq!(loaded.device_id, identity.device_id);
-        assert_eq!(migrate(&path, &TestProtector, &OLD), Ok(false));
+        assert_eq!(migrate(&path, &TestProtector, &OLD, None), Ok(false));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -1133,7 +1214,7 @@ mod sealed_tests {
             .without_hybrid_key();
         identity.save_with(&path, &TestProtector).expect("legacy");
 
-        assert_eq!(migrate(&path, &TestProtector, &OLD), Ok(true));
+        assert_eq!(migrate(&path, &TestProtector, &OLD, None), Ok(true));
 
         let loaded = DeviceIdentity::load_sealed(&path, &TestProtector, &OLD).expect("loaded");
         assert!(!loaded.has_hybrid_key());
@@ -1157,7 +1238,7 @@ mod sealed_tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o555)).unwrap();
         }
-        let refused = migrate(&moved, &TestProtector, &OLD);
+        let refused = migrate(&moved, &TestProtector, &OLD, None);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1166,7 +1247,7 @@ mod sealed_tests {
         assert!(refused.is_err());
         assert_eq!(std::fs::read(&moved).unwrap(), before);
         assert!(DeviceIdentity::load_sealed(&moved, &TestProtector, &OLD).is_ok());
-        assert_eq!(migrate(&moved, &TestProtector, &OLD), Ok(true));
+        assert_eq!(migrate(&moved, &TestProtector, &OLD, None), Ok(true));
         let _ = std::fs::remove_dir_all(&directory);
     }
 

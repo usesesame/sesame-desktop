@@ -45,6 +45,18 @@ pub fn keep_only_seal_for(path: &Path, key: &[u8; 32]) -> VaultResult<()> {
     sesame_sync::identity::keep_seal_for(path, &DEVICE_PROTECTOR, key)
 }
 
-pub fn migrate_to_sealed(path: &Path, key: &[u8; 32]) -> VaultResult<bool> {
-    sesame_sync::identity::migrate(path, &DEVICE_PROTECTOR, key)
+pub fn migrate_to_sealed(
+    path: &Path,
+    key: &[u8; 32],
+    list: Option<&sesame_sync::devicelist::DeviceList>,
+) -> VaultResult<bool> {
+    sesame_sync::identity::migrate(path, &DEVICE_PROTECTOR, key, list)
+}
+
+pub fn pin_list(
+    path: &Path,
+    key: &[u8; 32],
+    list: &sesame_sync::devicelist::DeviceList,
+) -> VaultResult<bool> {
+    sesame_sync::identity::pin_list(path, &DEVICE_PROTECTOR, key, list)
 }

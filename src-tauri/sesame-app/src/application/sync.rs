@@ -127,7 +127,62 @@ impl SyncStore {
         if !path.exists() {
             return Err("Set up Sesame Sync on this device first.".to_string());
         }
-        vault.expose_vault_key(|key| crate::sync::identity::load_sealed(&path, key))
+        let identity =
+            vault.expose_vault_key(|key| crate::sync::identity::load_sealed(&path, key))?;
+        self.require_pinned_list_for(vault, &identity)?;
+        Ok(identity)
+    }
+
+    pub fn require_pinned_list(&self, state: &VaultState) -> VaultResult<()> {
+        if !self.identity_present() {
+            return Ok(());
+        }
+        let session = state
+            .session
+            .lock()
+            .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
+        match session.as_ref() {
+            Some(vault) => self.this_identity_for(vault).map(|_| ()),
+            None => Ok(()),
+        }
+    }
+
+    fn require_pinned_list_for(
+        &self,
+        vault: &UnlockedVault,
+        identity: &DeviceIdentity,
+    ) -> VaultResult<()> {
+        if identity.read_from_an_older_file() {
+            return Ok(());
+        }
+        let joined = self
+            .load_join_state()?
+            .filter(|state| state.require_join_complete().is_ok());
+        let Some(state) = joined else {
+            return Ok(());
+        };
+        let list = state
+            .list()
+            .map_err(|_| crate::sync::identity::LIST_NOT_PINNED.to_string())?;
+        identity.require_pinned(&list)?;
+        if identity
+            .pinned_list()
+            .is_some_and(|pinned| pinned.index < list.head())
+        {
+            let _ = self.pin_device_list_for(vault, &list);
+        }
+        Ok(())
+    }
+
+    pub fn pin_device_list_for(
+        &self,
+        vault: &UnlockedVault,
+        list: &crate::sync::devicelist::DeviceList,
+    ) -> VaultResult<()> {
+        let path = self.identity_path();
+        vault
+            .expose_vault_key(|key| crate::sync::identity::pin_list(&path, key, list))
+            .map(|_| ())
     }
 
     pub fn save_identity_for(
@@ -158,10 +213,26 @@ impl SyncStore {
 
     pub fn seal_device_files_for(&self, vault: &UnlockedVault) -> VaultResult<()> {
         let identity = self.identity_path();
-        vault.expose_vault_key(|key| {
-            crate::sync::identity::migrate_to_sealed(&identity, key)?;
-            Ok(())
-        })
+        let list = match self.load_join_state()? {
+            Some(state) if state.require_join_complete().is_ok() => Some(
+                state
+                    .list()
+                    .map_err(|_| crate::sync::identity::LIST_NOT_PINNED.to_string())?,
+            ),
+            Some(_) => return self.drop_spare_seal_for(vault),
+            None if self.state_files_exist() => return self.drop_spare_seal_for(vault),
+            None => None,
+        };
+        vault
+            .expose_vault_key(|key| {
+                crate::sync::identity::migrate_to_sealed(&identity, key, list.as_ref())
+            })
+            .map(|_| ())
+    }
+
+    fn drop_spare_seal_for(&self, vault: &UnlockedVault) -> VaultResult<()> {
+        let identity = self.identity_path();
+        vault.expose_vault_key(|key| crate::sync::identity::keep_only_seal_for(&identity, key))
     }
 
     pub fn pending_key_change(&self) -> bool {
@@ -876,11 +947,23 @@ pub async fn create_vault_in_state(
         (identity, vault_id, sealed)
     };
     let entry = create_entry(&identity, &vault_id, &sealed);
-    DeviceList::verify(std::slice::from_ref(&entry)).map_err(present_proof)?;
+    let list = DeviceList::verify(std::slice::from_ref(&entry)).map_err(present_proof)?;
     client
         .create_vault(&identity, &entry)
         .await
         .map_err(present)?;
+    {
+        let session = state
+            .session
+            .lock()
+            .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
+        store.pin_device_list_for(
+            session
+                .as_ref()
+                .ok_or("Unlock Sesame before setting up Sync.")?,
+            &list,
+        )?;
+    }
     let mut state = SyncState::new(&vault_id, &identity.device_id);
     state.entries = vec![entry];
     state.activated_epoch = 1;

@@ -509,6 +509,18 @@ async fn adopt_join_journal(
     pending.head = update.head;
     pending.payload_digest = digest;
     pending.receipt = update.receipt;
+    {
+        let session = state
+            .session
+            .lock()
+            .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
+        store.pin_device_list_for(
+            session
+                .as_ref()
+                .ok_or(crate::application::sync::UNLOCK_FOR_SYNC)?,
+            &update.list,
+        )?;
+    }
     let vault_id = pending.vault_id.clone();
     let recovery = journal
         .recovery

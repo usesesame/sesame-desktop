@@ -172,6 +172,7 @@ pub async fn upload_vault_in_state(
 ) -> Result<SyncTransferResult, String> {
     store.require_no_pending_key_change()?;
     crate::application::sync::require_unlocked(state, "Unlock Sesame before syncing.")?;
+    store.require_pinned_list(state)?;
     let local = store
         .load_state()?
         .ok_or("Set up Sesame Sync on this device first.")?;
@@ -279,6 +280,7 @@ pub async fn download_vault_in_state(
 ) -> Result<SyncTransferResult, String> {
     store.require_no_pending_key_change()?;
     crate::application::sync::require_unlocked(state, "Unlock Sesame before syncing.")?;
+    store.require_pinned_list(state)?;
     let local = store
         .load_state()?
         .ok_or("Set up Sesame Sync on this device first.")?;
@@ -961,6 +963,7 @@ pub async fn resolve_conflict_in_state(
     let keep_this = conflict_choice(&keep)?;
     store.require_no_pending_key_change()?;
     crate::application::sync::require_unlocked(state, "Unlock Sesame before syncing.")?;
+    store.require_pinned_list(state)?;
     let local = store
         .load_state()?
         .ok_or("Set up Sesame Sync on this device first.")?;
@@ -1240,6 +1243,7 @@ where
     use crate::sync::coordinator::Outcome;
 
     crate::application::sync::require_unlocked(state, "sync_locked")?;
+    store.require_pinned_list(state)?;
     let local = reconcile_pending_upload_in_state(store, client, local).await?;
     let server = client.state().await.map_err(present)?;
     let verified = local.clone();

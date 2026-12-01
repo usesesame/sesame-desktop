@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use zeroize::{Zeroize, Zeroizing};
+#[cfg(any(test, feature = "test-util"))]
+use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 use super::devicelist::{DeviceList, DeviceListEntry};
 use super::key_change::PreparedRecovery;
@@ -12,6 +14,7 @@ use crate::DeviceProtector;
 use sesame_core::VaultResult;
 
 pub const JOURNAL_FILE_NAME: &str = "sync-rekey-journal.sesame";
+#[cfg(any(test, feature = "test-util"))]
 const JOURNAL_VERSION: u8 = 1;
 const SEALED_JOURNAL_VERSION: u8 = 2;
 const PURPOSE_ADOPTION: &str = "adoption";

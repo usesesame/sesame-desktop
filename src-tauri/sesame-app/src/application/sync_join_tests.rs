@@ -323,6 +323,18 @@ impl JoinWorld {
     }
 }
 
+fn joined_keys_work_with_the_joined_list(world: &JoinWorld) {
+    let state = world.store.load_state().expect("state").expect("joined");
+    let list = state.list().expect("list");
+    let identity = world
+        .store
+        .this_identity(&world.joiner.state)
+        .expect("the joined device keys work with its saved device list");
+    let pinned = identity.pinned_list().expect("pinned at the join");
+    assert_eq!(pinned.vault_id, list.vault_id());
+    assert_eq!(list.digest_at(pinned.index), Some(pinned.digest.as_str()));
+}
+
 #[test]
 fn a_join_seals_the_key_in_the_journal_before_it_activates_and_ends_with_sealed_device_keys() {
     let world = join_world();
@@ -346,6 +358,7 @@ fn a_join_seals_the_key_in_the_journal_before_it_activates_and_ends_with_sealed_
     let state = world.store.load_state().expect("state").expect("joined");
     assert!(state.pending_join.is_none());
     assert_eq!(state.activated_epoch, 1);
+    joined_keys_work_with_the_joined_list(&world);
 }
 
 #[test]
@@ -375,6 +388,7 @@ fn a_join_cut_after_activation_finishes_from_the_journal_with_one_recovery_kit()
     assert_eq!(key_of(&world.joiner), world.synced_key);
     assert_eq!(world.vault_name(), world.synced_name);
     assert!(!world.store.journal_path().exists());
+    joined_keys_work_with_the_joined_list(&world);
 }
 
 #[test]
@@ -391,6 +405,7 @@ fn a_join_whose_activation_answer_is_lost_finishes_from_the_journal() {
     assert_eq!(world.served().activations, 1, "no second activation");
     assert!(world.recovery_kit_opens_the_vault(&joined.recovery_kit));
     assert_eq!(key_of(&world.joiner), world.synced_key);
+    joined_keys_work_with_the_joined_list(&world);
 }
 
 #[test]

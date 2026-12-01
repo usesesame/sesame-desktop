@@ -508,3 +508,220 @@ fn a_locked_vault_reaches_no_sync_server_and_leaves_the_device_files_alone() {
     );
     assert!(!empty_store.identity_present());
 }
+
+fn label_for(vault: &TestVault, vault_id: &str, device: &DeviceIdentity) -> String {
+    crate::sync::engine::seal_label(&key_of(vault), vault_id, &device.device_id, "D")
+        .expect("label")
+}
+
+fn joined_device(vault: &TestVault, store: &SyncStore) -> (DeviceIdentity, SyncState) {
+    let vault_id = payload_of(vault).vault_id.clone().expect("vault id");
+    let identity = sealed_identity(vault, store);
+    let mut state = SyncState::new(&vault_id, &identity.device_id);
+    state.entries = vec![crate::sync::engine::create_entry(
+        &identity,
+        &vault_id,
+        &label_for(vault, &vault_id, &identity),
+    )];
+    state.activated_epoch = 1;
+    {
+        let session = vault.state.session.lock().expect("session lock");
+        store
+            .pin_device_list_for(
+                session.as_ref().expect("unlocked"),
+                &state.list().expect("list"),
+            )
+            .expect("pinned");
+    }
+    store.save_state(&state).expect("state");
+    (identity, state)
+}
+
+fn with_another_device(
+    vault: &TestVault,
+    signer: &DeviceIdentity,
+    state: &SyncState,
+) -> (DeviceIdentity, SyncState) {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
+
+    let other = DeviceIdentity::generate().expect("other");
+    let list = state.list().expect("list");
+    let add = crate::sync::engine::add_entry(
+        signer,
+        &list,
+        &crate::sync::engine::NewDevice {
+            device_id: &other.device_id,
+            signing_key: &URL_SAFE_NO_PAD.encode(other.signing_public_key()),
+            package_key: &URL_SAFE_NO_PAD.encode(other.package_public_key()),
+        },
+        &label_for(vault, &state.vault_id, &other),
+        0,
+    )
+    .expect("add");
+    let mut next = state.clone();
+    next.entries.push(add);
+    (other, next)
+}
+
+#[test]
+fn a_device_list_that_someone_else_began_is_refused_before_any_key_is_used() {
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let folder = Folder::new();
+    let store = folder.store();
+    let (identity, state) = joined_device(&vault, &store);
+    assert!(store.this_identity(&vault.state).is_ok());
+
+    let attacker = DeviceIdentity::generate().expect("attacker");
+    let forged_label = |device: &DeviceIdentity| {
+        crate::sync::engine::seal_label(&[7u8; 32], &state.vault_id, &device.device_id, "D")
+            .expect("label")
+    };
+    let mut forged = SyncState::new(&state.vault_id, &identity.device_id);
+    forged.entries = vec![crate::sync::engine::create_entry(
+        &attacker,
+        &state.vault_id,
+        &forged_label(&attacker),
+    )];
+    forged.activated_epoch = 1;
+    let (_, forged) = {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use base64::Engine;
+        let list = forged.list().expect("forged list");
+        let add = crate::sync::engine::add_entry(
+            &attacker,
+            &list,
+            &crate::sync::engine::NewDevice {
+                device_id: &identity.device_id,
+                signing_key: &URL_SAFE_NO_PAD.encode(identity.signing_public_key()),
+                package_key: &URL_SAFE_NO_PAD.encode(identity.package_public_key()),
+            },
+            &forged_label(&identity),
+            0,
+        )
+        .expect("add");
+        let mut next = forged.clone();
+        next.entries.push(add);
+        ((), next)
+    };
+    forged.list().expect("the forged list is a valid chain");
+    store.save_state(&forged).expect("forged state");
+
+    assert_eq!(
+        store.this_identity(&vault.state).err().as_deref(),
+        Some(crate::sync::identity::LIST_NOT_PINNED)
+    );
+    let server = TestServer::start(|_| Reply::json(500, &serde_json::json!({})));
+    let client = SyncClient::for_tests(&server.base(), "fictional-token", "unused");
+    let refused = block_on(crate::application::sync_transfer::upload_vault_in_state(
+        &vault.state,
+        &store,
+        &client,
+    ));
+    assert_eq!(
+        refused.err().as_deref(),
+        Some(crate::sync::identity::LIST_NOT_PINNED)
+    );
+    assert!(server.requests().is_empty(), "nothing reached the server");
+}
+
+#[test]
+fn the_pinned_position_follows_the_list_and_a_list_cut_back_below_it_is_refused() {
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let folder = Folder::new();
+    let store = folder.store();
+    let (identity, state) = joined_device(&vault, &store);
+    let (_, longer) = with_another_device(&vault, &identity, &state);
+    store.save_state(&longer).expect("longer state");
+
+    let loaded = store.this_identity(&vault.state).expect("a longer list");
+    assert_eq!(loaded.pinned_list().expect("pinned").index, 1);
+    let again = store.this_identity(&vault.state).expect("still fine");
+    assert_eq!(
+        again.pinned_list().expect("pinned").index,
+        2,
+        "the pin moved to the new head"
+    );
+
+    store.save_state(&state).expect("the list cut back");
+    assert_eq!(
+        store.this_identity(&vault.state).err().as_deref(),
+        Some(crate::sync::identity::LIST_NOT_PINNED)
+    );
+}
+
+#[test]
+fn sealed_keys_with_no_pinned_position_do_not_work_with_a_complete_sync_state() {
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let folder = Folder::new();
+    let store = folder.store();
+    let (identity, state) = joined_device(&vault, &store);
+    let pinned = std::fs::read(store.identity_path()).expect("pinned file");
+    {
+        let session = vault.state.session.lock().expect("session lock");
+        store
+            .save_identity_for(
+                session.as_ref().expect("unlocked"),
+                &DeviceIdentity::generate().expect("unpinned"),
+            )
+            .expect("an unpinned file");
+    }
+    assert_eq!(
+        store.this_identity(&vault.state).err().as_deref(),
+        Some(crate::sync::identity::LIST_NOT_PINNED)
+    );
+
+    std::fs::write(store.identity_path(), &pinned).expect("restored");
+    store.forget_state().expect("no state");
+    assert_eq!(
+        store
+            .this_identity(&vault.state)
+            .expect("no list to protect")
+            .device_id,
+        identity.device_id
+    );
+
+    let mut edited: serde_json::Value = serde_json::from_slice(&pinned).expect("json");
+    edited["pinned"]["digest"] = serde_json::json!("fictional-digest");
+    std::fs::write(
+        store.identity_path(),
+        serde_json::to_vec(&edited).expect("bytes"),
+    )
+    .expect("edited file");
+    assert!(
+        store.this_identity(&vault.state).is_err(),
+        "the pinned position is covered by the seal"
+    );
+    let _ = state;
+}
+
+#[test]
+fn an_unlock_that_seals_older_keys_pins_the_list_it_finds() {
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let vault_id = payload_of(&vault).vault_id.clone().expect("vault id");
+    let folder = Folder::new();
+    let store = folder.store();
+    let identity = DeviceIdentity::generate().expect("identity");
+    identity
+        .save(&store.identity_path())
+        .expect("legacy identity");
+    let mut state = SyncState::new(&vault_id, &identity.device_id);
+    state.entries = vec![crate::sync::engine::create_entry(
+        &identity,
+        &vault_id,
+        &label_for(&vault, &vault_id, &identity),
+    )];
+    state.activated_epoch = 1;
+    store.save_state(&state).expect("state");
+
+    unlock(&vault, &folder);
+
+    let loaded = store
+        .this_identity(&vault.state)
+        .expect("sealed and pinned");
+    let pinned = loaded.pinned_list().expect("pinned");
+    let list = state.list().expect("list");
+    assert_eq!(pinned.index, list.head());
+    assert_eq!(pinned.digest, list.head_digest());
+    assert_eq!(pinned.vault_id, vault_id);
+}
