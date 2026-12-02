@@ -1359,19 +1359,18 @@ fn a_pairing_code_needs_the_master_password_and_a_wrong_one_clears_the_last_code
     let shown = pairing_code_in_state(&vault.state, PASSWORD).expect("a code");
     assert_eq!(*take_shown_code().expect("shown").code, shown.code);
 
-    assert_eq!(
-        refusal(pairing_code_in_state(&vault.state, WRONG_PASSWORD)),
-        "That master password is not correct."
-    );
-    assert_eq!(
-        take_shown_code().err(),
-        Some("Show a pairing code on this device first.".to_string())
-    );
-    assert_eq!(
-        refusal(pairing_code_in_state(&vault.state, "")),
-        "That master password is not correct."
-    );
-    assert!(take_shown_code().is_err());
+    for wrong in [WRONG_PASSWORD, ""] {
+        pairing_code_in_state(&vault.state, PASSWORD).expect("a code");
+        assert_eq!(
+            refusal(pairing_code_in_state(&vault.state, wrong)),
+            "That master password is not correct."
+        );
+        assert_eq!(
+            take_shown_code().err(),
+            Some("Show a pairing code on this device first.".to_string()),
+            "{wrong:?}"
+        );
+    }
 }
 
 #[test]
