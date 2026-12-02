@@ -40,12 +40,23 @@ pub struct RecoveryReplacementStatus {
     pub time_confirmed: bool,
 }
 
-#[derive(Serialize, Debug, ts_rs::TS)]
+#[derive(Serialize, ts_rs::TS)]
 #[ts(export, optional_fields)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryReplacementResult {
     pub recovery_kit: String,
     pub backups_remaining: Option<usize>,
+    pub key_changed: bool,
+}
+
+impl std::fmt::Debug for RecoveryReplacementResult {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RecoveryReplacementResult")
+            .field("recovery_kit", &"<withheld>")
+            .field("backups_remaining", &self.backups_remaining)
+            .finish()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,7 +137,15 @@ pub(super) fn complete_request(
         master_password,
     )?;
     let wraps = NewKeyWraps::derive(master_password)?;
-    complete_request_with(path, session, &proof, &wraps, now, prune_backups)
+    complete_request_with(
+        path,
+        session,
+        &proof,
+        &wraps,
+        now,
+        prune_backups,
+        crate::vault::storage::VaultKeyChoice::Replace,
+    )
 }
 
 pub(super) fn complete_request_with(
@@ -136,6 +155,7 @@ pub(super) fn complete_request_with(
     wraps: &NewKeyWraps,
     now: u64,
     prune_backups: bool,
+    choice: crate::vault::storage::VaultKeyChoice,
 ) -> VaultResult<VaultKeyRotation> {
     let (stored, requested_at) =
         read_request(path, session)?.ok_or("There is no recovery kit request to complete.")?;
@@ -144,11 +164,18 @@ pub(super) fn complete_request_with(
     }
     proof.require(session, crate::vault::storage::WRONG_CURRENT_PASSWORD)?;
     remove_request(path)?;
-    replace_recovery_kit_with(session, proof, wraps, requested_at, now, prune_backups).inspect_err(
-        |_| {
-            let _ = atomic_replace(path, &stored);
-        },
+    replace_recovery_kit_with(
+        session,
+        proof,
+        wraps,
+        requested_at,
+        now,
+        prune_backups,
+        choice,
     )
+    .inspect_err(|_| {
+        let _ = atomic_replace(path, &stored);
+    })
 }
 
 pub fn pending_recovery_replacement_in_state(
@@ -228,6 +255,7 @@ pub fn complete_recovery_replacement_in_state(
     prune_backups: bool,
 ) -> VaultResult<RecoveryReplacementResult> {
     const LOCKED: &str = "Unlock your vault first.";
+    let choice = crate::application::unlock::vault_key_choice(effects);
     presence.ready_for_password()?;
     let settings = key_settings_in_state(state, LOCKED)?;
     let proof = SecretProof::master_password(&settings, &master_password)?;
@@ -242,6 +270,9 @@ pub fn complete_recovery_replacement_in_state(
             .lock()
             .map_err(|_| "Sesame could not read the vault session.".to_string())?;
         let session = session.as_mut().ok_or(LOCKED)?;
+        if choice != crate::application::unlock::vault_key_choice(effects) {
+            return Err(crate::vault::key_proof::VAULT_CHANGED_DURING_CHECK.into());
+        }
         let rotation = complete_request_with(
             &effects.recovery_replacement_path()?,
             session,
@@ -249,6 +280,7 @@ pub fn complete_recovery_replacement_in_state(
             &wraps,
             now,
             prune_backups,
+            choice,
         )?;
         crate::application::release_record::open_release_record(state, session);
         rotation
@@ -257,6 +289,7 @@ pub fn complete_recovery_replacement_in_state(
     Ok(RecoveryReplacementResult {
         recovery_kit: rotation.recovery_kit,
         backups_remaining: rotation.backups_remaining,
+        key_changed: rotation.key_changed,
     })
 }
 
@@ -273,5 +306,22 @@ pub fn recovery_replacement_status(
         ready: confirmed
             .is_some_and(|time| recovery_replacement_ready(requested_at, time.earliest)),
         time_confirmed: confirmed.is_some(),
+    }
+}
+
+#[cfg(test)]
+mod debug_tests {
+    use super::RecoveryReplacementResult;
+
+    #[test]
+    fn a_printed_replacement_result_withholds_the_recovery_kit() {
+        let result = RecoveryReplacementResult {
+            recovery_kit: "K7Q2M-X9P4T-H3R5W-J8L2N-F6V8C".into(),
+            backups_remaining: Some(2),
+            key_changed: true,
+        };
+        let printed = format!("{result:?}");
+        assert!(!printed.contains("K7Q2M"));
+        assert!(printed.contains("Some(2)"));
     }
 }

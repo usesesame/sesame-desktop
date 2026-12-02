@@ -2,7 +2,7 @@ import { grantPresence, PRESENCE_REQUIRED } from '../vault'
 import { controllerStore } from './controller-store'
 import { messageFor } from './feedback-controller'
 
-export type PresenceIntent = 'reveal-field' | 'copy-field' | 'check-password' | 'unlock-note' | 'clear-activity' | 'shorten-activity' | 'set-pin' | 'turn-on-hello' | 'turn-off-hello'
+export type PresenceIntent = 'reveal-field' | 'copy-field' | 'check-password' | 'unlock-note' | 'clear-activity' | 'shorten-activity' | 'set-pin' | 'turn-on-hello' | 'turn-off-hello' | 'link-account' | 'link-server' | 'disconnect-service'
 
 export function createPresenceController() {
   const state = controllerStore({

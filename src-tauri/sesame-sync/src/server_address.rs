@@ -20,11 +20,22 @@ pub struct ServerAddress {
     plain_http: bool,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct PairingInput {
     pub address: ServerAddress,
     pub code: Option<String>,
     pub fingerprint: Option<String>,
+}
+
+impl std::fmt::Debug for PairingInput {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PairingInput")
+            .field("address", &self.address)
+            .field("code", &self.code.as_ref().map(|_| "<withheld>"))
+            .field("fingerprint", &self.fingerprint)
+            .finish()
+    }
 }
 
 impl ServerAddress {
@@ -251,6 +262,22 @@ mod tests {
 
     fn address(value: &str) -> String {
         ServerAddress::parse(value).unwrap().as_str().to_string()
+    }
+
+    #[test]
+    fn a_printed_pairing_input_never_shows_its_code() {
+        let parsed = parse_pairing_input(&format!(
+            "https://vault.example.test/pair#code={CODE}&fp={FP}"
+        ))
+        .unwrap();
+        assert_eq!(parsed.code.as_deref(), Some(CODE));
+        let printed = format!("{parsed:?}");
+        assert!(!printed.contains(CODE));
+        assert!(!printed.contains("abcdefghijklmnop"));
+        assert!(printed.contains("<withheld>"));
+        assert!(printed.contains("vault.example.test"));
+        let without = parse_pairing_input("https://vault.example.test").unwrap();
+        assert!(format!("{without:?}").contains("code: None"));
     }
 
     #[test]

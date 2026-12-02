@@ -56,7 +56,7 @@ test('Sync commands are registered once and permitted by the main window only', 
   const shared = lib.match(/macro_rules! sesame_invoke_handler \{[\s\S]*?\n\}/)
   assert.ok(shared, 'the shared invoke handler list is no longer a single macro this test can read')
   const registered = [...shared[0].matchAll(/commands::sync[a-z_]*::(sync_[a-z_]+)/g)].map((match) => match[1])
-  assert.equal(registered.length, 23, 'the registered Sync command list changed')
+  assert.equal(registered.length, 24, 'the registered Sync command list changed')
   assert.equal(new Set(registered).size, registered.length, 'a Sync command is registered twice')
   assert.doesNotMatch(lib.replace(shared[0], ''), /commands::sync/, 'a Sync command is registered outside the shared list')
   const permissions = read('src-tauri', 'permissions', 'desktop.toml')
@@ -458,7 +458,7 @@ test('removing a device rotates the vault key and leaving does the same', () => 
   const rekey = transfer.match(/async fn rekey_without_in_state\([\s\S]*?\n}\n/)
   assert.ok(rekey, 'rekey_without_in_state is no longer one function this test can read')
   assert.match(rekey[0], /fill_secret\(&mut \*new_key\)/)
-  assert.match(rekey[0], /prepared\.take\(/, 'a vault key change must use the key and kit the person was shown')
+  assert.match(rekey[0], /prepared\.take_all_shown\(shown_kit, /, 'a vault key change must use the key and kit the person was shown')
   assert.match(rekey[0], /remove_entry\(/)
   assert.match(rekey[0], /rotate_entry\(/)
   assert.match(rekey[0], /client\.remove\(/, 'a removal must post to the removal route')
@@ -503,16 +503,52 @@ test('the lifecycle is reachable from the interface', () => {
 test('a fork or a disagreement stops Sync and is shown, never applied', () => {
   const application = read('src-tauri', 'sesame-app', 'src', 'application', 'sync.rs')
   const join = read('src-tauri', 'sesame-app', 'src', 'application', 'sync_join.rs')
-  assert.match(application, /sync_fork:/)
+  const arms = [...application.matchAll(/^ {8}(Ok|Err)\(([^\n]*)\) => \{\n([\s\S]*?)^ {8}\}/gm)]
+    .filter((arm) => arm[3].includes('view.alarm = Some('))
+    .map((arm) => `${arm[1]}(${arm[2]})`)
+  assert.deepEqual(arms, ['Err(SyncError::NotFound)', 'Err(SyncFailure::Fork(message))'], 'the status view raises the alarm for something other than a reset vault or a proven disagreement')
+  assert.equal([...application.matchAll(/view\.alarm = Some\(/g)].length, 2, 'the status view sets the alarm somewhere new')
+  assert.match(application, /Err\(SyncFailure::Fork\(message\)\) => \{\n[^}]*view\.alarm = Some\(message\);/, 'the alarm for a disagreement must sit inside the Fork arm')
   assert.match(application, /fn present_proof\(/)
   assert.match(join, /present_proof/)
   const transfer = read('src-tauri', 'sesame-app', 'src', 'application', 'sync_transfer.rs')
-  assert.match(transfer, /starts_with\("sync_fork:"\)[\s\S]*Halt::Fork/)
+  const failure = read('src-tauri', 'sesame-app', 'src', 'sync', 'failure.rs')
+  assert.match(failure, /Self::Fork\(_\) => Outcome::Halt\(Halt::Fork\)/, 'a fork no longer stops the coordinator')
+  assert.match(failure, /ProofKind::DeviceList \| ProofKind::History => Self::Fork\(/, 'a broken device list or history is no longer a fork')
+  const classifier = transfer.match(/pub fn classify_transfer_failure\([\s\S]*?\n}\n/)
+  assert.ok(classifier, 'classify_transfer_failure is no longer one function this test can read')
+  assert.match(classifier[0], /failure\.outcome\(\)/, 'a failed transfer is no longer classified by its kind')
+  for (const [name, pattern] of [
+    ['outcome', /pub fn outcome\(&self\) -> Outcome \{[\s\S]*?\n {4}\}\n/],
+    ['service_outcome', /fn service_outcome\([\s\S]*?\n\}\n/],
+  ]) {
+    const body = failure.match(pattern)
+    assert.ok(body, `${name} is no longer one function this test can read`)
+    assert.doesNotMatch(body[0], /contains\(|starts_with\(|strip_prefix\(|==\s*"|message\s*==/, `${name} decides by searching message text`)
+  }
+  assert.doesNotMatch(failure, /impl From<(String|&str)> for SyncFailure/, 'any text error can turn into a retry through ?, so a fork could be downgraded without a compile error')
+  const background = [
+    [transfer, 'pub async fn upload_on_in_state('],
+    [transfer, 'pub async fn reconcile_pending_upload_in_state('],
+    [transfer, 'pub async fn upload_vault_in_state('],
+    [transfer, 'pub fn decrypt_remote('],
+    [transfer, 'async fn fetch_remote('],
+    [transfer, 'pub async fn download_vault_in_state('],
+    [transfer, 'pub async fn run_one_transfer_in_state'],
+    [application, 'async fn history_for_peers('],
+    [application, 'pub async fn refresh('],
+  ]
+  for (const [source, start] of background) {
+    const at = source.indexOf(start)
+    assert.ok(at >= 0, `${start} is missing`)
+    const body = source.slice(at, source.indexOf('\n}\n', at))
+    assert.doesNotMatch(body, /present_proof|map_err\(present\)|"sync_fork:/, `${start} turns a proof failure into text, which the background run would retry instead of stopping`)
+  }
   const commands = read('src-tauri', 'src', 'commands', 'sync_transfer.rs')
   assert.match(commands, /finish_run_in_state\(/, 'sync_now no longer hands a finished run to the application module')
   const finish = transfer.match(/pub fn finish_run_in_state\([\s\S]*?\n}\n/)
   assert.ok(finish, 'finish_run_in_state is no longer one function this test can read')
-  assert.match(finish[0], /classify_transfer_failure\(&message\)/, 'sync_now no longer classifies a failed transfer in the application module')
+  assert.match(finish[0], /classify_transfer_failure\(&failure\)/, 'sync_now no longer classifies a failed transfer in the application module')
   const panel = read('src', 'lib', 'ui', 'SyncPanel.svelte')
   assert.match(panel, /describeCoordinatorState\(\$syncPanel\.coordinator\)/)
   const host = read('src', 'lib', 'controllers', 'sync-controller.ts')
@@ -524,7 +560,7 @@ test('Sync does not post a checkpoint while a vault key change is unfinished', (
   const checkpoint = transfer.match(/pub async fn record_checkpoint_if_due_in_state\([\s\S]*?\n}\n/)
   assert.ok(checkpoint, 'record_checkpoint_if_due_in_state is no longer one function this test can read')
   assert.match(checkpoint[0], /require_no_pending_key_change\(\)/)
-  assert.match(transfer, /record_checkpoint_if_due_in_state\(store, client, &local, &refreshed\)/, 'the transfer rule no longer records a due checkpoint')
+  assert.match(transfer, /record_checkpoint_if_due_in_state\(state, store, client, &local, &refreshed\)/, 'the transfer rule no longer records a due checkpoint')
 })
 
 test('an upload or download connects again so the version floor and server pin are checked right before it', () => {

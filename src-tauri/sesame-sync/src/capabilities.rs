@@ -9,6 +9,13 @@ use crate::version;
 pub const MAX_CAPABILITY_BYTES: usize = 16 * 1024;
 pub const CLOCK_DIFFERENCE: &str = "This computer's clock and the server's clock differ, so Sesame cannot rely on the server's settings. Check the date and time on both, then try again.";
 pub const CAPABILITY_INVALID: &str = "Sesame capability configuration is invalid.";
+pub const SYNC_NOT_ENABLED: &str = "Sesame Sync is not turned on for this service.";
+pub const DESKTOP_TOO_OLD: &str =
+    "This version of Sesame is too old for this Sync server. Update Sesame, then choose Sync now.";
+pub const CAPABILITY_UNREACHABLE: &str =
+    "Sesame could not retrieve the signed capability configuration.";
+pub const CAPABILITY_REFUSED: &str =
+    "Sesame capability configuration is unavailable. Desktop linking stays disabled.";
 const ISSUED_AT_TOLERANCE_SECS: i64 = 5 * 60;
 
 #[derive(Deserialize)]
@@ -36,10 +43,15 @@ pub struct Document {
     pub issued_at: Option<time::OffsetDateTime>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CapabilityError {
     Untrusted,
     ClockDifference,
+    Unreachable,
+    CertificateUntrusted,
+    Refused { status: u16 },
+    SyncOff,
+    DesktopTooOld,
     Unavailable(String),
 }
 
@@ -48,6 +60,11 @@ impl From<CapabilityError> for String {
         match error {
             CapabilityError::Untrusted => "Sesame capability signature is invalid.".to_string(),
             CapabilityError::ClockDifference => CLOCK_DIFFERENCE.to_string(),
+            CapabilityError::Unreachable => CAPABILITY_UNREACHABLE.to_string(),
+            CapabilityError::CertificateUntrusted => crate::wire::CERTIFICATE_UNTRUSTED.to_string(),
+            CapabilityError::Refused { .. } => CAPABILITY_REFUSED.to_string(),
+            CapabilityError::SyncOff => SYNC_NOT_ENABLED.to_string(),
+            CapabilityError::DesktopTooOld => DESKTOP_TOO_OLD.to_string(),
             CapabilityError::Unavailable(message) => message,
         }
     }
@@ -140,9 +157,7 @@ pub fn require_sync_enabled(
     client_platform: &str,
 ) -> Result<(), CapabilityError> {
     if !document.features.get("sync").copied().unwrap_or(false) {
-        return Err(unavailable(
-            "Sesame Sync is not turned on for this service.",
-        ));
+        return Err(CapabilityError::SyncOff);
     }
     if let Some(minimum) = minimum_for_platform(
         client_platform,
@@ -150,7 +165,7 @@ pub fn require_sync_enabled(
         document.minimum_android_version.as_deref(),
     ) {
         if version::below(client_version, minimum) != Some(false) {
-            return Err(unavailable("Update Sesame before using Sync."));
+            return Err(CapabilityError::DesktopTooOld);
         }
     }
     Ok(())
@@ -202,6 +217,24 @@ mod tests {
             now(),
         )
         .expect("document")
+    }
+
+    #[test]
+    fn a_sync_refusal_in_the_signed_document_has_its_own_kind() {
+        let mut value = payload();
+        value["features"]["sync"] = json!(false);
+        assert_eq!(
+            require_sync_enabled(&document(value), "0.6.0", DESKTOP_PLATFORM),
+            Err(CapabilityError::SyncOff)
+        );
+        let mut value = payload();
+        value["minimumDesktopVersion"] = json!("0.7.0");
+        let refusal = require_sync_enabled(&document(value), "0.6.0", DESKTOP_PLATFORM);
+        assert_eq!(refusal, Err(CapabilityError::DesktopTooOld));
+        assert_eq!(
+            String::from(CapabilityError::DesktopTooOld),
+            "This version of Sesame is too old for this Sync server. Update Sesame, then choose Sync now."
+        );
     }
 
     #[test]

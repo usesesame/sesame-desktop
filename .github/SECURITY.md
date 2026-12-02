@@ -114,6 +114,15 @@ good-faith report that turns out to be out of scope is not held against you.
   PINs offline. Each extra PIN digit makes that search ten times longer.
 - A lost recovery kit cannot be recovered. A new one can only be issued with
   the master password after a 72-hour wait.
+- Sesame asks GitHub for the signed freshness statement when it starts, once
+  a day, and once an hour after a check that could not reach it, and Windows
+  also asks for the update manifest. GitHub sees the
+  IP address and the time of each check. The switch "Check for updates
+  automatically" in Settings, About Sesame stops these checks.
+- A desktop linked to a Sesame account asks the hosted service for the
+  account email and the Sync plan when it starts and each time Settings opens.
+  The request carries the desktop link token and nothing from the vault. A
+  desktop linked to your own server does not make it.
 - Sync is off until a person turns it on in Settings. The screen says that no
   independent review has happened. A service that refuses to answer, and a
   vault with a single device, are outside what Sync claims to prevent.
@@ -234,10 +243,12 @@ good-faith report that turns out to be out of scope is not held against you.
   copies made before the change: exported backups, readable exports,
   operating system backups, cloud-synced folders, and data left on an SSD. A
   copy made before a new kit still opens with the old kit.
-- Turning off PIN unlock does not change the vault key. A copy of the vault
-  file made while the PIN was on opens later versions for someone who also has
-  that PIN and this device's key, until you change the master password or get
-  a new recovery kit.
+- Turning off PIN unlock, changing the master password and getting a new
+  recovery kit each give the vault a new key, except while Sync is on. Every
+  device in a synced vault shares one key, so with Sync on they keep it, and a
+  copy of the vault file made before the change still opens later versions
+  with the old password or kit, or with the old PIN and this device's key.
+  Use Change vault key in Sync to give every device a new key.
 - Anyone who can write to the vault folder can put back an older vault file.
   Sesame warns about it only where the revision record described above exists.
 - A master password or recovery kit that someone else learns opens any copy

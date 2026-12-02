@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import { get } from 'svelte/store'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { autoSyncBackoffMs, createSyncController, describeCoordinatorState, describeFloorCheck, describeSyncForChrome, describeTooLarge, syncErrorText } from './sync-controller'
+import { autoSyncBackoffMs, createSyncController, describeCoordinatorState, describeFloorCheck, describeInvalidCheckpoints, describeSyncForChrome, describeTooLarge, isRecheckableHalt, syncErrorText } from './sync-controller'
 
 const core = vi.hoisted(() => ({ invoke: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => core)
@@ -55,6 +55,30 @@ describe('the Sync preview controller', () => {
     answer({ sync_status: status(), sync_coordinator_status: idle })
     await sync.refresh()
     expect(get(sync).confirmedAt).toBe(0)
+  })
+
+  it('keeps a server error and checks that do not verify apart from the disagreement alarm', async () => {
+    answer({
+      sync_status: status({ refreshError: 'sync_busy:30:Sesame Sync is busy right now.', invalidCheckpoints: 2 }),
+      sync_coordinator_status: idle,
+    })
+    const sync = createSyncController()
+    await sync.refresh()
+    const state = get(sync)
+    expect(state.alarm).toBe('')
+    expect(state.refreshError).toBe('Sesame Sync is busy right now.')
+    expect(state.invalidCheckpoints).toBe(2)
+    expect(describeSyncForChrome(state)?.label).not.toMatch(/Devices disagree/)
+    answer({ sync_status: status(), sync_coordinator_status: idle })
+    await sync.refresh()
+    expect(get(sync).refreshError).toBe('')
+    expect(get(sync).invalidCheckpoints).toBe(0)
+  })
+
+  it('names checks that do not verify by count', () => {
+    expect(describeInvalidCheckpoints(0)).toBe('')
+    expect(describeInvalidCheckpoints(1)).toBe('The service sent a check from another device that does not verify, so Sesame ignored it.')
+    expect(describeInvalidCheckpoints(3)).toBe('The service sent 3 checks from other devices that do not verify, so Sesame ignored them.')
   })
 
   it('keeps a disagreement between devices as an alarm and applies nothing', async () => {
@@ -230,14 +254,14 @@ describe('changing keys', () => {
     expect(get(sync).working).toBe(false)
   })
 
-  it('shows the new recovery kit before the vault key changes and sends no kit back afterwards', async () => {
+  it('shows the new recovery kit before the vault key changes, names that kit when it changes the key and keeps none afterwards', async () => {
     answer({ sync_status: status(), sync_coordinator_status: idle, sync_prepare_key_change: { recoveryKit: 'FICTIONAL-KIT' }, sync_rotate_vault_key: {} })
     const sync = createSyncController()
     await sync.prepareKeyChange('fictional master password')
     expect(core.invoke).toHaveBeenCalledWith('sync_prepare_key_change', { masterPassword: 'fictional master password' })
     expect(get(sync).preparedRecoveryKit).toBe('FICTIONAL-KIT')
     await sync.rotateVaultKey('fictional master password')
-    expect(core.invoke).toHaveBeenCalledWith('sync_rotate_vault_key', { masterPassword: 'fictional master password' })
+    expect(core.invoke).toHaveBeenCalledWith('sync_rotate_vault_key', { masterPassword: 'fictional master password', recoveryKit: 'FICTIONAL-KIT' })
     expect(get(sync).preparedRecoveryKit).toBe('')
     expect(get(sync).removalRecoveryKit).toBe('')
   })
@@ -259,6 +283,7 @@ describe('changing keys', () => {
     answer({ sync_prepare_key_change: { recoveryKit: 'FICTIONAL-KIT' }, sync_remove_device: new Error('Show and save the new recovery kit first.') })
     await sync.prepareKeyChange('right')
     await sync.removeDevice('d2', 'right')
+    expect(core.invoke).toHaveBeenCalledWith('sync_remove_device', { deviceId: 'd2', masterPassword: 'right', recoveryKit: 'FICTIONAL-KIT' })
     expect(get(sync).preparedRecoveryKit).toBe('')
     expect(get(sync).loadError).toBe('Show and save the new recovery kit first.')
   })
@@ -279,6 +304,43 @@ describe('what the window shows about Sync', () => {
     expect(describeSyncForChrome({ ...base, activity: 'syncing' })).toEqual({ label: 'Synced vault · Syncing…', tone: 'busy' })
     expect(describeSyncForChrome({ ...base, activity: 'offline' })?.tone).toBe('warn')
     expect(describeSyncForChrome({ ...base, activity: 'attention' })?.tone).toBe('warn')
+  })
+
+  it('names each stop in a few words and offers to open Sync settings for it', () => {
+    const stopped = (halt: string) => describeSyncForChrome({ ...base, activity: 'attention', coordinator: { phase: 'halted', halt, trouble: '' } })
+    const labels: Record<string, string> = {
+      conflict: 'Two devices changed this vault',
+      revoked: 'This device was removed',
+      not_entitled: 'Not included in your plan',
+      incompatible: 'Update Sesame to sync',
+      floor_damaged: 'Sync version file is damaged',
+      too_large: 'Vault too large to sync',
+      link_ended: 'Desktop is no longer linked',
+      sync_off: 'Sync is switched off',
+      account_suspended: 'Account suspended',
+      storage_full: 'No space left for this vault',
+      server_full: 'Sync server is full',
+      newer_vault: 'Cannot read this vault',
+      server_key_changed: 'Server key changed',
+      server_outdated: 'Sync server needs an update',
+      not_linked: 'Desktop is not linked',
+    }
+    for (const [halt, words] of Object.entries(labels)) {
+      expect(stopped(halt)).toEqual({ label: `Synced vault · ${words}`, tone: 'warn', action: true })
+    }
+    expect(stopped('fictional_new_stop')).toEqual({ label: 'Synced vault · Needs attention', tone: 'warn', action: true })
+    expect(describeSyncForChrome({ ...base, activity: 'synced', alarm: 'x' })?.action).toBe(true)
+    expect(describeSyncForChrome({ ...base, activity: 'synced', needsNewKey: true })?.action).toBe(true)
+    expect(describeSyncForChrome({ ...base, activity: 'synced' })?.action).toBeFalsy()
+    expect(describeSyncForChrome({ ...base, activity: 'syncing' })?.action).toBeFalsy()
+  })
+
+  it('says offline only when the server could not be reached at all', () => {
+    const retrying = (trouble: string) => describeSyncForChrome({ ...base, activity: 'offline', coordinator: { phase: 'retrying', halt: '', trouble } })?.label
+    expect(retrying('unreachable')).toBe('Synced vault · Offline, will retry')
+    for (const trouble of ['certificate', 'unrecognized', 'server_error', 'clock', 'local']) {
+      expect(retrying(trouble)).toBe('Synced vault · Could not sync, will retry')
+    }
   })
 
   it('puts a disagreement or a missing key ahead of any other status', () => {
@@ -353,10 +415,52 @@ describe('what Sesame says when the service is busy, full or unlinked', () => {
     }
   })
 
-  it('tells an unlinked desktop to link again instead of saying it was removed', () => {
-    const text = describeCoordinatorState({ phase: 'halted', halt: 'link_ended', consecutiveFailures: 0, lastSuccessRevision: 3 })
-    expect(text).toContain('Link it again in Settings')
+  it('tells a device that was away too long to join again instead of saying devices disagree', () => {
+    const text = describeCoordinatorState({ phase: 'halted', halt: 'history_not_kept', consecutiveFailures: 0, lastSuccessRevision: 3 })
+    expect(text).toBe('Sesame could not check the changes this device missed, because the service no longer has the history after the version on this device. This is expected after a long time away. Turn Sync off here, remove this device from another one and join again with a code.')
+    expect(text).not.toContain('disagree')
+  })
+
+  it('shows the desktop words Rust gives for an ended link instead of saying it was removed', () => {
+    const reason = 'Sesame Sync no longer accepts this desktop\'s link. If your account still exists, link this desktop again in Settings, under Sync, with a new one-time code. If you deleted the account, turn Sync off on this device. Your vault on this device still works.'
+    const text = describeCoordinatorState({ phase: 'halted', halt: 'link_ended', consecutiveFailures: 0, lastSuccessRevision: 3, reason })
+    expect(text).toBe(reason)
     expect(text).not.toContain('removed')
+  })
+
+  it('shows the words for each new stop and never calls one a connection problem', () => {
+    const stops: Record<string, string> = {
+      sync_off: 'Sesame Sync is not open for this account yet, or Sesame has switched it off for now. Your vault on this device still works, and Sesame checks again when you choose Sync now.',
+      account_suspended: 'Your Sesame account is suspended, so Sync is paused. Your vault on this device still works. Contact Sesame support to restore the account.',
+      storage_full: 'The Sync server has no more space for this vault. Remove large attachments to make it smaller, then try again.',
+      server_full: 'This Sync server cannot store new data because its disk is full. Your vault on this device still works. If you run the server, free some space on it, then choose Sync now.',
+      newer_vault: 'This device cannot read the vault another device saved. It may have been saved with a newer version of Sesame, so update Sesame on this device, then choose Sync now. Your vault on this device was not changed.',
+    }
+    for (const [halt, reason] of Object.entries(stops)) {
+      const text = describeCoordinatorState({ phase: 'halted', halt, consecutiveFailures: 0, lastSuccessRevision: 3, reason })
+      expect(text).toBe(reason)
+      expect(text).not.toMatch(/reach/)
+      expect(text).not.toMatch(/[—–()]/)
+    }
+  })
+
+  it('names why a retry failed instead of always blaming the network', () => {
+    const unrecognized = 'The Sync server gave an answer this version of Sesame does not understand. Check for a Sesame update, then try again.'
+    expect(describeCoordinatorState({ phase: 'retrying', halt: '', trouble: 'unrecognized', reason: unrecognized, consecutiveFailures: 2, lastSuccessRevision: 3 }))
+      .toBe(`${unrecognized} Sesame is trying again, attempt 2.`)
+    const certificate = 'Sesame could not verify the Sync server\'s certificate, so it sent nothing. Check the date and time on this computer. If you run the server yourself, check its certificate.'
+    const gaveUp = describeCoordinatorState({ phase: 'gave_up', halt: '', trouble: 'certificate', reason: certificate, consecutiveFailures: 6, lastSuccessRevision: 3 })
+    expect(gaveUp).toBe(`${certificate} Sesame stopped after several tries. It tries again every 30 minutes, and Sync now tries right away.`)
+    expect(gaveUp).not.toMatch(/could not reach/)
+    expect(describeCoordinatorState({ phase: 'retrying', halt: '', consecutiveFailures: 1, lastSuccessRevision: 3 })).not.toMatch(/reach/)
+  })
+
+  it('shows the wait the server asked for after a button press hits a rate limit', async () => {
+    answer({ sync_upload_vault: new Error('sync_busy:45:This device sent Sesame Sync too many requests. Wait 45 seconds, then try again.'), sync_status: status(), sync_coordinator_status: idle })
+    const sync = createSyncController()
+    await sync.push()
+    expect(get(sync).error).toBe('This device sent Sesame Sync too many requests. Wait 45 seconds, then try again.')
+    expect(get(sync).error).not.toContain('a minute')
   })
 
   it('shows a busy answer from a button press as a sentence', async () => {
@@ -518,6 +622,18 @@ describe('syncing without being asked', () => {
     expect(core.invoke).not.toHaveBeenCalled()
     sync.vaultChanged()
     await vi.advanceTimersByTimeAsync(700)
+    expect(core.invoke.mock.calls.filter((call) => call[0] === 'sync_now')).toHaveLength(1)
+
+    answer({
+      sync_status: status({ refreshError: 'sync_busy:30:Sesame Sync is busy right now.' }),
+      sync_coordinator_status: idle,
+      sync_local_status: { state: 'approved', revision: 2, unsynced: true },
+      sync_now: idle,
+    })
+    const unreachable = approved()
+    await unreachable.refresh()
+    core.invoke.mockClear()
+    await unreachable.autoSync()
     expect(core.invoke.mock.calls.filter((call) => call[0] === 'sync_now')).toHaveLength(1)
 
     answer({ sync_local_status: { state: 'approved', revision: 2, unsynced: true }, sync_now: { ...idle, phase: 'halted', halt: 'fork' } })
@@ -738,13 +854,13 @@ describe('syncing without being asked', () => {
     const sync = approved()
     await sync.autoSync()
     await sync.loadLocal()
-    expect(describeSyncForChrome(get(sync))?.label).toBe('Synced vault · Needs attention')
+    expect(describeSyncForChrome(get(sync))).toEqual({ label: 'Synced vault · Two devices changed this vault', tone: 'warn', action: true })
 
     answer({ sync_status: status(), sync_coordinator_status: conflict, sync_local_status: { state: 'approved', revision: 2, unsynced: true } })
     const opened = createSyncController()
     await opened.refresh()
     await opened.loadLocal()
-    expect(describeSyncForChrome(get(opened))?.label).toBe('Synced vault · Needs attention')
+    expect(describeSyncForChrome(get(opened))?.label).toBe('Synced vault · Two devices changed this vault')
   })
 
   it('clears the pending mark when the vault matches the last sync again', async () => {
@@ -792,6 +908,69 @@ describe('syncing without being asked', () => {
     window.dispatchEvent(new Event('focus'))
     await vi.advanceTimersByTimeAsync(10 * 60 * 1000)
     expect(core.invoke).not.toHaveBeenCalled()
+  })
+
+  it('checks a stop the person fixes elsewhere again at unlock and on the slow timer, never every few seconds', async () => {
+    vi.useFakeTimers()
+    const suspended = { ...idle, phase: 'halted', halt: 'account_suspended', reason: 'Your Sesame account is suspended, so Sync is paused.' }
+    answer({ sync_local_status: { state: 'approved', revision: 2 }, sync_now: suspended })
+    const sync = approved()
+    const stop = sync.startBackground()
+    await vi.advanceTimersByTimeAsync(10)
+    const rechecks = () => core.invoke.mock.calls.filter((call) => call[0] === 'sync_now' && (call[1] as { recheck?: boolean } | undefined)?.recheck === true).length
+    const runs = () => core.invoke.mock.calls.filter((call) => call[0] === 'sync_now').length
+    expect(rechecks()).toBe(1)
+    expect(get(sync).coordinator.halt).toBe('account_suspended')
+
+    for (let index = 0; index < 5; index += 1) {
+      window.dispatchEvent(new Event('focus'))
+      await vi.advanceTimersByTimeAsync(5_000)
+    }
+    await vi.advanceTimersByTimeAsync(20 * 60 * 1000)
+    expect(runs()).toBe(1)
+
+    await vi.advanceTimersByTimeAsync(15 * 60 * 1000)
+    expect(rechecks()).toBe(2)
+    stop()
+
+    const again = sync.startBackground()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(rechecks()).toBe(3)
+    again()
+  })
+
+  it('never rechecks a changed server key on its own, so it stays until the person acts', async () => {
+    vi.useFakeTimers()
+    const changed = { ...idle, phase: 'halted', halt: 'server_key_changed', reason: 'This server now uses a different key than the one this desktop pinned.' }
+    answer({ sync_local_status: { state: 'approved', revision: 2 }, sync_now: changed })
+    const sync = approved()
+    const stop = sync.startBackground()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(get(sync).coordinator.halt).toBe('server_key_changed')
+    core.invoke.mockClear()
+    await vi.advanceTimersByTimeAsync(2 * 60 * 60 * 1000)
+    stop()
+    const again = sync.startBackground()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(core.invoke.mock.calls.filter((call) => call[0] === 'sync_now')).toHaveLength(0)
+    again()
+  })
+
+  it('never rechecks a conflict on its own, because only a person can choose a side', async () => {
+    vi.useFakeTimers()
+    const conflict = { ...idle, phase: 'halted', halt: 'conflict', conflictRevision: 4 }
+    answer({ sync_local_status: { state: 'approved', revision: 2 }, sync_now: conflict, sync_conflict_details: new Error('offline') })
+    const sync = approved()
+    const stop = sync.startBackground()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(get(sync).coordinator.halt).toBe('conflict')
+    core.invoke.mockClear()
+    await vi.advanceTimersByTimeAsync(2 * 60 * 60 * 1000)
+    stop()
+    const again = sync.startBackground()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(core.invoke.mock.calls.filter((call) => call[0] === 'sync_now')).toHaveLength(0)
+    again()
   })
 })
 
@@ -914,7 +1093,7 @@ describe('a device that is waiting for the new vault key', () => {
     const sync = createSyncController()
     await sync.autoSync()
     expect(get(sync).needsNewKey).toBe(true)
-    expect(describeSyncForChrome(get(sync))).toEqual({ label: 'Synced vault · Needs the new key', tone: 'warn' })
+    expect(describeSyncForChrome(get(sync))).toEqual({ label: 'Synced vault · Needs the new key', tone: 'warn', action: true })
   })
 
   it('stops asking the service while it waits and clears the wait once the key is taken', async () => {
@@ -929,5 +1108,26 @@ describe('a device that is waiting for the new vault key', () => {
     await sync.takeNewKey('fictional master password')
     expect(get(sync).needsNewKey).toBe(false)
     expect(get(sync).coordinator.phase).toBe('idle')
+  })
+})
+
+describe('a payment that did not go through', () => {
+  const base = { enrolled: true, state: 'approved', alarm: '', needsNewKey: false }
+
+  it('names the stop in the title bar and offers to open Sync settings, like a missing plan', () => {
+    expect(describeSyncForChrome({ ...base, activity: 'attention', coordinator: { phase: 'halted', halt: 'payment_due', trouble: '' } })).toEqual({ label: 'Synced vault · Payment did not go through', tone: 'warn', action: true })
+    expect(describeSyncForChrome({ ...base, activity: 'synced', coordinator: { phase: 'halted', halt: 'payment_due', trouble: '' } })?.label).toBe('Synced vault · Payment did not go through')
+  })
+
+  it('shows the words Rust gives and checks again later like other stops fixed elsewhere', async () => {
+    const reason = 'Sesame Sync is paused because the last payment for your plan did not go through.'
+    expect(describeCoordinatorState({ phase: 'halted', halt: 'payment_due', consecutiveFailures: 0, lastSuccessRevision: 3, reason })).toBe(reason)
+    expect(describeCoordinatorState({ phase: 'halted', halt: 'payment_due', consecutiveFailures: 0, lastSuccessRevision: 3 })).toContain('last payment for your plan did not go through')
+    answer({ sync_local_status: { state: 'approved', revision: 3 }, sync_now: { ...idle, phase: 'halted', halt: 'payment_due', reason } })
+    const sync = createSyncController()
+    await sync.loadLocal()
+    await sync.autoSync()
+    expect(get(sync).activity).toBe('attention')
+    expect(isRecheckableHalt('payment_due')).toBe(true)
   })
 })

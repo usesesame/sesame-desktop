@@ -774,7 +774,7 @@ test('desktop updates use an account-independent signed static manifest', () => 
   const applicationUpdater = read('src-tauri', 'sesame-app', 'src', 'application', 'updater.rs')
   const publicUpdates = read('src-tauri', 'src', 'adapters', 'network', 'public_updates.rs')
   const build = read('src-tauri', 'build.rs')
-  const settings = read('src', 'lib', 'ui', 'GeneralSettings.svelte')
+  const settings = read('src', 'lib', 'ui', 'AboutSettings.svelte')
   const app = read('src', 'App.svelte')
   const settingsController = read('src', 'lib', 'controllers', 'settings-controller.ts')
   const manifestTool = read('tools', 'create-static-update-manifest.mjs')
@@ -799,10 +799,26 @@ test('desktop updates use an account-independent signed static manifest', () => 
   assert.match(publicUpdates, /url::Host::Ipv4\(ip\) => ip\.is_loopback\(\)/)
   assert.match(publicUpdates, /url::Host::Ipv6\(ip\) => ip\.is_loopback\(\)/)
   assert.match(build, /cargo:rerun-if-env-changed=SESAME_UPDATE_MANIFEST_URL/)
-  assert.match(settings, /No Sesame account is required\./)
+  assert.match(settings, /needs no Sesame account/)
   assert.doesNotMatch(settings, /!serviceConnection\.connected[^\n]*onCheckForUpdate/)
-  assert.doesNotMatch(app, /startBackgroundUpdateChecks/)
-  assert.doesNotMatch(settingsController, /startBackgroundUpdateChecks|setInterval[^\n]*checkForUpdate/)
+  assert.match(settingsController, /if \(backgroundCheck \|\| current\.updateWorking \|\| !current\.updateChecksEnabled\) return/)
+  assert.match(settingsController, /if \(!userInitiated && \(current\.updateWorking \|\| !current\.updateChecksEnabled\)\) return/)
+  assert.match(settingsController, /UPDATE_CHECK_INTERVAL_MS = 24 \* 60 \* 60 \* 1000/)
+  assert.match(updater, /let manifest = if reads_update_manifest\(std::env::consts::OS\) \{/)
+  assert.match(updater, /classify_manifest\(fetched, \|release\| \{\n\s+verify_update_manifest\(/, 'the check verifies the receipt of every manifest that offers an update')
+  assert.match(updater, /fn reads_update_manifest\(os: &str\) -> bool \{\n\s+updater_platform_for\(os\)\.is_ok\(\)/)
+  assert.match(app, /attention=\{settingsSectionsNeedingAttention\}/, 'Settings gets the sections that need attention')
+  assert.match(app, /attentionViews=\{settingsSectionsNeedingAttention\.length \? \['settings'\] : \[\]\}/, 'the rail gets the same dot')
+  assert.match(app, /\$: settingsSectionsNeedingAttention = settingsAttention\(\$settingsState\.serviceConnection, \$settingsState\.serviceAccount, updateSummary\)/)
+  const linuxRelease = read('.github', 'workflows', 'release-linux-early-access.yml')
+  for (const name of ['SESAME_UPDATE_FRESHNESS_URL', 'SESAME_UPDATE_FRESHNESS_PUBLIC_KEY', 'SESAME_UPDATE_FRESHNESS_KEY_ID']) {
+    assert.match(linuxRelease, new RegExp(`\\n {6}${name}: `), `${name} reaches the Linux build`)
+  }
+  for (const name of ['SESAME_UPDATE_FRESHNESS_URL', 'SESAME_UPDATE_FRESHNESS_PUBLIC_KEY', 'SESAME_UPDATE_FRESHNESS_KEY_ID']) {
+    assert.match(workflow, new RegExp(`\\$required = [^\\n]*'${name}'`), `the Windows build refuses to run without ${name}`)
+  }
+  const freshnessCheck = linuxRelease.indexOf('Require the update freshness configuration')
+  assert.ok(freshnessCheck > 0 && freshnessCheck < linuxRelease.indexOf('- name: Build the immutable deb and rpm'), 'the Linux build refuses to run without the freshness key')
   assert.match(manifestTool, /const target = `\$\{candidate\.platform\}-\$\{candidate\.architecture\}-\$\{artifact\.format\}`/)
   assert.match(manifestTool, /candidateReceipt/)
   assert.match(manifestTool, /SESAME_PUBLIC_UPDATE_ARTIFACT_URL/)
@@ -825,6 +841,7 @@ test('every file command resolves its path through a Rust-issued choice', () => 
     ['backups.rs', 'backups.rs', 'restore_backup'],
     ['imports.rs', 'imports.rs', 'preview_import'],
     ['support.rs', null, 'export_diagnostics'],
+    ['support.rs', null, 'save_diagnostics_report'],
   ]
   for (const [file, applicationFile, command] of commands) {
     const source = read('src-tauri', 'src', 'commands', file)
@@ -1056,7 +1073,7 @@ test('every diagnostic code the app can emit stays on the diagnostics allowlist'
     if (!allowedCode.has(code)) offenders.push(`settings-controller.ts dynamic mapping code ${code}`)
   }
 
-  for (const path of filesMatching(/\.rs$/, join(root, 'src-tauri', 'src'))) {
+  for (const path of [...filesMatching(/\.rs$/, join(root, 'src-tauri', 'src')), ...filesMatching(/\.rs$/, join(root, 'src-tauri', 'sesame-app', 'src'))]) {
     const text = readFileSync(path, 'utf8')
     for (const name of ['record_browser_host_registration', 'record_browser_host_process']) {
       for (const site of callSites(text, name, false)) {
@@ -1097,9 +1114,15 @@ test('the vault key page fallback is reported once per installed key', () => {
   assert.match(vault, /record_vault_key_fallback\(app, "key_page_fallback"\)/)
   assert.match(diagnostics, /"key_page_fallback" => "warn"/)
 
-  for (const [name, rule] of [
+  for (const entry of ['change_master_password_in_state', 'change_master_password_before_a_key_change_in_state']) {
+    const entryStart = applicationUnlock.indexOf(`fn ${entry}(`)
+    assert.ok(entryStart >= 0, `${entry} is missing from the application unlock rules`)
+    assert.match(braceBody(applicationUnlock, entryStart), /change_master_password_with\(/, `${entry} does not run the shared password change`)
+    assert.match(braceBody(lifecycle, lifecycle.indexOf('fn change_master_password(')), new RegExp(`${entry}\\(`), `change_master_password does not run ${entry}`)
+  }
+  for (const [name, rule, called = rule] of [
     ['create_vault', 'create_vault_in_state'],
-    ['change_master_password', 'change_master_password_in_state'],
+    ['change_master_password', 'change_master_password_with', 'change_master_password_in_state'],
   ]) {
     const ruleStart = applicationUnlock.indexOf(`fn ${rule}(`)
     assert.ok(ruleStart >= 0, `${rule} is missing from the application unlock rules`)
@@ -1112,7 +1135,7 @@ test('the vault key page fallback is reported once per installed key', () => {
     assert.ok(commandStart >= 0, `${name} is missing from lifecycle.rs`)
     assert.match(
       braceBody(lifecycle, commandStart),
-      new RegExp(`${rule}\\(`),
+      new RegExp(`${called}\\(`),
       `${name} does not run the application rule`,
     )
   }
@@ -1139,6 +1162,11 @@ test('the vault key page fallback is reported once per installed key', () => {
   const syncPairingCommand = read('src-tauri', 'src', 'commands', 'sync_pairing.rs')
   assert.match(
     braceBody(applicationJoin, applicationJoin.indexOf('fn complete_join(')),
+    /adopt_join_journal\(/,
+    'the join rule does not finish through the join journal',
+  )
+  assert.match(
+    braceBody(applicationJoin, applicationJoin.indexOf('fn adopt_join_journal(')),
     /finish_adoption_in_state\(/,
     'the join rule does not adopt through the application rule that reports the key page fallback',
   )
@@ -1677,6 +1705,7 @@ test('the sync commands hand their policy to the application module', () => {
   const routes = [
     [sync, 'sync_status', /sync_status_in_state\(/],
     [sync, 'sync_local_status', /local_status_in_state\(/],
+    [sync, 'sync_server_offers_sync', /server_offer\(/],
     [sync, 'sync_create_vault', /create_vault_in_state\(/],
     [sync, 'sync_reset_vault', /reset_vault_in_state\(/],
     [sync, 'sync_disable', /leave_vault\(/],
@@ -1735,6 +1764,31 @@ test('the sync commands hand their policy to the application module', () => {
   assert.ok(
     joinCommand.indexOf('join_preflight_in_state(') < joinCommand.indexOf('connect('),
     'the master password must be checked before the service is contacted',
+  )
+  const disableCommand = braceBody(sync, sync.indexOf('fn sync_disable('))
+  assert.match(disableCommand, /forget_sync_in_state\(/, 'turning Sync off without leaving must check the master password')
+  assert.doesNotMatch(
+    disableCommand.split('} else {')[1] ?? '',
+    /forget_everything\(/,
+    'turning Sync off without leaving forgets the keys without the master password',
+  )
+  const resetCommand = braceBody(sync, sync.indexOf('fn sync_reset_vault('))
+  assert.match(resetCommand, /master_password/, 'sync_reset_vault takes no master password')
+  assert.ok(
+    resetCommand.indexOf('reset_vault_in_state(') < resetCommand.indexOf('connect('),
+    'sync_reset_vault contacts the service before the master password is checked',
+  )
+  const resetRule = braceBody(application, application.indexOf('pub async fn reset_vault_in_state'))
+  assert.ok(
+    resetRule.indexOf('require_master_password_in_state(') > -1 &&
+      resetRule.indexOf('require_master_password_in_state(') < resetRule.indexOf('connect()'),
+    'the reset rule must check the master password before it connects',
+  )
+  const forgetRule = braceBody(application, application.indexOf('pub fn forget_sync_in_state('))
+  assert.ok(
+    forgetRule.indexOf('require_master_password_in_state(') > -1 &&
+      forgetRule.indexOf('require_master_password_in_state(') < forgetRule.indexOf('forget_everything('),
+    'the turn off rule must check the master password before it forgets anything',
   )
   assert.match(applicationJoin, /fn join_preflight_in_state\(/, 'the join preflight is missing from the application module')
   assert.match(applicationJoin, /verify_master_password_now_in_state\(/, 'the join preflight no longer checks the master password')
@@ -2049,6 +2103,7 @@ function unprotectedVaultValue(expression) {
   return expressionPieces(expression).some((piece) => VAULT_WORDS.test(withoutHelperCalls(piece)))
 }
 const NOT_FROM_THE_VAULT = {
+  'src/lib/ui/AccountSettings.svelte': ['plan.title', 'plan.detail', 'action.label'],
   'src/lib/ui/BackupDrillModal.svelte': ['formatCopy?.label', 'formatCopy?.detail', 'verifiedCopy?.label'],
   'src/lib/ui/CardEditor.svelte': ['network.name', 'network?.name'],
   'src/lib/ui/CheckupView.svelte': ['finding.title'],
@@ -2092,7 +2147,7 @@ const NOT_FROM_THE_VAULT_IN_ATTRIBUTES = {
   'src/lib/ui/PendingChangesNotice.svelte': ['aria-label: label'],
   'src/lib/ui/QuickAccessView.svelte': ['aria-label: action.label', 'title: action.label'],
   'src/lib/ui/SelectMenu.svelte': ['aria-label: label', 'aria-label: selectedLabel ?  : label'],
-  'src/lib/ui/Sidebar.svelte': ['aria-label: item.label', 'title: item.label'],
+  'src/lib/ui/Sidebar.svelte': ['aria-label: item.label', 'title: item.label', 'aria-label: attentionViews.includes(item.id) ?  : item.label'],
 }
 
 test('every value from the vault that a component draws goes through the direction helper', () => {
@@ -2134,4 +2189,59 @@ test('every approval that can open the native dialog runs off the window thread'
   assert.match(dialog, /gtk_dialog_set_default_response\(dialog, GTK_RESPONSE_CANCEL\)/)
   assert.match(dialog, /MB_DEFBUTTON2/)
   assert.match(dialog, /c"%s"\.as_ptr\(\)/)
+})
+
+test('every Sync command that signs checks the unlocked session before it connects', () => {
+  const sources = {
+    sync: read('src-tauri', 'src', 'commands', 'sync.rs'),
+    transfer: read('src-tauri', 'src', 'commands', 'sync_transfer.rs'),
+    pairing: read('src-tauri', 'src', 'commands', 'sync_pairing.rs'),
+  }
+  const commands = [
+    ['sync', 'sync_create_vault'],
+    ['transfer', 'upload_vault'],
+    ['transfer', 'download_vault'],
+    ['transfer', 'sync_take_new_key'],
+    ['transfer', 'sync_remove_device'],
+    ['transfer', 'sync_rotate_vault_key'],
+    ['transfer', 'sync_upgrade_device_key'],
+    ['transfer', 'leave_vault'],
+    ['transfer', 'sync_resolve_conflict'],
+    ['transfer', 'run_one_transfer'],
+    ['pairing', 'approve'],
+    ['pairing', 'sync_join_with_code'],
+  ]
+  for (const [file, name] of commands) {
+    const source = sources[file]
+    const start = source.indexOf(`fn ${name}(`)
+    assert.ok(start >= 0, `${name} is missing`)
+    const body = braceBody(source, start)
+    const connect = body.indexOf('connect(')
+    assert.ok(connect >= 0, `${name} no longer connects`)
+    const checks = ['require_unlocked(', 'this_identity(', 'join_preflight_in_state(', 'reset_vault_in_state(']
+      .map((check) => body.indexOf(check))
+      .filter((index) => index >= 0)
+    assert.ok(checks.length > 0 && Math.min(...checks) < connect, `${name} connects before it checks the unlocked session`)
+  }
+  const application = read('src-tauri', 'sesame-app', 'src', 'application', 'sync.rs')
+  const identity = braceBody(application, application.indexOf('pub fn this_identity_for('))
+  assert.match(identity, /expose_vault_key\(\|key\| crate::sync::identity::load_sealed\(/, 'the device keys load without the vault key')
+  const lifecycle = read('src-tauri', 'sesame-app', 'src', 'application', 'lifecycle.rs')
+  assert.match(lifecycle, /seal_device_files_for\(&unlocked\)/, 'an unlock no longer seals older device files')
+})
+
+test('linking and disconnecting an account check the master password before anything else', () => {
+  const account = read('src-tauri', 'src', 'adapters', 'network', 'account_api.rs')
+  for (const name of ['link_desktop_service', 'link_custom_server', 'disconnect_service']) {
+    const start = account.indexOf(`pub async fn ${name}(`)
+    assert.ok(start > -1, `${name} is missing`)
+    assert.match(account.slice(start, account.indexOf('{', start)), /master_password: String/, `${name} takes no master password`)
+    const body = braceBody(account, start)
+    const gate = body.indexOf('require_master_password_in_state(')
+    assert.ok(gate > -1, `${name} does not check the master password`)
+    for (const later of ['.await', 'read_service_connection(', 'remove_service_connection(', 'parse_custom_input(', 'validated_link_code(']) {
+      const at = body.indexOf(later)
+      assert.ok(at < 0 || gate < at, `${name} reaches ${later} before the master password is checked`)
+    }
+  }
 })

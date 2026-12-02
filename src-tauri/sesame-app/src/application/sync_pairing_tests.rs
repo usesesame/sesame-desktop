@@ -306,7 +306,11 @@ fn a_lost_activation_response_preserves_the_join_and_retry_uses_the_same_device(
     let first = block_on(finish_join_transaction(
         &client,
         &identity,
-        &package,
+        crate::application::sync_join::JoinActivation {
+            package_digest: &package.digest(),
+            epoch: package.vault_epoch,
+            already_activated: false,
+        },
         pending.clone(),
         |state| write_protected(&path, state),
         || {
@@ -328,7 +332,11 @@ fn a_lost_activation_response_preserves_the_join_and_retry_uses_the_same_device(
     block_on(finish_join_transaction(
         &client,
         &identity,
-        &package,
+        crate::application::sync_join::JoinActivation {
+            package_digest: &package.digest(),
+            epoch: package.vault_epoch,
+            already_activated: false,
+        },
         retained,
         |state| write_protected(&path, state),
         || {
@@ -362,7 +370,11 @@ fn a_pending_join_that_cannot_be_saved_does_not_activate_or_replace_the_vault() 
     let result = block_on(finish_join_transaction(
         &client,
         &identity,
-        &package,
+        crate::application::sync_join::JoinActivation {
+            package_digest: &package.digest(),
+            epoch: package.vault_epoch,
+            already_activated: false,
+        },
         pending,
         |_| Err("fictional write failure".into()),
         || -> Result<(), String> { panic!("the local vault must remain untouched") },
@@ -380,7 +392,11 @@ fn a_failed_vault_replacement_preserves_the_pending_join() {
     let result = block_on(finish_join_transaction(
         &client,
         &identity,
-        &package,
+        crate::application::sync_join::JoinActivation {
+            package_digest: &package.digest(),
+            epoch: package.vault_epoch,
+            already_activated: false,
+        },
         pending.clone(),
         |state| {
             *saved.borrow_mut() = Some(state.clone());
@@ -391,6 +407,48 @@ fn a_failed_vault_replacement_preserves_the_pending_join() {
     assert_eq!(result, Err("fictional vault replacement failure".into()));
     assert_eq!(*saved.borrow(), Some(pending));
     assert_eq!(server.requests().len(), 1);
+}
+
+#[test]
+fn a_vault_locked_while_joining_waits_sends_no_pairing_confirmation() {
+    let _pairing = pairing_state_guard();
+    reset_cancellation();
+    let (identity, approved, _) = pending();
+    let mut unfinished = approved.clone();
+    unfinished.entries.clear();
+    unfinished.floor = 0;
+    unfinished.pending_confirmation = Some(URL_SAFE_NO_PAD.encode([7; pake::TAG_BYTES]));
+    let server = TestServer::start(move |request| match request.path.as_str() {
+        "/v1/sync/key-package" => {
+            Reply::json(403, &serde_json::json!({"error":{"code":"sync_forbidden"}}))
+        }
+        "/v1/sync/pairings/mine" => Reply::json(200, &serde_json::json!({"state": "answered"})),
+        other => panic!("a locked vault must not reach {other}"),
+    });
+    let client = SyncClient::for_tests(&server.base(), "fictional-token", "unused");
+    let saved = RefCell::new(None);
+
+    let result = block_on(prepare_join(
+        &client,
+        &identity,
+        unfinished.clone(),
+        |state| {
+            *saved.borrow_mut() = Some(state.clone());
+            Ok(())
+        },
+        || Err("Unlock Sesame before joining a synced vault.".to_string()),
+        &no_wait,
+    ));
+
+    assert_eq!(
+        result.err().as_deref(),
+        Some("Unlock Sesame before joining a synced vault.")
+    );
+    assert_eq!(*saved.borrow(), Some(unfinished));
+    assert!(server
+        .paths()
+        .iter()
+        .all(|path| !path.ends_with("/confirm")));
 }
 
 #[test]
@@ -455,6 +513,7 @@ fn lost_pairing_responses_keep_the_authenticated_context_and_resume_without_pair
             &identity,
             unfinished.clone(),
             |state| write_protected(&path, state),
+            || Ok(()),
             &no_wait,
         ));
         if lost == "package" {
@@ -479,6 +538,7 @@ fn lost_pairing_responses_keep_the_authenticated_context_and_resume_without_pair
             &identity,
             retained,
             |state| write_protected(&path, state),
+            || Ok(()),
             &no_wait,
         ))
         .expect("retry resumes the same pairing");
@@ -977,6 +1037,7 @@ fn a_join_that_loses_the_key_package_keeps_the_pending_join_and_leaves_the_vault
         &identity,
         pending.clone(),
         |state| store.save_state(state),
+        || Ok(()),
         &no_wait,
     ))
     .is_err());
@@ -1624,4 +1685,37 @@ fn a_cancel_during_the_password_check_shows_no_code() {
     assert!(pairing_code_in_state(&vault.state, PASSWORD).is_ok());
     cancel_pairing().expect("cleared");
     reset_cancellation();
+}
+
+#[test]
+fn joining_while_a_payment_is_due_names_the_payment_and_not_downloads() {
+    let _pairing = pairing_state_guard();
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let effects = FakeEffects::new(PathBuf::new());
+    let server = TestServer::start(|request: &Recorded| match request.path.as_str() {
+        "/v1/sync/state" => Reply::json(403, &json!({"error":{"code":"sync_forbidden"}})),
+        "/v1/sync/pairings" => Reply::json(402, &json!({"error":{"code":"sync_payment_due"}})),
+        other => panic!("unexpected route {other}"),
+    });
+    let client = SyncClient::hosted_for_tests(&server.base(), "fictional-token", "unused");
+    reset_cancellation();
+    let result = block_on(join_with_code_in_state(
+        &vault.state,
+        &store,
+        &effects,
+        &client,
+        JoinRequest {
+            code: "ABCDEFGHJK",
+            label: "Fictional tablet",
+            master_password: PASSWORD,
+            pending: None,
+        },
+        || std::future::ready(()),
+    ));
+    let error = refusal(result);
+    assert_eq!(error, sesame_sync::wire::PAYMENT_DUE_JOIN);
+    assert!(!error.contains("download"));
+    assert!(error.contains("Sync plan page"));
 }

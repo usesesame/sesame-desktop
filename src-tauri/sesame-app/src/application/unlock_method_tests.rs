@@ -218,7 +218,7 @@ fn a_pin_survives_a_record_save_while_it_is_prepared() {
 #[test]
 fn a_password_change_counts_wrong_secrets_toward_the_cooldown() {
     let vault = vault();
-    let effects = FakeEffects::new(vault.path().to_path_buf());
+    let effects = FakeEffects::without_sync(vault.path().to_path_buf());
     let presence = ReleasePresence::default();
     let kit = vault.recovery_kit.clone();
     let change = |current: &str, kit: &str| ChangeMasterPasswordRequest {
@@ -273,7 +273,7 @@ fn password_change_guesses_made_at_the_same_time_still_meet_the_cooldown() {
                     super::unlock::change_master_password_in_state(
                         &vault.state,
                         presence,
-                        &FakeEffects::new(vault.path().to_path_buf()),
+                        &FakeEffects::without_sync(vault.path().to_path_buf()),
                         ChangeMasterPasswordRequest {
                             current_password: Some("fictional wrong password".to_string()),
                             recovery_kit: Some(kit),
@@ -526,7 +526,7 @@ fn a_master_password_change_while_the_keys_are_derived_wins() {
             super::unlock::change_master_password_in_state(
                 state,
                 &crate::release::ReleasePresence::default(),
-                &FakeEffects::new(path.clone()),
+                &FakeEffects::without_sync(path.clone()),
                 ChangeMasterPasswordRequest {
                     current_password: Some(MASTER_PASSWORD.to_string()),
                     recovery_kit: Some(kit.clone()),

@@ -19,6 +19,7 @@ pub mod platform;
 pub mod protection;
 pub mod rekey_journal;
 pub mod request;
+pub mod seal;
 pub mod server_address;
 pub mod server_trust;
 pub mod state;

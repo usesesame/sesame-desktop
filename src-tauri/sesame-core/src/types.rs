@@ -34,6 +34,7 @@ pub struct RemoveUnlockPinResult {
 pub struct ChangeMasterPasswordResult {
     pub recovery_kit: String,
     pub backups_remaining: Option<usize>,
+    pub key_changed: bool,
 }
 
 #[derive(Serialize, ts_rs::TS)]

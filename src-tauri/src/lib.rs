@@ -154,6 +154,7 @@ macro_rules! sesame_invoke_handler {
             commands::inspect_custom_server,
             commands::link_custom_server,
             commands::get_service_connection_status,
+            commands::get_service_account,
             commands::disconnect_service,
             commands::check_desktop_update,
             commands::download_and_install_desktop_update,
@@ -162,7 +163,12 @@ macro_rules! sesame_invoke_handler {
             commands::choose_diagnostics_destination,
             commands::export_diagnostics,
             commands::clear_diagnostics,
+            commands::prepare_diagnostics_report,
+            commands::send_diagnostics_report,
+            commands::save_diagnostics_report,
+            commands::close_diagnostics_report,
             adapters::platform::external_url::open_external_url,
+            adapters::platform::external_url::open_sesame_page,
             commands::get_browser_integration_status,
             commands::repair_browser_integration,
             commands::get_browser_approval_wait,
@@ -219,6 +225,7 @@ macro_rules! sesame_invoke_handler {
             website_icons::get_website_icon_cache_status,
             commands::sync::sync_status,
             commands::sync::sync_local_status,
+            commands::sync::sync_server_offers_sync,
             commands::sync::sync_create_vault,
             commands::sync::sync_disable,
             commands::sync::sync_reset_vault,
@@ -340,6 +347,7 @@ pub fn run() {
         .manage(rollback_guard::RollbackGuard::default())
         .manage(desktop_shell::DesktopShellState::default())
         .manage(clipboard::ClipboardGuard::default())
+        .manage(diagnostics::DiagnosticReportState::default())
         .setup(|app| {
             if let Some(public_key) =
                 adapters::network::public_updates::updater_public_key_if_configured()

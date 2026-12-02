@@ -16,10 +16,10 @@ use crate::network::server_trust::verify_pinned_server;
 use crate::sync::checkpoint::Checkpoint;
 use crate::sync::devicelist::DeviceListEntry;
 use crate::sync::engine::{ServedCheckpoint, ServedHeader};
+use crate::sync::failure::SyncFailure;
 use crate::sync::header::Header;
 use crate::sync::identity::DeviceIdentity;
 use crate::sync::request::KeyPackageV3;
-use crate::vault::VaultResult;
 use sesame_sync::canonical::REQUEST_NONCE_BYTES;
 use sesame_sync::wire::{
     classify, device_list_path, encode, headers_path, name_the_old_server,
@@ -65,10 +65,7 @@ where
         }
         collected.extend(page);
         if collected.len() > MAX_HEADERS {
-            return Err(SyncError::Failed(
-                "The service returned more history than Sesame will read. Sync stopped and nothing was changed."
-                    .to_string(),
-            ));
+            return Err(SyncError::Unrecognized);
         }
         if count < HEADER_PAGE_SIZE {
             return Ok(collected);
@@ -79,9 +76,7 @@ where
 async fn read_capped(response: reqwest::Response) -> SyncResult<Vec<u8>> {
     if let Some(declared) = response.content_length() {
         if declared > MAX_RESPONSE_BYTES as u64 {
-            return Err(SyncError::Failed(
-                "Sesame Sync returned more data than it accepts.".into(),
-            ));
+            return Err(SyncError::Unrecognized);
         }
     }
     let mut response = response;
@@ -89,12 +84,10 @@ async fn read_capped(response: reqwest::Response) -> SyncResult<Vec<u8>> {
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|_| SyncError::Failed("Sesame could not read the Sync response.".into()))?
+        .map_err(|_| SyncError::Unrecognized)?
     {
         if body.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
-            return Err(SyncError::Failed(
-                "Sesame Sync returned more data than it accepts.".into(),
-            ));
+            return Err(SyncError::Unrecognized);
         }
         body.extend_from_slice(&chunk);
     }
@@ -120,10 +113,12 @@ impl SyncClient {
         target: &ServiceTarget,
         mut token: String,
         build_version: &str,
-    ) -> VaultResult<Self> {
+    ) -> Result<Self, SyncFailure> {
+        let hosted = !target.is_custom();
         let base_url = target.base_url().to_string();
         let parsed = url::Url::parse(&base_url)
-            .map_err(|_| "Sesame account service URL is invalid.".to_string())?;
+            .map_err(|_| "Sesame account service URL is invalid.".to_string())
+            .map_err(SyncFailure::local)?;
         let loopback_http = parsed.scheme() == "http"
             && match parsed.host() {
                 Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
@@ -133,7 +128,9 @@ impl SyncClient {
             };
         if parsed.scheme() != "https" && !loopback_http {
             token.zeroize();
-            return Err("Sesame refuses to send vault ciphertext over an insecure URL.".into());
+            return Err(SyncFailure::local(
+                "Sesame refuses to send vault ciphertext over an insecure URL.",
+            ));
         }
         ensure_crypto_provider();
         let http = reqwest::Client::builder()
@@ -141,14 +138,18 @@ impl SyncClient {
             .redirect(reqwest::redirect::Policy::none())
             .timeout(REQUEST_TIMEOUT)
             .build()
-            .map_err(|_| "Sesame could not prepare its Sync connection.".to_string())?;
+            .map_err(|_| "Sesame could not prepare its Sync connection.".to_string())
+            .map_err(SyncFailure::local)?;
         let (key_text, key_id) = match target {
-            ServiceTarget::Official { .. } => (official_capability_public_key()?, None),
+            ServiceTarget::Official { .. } => (
+                official_capability_public_key().map_err(SyncFailure::local)?,
+                None,
+            ),
             ServiceTarget::Custom { address, pin } => {
                 if let Err(failure) = verify_pinned_server(&http, address, pin, build_version).await
                 {
                     token.zeroize();
-                    return Err(failure.message());
+                    return Err(SyncFailure::from_server(failure));
                 }
                 (
                     pin.capability_public_key.clone(),
@@ -160,30 +161,39 @@ impl SyncClient {
             .decode(&key_text)
             .ok()
             .and_then(|bytes| bytes.try_into().ok())
-            .ok_or_else(|| "The service key is invalid.".to_string())?;
+            .ok_or_else(|| "The service key is invalid.".to_string())
+            .map_err(SyncFailure::local)?;
         let verifying = ed25519_dalek::VerifyingKey::from_bytes(&key_bytes)
-            .map_err(|_| "The service key is invalid.".to_string())?;
+            .map_err(|_| "The service key is invalid.".to_string())
+            .map_err(SyncFailure::local)?;
         let document = fetch_signed_document(&http, &base_url, &verifying, key_id.as_deref()).await;
         let document = match document {
             Ok(document) => document,
             Err(failure) => {
                 token.zeroize();
-                return Err(failure.into());
+                return Err(SyncFailure::from_capability(failure, hosted));
             }
         };
         if let Err(failure) =
             require_sync_enabled(&document, build_version, sesame_sync::DESKTOP_PLATFORM)
         {
             token.zeroize();
-            return Err(failure.into());
+            return Err(SyncFailure::from_capability(failure, hosted));
         }
         Ok(Self {
             base_url,
             http,
             token,
-            entitlement_enforced: !target.is_custom(),
+            entitlement_enforced: hosted,
             instance_key: key_text,
         })
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hosted_for_tests(base_url: &str, token: &str, instance_key: &str) -> Self {
+        let mut client = Self::for_tests(base_url, token, instance_key);
+        client.entitlement_enforced = true;
+        client
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -227,6 +237,7 @@ impl SyncClient {
         signature: Option<String>,
         long: bool,
     ) -> SyncResult<Vec<u8>> {
+        let changes = method != reqwest::Method::GET;
         let mut request = self
             .http
             .request(method, format!("{}{}", self.base_url, path))
@@ -245,7 +256,17 @@ impl SyncClient {
         if !raw.is_empty() {
             request = request.header("Content-Type", "application/json").body(raw);
         }
-        let response = request.send().await.map_err(|_| SyncError::Unreachable)?;
+        let response =
+            request
+                .send()
+                .await
+                .map_err(
+                    |error| match crate::sync::failure::transport_failure(&error) {
+                        SyncError::CertificateUntrusted => SyncError::CertificateUntrusted,
+                        _ if error.is_connect() || !changes => SyncError::Unreachable,
+                        _ => SyncError::NoAnswer,
+                    },
+                )?;
         let status = response.status();
         let retry_after = response
             .headers()
@@ -612,7 +633,7 @@ mod tests {
         }
     }
 
-    fn connect(target: &ServiceTarget) -> VaultResult<SyncClient> {
+    fn connect(target: &ServiceTarget) -> Result<SyncClient, SyncFailure> {
         crate::test_support::block_on(SyncClient::for_target(
             target,
             "fictional-device-token".to_string(),
@@ -718,7 +739,7 @@ mod tests {
     fn header_paging_refuses_a_history_past_the_cap_instead_of_reading_part_of_it() {
         let full_pages = vec![HEADER_PAGE_SIZE; MAX_HEADERS / HEADER_PAGE_SIZE + 1];
         let outcome = crate::test_support::block_on(collect_header_pages(0, pages(full_pages)));
-        assert!(matches!(outcome, Err(SyncError::Failed(_))));
+        assert!(matches!(outcome, Err(SyncError::Unrecognized)));
     }
 
     #[test]
@@ -733,9 +754,9 @@ mod tests {
     #[test]
     fn header_paging_passes_a_failed_page_through() {
         let outcome = crate::test_support::block_on(collect_header_pages(0, |_| {
-            std::future::ready(Err(SyncError::Unavailable("fictional outage".into())))
+            std::future::ready(Err(SyncError::SyncOff { hosted: false }))
         }));
-        assert!(matches!(outcome, Err(SyncError::Unavailable(_))));
+        assert!(matches!(outcome, Err(SyncError::SyncOff { hosted: false })));
     }
 
     #[test]
@@ -872,6 +893,13 @@ mod tests {
         let rotated = FakeSesame::new(2);
         let server = TestServer::start(rotated.handler());
         let error = connect(&custom(&server, &pinned)).err().unwrap();
+        assert_eq!(
+            error.outcome(),
+            crate::sync::coordinator::Outcome::Halt(
+                crate::sync::coordinator::Halt::ServerKeyChanged
+            )
+        );
+        let error = String::from(error);
         assert!(error.contains("different key"), "{error}");
         assert!(!sent_the_token(&server));
         assert_eq!(server.paths(), vec!["/v1/instance".to_string()]);
@@ -992,6 +1020,18 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_cut_off_mid_body_is_an_answer_sesame_does_not_understand() {
+        let server = TestServer::start(|_| {
+            crate::network::test_server::Reply::truncated(200, b"{\"vaultId\":".to_vec())
+        });
+        let client = SyncClient::for_tests(&server.base(), "fictional-device-token", "key");
+        assert!(matches!(
+            crate::test_support::block_on(client.state()),
+            Err(SyncError::Unrecognized)
+        ));
+    }
+
+    #[test]
     fn a_server_that_cannot_be_reached_is_told_apart_from_one_that_refused() {
         let client = SyncClient::for_tests(
             &crate::network::test_server::closed_port_base(),
@@ -1005,6 +1045,52 @@ mod tests {
     }
 
     #[test]
+    fn a_payment_or_plan_refusal_on_any_sync_write_stays_a_typed_stop() {
+        let identity = DeviceIdentity::generate().expect("identity");
+        let checkpoint = crate::sync::checkpoint::Checkpoint {
+            version: 1,
+            vault_id: "vault-fictional".into(),
+            device_id: identity.device_id.clone(),
+            device_list_index: 1,
+            device_list_digest: "digest-fictional".into(),
+            header_revision: 1,
+            header_digest: "digest-fictional".into(),
+            observed_at: 1_795_300_000,
+            signature: String::new(),
+        };
+        for (code, expected) in [
+            ("sync_payment_due", SyncError::PaymentDue),
+            ("sync_not_entitled", SyncError::NotEntitled),
+        ] {
+            let body = serde_json::json!({ "error": { "code": code } });
+            let server = TestServer::start(move |_| Reply::json(402, &body));
+            let client =
+                SyncClient::hosted_for_tests(&server.base(), "fictional-device-token", "key");
+            assert_eq!(
+                crate::test_support::block_on(client.post_checkpoint(&identity, &checkpoint)),
+                Err(expected.clone()),
+                "{code} on a checkpoint"
+            );
+            assert_eq!(
+                crate::test_support::block_on(client.cancel_pairing(&identity, "device-fictional")),
+                Err(expected.clone()),
+                "{code} on a pairing write"
+            );
+            for status in [
+                reqwest::StatusCode::PAYMENT_REQUIRED,
+                reqwest::StatusCode::FORBIDDEN,
+            ] {
+                let body = format!("{{\"error\":{{\"code\":\"{code}\"}}}}");
+                assert_eq!(
+                    client.classify(status, None, body.as_bytes()),
+                    expected,
+                    "{code} {status}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_self_hosted_server_is_never_asked_for_an_entitlement() {
         let body = br#"{"error":{"code":"sync_not_entitled"}}"#;
         let fake = FakeSesame::new(1);
@@ -1012,7 +1098,7 @@ mod tests {
         let own = connect(&custom(&server, &fake)).unwrap();
         assert!(matches!(
             own.classify(reqwest::StatusCode::PAYMENT_REQUIRED, None, body),
-            SyncError::Unavailable(_)
+            SyncError::SyncOff { hosted: false }
         ));
         let mut official = SyncClient::for_tests(&server.base(), "fictional-device-token", "key");
         official.entitlement_enforced = true;

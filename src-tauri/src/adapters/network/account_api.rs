@@ -98,7 +98,7 @@ fn error_code(body: &[u8]) -> String {
         .unwrap_or_default()
 }
 
-fn link_refusal(status: u16, code: &str, retry_after: Option<&str>) -> String {
+fn link_refusal(status: u16, code: &str, retry_after: Option<&str>, hosted: bool) -> String {
     if status == 421 || code == "host_mismatch" {
         return "The address you entered is not the public address this server is set up with. Use the address your server's console shows.".into();
     }
@@ -118,6 +118,9 @@ fn link_refusal(status: u16, code: &str, retry_after: Option<&str>) -> String {
             }
         };
     }
+    if code == "desktop_linking_disabled" && hosted {
+        return "Linking a desktop is not open for this account yet, or Sesame has switched it off for now. Your vault on this device still works. Try again later.".into();
+    }
     if code == "desktop_linking_disabled" {
         return "Pairing is switched off on this server. Turn it on in the server console, then try again.".into();
     }
@@ -134,6 +137,7 @@ async fn request_link(
     client: &reqwest::Client,
     base_url: &str,
     code: &str,
+    hosted: bool,
 ) -> VaultResult<DesktopLinkResponse> {
     let response = client
         .post(format!("{base_url}/v1/desktop/link"))
@@ -155,7 +159,7 @@ async fn request_link(
             Some(body) => error_code(&body),
             None => String::new(),
         };
-        return Err(link_refusal(status, &code, retry_after.as_deref()));
+        return Err(link_refusal(status, &code, retry_after.as_deref(), hosted));
     }
     let body = read_limited(response, MAX_SERVICE_RESPONSE_BYTES)
         .await
@@ -220,14 +224,22 @@ pub(crate) async fn redeem_official_link(
     device_ready: impl FnOnce() -> VaultResult<()>,
 ) -> VaultResult<DesktopLinkResponse> {
     device_ready()?;
-    request_link(client, base_url, code).await
+    request_link(client, base_url, code, true).await
 }
 
 #[tauri::command]
 pub async fn link_desktop_service(
     app: AppHandle,
+    vault: tauri::State<'_, crate::vault::VaultState>,
     code: String,
+    master_password: String,
 ) -> VaultResult<ServiceConnectionStatus> {
+    let master_password = zeroize::Zeroizing::new(master_password);
+    crate::application::sync::require_master_password_in_state(
+        &vault,
+        &master_password,
+        crate::application::sync::UNLOCK_FOR_ACCOUNT_LINK,
+    )?;
     let code = validated_link_code(&code)?;
     require_desktop_linking(APP_VERSION).await?;
     let api_base_url = service_api_base_url()?;
@@ -309,17 +321,25 @@ pub(crate) async fn pair_with_server(
     if info.fingerprint != confirmed {
         return Err(ServerFailure::LinkMismatch.message());
     }
-    let linked = request_link(client, parsed.address.as_str(), &code).await?;
+    let linked = request_link(client, parsed.address.as_str(), &code, false).await?;
     Ok((info, linked))
 }
 
 #[tauri::command]
 pub async fn link_custom_server(
     app: AppHandle,
+    vault: tauri::State<'_, crate::vault::VaultState>,
     input: String,
     code: String,
     confirmed_fingerprint: String,
+    master_password: String,
 ) -> VaultResult<ServiceConnectionStatus> {
+    let master_password = zeroize::Zeroizing::new(master_password);
+    crate::application::sync::require_master_password_in_state(
+        &vault,
+        &master_password,
+        crate::application::sync::UNLOCK_FOR_ACCOUNT_LINK,
+    )?;
     let parsed = parse_custom_input(&input)?;
     crate::application::sync::require_no_service_connection(read_service_connection(&app).is_ok())?;
     let client = client_for_base(parsed.address.as_str())?;
@@ -406,7 +426,9 @@ pub async fn get_service_connection_status(app: AppHandle) -> VaultResult<Servic
             return Ok(match failure {
                 ServerFailure::Unreachable => held("offline", false),
                 ServerFailure::KeyChanged => held("serverKeyChanged", true),
-                ServerFailure::Incompatible(_) => held("serverIncompatible", true),
+                ServerFailure::Incompatible(_) | ServerFailure::ServerOutdated(_) => {
+                    held("serverIncompatible", true)
+                }
                 ServerFailure::ClockDifference(_) => held("serverClockDiffers", true),
                 _ => held("needsAttention", true),
             });
@@ -497,7 +519,17 @@ pub(crate) async fn revoke_on_server(target: &ServiceTarget, token: &str) -> boo
 }
 
 #[tauri::command]
-pub async fn disconnect_service(app: AppHandle) -> VaultResult<DisconnectOutcome> {
+pub async fn disconnect_service(
+    app: AppHandle,
+    vault: tauri::State<'_, crate::vault::VaultState>,
+    master_password: String,
+) -> VaultResult<DisconnectOutcome> {
+    let master_password = zeroize::Zeroizing::new(master_password);
+    crate::application::sync::require_master_password_in_state(
+        &vault,
+        &master_password,
+        crate::application::sync::UNLOCK_FOR_ACCOUNT_LINK,
+    )?;
     let connection = match read_service_connection(&app) {
         Ok(connection) => connection,
         Err(_) => {
@@ -898,6 +930,78 @@ mod tests {
         let message = link_error(503, "desktop_linking_disabled", None);
         assert!(message.contains("switched off"), "{message}");
         assert!(!message.contains("expired"), "{message}");
+    }
+
+    #[test]
+    fn the_sesame_service_never_tells_a_person_to_use_a_server_console() {
+        let server = TestServer::start(|_| {
+            Reply::json(
+                503,
+                &serde_json::json!({ "error": { "code": "desktop_linking_disabled", "message": "x" } }),
+            )
+        });
+        let client = client_for_base(&server.base()).unwrap();
+        let message = tauri::async_runtime::block_on(redeem_official_link(
+            &client,
+            &server.base(),
+            CODE,
+            || Ok(()),
+        ))
+        .err()
+        .expect("refused");
+        assert!(
+            message.contains("not open for this account yet"),
+            "{message}"
+        );
+        assert!(message.contains("Sesame has switched it off"), "{message}");
+        assert!(!message.contains("console"), "{message}");
+        let custom = link_error(503, "desktop_linking_disabled", None);
+        assert!(custom.contains("server console"), "{custom}");
+    }
+
+    #[test]
+    fn no_server_text_reaches_what_linking_says() {
+        const MARKER: &str = "FICTIONAL-SERVER-MARKER-7Q";
+        for status in [400, 401, 403, 404, 418, 421, 423, 429, 500, 502, 503, 507] {
+            for code in [
+                "desktop_linking_disabled",
+                "host_mismatch",
+                "invalid_desktop_link",
+                MARKER,
+            ] {
+                let reply = move || {
+                    Reply::json(
+                        status,
+                        &serde_json::json!({ "error": { "code": code, "message": MARKER } }),
+                    )
+                    .with_header("Retry-After", MARKER)
+                };
+                let official = TestServer::start(move |_| reply());
+                let client = client_for_base(&official.base()).unwrap();
+                let message = tauri::async_runtime::block_on(redeem_official_link(
+                    &client,
+                    &official.base(),
+                    CODE,
+                    || Ok(()),
+                ))
+                .err()
+                .expect("refused");
+                assert!(!message.contains(MARKER), "{status} {code}");
+                let fake = FakeSesame::new(1);
+                let inner = fake.handler();
+                let custom = TestServer::start(move |request| {
+                    if request.method == "POST" {
+                        return reply();
+                    }
+                    inner(request)
+                });
+                let parsed = input(&custom, &format!("code={CODE}"));
+                let message = pair(&custom, &parsed, "", &fake.fingerprint())
+                    .err()
+                    .expect("refused");
+                assert!(!message.contains(MARKER), "{status} {code}");
+            }
+        }
     }
 
     #[test]

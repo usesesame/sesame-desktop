@@ -1,5 +1,6 @@
 <script lang="ts">
   import ModalShell from './ModalShell.svelte'
+  import { platformCapabilities } from '../platform'
 
   export let open = false
   export let working = false
@@ -16,6 +17,11 @@
     code = ''
     password = ''
   }
+  $: unlockNote = $platformCapabilities.biometricUnlock
+    ? 'Joining turns off PIN and Windows Hello unlock, so set them up again afterwards.'
+    : $platformCapabilities.pinUnlock
+      ? 'Joining turns off PIN unlock, so set your PIN again afterwards.'
+      : ''
   $: ready = (resuming || code.replace(/[\s-]/g, '').length === 10) && label.trim().length > 0 && password.length > 0
 </script>
 
@@ -30,9 +36,12 @@
       </p>
       {:else}
       <p class="modal-lede">
-        On a device that already syncs this vault, choose Add a device and type the code it shows
-        here. Joining replaces what is in Sesame on this device with the synced vault. A copy of
-        the current vault is saved first as a recovery copy, and you get a new recovery kit.
+        On a device that already syncs this vault, open Settings, choose Sync and then Add a device,
+        and type the code it shows here. Joining replaces what is in Sesame on this device with the
+        synced vault. Sesame first saves a copy of the current vault under Recovery copies. That copy
+        opens with your master password and the recovery kit you have now, but Sesame cannot restore it
+        over the synced vault. You keep your master password and get a new recovery kit.
+        {unlockNote}
       </p>
       <label class="sync-field">
         <span>Code from the other device</span>
@@ -47,7 +56,7 @@
         <span>Master password</span>
         <input name="sync-master-password" type="password" bind:value={password} autocomplete="current-password" disabled={working} />
       </label>
-      {#if working}<p class="sync-wait" role="status">{resuming ? 'Finishing the join. Keep this window open.' : 'Waiting for the other device. Keep both windows open.'}</p>{/if}
+      {#if working}<p class="sync-wait" role="status">{resuming ? 'Finishing the join. Keep this window open.' : 'Waiting for the other device. Keep Add a device open on that device until this one has joined. The code works once and lasts 10 minutes from when the other device showed it.'}</p>{/if}
       {#if error}<p class="form-error" role="alert">{error}</p>{/if}
     </div>
     <div class="modal-actions">
@@ -81,5 +90,6 @@
     margin: var(--space-4) 0 0;
     color: var(--text-muted);
     font-size: var(--type-2);
+    line-height: 1.5;
   }
 </style>

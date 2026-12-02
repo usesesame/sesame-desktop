@@ -8,6 +8,8 @@ import {
   readSortMode,
   readKeepInTray,
   readQuickAccessShortcut,
+  readUpdateChecks,
+  storeUpdateChecks,
   readSiteIcons,
   readTheme,
   resetOnboardingPreferences,
@@ -22,10 +24,15 @@ import {
   storeTheme,
 } from '../preferences'
 import type { AppStores } from '../stores/app-stores'
-import type { BrowserIntegrationStatus, DesktopUpdateProgress, RemoveUnlockPinResult, DesktopUpdateStatus, DiagnosticStatus, RecoveryReplacementStatus, ServerInspection, ServiceConnectionStatus, Theme, WebsiteIconCacheStatus } from '../types'
+import type { BrowserIntegrationStatus, DesktopUpdateProgress, RemoveUnlockPinResult, DesktopUpdateStatus, DiagnosticStatus, RecoveryReplacementStatus, ServerInspection, ServiceAccount, ServiceConnectionStatus, Theme, WebsiteIconCacheStatus } from '../types'
 import {
   cancelRecoveryReplacement,
   changeMasterPassword,
+  changeMasterPasswordBeforeKeyChange,
+  dropStagedVaultKeyChange,
+  runStagedVaultKeyChange,
+  stageVaultKeyChange,
+  vaultKeyChangeReadiness,
   completeRecoveryReplacement,
   getRecoveryReplacementStatus,
   requestRecoveryReplacement,
@@ -49,6 +56,8 @@ import {
 	inspectCustomServer,
 	linkCustomServer,
 	linkDesktopService,
+	getServiceAccount,
+	openSesamePage,
 	onDesktopUpdateProgress,
   previewMode,
   recordDiagnostic,
@@ -64,12 +73,13 @@ import {
   setWebsiteIconsEnabled,
 } from '../vault'
 import { controllerStore } from './controller-store'
+import { messageFor } from './feedback-controller'
+import { forgetLateResult } from '../diagnostics-report'
 import type { FeedbackController } from './feedback-controller'
 import type { ModalController } from './modal-controller'
 import type { PresenceController } from './presence-controller'
 import { clearCachedWebsiteIcons } from '../website-icons'
 import { isTrivialPin, isValidPinLength, MAX_PIN_DIGITS, MIN_PIN_DIGITS } from '../pin-rules'
-import { noUpdateNotice } from '../update-freshness-text'
 import type { SettingsTabId } from '../settings-tabs'
 
 interface SettingsControllerOptions {
@@ -84,6 +94,11 @@ const emptyDiagnostics: DiagnosticStatus = { exists: false, eventCount: 0, error
 const emptyService: ServiceConnectionStatus = { state: 'disconnected', connected: false, online: false, syncAvailable: false, browserHelperAvailable: false }
 const emptyWebsiteIconCache: WebsiteIconCacheStatus = { entryCount: 0, iconCount: 0, sizeBytes: 0 }
 
+const UNAVAILABLE_ACCOUNT: ServiceAccount = { plan: { state: 'unavailable' } }
+
+export const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000
+export const UPDATE_CHECK_TICK_MS = 60 * 60 * 1000
+
 export function createSettingsController({ stores, feedback, modal, presence, onPinSetupFinished }: SettingsControllerOptions) {
   const { selection, settings, vault } = stores
   const state = controllerStore({
@@ -95,8 +110,11 @@ export function createSettingsController({ stores, feedback, modal, presence, on
     diagnosticStatus: emptyDiagnostics,
     diagnosticWorking: false,
     serviceConnection: emptyService,
+    serviceAccount: null as ServiceAccount | null,
     serviceWorking: false,
-	updateStatus: { available: false } as DesktopUpdateStatus,
+	updateStatus: null as DesktopUpdateStatus | null,
+    updateReachedAt: null as number | null,
+    updateChecksEnabled: true,
 	updateWorking: false,
 	updateProgress: null as DesktopUpdateProgress | null,
     browserIntegration: null as BrowserIntegrationStatus | null,
@@ -130,6 +148,7 @@ export function createSettingsController({ stores, feedback, modal, presence, on
     issuedRecoveryKit: '',
     issuedBackupsPruned: false,
     issuedBackupsRemaining: null as number | null,
+    issuedKeyChanged: true,
     issuedRecoveryConfirmed: false,
     changeMasterPasswordStep: 'verify' as 'verify' | 'details',
     currentMasterPassword: '',
@@ -138,10 +157,22 @@ export function createSettingsController({ stores, feedback, modal, presence, on
     confirmNewMasterPassword: '',
     newRecoveryKit: '',
     newBackupsRemaining: null as number | null,
+    newKeyChanged: true,
     newRecoveryConfirmed: false,
     changingMasterPassword: false,
+    vaultKeyChangeOffered: false,
+    vaultKeyChangeBlocked: '',
+    alsoChangeVaultKey: false,
+    stagedRecoveryKit: '',
+    stagedRecoveryConfirmed: false,
+    passwordChangedBeforeKey: false,
+    vaultKeyChange: '' as '' | 'changed' | 'failed',
+    vaultKeyChangeError: '',
   })
   let systemDark: MediaQueryList | undefined
+  let backgroundCheck: Promise<void> | null = null
+  let accountGeneration = 0
+  let updateTimer: ReturnType<typeof setInterval> | undefined
 
   function applyTheme(value: Theme) {
     document.documentElement.dataset.theme = value === 'auto' ? (systemDark?.matches ? 'dark' : 'light') : value
@@ -204,30 +235,92 @@ export function createSettingsController({ stores, feedback, modal, presence, on
     } catch { /* the window keeps hiding from capture and the switch stays off until a read succeeds */ }
   }
 
+  async function refreshServiceAccount(connection: ServiceConnectionStatus) {
+    const asked = ++accountGeneration
+    if (!connection.connected || connection.serverAddress) {
+      state.patch({ serviceAccount: null })
+      return
+    }
+    let account: ServiceAccount | null = UNAVAILABLE_ACCOUNT
+    try { account = await getServiceAccount() } catch { /* the account line says the plan is unavailable */ }
+    if (asked === accountGeneration) state.patch({ serviceAccount: account })
+  }
+
+  function applyServiceConnection(connection: ServiceConnectionStatus) {
+    state.patch({ serviceConnection: connection })
+    void refreshServiceAccount(connection)
+  }
+
   async function refreshServiceConnection() {
     state.patch({ serviceWorking: true })
-    try { state.patch({ serviceConnection: await getServiceConnectionStatus() }) } catch { /* local vault stays available */ }
+    try { applyServiceConnection(await getServiceConnectionStatus()) } catch { /* local vault stays available */ }
     finally { state.patch({ serviceWorking: false }) }
   }
 
-  async function checkForUpdate(userInitiated = false) {
-    state.patch({ updateWorking: true })
+  async function runUpdateCheck(userInitiated: boolean) {
     try {
       const updateStatus = await checkDesktopUpdate()
+      const current = state.value()
+      if (!userInitiated && (current.updateWorking || !current.updateChecksEnabled)) return
       state.patch({ updateStatus })
-      if (userInitiated && !updateStatus.available) {
-        const notice = noUpdateNotice(updateStatus)
-        feedback.showNotice(notice.title, notice.message)
-      }
+      if (updateStatus.reached) state.patch({ updateReachedAt: Date.now() })
+      if (!userInitiated) return
+      if (updateStatus.problem || !updateStatus.reached) feedback.setErrorMessage(updateStatus.problem ?? 'Sesame could not reach the update information.')
+      else if (!updateStatus.available && updateStatus.freshness?.state === 'confirmed') feedback.showNotice('No update available', 'You are running the latest version of Sesame.')
     }
     catch (error) { if (userInitiated) feedback.setError(error) }
+  }
+
+  async function checkForUpdate(userInitiated = false) {
+    if (!userInitiated) {
+      const current = state.value()
+      if (backgroundCheck || current.updateWorking || !current.updateChecksEnabled) return
+      backgroundCheck = runUpdateCheck(false).finally(() => { backgroundCheck = null })
+      return backgroundCheck
+    }
+    state.patch({ updateWorking: true })
+    try {
+      if (backgroundCheck) await backgroundCheck
+      await runUpdateCheck(true)
+    }
     finally { state.patch({ updateWorking: false }) }
+  }
+
+  function updateCheckDue() {
+    const last = state.value().updateReachedAt
+    const elapsed = last === null ? Infinity : Date.now() - last
+    return elapsed < 0 || elapsed >= UPDATE_CHECK_INTERVAL_MS
+  }
+
+  function startUpdateTimer() {
+    stopUpdateTimer()
+    updateTimer = setInterval(() => { if (updateCheckDue()) void checkForUpdate() }, UPDATE_CHECK_TICK_MS)
+  }
+
+  function stopUpdateTimer() {
+    if (updateTimer !== undefined) clearInterval(updateTimer)
+    updateTimer = undefined
+  }
+
+  function setUpdateChecks(enabled: boolean) {
+    storeUpdateChecks(enabled)
+    state.patch({ updateChecksEnabled: enabled })
+    if (enabled) {
+      startUpdateTimer()
+      void checkForUpdate()
+    } else {
+      stopUpdateTimer()
+    }
   }
 
   async function installUpdate() {
 	state.patch({ updateWorking: true, updateProgress: { downloadedBytes: 0 } })
     try { await downloadAndInstallDesktopUpdate() }
-    catch (error) { feedback.setError(error); state.patch({ updateWorking: false }) }
+    catch (error) {
+      feedback.setError(error)
+      state.patch({ updateWorking: false })
+      void checkForUpdate()
+    }
   }
 
   async function refreshBrowserIntegration(reportFailure = false) {
@@ -253,8 +346,24 @@ export function createSettingsController({ stores, feedback, modal, presence, on
   function clearMasterPasswordState() {
     state.patch({
       changeMasterPasswordOpen: false, changeMasterPasswordStep: 'verify', currentMasterPassword: '', currentRecoveryKit: '', newMasterPassword: '',
-      confirmNewMasterPassword: '', newRecoveryKit: '', newBackupsRemaining: null, newRecoveryConfirmed: false, changingMasterPassword: false,
+      confirmNewMasterPassword: '', newRecoveryKit: '', newBackupsRemaining: null, newKeyChanged: true, newRecoveryConfirmed: false, changingMasterPassword: false,
+      vaultKeyChangeOffered: false, vaultKeyChangeBlocked: '', alsoChangeVaultKey: false, stagedRecoveryKit: '', stagedRecoveryConfirmed: false,
+      passwordChangedBeforeKey: false, vaultKeyChange: '', vaultKeyChangeError: '',
     })
+  }
+
+  async function runVaultKeyChange() {
+    const current = state.value()
+    if (current.changingMasterPassword || !current.passwordChangedBeforeKey || !current.newMasterPassword) return
+    state.patch({ changingMasterPassword: true, vaultKeyChangeError: '' })
+    try {
+      await runStagedVaultKeyChange(current.newMasterPassword, current.stagedRecoveryKit)
+      state.patch({ vaultKeyChange: 'changed', newMasterPassword: '', confirmNewMasterPassword: '' })
+    } catch (error) {
+      state.patch({ vaultKeyChange: 'failed', vaultKeyChangeError: messageFor(error) })
+    } finally {
+      state.patch({ changingMasterPassword: false })
+    }
   }
 
   function dismissOnboarding() {
@@ -386,7 +495,9 @@ export function createSettingsController({ stores, feedback, modal, presence, on
     state,
     refreshDiagnosticStatus,
     refreshServiceConnection,
+    openAccountPage: (page: 'account' | 'billing' | 'releases' | 'source') => { void openSesamePage(page).catch((error) => feedback.setError(error)) },
     checkForUpdate,
+    setUpdateChecks,
     installUpdate,
     refreshBrowserIntegration,
     refreshWebsiteIconCache,
@@ -403,6 +514,7 @@ export function createSettingsController({ stores, feedback, modal, presence, on
         betaOnboardingDismissed: readBetaOnboardingDismissed(),
         syncNoticeSeen: readSyncNoticeSeen(),
         recoveryVerified: readRecoveryVerified(),
+        updateChecksEnabled: readUpdateChecks(),
         preferenceLoaded: true,
       })
       systemDark = window.matchMedia('(prefers-color-scheme: dark)')
@@ -421,6 +533,10 @@ export function createSettingsController({ stores, feedback, modal, presence, on
       void refreshBrowserIntegration()
       void refreshAutostartStatus()
       void refreshScreenCaptureSetting()
+      if (state.value().updateChecksEnabled) {
+        startUpdateTimer()
+        void checkForUpdate()
+      }
       let listenersDisposed = false
       let stopUpdateProgress = () => {}
       void onDesktopUpdateProgress((progress) => state.patch({ updateProgress: progress }))
@@ -435,6 +551,7 @@ export function createSettingsController({ stores, feedback, modal, presence, on
         listenersDisposed = true
         systemDark?.removeEventListener('change', onScheme)
         stopUpdateProgress()
+        stopUpdateTimer()
       }
     },
     showOnboardingIfNeeded() {
@@ -605,12 +722,16 @@ export function createSettingsController({ stores, feedback, modal, presence, on
       clearMasterPasswordState()
       modal.open({ kind: 'change-master-password' })
       feedback.clearError()
+      void vaultKeyChangeReadiness()
+        .then((ready) => state.patch({ vaultKeyChangeOffered: ready.syncOn, vaultKeyChangeBlocked: ready.blocked }))
+        .catch(() => undefined)
     },
     cancelChangeMasterPassword() {
       const current = state.value()
       if (current.changingMasterPassword) return
       // The kit on screen is the only one that still opens this vault; cancel must not discard it.
-      if (current.newRecoveryKit) return
+      if (current.newRecoveryKit || current.passwordChangedBeforeKey) return
+      if (current.stagedRecoveryKit) void dropStagedVaultKeyChange()
       modal.close('change-master-password')
       clearMasterPasswordState()
       feedback.clearError()
@@ -647,10 +768,20 @@ export function createSettingsController({ stores, feedback, modal, presence, on
       if (current.newMasterPassword !== current.confirmNewMasterPassword) return feedback.setErrorMessage('Those new passwords do not match.')
       state.patch({ changingMasterPassword: true })
       feedback.clearError()
+      if (current.alsoChangeVaultKey && current.vaultKeyChangeOffered && !current.vaultKeyChangeBlocked && current.currentMasterPassword) {
+        try {
+          state.patch({ stagedRecoveryKit: await stageVaultKeyChange(current.currentMasterPassword), stagedRecoveryConfirmed: false })
+        } catch (error) {
+          feedback.setError(error)
+        } finally {
+          state.patch({ changingMasterPassword: false })
+        }
+        return
+      }
       try {
         const result = await changeMasterPassword(current.currentMasterPassword || null, current.currentRecoveryKit.trim().toUpperCase(), current.newMasterPassword)
         vault.patch({ status: await getVaultStatus() })
-        state.patch({ currentMasterPassword: '', currentRecoveryKit: '', newMasterPassword: '', confirmNewMasterPassword: '', newRecoveryKit: result.recoveryKit, newBackupsRemaining: result.backupsRemaining ?? null, recoveryReplacement: null })
+        state.patch({ currentMasterPassword: '', currentRecoveryKit: '', newMasterPassword: '', confirmNewMasterPassword: '', newRecoveryKit: result.recoveryKit, newBackupsRemaining: result.backupsRemaining ?? null, newKeyChanged: result.keyChanged !== false, recoveryReplacement: null })
       } catch (error) {
         feedback.setError(error)
       } finally {
@@ -702,7 +833,7 @@ export function createSettingsController({ stores, feedback, modal, presence, on
           const result = await completeRecoveryReplacement(current.recoveryPresencePassword, current.recoveryPruneBackups)
           state.patch({
             issuedRecoveryKit: result.recoveryKit, issuedRecoveryConfirmed: false, issuedBackupsPruned: current.recoveryPruneBackups,
-            issuedBackupsRemaining: result.backupsRemaining ?? null, recoveryReplacement: { ready: false, timeConfirmed: true },
+            issuedBackupsRemaining: result.backupsRemaining ?? null, issuedKeyChanged: result.keyChanged !== false, recoveryReplacement: { ready: false, timeConfirmed: true },
             recoveryPresenceIntent: null, recoveryPresencePassword: '', recoveryPruneBackups: false,
           })
           try {
@@ -736,6 +867,38 @@ export function createSettingsController({ stores, feedback, modal, presence, on
       state.patch({ issuedRecoveryKit: '', issuedRecoveryConfirmed: false, issuedBackupsPruned: false, issuedBackupsRemaining: null })
       feedback.showNotice('New recovery kit saved', 'Your old recovery kit no longer opens this vault.')
     },
+    async confirmStagedRecoveryKit() {
+      const current = state.value()
+      if (current.changingMasterPassword || !current.stagedRecoveryKit || !current.stagedRecoveryConfirmed || current.passwordChangedBeforeKey) return
+      state.patch({ changingMasterPassword: true })
+      feedback.clearError()
+      try {
+        const result = await changeMasterPasswordBeforeKeyChange(current.currentMasterPassword, current.currentRecoveryKit.trim().toUpperCase(), current.newMasterPassword, current.stagedRecoveryKit)
+        state.patch({ currentMasterPassword: '', currentRecoveryKit: '', newBackupsRemaining: result.backupsRemaining ?? null, passwordChangedBeforeKey: true, recoveryReplacement: null })
+      } catch (error) {
+        feedback.setError(error)
+        state.patch({ changingMasterPassword: false })
+        return
+      }
+      try {
+        vault.patch({ status: await getVaultStatus() })
+      } catch {
+        vault.patch({ status: { ...vault.value().status, pinUnlockAvailable: false, helloUnlockAvailable: false } })
+      }
+      state.patch({ changingMasterPassword: false })
+      await runVaultKeyChange()
+    },
+    retryVaultKeyChange: runVaultKeyChange,
+    finishPasswordAndKeyChange() {
+      const current = state.value()
+      if (current.changingMasterPassword || !current.passwordChangedBeforeKey || !current.vaultKeyChange) return
+      const changed = current.vaultKeyChange === 'changed'
+      if (!changed) void dropStagedVaultKeyChange()
+      modal.close('change-master-password')
+      clearMasterPasswordState()
+      if (changed) feedback.showNotice('Master password and vault key changed', 'Your other devices get the new key the next time they sync. PIN and Windows Hello unlock can be enabled again in Settings.')
+      else feedback.showNotice('Master password changed', 'The vault key did not change. You can change it in Sync, which makes a new recovery kit.')
+    },
     finishMasterPasswordChange() {
       if (!state.value().newRecoveryConfirmed) return
       modal.close('change-master-password')
@@ -762,17 +925,18 @@ export function createSettingsController({ stores, feedback, modal, presence, on
         state.patch({ browserIntegrationWorking: false })
       }
     },
-    async connectService(code: string) {
-      state.patch({ serviceWorking: true })
+    connectService(code: string) {
       feedback.clearError()
-      try {
-        state.patch({ serviceConnection: await linkDesktopService(code) })
-        feedback.showNotice('Desktop connected', 'This desktop is linked to your Sesame account. Sync is still unavailable.')
-      } catch (error) {
-        feedback.setError(error)
-      } finally {
-        state.patch({ serviceWorking: false })
-      }
+      presence.askForPassword('link-account', async (masterPassword) => {
+        state.patch({ serviceWorking: true })
+        try {
+          applyServiceConnection(await linkDesktopService(code, masterPassword))
+          forgetLateResult()
+          feedback.showNotice('Desktop connected', 'This desktop is linked to your Sesame account. Sync is still unavailable.')
+        } finally {
+          state.patch({ serviceWorking: false })
+        }
+      })
     },
     async inspectServer(input: string): Promise<ServerInspection | null> {
       state.patch({ serviceWorking: true })
@@ -786,37 +950,40 @@ export function createSettingsController({ stores, feedback, modal, presence, on
         state.patch({ serviceWorking: false })
       }
     },
-    async connectServer(input: string, code: string, fingerprint: string): Promise<boolean> {
-      state.patch({ serviceWorking: true })
+    connectServer(input: string, code: string, fingerprint: string): Promise<boolean> {
       feedback.clearError()
-      try {
-        state.patch({ serviceConnection: await linkCustomServer(input, code, fingerprint) })
-        feedback.showNotice('Server connected', 'This desktop is paired with your server. Sync is still unavailable.')
-        return true
-      } catch (error) {
-        feedback.setError(error)
-        return false
-      } finally {
-        state.patch({ serviceWorking: false })
-      }
+      return new Promise<boolean>((resolve) => {
+        presence.askForPassword('link-server', async (masterPassword) => {
+          state.patch({ serviceWorking: true })
+          try {
+            applyServiceConnection(await linkCustomServer(input, code, fingerprint, masterPassword))
+            forgetLateResult()
+            feedback.showNotice('Server connected', 'This desktop is paired with your server. Sync is still unavailable.')
+            resolve(true)
+          } finally {
+            state.patch({ serviceWorking: false })
+          }
+        })
+      })
     },
-    async unlinkService() {
-      state.patch({ serviceWorking: true })
+    unlinkService() {
       feedback.clearError()
-      try {
-        const ownServer = Boolean(state.value().serviceConnection.serverAddress)
-        const outcome = await disconnectService()
-        state.patch({ serviceConnection: emptyService })
-        if (outcome?.revokedOnServer === false) {
-          feedback.setErrorMessage(`This desktop was disconnected, but Sesame could not tell the server, so the device may still be linked on the server. ${ownServer ? 'Revoke it in the server console.' : 'Revoke it in your Sesame account.'}`)
-        } else {
-          feedback.showNotice('Desktop disconnected', 'The account connection was removed from this device. Your vault is unchanged.')
+      presence.askForPassword('disconnect-service', async (masterPassword) => {
+        state.patch({ serviceWorking: true })
+        try {
+          const ownServer = Boolean(state.value().serviceConnection.serverAddress)
+          const outcome = await disconnectService(masterPassword)
+          applyServiceConnection(emptyService)
+          forgetLateResult()
+          if (outcome?.revokedOnServer === false) {
+            feedback.setErrorMessage(`This desktop was disconnected, but Sesame could not tell the server, so the device may still be linked on the server. ${ownServer ? 'Revoke it in the server console.' : 'Revoke it in your Sesame account.'}`)
+          } else {
+            feedback.showNotice('Desktop disconnected', 'The account connection was removed from this device. Your vault is unchanged.')
+          }
+        } finally {
+          state.patch({ serviceWorking: false })
         }
-      } catch (error) {
-        feedback.setError(error)
-      } finally {
-        state.patch({ serviceWorking: false })
-      }
+      })
     },
     async exportLocalDiagnostics() {
       state.patch({ diagnosticWorking: true })

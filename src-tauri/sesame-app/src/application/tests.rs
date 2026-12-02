@@ -141,6 +141,16 @@ impl<'a> FakeEffects<'a> {
         self.native_prompts.lock().expect("native prompts").clone()
     }
 
+    pub(super) fn without_sync(path: PathBuf) -> Self {
+        let data_dir = std::env::temp_dir().join(format!("sesame-no-sync-{}", random_id()));
+        Self::with_sync(path, data_dir, Coordinator::new())
+    }
+
+    pub(super) fn syncing(mut self, data_dir: PathBuf) -> Self {
+        self.sync = Some((data_dir, Coordinator::new()));
+        self
+    }
+
     pub(super) fn with_sync(path: PathBuf, data_dir: PathBuf, coordinator: Coordinator) -> Self {
         Self {
             sync: Some((data_dir, coordinator)),
@@ -650,7 +660,7 @@ fn a_run_stopped_by_the_lock_upgrades_the_digest_the_unlock_left_to_it() {
     let coordinator = Coordinator::new();
     let state = VaultState::default();
     assert!(coordinator.begin());
-    let run = Err("sync_locked".to_string());
+    let run = Err(crate::sync::failure::SyncFailure::locked());
 
     case.unlock_into(&state, &coordinator);
     assert_eq!(
@@ -683,7 +693,7 @@ fn a_run_stopped_by_the_lock_before_the_unlock_leaves_the_upgrade_to_the_unlock(
         &state,
         Some(&case.store()),
         &coordinator,
-        Err("sync_locked".to_string()),
+        Err(crate::sync::failure::SyncFailure::locked()),
     );
     assert_eq!(
         case.stored_digest(),
@@ -716,7 +726,7 @@ fn a_failed_run_keeps_an_older_digest_that_does_not_match_the_vault() {
         &state,
         Some(&case.store()),
         &coordinator,
-        Err("sync_locked".to_string()),
+        Err(crate::sync::failure::SyncFailure::locked()),
     );
 
     assert_eq!(case.stored_digest(), before);
@@ -736,7 +746,9 @@ fn a_failed_run_never_upgrades_once_a_use_has_changed_the_vault() {
         &state,
         Some(&case.store()),
         &coordinator,
-        Err("The Sync server could not be reached.".to_string()),
+        Err(crate::sync::failure::SyncFailure::Service(
+            crate::sync::client::SyncError::Unreachable,
+        )),
     );
 
     assert_eq!(case.stored_digest(), legacy);
@@ -766,7 +778,7 @@ fn a_finished_run_leaves_the_digest_alone_and_a_run_without_a_store_still_releas
         &state,
         None,
         &coordinator,
-        Err("sync_locked".to_string()),
+        Err(crate::sync::failure::SyncFailure::locked()),
     );
     assert_eq!(case.stored_digest(), legacy);
     assert!(coordinator.begin(), "the run released its claim");

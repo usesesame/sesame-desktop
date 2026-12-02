@@ -4,6 +4,7 @@ use super::sync::local_data_dir;
 use crate::adapters::desktop_effects::DesktopHostEffects;
 use crate::adapters::network::sync::connect;
 use crate::application::sync::SyncStore;
+use crate::sync::failure::SyncFailure;
 use crate::sync::key_change::PreparedKeyChange;
 use crate::vault::VaultState;
 
@@ -37,8 +38,11 @@ async fn upload_vault(
 ) -> Result<SyncTransferResult, String> {
     let store = SyncStore::new(local_data_dir(&app)?);
     store.require_no_pending_key_change()?;
+    crate::application::sync::require_unlocked(&state, "Unlock Sesame before syncing.")?;
     let client = connect(&app).await?;
-    crate::application::sync_transfer::upload_vault_in_state(&state, &store, &client).await
+    crate::application::sync_transfer::upload_vault_in_state(&state, &store, &client)
+        .await
+        .map_err(String::from)
 }
 
 #[tauri::command]
@@ -61,6 +65,7 @@ async fn download_vault(
 ) -> Result<SyncTransferResult, String> {
     let store = SyncStore::new(local_data_dir(&app)?);
     store.require_no_pending_key_change()?;
+    crate::application::sync::require_unlocked(&state, "Unlock Sesame before syncing.")?;
     let client = connect(&app).await?;
     crate::application::sync_transfer::download_vault_in_state(
         &state,
@@ -69,6 +74,7 @@ async fn download_vault(
         &DesktopHostEffects::new(&app),
     )
     .await
+    .map_err(String::from)
 }
 
 #[tauri::command]
@@ -93,6 +99,7 @@ pub async fn sync_take_new_key(
     master_password: String,
 ) -> Result<SyncTakeKeyResult, String> {
     let store = SyncStore::new(local_data_dir(&app)?);
+    crate::application::sync::require_unlocked(&state, "Unlock Sesame before taking the new key.")?;
     let client = connect(&app).await?;
     let result = crate::application::sync_transfer::take_new_key_in_state(
         &state,
@@ -134,9 +141,11 @@ pub async fn sync_remove_device(
     prepared: tauri::State<'_, PreparedKeyChange>,
     device_id: String,
     master_password: String,
+    recovery_kit: String,
 ) -> Result<(), String> {
+    let recovery_kit = zeroize::Zeroizing::new(recovery_kit);
     let store = SyncStore::new(local_data_dir(&app)?);
-    let identity = store.this_identity()?;
+    let identity = store.this_identity(&state)?;
     crate::application::sync::refuse_self_removal(&device_id, &identity.device_id)?;
     let client = connect(&app).await?;
     crate::application::sync_transfer::rekey_without_in_state(
@@ -149,6 +158,7 @@ pub async fn sync_remove_device(
             subject: Some(&device_id),
             master_password: &master_password,
             adopt_locally: true,
+            shown_kit: Some(&recovery_kit),
         },
     )
     .await
@@ -160,8 +170,14 @@ pub async fn sync_rotate_vault_key(
     state: tauri::State<'_, VaultState>,
     prepared: tauri::State<'_, PreparedKeyChange>,
     master_password: String,
+    recovery_kit: String,
 ) -> Result<(), String> {
+    let recovery_kit = zeroize::Zeroizing::new(recovery_kit);
     let store = SyncStore::new(local_data_dir(&app)?);
+    crate::application::sync::require_unlocked(
+        &state,
+        "Unlock Sesame before changing the vault key.",
+    )?;
     let client = connect(&app).await?;
     crate::application::sync_transfer::rekey_without_in_state(
         &state,
@@ -173,16 +189,24 @@ pub async fn sync_rotate_vault_key(
             subject: None,
             master_password: &master_password,
             adopt_locally: true,
+            shown_kit: Some(&recovery_kit),
         },
     )
     .await
 }
 
 #[tauri::command]
-pub async fn sync_upgrade_device_key(app: AppHandle) -> Result<(), String> {
+pub async fn sync_upgrade_device_key(
+    app: AppHandle,
+    state: tauri::State<'_, VaultState>,
+) -> Result<(), String> {
+    crate::application::sync::require_unlocked(
+        &state,
+        "Unlock Sesame before upgrading this device's key.",
+    )?;
     let client = connect(&app).await?;
     let store = SyncStore::new(local_data_dir(&app)?);
-    crate::application::sync::upgrade_device_key_in_state(&store, &client).await
+    crate::application::sync::upgrade_device_key_in_state(&state, &store, &client).await
 }
 
 pub(super) async fn leave_vault(
@@ -191,7 +215,7 @@ pub(super) async fn leave_vault(
     master_password: &str,
 ) -> Result<(), String> {
     let store = SyncStore::new(local_data_dir(app)?);
-    let identity = store.this_identity()?;
+    let identity = store.this_identity(state)?;
     let client = connect(app).await?;
     crate::application::sync_transfer::leave_vault_in_state(
         state,
@@ -227,6 +251,7 @@ pub async fn sync_resolve_conflict(
     crate::application::sync_transfer::conflict_choice(&keep)?;
     let store = SyncStore::new(local_data_dir(&app)?);
     store.require_no_pending_key_change()?;
+    crate::application::sync::require_unlocked(&state, "Unlock Sesame before syncing.")?;
     let client = connect(&app).await?;
     let resolved = crate::application::sync_transfer::resolve_conflict_in_state(
         &state,
@@ -255,9 +280,12 @@ pub async fn sync_now(
     state: tauri::State<'_, VaultState>,
     coordinator: tauri::State<'_, crate::sync::coordinator::Coordinator>,
     manual: Option<bool>,
+    recheck: Option<bool>,
 ) -> Result<SyncCoordinatorView, String> {
     if manual.unwrap_or(false) {
         coordinator.retry_after_user_action();
+    } else if recheck.unwrap_or(false) {
+        coordinator.recheck_stop();
     }
     if coordinator.halted_size().is_some() {
         if let Some(vault_bytes) = crate::application::sync::sync_size_in_state(&state) {
@@ -281,13 +309,15 @@ pub async fn sync_now(
 async fn run_one_transfer(
     app: &AppHandle,
     state: &tauri::State<'_, VaultState>,
-) -> Result<crate::sync::coordinator::Outcome, String> {
+) -> Result<crate::sync::coordinator::Outcome, SyncFailure> {
     use crate::sync::coordinator::Outcome;
 
-    let store = SyncStore::new(local_data_dir(app)?);
-    let Some(local) = store.load_state()? else {
+    let store = SyncStore::new(local_data_dir(app).map_err(SyncFailure::local)?);
+    let Some(local) = store.load_state().map_err(SyncFailure::local)? else {
         return Ok(Outcome::AlreadyCurrent);
     };
+    crate::application::sync::require_unlocked(state, crate::sync::failure::LOCKED)
+        .map_err(|_| crate::sync::failure::SyncFailure::locked())?;
     let client = connect(app).await?;
     crate::application::sync_transfer::run_one_transfer_in_state(
         state,

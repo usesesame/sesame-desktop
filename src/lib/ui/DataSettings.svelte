@@ -1,6 +1,8 @@
 <script lang="ts">
   import Icon from '../Icon.svelte'
+  import DiagnosticsReportModal from './DiagnosticsReportModal.svelte'
   import SyncVaultStorageRow from './SyncVaultStorageRow.svelte'
+  import { lateResult } from '../diagnostics-report'
   import type { DiagnosticStatus } from '../types'
 
   export let onManageData: () => void
@@ -10,6 +12,8 @@
   export let diagnosticStatus: DiagnosticStatus = { exists: false, eventCount: 0, errorCount: 0, sizeBytes: 0, localOnly: true, byOperation: [], byCode: [], recent: [] }
   export let onExportDiagnostics: () => void
   export let onClearDiagnostics: () => void
+
+  let reviewing = false
 
   function diagnosticTime(timestamp: number): string {
     return new Date(timestamp * 1000).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
@@ -32,7 +36,7 @@
     <div class="settings-list">
       <article class="settings-row-expandable">
         <div class="setting-copy"><strong>Local diagnostics</strong><p>{diagnosticEventCount} {diagnosticEventCount === 1 ? 'event' : 'events'} stored, {diagnosticErrorCount} flagged. Routine events clear after a day; flagged ones are kept for support. Events record categories and timing only, never vault contents or raw errors.</p></div>
-        <div class="diagnostic-actions"><button type="button" class="secondary-button settings-manage" on:click={onExportDiagnostics} disabled={diagnosticWorking || diagnosticEventCount === 0}>Export</button><button type="button" class="text-button" on:click={onClearDiagnostics} disabled={diagnosticWorking || diagnosticEventCount === 0}>Clear</button></div>
+        <div class="diagnostic-actions"><button type="button" class="secondary-button settings-manage" on:click={() => (reviewing = true)} disabled={diagnosticWorking || (diagnosticEventCount === 0 && !$lateResult)}>Review and send</button><button type="button" class="text-button" on:click={onExportDiagnostics} disabled={diagnosticWorking || diagnosticEventCount === 0}>Export</button><button type="button" class="text-button" on:click={onClearDiagnostics} disabled={diagnosticWorking || diagnosticEventCount === 0}>Clear</button></div>
         {#if diagnosticStatus.recent.length > 0}
           <details class="diagnostics-detail">
             <summary><Icon name="chevron-right" size={14} />Recent activity</summary>
@@ -73,3 +77,16 @@
     </div>
   </section>
 </div>
+
+{#if reviewing}
+  <DiagnosticsReportModal onClose={() => (reviewing = false)} />
+{/if}
+
+<style>
+  article.settings-row-expandable .setting-copy {
+    flex: 1 1 240px;
+  }
+  .diagnostic-actions {
+    flex-wrap: wrap;
+  }
+</style>

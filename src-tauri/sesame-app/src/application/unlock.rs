@@ -323,7 +323,17 @@ const REMOVE_PIN_LOCKED: &str = "Unlock your vault before removing the PIN.";
 pub const PIN_REMOVAL_WAITS_FOR_KIT_REQUEST: &str =
     "Finish or cancel the new recovery kit request before removing the PIN, because removing it changes the vault key.";
 
-fn sync_set_up(effects: &dyn DesktopEffects) -> bool {
+pub(super) fn vault_key_choice(
+    effects: &dyn DesktopEffects,
+) -> crate::vault::storage::VaultKeyChoice {
+    if sync_set_up(effects) {
+        crate::vault::storage::VaultKeyChoice::Keep
+    } else {
+        crate::vault::storage::VaultKeyChoice::Replace
+    }
+}
+
+pub(super) fn sync_set_up(effects: &dyn DesktopEffects) -> bool {
     effects
         .sync_store()
         .is_none_or(|store| store.state_path().exists() || store.identity_path().exists())
@@ -580,11 +590,58 @@ pub fn retire_unlock_methods_after_key_rotation(state: &VaultState, effects: &dy
     state.advance_session_epoch();
 }
 
+pub const STAGED_KIT_NEEDS_SYNC: &str =
+    "Sync is off on this device, so there is no vault key change to do with the password change.";
+
 pub fn change_master_password_in_state(
     state: &VaultState,
     presence: &ReleasePresence,
     effects: &dyn DesktopEffects,
     request: ChangeMasterPasswordRequest,
+) -> VaultResult<ChangeMasterPasswordResult> {
+    change_master_password_with(
+        state,
+        presence,
+        effects,
+        request,
+        vault_key_choice(effects),
+        None,
+    )
+}
+
+pub fn change_master_password_before_a_key_change_in_state(
+    state: &VaultState,
+    presence: &ReleasePresence,
+    effects: &dyn DesktopEffects,
+    prepared: &crate::sync::key_change::PreparedKeyChange,
+    request: ChangeMasterPasswordRequest,
+    shown_kit: &str,
+) -> VaultResult<ChangeMasterPasswordResult> {
+    let choice = vault_key_choice(effects);
+    if choice != crate::vault::storage::VaultKeyChoice::Keep {
+        return Err(STAGED_KIT_NEEDS_SYNC.to_string());
+    }
+    let kit = prepared.staged_kit_shown(shown_kit, std::time::Instant::now())?;
+    change_master_password_with(
+        state,
+        presence,
+        effects,
+        request,
+        choice,
+        Some((prepared, kit)),
+    )
+}
+
+fn change_master_password_with(
+    state: &VaultState,
+    presence: &ReleasePresence,
+    effects: &dyn DesktopEffects,
+    request: ChangeMasterPasswordRequest,
+    choice: crate::vault::storage::VaultKeyChoice,
+    staged_kit: Option<(
+        &crate::sync::key_change::PreparedKeyChange,
+        Zeroizing<String>,
+    )>,
 ) -> VaultResult<ChangeMasterPasswordResult> {
     const LOCKED: &str = "Unlock your vault before changing its master password.";
     let current_password = request.current_password.map(Zeroizing::new);
@@ -617,7 +674,10 @@ pub fn change_master_password_in_state(
         }
     }
     drop(checking);
-    let wraps = NewKeyWraps::derive(&new_password)?;
+    let wraps = match &staged_kit {
+        Some((_, kit)) => NewKeyWraps::keeping(&new_password, kit)?,
+        None => NewKeyWraps::derive(&new_password)?,
+    };
     drop(new_password);
     state.pause_for_test("passwordChangeDerived");
     let mut session = state
@@ -625,13 +685,23 @@ pub fn change_master_password_in_state(
         .lock()
         .map_err(|_| "Sesame could not read the unlocked vault session.".to_string())?;
     let session = session.as_mut().ok_or(LOCKED)?;
-    let rotation = commit_master_password_rotation(session, &proofs, &wraps)?;
+    if choice != vault_key_choice(effects) {
+        return Err(VAULT_CHANGED_DURING_CHECK.into());
+    }
+    if let Some((prepared, kit)) = &staged_kit {
+        if !prepared.still_shows(kit) {
+            return Err(crate::sync::key_change::KIT_REPLACED.into());
+        }
+    }
+    drop(staged_kit);
+    let rotation = commit_master_password_rotation(session, &proofs, &wraps, choice)?;
     retire_unlock_methods_after_key_rotation(state, effects);
     crate::application::release_record::open_release_record(state, session);
     effects.report_key_page_fallback(session);
     Ok(ChangeMasterPasswordResult {
         recovery_kit: rotation.recovery_kit,
         backups_remaining: rotation.backups_remaining,
+        key_changed: rotation.key_changed,
     })
 }
 

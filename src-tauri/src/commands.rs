@@ -37,6 +37,7 @@ pub(crate) mod updater;
 mod wifi;
 
 pub(crate) use crate::adapters::network::account_api::*;
+pub(crate) use crate::adapters::network::service_account::*;
 pub(crate) use crate::adapters::platform::autotype::*;
 pub use backups::*;
 pub use breach_scan::*;

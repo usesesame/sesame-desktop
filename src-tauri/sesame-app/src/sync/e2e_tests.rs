@@ -263,7 +263,8 @@ fn the_rust_client_and_engine_round_trip_against_the_real_service() {
         observed_at,
     )
     .expect("the real service's checkpoint agrees with the laptop");
-    assert_eq!(confirmed, Some(observed_at));
+    assert_eq!(confirmed.confirmed_at, Some(observed_at));
+    assert_eq!(confirmed.invalid_records, 0);
     let frozen = super::engine::check_peer_checkpoints(
         &update.list,
         Some(&first),

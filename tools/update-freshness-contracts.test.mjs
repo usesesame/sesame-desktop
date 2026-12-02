@@ -63,13 +63,19 @@ test('the scheduled job holds the key only in its environment, pins its actions 
   assert.doesNotMatch(workflow, /gh release create/, 'the job never creates a tag, which the tag ruleset reserves')
 })
 
-test('the Windows build forwards the freshness settings and the app treats a missing one as off', () => {
+test('the Windows build forwards the freshness settings and refuses to build without them', () => {
   const release = read('.github', 'workflows', 'release-early-access.yml')
   assert.match(release, /SESAME_UPDATE_FRESHNESS_URL: https:\/\/github\.com\/\$\{\{ github\.repository \}\}\/releases\/download\/freshness\/freshness\.json/)
   assert.match(release, /SESAME_UPDATE_FRESHNESS_PUBLIC_KEY: \$\{\{ vars\.SESAME_UPDATE_FRESHNESS_PUBLIC_KEY \}\}/)
   assert.match(release, /SESAME_UPDATE_FRESHNESS_KEY_ID: \$\{\{ vars\.SESAME_UPDATE_FRESHNESS_KEY_ID \}\}/)
   const required = release.match(/\$required = ([^\n]*)/)?.[1] ?? ''
-  assert.doesNotMatch(required, /FRESHNESS/, 'a build without the key still ships, with the check off')
+  for (const name of ['SESAME_UPDATE_FRESHNESS_URL', 'SESAME_UPDATE_FRESHNESS_PUBLIC_KEY', 'SESAME_UPDATE_FRESHNESS_KEY_ID']) {
+    assert.match(required, new RegExp(`'${name}'`), `a Windows build without ${name} does not ship`)
+  }
+  assert.ok(release.includes("$env:SESAME_UPDATE_FRESHNESS_PUBLIC_KEY -cnotmatch '^[A-Za-z0-9_-]{43}$'"), 'a malformed Windows freshness key does not ship')
+  assert.ok(release.includes("$env:SESAME_UPDATE_FRESHNESS_KEY_ID -cnotmatch '^[A-Za-z0-9._-]{1,64}$'"), 'a malformed Windows freshness key id does not ship')
+  const linux = read('.github', 'workflows', 'release-linux-early-access.yml')
+  assert.ok(linux.includes('=~ ^[A-Za-z0-9_-]{43}$ ]]'), 'the Linux build checks the same key shape')
   const build = read('src-tauri', 'build.rs')
   for (const name of ['SESAME_UPDATE_FRESHNESS_URL', 'SESAME_UPDATE_FRESHNESS_PUBLIC_KEY', 'SESAME_UPDATE_FRESHNESS_KEY_ID']) {
     assert.match(build, new RegExp(`rerun-if-env-changed=${name}`))
@@ -85,3 +91,12 @@ test('the freshness code only informs and never installs or lowers a floor', () 
   const fn = updater.match(/pub async fn check_desktop_update[\s\S]*?\n}\n/)?.[0] ?? ''
   assert.match(fn, /update_freshness::current/)
 })
+
+test('one update check at a time reads and writes what Sesame knows', () => {
+  const freshness = read('src-tauri', 'src', 'adapters', 'network', 'update_freshness.rs')
+  const lock = freshness.indexOf('let _one_check_at_a_time = CHECK_LOCK')
+  assert.ok(lock > 0, 'the check takes a process-wide lock')
+  assert.ok(lock < freshness.indexOf('let stored = read_knowledge(&data_dir);'), 'the lock is held before the stored file is read')
+  assert.ok(lock < freshness.indexOf('fetch_manifest(endpoint)'), 'the lock is held before the statement is fetched')
+})
+
