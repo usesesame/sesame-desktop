@@ -301,7 +301,7 @@ pub struct IdentityFillFields {
     pub country: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize, Default, Zeroize)]
+#[derive(Serialize, Deserialize, Default, Zeroize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CardFillFields {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -314,6 +314,20 @@ pub struct CardFillFields {
     pub expiry_year: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub security_code: Option<String>,
+}
+
+impl std::fmt::Debug for CardFillFields {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let shown = |value: &Option<String>| value.as_ref().map(|_| "<withheld>");
+        formatter
+            .debug_struct("CardFillFields")
+            .field("cardholder_name", &shown(&self.cardholder_name))
+            .field("number", &shown(&self.number))
+            .field("expiry_month", &shown(&self.expiry_month))
+            .field("expiry_year", &shown(&self.expiry_year))
+            .field("security_code", &shown(&self.security_code))
+            .finish()
+    }
 }
 
 impl CardFillFields {
@@ -1317,6 +1331,22 @@ fn valid_error_message(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn printed_card_fields_withhold_every_value() {
+        let fields = CardFillFields {
+            cardholder_name: Some("Fictional Person".into()),
+            number: Some("4111111111111111".into()),
+            expiry_month: Some("12".into()),
+            expiry_year: Some("2030".into()),
+            security_code: Some("737".into()),
+        };
+        let printed = format!("{fields:?}");
+        for value in ["Fictional Person", "4111111111111111", "2030", "737"] {
+            assert!(!printed.contains(value), "{value}");
+        }
+        assert!(format!("{:?}", CardFillFields::default()).contains("number: None"));
+    }
 
     fn request(version: u8, message_type: &str) -> BrowserRequest {
         BrowserRequest {

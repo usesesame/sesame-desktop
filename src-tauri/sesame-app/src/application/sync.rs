@@ -26,8 +26,10 @@ use crate::vault::{UnlockedVault, VaultResult, VaultState, RECOVERY_WRAP_AAD};
 pub const KEY_CHANGE_PENDING: &str =
     "This device has not finished changing the vault key. Open Sync and finish it before syncing.";
 
-pub const NOT_ACTIVATED: &str =
-    "This device has not taken the new vault key yet. Open Sync and take it.";
+pub use crate::sync::failure::{
+    present, too_large_message, SyncFailure, BUSY_PREFIX, NOT_ACTIVATED, TOO_LARGE_PREFIX,
+};
+pub use sesame_sync::wire::STORAGE_FULL;
 
 pub struct SyncStore {
     data_dir: PathBuf,
@@ -138,30 +140,7 @@ impl SyncStore {
     }
 }
 
-pub const BUSY_PREFIX: &str = "sync_busy:";
-pub const TOO_LARGE_PREFIX: &str = "sync_too_large:";
 pub const SEAL_OVERHEAD_BYTES: u64 = 16;
-
-pub const STORAGE_FULL: &str =
-    "The Sync server has no more space for this vault. Remove large attachments to make it smaller, then try again.";
-
-pub fn too_large_message(vault_bytes: u64, limit_bytes: u64) -> String {
-    format!("{TOO_LARGE_PREFIX}{vault_bytes}:{limit_bytes}:This vault is too large to sync. Remove large attachments to make it smaller, then try again.")
-}
-
-pub fn present(error: SyncError) -> String {
-    let text = error.to_string();
-    match error {
-        SyncError::NotEntitled => format!("sync_not_entitled:{text}"),
-        SyncError::Conflict => "sync_conflict:0".to_string(),
-        SyncError::Busy { retry_after_secs } | SyncError::RateLimited { retry_after_secs } => {
-            format!("{BUSY_PREFIX}{retry_after_secs}:{text}")
-        }
-        SyncError::TooLarge => too_large_message(0, crate::sync::canonical::MAX_CIPHERTEXT_BYTES),
-        SyncError::StorageFull => STORAGE_FULL.to_string(),
-        _ => text,
-    }
-}
 
 pub fn sync_size_of(vault: &UnlockedVault) -> Result<u64, String> {
     let payload = vault.open_payload()?;
@@ -171,10 +150,10 @@ pub fn sync_size_of(vault: &UnlockedVault) -> Result<u64, String> {
         .saturating_add(SEAL_OVERHEAD_BYTES))
 }
 
-pub fn require_sync_size(vault_bytes: u64) -> Result<(), String> {
+pub fn require_sync_size(vault_bytes: u64) -> Result<(), SyncFailure> {
     let limit = crate::sync::canonical::MAX_CIPHERTEXT_BYTES;
     if vault_bytes > limit {
-        return Err(too_large_message(vault_bytes, limit));
+        return Err(SyncFailure::too_large(vault_bytes, limit));
     }
     Ok(())
 }
@@ -204,12 +183,12 @@ pub fn unix_now() -> u64 {
         .map_or(0, |elapsed| elapsed.as_secs())
 }
 
-pub fn require_activated(refreshed: &Refreshed) -> Result<(), String> {
+pub fn require_activated(refreshed: &Refreshed) -> Result<(), SyncFailure> {
     if refreshed.server.device_state != "approved" {
-        return Err("This device is not approved to sync.".into());
+        return Err(SyncFailure::not_approved());
     }
     if refreshed.server.activated_epoch != refreshed.server.vault_epoch {
-        return Err(NOT_ACTIVATED.into());
+        return Err(SyncFailure::not_activated());
     }
     Ok(())
 }
@@ -445,7 +424,7 @@ async fn history_for_peers(
     update: &VerifiedUpdate,
     own_device_id: &str,
     checkpoints: &[ServedCheckpoint],
-) -> Result<(Vec<Header>, bool), String> {
+) -> Result<(Vec<Header>, bool), SyncFailure> {
     let Some(oldest) = oldest_revision_to_compare(update.head.as_ref(), own_device_id, checkpoints)
     else {
         return Ok((Vec::new(), false));
@@ -454,20 +433,23 @@ async fn history_for_peers(
         return Ok(peer_history_outcome(None, update.head.as_ref()));
     };
     let plain: Vec<Header> = served.into_iter().map(|item| item.header).collect();
-    verify_header_chain(&update.list, None, &plain).map_err(present_proof)?;
+    verify_header_chain(&update.list, None, &plain).map_err(SyncFailure::from_proof)?;
     Ok(peer_history_outcome(Some(plain), update.head.as_ref()))
 }
 
-pub async fn refresh(client: &SyncClient, state: &SyncState) -> Result<Refreshed, String> {
+pub async fn refresh(client: &SyncClient, state: &SyncState) -> Result<Refreshed, SyncFailure> {
     let peer_checkpoints = client.checkpoints().await.ok();
     let mut peer_checks_skipped = peer_checkpoints.is_none();
-    let server = client.state().await.map_err(present)?;
+    let server = client.state().await?;
     if server.vault_id != state.vault_id {
-        return Err("This device is set up for a different synced vault.".into());
+        return Err(SyncFailure::local(
+            "This device is set up for a different synced vault.",
+        ));
     }
     let known = u64::try_from(state.entries.len())
-        .map_err(|_| "The stored device list is too long.".to_string())?;
-    let entries_after = client.device_list(known).await.map_err(present)?;
+        .map_err(|_| "The stored device list is too long.".to_string())
+        .map_err(SyncFailure::local)?;
+    let entries_after = client.device_list(known).await?;
     let after = match &state.head {
         Some(head) => head.revision.saturating_sub(1),
         None => server.current_revision.saturating_sub(1),
@@ -475,7 +457,7 @@ pub async fn refresh(client: &SyncClient, state: &SyncState) -> Result<Refreshed
     let headers = if server.current_revision == 0 {
         Vec::new()
     } else {
-        client.headers(after).await.map_err(present)?
+        client.headers(after).await?
     };
     let update = verify_server_view(
         state,
@@ -486,7 +468,7 @@ pub async fn refresh(client: &SyncClient, state: &SyncState) -> Result<Refreshed
             latest_revision: server.current_revision,
         },
     )
-    .map_err(present_proof)?;
+    .map_err(SyncFailure::from_proof)?;
     let confirmed_at = match peer_checkpoints {
         Some(checkpoints) if !checkpoints.is_empty() => {
             let (history, history_missing) =
@@ -502,7 +484,7 @@ pub async fn refresh(client: &SyncClient, state: &SyncState) -> Result<Refreshed
                 },
                 unix_now(),
             )
-            .map_err(present_proof)?
+            .map_err(SyncFailure::from_proof)?
         }
         _ => None,
     };
@@ -731,11 +713,12 @@ pub async fn sync_status_in_state(
             }
             (refreshed.update.list, next)
         }
-        Err(message) => {
+        Err(SyncFailure::Fork(message)) => {
             let list = local.list().map_err(present_proof)?;
-            view.alarm = Some(message.trim_start_matches("sync_fork:").to_string());
+            view.alarm = Some(message);
             (list, local.clone())
         }
+        Err(other) => return Err(other.into()),
     };
     let remembered = state.remembered_names();
     let names = {
@@ -820,7 +803,7 @@ pub async fn create_vault_in_state(
     client
         .create_vault(&identity, &entry)
         .await
-        .map_err(present)?;
+        .map_err(crate::sync::failure::present_for_create)?;
     let mut state = SyncState::new(&vault_id, &identity.device_id);
     state.entries = vec![entry];
     state.activated_epoch = 1;
@@ -941,6 +924,8 @@ pub struct SyncCoordinatorView {
     pub last_success_revision: i64,
     pub consecutive_failures: u32,
     pub downloads_applied: u32,
+    pub trouble: String,
+    pub reason: String,
 }
 
 pub fn coordinator_view(status: &crate::sync::coordinator::Status) -> SyncCoordinatorView {
@@ -968,6 +953,7 @@ pub fn coordinator_view(status: &crate::sync::coordinator::Status) -> SyncCoordi
         Phase::Paused => ("paused", "locked", 0),
         Phase::Halted(Halt::Revoked) => ("halted", "revoked", 0),
         Phase::Halted(Halt::NotEntitled) => ("halted", "not_entitled", 0),
+        Phase::Halted(Halt::PaymentDue) => ("halted", "payment_due", 0),
         Phase::Halted(Halt::Incompatible) => ("halted", "incompatible", 0),
         Phase::Halted(Halt::FloorDamaged) => ("halted", "floor_damaged", 0),
         Phase::Halted(Halt::Fork) => ("halted", "fork", 0),
@@ -976,6 +962,23 @@ pub fn coordinator_view(status: &crate::sync::coordinator::Status) -> SyncCoordi
             ("halted", "conflict", *server_revision)
         }
         Phase::Halted(Halt::NeedsNewKey) => ("halted", "needs_new_key", 0),
+        Phase::Halted(Halt::SyncOff { .. }) => ("halted", "sync_off", 0),
+        Phase::Halted(Halt::AccountSuspended { .. }) => ("halted", "account_suspended", 0),
+        Phase::Halted(Halt::StorageFull) => ("halted", "storage_full", 0),
+        Phase::Halted(Halt::ServerFull { .. }) => ("halted", "server_full", 0),
+        Phase::Halted(Halt::NewerVault) => ("halted", "newer_vault", 0),
+        Phase::Halted(Halt::ServerKeyChanged) => ("halted", "server_key_changed", 0),
+        Phase::Halted(Halt::ServerOutdated { .. }) => ("halted", "server_outdated", 0),
+        Phase::Halted(Halt::NotLinked) => ("halted", "not_linked", 0),
+    };
+    let trouble = match (&status.phase, status.trouble) {
+        (Phase::Retrying { .. } | Phase::GaveUp, Some(trouble)) => Some(trouble),
+        _ => None,
+    };
+    let reason = match (&status.phase, trouble) {
+        (Phase::Halted(halt), _) => crate::sync::failure::halt_reason(halt).unwrap_or_default(),
+        (_, Some(trouble)) => crate::sync::failure::trouble_reason(trouble),
+        _ => String::new(),
     };
     SyncCoordinatorView {
         phase: phase.to_string(),
@@ -988,6 +991,11 @@ pub fn coordinator_view(status: &crate::sync::coordinator::Status) -> SyncCoordi
         last_success_revision: status.last_success_revision.unwrap_or(0),
         consecutive_failures: status.consecutive_failures,
         downloads_applied: status.downloads_applied,
+        trouble: trouble
+            .map(crate::sync::failure::trouble_name)
+            .unwrap_or_default()
+            .to_string(),
+        reason,
     }
 }
 

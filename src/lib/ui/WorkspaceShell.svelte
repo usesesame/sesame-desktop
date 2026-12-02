@@ -13,6 +13,10 @@
   export let errorMessage = ''
   export let onNavigate: (view: View) => void
   export let onLock: () => void
+  export let updateFooter = ''
+  export let updateAttention = false
+  export let onOpenAbout: () => void = () => {}
+  export let attentionViews: View[] = []
   export let onDismissNotice: () => void
   export let onHoldNotice: () => void = () => {}
   export let onResumeNotice: () => void = () => {}
@@ -95,7 +99,7 @@
 <svelte:window on:keydown={handleShortcut} />
 
 <main class="app-shell">
-  <Sidebar {navigation} activeView={$selection.activeView} {preview} {vaultLabel} autoLockMinutes={$settings.autoLockMinutes} {onNavigate} {onLock} />
+  <Sidebar {navigation} activeView={$selection.activeView} {preview} {vaultLabel} autoLockMinutes={$settings.autoLockMinutes} {onNavigate} {onLock} {updateFooter} {updateAttention} {onOpenAbout} {attentionViews} />
 
   <section class="workspace" class:vault-workspace={$selection.activeView === 'vault'} class:cleanup-workspace={$selection.activeView === 'security' && duplicateReviewOpen} aria-labelledby="workspace-heading">
     <h1 id="workspace-heading" class="sr-only">{title}</h1>

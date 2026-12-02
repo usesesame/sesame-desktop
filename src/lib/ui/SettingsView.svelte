@@ -3,11 +3,14 @@
   import { tick } from 'svelte'
   import Icon from '../Icon.svelte'
   import { SETTINGS_TABS, type SettingsTabId } from '../settings-tabs'
-  import type { BrowserIntegrationStatus, DesktopUpdateProgress, DesktopUpdateStatus, DiagnosticStatus, RecoveryReplacementStatus, ServerInspection, ServiceConnectionStatus, Theme } from '../types'
+  import { summarizeUpdates, type UpdateSummary } from '../update-freshness-text'
+  import type { BrowserIntegrationStatus, DesktopUpdateProgress, DiagnosticStatus, RecoveryReplacementStatus, ServerInspection, ServiceAccount, ServiceConnectionStatus, Theme } from '../types'
   import GeneralSettings from './GeneralSettings.svelte'
   import SecuritySettings from './SecuritySettings.svelte'
   import BrowserSettings from './BrowserSettings.svelte'
   import SyncSettings from './SyncSettings.svelte'
+  import AccountSettings from './AccountSettings.svelte'
+  import AboutSettings from './AboutSettings.svelte'
   import ExtrasSettings from './ExtrasSettings.svelte'
   import DataSettings from './DataSettings.svelte'
   import PasswordPresenceModal from './PasswordPresenceModal.svelte'
@@ -84,11 +87,16 @@
   export let onDisconnectService: () => void
   export let onRefreshService: () => void
   export let serviceConnectionAvailable = true
-  export let desktopUpdate: DesktopUpdateStatus = { available: false }
   export let updateWorking = false
   export let updateProgress: DesktopUpdateProgress | null = null
   export let onCheckForUpdate: () => void
   export let onInstallUpdate: () => void
+  export let updateChecksEnabled = true
+  export let onSetUpdateChecks: (enabled: boolean) => void = () => {}
+  export let updateSummary: UpdateSummary = summarizeUpdates({ status: null, enabled: true, selfUpdates: false, installed: '' })
+  export let attention: SettingsTabId[] = []
+  export let serviceAccount: ServiceAccount | null = null
+  export let onOpenAccountPage: (page: 'account' | 'billing' | 'releases' | 'source') => void = () => {}
   export let browserIntegration: BrowserIntegrationStatus | null = null
   export let browserIntegrationWorking = false
   export let onRefreshBrowserIntegration: () => void
@@ -97,29 +105,6 @@
   const tabs = SETTINGS_TABS
   export let tab: SettingsTabId = 'general'
   const tabButtons: HTMLButtonElement[] = []
-  let tabList: HTMLDivElement
-  let moreBefore = false
-  let moreAfter = false
-
-  $: void revealTab(tab)
-
-  async function revealTab(id: SettingsTabId) {
-    await tick()
-    const button = tabButtons[tabs.findIndex((item) => item.id === id)]
-    if (!tabList || !button) return
-    const margin = parseFloat(getComputedStyle(tabList).scrollPaddingInlineStart) || 0
-    const start = button.offsetLeft - margin
-    const end = button.offsetLeft + button.offsetWidth + margin
-    if (start < tabList.scrollLeft) tabList.scrollLeft = Math.max(0, start)
-    else if (end > tabList.scrollLeft + tabList.clientWidth) tabList.scrollLeft = end - tabList.clientWidth
-    measureTabOverflow()
-  }
-
-  function measureTabOverflow() {
-    if (!tabList) return
-    moreBefore = tabList.scrollLeft > 1
-    moreAfter = tabList.scrollLeft + tabList.clientWidth < tabList.scrollWidth - 1
-  }
 
   async function handleTabKeydown(event: KeyboardEvent, index: number) {
     let nextIndex: number | null = null
@@ -136,12 +121,12 @@
   }
 </script>
 
-<svelte:window on:resize={() => void revealTab(tab)} />
-
 <section class="settings-view">
   <ViewHeader title="Settings" />
-  <div bind:this={tabList} class="settings-tabs" class:more-before={moreBefore} class:more-after={moreAfter} role="tablist" aria-label="Settings sections" use:slidingSelection on:scroll={measureTabOverflow}>
+  <div class="settings-layout">
+  <div class="settings-sections" role="tablist" aria-label="Settings sections" aria-orientation="vertical" use:slidingSelection>
     {#each tabs as item, index (item.id)}
+      {#if item.id === 'about'}<hr aria-hidden="true" />{/if}
       <button
         bind:this={tabButtons[index]}
         id={`settings-tab-${item.id}`}
@@ -154,7 +139,7 @@
         on:click={() => (tab = item.id)}
         on:keydown={(event) => handleTabKeydown(event, index)}
       >
-        <Icon name={item.icon} size={15} strokeWidth={1.9} />{item.label}
+        <Icon name={item.icon} size={16} strokeWidth={1.9} />{item.label}{#if attention.includes(item.id)}<span class="settings-section-attention" aria-hidden="true"></span><span class="sr-only">, needs attention</span>{/if}
       </button>
     {/each}
   </div>
@@ -182,11 +167,6 @@
         {quickAccessShortcut}
         {quickAccessShortcutWorking}
         {onUpdateQuickAccessShortcut}
-        {desktopUpdate}
-        {updateWorking}
-        {updateProgress}
-        {onCheckForUpdate}
-        {onInstallUpdate}
       />
     {:else if tab === 'security'}
       <SecuritySettings
@@ -221,6 +201,19 @@
         {onRefreshBrowserIntegration}
         {onRepairBrowserIntegration}
       />
+    {:else if tab === 'account'}
+      <AccountSettings
+        {serviceAccount}
+        {onOpenAccountPage}
+        {serviceConnection}
+        {serviceWorking}
+        {serviceConnectionAvailable}
+        {onLinkService}
+        {onInspectServer}
+        {onConnectServer}
+        {onDisconnectService}
+        {onRefreshService}
+      />
     {:else if tab === 'sync'}
       <SyncSettings
         {serviceConnection}
@@ -244,8 +237,20 @@
         {onExportDiagnostics}
         {onClearDiagnostics}
       />
+    {:else if tab === 'about'}
+      <AboutSettings
+        summary={updateSummary}
+        {updateChecksEnabled}
+        {updateWorking}
+        {updateProgress}
+        {onCheckForUpdate}
+        {onInstallUpdate}
+        {onSetUpdateChecks}
+        onOpenPage={onOpenAccountPage}
+      />
     {/if}
     {/key}
+  </div>
   </div>
 </section>
 

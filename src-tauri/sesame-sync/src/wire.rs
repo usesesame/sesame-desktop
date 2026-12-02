@@ -50,37 +50,78 @@ pub fn pairing_cancel_path(device_id: &str) -> String {
     format!("{PATH_PAIRINGS}/{device_id}")
 }
 
-pub const SYNC_TURNED_OFF: &str = "Sesame Sync is turned off on this server, so this device cannot sync. Your vault on this device still works. Ask whoever runs the server to turn Sync on.";
-pub const SYNC_NOT_AVAILABLE: &str = "Sesame Sync is not available.";
-pub const LINK_ENDED: &str = "This desktop is no longer linked to your Sesame account. Link it again in Settings with a new one-time code. If Sync still does not resume, turn Sync off on this device and join again with a code from another device.";
+pub const SYNC_TURNED_OFF: &str = "Sesame Sync is turned off on this server, so this device cannot sync. Your vault on this device still works. If you run the server, turn Sync on in the server console. Otherwise ask whoever runs it to turn Sync on.";
+pub const SYNC_NOT_OPEN: &str = "Sesame Sync is not open for this account yet, or Sesame has switched it off for now. Your vault on this device still works, and Sesame checks again when you choose Sync now.";
+pub const LINK_ENDED: &str = "Sesame Sync no longer accepts this desktop's link. If your account still exists, link this desktop again in Settings, under Sync, with a new one-time code. If you deleted the account, turn Sync off on this device. Your vault on this device still works.";
+pub const STORAGE_FULL: &str = "The Sync server has no more space for this vault. Remove large attachments to make it smaller, then try again.";
+pub const SERVER_FULL_HOSTED: &str = "The Sesame Sync server cannot store new data right now. Your vault on this device still works, and Sesame checks again when you choose Sync now.";
+pub const SERVER_FULL_CUSTOM: &str = "This Sync server cannot store new data because its disk is full. Your vault on this device still works. If you run the server, free some space on it, then choose Sync now.";
+pub const SERVER_CLOCK: &str = "This computer's clock and the Sync server's clock disagree, so Sesame could not check the server. Check the date and time on this computer.";
+pub const SERVER_IDENTITY: &str = "Sesame could not confirm that this is the Sync server this device was linked to, so it sent nothing. Check the server address, or ask whoever runs the server.";
+pub const SERVER_OUTDATED_HOSTED: &str = "Sesame needs to update the Sync service before this version of Sesame can use it. Your vault on this device still works. Try again later.";
+pub const SERVER_OUTDATED_CUSTOM: &str = "This Sync server is older than this version of Sesame supports. Your vault on this device still works. If you run the server, update it, then choose Sync now. Otherwise ask whoever runs it.";
+pub const PAYMENT_DUE: &str = "Sesame Sync is paused because the last payment for your plan did not go through. Update your payment method on the Sync plan page of your Sesame account. This device can still download the synced vault, but it cannot upload changes or add a device until the payment goes through.";
+pub const PAYMENT_DUE_JOIN: &str = "This device cannot join the synced vault because the last payment for your Sesame Sync plan did not go through. Update your payment method on the Sync plan page of your Sesame account, then try again.";
+pub const PAYMENT_DUE_CREATE: &str = "Sesame cannot turn Sync on because the last payment for your Sesame Sync plan did not go through. Update your payment method on the Sync plan page of your Sesame account, then try again.";
+pub const SUSPENDED_HOSTED: &str = "Your Sesame account is suspended, so Sync is paused. Your vault on this device still works. Contact Sesame support to restore the account.";
+pub const SUSPENDED_CUSTOM: &str = "Your account on this Sync server is suspended, so Sync is paused. Your vault on this device still works. Ask whoever runs the server to restore the account.";
+pub const UNREACHABLE: &str = "Sesame could not reach the Sync server. Check this computer's connection, and if you run the server, check that it is running.";
+pub const NO_ANSWER: &str = "The Sync server did not answer, so it may have taken this change. Sesame checks on the next sync.";
+pub const CERTIFICATE_UNTRUSTED: &str = "Sesame could not verify the Sync server's certificate, so it sent nothing. Check the date and time on this computer. If you run the server yourself, check its certificate.";
+pub const SERVER_ERROR: &str =
+    "The Sync server ran into a problem and could not finish the request. Try again in a few minutes.";
+pub const UNRECOGNIZED: &str = "The Sync server gave an answer this version of Sesame does not understand. Check for a Sesame update, then try again.";
+pub const SIGNATURE_REFUSED: &str = "The service did not accept this device's signature. Check that the date and time on this computer are correct.";
 pub const BUSY_DEFAULT_SECS: u64 = 5;
 pub const RATE_LIMITED_DEFAULT_SECS: u64 = 30;
 pub const RETRY_AFTER_MIN_SECS: u64 = 1;
 pub const RETRY_AFTER_MAX_SECS: u64 = 300;
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyncError {
-    Unavailable(String),
+    SyncOff { hosted: bool },
     Conflict,
     NotApproved,
     NotActivated,
     NotEntitled,
+    PaymentDue,
     NotFound,
     StorageFull,
+    ServerFull { hosted: bool },
+    AccountSuspended { hosted: bool },
     TooLarge,
     Busy { retry_after_secs: u64 },
     RateLimited { retry_after_secs: u64 },
     LinkEnded,
     Unreachable,
+    NoAnswer,
+    CertificateUntrusted,
+    ServerError,
+    Unrecognized,
+    SignatureRefused,
+    Replayed,
     Rejected,
     ServerNeedsUpdate,
     Failed(String),
 }
 
+pub fn wait_phrase(seconds: u64) -> String {
+    match seconds {
+        0 | 1 => "1 second".to_string(),
+        2..=59 => format!("{seconds} seconds"),
+        _ => match seconds.div_ceil(60) {
+            1 => "1 minute".to_string(),
+            minutes => format!("{minutes} minutes"),
+        },
+    }
+}
+
 impl std::fmt::Display for SyncError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unavailable(message) | Self::Failed(message) => write!(formatter, "{message}"),
+            Self::SyncOff { hosted: true } => write!(formatter, "{SYNC_NOT_OPEN}"),
+            Self::SyncOff { hosted: false } => write!(formatter, "{SYNC_TURNED_OFF}"),
+            Self::Failed(message) => write!(formatter, "{message}"),
             Self::Conflict => write!(
                 formatter,
                 "Another device changed this vault. Review the difference before syncing."
@@ -94,22 +135,31 @@ impl std::fmt::Display for SyncError {
                 formatter,
                 "This account's subscription does not include Sesame Sync."
             ),
+            Self::PaymentDue => write!(formatter, "{PAYMENT_DUE}"),
             Self::NotFound => write!(formatter, "That Sync record does not exist."),
-            Self::StorageFull => write!(
-                formatter,
-                "This vault is too large for the space the service gives it."
-            ),
+            Self::StorageFull => write!(formatter, "{STORAGE_FULL}"),
+            Self::ServerFull { hosted: true } => write!(formatter, "{SERVER_FULL_HOSTED}"),
+            Self::ServerFull { hosted: false } => write!(formatter, "{SERVER_FULL_CUSTOM}"),
+            Self::AccountSuspended { hosted: true } => write!(formatter, "{SUSPENDED_HOSTED}"),
+            Self::AccountSuspended { hosted: false } => write!(formatter, "{SUSPENDED_CUSTOM}"),
             Self::TooLarge => write!(formatter, "This vault is too large for Sesame Sync."),
             Self::Busy { .. } => write!(
                 formatter,
                 "Sesame Sync is busy right now. Try again in a few seconds."
             ),
-            Self::RateLimited { .. } => write!(
+            Self::RateLimited { retry_after_secs } => write!(
                 formatter,
-                "This device sent Sesame Sync too many requests. Wait a minute, then try again."
+                "This device sent Sesame Sync too many requests. Wait {}, then try again.",
+                wait_phrase(*retry_after_secs)
             ),
             Self::LinkEnded => write!(formatter, "{LINK_ENDED}"),
-            Self::Unreachable => write!(formatter, "Sesame could not reach Sesame Sync."),
+            Self::Unreachable => write!(formatter, "{UNREACHABLE}"),
+            Self::NoAnswer => write!(formatter, "{NO_ANSWER}"),
+            Self::CertificateUntrusted => write!(formatter, "{CERTIFICATE_UNTRUSTED}"),
+            Self::ServerError => write!(formatter, "{SERVER_ERROR}"),
+            Self::Unrecognized => write!(formatter, "{UNRECOGNIZED}"),
+            Self::SignatureRefused => write!(formatter, "{SIGNATURE_REFUSED}"),
+            Self::Replayed => write!(formatter, "The service saw that request twice. Try again."),
             Self::Rejected => write!(formatter, "Sesame Sync could not complete that request."),
             Self::ServerNeedsUpdate => write!(formatter, "{SERVER_NEEDS_UPDATE}"),
         }
@@ -153,12 +203,7 @@ pub fn retry_after_secs(header: Option<&str>, default: u64) -> u64 {
         .clamp(RETRY_AFTER_MIN_SECS, RETRY_AFTER_MAX_SECS)
 }
 
-pub fn classify(
-    status: u16,
-    retry_after: Option<&str>,
-    body: &[u8],
-    entitlement_enforced: bool,
-) -> SyncError {
+pub fn classify(status: u16, retry_after: Option<&str>, body: &[u8], hosted: bool) -> SyncError {
     let parsed: Option<ErrorEnvelope> = serde_json::from_slice(body).ok();
     let code = parsed
         .as_ref()
@@ -166,50 +211,41 @@ pub fn classify(
         .map(|error| error.code.as_str())
         .unwrap_or_default();
     match (status, code) {
-        (503, _) => {
-            return SyncError::Busy {
-                retry_after_secs: retry_after_secs(retry_after, BUSY_DEFAULT_SECS),
-            }
-        }
-        (429, _) => {
-            return SyncError::RateLimited {
-                retry_after_secs: retry_after_secs(retry_after, RATE_LIMITED_DEFAULT_SECS),
-            }
-        }
-        (413, "sync_storage_limit_reached") => return SyncError::StorageFull,
-        (413, _) => return SyncError::TooLarge,
-        (401, code) if code != "sync_signature_invalid" => return SyncError::LinkEnded,
-        (403, "sync_unavailable") => return SyncError::Unavailable(SYNC_TURNED_OFF.into()),
-        _ => {}
-    }
-    match code {
-        "sync_unavailable" => SyncError::Unavailable(SYNC_NOT_AVAILABLE.into()),
-        "sync_not_entitled" if entitlement_enforced => SyncError::NotEntitled,
-        "sync_not_entitled" => SyncError::Unavailable(SYNC_NOT_AVAILABLE.into()),
-        "sync_not_activated" => SyncError::NotActivated,
-        "sync_forbidden" => SyncError::NotApproved,
-        "sync_vault_not_found" | "sync_not_found" => SyncError::NotFound,
-        "sync_conflict" | "sync_vault_exists" => SyncError::Conflict,
-        "sync_storage_limit_reached" => SyncError::StorageFull,
-        "sync_invalid" => SyncError::Rejected,
-        "sync_signature_invalid" => SyncError::Failed(
-            "The service did not accept this device's signature. Check that the date and time on this computer are correct."
-                .into(),
-        ),
-        "sync_replayed" => SyncError::Failed(
-            "The service saw that request twice. Try again.".into(),
-        ),
-        _ => match status {
-            403 => SyncError::Unavailable(SYNC_NOT_AVAILABLE.into()),
-            404 => SyncError::NotFound,
-            _ => SyncError::Failed("Sesame Sync could not complete that request.".into()),
+        (503, _) => SyncError::Busy {
+            retry_after_secs: retry_after_secs(retry_after, BUSY_DEFAULT_SECS),
         },
+        (429, _) => SyncError::RateLimited {
+            retry_after_secs: retry_after_secs(retry_after, RATE_LIMITED_DEFAULT_SECS),
+        },
+        (413, "sync_storage_limit_reached") => SyncError::StorageFull,
+        (413, _) => SyncError::TooLarge,
+        (507, _) => SyncError::ServerFull { hosted },
+        (423, "account_suspended") => SyncError::AccountSuspended { hosted },
+        (401, "sync_signature_invalid") => SyncError::SignatureRefused,
+        (401, _) => SyncError::LinkEnded,
+        (_, "sync_unavailable") => SyncError::SyncOff { hosted },
+        (_, "sync_not_entitled") if hosted => SyncError::NotEntitled,
+        (_, "sync_not_entitled") => SyncError::SyncOff { hosted },
+        (_, "sync_payment_due") if hosted => SyncError::PaymentDue,
+        (_, "sync_payment_due") => SyncError::SyncOff { hosted },
+        (_, "sync_not_activated") => SyncError::NotActivated,
+        (_, "sync_forbidden") => SyncError::NotApproved,
+        (_, "sync_vault_not_found" | "sync_not_found") => SyncError::NotFound,
+        (_, "sync_conflict" | "sync_vault_exists") => SyncError::Conflict,
+        (_, "sync_storage_limit_reached") => SyncError::StorageFull,
+        (_, "sync_server_full") => SyncError::ServerFull { hosted },
+        (_, "account_suspended") => SyncError::AccountSuspended { hosted },
+        (_, "sync_invalid") => SyncError::Rejected,
+        (_, "sync_signature_invalid") => SyncError::SignatureRefused,
+        (_, "sync_replayed") => SyncError::Replayed,
+        (404, _) => SyncError::NotFound,
+        (500..=599, _) => SyncError::ServerError,
+        _ => SyncError::Unrecognized,
     }
 }
 
 pub fn parse<T: DeserializeOwned>(bytes: &[u8]) -> SyncResult<T> {
-    serde_json::from_slice(bytes)
-        .map_err(|_| SyncError::Failed("Sesame could not read the Sync response.".into()))
+    serde_json::from_slice(bytes).map_err(|_| SyncError::Unrecognized)
 }
 
 pub fn encode<T: Serialize + ?Sized>(value: &T) -> SyncResult<Vec<u8>> {
@@ -396,107 +432,233 @@ mod tests {
     };
     use serde_json::json;
 
+    fn answer(status: u16, code: &str, hosted: bool) -> SyncError {
+        let body = serde_json::to_vec(&json!({"error":{"code":code}})).unwrap();
+        classify(status, Some("5"), &body, hosted)
+    }
+
     #[test]
-    fn the_complete_error_mapping_is_stable() {
+    fn every_status_and_code_maps_to_one_kind() {
         let cases = [
+            (400, "sync_invalid", SyncError::Rejected),
+            (401, "sync_signature_invalid", SyncError::SignatureRefused),
+            (401, "not_authenticated", SyncError::LinkEnded),
+            (401, "fictional_unknown_code", SyncError::LinkEnded),
+            (403, "sync_forbidden", SyncError::NotApproved),
+            (403, "sync_not_activated", SyncError::NotActivated),
+            (403, "sync_unavailable", SyncError::SyncOff { hosted: true }),
+            (400, "sync_unavailable", SyncError::SyncOff { hosted: true }),
+            (402, "sync_not_entitled", SyncError::NotEntitled),
+            (402, "sync_payment_due", SyncError::PaymentDue),
+            (404, "sync_vault_not_found", SyncError::NotFound),
+            (404, "sync_not_found", SyncError::NotFound),
+            (409, "sync_conflict", SyncError::Conflict),
+            (409, "sync_replayed", SyncError::Replayed),
+            (409, "sync_vault_exists", SyncError::Conflict),
+            (413, "sync_storage_limit_reached", SyncError::StorageFull),
+            (413, "sync_too_large", SyncError::TooLarge),
             (
-                "sync_unavailable",
-                403,
-                SyncError::Unavailable(SYNC_TURNED_OFF.into()),
+                423,
+                "account_suspended",
+                SyncError::AccountSuspended { hosted: true },
             ),
             (
-                "sync_unavailable",
-                400,
-                SyncError::Unavailable(SYNC_NOT_AVAILABLE.into()),
-            ),
-            (
-                "sync_unavailable",
-                503,
-                SyncError::Busy {
-                    retry_after_secs: 5,
-                },
-            ),
-            (
-                "rate_limit_unavailable",
-                503,
-                SyncError::Busy {
-                    retry_after_secs: 5,
-                },
-            ),
-            (
-                "too_many_attempts",
                 429,
+                "too_many_attempts",
                 SyncError::RateLimited {
                     retry_after_secs: 5,
                 },
             ),
-            ("sync_not_activated", 403, SyncError::NotActivated),
-            ("sync_forbidden", 403, SyncError::NotApproved),
-            ("sync_vault_not_found", 404, SyncError::NotFound),
-            ("sync_not_found", 404, SyncError::NotFound),
-            ("sync_conflict", 409, SyncError::Conflict),
-            ("sync_vault_exists", 409, SyncError::Conflict),
-            ("sync_storage_limit_reached", 413, SyncError::StorageFull),
-            ("sync_too_large", 413, SyncError::TooLarge),
-            ("sync_invalid", 400, SyncError::Rejected),
-            ("not_authenticated", 401, SyncError::LinkEnded),
             (
-                "sync_signature_invalid",
-                401,
-                SyncError::Failed(
-                    "The service did not accept this device's signature. Check that the date and time on this computer are correct."
-                        .into(),
-                ),
+                503,
+                "sync_unavailable",
+                SyncError::Busy {
+                    retry_after_secs: 5,
+                },
             ),
+            (
+                503,
+                "rate_limit_unavailable",
+                SyncError::Busy {
+                    retry_after_secs: 5,
+                },
+            ),
+            (
+                507,
+                "sync_server_full",
+                SyncError::ServerFull { hosted: true },
+            ),
+            (500, "fictional_unknown_code", SyncError::ServerError),
+            (502, "", SyncError::ServerError),
+            (403, "fictional_unknown_code", SyncError::Unrecognized),
+            (418, "fictional_unknown_code", SyncError::Unrecognized),
+            (423, "fictional_unknown_code", SyncError::Unrecognized),
+            (200, "fictional_unknown_code", SyncError::Unrecognized),
         ];
-        for (code, status, expected) in cases {
-            let body = serde_json::to_vec(&json!({"error":{"code":code}})).unwrap();
-            assert_eq!(
-                format!("{:?}", classify(status, Some("5"), &body, true)),
-                format!("{:?}", expected),
-                "{code} {status}"
-            );
+        for (status, code, expected) in cases {
+            assert_eq!(answer(status, code, true), expected, "{status} {code}");
+        }
+        assert_eq!(classify(400, None, b"{}", true), SyncError::Unrecognized);
+        assert_eq!(classify(404, None, b"{}", true), SyncError::NotFound);
+        assert_eq!(classify(413, None, b"not json", true), SyncError::TooLarge);
+    }
+
+    #[test]
+    fn a_custom_server_gets_its_own_kind_wherever_the_wording_differs() {
+        assert_eq!(
+            answer(403, "sync_unavailable", false),
+            SyncError::SyncOff { hosted: false }
+        );
+        assert_eq!(
+            answer(402, "sync_not_entitled", false),
+            SyncError::SyncOff { hosted: false }
+        );
+        assert_eq!(
+            answer(423, "account_suspended", false),
+            SyncError::AccountSuspended { hosted: false }
+        );
+        assert_eq!(
+            answer(507, "sync_server_full", false),
+            SyncError::ServerFull { hosted: false }
+        );
+    }
+
+    #[test]
+    fn hosted_and_custom_wording_name_who_can_turn_sync_on() {
+        let hosted = SyncError::SyncOff { hosted: true }.to_string();
+        let custom = SyncError::SyncOff { hosted: false }.to_string();
+        assert!(hosted.contains("not open for this account yet"));
+        assert!(hosted.contains("Sesame has switched it off"));
+        assert!(!hosted.contains("console"));
+        assert!(!hosted.contains("whoever runs"));
+        assert!(custom.contains("turn Sync on in the server console"));
+        assert!(SyncError::AccountSuspended { hosted: true }
+            .to_string()
+            .contains("Contact Sesame support"));
+        assert!(SyncError::AccountSuspended { hosted: false }
+            .to_string()
+            .contains("whoever runs the server"));
+        assert!(SyncError::ServerFull { hosted: false }
+            .to_string()
+            .contains("free some space"));
+    }
+
+    #[test]
+    fn an_ended_link_says_what_to_do_whether_or_not_the_account_still_exists() {
+        let text = SyncError::LinkEnded.to_string();
+        assert!(text.contains(
+            "If your account still exists, link this desktop again in Settings, under Sync"
+        ));
+        assert!(text.contains("If you deleted the account, turn Sync off on this device"));
+    }
+
+    #[test]
+    fn a_rate_limit_names_the_wait_the_server_asked_for() {
+        assert_eq!(
+            SyncError::RateLimited {
+                retry_after_secs: 45
+            }
+            .to_string(),
+            "This device sent Sesame Sync too many requests. Wait 45 seconds, then try again."
+        );
+        assert_eq!(wait_phrase(1), "1 second");
+        assert_eq!(wait_phrase(59), "59 seconds");
+        assert_eq!(wait_phrase(60), "1 minute");
+        assert_eq!(wait_phrase(61), "2 minutes");
+        assert_eq!(wait_phrase(RETRY_AFTER_MAX_SECS), "5 minutes");
+        assert!(classify(429, Some("86400"), b"{}", true)
+            .to_string()
+            .contains("Wait 5 minutes"));
+    }
+
+    #[test]
+    fn no_server_text_reaches_what_the_desktop_says() {
+        const MARKER: &str = "FICTIONAL-SERVER-MARKER-7Q";
+        let codes = [
+            "sync_invalid",
+            "sync_signature_invalid",
+            "not_authenticated",
+            "sync_forbidden",
+            "sync_not_activated",
+            "sync_unavailable",
+            "sync_not_entitled",
+            "sync_vault_not_found",
+            "sync_not_found",
+            "sync_conflict",
+            "sync_replayed",
+            "sync_vault_exists",
+            "sync_storage_limit_reached",
+            "sync_too_large",
+            "sync_server_full",
+            "account_suspended",
+            "too_many_attempts",
+            MARKER,
+        ];
+        let statuses = [
+            200, 400, 401, 402, 403, 404, 409, 413, 418, 423, 429, 500, 502, 503, 507,
+        ];
+        for hosted in [true, false] {
+            for status in statuses {
+                for code in codes {
+                    let body = serde_json::to_vec(&json!({
+                        "error": {"code": code, "message": MARKER, "detail": MARKER}
+                    }))
+                    .unwrap();
+                    let error = classify(status, Some(MARKER), &body, hosted);
+                    assert!(!error.to_string().contains(MARKER), "{status} {code}");
+                    assert!(!format!("{error:?}").contains(MARKER), "{status} {code}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_payment_that_did_not_go_through_is_named_with_what_still_works() {
+        assert_eq!(
+            classify(402, None, br#"{"error":{"code":"sync_payment_due"}}"#, true),
+            SyncError::PaymentDue
+        );
+        assert_ne!(
+            classify(
+                402,
+                None,
+                br#"{"error":{"code":"sync_payment_due"}}"#,
+                false
+            ),
+            SyncError::PaymentDue
+        );
+        let text = SyncError::PaymentDue.to_string();
+        assert_eq!(text, PAYMENT_DUE);
+        assert!(text.contains("the last payment for your plan did not go through"));
+        assert!(text.contains("Sync plan page"));
+        assert!(text.contains("can still download"));
+        assert!(text.contains("cannot upload changes or add a device"));
+        assert!(!text.contains("does not understand"));
+    }
+
+    #[test]
+    fn the_unreachable_words_fit_a_server_the_person_runs_as_well_as_sesame() {
+        assert!(!UNREACHABLE.contains("internet"));
+        assert!(UNREACHABLE.contains("the Sync server"));
+        assert!(UNREACHABLE.contains("if you run the server, check that it is running"));
+        assert!(!UNREACHABLE.contains("Sesame Sync."));
+    }
+
+    #[test]
+    fn only_an_answer_with_no_http_reply_is_called_unreachable() {
+        let reached = UNREACHABLE;
+        for status in [200, 400, 403, 418, 423, 500, 502, 507] {
+            for body in [&b"{}"[..], b"not json", br#"{"error":{"code":"x"}}"#] {
+                assert_ne!(
+                    classify(status, None, body, true).to_string(),
+                    reached,
+                    "{status}"
+                );
+            }
         }
         assert!(matches!(
-            classify(400, None, b"{}", true),
-            SyncError::Failed(_)
-        ));
-    }
-
-    #[test]
-    fn entitlement_is_enforced_only_for_the_official_service() {
-        let body = br#"{"error":{"code":"sync_not_entitled"}}"#;
-        assert!(matches!(
-            classify(402, None, body, true),
-            SyncError::NotEntitled
-        ));
-        assert!(matches!(
-            classify(402, None, body, false),
-            SyncError::Unavailable(_)
-        ));
-    }
-
-    #[test]
-    fn unknown_codes_fall_back_to_the_http_status() {
-        assert!(matches!(
-            classify(401, None, b"{}", false),
-            SyncError::LinkEnded
-        ));
-        assert!(matches!(
-            classify(403, None, b"{}", false),
-            SyncError::Unavailable(_)
-        ));
-        assert!(matches!(
-            classify(404, None, b"{}", false),
-            SyncError::NotFound
-        ));
-        assert!(matches!(
-            classify(413, None, b"not json", false),
-            SyncError::TooLarge
-        ));
-        assert!(matches!(
-            classify(500, None, b"{}", false),
-            SyncError::Failed(_)
+            parse::<StateView>(b"{"),
+            Err(SyncError::Unrecognized)
         ));
     }
 
@@ -709,14 +871,14 @@ mod tests {
     }
 
     #[test]
-    fn malformed_response_bytes_are_a_readable_failure() {
+    fn malformed_response_bytes_are_an_answer_sesame_does_not_understand() {
         assert!(matches!(
             parse::<StateView>(b"{"),
-            Err(SyncError::Failed(_))
+            Err(SyncError::Unrecognized)
         ));
         assert!(matches!(
             parse::<StateView>(b"null"),
-            Err(SyncError::Failed(_))
+            Err(SyncError::Unrecognized)
         ));
     }
 }

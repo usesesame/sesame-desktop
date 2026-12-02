@@ -78,7 +78,12 @@ on it, as CI does for releases.
 | Auto-type | Yes | No |
 | Account linking | Yes | Secret Service wallet, validation pending |
 | Signed desktop updates | Yes | No |
+| New version notice | Yes | Yes |
 | `sesame` command line tool | Yes, every request asks | Yes, DEB and RPM put it on the path |
+
+Sesame asks GitHub for the newest version when it starts, once a day, and once
+an hour after a check that could not reach it, so GitHub sees your IP address
+at those times. Settings, About Sesame turns this off.
 
 A few things on Linux need your attention:
 

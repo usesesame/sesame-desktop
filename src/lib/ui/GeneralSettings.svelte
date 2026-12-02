@@ -1,11 +1,9 @@
 <script lang="ts">
-  import { describeFreshness } from '../update-freshness-text'
   import { slidingSelection } from './sliding-selection'
   import Icon from '../Icon.svelte'
-  import { appVersion } from '../app-meta'
   import { SHORTCUTS } from '../shortcuts'
   import { platformCapabilities } from '../platform'
-  import type { DesktopUpdateProgress, DesktopUpdateStatus, Theme } from '../types'
+  import type { Theme } from '../types'
 
   export let theme: Theme = 'auto'
   export let onSetTheme: (value: Theme) => void
@@ -26,13 +24,7 @@
   export let quickAccessShortcut = 'Ctrl+Alt+S'
   export let quickAccessShortcutWorking = false
   export let onUpdateQuickAccessShortcut: (accelerator: string) => void
-  export let desktopUpdate: DesktopUpdateStatus = { available: false }
-  export let updateWorking = false
-  export let updateProgress: DesktopUpdateProgress | null = null
-  export let onCheckForUpdate: () => void
-  export let onInstallUpdate: () => void
 
-  $: freshnessNote = describeFreshness(desktopUpdate)
   let recordingShortcut = false
 
   function formatAccelerator(value: string): string {
@@ -104,7 +96,7 @@
         <div class="theme-toggle" role="group" aria-label="Theme" use:slidingSelection><button type="button" class:active={theme === 'light'} aria-pressed={theme === 'light'} aria-label="Light" title="Light" on:click={() => onSetTheme('light')}><Icon name="sun" size={15} /></button><button type="button" class:active={theme === 'auto'} aria-pressed={theme === 'auto'} aria-label="System" title="System" on:click={() => onSetTheme('auto')}><Icon name="monitor" size={15} /></button><button type="button" class:active={theme === 'dark'} aria-pressed={theme === 'dark'} aria-label="Dark" title="Dark" on:click={() => onSetTheme('dark')}><Icon name="moon" size={15} /></button></div>
       </article>
       <article>
-        <div class="setting-copy"><strong>Website icons</strong><p>Download icons only as they come into view, then reuse Sesame's local copy for up to 30 days. The first request still reveals the saved domain to that site. Sesame accepts only ICO and PNG icons, and it decodes each one itself before showing it. {websiteIconCacheLabel}</p></div>
+        <div class="setting-copy"><strong>Website icons</strong><p>Sesame fetches each site's icon once and keeps it for 30 days, so each saved site sees one request. {websiteIconCacheLabel}</p></div>
         <div class="website-icon-actions"><button type="button" class="text-button" disabled={websiteIconCacheWorking || websiteIconCacheEntryCount === 0} on:click={onClearWebsiteIconCache}>Clear cache</button><button type="button" class="switch" class:active={siteIconsEnabled} role="switch" aria-checked={siteIconsEnabled} aria-label="Website icons" disabled={siteIconsWorking} on:click={() => onSetSiteIconsEnabled(!siteIconsEnabled)}><span></span></button></div>
       </article>
     </div>
@@ -119,14 +111,6 @@
       <article>
         <div class="setting-copy"><strong>Start at sign-in</strong><p>Opens in the tray when you sign in. The vault stays locked until you unlock it.</p></div>
         <button type="button" class="switch" class:active={autostartEnabled} role="switch" aria-checked={autostartEnabled} aria-label="Start at sign-in" disabled={autostartWorking} on:click={onToggleAutostart}><span></span></button>
-      </article>
-      <article>
-        {#if $platformCapabilities.desktopUpdates}
-          <div class="setting-copy"><strong>Desktop updates</strong><p>{updateWorking && updateProgress ? `Downloading verified update${updateProgress.totalBytes ? `, ${Math.min(100, Math.round(updateProgress.downloadedBytes / updateProgress.totalBytes * 100))}% complete.` : '…'}` : desktopUpdate.available ? `Version ${desktopUpdate.version} is ready to install.${desktopUpdate.body ? ` ${desktopUpdate.body}` : ''}` : `Check the configured signed release feed. No Sesame account is required.${freshnessNote ? ` ${freshnessNote}` : ''}`}</p></div>
-          {#if desktopUpdate.available}<button type="button" class="text-button" disabled={updateWorking} on:click={onInstallUpdate}>{updateWorking ? 'Installing…' : 'Install update'}</button>{:else}<button type="button" class="text-button" disabled={updateWorking} on:click={onCheckForUpdate}>{updateWorking ? 'Checking…' : 'Check now'}</button>{/if}
-        {:else}
-          <div class="setting-copy"><strong>Desktop updates</strong><p>Sesame does not update itself on this system. You are running {$appVersion ? `version ${$appVersion}` : 'this build'}. Update it the way you installed it to get security fixes.</p></div>
-        {/if}
       </article>
     </div>
   </section>
@@ -148,7 +132,6 @@
             {#each SHORTCUTS as shortcut (shortcut.keys)}
               <div><dt>{shortcut.label}</dt><dd>{#each shortcut.keys.split(' ') as key (key)}<kbd>{key}</kbd>{/each}</dd></div>
             {/each}
-            <div><dt>Search the list</dt><dd><kbd>/</kbd></dd></div>
           </dl>
         </div>
       </article>

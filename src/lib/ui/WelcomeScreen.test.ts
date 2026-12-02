@@ -74,3 +74,22 @@ test('Windows Hello is named when the platform has it', () => {
   renderWelcome()
   expect(screen.getByText('Pick a PIN or Windows Hello for everyday unlock.')).toBeTruthy()
 })
+
+test('someone who already uses Sesame elsewhere learns to set up here and join from Settings', () => {
+  renderWelcome()
+  const line = screen.getByText(/Already use Sesame on another device\?/)
+  expect(line.textContent).toBe('Already use Sesame on another device? Set up here first, then join your synced vault in Settings, under Sync. Joining replaces the vault you create here with your synced vault and gives you a new recovery kit, and your master password stays the same.')
+  expect(screen.getAllByRole('button').map((button) => button.textContent?.trim())).toEqual(['Start setup', 'Restore from a backup'])
+})
+
+test('the lede counts the steps the screen actually lists', () => {
+  renderWelcome()
+  expect(screen.getAllByRole('listitem')).toHaveLength(2)
+  expect(document.querySelector('#welcome-description')?.textContent).toContain('Setup has two short steps')
+  cleanup()
+  platformCapabilities.set(linux({ pinUnlock: true }))
+  renderWelcome()
+  expect(screen.getAllByRole('listitem')).toHaveLength(3)
+  expect(document.querySelector('#welcome-description')?.textContent).toContain('Setup has three short steps')
+  expect(document.body.textContent).not.toContain('four short steps')
+})

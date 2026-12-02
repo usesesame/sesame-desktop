@@ -17,6 +17,7 @@
   export let isWorking = false
   export let restoreMessage = ''
   export let terminalWaiting: CliUnlockRequestEvent | null = null
+  export let updateLine = ''
   export let onUnlockWithPin: () => void
   export let onUnlockWithHello: () => void
   export let onSubmitMasterPassword: () => void
@@ -134,6 +135,7 @@
         {/if}
       </form>
     {/if}
+    {#if updateLine && status.exists}<p class="update-line" role="status">{updateLine}</p>{/if}
     {#if status.preview}
       <p class="tiny-note">Browser preview only. No vault file is created here.</p>
     {:else if !status.exists}
@@ -144,5 +146,6 @@
 
 <style>
   .terminal-waiting { display: flex; align-items: flex-start; gap: var(--space-2); margin: var(--space-4) 0 0; border-top: 1px solid var(--border-soft); padding-top: var(--space-3); color: var(--text-2); font-size: var(--type-2); line-height: 1.45; }
+  .update-line { margin: var(--space-4) 0 0; border-top: 1px solid var(--border-soft); padding-top: var(--space-3); color: var(--text-2); font-size: var(--type-2); line-height: 1.45; }
   .terminal-waiting :global(svg) { flex: none; margin-top: 1px; color: var(--text-muted); }
 </style>

@@ -11,6 +11,8 @@ use ed25519_dalek::{Signer, SigningKey};
 
 use super::server_address::fingerprint_of_public_key;
 
+const TRUNCATE_HEADER: &str = "x-fictional-truncate";
+
 #[derive(Clone, Debug)]
 pub struct Recorded {
     pub method: String,
@@ -41,6 +43,10 @@ impl Reply {
             headers: Vec::new(),
             body,
         }
+    }
+
+    pub fn truncated(status: u16, body: Vec<u8>) -> Self {
+        Self::bytes(status, body).with_header(TRUNCATE_HEADER, "1")
     }
 
     pub fn disconnect() -> Self {
@@ -183,12 +189,20 @@ fn serve(
     if reply.status == 0 {
         return;
     }
+    let truncated = reply
+        .headers
+        .iter()
+        .any(|(name, _)| name == TRUNCATE_HEADER);
+    let claimed = reply.body.len() + if truncated { 4096 } else { 0 };
     let mut response = format!(
         "HTTP/1.1 {} Test\r\nContent-Length: {}\r\nConnection: close\r\n",
-        reply.status,
-        reply.body.len()
+        reply.status, claimed
     );
-    for (name, value) in &reply.headers {
+    for (name, value) in reply
+        .headers
+        .iter()
+        .filter(|(name, _)| name != TRUNCATE_HEADER)
+    {
         response.push_str(&format!("{name}: {value}\r\n"));
     }
     response.push_str("\r\n");

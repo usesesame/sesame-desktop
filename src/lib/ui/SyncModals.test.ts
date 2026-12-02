@@ -1,10 +1,13 @@
 /* @vitest-environment jsdom */
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { platformCapabilities } from '../platform'
+import type { PlatformCapabilities } from '../types'
 import SyncConflictModal from './SyncConflictModal.svelte'
 import SyncEnableModal from './SyncEnableModal.svelte'
 import SyncJoinModal from './SyncJoinModal.svelte'
 import SyncPairingModal from './SyncPairingModal.svelte'
+import joinSource from '../../../src-tauri/sesame-app/src/application/sync_join.rs?raw'
 
 beforeEach(() => {
   const root = document.createElement('div')
@@ -185,4 +188,85 @@ test('Escape does not close the conflict screen while a choice is being applied'
   await view.rerender({ open: true, thisDevice: side(), otherDevice: side(), working: false, detailsLoaded: true, onCancel, onKeep: vi.fn() })
   await fireEvent.keyDown(window, { key: 'Escape' })
   expect(onCancel).toHaveBeenCalledOnce()
+})
+
+const desktop = (overrides: Partial<PlatformCapabilities> = {}): PlatformCapabilities => ({
+  os: 'linux',
+  pinUnlock: false,
+  biometricUnlock: false,
+  autoType: false,
+  browserIntegration: false,
+  sessionAutoLock: false,
+  systemIdle: false,
+  screenLockMonitoring: false,
+  quickAccessShortcut: false,
+  accountLinking: true,
+  desktopUpdates: false,
+  windowControls: false,
+  ...overrides,
+})
+
+test('before joining it says where the code comes from and what happens to the vault here', () => {
+  platformCapabilities.set(desktop())
+  render(SyncJoinModal, { open: true, onCancel: vi.fn(), onJoin: vi.fn() })
+  const lede = (document.querySelector('.modal-lede')?.textContent ?? '').replace(/\s+/g, ' ')
+  expect(lede).toContain('open Settings, choose Sync and then Add a device')
+  expect(lede).toContain('Joining replaces what is in Sesame on this device with the synced vault.')
+  expect(lede).toContain('Sesame first saves a copy of the current vault under Recovery copies. That copy opens with your master password and the recovery kit you have now, but Sesame cannot restore it over the synced vault.')
+  expect(lede).toContain('You keep your master password and get a new recovery kit.')
+  expect(lede).not.toContain('saved first as a recovery copy')
+  expect(lede).not.toMatch(/PIN|Windows Hello/)
+})
+
+test('joining names the everyday unlock it turns off where the platform has one', () => {
+  platformCapabilities.set(desktop({ pinUnlock: true }))
+  render(SyncJoinModal, { open: true, onCancel: vi.fn(), onJoin: vi.fn() })
+  expect(document.body.textContent?.replace(/\s+/g, ' ')).toContain('Joining turns off PIN unlock, so set your PIN again afterwards.')
+  cleanup()
+  platformCapabilities.set(desktop({ pinUnlock: true, biometricUnlock: true }))
+  render(SyncJoinModal, { open: true, onCancel: vi.fn(), onJoin: vi.fn() })
+  expect(document.body.textContent?.replace(/\s+/g, ' ')).toContain('Joining turns off PIN and Windows Hello unlock, so set them up again afterwards.')
+})
+
+test('while joining it says what the other device must do and how long the code lasts', () => {
+  render(SyncJoinModal, { open: true, working: true, onCancel: vi.fn(), onJoin: vi.fn() })
+  const wait = screen.getByRole('status').textContent ?? ''
+  expect(wait).toContain('Waiting for the other device.')
+  expect(wait).toContain('Keep Add a device open on that device until this one has joined.')
+  expect(wait).toContain('The code works once and lasts 10 minutes from when the other device showed it.')
+  expect(wait).not.toMatch(/connection|network|online|internet/i)
+})
+
+test('an expired code says so and what to do, without blaming the connection', () => {
+  const join = joinSource
+  const expired = join.match(/pub const CODE_EXPIRED: &str =\s*"([^"]+)";/)?.[1] ?? ''
+  expect(expired).toBe('The code has expired and this device was not added. On the other device, choose Add a device again to get a new code, then type it here.')
+  expect(join).toMatch(/started\.elapsed\(\) >= PAIRING_WINDOW \{\s*return Err\(CODE_EXPIRED\.into\(\)\);/)
+  render(SyncJoinModal, { open: true, error: expired, onCancel: vi.fn(), onJoin: vi.fn() })
+  expect(screen.getByRole('alert').textContent).not.toMatch(/connection|network|online|internet/i)
+})
+
+test('the pairing code stays first and the steps for the other computer follow it', () => {
+  render(SyncPairingModal, { open: true, code: 'ABCDEFGHJK', phase: 'waiting', secondsLeft: 600, onClose: vi.fn(), onRetry: vi.fn() })
+  const code = screen.getByLabelText('Pairing code')
+  const steps = screen.getByRole('list', { name: 'On the other computer' })
+  expect(code.compareDocumentPosition(steps) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect([...steps.querySelectorAll('li')].map((item) => item.textContent)).toEqual([
+    'Install Sesame and set it up.',
+    'In Settings, under Sync, link it to the same Sesame account or server as this computer.',
+    'Choose Join with a code and type this code.',
+  ])
+  expect(document.body.textContent?.replace(/\s+/g, ' ')).toContain('If the code runs out first, choose Show a new code here.')
+  expect(document.body.textContent).toMatch(/expires in 10:00/)
+})
+
+test('a code that ran out says Sesame could not confirm a device was added, not that pairing could not start', async () => {
+  const view = render(SyncPairingModal, { open: true, code: 'ABCDEFGHJK', phase: 'waiting', secondsLeft: 3, onClose: vi.fn(), onRetry: vi.fn() })
+  await view.rerender({ open: true, code: '', phase: 'idle', secondsLeft: 0, error: 'No device entered the code in time.', onClose: vi.fn(), onRetry: vi.fn() })
+  expect(screen.queryByText('Sesame could not start pairing.')).toBeNull()
+  expect(screen.getByText('Sesame could not confirm that a device was added with that code. Close this window and check the devices list before you show a new code.')).toBeTruthy()
+  expect(screen.queryByText('No device was added with that code.')).toBeNull()
+  await view.rerender({ open: true, code: '', phase: 'starting', error: '', onClose: vi.fn(), onRetry: vi.fn() })
+  await view.rerender({ open: true, code: '', phase: 'idle', error: 'Sesame could not reach the service.', onClose: vi.fn(), onRetry: vi.fn() })
+  expect(screen.getByText('Sesame could not start pairing.')).toBeTruthy()
 })

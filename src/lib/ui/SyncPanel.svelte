@@ -6,7 +6,7 @@
   import SyncJoinModal from './SyncJoinModal.svelte'
   import SyncConflictModal from './SyncConflictModal.svelte'
   import { syncController as syncPanel } from '../sync'
-  import { describeCoordinatorState, describeFloorCheck } from '../controllers/sync-controller'
+  import { FIRST_UPLOAD_RETRY, describeCoordinatorState, describeFloorCheck } from '../controllers/sync-controller'
 
   onMount(() => {
     void syncPanel.refresh()
@@ -22,7 +22,7 @@
   }
 
   const statusMessages: Record<string, string> = {
-    not_enrolled: 'Sync is not set up on this device',
+    not_enrolled: 'Start a synced vault or join one with a code',
     no_vault: 'This account has no synced vault yet',
     pairing: 'This device is waiting to join your synced vault',
     joining: 'Joining is paused and you can finish it here',
@@ -48,12 +48,20 @@
 
   $: coordinatorNote = describeCoordinatorState($syncPanel.coordinator)
   $: stopped = $syncPanel.state === 'approved' && $syncPanel.coordinator.phase === 'halted'
-  $: statusLabel = $syncPanel.needsNewKey ? 'Needs the new key' : stopped ? 'Needs attention' : (stateLabels[$syncPanel.state] ?? 'Unknown')
+  $: refreshTrouble = $syncPanel.state === 'approved' && $syncPanel.refreshFailed && Boolean($syncPanel.loadError) && !stopped
+  $: statusLabel = $syncPanel.needsNewKey ? 'Needs the new key' : stopped || refreshTrouble ? 'Needs attention' : (stateLabels[$syncPanel.state] ?? 'Unknown')
   $: statusLine = $syncPanel.needsNewKey
     ? 'This device needs the new vault key before it can sync.'
     : stopped
       ? coordinatorNote
-      : [summary + '.', coordinatorNote].filter(Boolean).join(' ')
+      : refreshTrouble
+        ? $syncPanel.loadError
+        : [summary + '.', coordinatorNote].filter(Boolean).join(' ')
+  $: troubled = stopped || refreshTrouble || ($syncPanel.state === 'approved' && ['retrying', 'gave_up', 'busy'].includes($syncPanel.coordinator.phase))
+  $: transferNote = troubled ? '' : $syncPanel.lastTransfer
+  $: extraNote = $syncPanel.loadError && !statusLine.includes($syncPanel.loadError) ? $syncPanel.loadError : ''
+  $: uploadNote = $syncPanel.state === 'approved' && $syncPanel.firstUploadPending && !statusLine.includes(FIRST_UPLOAD_RETRY) && !extraNote.includes(FIRST_UPLOAD_RETRY) ? FIRST_UPLOAD_RETRY : ''
+  $: nothingToReport = ($syncPanel.state === 'not_enrolled' || $syncPanel.state === 'joining') && !$syncPanel.alarm && !$syncPanel.loadError && !$syncPanel.lastTransfer
   $: floorCheck = describeFloorCheck($syncPanel.state, $syncPanel.floorCheckedAt)
   $: confirmation = describeConfirmation($syncPanel.state, $syncPanel.confirmedAt, others.length, $syncPanel.peerChecksSkipped)
 
@@ -104,53 +112,45 @@
 <section class="settings-group" aria-labelledby="settings-group-sync">
   <h3 id="settings-group-sync">Sesame Sync</h3>
   <div class="settings-list">
-    <article>
-      <div class="setting-copy">
-        <strong>{statusLabel}</strong>
-        <p role="status">{statusLine}</p>
-        {#if $syncPanel.alarm}
-          <p class="sync-alarm" role="alert">
-            {$syncPanel.alarm} Sync is paused and nothing was changed on this device.
-          </p>
-        {/if}
-        {#if $syncPanel.loadError}
-          <p class="sync-note">{$syncPanel.loadError}</p>
-        {/if}
-        {#if $syncPanel.lastTransfer}
-          <p class="sync-done">{$syncPanel.lastTransfer}</p>
-        {/if}
-      </div>
-      <div class="sync-actions">
-        {#if $syncPanel.state === 'approved'}
-          <button type="button" class="secondary-button settings-manage" disabled={$syncPanel.working || $syncPanel.needsNewKey} on:click={syncPanel.syncNow}>
-            {$syncPanel.working ? 'Syncing…' : 'Sync now'}
-          </button>
-          <button type="button" class="secondary-button settings-manage" disabled={$syncPanel.working || $syncPanel.needsNewKey} on:click={syncPanel.openPairing}>
-            Add a device
-          </button>
-        {:else if $syncPanel.state === 'no_vault'}
-          <button type="button" class="secondary-button settings-manage" disabled={$syncPanel.working} on:click={syncPanel.openEnable}>
-            Set up
-          </button>
-        {:else if $syncPanel.state === 'not_enrolled' || $syncPanel.state === 'pairing' || $syncPanel.state === 'joining'}
-          <button type="button" class="secondary-button settings-manage" disabled={$syncPanel.working} on:click={syncPanel.openJoin}>
-            {$syncPanel.state === 'joining' ? 'Finish joining' : 'Join with a code'}
-          </button>
-          {#if $syncPanel.state !== 'joining'}
-            <button type="button" class="text-button" disabled={$syncPanel.working} on:click={syncPanel.openEnable}>
-              Start a new synced vault
+    {#if !nothingToReport}
+      <article>
+        <div class="setting-copy">
+          <strong>{statusLabel}</strong>
+          <p role="status">{statusLine}</p>
+          {#if $syncPanel.alarm}
+            <p class="sync-alarm" role="alert">
+              {$syncPanel.alarm} Sync is paused and nothing was changed on this device.
+            </p>
+          {/if}
+          {#if extraNote}
+            <p class="sync-note">{extraNote}</p>
+          {/if}
+          {#if uploadNote}
+            <p class="sync-note">{uploadNote}</p>
+          {/if}
+          {#if transferNote}
+            <p class="sync-done">{transferNote}</p>
+          {/if}
+        </div>
+        <div class="sync-actions">
+          {#if $syncPanel.state === 'approved'}
+            <button type="button" class="secondary-button settings-manage" disabled={$syncPanel.working || $syncPanel.needsNewKey} on:click={syncPanel.syncNow}>
+              {$syncPanel.working ? 'Syncing…' : 'Sync now'}
+            </button>
+            <button type="button" class="secondary-button settings-manage" disabled={$syncPanel.working || $syncPanel.needsNewKey} on:click={syncPanel.openPairing}>
+              Add a device
+            </button>
+          {:else if $syncPanel.state === 'removed'}
+            <button type="button" class="secondary-button settings-manage" disabled={$syncPanel.working} on:click={() => syncPanel.leave('', true)}>
+              Turn Sync off here
             </button>
           {/if}
-        {:else if $syncPanel.state === 'removed'}
-          <button type="button" class="secondary-button settings-manage" disabled={$syncPanel.working} on:click={() => syncPanel.leave('', true)}>
-            Turn Sync off here
+          <button type="button" class="text-button" disabled={$syncPanel.working} on:click={syncPanel.refresh}>
+            Refresh
           </button>
-        {/if}
-        <button type="button" class="text-button" disabled={$syncPanel.working} on:click={syncPanel.refresh}>
-          Refresh
-        </button>
-      </div>
-    </article>
+        </div>
+      </article>
+    {/if}
     {#if $syncPanel.needsNewKey}
       <div class="sync-own-code">
         <strong>Take the new vault key</strong>
@@ -209,16 +209,26 @@
         {:else}
           <ul class="sync-devices">
             {#each $syncPanel.backups as backup (backup.name)}
-              <li>
-                <span class="sync-device-label">
-                  {backup.side === 'this-device' ? 'This device' : 'Other device'}, version
-                  {backup.revision}
-                </span>
-                <span class="sync-device-state">{backup.entryCount} logins</span>
-                <button type="button" class="text-button" disabled={$syncPanel.working} on:click={() => syncPanel.restoreBackup(backup.name)}>
-                  Restore
-                </button>
-              </li>
+              {#if backup.side === 'before-join'}
+                <li class="sync-before-join">
+                  <span class="sync-device-label">Vault from before joining</span>
+                  <p>
+                    It opens with the master password and recovery kit this device had before joining.
+                    Sesame cannot restore it over the synced vault. It keeps the newest three copies from before joining and removes older ones.
+                  </p>
+                </li>
+              {:else}
+                <li>
+                  <span class="sync-device-label">
+                    {backup.side === 'this-device' ? 'This device' : 'Other device'}, version
+                    {backup.revision}
+                  </span>
+                  <span class="sync-device-state">{backup.entryCount} logins</span>
+                  <button type="button" class="text-button" disabled={$syncPanel.working} on:click={() => syncPanel.restoreBackup(backup.name)}>
+                    Restore
+                  </button>
+                </li>
+              {/if}
             {/each}
           </ul>
         {/if}
@@ -549,6 +559,16 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .sync-devices li.sync-before-join {
+    display: grid;
+    gap: var(--space-1);
+  }
+  .sync-before-join p {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: var(--type-2);
+    line-height: 1.5;
   }
   .sync-kit-saved {
     display: flex;

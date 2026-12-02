@@ -1,37 +1,98 @@
+import type { DesktopUpdateStatus } from './types'
 import { describe, expect, it } from 'vitest'
-import { describeFreshness, noUpdateNotice } from './update-freshness-text'
+import { summarizeUpdates } from './update-freshness-text'
 
 const at = 1_800_000_000
 
-describe('update freshness wording', () => {
-  it('says nothing extra when the build has no freshness source or the check is confirmed', () => {
-    expect(describeFreshness({ available: false })).toBe('')
-    expect(describeFreshness({ available: false, freshness: { state: 'confirmed', at } })).toBe('')
+describe('the update summary', () => {
+  const base = { enabled: true, installed: '0.7.0' }
+  const reached = (freshness: DesktopUpdateStatus['freshness']): DesktopUpdateStatus => ({ available: false, reached: true, supported: true, freshness })
+  const missed = (freshness: DesktopUpdateStatus['freshness']): DesktopUpdateStatus => ({ available: false, reached: false, supported: true, freshness, problem: 'offline' })
+
+  it('gives each state one footer, and only a newer version gets an unlock line and a dot', () => {
+    const cases: Array<[string, Parameters<typeof summarizeUpdates>[0], string, boolean]> = [
+      ['manifest update', { ...base, selfUpdates: true, status: { available: true, reached: true, supported: true, version: '0.7.1' } }, 'Update ready', true],
+      ['newer on Linux', { ...base, selfUpdates: false, status: reached({ state: 'newer_exists', version: '0.7.1' }) }, 'Update available', true],
+      ['confirmed this time', { ...base, selfUpdates: false, status: reached({ state: 'confirmed', at }) }, 'Up to date', false],
+      ['stored confirmation only', { ...base, selfUpdates: false, status: missed({ state: 'confirmed', at }) }, '', false],
+      ['stored confirmation expired', { ...base, selfUpdates: false, status: missed({ state: 'unconfirmed', at }) }, 'Could not check for updates', false],
+      ['never reached', { ...base, selfUpdates: false, status: missed({ state: 'unconfirmed' }) }, 'Could not check for updates', false],
+      ['manifest only, nothing signed', { ...base, selfUpdates: true, status: { available: false, reached: false, supported: true, problem: 'offline' } }, 'Could not check for updates', false],
+      ['switch off', { ...base, enabled: false, selfUpdates: false, status: null }, 'Updates not checked', false],
+      ['not checked yet', { ...base, selfUpdates: false, status: null }, '', false],
+    ]
+    for (const [name, input, footer, newer] of cases) {
+      const summary = summarizeUpdates(input)
+      expect(summary.footer, name).toBe(footer)
+      expect(summary.attention, name).toBe(newer)
+      expect(Boolean(summary.unlockLine), name).toBe(newer)
+    }
   })
 
-  it('says that a newer release exists when the update information is frozen', () => {
-    const text = describeFreshness({ available: false, freshness: { state: 'newer_exists', version: '0.4.9' } })
-    expect(text).toContain('Sesame 0.4.9')
-    expect(text).toContain('releases page')
+  it('says up to date only when this check reached the statement', () => {
+    for (const status of [missed({ state: 'confirmed', at }), missed({ state: 'unconfirmed', at }), missed(undefined), { available: false, reached: false, supported: true } as DesktopUpdateStatus]) {
+      const summary = summarizeUpdates({ ...base, selfUpdates: true, status })
+      expect(`${summary.title} ${summary.detail} ${summary.footer}`).not.toMatch(/up to date/i)
+    }
+    const stored = summarizeUpdates({ ...base, selfUpdates: false, status: missed({ state: 'confirmed', at }) })
+    expect(stored.detail).toMatch(/^offline The newest release was last confirmed on .+\.$/)
   })
 
-  it('says it could not confirm updates, with the date when there is one', () => {
-    expect(describeFreshness({ available: false, freshness: { state: 'unconfirmed' } })).toBe('Sesame could not confirm that no update is waiting. Check your connection or the releases page.')
-    expect(describeFreshness({ available: false, freshness: { state: 'unconfirmed', at } })).toMatch(/^Sesame has not confirmed that no update is waiting since .+\. Check your connection or the releases page\.$/)
+  it('tells Linux to update the way Sesame was installed and offers no install', () => {
+    const summary = summarizeUpdates({ ...base, selfUpdates: false, status: reached({ state: 'newer_exists', version: '0.7.1' }) })
+    expect(summary.unlockLine).toBe('Sesame 0.7.1 is available. Update it the way you installed Sesame.')
+    expect(summary.canInstall).toBe(false)
   })
 
-  it('never claims the latest version unless the check is confirmed or has no freshness source', () => {
-    expect(noUpdateNotice({ available: false })).toEqual({ title: 'No update available', message: 'You are running the latest version of Sesame.' })
-    expect(noUpdateNotice({ available: false, freshness: { state: 'confirmed', at } }).message).toBe('You are running the latest version of Sesame.')
-    const stale = noUpdateNotice({ available: false, freshness: { state: 'unconfirmed' } })
-    expect(stale.title).toBe('Could not confirm updates')
-    expect(stale.message).not.toContain('latest version')
-    const frozen = noUpdateNotice({ available: false, freshness: { state: 'newer_exists', version: '0.4.9' } })
-    expect(frozen.title).toBe('A newer Sesame exists')
-    expect(frozen.message).not.toContain('latest version')
+  it('offers the install only for a verified manifest update', () => {
+    expect(summarizeUpdates({ ...base, selfUpdates: true, status: { available: true, reached: true, supported: true, version: '0.7.1' } }).canInstall).toBe(true)
+    expect(summarizeUpdates({ ...base, selfUpdates: true, status: reached({ state: 'newer_exists', version: '0.7.1' }) }).canInstall).toBe(false)
   })
 
-  it('does not describe freshness while an update is ready to install', () => {
-    expect(describeFreshness({ available: true, version: '0.4.5', freshness: { state: 'unconfirmed' } })).toBe('')
+  it('keeps the footer on Updates not checked while the switch is off, whatever a check said', () => {
+    for (const status of [reached({ state: 'confirmed', at }), missed({ state: 'unconfirmed', at })]) {
+      expect(summarizeUpdates({ ...base, enabled: false, selfUpdates: false, status }).footer).toBe('Updates not checked')
+    }
+    expect(summarizeUpdates({ ...base, enabled: false, selfUpdates: false, status: reached({ state: 'newer_exists', version: '0.7.1' }) }).footer).toBe('Update available')
+  })
+
+  it('links to the releases page whenever its text sends people there', () => {
+    for (const status of [reached({ state: 'newer_exists', version: '0.7.1' }), missed({ state: 'unconfirmed', at }), missed(undefined)]) {
+      const summary = summarizeUpdates({ ...base, selfUpdates: true, status })
+      expect(summary.detail).toMatch(/releases page/)
+      expect(summary.releasesLink).toBe(true)
+    }
+    expect(summarizeUpdates({ ...base, selfUpdates: false, status: reached({ state: 'confirmed', at }) }).releasesLink).toBe(false)
+  })
+
+  it('names the build, not the connection, when the build cannot confirm', () => {
+    const summary = summarizeUpdates({ ...base, selfUpdates: true, status: { available: false, reached: false, supported: false, problem: 'This Sesame build cannot confirm whether it is up to date.' } })
+    expect(summary.footer).toBe('')
+    expect(summary.detail).toBe('This Sesame build cannot confirm whether it is up to date.')
+    expect(summary.detail).not.toMatch(/connection/)
+  })
+
+  it('never says up to date beside a refused manifest', () => {
+    const summary = summarizeUpdates({ ...base, selfUpdates: true, status: { available: false, reached: true, supported: true, freshness: { state: 'confirmed', at }, problem: 'The update receipt did not verify.' } })
+    expect(`${summary.title} ${summary.footer}`).not.toMatch(/up to date/i)
+    expect(summary.detail).toMatch(/^The update receipt did not verify\. /)
+  })
+
+  it('shows nothing tried before the first check returns', () => {
+    const summary = summarizeUpdates({ ...base, selfUpdates: false, status: null })
+    expect(summary.footer).toBe('')
+    expect(summary.title).toBe('Sesame 0.7.0')
+    expect(summary.detail).not.toMatch(/could not/i)
+  })
+
+  it('never says is up to date while the switch is off, and dates what it knows', () => {
+    const summary = summarizeUpdates({ ...base, enabled: false, selfUpdates: false, status: reached({ state: 'confirmed', at }) })
+    expect(summary.title).toBe('Sesame 0.7.0')
+    expect(summary.detail).toMatch(/^Automatic update checks are off\. The newest release was confirmed on .+\.$/)
+  })
+
+  it('keeps the update advice on a Linux build that cannot confirm', () => {
+    const summary = summarizeUpdates({ ...base, selfUpdates: false, status: { available: false, reached: false, supported: false, problem: 'This Sesame build cannot confirm whether it is up to date.' } })
+    expect(summary.detail).toMatch(/update it the way you installed it/)
   })
 })

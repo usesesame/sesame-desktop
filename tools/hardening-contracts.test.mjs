@@ -774,7 +774,7 @@ test('desktop updates use an account-independent signed static manifest', () => 
   const applicationUpdater = read('src-tauri', 'sesame-app', 'src', 'application', 'updater.rs')
   const publicUpdates = read('src-tauri', 'src', 'adapters', 'network', 'public_updates.rs')
   const build = read('src-tauri', 'build.rs')
-  const settings = read('src', 'lib', 'ui', 'GeneralSettings.svelte')
+  const settings = read('src', 'lib', 'ui', 'AboutSettings.svelte')
   const app = read('src', 'App.svelte')
   const settingsController = read('src', 'lib', 'controllers', 'settings-controller.ts')
   const manifestTool = read('tools', 'create-static-update-manifest.mjs')
@@ -799,10 +799,26 @@ test('desktop updates use an account-independent signed static manifest', () => 
   assert.match(publicUpdates, /url::Host::Ipv4\(ip\) => ip\.is_loopback\(\)/)
   assert.match(publicUpdates, /url::Host::Ipv6\(ip\) => ip\.is_loopback\(\)/)
   assert.match(build, /cargo:rerun-if-env-changed=SESAME_UPDATE_MANIFEST_URL/)
-  assert.match(settings, /No Sesame account is required\./)
+  assert.match(settings, /needs no Sesame account/)
   assert.doesNotMatch(settings, /!serviceConnection\.connected[^\n]*onCheckForUpdate/)
-  assert.doesNotMatch(app, /startBackgroundUpdateChecks/)
-  assert.doesNotMatch(settingsController, /startBackgroundUpdateChecks|setInterval[^\n]*checkForUpdate/)
+  assert.match(settingsController, /if \(backgroundCheck \|\| current\.updateWorking \|\| !current\.updateChecksEnabled\) return/)
+  assert.match(settingsController, /if \(!userInitiated && \(current\.updateWorking \|\| !current\.updateChecksEnabled\)\) return/)
+  assert.match(settingsController, /UPDATE_CHECK_INTERVAL_MS = 24 \* 60 \* 60 \* 1000/)
+  assert.match(updater, /let manifest = if reads_update_manifest\(std::env::consts::OS\) \{/)
+  assert.match(updater, /classify_manifest\(fetched, \|release\| \{\n\s+verify_update_manifest\(/, 'the check verifies the receipt of every manifest that offers an update')
+  assert.match(updater, /fn reads_update_manifest\(os: &str\) -> bool \{\n\s+updater_platform_for\(os\)\.is_ok\(\)/)
+  assert.match(app, /attention=\{settingsSectionsNeedingAttention\}/, 'Settings gets the sections that need attention')
+  assert.match(app, /attentionViews=\{settingsSectionsNeedingAttention\.length \? \['settings'\] : \[\]\}/, 'the rail gets the same dot')
+  assert.match(app, /\$: settingsSectionsNeedingAttention = settingsAttention\(\$settingsState\.serviceConnection, \$settingsState\.serviceAccount, updateSummary\)/)
+  const linuxRelease = read('.github', 'workflows', 'release-linux-early-access.yml')
+  for (const name of ['SESAME_UPDATE_FRESHNESS_URL', 'SESAME_UPDATE_FRESHNESS_PUBLIC_KEY', 'SESAME_UPDATE_FRESHNESS_KEY_ID']) {
+    assert.match(linuxRelease, new RegExp(`\\n {6}${name}: `), `${name} reaches the Linux build`)
+  }
+  for (const name of ['SESAME_UPDATE_FRESHNESS_URL', 'SESAME_UPDATE_FRESHNESS_PUBLIC_KEY', 'SESAME_UPDATE_FRESHNESS_KEY_ID']) {
+    assert.match(workflow, new RegExp(`\\$required = [^\\n]*'${name}'`), `the Windows build refuses to run without ${name}`)
+  }
+  const freshnessCheck = linuxRelease.indexOf('Require the update freshness configuration')
+  assert.ok(freshnessCheck > 0 && freshnessCheck < linuxRelease.indexOf('- name: Build the immutable deb and rpm'), 'the Linux build refuses to run without the freshness key')
   assert.match(manifestTool, /const target = `\$\{candidate\.platform\}-\$\{candidate\.architecture\}-\$\{artifact\.format\}`/)
   assert.match(manifestTool, /candidateReceipt/)
   assert.match(manifestTool, /SESAME_PUBLIC_UPDATE_ARTIFACT_URL/)
@@ -825,6 +841,7 @@ test('every file command resolves its path through a Rust-issued choice', () => 
     ['backups.rs', 'backups.rs', 'restore_backup'],
     ['imports.rs', 'imports.rs', 'preview_import'],
     ['support.rs', null, 'export_diagnostics'],
+    ['support.rs', null, 'save_diagnostics_report'],
   ]
   for (const [file, applicationFile, command] of commands) {
     const source = read('src-tauri', 'src', 'commands', file)
@@ -1056,7 +1073,7 @@ test('every diagnostic code the app can emit stays on the diagnostics allowlist'
     if (!allowedCode.has(code)) offenders.push(`settings-controller.ts dynamic mapping code ${code}`)
   }
 
-  for (const path of filesMatching(/\.rs$/, join(root, 'src-tauri', 'src'))) {
+  for (const path of [...filesMatching(/\.rs$/, join(root, 'src-tauri', 'src')), ...filesMatching(/\.rs$/, join(root, 'src-tauri', 'sesame-app', 'src'))]) {
     const text = readFileSync(path, 'utf8')
     for (const name of ['record_browser_host_registration', 'record_browser_host_process']) {
       for (const site of callSites(text, name, false)) {
@@ -1677,6 +1694,7 @@ test('the sync commands hand their policy to the application module', () => {
   const routes = [
     [sync, 'sync_status', /sync_status_in_state\(/],
     [sync, 'sync_local_status', /local_status_in_state\(/],
+    [sync, 'sync_server_offers_sync', /server_offer\(/],
     [sync, 'sync_create_vault', /create_vault_in_state\(/],
     [sync, 'sync_reset_vault', /reset_vault_in_state\(/],
     [sync, 'sync_disable', /leave_vault\(/],
@@ -2046,6 +2064,7 @@ function unprotectedVaultValue(expression) {
   return expressionPieces(expression).some((piece) => VAULT_WORDS.test(withoutHelperCalls(piece)))
 }
 const NOT_FROM_THE_VAULT = {
+  'src/lib/ui/AccountSettings.svelte': ['plan.title', 'plan.detail', 'action.label'],
   'src/lib/ui/BackupDrillModal.svelte': ['formatCopy?.label', 'formatCopy?.detail', 'verifiedCopy?.label'],
   'src/lib/ui/CardEditor.svelte': ['network.name', 'network?.name'],
   'src/lib/ui/CheckupView.svelte': ['finding.title'],
@@ -2089,7 +2108,7 @@ const NOT_FROM_THE_VAULT_IN_ATTRIBUTES = {
   'src/lib/ui/PendingChangesNotice.svelte': ['aria-label: label'],
   'src/lib/ui/QuickAccessView.svelte': ['aria-label: action.label', 'title: action.label'],
   'src/lib/ui/SelectMenu.svelte': ['aria-label: label', 'aria-label: selectedLabel ?  : label'],
-  'src/lib/ui/Sidebar.svelte': ['aria-label: item.label', 'title: item.label'],
+  'src/lib/ui/Sidebar.svelte': ['aria-label: item.label', 'title: item.label', 'aria-label: attentionViews.includes(item.id) ?  : item.label'],
 }
 
 test('every value from the vault that a component draws goes through the direction helper', () => {

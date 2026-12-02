@@ -87,3 +87,12 @@ test('says which command a waiting terminal wants and clears when the wait ends'
   expect(waiting.isConnected).toBe(false)
   expect(screen.queryByText(/A terminal wants/)).toBeNull()
 })
+
+test('names a newer Sesame under the form only when there is one', async () => {
+  const rendered = render(UnlockScreen, { props: { status, onUnlockWithPin: vi.fn(), onUnlockWithHello: vi.fn(), onSubmitMasterPassword: vi.fn(), updateLine: 'Sesame 0.7.1 is available. Update it the way you installed Sesame.' } } as never)
+  expect(screen.getByText('Sesame 0.7.1 is available. Update it the way you installed Sesame.')).toBeTruthy()
+  await rendered.rerender({ updateLine: '' })
+  expect(screen.queryByText(/is available/)).toBeNull()
+  await rendered.rerender({ updateLine: 'Sesame 0.7.1 is available. Update after you unlock.', status: { ...status, exists: false } })
+  expect(screen.queryByText(/is available/)).toBeNull()
+})

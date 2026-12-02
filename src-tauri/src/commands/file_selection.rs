@@ -152,9 +152,9 @@ pub async fn choose_diagnostics_destination(
         FilePurpose::DiagnosticsExport,
         app.dialog()
             .file()
-            .set_title("Save the diagnostic log")
-            .set_file_name(dated_name("sesame-diagnostics", "jsonl"))
-            .add_filter("Sesame diagnostic log", &["jsonl"])
+            .set_title("Save the diagnostics report")
+            .set_file_name(dated_name("sesame-diagnostics", "json"))
+            .add_filter("Sesame diagnostics report", &["json"])
             .blocking_save_file()
             .and_then(path_from_file),
     )
