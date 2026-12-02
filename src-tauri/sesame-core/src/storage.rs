@@ -309,6 +309,13 @@ pub fn recovery_replacement_ready(requested_at: u64, now: u64) -> bool {
 pub struct VaultKeyRotation {
     pub recovery_kit: String,
     pub backups_remaining: Option<usize>,
+    pub key_changed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VaultKeyChoice {
+    Replace,
+    Keep,
 }
 
 fn prune_local_backups(session: &UnlockedVault) -> Option<usize> {
@@ -327,7 +334,15 @@ pub fn replace_recovery_kit_for_session(
     let proof = SecretProof::master_password(&KeySettings::of(session), master_password)?;
     proof.require(session, WRONG_CURRENT_PASSWORD)?;
     let wraps = NewKeyWraps::derive(master_password)?;
-    replace_recovery_kit_with(session, &proof, &wraps, requested_at, now, prune_backups)
+    replace_recovery_kit_with(
+        session,
+        &proof,
+        &wraps,
+        requested_at,
+        now,
+        prune_backups,
+        VaultKeyChoice::Replace,
+    )
 }
 
 pub fn replace_recovery_kit_with(
@@ -337,6 +352,7 @@ pub fn replace_recovery_kit_with(
     requested_at: u64,
     now: u64,
     prune_backups: bool,
+    choice: VaultKeyChoice,
 ) -> VaultResult<VaultKeyRotation> {
     if !session.setup_complete {
         return Err("Finish recovery setup before replacing the recovery kit.".into());
@@ -346,13 +362,14 @@ pub fn replace_recovery_kit_with(
     }
     proof.require(session, WRONG_CURRENT_PASSWORD)?;
 
-    let recovery_kit = rotate_vault_key_with(session, wraps)?;
+    let recovery_kit = change_vault_wraps_with(session, wraps, choice)?;
     let backups_remaining = prune_backups
         .then(|| prune_local_backups(session))
         .flatten();
     Ok(VaultKeyRotation {
         recovery_kit,
         backups_remaining,
+        key_changed: choice == VaultKeyChoice::Replace,
     })
 }
 
@@ -415,20 +432,61 @@ pub fn rotate_master_password_for_session(
     let proofs = prove_rotation_credentials(&KeySettings::of(session), credentials, new_password)?;
     proofs.confirm(session)?;
     let wraps = NewKeyWraps::derive(new_password)?;
-    commit_master_password_rotation(session, &proofs, &wraps)
+    commit_master_password_rotation(session, &proofs, &wraps, VaultKeyChoice::Replace)
 }
 
 pub fn commit_master_password_rotation(
     session: &mut UnlockedVault,
     proofs: &RotationProofs,
     wraps: &NewKeyWraps,
+    choice: VaultKeyChoice,
 ) -> VaultResult<VaultKeyRotation> {
     proofs.confirm(session)?;
-    let recovery_kit = rotate_vault_key_with(session, wraps)?;
+    let recovery_kit = change_vault_wraps_with(session, wraps, choice)?;
     Ok(VaultKeyRotation {
         recovery_kit,
         backups_remaining: prune_local_backups(session),
+        key_changed: choice == VaultKeyChoice::Replace,
     })
+}
+
+fn change_vault_wraps_with(
+    session: &mut UnlockedVault,
+    wraps: &NewKeyWraps,
+    choice: VaultKeyChoice,
+) -> VaultResult<String> {
+    match choice {
+        VaultKeyChoice::Replace => rotate_vault_key_with(session, wraps),
+        VaultKeyChoice::Keep => rewrap_vault_key_with(session, wraps),
+    }
+}
+
+fn rewrap_vault_key_with(session: &mut UnlockedVault, wraps: &NewKeyWraps) -> VaultResult<String> {
+    let (new_kdf, new_key_wrap) = session.expose_vault_key(|key| wraps.master().seal(key))?;
+    let (new_recovery_kdf, new_recovery_wrap) =
+        session.expose_vault_key(|key| wraps.recovery().seal(key))?;
+    let recovery_kit_for_display = wraps.recovery().kit_for_display();
+
+    let previous_kdf = std::mem::replace(&mut session.kdf, new_kdf);
+    let previous_key_wrap = std::mem::replace(&mut session.key_wrap, new_key_wrap);
+    let previous_recovery_kdf = session.recovery_kdf.replace(new_recovery_kdf);
+    let previous_recovery_wrap = session.recovery_wrap.replace(new_recovery_wrap);
+    let previous_pin_wrap = session.pin_wrap.take();
+    let previous_hello_wrap = session.hello_wrap.take();
+
+    if let Err(error) = persist_session_without_previous(session) {
+        session.kdf = previous_kdf;
+        session.key_wrap = previous_key_wrap;
+        session.recovery_kdf = previous_recovery_kdf;
+        session.recovery_wrap = previous_recovery_wrap;
+        session.pin_wrap = previous_pin_wrap;
+        session.hello_wrap = previous_hello_wrap;
+        return Err(error);
+    }
+    if let Some(old) = previous_hello_wrap {
+        crate::windows_hello::delete_key(&old.key_name);
+    }
+    Ok(recovery_kit_for_display)
 }
 
 pub const NO_PIN_TO_REMOVE: &str = "This vault has no PIN to remove.";

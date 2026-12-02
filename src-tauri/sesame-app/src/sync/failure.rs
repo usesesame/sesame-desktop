@@ -82,8 +82,32 @@ impl SyncFailure {
                 trouble: Trouble::Unrecognized,
                 message: error.to_string(),
             },
+            ProofKind::HistoryNotKept => Self::stopped(
+                Halt::HistoryNotKept,
+                crate::application::sync::HISTORY_NOT_KEPT,
+            ),
             ProofKind::DeviceList | ProofKind::History => Self::Fork(error.to_string()),
         }
+    }
+
+    pub fn from_device_keys(message: String) -> Self {
+        if message == sesame_sync::identity::OLDER_KEYS
+            || message == sesame_sync::identity::LIST_NOT_PINNED
+        {
+            return Self::stopped(Halt::SetUpAgain, message);
+        }
+        Self::Local(message)
+    }
+
+    pub fn leaves_evidence(&self) -> bool {
+        matches!(
+            self,
+            Self::Fork(_)
+                | Self::Stopped {
+                    halt: Halt::HistoryNotKept,
+                    ..
+                }
+        )
     }
 
     pub fn from_snapshot(error: LoadFailure) -> Self {
@@ -290,6 +314,8 @@ pub fn halt_reason(halt: &Halt) -> Option<String> {
         | Halt::Incompatible
         | Halt::FloorDamaged
         | Halt::Fork
+        | Halt::HistoryNotKept
+        | Halt::SetUpAgain
         | Halt::Conflict { .. }
         | Halt::NeedsNewKey
         | Halt::Locked

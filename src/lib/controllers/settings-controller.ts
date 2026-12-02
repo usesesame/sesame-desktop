@@ -28,6 +28,11 @@ import type { BrowserIntegrationStatus, DesktopUpdateProgress, RemoveUnlockPinRe
 import {
   cancelRecoveryReplacement,
   changeMasterPassword,
+  changeMasterPasswordBeforeKeyChange,
+  dropStagedVaultKeyChange,
+  runStagedVaultKeyChange,
+  stageVaultKeyChange,
+  vaultKeyChangeReadiness,
   completeRecoveryReplacement,
   getRecoveryReplacementStatus,
   requestRecoveryReplacement,
@@ -68,6 +73,7 @@ import {
   setWebsiteIconsEnabled,
 } from '../vault'
 import { controllerStore } from './controller-store'
+import { messageFor } from './feedback-controller'
 import { forgetLateResult } from '../diagnostics-report'
 import type { FeedbackController } from './feedback-controller'
 import type { ModalController } from './modal-controller'
@@ -142,6 +148,7 @@ export function createSettingsController({ stores, feedback, modal, presence, on
     issuedRecoveryKit: '',
     issuedBackupsPruned: false,
     issuedBackupsRemaining: null as number | null,
+    issuedKeyChanged: true,
     issuedRecoveryConfirmed: false,
     changeMasterPasswordStep: 'verify' as 'verify' | 'details',
     currentMasterPassword: '',
@@ -150,8 +157,17 @@ export function createSettingsController({ stores, feedback, modal, presence, on
     confirmNewMasterPassword: '',
     newRecoveryKit: '',
     newBackupsRemaining: null as number | null,
+    newKeyChanged: true,
     newRecoveryConfirmed: false,
     changingMasterPassword: false,
+    vaultKeyChangeOffered: false,
+    vaultKeyChangeBlocked: '',
+    alsoChangeVaultKey: false,
+    stagedRecoveryKit: '',
+    stagedRecoveryConfirmed: false,
+    passwordChangedBeforeKey: false,
+    vaultKeyChange: '' as '' | 'changed' | 'failed',
+    vaultKeyChangeError: '',
   })
   let systemDark: MediaQueryList | undefined
   let backgroundCheck: Promise<void> | null = null
@@ -330,8 +346,24 @@ export function createSettingsController({ stores, feedback, modal, presence, on
   function clearMasterPasswordState() {
     state.patch({
       changeMasterPasswordOpen: false, changeMasterPasswordStep: 'verify', currentMasterPassword: '', currentRecoveryKit: '', newMasterPassword: '',
-      confirmNewMasterPassword: '', newRecoveryKit: '', newBackupsRemaining: null, newRecoveryConfirmed: false, changingMasterPassword: false,
+      confirmNewMasterPassword: '', newRecoveryKit: '', newBackupsRemaining: null, newKeyChanged: true, newRecoveryConfirmed: false, changingMasterPassword: false,
+      vaultKeyChangeOffered: false, vaultKeyChangeBlocked: '', alsoChangeVaultKey: false, stagedRecoveryKit: '', stagedRecoveryConfirmed: false,
+      passwordChangedBeforeKey: false, vaultKeyChange: '', vaultKeyChangeError: '',
     })
+  }
+
+  async function runVaultKeyChange() {
+    const current = state.value()
+    if (current.changingMasterPassword || !current.passwordChangedBeforeKey || !current.newMasterPassword) return
+    state.patch({ changingMasterPassword: true, vaultKeyChangeError: '' })
+    try {
+      await runStagedVaultKeyChange(current.newMasterPassword, current.stagedRecoveryKit)
+      state.patch({ vaultKeyChange: 'changed', newMasterPassword: '', confirmNewMasterPassword: '' })
+    } catch (error) {
+      state.patch({ vaultKeyChange: 'failed', vaultKeyChangeError: messageFor(error) })
+    } finally {
+      state.patch({ changingMasterPassword: false })
+    }
   }
 
   function dismissOnboarding() {
@@ -690,12 +722,16 @@ export function createSettingsController({ stores, feedback, modal, presence, on
       clearMasterPasswordState()
       modal.open({ kind: 'change-master-password' })
       feedback.clearError()
+      void vaultKeyChangeReadiness()
+        .then((ready) => state.patch({ vaultKeyChangeOffered: ready.syncOn, vaultKeyChangeBlocked: ready.blocked }))
+        .catch(() => undefined)
     },
     cancelChangeMasterPassword() {
       const current = state.value()
       if (current.changingMasterPassword) return
       // The kit on screen is the only one that still opens this vault; cancel must not discard it.
-      if (current.newRecoveryKit) return
+      if (current.newRecoveryKit || current.passwordChangedBeforeKey) return
+      if (current.stagedRecoveryKit) void dropStagedVaultKeyChange()
       modal.close('change-master-password')
       clearMasterPasswordState()
       feedback.clearError()
@@ -732,10 +768,20 @@ export function createSettingsController({ stores, feedback, modal, presence, on
       if (current.newMasterPassword !== current.confirmNewMasterPassword) return feedback.setErrorMessage('Those new passwords do not match.')
       state.patch({ changingMasterPassword: true })
       feedback.clearError()
+      if (current.alsoChangeVaultKey && current.vaultKeyChangeOffered && !current.vaultKeyChangeBlocked && current.currentMasterPassword) {
+        try {
+          state.patch({ stagedRecoveryKit: await stageVaultKeyChange(current.currentMasterPassword), stagedRecoveryConfirmed: false })
+        } catch (error) {
+          feedback.setError(error)
+        } finally {
+          state.patch({ changingMasterPassword: false })
+        }
+        return
+      }
       try {
         const result = await changeMasterPassword(current.currentMasterPassword || null, current.currentRecoveryKit.trim().toUpperCase(), current.newMasterPassword)
         vault.patch({ status: await getVaultStatus() })
-        state.patch({ currentMasterPassword: '', currentRecoveryKit: '', newMasterPassword: '', confirmNewMasterPassword: '', newRecoveryKit: result.recoveryKit, newBackupsRemaining: result.backupsRemaining ?? null, recoveryReplacement: null })
+        state.patch({ currentMasterPassword: '', currentRecoveryKit: '', newMasterPassword: '', confirmNewMasterPassword: '', newRecoveryKit: result.recoveryKit, newBackupsRemaining: result.backupsRemaining ?? null, newKeyChanged: result.keyChanged !== false, recoveryReplacement: null })
       } catch (error) {
         feedback.setError(error)
       } finally {
@@ -787,7 +833,7 @@ export function createSettingsController({ stores, feedback, modal, presence, on
           const result = await completeRecoveryReplacement(current.recoveryPresencePassword, current.recoveryPruneBackups)
           state.patch({
             issuedRecoveryKit: result.recoveryKit, issuedRecoveryConfirmed: false, issuedBackupsPruned: current.recoveryPruneBackups,
-            issuedBackupsRemaining: result.backupsRemaining ?? null, recoveryReplacement: { ready: false, timeConfirmed: true },
+            issuedBackupsRemaining: result.backupsRemaining ?? null, issuedKeyChanged: result.keyChanged !== false, recoveryReplacement: { ready: false, timeConfirmed: true },
             recoveryPresenceIntent: null, recoveryPresencePassword: '', recoveryPruneBackups: false,
           })
           try {
@@ -821,6 +867,38 @@ export function createSettingsController({ stores, feedback, modal, presence, on
       state.patch({ issuedRecoveryKit: '', issuedRecoveryConfirmed: false, issuedBackupsPruned: false, issuedBackupsRemaining: null })
       feedback.showNotice('New recovery kit saved', 'Your old recovery kit no longer opens this vault.')
     },
+    async confirmStagedRecoveryKit() {
+      const current = state.value()
+      if (current.changingMasterPassword || !current.stagedRecoveryKit || !current.stagedRecoveryConfirmed || current.passwordChangedBeforeKey) return
+      state.patch({ changingMasterPassword: true })
+      feedback.clearError()
+      try {
+        const result = await changeMasterPasswordBeforeKeyChange(current.currentMasterPassword, current.currentRecoveryKit.trim().toUpperCase(), current.newMasterPassword, current.stagedRecoveryKit)
+        state.patch({ currentMasterPassword: '', currentRecoveryKit: '', newBackupsRemaining: result.backupsRemaining ?? null, passwordChangedBeforeKey: true, recoveryReplacement: null })
+      } catch (error) {
+        feedback.setError(error)
+        state.patch({ changingMasterPassword: false })
+        return
+      }
+      try {
+        vault.patch({ status: await getVaultStatus() })
+      } catch {
+        vault.patch({ status: { ...vault.value().status, pinUnlockAvailable: false, helloUnlockAvailable: false } })
+      }
+      state.patch({ changingMasterPassword: false })
+      await runVaultKeyChange()
+    },
+    retryVaultKeyChange: runVaultKeyChange,
+    finishPasswordAndKeyChange() {
+      const current = state.value()
+      if (current.changingMasterPassword || !current.passwordChangedBeforeKey || !current.vaultKeyChange) return
+      const changed = current.vaultKeyChange === 'changed'
+      if (!changed) void dropStagedVaultKeyChange()
+      modal.close('change-master-password')
+      clearMasterPasswordState()
+      if (changed) feedback.showNotice('Master password and vault key changed', 'Your other devices get the new key the next time they sync. PIN and Windows Hello unlock can be enabled again in Settings.')
+      else feedback.showNotice('Master password changed', 'The vault key did not change. You can change it in Sync, which makes a new recovery kit.')
+    },
     finishMasterPasswordChange() {
       if (!state.value().newRecoveryConfirmed) return
       modal.close('change-master-password')
@@ -847,18 +925,18 @@ export function createSettingsController({ stores, feedback, modal, presence, on
         state.patch({ browserIntegrationWorking: false })
       }
     },
-    async connectService(code: string) {
-      state.patch({ serviceWorking: true })
+    connectService(code: string) {
       feedback.clearError()
-      try {
-        applyServiceConnection(await linkDesktopService(code))
-        forgetLateResult()
-        feedback.showNotice('Desktop connected', 'This desktop is linked to your Sesame account. Sync is still unavailable.')
-      } catch (error) {
-        feedback.setError(error)
-      } finally {
-        state.patch({ serviceWorking: false })
-      }
+      presence.askForPassword('link-account', async (masterPassword) => {
+        state.patch({ serviceWorking: true })
+        try {
+          applyServiceConnection(await linkDesktopService(code, masterPassword))
+          forgetLateResult()
+          feedback.showNotice('Desktop connected', 'This desktop is linked to your Sesame account. Sync is still unavailable.')
+        } finally {
+          state.patch({ serviceWorking: false })
+        }
+      })
     },
     async inspectServer(input: string): Promise<ServerInspection | null> {
       state.patch({ serviceWorking: true })
@@ -872,39 +950,40 @@ export function createSettingsController({ stores, feedback, modal, presence, on
         state.patch({ serviceWorking: false })
       }
     },
-    async connectServer(input: string, code: string, fingerprint: string): Promise<boolean> {
-      state.patch({ serviceWorking: true })
+    connectServer(input: string, code: string, fingerprint: string): Promise<boolean> {
       feedback.clearError()
-      try {
-        applyServiceConnection(await linkCustomServer(input, code, fingerprint))
-        forgetLateResult()
-        feedback.showNotice('Server connected', 'This desktop is paired with your server. Sync is still unavailable.')
-        return true
-      } catch (error) {
-        feedback.setError(error)
-        return false
-      } finally {
-        state.patch({ serviceWorking: false })
-      }
+      return new Promise<boolean>((resolve) => {
+        presence.askForPassword('link-server', async (masterPassword) => {
+          state.patch({ serviceWorking: true })
+          try {
+            applyServiceConnection(await linkCustomServer(input, code, fingerprint, masterPassword))
+            forgetLateResult()
+            feedback.showNotice('Server connected', 'This desktop is paired with your server. Sync is still unavailable.')
+            resolve(true)
+          } finally {
+            state.patch({ serviceWorking: false })
+          }
+        })
+      })
     },
-    async unlinkService() {
-      state.patch({ serviceWorking: true })
+    unlinkService() {
       feedback.clearError()
-      try {
-        const ownServer = Boolean(state.value().serviceConnection.serverAddress)
-        const outcome = await disconnectService()
-        applyServiceConnection(emptyService)
-        forgetLateResult()
-        if (outcome?.revokedOnServer === false) {
-          feedback.setErrorMessage(`This desktop was disconnected, but Sesame could not tell the server, so the device may still be linked on the server. ${ownServer ? 'Revoke it in the server console.' : 'Revoke it in your Sesame account.'}`)
-        } else {
-          feedback.showNotice('Desktop disconnected', 'The account connection was removed from this device. Your vault is unchanged.')
+      presence.askForPassword('disconnect-service', async (masterPassword) => {
+        state.patch({ serviceWorking: true })
+        try {
+          const ownServer = Boolean(state.value().serviceConnection.serverAddress)
+          const outcome = await disconnectService(masterPassword)
+          applyServiceConnection(emptyService)
+          forgetLateResult()
+          if (outcome?.revokedOnServer === false) {
+            feedback.setErrorMessage(`This desktop was disconnected, but Sesame could not tell the server, so the device may still be linked on the server. ${ownServer ? 'Revoke it in the server console.' : 'Revoke it in your Sesame account.'}`)
+          } else {
+            feedback.showNotice('Desktop disconnected', 'The account connection was removed from this device. Your vault is unchanged.')
+          }
+        } finally {
+          state.patch({ serviceWorking: false })
         }
-      } catch (error) {
-        feedback.setError(error)
-      } finally {
-        state.patch({ serviceWorking: false })
-      }
+      })
     },
     async exportLocalDiagnostics() {
       state.patch({ diagnosticWorking: true })

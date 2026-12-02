@@ -458,7 +458,7 @@ test('removing a device rotates the vault key and leaving does the same', () => 
   const rekey = transfer.match(/async fn rekey_without_in_state\([\s\S]*?\n}\n/)
   assert.ok(rekey, 'rekey_without_in_state is no longer one function this test can read')
   assert.match(rekey[0], /fill_secret\(&mut \*new_key\)/)
-  assert.match(rekey[0], /prepared\.take\(/, 'a vault key change must use the key and kit the person was shown')
+  assert.match(rekey[0], /prepared\.take_all_shown\(shown_kit, /, 'a vault key change must use the key and kit the person was shown')
   assert.match(rekey[0], /remove_entry\(/)
   assert.match(rekey[0], /rotate_entry\(/)
   assert.match(rekey[0], /client\.remove\(/, 'a removal must post to the removal route')
@@ -503,7 +503,12 @@ test('the lifecycle is reachable from the interface', () => {
 test('a fork or a disagreement stops Sync and is shown, never applied', () => {
   const application = read('src-tauri', 'sesame-app', 'src', 'application', 'sync.rs')
   const join = read('src-tauri', 'sesame-app', 'src', 'application', 'sync_join.rs')
-  assert.match(application, /sync_fork:/)
+  const arms = [...application.matchAll(/^ {8}(Ok|Err)\(([^\n]*)\) => \{\n([\s\S]*?)^ {8}\}/gm)]
+    .filter((arm) => arm[3].includes('view.alarm = Some('))
+    .map((arm) => `${arm[1]}(${arm[2]})`)
+  assert.deepEqual(arms, ['Err(SyncError::NotFound)', 'Err(SyncFailure::Fork(message))'], 'the status view raises the alarm for something other than a reset vault or a proven disagreement')
+  assert.equal([...application.matchAll(/view\.alarm = Some\(/g)].length, 2, 'the status view sets the alarm somewhere new')
+  assert.match(application, /Err\(SyncFailure::Fork\(message\)\) => \{\n[^}]*view\.alarm = Some\(message\);/, 'the alarm for a disagreement must sit inside the Fork arm')
   assert.match(application, /fn present_proof\(/)
   assert.match(join, /present_proof/)
   const transfer = read('src-tauri', 'sesame-app', 'src', 'application', 'sync_transfer.rs')
@@ -555,7 +560,7 @@ test('Sync does not post a checkpoint while a vault key change is unfinished', (
   const checkpoint = transfer.match(/pub async fn record_checkpoint_if_due_in_state\([\s\S]*?\n}\n/)
   assert.ok(checkpoint, 'record_checkpoint_if_due_in_state is no longer one function this test can read')
   assert.match(checkpoint[0], /require_no_pending_key_change\(\)/)
-  assert.match(transfer, /record_checkpoint_if_due_in_state\(store, client, &local, &refreshed\)/, 'the transfer rule no longer records a due checkpoint')
+  assert.match(transfer, /record_checkpoint_if_due_in_state\(state, store, client, &local, &refreshed\)/, 'the transfer rule no longer records a due checkpoint')
 })
 
 test('an upload or download connects again so the version floor and server pin are checked right before it', () => {

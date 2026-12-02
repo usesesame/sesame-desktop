@@ -189,8 +189,20 @@ pub async fn unlock_vault(
 pub async fn change_master_password(
     app: AppHandle,
     request: ChangeMasterPasswordRequest,
+    staged_kit: Option<String>,
 ) -> VaultResult<ChangeMasterPasswordResult> {
+    let staged_kit = staged_kit.map(zeroize::Zeroizing::new);
     off_window_thread(app, move |app| {
+        if let Some(shown_kit) = staged_kit {
+            return crate::application::unlock::change_master_password_before_a_key_change_in_state(
+                &app.state::<VaultState>(),
+                &app.state::<ReleasePresence>(),
+                &DesktopHostEffects::new(app),
+                &app.state::<crate::sync::key_change::PreparedKeyChange>(),
+                request,
+                &shown_kit,
+            );
+        }
         change_master_password_in_state(
             &app.state::<VaultState>(),
             &app.state::<ReleasePresence>(),

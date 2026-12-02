@@ -673,8 +673,45 @@ export async function unlockVault(request: MasterPasswordRequest, alreadyUnlocke
 }
 
 export async function changeMasterPassword(currentPassword: string | null, recoveryKit: string, newPassword: string): Promise<ChangeMasterPasswordResult> {
-  if (previewMode) return { recoveryKit: 'F9K4P-7XQ2M-T6V8C-H3R5W-J8L2N' }
+  if (previewMode) return { recoveryKit: 'F9K4P-7XQ2M-T6V8C-H3R5W-J8L2N', keyChanged: true }
   return invoke<ChangeMasterPasswordResult>('change_master_password', { request: { currentPassword, recoveryKit, newPassword } })
+}
+
+export async function changeMasterPasswordBeforeKeyChange(currentPassword: string, recoveryKit: string, newPassword: string, stagedKit: string): Promise<ChangeMasterPasswordResult> {
+  return invoke<ChangeMasterPasswordResult>('change_master_password', { request: { currentPassword, recoveryKit, newPassword }, stagedKit })
+}
+
+export interface VaultKeyChangeReadiness {
+  syncOn: boolean
+  blocked: string
+}
+
+export async function vaultKeyChangeReadiness(): Promise<VaultKeyChangeReadiness> {
+  if (previewMode) return { syncOn: false, blocked: '' }
+  const local = await invoke<{ state: string }>('sync_local_status')
+  if (local.state !== 'approved') return { syncOn: false, blocked: '' }
+  try {
+    const status = await invoke<{ state: string; needsNewKey: boolean; devices: { state: string; newerKey: boolean }[] }>('sync_status')
+    if (status.state !== 'approved') return { syncOn: true, blocked: 'Sync needs attention on this device first. Open Sync in Settings.' }
+    if (status.needsNewKey) return { syncOn: true, blocked: 'This device has not finished an earlier vault key change. Finish it in Sync first.' }
+    if (status.devices.some((device) => device.state === 'approved' && !device.newerKey)) return { syncOn: true, blocked: 'Every device must have the newer key before the vault key can change. Open Sesame on each device first.' }
+    return { syncOn: true, blocked: '' }
+  } catch {
+    return { syncOn: true, blocked: 'Sesame could not reach the Sync server, so it cannot change the vault key now.' }
+  }
+}
+
+export async function stageVaultKeyChange(masterPassword: string): Promise<string> {
+  const staged = await invoke<{ recoveryKit: string }>('sync_prepare_key_change', { masterPassword })
+  return staged.recoveryKit
+}
+
+export async function runStagedVaultKeyChange(masterPassword: string, stagedKit: string): Promise<void> {
+  await invoke('sync_rotate_vault_key', { masterPassword, recoveryKit: stagedKit })
+}
+
+export async function dropStagedVaultKeyChange(): Promise<void> {
+  await invoke('sync_cancel_key_change').catch(() => undefined)
 }
 
 export async function getRecoveryReplacementStatus(): Promise<RecoveryReplacementStatus> {
@@ -696,7 +733,7 @@ export async function cancelRecoveryReplacement(): Promise<void> {
 }
 
 export async function completeRecoveryReplacement(masterPassword: string, pruneBackups: boolean): Promise<RecoveryReplacementResult> {
-  if (previewMode) return { recoveryKit: 'F9K4P-7XQ2M-T6V8C-H3R5W-J8L2N', backupsRemaining: pruneBackups ? 0 : undefined }
+  if (previewMode) return { recoveryKit: 'F9K4P-7XQ2M-T6V8C-H3R5W-J8L2N', backupsRemaining: pruneBackups ? 0 : undefined, keyChanged: true }
   return invoke<RecoveryReplacementResult>('complete_recovery_replacement', { masterPassword, pruneBackups })
 }
 
@@ -1580,9 +1617,9 @@ export async function getServiceConnectionStatus(): Promise<ServiceConnectionSta
   return invoke<ServiceConnectionStatus>('get_service_connection_status')
 }
 
-export async function linkDesktopService(code: string): Promise<ServiceConnectionStatus> {
+export async function linkDesktopService(code: string, masterPassword: string): Promise<ServiceConnectionStatus> {
   if (previewMode) throw new Error('Account linking is available in the installed desktop app, not preview mode.')
-  return invoke<ServiceConnectionStatus>('link_desktop_service', { code })
+  return invoke<ServiceConnectionStatus>('link_desktop_service', { code, masterPassword })
 }
 
 export async function inspectCustomServer(input: string): Promise<ServerInspection> {
@@ -1590,14 +1627,14 @@ export async function inspectCustomServer(input: string): Promise<ServerInspecti
   return invoke<ServerInspection>('inspect_custom_server', { input })
 }
 
-export async function linkCustomServer(input: string, code: string, confirmedFingerprint: string): Promise<ServiceConnectionStatus> {
+export async function linkCustomServer(input: string, code: string, confirmedFingerprint: string, masterPassword: string): Promise<ServiceConnectionStatus> {
   if (previewMode) throw new Error('Pairing with your own server is available in the installed desktop app, not preview mode.')
-  return invoke<ServiceConnectionStatus>('link_custom_server', { input, code, confirmedFingerprint })
+  return invoke<ServiceConnectionStatus>('link_custom_server', { input, code, confirmedFingerprint, masterPassword })
 }
 
-export async function disconnectService(): Promise<DisconnectOutcome> {
+export async function disconnectService(masterPassword: string): Promise<DisconnectOutcome> {
   if (previewMode) return { revokedOnServer: true }
-  return invoke<DisconnectOutcome>('disconnect_service')
+  return invoke<DisconnectOutcome>('disconnect_service', { masterPassword })
 }
 
 export async function checkDesktopUpdate(): Promise<import('./types').DesktopUpdateStatus> {

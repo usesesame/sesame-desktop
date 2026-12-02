@@ -243,10 +243,12 @@ good-faith report that turns out to be out of scope is not held against you.
   copies made before the change: exported backups, readable exports,
   operating system backups, cloud-synced folders, and data left on an SSD. A
   copy made before a new kit still opens with the old kit.
-- Turning off PIN unlock does not change the vault key. A copy of the vault
-  file made while the PIN was on opens later versions for someone who also has
-  that PIN and this device's key, until you change the master password or get
-  a new recovery kit.
+- Turning off PIN unlock, changing the master password and getting a new
+  recovery kit each give the vault a new key, except while Sync is on. Every
+  device in a synced vault shares one key, so with Sync on they keep it, and a
+  copy of the vault file made before the change still opens later versions
+  with the old password or kit, or with the old PIN and this device's key.
+  Use Change vault key in Sync to give every device a new key.
 - Anyone who can write to the vault folder can put back an older vault file.
   Sesame warns about it only where the revision record described above exists.
 - A master password or recovery kit that someone else learns opens any copy

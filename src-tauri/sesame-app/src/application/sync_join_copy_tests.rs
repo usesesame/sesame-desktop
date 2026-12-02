@@ -68,6 +68,7 @@ impl Device {
             synced.payload.clone(),
             PASSWORD,
             synced.payload.vault_id.as_deref().expect("synced vault id"),
+            None,
         )
         .expect("joined");
         synced.payload.vault_id.clone().expect("synced vault id")

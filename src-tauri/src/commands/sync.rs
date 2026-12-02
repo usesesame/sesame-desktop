@@ -69,6 +69,7 @@ pub async fn sync_create_vault(
     label: String,
 ) -> Result<SyncStatusView, String> {
     let label = clean_label(&label)?;
+    crate::application::sync::require_unlocked(&vault, "Unlock Sesame before setting up Sync.")?;
     let client = connect(&app).await?;
     let store = SyncStore::new(local_data_dir(&app)?);
     crate::application::sync::create_vault_in_state(&vault, &store, &client, &label).await
@@ -82,20 +83,31 @@ pub async fn sync_disable(
     master_password: String,
     force: Option<bool>,
 ) -> Result<(), String> {
+    let master_password = zeroize::Zeroizing::new(master_password);
     let local = load_join_state(&app)?;
     if crate::application::sync::disable_needs_leave(local.is_some(), force.unwrap_or(false)) {
         super::sync_transfer::leave_vault(&app, &vault, &master_password).await?;
+        forget_everything(&app)?;
+    } else {
+        let store = SyncStore::new(local_data_dir(&app)?);
+        crate::application::sync::forget_sync_in_state(&vault, &store, &master_password)?;
     }
-    forget_everything(&app)?;
     coordinator.resume();
     Ok(())
 }
 
 #[tauri::command]
-pub async fn sync_reset_vault(app: AppHandle) -> Result<(), String> {
-    let client = connect(&app).await?;
+pub async fn sync_reset_vault(
+    app: AppHandle,
+    vault: tauri::State<'_, VaultState>,
+    master_password: String,
+) -> Result<(), String> {
+    let master_password = zeroize::Zeroizing::new(master_password);
     let store = SyncStore::new(local_data_dir(&app)?);
-    crate::application::sync::reset_vault_in_state(&store, &client).await
+    crate::application::sync::reset_vault_in_state(&vault, &store, &master_password, || async {
+        connect(&app).await.map_err(String::from)
+    })
+    .await
 }
 
 #[cfg(test)]

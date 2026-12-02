@@ -5,10 +5,10 @@ use serde_json::json;
 
 use crate::application::sync::{
     clean_label, connection_ended_state, coordinator_view, create_vault_in_state,
-    device_is_removed, disable_needs_leave, local_payload_bytes, local_status_in_state,
-    needs_new_key, prepare_key_change_in_state, refuse_self_removal, reset_vault_in_state,
-    sync_status_in_state, upgrade_device_key_in_state, verify_master_password, SyncStore,
-    KEY_CHANGE_PENDING,
+    device_is_removed, disable_needs_leave, forget_sync_in_state, local_payload_bytes,
+    local_status_in_state, needs_new_key, prepare_key_change_in_state, refuse_self_removal,
+    reset_vault_in_state, sync_status_in_state, upgrade_device_key_in_state,
+    verify_master_password, SyncStore, KEY_CHANGE_PENDING,
 };
 use crate::application::sync_pairing::{
     cancel_pairing, cancelled, clean_join_label, pairing_code, reset_cancellation, take_shown_code,
@@ -247,7 +247,7 @@ fn a_pending_key_change_stops_preparation_and_upgrading() {
 
     let client = SyncClient::for_tests("http://127.0.0.1:1", "fictional-token", "unused");
     assert_eq!(
-        block_on(upgrade_device_key_in_state(&store, &client))
+        block_on(upgrade_device_key_in_state(&vault.state, &store, &client))
             .expect_err("a pending key change stops an upgrade"),
         KEY_CHANGE_PENDING
     );
@@ -335,7 +335,7 @@ fn a_locked_vault_does_not_create_a_synced_vault_and_leaves_the_service_untouche
         "Unlock Sesame before setting up Sync."
     );
     assert!(store.load_state().expect("state").is_none());
-    assert_eq!(server.requests().len(), 1);
+    assert!(server.requests().is_empty());
 }
 
 #[test]
@@ -371,7 +371,7 @@ fn a_vault_too_large_to_sync_is_refused_before_the_service_vault_exists() {
     assert_eq!(sizes[1], limit);
     assert!(store.load_state().expect("state").is_none());
     assert!(!store.identity_present());
-    assert_eq!(server.requests().len(), 1);
+    assert!(server.requests().is_empty());
 }
 
 #[test]
@@ -402,7 +402,10 @@ fn a_successful_create_stores_the_first_device_and_reports_the_enrolled_status()
     assert_eq!(saved.activated_epoch, 1);
     assert_eq!(
         saved.device_id,
-        store.this_identity().expect("identity").device_id
+        store
+            .this_identity(&vault.state)
+            .expect("identity")
+            .device_id
     );
     assert_eq!(
         server
@@ -414,8 +417,191 @@ fn a_successful_create_stores_the_first_device_and_reports_the_enrolled_status()
     );
 }
 
+fn setup_server(
+    created: std::sync::Arc<std::sync::Mutex<Option<serde_json::Value>>>,
+    lose_the_answer: bool,
+) -> TestServer {
+    TestServer::start(move |request| {
+        let mut created = created.lock().expect("created");
+        match (request.method.as_str(), request.path.as_str()) {
+            ("GET", "/v1/sync/state") => match created.as_ref() {
+                None => Reply::json(404, &json!({"error":{"code":"sync_vault_not_found"}})),
+                Some(entry) => Reply::json(
+                    200,
+                    &json!({
+                        "vaultId": entry["vaultId"],
+                        "vaultEpoch": 1,
+                        "currentRevision": 0,
+                        "deviceState": "approved",
+                        "activatedEpoch": 1,
+                    }),
+                ),
+            },
+            ("POST", "/v1/sync/vault") => {
+                let body: serde_json::Value =
+                    serde_json::from_slice(&request.body).expect("create body");
+                *created = Some(body["entry"].clone());
+                if lose_the_answer {
+                    Reply::disconnect()
+                } else {
+                    Reply::bytes(204, Vec::new())
+                }
+            }
+            ("GET", "/v1/sync/device-list?after=0") => Reply::json(
+                200,
+                &json!({"entries": [created.clone().expect("a vault")]}),
+            ),
+            (method, path) => panic!("unexpected request {method} {path}"),
+        }
+    })
+}
+
+fn creations(server: &TestServer) -> usize {
+    server
+        .requests()
+        .iter()
+        .filter(|request| request.path == "/v1/sync/vault")
+        .count()
+}
+
 #[test]
-fn reset_removes_only_the_local_sync_state_after_the_service_accepts() {
+fn a_setup_whose_answer_was_lost_finishes_on_the_next_try_without_a_second_vault() {
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let created = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let server = setup_server(created.clone(), true);
+    let client = SyncClient::for_tests(&server.base(), "fictional-token", "unused");
+
+    assert!(block_on(create_vault_in_state(
+        &vault.state,
+        &store,
+        &client,
+        "Fictional laptop"
+    ))
+    .is_err());
+    assert!(created.lock().expect("created").is_some());
+    assert!(store.load_state().expect("state").is_none());
+
+    let view = block_on(create_vault_in_state(
+        &vault.state,
+        &store,
+        &client,
+        "Fictional laptop",
+    ))
+    .expect("the second try finishes the setup");
+
+    assert_eq!(view.state, "approved");
+    assert_eq!(creations(&server), 1);
+    let saved = saved_state(&store);
+    let identity = store.this_identity(&vault.state).expect("identity");
+    assert_eq!(saved.device_id, identity.device_id);
+    assert_eq!(saved.activated_epoch, 1);
+    assert_eq!(
+        serde_json::to_value(&saved.entries).expect("entries"),
+        json!([created.lock().expect("created").clone().expect("entry")])
+    );
+    identity
+        .require_pinned(&saved.list().expect("list"))
+        .expect("the keys are pinned to the created list");
+}
+
+#[test]
+fn a_vault_this_device_did_not_create_is_never_taken_over_by_setup() {
+    let stranger_vault = TestVault::with_login("fictional-other", "https://contoso.example");
+    let stranger_scratch = Scratch::new();
+    let created = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let server = setup_server(created.clone(), false);
+    let client = SyncClient::for_tests(&server.base(), "fictional-token", "unused");
+    block_on(create_vault_in_state(
+        &stranger_vault.state,
+        &stranger_scratch.store(),
+        &client,
+        "Fictional other laptop",
+    ))
+    .expect("another device set Sync up");
+
+    let fresh = TestVault::with_login("fictional-login", "https://northwind.example");
+    let fresh_scratch = Scratch::new();
+    let fresh_store = fresh_scratch.store();
+    assert_eq!(
+        block_on(create_vault_in_state(
+            &fresh.state,
+            &fresh_store,
+            &client,
+            "Fictional laptop"
+        ))
+        .map(|_| ())
+        .expect_err("a device with no keys must join"),
+        crate::application::sync::ACCOUNT_HAS_A_VAULT
+    );
+    assert!(!fresh_store.identity_present());
+    assert!(fresh_store.load_state().expect("state").is_none());
+
+    let interrupted = TestVault::with_login("fictional-login", "https://northwind.example");
+    let interrupted_scratch = Scratch::new();
+    let interrupted_store = interrupted_scratch.store();
+    let refusing = TestServer::start(|request| match request.path.as_str() {
+        "/v1/sync/state" => Reply::json(404, &json!({"error":{"code":"sync_vault_not_found"}})),
+        _ => Reply::json(503, &json!({"error":{"code":"sync_unavailable"}})),
+    });
+    let refused = SyncClient::for_tests(&refusing.base(), "fictional-token", "unused");
+    assert!(block_on(create_vault_in_state(
+        &interrupted.state,
+        &interrupted_store,
+        &refused,
+        "Fictional laptop"
+    ))
+    .is_err());
+    assert!(interrupted_store.identity_present());
+
+    assert_eq!(
+        block_on(create_vault_in_state(
+            &interrupted.state,
+            &interrupted_store,
+            &client,
+            "Fictional laptop"
+        ))
+        .map(|_| ())
+        .expect_err("keys pinned to another list must join"),
+        crate::application::sync::ACCOUNT_HAS_A_VAULT
+    );
+    assert!(interrupted_store.load_state().expect("state").is_none());
+    assert_eq!(creations(&server), 1);
+}
+
+#[test]
+fn turning_sync_off_forgets_the_device_keys_last_so_a_cut_reset_can_be_tried_again() {
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let created = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let server = setup_server(created, false);
+    let client = SyncClient::for_tests(&server.base(), "fictional-token", "unused");
+    block_on(create_vault_in_state(
+        &vault.state,
+        &store,
+        &client,
+        "Fictional laptop",
+    ))
+    .expect("set up");
+    let state_path = store.state_path();
+    std::fs::remove_file(&state_path).expect("state file");
+    std::fs::create_dir_all(state_path.join("fictional-blocker")).expect("blocked state path");
+
+    assert!(store.forget_everything().is_err());
+    assert!(
+        store.identity_present(),
+        "the keys stay until the rest is gone"
+    );
+
+    std::fs::remove_dir_all(&state_path).expect("unblocked");
+    store.forget_everything().expect("the second try finishes");
+    assert!(!store.identity_present());
+}
+
+#[test]
+fn a_reset_signed_with_older_keys_forgets_sync_on_this_device_after_the_service_accepts() {
     let scratch = Scratch::new();
     let store = scratch.store();
     let identity = DeviceIdentity::generate().expect("identity");
@@ -436,13 +622,65 @@ fn reset_removes_only_the_local_sync_state_after_the_service_accepts() {
         "/v1/sync/reset" => Reply::bytes(204, Vec::new()),
         other => panic!("unexpected route {other}"),
     });
-    let client = SyncClient::for_tests(&server.base(), "fictional-token", "unused");
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    assert!(store.older_keys());
+    assert!(block_on(reset_vault_in_state(
+        &vault.state,
+        &store,
+        "fictional wrong password",
+        connect_to(server.base()),
+    ))
+    .is_err());
+    assert!(
+        server.requests().is_empty(),
+        "a wrong password reaches no server"
+    );
+    assert!(store.identity_present());
 
-    block_on(reset_vault_in_state(&store, &client)).expect("reset");
+    block_on(reset_vault_in_state(
+        &vault.state,
+        &store,
+        PASSWORD,
+        connect_to(server.base()),
+    ))
+    .expect("reset");
 
+    assert!(server
+        .requests()
+        .iter()
+        .any(|request| request.path == "/v1/sync/reset"));
     assert!(store.load_state().expect("state").is_none());
     assert!(!store.upgrade_path().exists());
-    assert!(store.identity_present());
+    assert!(!store.identity_present(), "the older keys are gone");
+}
+
+#[test]
+fn a_reset_for_a_vault_the_service_no_longer_has_still_forgets_sync_here() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    DeviceIdentity::generate()
+        .expect("identity")
+        .save(&store.identity_path())
+        .expect("saved identity");
+    store
+        .save_state(&SyncState::new(VAULT, DEVICE))
+        .expect("saved state");
+    let server = TestServer::start(|request| match request.path.as_str() {
+        "/v1/sync/state" => Reply::json(404, &json!({"error":{"code":"sync_not_found"}})),
+        other => panic!("unexpected route {other}"),
+    });
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+
+    block_on(reset_vault_in_state(
+        &vault.state,
+        &store,
+        PASSWORD,
+        connect_to(server.base()),
+    ))
+    .expect("reset");
+
+    assert!(!store.identity_present());
+    assert!(store.load_state().expect("state").is_none());
 }
 
 #[test]
@@ -460,10 +698,104 @@ fn a_refused_reset_leaves_the_stored_sync_state_unchanged() {
         "/v1/sync/reset" => Reply::json(500, &json!({"error":{"code":"sync_failed"}})),
         other => panic!("unexpected route {other}"),
     });
-    let client = SyncClient::for_tests(&server.base(), "fictional-token", "unused");
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
 
-    assert!(block_on(reset_vault_in_state(&store, &client)).is_err());
+    assert!(block_on(reset_vault_in_state(
+        &vault.state,
+        &store,
+        PASSWORD,
+        connect_to(server.base())
+    ))
+    .is_err());
     assert_eq!(saved_state(&store), before);
+}
+
+fn enrolled_store(scratch: &Scratch) -> (SyncStore, SyncState) {
+    let store = scratch.store();
+    DeviceIdentity::generate()
+        .expect("identity")
+        .save(&store.identity_path())
+        .expect("saved identity");
+    let state = SyncState::new(VAULT, DEVICE);
+    store.save_state(&state).expect("saved state");
+    (store, state)
+}
+
+fn connect_to(base: String) -> impl FnOnce() -> std::future::Ready<Result<SyncClient, String>> {
+    move || {
+        std::future::ready(Ok(SyncClient::for_tests(
+            &base,
+            "fictional-token",
+            "unused",
+        )))
+    }
+}
+
+fn silent_server() -> TestServer {
+    TestServer::start(|request| panic!("nothing may reach the service: {}", request.path))
+}
+
+#[test]
+fn a_reset_with_a_wrong_or_empty_master_password_sends_nothing_and_keeps_sync() {
+    let scratch = Scratch::new();
+    let (store, before) = enrolled_store(&scratch);
+    let server = silent_server();
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+
+    for password in [WRONG_PASSWORD, ""] {
+        assert!(
+            block_on(reset_vault_in_state(
+                &vault.state,
+                &store,
+                password,
+                connect_to(server.base())
+            ))
+            .is_err(),
+            "{password:?}"
+        );
+    }
+
+    assert!(server.requests().is_empty());
+    assert_eq!(saved_state(&store), before);
+    assert!(store.identity_present());
+}
+
+#[test]
+fn a_reset_while_locked_sends_nothing_and_keeps_sync() {
+    let scratch = Scratch::new();
+    let (store, before) = enrolled_store(&scratch);
+    let server = silent_server();
+    let vault = locked_vault();
+
+    assert!(block_on(reset_vault_in_state(
+        &vault.state,
+        &store,
+        PASSWORD,
+        connect_to(server.base())
+    ))
+    .is_err());
+
+    assert!(server.requests().is_empty());
+    assert_eq!(saved_state(&store), before);
+}
+
+#[test]
+fn turning_sync_off_without_leaving_needs_the_master_password_and_an_unlocked_vault() {
+    let scratch = Scratch::new();
+    let (store, before) = enrolled_store(&scratch);
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let locked = locked_vault();
+
+    for password in [WRONG_PASSWORD, ""] {
+        assert!(forget_sync_in_state(&vault.state, &store, password).is_err());
+    }
+    assert!(forget_sync_in_state(&locked.state, &store, PASSWORD).is_err());
+    assert_eq!(saved_state(&store), before);
+    assert!(store.identity_present());
+
+    forget_sync_in_state(&vault.state, &store, PASSWORD).expect("turned off");
+    assert!(store.load_state().expect("state").is_none());
+    assert!(!store.identity_present());
 }
 
 fn write_backup(vault: &TestVault, store: &SyncStore, revision: u64) -> String {
@@ -770,6 +1102,23 @@ fn the_coordinator_view_reports_the_halt_without_the_service() {
     assert_eq!(view.consecutive_failures, 3);
     assert_eq!(view.downloads_applied, 2);
     assert_eq!(view.retry_after_seconds, 0);
+}
+
+#[test]
+fn history_the_service_no_longer_keeps_is_its_own_halt_in_the_coordinator_view() {
+    use crate::sync::coordinator::{Halt, Phase, Status};
+
+    let view = coordinator_view(&Status {
+        phase: Phase::Halted(Halt::HistoryNotKept),
+        pending: false,
+        last_success_revision: Some(4),
+        consecutive_failures: 0,
+        downloads_applied: 0,
+        trouble: None,
+    });
+
+    assert_eq!(view.phase, "halted");
+    assert_eq!(view.halt, "history_not_kept");
 }
 
 #[test]

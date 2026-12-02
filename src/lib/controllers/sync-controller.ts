@@ -21,6 +21,8 @@ export interface SyncControllerState {
   state: string
   needsNewKey: boolean
   alarm: string
+  refreshError: string
+  invalidCheckpoints: number
   confirmedAt: number
   peerChecksSkipped: boolean
   floorCheckedAt: number
@@ -92,6 +94,8 @@ interface SyncStatusView {
   devices: SyncDeviceView[]
   needsNewKey: boolean
   alarm: string | null
+  refreshError?: string | null
+  invalidCheckpoints?: number
   confirmedAt: number | null
   floorConfirmedAt?: number | null
   peerChecksSkipped?: boolean
@@ -121,6 +125,8 @@ const initialState: SyncControllerState = {
   state: 'not_enrolled',
   needsNewKey: false,
   alarm: '',
+  refreshError: '',
+  invalidCheckpoints: 0,
   confirmedAt: 0,
   floorCheckedAt: 0,
   peerChecksSkipped: false,
@@ -272,6 +278,10 @@ export function describeCoordinatorState(state: {
         return 'Sesame could not read its Sync version file. It repairs the file at the next update check. If Sync stays refused, close Sesame and delete sync-floor.json, sync-floor.json.tag and sync-floor.json.next in its local data folder.'
       case 'fork':
         return 'Your devices disagree about this vault. Sync is paused and nothing was changed here.'
+      case 'history_not_kept':
+        return 'Sesame could not check the changes this device missed, because the service no longer has the history after the version on this device. This is expected after a long time away. Turn Sync off here, remove this device from another one and join again with a code.'
+      case 'set_up_again':
+        return 'This device cannot use its Sync keys with the records saved here. Open Sync in Settings to set it up again.'
       case 'conflict':
         return 'Two devices changed this vault. Choose which version to keep.'
       case 'needs_new_key':
@@ -296,6 +306,12 @@ export function describeCoordinatorState(state: {
   if (state.phase === 'working') return 'Syncing…'
   if (state.lastSuccessRevision > 0) return `Up to date at version ${state.lastSuccessRevision}.`
   return ''
+}
+
+export function describeInvalidCheckpoints(count: number): string {
+  if (count <= 0) return ''
+  if (count === 1) return 'The service sent a check from another device that does not verify, so Sesame ignored it.'
+  return `The service sent ${count} checks from other devices that do not verify, so Sesame ignored them.`
 }
 
 export function describeFloorCheck(state: string, floorCheckedAt: number): string {
@@ -478,6 +494,8 @@ export function createSyncController() {
         state: status.state,
         needsNewKey: status.needsNewKey,
         alarm: status.alarm ?? '',
+        refreshError: status.refreshError ? syncErrorText(status.refreshError, status.refreshError) : '',
+        invalidCheckpoints: status.invalidCheckpoints ?? 0,
         confirmedAt: status.confirmedAt ?? 0,
         floorCheckedAt: status.floorConfirmedAt ?? 0,
         peerChecksSkipped: status.peerChecksSkipped ?? false,
@@ -732,7 +750,7 @@ export function createSyncController() {
     async removeDevice(deviceId: string, masterPassword: string) {
       store.patch({ working: true, loadError: '' })
       try {
-        await invoke('sync_remove_device', { deviceId, masterPassword })
+        await invoke('sync_remove_device', { deviceId, masterPassword, recoveryKit: store.value().preparedRecoveryKit })
         store.patch({
           working: false,
           preparedRecoveryKit: '',
@@ -763,7 +781,7 @@ export function createSyncController() {
     async rotateVaultKey(masterPassword: string) {
       store.patch({ working: true, loadError: '' })
       try {
-        await invoke('sync_rotate_vault_key', { masterPassword })
+        await invoke('sync_rotate_vault_key', { masterPassword, recoveryKit: store.value().preparedRecoveryKit })
         store.patch({
           working: false,
           preparedRecoveryKit: '',
@@ -927,11 +945,11 @@ export function createSyncController() {
         })
       }
     },
-    async resetVault() {
+    async resetVault(masterPassword: string) {
       store.patch({ working: true, loadError: '' })
       try {
-        await invoke('sync_reset_vault')
-        store.patch({ working: false, firstUploadPending: false, lastTransfer: 'Sesame Sync was reset for this account.' })
+        await invoke('sync_reset_vault', { masterPassword })
+        store.patch({ working: false, firstUploadPending: false, lastTransfer: 'Sync was reset for this account. Set it up again here, then add your other devices with a code.' })
         await refresh()
       } catch (error) {
         store.patch({

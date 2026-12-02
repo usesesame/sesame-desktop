@@ -174,6 +174,10 @@ fn served_remote(
     }
 }
 
+fn no_identity() -> PathBuf {
+    std::env::temp_dir().join(format!("sesame-no-sync-identity-{}.sesame", random_id()))
+}
+
 fn checkpoint_not_found() -> Reply {
     Reply::json(404, &json!({"error":{"code":"sync_not_found"}}))
 }
@@ -209,13 +213,7 @@ fn an_upload_on_a_locked_vault_sends_nothing_and_keeps_the_sync_state() {
         crate::sync::failure::SyncFailure::locked()
     );
     assert_eq!(store.load_state().expect("state"), Some(state));
-    assert!(
-        !server
-            .paths()
-            .iter()
-            .any(|path| path == "/v1/sync/snapshots"),
-        "a locked vault must send no upload"
-    );
+    assert!(server.requests().is_empty(), "a locked vault sends nothing");
 }
 
 fn size_refusal(message: &str) -> (u64, u64) {
@@ -250,6 +248,7 @@ fn upload_against(
     state.entries = labels(&vault_id, &[&identity]);
     state.activated_epoch = 1;
     store.save_state(&state).expect("saved state");
+    crate::test_support::seal_sync_keys(vault, &store);
     let server = TestServer::start(move |request: &Recorded| match request.path.as_str() {
         "/v1/sync/checkpoints" => checkpoint_not_found(),
         "/v1/sync/state" => Reply::json(200, &state_json(&vault_id, 1, 0, "approved", 1)),
@@ -463,6 +462,7 @@ fn a_download_whose_payload_does_not_decrypt_leaves_the_vault_file_unchanged() {
     };
     state.payload_digest = payload_digest(&digest_source);
     store.save_state(&state).expect("saved state");
+    crate::test_support::seal_sync_keys(&vault, &store);
     let before = std::fs::read(vault.path()).expect("vault bytes");
     let server = TestServer::start({
         let header_json = remote.header_json.clone();
@@ -510,6 +510,191 @@ fn a_download_whose_payload_does_not_decrypt_leaves_the_vault_file_unchanged() {
     );
     assert_eq!(store.load_state().expect("state"), Some(state));
     assert!(effects.calls().is_empty());
+    assert!(
+        !store.backup_dir().exists(),
+        "a snapshot that does not decrypt writes no recovery copy"
+    );
+}
+
+struct StatusFixture {
+    vault: TestVault,
+    _scratch: Scratch,
+    store: SyncStore,
+    identity: DeviceIdentity,
+    other: DeviceIdentity,
+    state: SyncState,
+    vault_id: String,
+}
+
+fn status_fixture() -> StatusFixture {
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let vault_id = vault_id_of_test_vault(&vault);
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let identity = DeviceIdentity::generate().expect("identity");
+    let other = DeviceIdentity::generate().expect("other identity");
+    identity
+        .save(&store.identity_path())
+        .expect("saved identity");
+    let mut state = SyncState::new(&vault_id, &identity.device_id);
+    state.entries = labels(&vault_id, &[&identity, &other]);
+    state.activated_epoch = 1;
+    store.save_state(&state).expect("saved state");
+    crate::test_support::seal_sync_keys(&vault, &store);
+    StatusFixture {
+        vault,
+        _scratch: scratch,
+        store,
+        identity,
+        other,
+        state,
+        vault_id,
+    }
+}
+
+fn status_against(
+    fixture: &StatusFixture,
+    route: impl Fn(&str) -> Option<Reply> + Send + Sync + 'static,
+) -> crate::application::sync::SyncStatusView {
+    try_status_against(fixture, route).expect("status")
+}
+
+fn try_status_against(
+    fixture: &StatusFixture,
+    route: impl Fn(&str) -> Option<Reply> + Send + Sync + 'static,
+) -> Result<crate::application::sync::SyncStatusView, String> {
+    let vault_id = fixture.vault_id.clone();
+    let server = TestServer::start(move |request: &Recorded| {
+        if let Some(reply) = route(request.path.as_str()) {
+            return reply;
+        }
+        match request.path.as_str() {
+            "/v1/sync/checkpoints" => checkpoint_not_found(),
+            "/v1/sync/state" => Reply::json(200, &state_json(&vault_id, 1, 0, "approved", 1)),
+            path if path.starts_with("/v1/sync/device-list") => {
+                Reply::json(200, &json!({"entries": []}))
+            }
+            other => panic!("unexpected route {other}"),
+        }
+    });
+    let client = SyncClient::for_tests(&server.base(), "fictional-token", "unused");
+    block_on(crate::application::sync::sync_status_in_state(
+        &fixture.vault.state,
+        &fixture.store,
+        Some(fixture.state.clone()),
+        true,
+        &client,
+    ))
+}
+
+#[test]
+fn a_server_error_while_refreshing_is_its_own_message_and_never_the_fork_alarm() {
+    let fixture = status_fixture();
+
+    let message = try_status_against(&fixture, |path| {
+        path.starts_with("/v1/sync/device-list").then(|| {
+            Reply::json(
+                503,
+                &json!({"error":{"code":"sync_unavailable","message":"busy"}}),
+            )
+        })
+    })
+    .expect_err("a refresh that fails is reported as its own error");
+
+    assert!(
+        message.starts_with(crate::sync::failure::BUSY_PREFIX),
+        "{message}"
+    );
+    assert!(!message.starts_with("sync_fork:"), "{message}");
+}
+
+#[test]
+fn a_device_list_that_breaks_the_chain_still_raises_the_fork_alarm() {
+    let fixture = status_fixture();
+    let stranger = DeviceIdentity::generate().expect("stranger");
+    let list = DeviceList::verify(&fixture.state.entries).expect("list");
+    let newcomer = DeviceIdentity::generate().expect("newcomer");
+    let forged = add_entry(
+        &stranger,
+        &list,
+        &NewDevice {
+            device_id: &newcomer.device_id,
+            signing_key: &URL_SAFE_NO_PAD.encode(newcomer.signing_public_key()),
+            package_key: &URL_SAFE_NO_PAD.encode(newcomer.package_public_key()),
+        },
+        &seal_label(
+            &[9u8; 32],
+            &fixture.vault_id,
+            &newcomer.device_id,
+            "Fictional phone",
+        )
+        .expect("label"),
+        0,
+    )
+    .expect("entry");
+    let served = serde_json::to_value(&forged).expect("entry json");
+
+    let view = status_against(&fixture, move |path| {
+        path.starts_with("/v1/sync/device-list")
+            .then(|| Reply::json(200, &json!({"entries": [served.clone()]})))
+    });
+
+    let alarm = view.alarm.expect("the fork alarm");
+    assert!(alarm.contains("disagree about the device list"), "{alarm}");
+    assert_eq!(view.refresh_error, None);
+}
+
+#[test]
+fn a_checkpoint_that_does_not_verify_is_reported_and_never_the_fork_alarm() {
+    let fixture = status_fixture();
+    let list = DeviceList::verify(&fixture.state.entries).expect("list");
+    let mut checkpoint =
+        fixture
+            .other
+            .sign_checkpoint(crate::sync::checkpoint::Checkpoint::observe(
+                &list,
+                None,
+                &fixture.other.device_id,
+                crate::application::sync::unix_now(),
+            ));
+    checkpoint.observed_at -= 1;
+    let served = serde_json::to_value(&checkpoint).expect("checkpoint json");
+    let _ = &fixture.identity;
+
+    let view = status_against(&fixture, move |path| {
+        (path == "/v1/sync/checkpoints")
+            .then(|| Reply::json(200, &json!({"checkpoints": [served.clone()]})))
+    });
+
+    assert_eq!(view.alarm, None);
+    assert_eq!(view.refresh_error, None);
+    assert_eq!(view.invalid_checkpoints, 1);
+    assert_eq!(view.confirmed_at, None);
+}
+
+#[test]
+fn history_the_service_no_longer_keeps_has_its_own_message_and_halt() {
+    use crate::sync::canonical::ProofError;
+    use crate::sync::coordinator::{Halt, Outcome};
+
+    let failure = crate::sync::failure::SyncFailure::from_proof(ProofError::history_not_kept(
+        "fictional detail",
+    ));
+    assert_eq!(
+        String::from(failure.clone()),
+        crate::application::sync::HISTORY_NOT_KEPT
+    );
+    assert!(!matches!(
+        failure,
+        crate::sync::failure::SyncFailure::Fork(_)
+    ));
+    assert_eq!(
+        classify_transfer_failure(&failure),
+        Outcome::Halt(Halt::HistoryNotKept)
+    );
+    let fork =
+        crate::sync::failure::SyncFailure::from_proof(ProofError::history("fictional detail"));
+    assert_eq!(classify_transfer_failure(&fork), Outcome::Halt(Halt::Fork));
 }
 
 #[test]
@@ -557,16 +742,19 @@ fn a_take_new_key_resumes_from_an_interrupted_journal() {
     let mut committed_entries = entries.clone();
     committed_entries.push(rotation.clone());
     let journal_path = store.journal_path();
-    Journal::new(
+    let mut journal = Journal::new(
         &rotation,
         committed.head_digest(),
         &[4u8; 32],
         fictional_recovery(),
         1,
-    )
-    .save(&journal_path)
-    .expect("saved journal");
-    let mut journal = Journal::load(&journal_path).expect("journal");
+    );
+    {
+        let session = vault.state.session.lock().expect("session lock");
+        store
+            .save_journal_for(session.as_ref().expect("unlocked"), &journal)
+            .expect("saved journal");
+    }
     let mut local = SyncState::new(&vault_id, &acting.device_id);
     local.entries = entries;
     local.activated_epoch = 1;
@@ -587,10 +775,11 @@ fn a_take_new_key_resumes_from_an_interrupted_journal() {
         },
         confirmed_at: None,
         peer_checks_skipped: false,
+        invalid_checkpoints: 0,
     };
     let effects = FakeEffects::new(PathBuf::new());
     assert!(matches!(
-        reconcile_key_change(&journal_path, &with_rotation, 1),
+        reconcile_key_change(&vault.state, &store, &with_rotation, 1),
         Ok(KeyChange::Adopt(_))
     ));
     let old_key = {
@@ -644,7 +833,9 @@ fn a_device_cannot_remove_itself() {
         .save(&store.identity_path())
         .expect("saved identity");
     let server = TestServer::start(|_| panic!("a self removal must not reach the service"));
-    let stored = store.this_identity().expect("identity");
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    crate::test_support::seal_sync_keys(&vault, &store);
+    let stored = store.this_identity(&vault.state).expect("identity");
 
     assert_eq!(
         crate::application::sync::refuse_self_removal(&stored.device_id, &identity.device_id)
@@ -668,6 +859,7 @@ fn leaving_a_vault_that_the_service_refuses_keeps_the_local_sync_state() {
     state.entries = entries;
     state.activated_epoch = 1;
     store.save_state(&state).expect("saved state");
+    crate::test_support::seal_sync_keys(&vault, &store);
     let before = std::fs::read(vault.path()).expect("vault bytes");
     let server = TestServer::start(move |request: &Recorded| match request.path.as_str() {
         "/v1/sync/checkpoints" => checkpoint_not_found(),
@@ -780,6 +972,7 @@ fn a_rekey_needs_a_correct_master_password_before_any_service_change() {
     state.entries = entries;
     state.activated_epoch = 1;
     store.save_state(&state).expect("saved state");
+    crate::test_support::seal_sync_keys(&vault, &store);
     let before = std::fs::read(vault.path()).expect("vault bytes");
     let server = TestServer::start(|request: &Recorded| match request.path.as_str() {
         "/v1/sync/checkpoints" => checkpoint_not_found(),
@@ -804,6 +997,7 @@ fn a_rekey_needs_a_correct_master_password_before_any_service_change() {
                 subject: Some(&other.device_id),
                 master_password: WRONG_PASSWORD,
                 adopt_locally: true,
+                shown_kit: None,
             },
         ))
         .expect_err("a wrong password is refused"),
@@ -848,6 +1042,7 @@ fn joining_a_synced_vault_keeps_a_copy_and_reports_every_effect_in_order() {
         payload,
         PASSWORD,
         &vault_id,
+        None,
     )
     .expect("joined the synced vault");
 
@@ -906,6 +1101,7 @@ fn joining_a_synced_vault_while_locked_writes_no_copy_and_touches_nothing() {
             payload,
             PASSWORD,
             &vault_id,
+            None,
         )
         .expect_err("a locked vault cannot join"),
         "Unlock Sesame before joining a synced vault."
@@ -1108,6 +1304,33 @@ mod key_change_tests {
         (removal, base, committed)
     }
 
+    fn reconcile(
+        path: &std::path::Path,
+        list: &DeviceList,
+        activated: u64,
+    ) -> Result<KeyChange, String> {
+        let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+        let store = SyncStore::new(path.parent().expect("folder").to_path_buf());
+        reconcile_key_change(&vault.state, &store, list, activated)
+    }
+
+    fn reconcile_saved(
+        journal: &Journal,
+        path: &std::path::Path,
+        list: &DeviceList,
+        activated: u64,
+    ) -> Result<KeyChange, String> {
+        let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+        let store = SyncStore::new(path.parent().expect("folder").to_path_buf());
+        {
+            let session = vault.state.session.lock().expect("session lock");
+            store
+                .save_journal_for(session.as_ref().expect("unlocked"), journal)
+                .expect("saved");
+        }
+        reconcile_key_change(&vault.state, &store, list, activated)
+    }
+
     fn path(name: &str) -> PathBuf {
         let dir =
             std::env::temp_dir().join(format!("sesame-keychange-{name}-{}", std::process::id()));
@@ -1120,26 +1343,21 @@ mod key_change_tests {
     fn without_a_journal_nothing_changes() {
         let (_, base, _) = lists();
         let path = path("none");
-        assert!(matches!(
-            reconcile_key_change(&path, &base, 1),
-            Ok(KeyChange::Proceed)
-        ));
+        assert!(matches!(reconcile(&path, &base, 1), Ok(KeyChange::Proceed)));
     }
 
     #[test]
     fn a_removal_in_the_list_hands_back_the_saved_key_and_keeps_the_journal_until_adoption() {
         let (removal, base, committed) = lists();
         let path = path("adopt");
-        Journal::new(
+        let journal = Journal::new(
             &removal,
             base.head_digest(),
             &[4u8; 32],
             fictional_recovery(),
             1,
-        )
-        .save(&path)
-        .expect("saved");
-        match reconcile_key_change(&path, &committed, 2) {
+        );
+        match reconcile_saved(&journal, &path, &committed, 2) {
             Ok(KeyChange::Adopt(journal)) => assert_eq!(journal.key(), [4u8; 32]),
             _ => panic!("expected the saved key"),
         }
@@ -1147,20 +1365,45 @@ mod key_change_tests {
     }
 
     #[test]
+    fn a_journal_the_device_protector_alone_wrote_is_never_adopted() {
+        let (removal, base, committed) = lists();
+        let path = path("planted");
+        Journal::new(
+            &removal,
+            base.head_digest(),
+            &[66u8; 32],
+            fictional_recovery(),
+            1,
+        )
+        .save(&path)
+        .expect("planted");
+        let planted = std::fs::read(&path).expect("bytes");
+
+        let error = match reconcile(&path, &committed, 2) {
+            Err(error) => error,
+            Ok(_) => panic!("a planted journal must not hand back a key"),
+        };
+
+        assert!(
+            error.contains("Turn Sesame Sync off on this device and pair it again."),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&path).expect("bytes"), planted);
+    }
+
+    #[test]
     fn a_removal_that_did_not_commit_drops_the_journal_and_says_nothing_changed() {
         let (removal, base, _) = lists();
         let path = path("not-done");
-        Journal::new(
+        let journal = Journal::new(
             &removal,
             base.head_digest(),
             &[4u8; 32],
             fictional_recovery(),
             1,
-        )
-        .save(&path)
-        .expect("saved");
+        );
         assert!(matches!(
-            reconcile_key_change(&path, &base, 1),
+            reconcile_saved(&journal, &path, &base, 1),
             Ok(KeyChange::NotDone)
         ));
         assert!(!rekey_journal::is_pending(&path));
@@ -1171,17 +1414,15 @@ mod key_change_tests {
     {
         let (removal, base, _) = lists();
         let path = path("stale");
-        Journal::new(
+        let journal = Journal::new(
             &removal,
             base.head_digest(),
             &[4u8; 32],
             fictional_recovery(),
             1,
-        )
-        .save(&path)
-        .expect("saved");
+        );
         assert!(matches!(
-            reconcile_key_change(&path, &base, 0),
+            reconcile_saved(&journal, &path, &base, 0),
             Ok(KeyChange::Proceed)
         ));
         assert!(!rekey_journal::is_pending(&path));
@@ -1192,7 +1433,7 @@ mod key_change_tests {
         let (_, base, _) = lists();
         let path = path("unreadable");
         std::fs::write(&path, b"damaged").unwrap();
-        let error = match reconcile_key_change(&path, &base, 1) {
+        let error = match reconcile(&path, &base, 1) {
             Err(error) => error,
             Ok(_) => panic!("a damaged journal was accepted"),
         };
@@ -1283,31 +1524,27 @@ mod key_change_tests {
         let mut list = DeviceList::verify(&[create_entry(&creator, VAULT, &label)]).expect("list");
         let rotation = rotate_entry(&creator, &list).expect("rotation");
         let path = path("rotation");
-        Journal::new(
+        let journal = Journal::new(
             &rotation,
             list.head_digest(),
             &[4u8; 32],
             fictional_recovery(),
             1,
-        )
-        .save(&path)
-        .expect("saved");
+        );
         assert!(matches!(
-            reconcile_key_change(&path, &list, 1),
+            reconcile_saved(&journal, &path, &list, 1),
             Ok(KeyChange::NotDone)
         ));
-        Journal::new(
+        let journal = Journal::new(
             &rotation,
             list.head_digest(),
             &[4u8; 32],
             fictional_recovery(),
             1,
-        )
-        .save(&path)
-        .expect("saved");
+        );
         list.extend(&rotation).expect("extend");
         assert!(matches!(
-            reconcile_key_change(&path, &list, 2),
+            reconcile_saved(&journal, &path, &list, 2),
             Ok(KeyChange::Adopt(_))
         ));
     }
@@ -1383,6 +1620,7 @@ mod applied_digest_tests {
             payload.clone(),
             PASSWORD,
             Some(recovery.clone()),
+            &no_identity(),
         )
         .expect("adopted");
         assert!(shown.is_none());
@@ -1393,8 +1631,15 @@ mod applied_digest_tests {
             &key
         ));
 
-        let again =
-            adopt_with(&mut vault, key, payload, PASSWORD, Some(recovery)).expect("adopted again");
+        let again = adopt_with(
+            &mut vault,
+            key,
+            payload,
+            PASSWORD,
+            Some(recovery),
+            &no_identity(),
+        )
+        .expect("adopted again");
         assert!(again.is_none());
         assert!(
             recovery_opens(&vault, &kit, &key),
@@ -1416,7 +1661,7 @@ mod applied_digest_tests {
         let mut vault = session();
         let payload = vault.open_payload().expect("payload").clone();
         let key = [9u8; 32];
-        let kit = adopt_with(&mut vault, key, payload, PASSWORD, None)
+        let kit = adopt_with(&mut vault, key, payload, PASSWORD, None, &no_identity())
             .expect("adopted")
             .expect("a kit");
         assert!(recovery_opens(&vault, &kit, &key));
@@ -1443,7 +1688,15 @@ mod applied_digest_tests {
         )
         .expect("digest");
         let payload = vault.open_payload().expect("payload").clone();
-        adopt_with(&mut vault, [5u8; 32], payload, PASSWORD, None).expect("adopted");
+        adopt_with(
+            &mut vault,
+            [5u8; 32],
+            payload,
+            PASSWORD,
+            None,
+            &no_identity(),
+        )
+        .expect("adopted");
         state.payload_digest = kept.expect("a clean vault keeps its digest");
         assert!(!has_changes(&state, &vault));
     }
@@ -1467,7 +1720,15 @@ mod applied_digest_tests {
             None
         );
         let payload = vault.open_payload().expect("payload").clone();
-        adopt_with(&mut vault, [5u8; 32], payload, PASSWORD, None).expect("adopted");
+        adopt_with(
+            &mut vault,
+            [5u8; 32],
+            payload,
+            PASSWORD,
+            None,
+            &no_identity(),
+        )
+        .expect("adopted");
         assert!(has_changes(&state, &vault));
     }
 
@@ -1478,7 +1739,15 @@ mod applied_digest_tests {
         remote.vault_name = "Fictional vault from the first device".into();
         remote.revision = 12;
         let expected = digest_after_commit(&remote).expect("digest");
-        adopt_with(&mut vault, [6u8; 32], remote, PASSWORD, None).expect("adopted");
+        adopt_with(
+            &mut vault,
+            [6u8; 32],
+            remote,
+            PASSWORD,
+            None,
+            &no_identity(),
+        )
+        .expect("adopted");
         assert_eq!(
             crate::sync::state::change_digest(&vault.open_payload().expect("payload"))
                 .expect("digest"),
@@ -1510,7 +1779,15 @@ mod applied_digest_tests {
         )
         .expect("kept");
         let payload = vault.open_payload().expect("payload").clone();
-        adopt_with(&mut vault, [5u8; 32], payload, PASSWORD, None).expect("adopted");
+        adopt_with(
+            &mut vault,
+            [5u8; 32],
+            payload,
+            PASSWORD,
+            None,
+            &no_identity(),
+        )
+        .expect("adopted");
         kept.apply(&mut state);
 
         let new_key = vault.expose_vault_key(|key| Ok(*key)).expect("key");
@@ -1586,6 +1863,7 @@ mod save_after_disable_tests {
             },
             confirmed_at: None,
             peer_checks_skipped: false,
+            invalid_checkpoints: 0,
         };
         let started = Arc::new(Barrier::new(2));
         let release = Arc::new(Barrier::new(2));
@@ -1611,7 +1889,10 @@ mod save_after_disable_tests {
                 device_id: checkpoint_device,
                 ..local
             };
+            let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+            crate::test_support::seal_sync_keys(&vault, &checkpoint_store);
             block_on(record_checkpoint_if_due_in_state(
+                &vault.state,
                 &checkpoint_store,
                 &client,
                 &local,
@@ -1656,6 +1937,7 @@ mod adoption_and_publish_tests {
         activated: HashMap<String, u64>,
         drop_activation_answer: bool,
         fail_next_upload: bool,
+        refuse_checkpoints: bool,
         instance: SigningKey,
     }
 
@@ -1674,6 +1956,7 @@ mod adoption_and_publish_tests {
                 activated: HashMap::new(),
                 drop_activation_answer: false,
                 fail_next_upload: false,
+                refuse_checkpoints: false,
                 instance: SigningKey::from_bytes(&[7u8; 32]),
             }
         }
@@ -1723,6 +2006,9 @@ mod adoption_and_publish_tests {
             let activated = world.activated.get(&device).copied().unwrap_or(0);
             match (request.method.as_str(), request.path.as_str()) {
                 ("GET", "/v1/sync/checkpoints") => checkpoint_not_found(),
+                ("POST", "/v1/sync/checkpoints") if world.refuse_checkpoints => {
+                    Reply::json(409, &json!({"error":{"code":"sync_conflict"}}))
+                }
                 ("POST", "/v1/sync/checkpoints") => Reply::json(200, &json!({})),
                 ("GET", "/v1/sync/state") => Reply::json(
                     200,
@@ -1888,6 +2174,7 @@ mod adoption_and_publish_tests {
         local.activated_epoch = 1;
         state_digest(&vault, &mut local);
         store.save_state(&local).expect("saved state");
+        crate::test_support::seal_sync_keys(&vault, &store);
         let mut committed = entries.clone();
         committed.push(rotation.clone());
         let world = Arc::new(Mutex::new(FakeSyncWorld::new(&vault_id, committed, 2)));
@@ -2038,6 +2325,7 @@ mod adoption_and_publish_tests {
         local.activated_epoch = 1;
         state_digest(&vault, &mut local);
         store.save_state(&local).expect("saved state");
+        crate::test_support::seal_sync_keys(&vault, &store);
         let mut committed = entries;
         committed.push(rotation);
         let mut world = FakeSyncWorld::new(&vault_id, committed, 2);
@@ -2283,6 +2571,7 @@ mod adoption_and_publish_tests {
         acting_store
             .save_state(&acting_state)
             .expect("saved acting state");
+        crate::test_support::seal_sync_keys(&acting_vault, &acting_store);
         let world = Arc::new(Mutex::new(FakeSyncWorld::new(&vault_id, entries, 1)));
         {
             let mut world = world.lock().expect("world");
@@ -2327,6 +2616,7 @@ mod adoption_and_publish_tests {
                 subject: None,
                 master_password: PASSWORD,
                 adopt_locally: true,
+                shown_kit: None,
             },
         ));
         *acting_vault.state.test_pause.lock().expect("pause") = None;
@@ -2365,6 +2655,7 @@ mod adoption_and_publish_tests {
         acting_store
             .save_state(&acting_state)
             .expect("saved acting state");
+        crate::test_support::seal_sync_keys(&acting_vault, &acting_store);
         let world = Arc::new(Mutex::new(FakeSyncWorld::new(
             &vault_id,
             entries.clone(),
@@ -2397,6 +2688,7 @@ mod adoption_and_publish_tests {
                 subject: None,
                 master_password: PASSWORD,
                 adopt_locally: true,
+                shown_kit: None,
             },
         ))
         .expect("the clean vault is rekeyed");
@@ -2440,6 +2732,7 @@ mod adoption_and_publish_tests {
         recipient_store
             .save_state(&recipient_state)
             .expect("saved recipient state");
+        crate::test_support::seal_sync_keys(&recipient_vault, &recipient_store);
         world
             .lock()
             .expect("world")
@@ -2507,6 +2800,7 @@ mod adoption_and_publish_tests {
         acting_store
             .save_state(&acting_state)
             .expect("saved acting state");
+        crate::test_support::seal_sync_keys(&acting_vault, &acting_store);
         let mut world = FakeSyncWorld::new(&vault_id, entries.clone(), 1);
         world
             .tokens
@@ -2534,6 +2828,7 @@ mod adoption_and_publish_tests {
                 subject: None,
                 master_password: PASSWORD,
                 adopt_locally: true,
+                shown_kit: None,
             },
         ))
         .expect("the clean vault is rekeyed");
@@ -2603,6 +2898,7 @@ mod adoption_and_publish_tests {
         recipient_store
             .save_state(&recipient_state)
             .expect("saved recipient state");
+        crate::test_support::seal_sync_keys(&recipient_vault, &recipient_store);
         world
             .lock()
             .expect("world")
@@ -2653,6 +2949,7 @@ mod adoption_and_publish_tests {
         desktop_store: SyncStore,
         server: TestServer,
         instance: String,
+        world: Arc<Mutex<FakeSyncWorld>>,
         _scratch: [Scratch; 2],
     }
 
@@ -2742,6 +3039,7 @@ mod adoption_and_publish_tests {
                 payload,
                 PASSWORD,
                 None,
+                &no_identity(),
             )
             .expect("the desktop holds the same vault");
         }
@@ -2763,6 +3061,7 @@ mod adoption_and_publish_tests {
         laptop_store
             .save_state(&laptop_state)
             .expect("laptop state");
+        crate::test_support::seal_sync_keys(&laptop, &laptop_store);
         let mut desktop_state = SyncState::new(&vault_id, &desktop_identity.device_id);
         desktop_state.entries = entries.clone();
         desktop_state.activated_epoch = 1;
@@ -2770,6 +3069,7 @@ mod adoption_and_publish_tests {
         desktop_store
             .save_state(&desktop_state)
             .expect("desktop state");
+        crate::test_support::seal_sync_keys(&desktop, &desktop_store);
         let mut world = FakeSyncWorld::new(&vault_id, entries, 1);
         world
             .tokens
@@ -2783,7 +3083,7 @@ mod adoption_and_publish_tests {
             .insert(desktop_identity.device_id.clone(), 1);
         let instance = world.instance_key();
         let world = Arc::new(Mutex::new(world));
-        let server = TestServer::start(handler(world));
+        let server = TestServer::start(handler(world.clone()));
         let devices = TwoDevices {
             laptop,
             desktop,
@@ -2791,6 +3091,7 @@ mod adoption_and_publish_tests {
             desktop_store,
             server,
             instance,
+            world,
             _scratch: scratch,
         };
         assert_eq!(devices.run(true), Ok(Outcome::Uploaded { revision: 1 }));
@@ -2979,10 +3280,853 @@ mod adoption_and_publish_tests {
         );
     }
 
+    fn recovery_copies(store: &SyncStore) -> Vec<PathBuf> {
+        let Ok(entries) = std::fs::read_dir(store.backup_dir()) else {
+            return Vec::new();
+        };
+        let mut found: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().and_then(|value| value.to_str()) == Some("sesame"))
+            .collect();
+        found.sort();
+        found
+    }
+
+    fn copies_added(store: &SyncStore, before: &[PathBuf]) -> Vec<PathBuf> {
+        recovery_copies(store)
+            .into_iter()
+            .filter(|path| !before.contains(path))
+            .collect()
+    }
+
+    fn entry_ids(vault: &TestVault) -> Vec<String> {
+        let session = vault.state.session.lock().expect("session lock");
+        session
+            .as_ref()
+            .expect("unlocked")
+            .open_payload()
+            .expect("payload")
+            .entries
+            .iter()
+            .map(|entry| entry.id.clone())
+            .collect()
+    }
+
+    fn laptop_empties_the_vault(devices: &TwoDevices) {
+        use crate::sync::coordinator::Outcome;
+
+        devices.laptop.seed(|payload| payload.entries.clear());
+        assert_eq!(devices.run(true), Ok(Outcome::Uploaded { revision: 2 }));
+    }
+
+    #[test]
+    fn an_automatic_download_saves_the_vault_it_replaces_before_replacing_it() {
+        use crate::sync::coordinator::Outcome;
+
+        let devices = two_synced_devices();
+        let before = recovery_copies(&devices.desktop_store);
+        let replaced = entry_ids(&devices.desktop);
+        assert!(!replaced.is_empty());
+        laptop_empties_the_vault(&devices);
+
+        assert_eq!(devices.run(false), Ok(Outcome::Downloaded { revision: 2 }));
+
+        assert!(entry_ids(&devices.desktop).is_empty());
+        let added = copies_added(&devices.desktop_store, &before);
+        assert_eq!(added.len(), 1, "one copy before the replacement");
+        let name = added[0]
+            .file_name()
+            .expect("file name")
+            .to_string_lossy()
+            .into_owned();
+        assert!(name.contains("-this-device-1-"), "{name}");
+        let copy =
+            crate::sync::conflict_backup::read_verified(&added[0], &vault_key(&devices.desktop))
+                .expect("the copy opens with the vault key");
+        assert_eq!(copy.revision, 1);
+        let kept: Vec<String> = copy
+            .payload
+            .payload()
+            .entries
+            .iter()
+            .map(|entry| entry.id.clone())
+            .collect();
+        assert_eq!(kept, replaced, "the copy holds the vault as it was");
+    }
+
+    #[test]
+    fn a_download_that_cannot_save_a_recovery_copy_changes_nothing() {
+        let devices = two_synced_devices();
+        laptop_empties_the_vault(&devices);
+        let directory = devices.desktop_store.backup_dir();
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::write(&directory, b"not a folder").expect("blocking file");
+        let vault_bytes = std::fs::read(devices.desktop.path()).expect("vault bytes");
+        let state = devices.desktop_store.load_state().expect("state");
+        let replaced = entry_ids(&devices.desktop);
+
+        let refused = devices.run(false);
+
+        assert_eq!(
+            refused,
+            Err(crate::sync::failure::SyncFailure::local(
+                "Sesame could not create the recovery copy folder."
+            ))
+        );
+        assert_eq!(
+            std::fs::read(devices.desktop.path()).expect("vault bytes"),
+            vault_bytes
+        );
+        assert_eq!(entry_ids(&devices.desktop), replaced);
+        assert_eq!(devices.desktop_store.load_state().expect("state"), state);
+    }
+
+    #[test]
+    fn a_vault_whose_recovery_kit_was_never_verified_is_not_replaced_without_a_copy() {
+        let devices = two_synced_devices();
+        laptop_empties_the_vault(&devices);
+        {
+            let mut session = devices.desktop.state.session.lock().expect("session lock");
+            session.as_mut().expect("unlocked").setup_complete = false;
+        }
+        let before = recovery_copies(&devices.desktop_store);
+        let replaced = entry_ids(&devices.desktop);
+
+        assert_eq!(
+            devices.run(false),
+            Err(crate::sync::failure::SyncFailure::local(
+                "Verify your recovery kit before creating recovery copies."
+            ))
+        );
+        assert_eq!(entry_ids(&devices.desktop), replaced);
+        assert_eq!(recovery_copies(&devices.desktop_store), before);
+    }
+
+    #[test]
+    fn a_run_that_replaces_nothing_writes_no_recovery_copy() {
+        use crate::sync::coordinator::Outcome;
+
+        let devices = two_synced_devices();
+        let before = recovery_copies(&devices.desktop_store);
+
+        assert_eq!(devices.run(false), Ok(Outcome::AlreadyCurrent));
+        devices.laptop.seed(|payload| {
+            payload.vault_name = "Fictional vault renamed on the laptop".into();
+        });
+        devices.desktop.seed(|payload| {
+            payload.entries[0].username = "fictional-user-edited-on-the-desktop".into();
+        });
+        assert_eq!(devices.run(true), Ok(Outcome::Uploaded { revision: 2 }));
+        assert_eq!(
+            devices.run(false),
+            Err(crate::sync::failure::SyncFailure::conflict(2))
+        );
+
+        assert_eq!(recovery_copies(&devices.desktop_store), before);
+    }
+
+    #[test]
+    fn copies_stay_within_the_limit_and_the_new_one_is_kept() {
+        use crate::sync::coordinator::Outcome;
+
+        let devices = two_synced_devices();
+        let directory = devices.desktop_store.backup_dir();
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).expect("copy folder");
+        let limit = crate::sync::conflict_backup::MAX_BACKUPS;
+        for index in 0..limit {
+            let path = directory.join(format!("old-{index:02}.sesame"));
+            let file = std::fs::File::create(&path).expect("old copy");
+            file.set_modified(
+                std::time::SystemTime::now()
+                    - std::time::Duration::from_secs(3_600 + index as u64 * 60),
+            )
+            .expect("aged copy");
+        }
+        let before = recovery_copies(&devices.desktop_store);
+        laptop_empties_the_vault(&devices);
+
+        assert_eq!(devices.run(false), Ok(Outcome::Downloaded { revision: 2 }));
+
+        let after = recovery_copies(&devices.desktop_store);
+        assert_eq!(after.len(), limit);
+        assert_eq!(copies_added(&devices.desktop_store, &before).len(), 1);
+        assert!(
+            !after.contains(&directory.join(format!("old-{:02}.sesame", limit - 1))),
+            "the oldest copy makes room"
+        );
+    }
+
+    #[test]
+    fn a_download_cut_off_after_the_copy_is_finished_by_the_next_run() {
+        use crate::sync::coordinator::Outcome;
+
+        let devices = two_synced_devices();
+        laptop_empties_the_vault(&devices);
+        let before = recovery_copies(&devices.desktop_store);
+        let state = devices.desktop_store.load_state().expect("state");
+        let replaced = entry_ids(&devices.desktop);
+        let blocked = devices.desktop_store.backup_dir().join("blocked");
+        let original = {
+            std::fs::create_dir_all(devices.desktop_store.backup_dir()).expect("copy folder");
+            std::fs::write(&blocked, b"not a directory").expect("blocking file");
+            let mut session = devices.desktop.state.session.lock().expect("session lock");
+            let unlocked = session.as_mut().expect("unlocked");
+            std::mem::replace(&mut unlocked.path, blocked.join("vault.sesame"))
+        };
+
+        assert!(devices.run(false).is_err());
+        assert_eq!(entry_ids(&devices.desktop), replaced);
+        assert_eq!(copies_added(&devices.desktop_store, &before).len(), 1);
+        assert_eq!(devices.desktop_store.load_state().expect("state"), state);
+
+        {
+            let mut session = devices.desktop.state.session.lock().expect("session lock");
+            session.as_mut().expect("unlocked").path = original;
+        }
+        std::fs::remove_file(&blocked).expect("unblocked");
+        assert_eq!(devices.run(false), Ok(Outcome::Downloaded { revision: 2 }));
+        assert!(entry_ids(&devices.desktop).is_empty());
+        assert_eq!(copies_added(&devices.desktop_store, &before).len(), 2);
+    }
+
+    fn posted_checkpoints(devices: &TwoDevices) -> Vec<crate::sync::checkpoint::Checkpoint> {
+        devices
+            .server
+            .requests()
+            .into_iter()
+            .filter(|request| request.method == "POST" && request.path == "/v1/sync/checkpoints")
+            .map(|request| {
+                let body: Value = serde_json::from_slice(&request.body).expect("checkpoint body");
+                serde_json::from_value(body["checkpoint"].clone()).expect("checkpoint")
+            })
+            .collect()
+    }
+
+    fn roll_the_service_back_to_revision_one(devices: &TwoDevices) {
+        use crate::sync::coordinator::Outcome;
+
+        devices.laptop.seed(|payload| {
+            payload.vault_name = "Fictional vault renamed on the laptop".into();
+        });
+        assert_eq!(devices.run(true), Ok(Outcome::Uploaded { revision: 2 }));
+        assert_eq!(devices.run(false), Ok(Outcome::Downloaded { revision: 2 }));
+        let mut world = devices.world.lock().expect("world");
+        world.revision = 1;
+        world.headers.truncate(1);
+    }
+
+    #[test]
+    fn a_device_that_finds_the_service_behind_it_leaves_its_own_signed_checkpoint() {
+        let devices = two_synced_devices();
+        roll_the_service_back_to_revision_one(&devices);
+        let before = posted_checkpoints(&devices).len();
+        let applied = devices
+            .desktop_store
+            .load_state()
+            .expect("state")
+            .expect("saved state");
+
+        let halted = devices.run(false).expect_err("a rollback is a fork");
+
+        assert!(
+            matches!(halted, crate::sync::failure::SyncFailure::Fork(_)),
+            "{halted:?}"
+        );
+        let posted = posted_checkpoints(&devices);
+        assert_eq!(posted.len(), before + 1, "one checkpoint as evidence");
+        let evidence = posted.last().expect("evidence");
+        let identity = devices
+            .desktop_store
+            .this_identity(&devices.desktop.state)
+            .expect("identity");
+        assert_eq!(evidence.device_id, identity.device_id);
+        evidence
+            .verify_signature(&URL_SAFE_NO_PAD.encode(identity.signing_public_key()))
+            .expect("signed by this device");
+        let head = applied.head.as_ref().expect("applied head");
+        assert_eq!(evidence.header_revision, 2);
+        assert_eq!(evidence.header_digest, head.digest());
+        let list = applied.list().expect("list");
+        assert_eq!(evidence.device_list_index, list.head());
+        assert_eq!(evidence.device_list_digest, list.head_digest());
+    }
+
+    #[test]
+    fn a_device_whose_missed_history_is_gone_leaves_its_own_signed_checkpoint() {
+        use crate::sync::coordinator::Outcome;
+
+        let devices = two_synced_devices();
+        for (revision, name) in [
+            (2, "Fictional vault, second name"),
+            (3, "Fictional vault, third name"),
+            (4, "Fictional vault, fourth name"),
+        ] {
+            devices.laptop.seed(|payload| {
+                payload.vault_name = name.into();
+            });
+            assert_eq!(devices.run(true), Ok(Outcome::Uploaded { revision }));
+        }
+        devices
+            .world
+            .lock()
+            .expect("world")
+            .headers
+            .retain(|header| {
+                let revision = header["revision"].as_u64().unwrap_or(0);
+                revision == 1 || revision == 4
+            });
+        let before = posted_checkpoints(&devices).len();
+        let applied = devices
+            .desktop_store
+            .load_state()
+            .expect("state")
+            .expect("saved state");
+
+        let halted = devices
+            .run(false)
+            .expect_err("the history cannot be checked");
+
+        assert_eq!(
+            String::from(halted),
+            crate::application::sync::HISTORY_NOT_KEPT
+        );
+        let posted = posted_checkpoints(&devices);
+        assert_eq!(posted.len(), before + 1, "one checkpoint as evidence");
+        let evidence = posted.last().expect("evidence");
+        let identity = devices
+            .desktop_store
+            .this_identity(&devices.desktop.state)
+            .expect("identity");
+        assert_eq!(evidence.device_id, identity.device_id);
+        evidence
+            .verify_signature(&URL_SAFE_NO_PAD.encode(identity.signing_public_key()))
+            .expect("signed by this device");
+        let head = applied.head.as_ref().expect("applied head");
+        assert_eq!(evidence.header_revision, 1);
+        assert_eq!(evidence.header_digest, head.digest());
+    }
+
+    #[test]
+    fn a_failure_that_is_not_a_fork_leaves_no_evidence_checkpoint() {
+        use crate::sync::coordinator::Outcome;
+
+        let devices = two_synced_devices();
+        devices.laptop.seed(|payload| {
+            payload.vault_name = "Fictional vault renamed on the laptop".into();
+        });
+        assert_eq!(devices.run(true), Ok(Outcome::Uploaded { revision: 2 }));
+        let before = posted_checkpoints(&devices).len();
+        let directory = devices.desktop_store.backup_dir();
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::write(&directory, b"not a folder").expect("blocking file");
+
+        let halted = devices.run(false).expect_err("no recovery copy");
+
+        assert!(!matches!(
+            halted,
+            crate::sync::failure::SyncFailure::Fork(_)
+        ));
+        assert_eq!(posted_checkpoints(&devices).len(), before);
+    }
+
+    #[test]
+    fn no_evidence_checkpoint_while_a_key_change_is_unfinished_or_the_device_is_not_activated() {
+        let devices = two_synced_devices();
+        roll_the_service_back_to_revision_one(&devices);
+        let before = posted_checkpoints(&devices).len();
+        std::fs::write(
+            devices.desktop_store.journal_path(),
+            b"fictional unfinished change",
+        )
+        .expect("journal");
+
+        assert!(devices.run(false).is_err());
+        assert_eq!(posted_checkpoints(&devices).len(), before);
+
+        std::fs::remove_file(devices.desktop_store.journal_path()).expect("journal removed");
+        let desktop_id = devices
+            .desktop_store
+            .this_identity(&devices.desktop.state)
+            .expect("identity")
+            .device_id;
+        devices
+            .world
+            .lock()
+            .expect("world")
+            .activated
+            .insert(desktop_id, 0);
+        assert!(devices.run(false).is_err());
+        assert_eq!(posted_checkpoints(&devices).len(), before);
+    }
+
+    #[test]
+    fn an_evidence_checkpoint_is_recorded_on_the_saved_state_and_keeps_its_upload_marker() {
+        let devices = two_synced_devices();
+        let before = devices
+            .desktop_store
+            .load_state()
+            .expect("state")
+            .expect("saved state");
+        let mut uploading = before.clone();
+        uploading.last_checkpoint = None;
+        uploading.pending_upload = Some(crate::sync::state::PendingUpload {
+            header: before.head.clone().expect("head"),
+            payload_digest: "fictional-upload-digest".into(),
+        });
+        devices
+            .desktop_store
+            .save_state(&uploading)
+            .expect("marker saved");
+        let client =
+            SyncClient::for_tests(&devices.server.base(), RECIPIENT_TOKEN, &devices.instance);
+        let server = block_on(client.state()).expect("server state");
+
+        block_on(
+            crate::application::sync_transfer::leave_evidence_after_fork_in_state(
+                &devices.desktop.state,
+                &devices.desktop_store,
+                &client,
+                &before,
+                &server,
+            ),
+        );
+
+        let saved = devices
+            .desktop_store
+            .load_state()
+            .expect("state")
+            .expect("saved state");
+        assert_eq!(saved.pending_upload, uploading.pending_upload);
+        assert!(saved.last_checkpoint.is_some());
+        let mut expected = uploading.clone();
+        expected.last_checkpoint = saved.last_checkpoint.clone();
+        assert_eq!(saved, expected, "only the checkpoint record changes");
+    }
+
+    #[test]
+    fn a_refused_evidence_checkpoint_keeps_the_fork_error_and_the_stored_record() {
+        let devices = two_synced_devices();
+        roll_the_service_back_to_revision_one(&devices);
+        let stored = devices
+            .desktop_store
+            .load_state()
+            .expect("state")
+            .expect("saved state")
+            .last_checkpoint;
+        devices.world.lock().expect("world").refuse_checkpoints = true;
+
+        let halted = devices.run(false).expect_err("a rollback is a fork");
+
+        assert!(matches!(halted, crate::sync::failure::SyncFailure::Fork(_)));
+        assert_eq!(
+            devices
+                .desktop_store
+                .load_state()
+                .expect("state")
+                .expect("saved state")
+                .last_checkpoint,
+            stored
+        );
+    }
+
+    #[test]
+    fn a_master_password_change_on_one_device_leaves_the_vault_readable_on_the_other() {
+        use crate::sync::coordinator::Outcome;
+
+        let devices = two_synced_devices();
+        let data_dir = devices
+            .laptop_store
+            .state_path()
+            .parent()
+            .expect("data folder")
+            .to_path_buf();
+        let effects = FakeEffects::new(devices.laptop.path().to_path_buf()).syncing(data_dir);
+
+        let changed = crate::application::unlock::change_master_password_in_state(
+            &devices.laptop.state,
+            &crate::release::ReleasePresence::default(),
+            &effects,
+            crate::vault::ChangeMasterPasswordRequest {
+                current_password: Some(PASSWORD.to_string()),
+                recovery_kit: Some(devices.laptop.recovery_kit.clone()),
+                new_password: "fictional new master password 4471".to_string(),
+            },
+        )
+        .expect("changed");
+        assert!(!changed.key_changed);
+        devices.laptop.seed(|payload| {
+            payload.vault_name = "Fictional vault renamed after the change".into();
+        });
+
+        assert_eq!(devices.run(true), Ok(Outcome::Uploaded { revision: 2 }));
+        assert_eq!(devices.run(false), Ok(Outcome::Downloaded { revision: 2 }));
+        assert_eq!(
+            vault_name_of(&devices.desktop),
+            "Fictional vault renamed after the change"
+        );
+    }
+
+    const NEW_PASSWORD: &str = "fictional new master password 4471";
+
+    fn opens_the_vault_file(
+        vault: &TestVault,
+        credential: sesame_core::loader::Credential<'_>,
+    ) -> bool {
+        sesame_core::loader::VaultLoader::read(vault.path())
+            .and_then(|file| sesame_core::loader::VaultLoader::authenticate(&file, credential))
+            .is_ok()
+    }
+
+    struct PasswordAndKeyChange {
+        devices: TwoDevices,
+        effects_dir: PathBuf,
+        prepared: crate::sync::key_change::PreparedKeyChange,
+        kit: String,
+    }
+
+    impl PasswordAndKeyChange {
+        fn staged() -> Self {
+            let devices = two_synced_devices();
+            let effects_dir = devices
+                .laptop_store
+                .state_path()
+                .parent()
+                .expect("data folder")
+                .to_path_buf();
+            let prepared = crate::sync::key_change::PreparedKeyChange::default();
+            let kit = crate::application::sync::prepare_key_change_in_state(
+                &devices.laptop.state,
+                &devices.laptop_store,
+                &prepared,
+                PASSWORD,
+            )
+            .expect("staged")
+            .recovery_kit;
+            Self {
+                devices,
+                effects_dir,
+                prepared,
+                kit,
+            }
+        }
+
+        fn effects(&self) -> FakeEffects<'static> {
+            FakeEffects::new(self.devices.laptop.path().to_path_buf())
+                .syncing(self.effects_dir.clone())
+        }
+
+        fn change_the_password(
+            &self,
+        ) -> crate::vault::VaultResult<crate::vault::ChangeMasterPasswordResult> {
+            crate::application::unlock::change_master_password_before_a_key_change_in_state(
+                &self.devices.laptop.state,
+                &crate::release::ReleasePresence::default(),
+                &self.effects(),
+                &self.prepared,
+                crate::vault::ChangeMasterPasswordRequest {
+                    current_password: Some(PASSWORD.to_string()),
+                    recovery_kit: Some(self.devices.laptop.recovery_kit.clone()),
+                    new_password: NEW_PASSWORD.to_string(),
+                },
+                &self.kit,
+            )
+        }
+
+        fn change_the_key(&self, base: &str) -> Result<(), String> {
+            self.change_the_key_with(base, NEW_PASSWORD)
+        }
+
+        fn change_the_key_with(&self, base: &str, master_password: &str) -> Result<(), String> {
+            let client = SyncClient::for_tests(base, ACTING_TOKEN, &self.devices.instance);
+            block_on(crate::application::sync_transfer::rekey_without_in_state(
+                &self.devices.laptop.state,
+                &self.devices.laptop_store,
+                &self.effects(),
+                &client,
+                crate::application::sync_transfer::RekeyRequest {
+                    prepared: &self.prepared,
+                    subject: None,
+                    master_password,
+                    adopt_locally: true,
+                    shown_kit: Some(&self.kit),
+                },
+            ))
+        }
+    }
+
+    #[test]
+    fn one_recovery_kit_opens_the_vault_after_the_password_change_and_after_the_key_change() {
+        use sesame_core::loader::Credential;
+
+        let change = PasswordAndKeyChange::staged();
+        let old_kit = change.devices.laptop.recovery_kit.clone();
+        let old_key = vault_key(&change.devices.laptop);
+
+        let changed = change.change_the_password().expect("password changed");
+
+        assert_eq!(changed.recovery_kit, change.kit, "the kit shown first");
+        assert!(!changed.key_changed);
+        assert_eq!(vault_key(&change.devices.laptop), old_key);
+        let laptop = &change.devices.laptop;
+        assert!(opens_the_vault_file(
+            laptop,
+            Credential::RecoveryKit(&change.kit)
+        ));
+        assert!(opens_the_vault_file(
+            laptop,
+            Credential::MasterPassword(NEW_PASSWORD)
+        ));
+        assert!(!opens_the_vault_file(
+            laptop,
+            Credential::RecoveryKit(&old_kit)
+        ));
+        assert!(!opens_the_vault_file(
+            laptop,
+            Credential::MasterPassword(PASSWORD)
+        ));
+
+        change
+            .change_the_key(&change.devices.server.base())
+            .expect("key changed");
+
+        assert_ne!(vault_key(laptop), old_key);
+        assert!(opens_the_vault_file(
+            laptop,
+            Credential::RecoveryKit(&change.kit)
+        ));
+        assert!(opens_the_vault_file(
+            laptop,
+            Credential::MasterPassword(NEW_PASSWORD)
+        ));
+        assert!(!opens_the_vault_file(
+            laptop,
+            Credential::RecoveryKit(&old_kit)
+        ));
+        assert!(!opens_the_vault_file(
+            laptop,
+            Credential::MasterPassword(PASSWORD)
+        ));
+        assert!(!change.prepared.is_staged());
+    }
+
+    #[test]
+    fn a_key_change_the_service_refuses_keeps_the_new_password_and_kit_and_can_be_tried_again() {
+        use sesame_core::loader::Credential;
+
+        let change = PasswordAndKeyChange::staged();
+        let old_key = vault_key(&change.devices.laptop);
+        change.change_the_password().expect("password changed");
+        let inner = handler(change.devices.world.clone());
+        let refusing = TestServer::start(move |request: &Recorded| {
+            if request.path == "/v1/sync/devices/rotate" {
+                Reply::json(409, &json!({"error":{"code":"sync_conflict"}}))
+            } else {
+                inner(request)
+            }
+        });
+
+        assert!(change.change_the_key(&refusing.base()).is_err());
+
+        let laptop = &change.devices.laptop;
+        assert_eq!(vault_key(laptop), old_key, "the vault key did not change");
+        assert!(opens_the_vault_file(
+            laptop,
+            Credential::RecoveryKit(&change.kit)
+        ));
+        assert!(opens_the_vault_file(
+            laptop,
+            Credential::MasterPassword(NEW_PASSWORD)
+        ));
+        assert!(!change.devices.laptop_store.pending_key_change());
+        assert_eq!(
+            change
+                .prepared
+                .staged_kit(std::time::Instant::now())
+                .expect("still staged")
+                .as_str(),
+            change.kit
+        );
+
+        change
+            .change_the_key(&change.devices.server.base())
+            .expect("the second try changes the key");
+        assert_ne!(vault_key(laptop), old_key);
+        assert!(opens_the_vault_file(
+            laptop,
+            Credential::RecoveryKit(&change.kit)
+        ));
+    }
+
+    #[test]
+    fn a_kit_staged_after_the_one_the_person_saved_stops_both_changes() {
+        use sesame_core::loader::Credential;
+
+        let change = PasswordAndKeyChange::staged();
+        let old_kit = change.devices.laptop.recovery_kit.clone();
+        let old_key = vault_key(&change.devices.laptop);
+        let later_kit = crate::application::sync::prepare_key_change_in_state(
+            &change.devices.laptop.state,
+            &change.devices.laptop_store,
+            &change.prepared,
+            PASSWORD,
+        )
+        .expect("staged again")
+        .recovery_kit;
+        assert_ne!(later_kit, change.kit);
+        let before = std::fs::read(change.devices.laptop.path()).expect("vault bytes");
+
+        assert_eq!(
+            change.change_the_password().err().as_deref(),
+            Some(crate::sync::key_change::KIT_REPLACED)
+        );
+        assert_eq!(
+            change
+                .change_the_key_with(&change.devices.server.base(), PASSWORD)
+                .err()
+                .as_deref(),
+            Some(crate::sync::key_change::KIT_REPLACED)
+        );
+
+        let laptop = &change.devices.laptop;
+        assert_eq!(std::fs::read(laptop.path()).expect("vault bytes"), before);
+        assert_eq!(vault_key(laptop), old_key);
+        assert!(opens_the_vault_file(
+            laptop,
+            Credential::MasterPassword(PASSWORD)
+        ));
+        assert!(opens_the_vault_file(
+            laptop,
+            Credential::RecoveryKit(&old_kit)
+        ));
+        assert!(change.prepared.still_shows(&later_kit));
+    }
+
+    #[test]
+    fn a_kit_staged_while_the_password_change_runs_stops_it_before_anything_is_written() {
+        let change = PasswordAndKeyChange::staged();
+        let before = std::fs::read(change.devices.laptop.path()).expect("vault bytes");
+        let prepared = std::sync::Arc::new(crate::sync::key_change::PreparedKeyChange::default());
+        prepared.stage_with_kit(
+            &[8u8; 32],
+            crate::sync::key_change::fictional_recovery(),
+            &change.kit,
+            std::time::Instant::now(),
+        );
+        let racing = prepared.clone();
+        *change
+            .devices
+            .laptop
+            .state
+            .test_pause
+            .lock()
+            .expect("pause") = Some(std::sync::Arc::new(move |_, point| {
+            if point == "passwordChangeDerived" {
+                racing.stage_with_kit(
+                    &[9u8; 32],
+                    crate::sync::key_change::fictional_recovery(),
+                    "FICTI-ONALK-ITAAA-BBBBB-CCCCC",
+                    std::time::Instant::now(),
+                );
+            }
+        }));
+
+        let result =
+            crate::application::unlock::change_master_password_before_a_key_change_in_state(
+                &change.devices.laptop.state,
+                &crate::release::ReleasePresence::default(),
+                &change.effects(),
+                &prepared,
+                crate::vault::ChangeMasterPasswordRequest {
+                    current_password: Some(PASSWORD.to_string()),
+                    recovery_kit: Some(change.devices.laptop.recovery_kit.clone()),
+                    new_password: NEW_PASSWORD.to_string(),
+                },
+                &change.kit,
+            );
+        *change
+            .devices
+            .laptop
+            .state
+            .test_pause
+            .lock()
+            .expect("pause") = None;
+
+        assert_eq!(
+            result.err().as_deref(),
+            Some(crate::sync::key_change::KIT_REPLACED)
+        );
+        assert_eq!(
+            std::fs::read(change.devices.laptop.path()).expect("vault bytes"),
+            before
+        );
+    }
+
+    #[test]
+    fn a_password_change_before_a_key_change_needs_a_staged_kit_and_sync() {
+        use sesame_core::loader::Credential;
+
+        let devices = two_synced_devices();
+        let data_dir = devices
+            .laptop_store
+            .state_path()
+            .parent()
+            .expect("data folder")
+            .to_path_buf();
+        let request = || crate::vault::ChangeMasterPasswordRequest {
+            current_password: Some(PASSWORD.to_string()),
+            recovery_kit: Some(devices.laptop.recovery_kit.clone()),
+            new_password: NEW_PASSWORD.to_string(),
+        };
+        let nothing_staged = crate::sync::key_change::PreparedKeyChange::default();
+        assert!(
+            crate::application::unlock::change_master_password_before_a_key_change_in_state(
+                &devices.laptop.state,
+                &crate::release::ReleasePresence::default(),
+                &FakeEffects::new(devices.laptop.path().to_path_buf()).syncing(data_dir),
+                &nothing_staged,
+                request(),
+                "FICTI-ONALK-ITAAA-BBBBB-CCCCC",
+            )
+            .is_err()
+        );
+        let staged = crate::sync::key_change::PreparedKeyChange::default();
+        staged.stage_with_kit(
+            &[8u8; 32],
+            crate::sync::key_change::fictional_recovery(),
+            "FICTI-ONALK-ITAAA-BBBBB-CCCCC",
+            std::time::Instant::now(),
+        );
+        let no_sync = Scratch::new();
+        assert_eq!(
+            crate::application::unlock::change_master_password_before_a_key_change_in_state(
+                &devices.laptop.state,
+                &crate::release::ReleasePresence::default(),
+                &FakeEffects::new(devices.laptop.path().to_path_buf())
+                    .syncing(no_sync.path.clone()),
+                &staged,
+                request(),
+                "FICTI-ONALK-ITAAA-BBBBB-CCCCC",
+            )
+            .err()
+            .as_deref(),
+            Some(crate::application::unlock::STAGED_KIT_NEEDS_SYNC)
+        );
+        assert!(opens_the_vault_file(
+            &devices.laptop,
+            Credential::MasterPassword(PASSWORD)
+        ));
+        assert!(opens_the_vault_file(
+            &devices.laptop,
+            Credential::RecoveryKit(&devices.laptop.recovery_kit)
+        ));
+    }
+
     fn upload_a_snapshot_from_a_newer_sesame(devices: &TwoDevices) {
         let identity = devices
             .laptop_store
-            .this_identity()
+            .this_identity(&devices.laptop.state)
             .expect("laptop identity");
         let local = devices
             .laptop_store

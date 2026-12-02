@@ -75,6 +75,15 @@ pub mod quick_access_tests;
 pub mod release_record_tests;
 
 #[cfg(test)]
+pub mod sync_join_tests;
+
+#[cfg(test)]
+pub mod sync_join_e2e_tests;
+
+#[cfg(test)]
+pub mod sync_seal_tests;
+
+#[cfg(test)]
 pub mod sync_join_copy_tests;
 
 #[cfg(test)]

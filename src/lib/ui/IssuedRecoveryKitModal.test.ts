@@ -40,3 +40,12 @@ test('an unchecked prune result is reported as unknown', async () => {
   await Promise.resolve()
   expect(screen.getByRole('alert').textContent).toContain('could not check')
 })
+
+test('a kit issued while Sync is on says the key was kept and how to change it', async () => {
+  render(IssuedRecoveryKitModal, { recoveryKit: kit, backupsPruned: true, backupsRemaining: 0, keyChanged: false, onDone: vi.fn() })
+  await Promise.resolve()
+  expect(screen.getByText(/Sync is on, so the vault kept its encryption key\./)).toBeTruthy()
+  expect(screen.getByText(/Someone who has the old kit and a copy of the vault saved before today can still read what you save from now on\./)).toBeTruthy()
+  expect(screen.getByText(/Use Change vault key in Sync to stop that\./)).toBeTruthy()
+  expect(screen.queryByText(/the vault has a new encryption key/)).toBeNull()
+})

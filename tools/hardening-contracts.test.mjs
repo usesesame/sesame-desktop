@@ -1114,9 +1114,15 @@ test('the vault key page fallback is reported once per installed key', () => {
   assert.match(vault, /record_vault_key_fallback\(app, "key_page_fallback"\)/)
   assert.match(diagnostics, /"key_page_fallback" => "warn"/)
 
-  for (const [name, rule] of [
+  for (const entry of ['change_master_password_in_state', 'change_master_password_before_a_key_change_in_state']) {
+    const entryStart = applicationUnlock.indexOf(`fn ${entry}(`)
+    assert.ok(entryStart >= 0, `${entry} is missing from the application unlock rules`)
+    assert.match(braceBody(applicationUnlock, entryStart), /change_master_password_with\(/, `${entry} does not run the shared password change`)
+    assert.match(braceBody(lifecycle, lifecycle.indexOf('fn change_master_password(')), new RegExp(`${entry}\\(`), `change_master_password does not run ${entry}`)
+  }
+  for (const [name, rule, called = rule] of [
     ['create_vault', 'create_vault_in_state'],
-    ['change_master_password', 'change_master_password_in_state'],
+    ['change_master_password', 'change_master_password_with', 'change_master_password_in_state'],
   ]) {
     const ruleStart = applicationUnlock.indexOf(`fn ${rule}(`)
     assert.ok(ruleStart >= 0, `${rule} is missing from the application unlock rules`)
@@ -1129,7 +1135,7 @@ test('the vault key page fallback is reported once per installed key', () => {
     assert.ok(commandStart >= 0, `${name} is missing from lifecycle.rs`)
     assert.match(
       braceBody(lifecycle, commandStart),
-      new RegExp(`${rule}\\(`),
+      new RegExp(`${called}\\(`),
       `${name} does not run the application rule`,
     )
   }
@@ -1156,6 +1162,11 @@ test('the vault key page fallback is reported once per installed key', () => {
   const syncPairingCommand = read('src-tauri', 'src', 'commands', 'sync_pairing.rs')
   assert.match(
     braceBody(applicationJoin, applicationJoin.indexOf('fn complete_join(')),
+    /adopt_join_journal\(/,
+    'the join rule does not finish through the join journal',
+  )
+  assert.match(
+    braceBody(applicationJoin, applicationJoin.indexOf('fn adopt_join_journal(')),
     /finish_adoption_in_state\(/,
     'the join rule does not adopt through the application rule that reports the key page fallback',
   )
@@ -1751,6 +1762,31 @@ test('the sync commands hand their policy to the application module', () => {
     joinCommand.indexOf('join_preflight_in_state(') < joinCommand.indexOf('connect('),
     'the master password must be checked before the service is contacted',
   )
+  const disableCommand = braceBody(sync, sync.indexOf('fn sync_disable('))
+  assert.match(disableCommand, /forget_sync_in_state\(/, 'turning Sync off without leaving must check the master password')
+  assert.doesNotMatch(
+    disableCommand.split('} else {')[1] ?? '',
+    /forget_everything\(/,
+    'turning Sync off without leaving forgets the keys without the master password',
+  )
+  const resetCommand = braceBody(sync, sync.indexOf('fn sync_reset_vault('))
+  assert.match(resetCommand, /master_password/, 'sync_reset_vault takes no master password')
+  assert.ok(
+    resetCommand.indexOf('reset_vault_in_state(') < resetCommand.indexOf('connect('),
+    'sync_reset_vault contacts the service before the master password is checked',
+  )
+  const resetRule = braceBody(application, application.indexOf('pub async fn reset_vault_in_state'))
+  assert.ok(
+    resetRule.indexOf('require_master_password_in_state(') > -1 &&
+      resetRule.indexOf('require_master_password_in_state(') < resetRule.indexOf('connect()'),
+    'the reset rule must check the master password before it connects',
+  )
+  const forgetRule = braceBody(application, application.indexOf('pub fn forget_sync_in_state('))
+  assert.ok(
+    forgetRule.indexOf('require_master_password_in_state(') > -1 &&
+      forgetRule.indexOf('require_master_password_in_state(') < forgetRule.indexOf('forget_everything('),
+    'the turn off rule must check the master password before it forgets anything',
+  )
   assert.match(applicationJoin, /fn join_preflight_in_state\(/, 'the join preflight is missing from the application module')
   assert.match(applicationJoin, /verify_master_password_now_in_state\(/, 'the join preflight no longer checks the master password')
   assert.match(applicationJoin, /fn join_with_code_in_state/, 'the join rule is missing from the application module')
@@ -2150,4 +2186,59 @@ test('every approval that can open the native dialog runs off the window thread'
   assert.match(dialog, /gtk_dialog_set_default_response\(dialog, GTK_RESPONSE_CANCEL\)/)
   assert.match(dialog, /MB_DEFBUTTON2/)
   assert.match(dialog, /c"%s"\.as_ptr\(\)/)
+})
+
+test('every Sync command that signs checks the unlocked session before it connects', () => {
+  const sources = {
+    sync: read('src-tauri', 'src', 'commands', 'sync.rs'),
+    transfer: read('src-tauri', 'src', 'commands', 'sync_transfer.rs'),
+    pairing: read('src-tauri', 'src', 'commands', 'sync_pairing.rs'),
+  }
+  const commands = [
+    ['sync', 'sync_create_vault'],
+    ['transfer', 'upload_vault'],
+    ['transfer', 'download_vault'],
+    ['transfer', 'sync_take_new_key'],
+    ['transfer', 'sync_remove_device'],
+    ['transfer', 'sync_rotate_vault_key'],
+    ['transfer', 'sync_upgrade_device_key'],
+    ['transfer', 'leave_vault'],
+    ['transfer', 'sync_resolve_conflict'],
+    ['transfer', 'run_one_transfer'],
+    ['pairing', 'approve'],
+    ['pairing', 'sync_join_with_code'],
+  ]
+  for (const [file, name] of commands) {
+    const source = sources[file]
+    const start = source.indexOf(`fn ${name}(`)
+    assert.ok(start >= 0, `${name} is missing`)
+    const body = braceBody(source, start)
+    const connect = body.indexOf('connect(')
+    assert.ok(connect >= 0, `${name} no longer connects`)
+    const checks = ['require_unlocked(', 'this_identity(', 'join_preflight_in_state(', 'reset_vault_in_state(']
+      .map((check) => body.indexOf(check))
+      .filter((index) => index >= 0)
+    assert.ok(checks.length > 0 && Math.min(...checks) < connect, `${name} connects before it checks the unlocked session`)
+  }
+  const application = read('src-tauri', 'sesame-app', 'src', 'application', 'sync.rs')
+  const identity = braceBody(application, application.indexOf('pub fn this_identity_for('))
+  assert.match(identity, /expose_vault_key\(\|key\| crate::sync::identity::load_sealed\(/, 'the device keys load without the vault key')
+  const lifecycle = read('src-tauri', 'sesame-app', 'src', 'application', 'lifecycle.rs')
+  assert.match(lifecycle, /seal_device_files_for\(&unlocked\)/, 'an unlock no longer seals older device files')
+})
+
+test('linking and disconnecting an account check the master password before anything else', () => {
+  const account = read('src-tauri', 'src', 'adapters', 'network', 'account_api.rs')
+  for (const name of ['link_desktop_service', 'link_custom_server', 'disconnect_service']) {
+    const start = account.indexOf(`pub async fn ${name}(`)
+    assert.ok(start > -1, `${name} is missing`)
+    assert.match(account.slice(start, account.indexOf('{', start)), /master_password: String/, `${name} takes no master password`)
+    const body = braceBody(account, start)
+    const gate = body.indexOf('require_master_password_in_state(')
+    assert.ok(gate > -1, `${name} does not check the master password`)
+    for (const later of ['.await', 'read_service_connection(', 'remove_service_connection(', 'parse_custom_input(', 'validated_link_code(']) {
+      const at = body.indexOf(later)
+      assert.ok(at < 0 || gate < at, `${name} reaches ${later} before the master password is checked`)
+    }
+  }
 })

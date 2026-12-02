@@ -178,7 +178,7 @@ fn changing_the_master_password_with_the_wrong_current_password_leaves_the_file_
     let vault = TestVault::with_login("fictional-login", "https://northwind.example");
     clear_recovery_wrap(&vault);
     let before = vault_bytes(&vault);
-    let effects = FakeEffects::new(vault.path().to_path_buf());
+    let effects = FakeEffects::without_sync(vault.path().to_path_buf());
     let epoch = vault.state.session_epoch();
 
     let error = change_master_password_in_state(
@@ -201,7 +201,7 @@ fn a_master_password_change_retires_the_other_unlock_methods() {
     let vault = TestVault::with_login("fictional-login", "https://northwind.example");
     clear_recovery_wrap(&vault);
     let before = vault_bytes(&vault);
-    let effects = FakeEffects::new(vault.path().to_path_buf());
+    let effects = FakeEffects::without_sync(vault.path().to_path_buf());
     let epoch = vault.state.session_epoch();
 
     let result = change_master_password_in_state(
@@ -384,7 +384,7 @@ fn accept_rollback_resets_the_record_to_the_open_revision() {
 #[test]
 fn lifecycle_commands_refuse_a_locked_vault_without_touching_effects() {
     let state = VaultState::default();
-    let effects = FakeEffects::new(PathBuf::new());
+    let effects = FakeEffects::without_sync(PathBuf::new());
 
     assert_eq!(
         resume_recovery_setup_in_state(&state),
@@ -679,4 +679,203 @@ fn a_status_is_ready_only_after_the_wait_and_with_a_confirmed_time() {
     let unconfirmed = recovery_replacement_status(Some(REQUESTED_AT), None);
     assert!(!unconfirmed.ready);
     assert!(!unconfirmed.time_confirmed);
+}
+
+fn folder_with_sync(on: bool) -> PathBuf {
+    let directory = std::env::temp_dir().join(format!("sesame-sync-folder-{}", random_id()));
+    if on {
+        super::sync::SyncStore::new(directory.clone())
+            .save_state(&crate::sync::state::SyncState::new(
+                "fictionalVault00000001",
+                "fictionalDevice00001",
+            ))
+            .expect("sync state");
+    }
+    directory
+}
+
+fn key_of(vault: &TestVault) -> [u8; 32] {
+    let session = vault.state.session.lock().expect("session lock");
+    session
+        .as_ref()
+        .expect("session")
+        .expose_vault_key(|key| Ok(*key))
+        .expect("key")
+}
+
+fn file_opens_with(vault: &TestVault, credential: sesame_core::loader::Credential<'_>) -> bool {
+    sesame_core::loader::VaultLoader::read(vault.path())
+        .and_then(|file| sesame_core::loader::VaultLoader::authenticate(&file, credential))
+        .is_ok()
+}
+
+fn change_request(vault: &TestVault) -> ChangeMasterPasswordRequest {
+    ChangeMasterPasswordRequest {
+        current_password: Some(MASTER_PASSWORD.to_string()),
+        recovery_kit: Some(vault.recovery_kit.clone()),
+        new_password: REPLACEMENT_PASSWORD.to_string(),
+    }
+}
+
+#[test]
+fn a_password_change_on_a_sync_device_keeps_the_key_and_only_the_new_secrets_open_it() {
+    use sesame_core::loader::Credential;
+
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    store_pin_wrap(&vault, PIN);
+    let before = key_of(&vault);
+    let effects = FakeEffects::new(vault.path().to_path_buf()).syncing(folder_with_sync(true));
+
+    let result = change_master_password_in_state(
+        &vault.state,
+        &ReleasePresence::default(),
+        &effects,
+        change_request(&vault),
+    )
+    .expect("changed");
+
+    assert!(!result.key_changed);
+    assert_eq!(key_of(&vault), before, "the shared vault key stays");
+    assert!(file_opens_with(
+        &vault,
+        Credential::MasterPassword(REPLACEMENT_PASSWORD)
+    ));
+    assert!(file_opens_with(
+        &vault,
+        Credential::RecoveryKit(&result.recovery_kit)
+    ));
+    assert!(!file_opens_with(
+        &vault,
+        Credential::MasterPassword(MASTER_PASSWORD)
+    ));
+    assert!(!file_opens_with(
+        &vault,
+        Credential::RecoveryKit(&vault.recovery_kit)
+    ));
+    let session = vault.state.session.lock().expect("session lock");
+    let session = session.as_ref().expect("session");
+    assert!(session.pin_wrap.is_none(), "the PIN is still turned off");
+    assert!(session.hello_wrap.is_none());
+}
+
+#[test]
+fn a_password_change_without_sync_still_makes_a_new_key() {
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let before = key_of(&vault);
+    let effects = FakeEffects::new(vault.path().to_path_buf()).syncing(folder_with_sync(false));
+
+    let result = change_master_password_in_state(
+        &vault.state,
+        &ReleasePresence::default(),
+        &effects,
+        change_request(&vault),
+    )
+    .expect("changed");
+
+    assert!(result.key_changed);
+    assert_ne!(key_of(&vault), before);
+}
+
+#[test]
+fn sync_set_up_during_a_password_change_stops_it_and_changes_nothing() {
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let folder = folder_with_sync(false);
+    let effects = FakeEffects::new(vault.path().to_path_buf()).syncing(folder.clone());
+    let before = std::fs::read(vault.path()).expect("vault bytes");
+    *vault.state.test_pause.lock().expect("pause") = Some(std::sync::Arc::new(move |_, point| {
+        if point == "passwordChangeDerived" {
+            super::sync::SyncStore::new(folder.clone())
+                .save_state(&crate::sync::state::SyncState::new(
+                    "fictionalVault00000001",
+                    "fictionalDevice00001",
+                ))
+                .expect("sync state");
+        }
+    }));
+
+    let result = change_master_password_in_state(
+        &vault.state,
+        &ReleasePresence::default(),
+        &effects,
+        change_request(&vault),
+    );
+    *vault.state.test_pause.lock().expect("pause") = None;
+
+    assert_eq!(
+        result.err().as_deref(),
+        Some(crate::vault::key_proof::VAULT_CHANGED_DURING_CHECK)
+    );
+    assert_eq!(std::fs::read(vault.path()).expect("vault bytes"), before);
+}
+
+#[test]
+fn a_kept_key_change_that_cannot_be_written_leaves_the_old_password_working() {
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let blocked = std::env::temp_dir().join(format!("sesame-blocked-{}", random_id()));
+    std::fs::write(&blocked, b"not a directory").expect("blocking file");
+    let original = {
+        let mut session = vault.state.session.lock().expect("session lock");
+        std::mem::replace(
+            &mut session.as_mut().expect("session").path,
+            blocked.join("vault.sesame"),
+        )
+    };
+    let effects = FakeEffects::new(vault.path().to_path_buf()).syncing(folder_with_sync(true));
+
+    assert!(change_master_password_in_state(
+        &vault.state,
+        &ReleasePresence::default(),
+        &effects,
+        change_request(&vault),
+    )
+    .is_err());
+
+    let mut session = vault.state.session.lock().expect("session lock");
+    let session = session.as_mut().expect("session");
+    session.path = original;
+    assert!(super::sync::verify_master_password(session, MASTER_PASSWORD).is_ok());
+    assert!(super::sync::verify_master_password(session, REPLACEMENT_PASSWORD).is_err());
+    let _ = std::fs::remove_file(&blocked);
+}
+
+#[test]
+fn a_recovery_kit_replacement_on_a_sync_device_keeps_the_key() {
+    use sesame_core::loader::Credential;
+
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let presence = ReleasePresence::default();
+    grant(&vault, &presence);
+    let effects = FakeEffects::with_presence(vault.path().to_path_buf(), &presence)
+        .syncing(folder_with_sync(true));
+    {
+        let session = vault.state.session.lock().expect("session lock");
+        write_request(
+            &effects.recovery_replacement_path().expect("request path"),
+            session.as_ref().expect("session"),
+            REQUESTED_AT,
+        )
+        .expect("request");
+    }
+    let before = key_of(&vault);
+
+    let result = complete_recovery_replacement_in_state(
+        &vault.state,
+        &presence,
+        &effects,
+        Zeroizing::new(MASTER_PASSWORD.to_string()),
+        REQUESTED_AT + RECOVERY_REPLACEMENT_DELAY_SECS,
+        false,
+    )
+    .expect("replaced");
+
+    assert!(!result.key_changed);
+    assert_eq!(key_of(&vault), before);
+    assert!(file_opens_with(
+        &vault,
+        Credential::RecoveryKit(&result.recovery_kit)
+    ));
+    assert!(!file_opens_with(
+        &vault,
+        Credential::RecoveryKit(&vault.recovery_kit)
+    ));
 }

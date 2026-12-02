@@ -186,7 +186,7 @@ describe('the pending first upload when Sync leaves this vault', () => {
   it('is forgotten when Sync is reset for the account', async () => {
     const sync = await failedFirstUpload()
     answer({ sync_reset_vault: null, sync_status: status({ enrolled: false, state: 'not_enrolled', devices: [] }), sync_coordinator_status: idle })
-    await sync.resetVault()
+    await sync.resetVault('fictional master password')
     expect(get(sync).firstUploadPending).toBe(false)
   })
 

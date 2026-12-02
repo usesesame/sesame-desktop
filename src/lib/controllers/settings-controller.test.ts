@@ -11,6 +11,11 @@ import * as diagnostics from '../diagnostics-report'
 const vaultApi = vi.hoisted(() => ({
   cancelRecoveryReplacement: vi.fn(),
   changeMasterPassword: vi.fn(),
+  changeMasterPasswordBeforeKeyChange: vi.fn(),
+  dropStagedVaultKeyChange: vi.fn(),
+  runStagedVaultKeyChange: vi.fn(),
+  stageVaultKeyChange: vi.fn(),
+  vaultKeyChangeReadiness: vi.fn(),
   completeRecoveryReplacement: vi.fn(),
   getRecoveryReplacementStatus: vi.fn(),
   requestRecoveryReplacement: vi.fn(),
@@ -72,6 +77,8 @@ function harness() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vaultApi.vaultKeyChangeReadiness.mockResolvedValue({ syncOn: false, blocked: '' })
+  vaultApi.dropStagedVaultKeyChange.mockResolvedValue(undefined)
   localStorage.clear()
   Object.defineProperty(window, 'matchMedia', {
     writable: true,
@@ -91,6 +98,14 @@ beforeEach(() => {
   vaultApi.setQuickAccessShortcut.mockResolvedValue(undefined)
   vaultApi.checkDesktopUpdate.mockResolvedValue({ available: false, reached: true, supported: true, freshness: { state: 'confirmed', at: 1 } })
 })
+
+const PASSWORD = 'fictional master password'
+
+async function typePassword(presence: ReturnType<typeof createPresenceController>) {
+  expect(presence.state.value().open).toBe(true)
+  presence.state.patch({ secret: PASSWORD })
+  await presence.confirm()
+}
 
 describe('website icon opt-in presence', () => {
   it('asks for the master password when an enable is refused', async () => {
@@ -223,6 +238,156 @@ describe('master password change', () => {
     expect(controller.state.value().newRecoveryKit).toBe('FICTI-ONALN-EWKIT-AAAAA-BBBBB')
   })
 
+  it('remembers when Sync kept the vault key through a password change', async () => {
+    const { controller } = openChange()
+    vaultApi.changeMasterPassword.mockResolvedValue({ recoveryKit: 'FICTI-ONALN-EWKIT-AAAAA-BBBBB', backupsRemaining: 0, keyChanged: false })
+    vaultApi.getVaultStatus.mockResolvedValue({})
+    controller.state.patch({ changeMasterPasswordStep: 'details', currentMasterPassword: 'fictional current password', currentRecoveryKit: KIT, newMasterPassword: 'fictional new password', confirmNewMasterPassword: 'fictional new password' })
+
+    await controller.saveChangedMasterPassword()
+
+    expect(controller.state.value().newKeyChanged).toBe(false)
+  })
+
+  describe('with the vault key change ticked', () => {
+    const STAGED = 'FICTI-ONALS-TAGED-KITAA-BBBBB'
+    const NEW = 'fictional new password'
+
+    async function ticked() {
+      vaultApi.vaultKeyChangeReadiness.mockResolvedValue({ syncOn: true, blocked: '' })
+      const h = openChange()
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(h.controller.state.value().vaultKeyChangeOffered).toBe(true)
+      vaultApi.stageVaultKeyChange.mockResolvedValue(STAGED)
+      vaultApi.getVaultStatus.mockResolvedValue({})
+      h.controller.state.patch({ changeMasterPasswordStep: 'details', alsoChangeVaultKey: true, currentMasterPassword: 'fictional current password', currentRecoveryKit: KIT, newMasterPassword: NEW, confirmNewMasterPassword: NEW })
+      return h
+    }
+
+    it('shows the new kit first and changes nothing until it is confirmed', async () => {
+      const { controller } = await ticked()
+
+      await controller.saveChangedMasterPassword()
+
+      expect(vaultApi.stageVaultKeyChange).toHaveBeenCalledWith('fictional current password')
+      expect(controller.state.value().stagedRecoveryKit).toBe(STAGED)
+      expect(vaultApi.changeMasterPassword).not.toHaveBeenCalled()
+      expect(vaultApi.changeMasterPasswordBeforeKeyChange).not.toHaveBeenCalled()
+      await controller.confirmStagedRecoveryKit()
+      expect(vaultApi.changeMasterPasswordBeforeKeyChange).not.toHaveBeenCalled()
+    })
+
+    it('goes on to the vault key change when the status refresh fails after the password changed', async () => {
+      const { controller } = await ticked()
+      vaultApi.changeMasterPasswordBeforeKeyChange.mockResolvedValue({ recoveryKit: STAGED, backupsRemaining: 0, keyChanged: false })
+      vaultApi.runStagedVaultKeyChange.mockResolvedValue(undefined)
+      await controller.saveChangedMasterPassword()
+      controller.state.patch({ stagedRecoveryConfirmed: true })
+      vaultApi.getVaultStatus.mockRejectedValueOnce(new Error('Sesame could not read the vault status.'))
+
+      await controller.confirmStagedRecoveryKit()
+
+      expect(controller.state.value().passwordChangedBeforeKey).toBe(true)
+      expect(controller.state.value().currentMasterPassword).toBe('')
+      expect(vaultApi.runStagedVaultKeyChange).toHaveBeenCalledWith(NEW, STAGED)
+      expect(controller.state.value().vaultKeyChange).toBe('changed')
+      await controller.confirmStagedRecoveryKit()
+      expect(vaultApi.changeMasterPasswordBeforeKeyChange).toHaveBeenCalledTimes(1)
+    })
+
+    it('changes the password with the staged kit and then the vault key with the new password', async () => {
+      const { controller, feedback, modal } = await ticked()
+      vaultApi.changeMasterPasswordBeforeKeyChange.mockResolvedValue({ recoveryKit: STAGED, backupsRemaining: 0, keyChanged: false })
+      vaultApi.runStagedVaultKeyChange.mockResolvedValue(undefined)
+      await controller.saveChangedMasterPassword()
+      controller.state.patch({ stagedRecoveryConfirmed: true })
+
+      await controller.confirmStagedRecoveryKit()
+
+      expect(vaultApi.changeMasterPasswordBeforeKeyChange).toHaveBeenCalledWith('fictional current password', KIT, NEW, STAGED)
+      expect(vaultApi.runStagedVaultKeyChange).toHaveBeenCalledWith(NEW, STAGED)
+      expect(vaultApi.changeMasterPasswordBeforeKeyChange.mock.invocationCallOrder[0]).toBeLessThan(vaultApi.runStagedVaultKeyChange.mock.invocationCallOrder[0])
+      expect(controller.state.value().vaultKeyChange).toBe('changed')
+      expect(controller.state.value().newMasterPassword).toBe('')
+      controller.finishPasswordAndKeyChange()
+      expect(modal.state.value().active).toBeNull()
+      expect(feedback.state.value().notice?.title).toBe('Master password and vault key changed')
+      expect(vaultApi.dropStagedVaultKeyChange).not.toHaveBeenCalled()
+    })
+
+    it('keeps the new password for another try when the vault key change is refused', async () => {
+      const { controller, feedback } = await ticked()
+      vaultApi.changeMasterPasswordBeforeKeyChange.mockResolvedValue({ recoveryKit: STAGED, backupsRemaining: 0, keyChanged: false })
+      vaultApi.runStagedVaultKeyChange.mockRejectedValueOnce(new Error('Every device must have the newer key before the vault key can be changed.'))
+      await controller.saveChangedMasterPassword()
+      controller.state.patch({ stagedRecoveryConfirmed: true })
+      await controller.confirmStagedRecoveryKit()
+
+      expect(controller.state.value().vaultKeyChange).toBe('failed')
+      expect(controller.state.value().vaultKeyChangeError).toBe('Every device must have the newer key before the vault key can be changed.')
+      controller.cancelChangeMasterPassword()
+      expect(controller.state.value().passwordChangedBeforeKey).toBe(true)
+
+      vaultApi.runStagedVaultKeyChange.mockResolvedValueOnce(undefined)
+      await controller.retryVaultKeyChange()
+      expect(vaultApi.runStagedVaultKeyChange).toHaveBeenLastCalledWith(NEW, STAGED)
+      expect(vaultApi.changeMasterPasswordBeforeKeyChange).toHaveBeenCalledTimes(1)
+      expect(controller.state.value().vaultKeyChange).toBe('changed')
+      expect(feedback.state.value().errorMessage).toBe('')
+    })
+
+    it('drops the staged key change when the window closes after a failed key change', async () => {
+      const { controller, feedback } = await ticked()
+      vaultApi.changeMasterPasswordBeforeKeyChange.mockResolvedValue({ recoveryKit: STAGED, backupsRemaining: 0, keyChanged: false })
+      vaultApi.runStagedVaultKeyChange.mockRejectedValue(new Error('Sesame could not reach the Sync server.'))
+      await controller.saveChangedMasterPassword()
+      controller.state.patch({ stagedRecoveryConfirmed: true })
+      await controller.confirmStagedRecoveryKit()
+
+      controller.finishPasswordAndKeyChange()
+
+      expect(vaultApi.dropStagedVaultKeyChange).toHaveBeenCalledTimes(1)
+      expect(feedback.state.value().notice?.title).toBe('Master password changed')
+      expect(controller.state.value().newMasterPassword).toBe('')
+    })
+
+    it('drops the staged key change and changes nothing when the kit step is cancelled', async () => {
+      const { controller } = await ticked()
+      await controller.saveChangedMasterPassword()
+
+      controller.cancelChangeMasterPassword()
+
+      expect(vaultApi.dropStagedVaultKeyChange).toHaveBeenCalledTimes(1)
+      expect(vaultApi.changeMasterPasswordBeforeKeyChange).not.toHaveBeenCalled()
+      expect(controller.state.value().stagedRecoveryKit).toBe('')
+    })
+
+    it('leaves the vault key alone when the password change is refused', async () => {
+      const { controller, feedback } = await ticked()
+      vaultApi.changeMasterPasswordBeforeKeyChange.mockRejectedValue(new Error('That recovery kit is not correct.'))
+      await controller.saveChangedMasterPassword()
+      controller.state.patch({ stagedRecoveryConfirmed: true })
+
+      await controller.confirmStagedRecoveryKit()
+
+      expect(vaultApi.runStagedVaultKeyChange).not.toHaveBeenCalled()
+      expect(controller.state.value().passwordChangedBeforeKey).toBe(false)
+      expect(feedback.state.value().errorMessage).toBe('That recovery kit is not correct.')
+    })
+
+    it('changes only the password when the box is not ticked or the key change is blocked', async () => {
+      const { controller } = await ticked()
+      vaultApi.changeMasterPassword.mockResolvedValue({ recoveryKit: 'FICTI-ONALN-EWKIT-AAAAA-BBBBB', backupsRemaining: 0, keyChanged: false })
+      controller.state.patch({ vaultKeyChangeBlocked: 'Sesame could not reach the Sync server, so it cannot change the vault key now.' })
+
+      await controller.saveChangedMasterPassword()
+
+      expect(vaultApi.stageVaultKeyChange).not.toHaveBeenCalled()
+      expect(vaultApi.changeMasterPassword).toHaveBeenCalledWith('fictional current password', KIT, NEW)
+    })
+  })
+
   it('resets a forgotten password with the recovery kit alone', async () => {
     const { controller } = openChange()
     vaultApi.changeMasterPassword.mockResolvedValue({ recoveryKit: 'FICTI-ONALN-EWKIT-AAAAA-BBBBB', backupsRemaining: 0 })
@@ -309,6 +474,19 @@ describe('recovery kit replacement', () => {
     expect(vaultApi.completeRecoveryReplacement).toHaveBeenCalledWith('fictional master password', false)
     expect(controller.state.value().issuedBackupsPruned).toBe(false)
     expect(controller.state.value().recoveryPresencePassword).toBe('')
+  })
+
+  it('remembers when Sync kept the vault key through a recovery kit replacement', async () => {
+    const { controller } = harness()
+    vaultApi.grantPresence.mockResolvedValue(undefined)
+    vaultApi.getVaultStatus.mockResolvedValue({ exists: true, unlocked: true, preview: false, pinUnlockAvailable: false, helloUnlockAvailable: false, onboardingRequired: false })
+    vaultApi.completeRecoveryReplacement.mockResolvedValue({ recoveryKit: 'FICTI-ONALN-EWKIT-AAAAA-BBBBB', keyChanged: false })
+    controller.startRecoveryKitIssue()
+    controller.state.patch({ recoveryPresencePassword: 'fictional master password' })
+
+    await controller.confirmRecoveryPresence()
+
+    expect(controller.state.value().issuedKeyChanged).toBe(false)
   })
 
   it('asks the core to delete local backups when the box is checked and reports what remains', async () => {
@@ -495,25 +673,30 @@ describe('own server pairing', () => {
   })
 
   it('sends the confirmed fingerprint with the pairing and stores the result', async () => {
-    const { controller, feedback } = harness()
+    const { controller, feedback, presence } = harness()
     vaultApi.linkCustomServer.mockResolvedValue(CONNECTED)
 
-    const paired = await controller.connectServer('https://sesame.example.test/pair#code=x', '', INSPECTION.fingerprint)
+    const pairing = controller.connectServer('https://sesame.example.test/pair#code=x', '', INSPECTION.fingerprint)
+    expect(presence.state.value().intent).toBe('link-server')
+    expect(vaultApi.linkCustomServer).not.toHaveBeenCalled()
+    await typePassword(presence)
 
-    expect(paired).toBe(true)
-    expect(vaultApi.linkCustomServer).toHaveBeenCalledWith('https://sesame.example.test/pair#code=x', '', INSPECTION.fingerprint)
+    expect(await pairing).toBe(true)
+    expect(vaultApi.linkCustomServer).toHaveBeenCalledWith('https://sesame.example.test/pair#code=x', '', INSPECTION.fingerprint, PASSWORD)
     expect(controller.state.value().serviceConnection).toEqual(CONNECTED)
     expect(feedback.state.value().notice?.title).toBe('Server connected')
   })
 
-  it('keeps the disconnected state when the pairing is refused', async () => {
-    const { controller, feedback } = harness()
+  it('keeps the disconnected state and says why in the prompt when the pairing is refused', async () => {
+    const { controller, feedback, presence } = harness()
     vaultApi.linkCustomServer.mockRejectedValue(new Error('That desktop code is invalid, expired, or has already been used.'))
 
-    expect(await controller.connectServer('https://sesame.example.test', 'x', INSPECTION.fingerprint)).toBe(false)
+    void controller.connectServer('https://sesame.example.test', 'x', INSPECTION.fingerprint)
+    await typePassword(presence)
 
     expect(controller.state.value().serviceConnection).toEqual(EMPTY_SERVICE)
-    expect(feedback.state.value().errorMessage).toBe('That desktop code is invalid, expired, or has already been used.')
+    expect(presence.state.value().open).toBe(true)
+    expect(presence.state.value().error).toBe('That desktop code is invalid, expired, or has already been used.')
     expect(feedback.state.value().notice).toBeNull()
     expect(controller.state.value().serviceWorking).toBe(false)
   })
@@ -531,15 +714,17 @@ describe('own server pairing', () => {
 
 describe('a late diagnostics result when the link changes', () => {
   it('is dropped when this desktop links, pairs with a server or disconnects', async () => {
-    const { controller } = harness()
+    const { controller, presence } = harness()
     const keep = () => diagnostics.keepLateResult(diagnostics.startSend(), { reportId: 'held-1', linkId: 'a1b2c3d4e5f60718', linkage: 'account', error: 'fictional failure' })
     keep()
     vaultApi.linkDesktopService.mockResolvedValue({ state: 'connected', connected: true, online: true, syncAvailable: false, browserHelperAvailable: false })
-    await controller.connectService('fictional-code')
+    controller.connectService('fictional-code')
+    await typePassword(presence)
     expect(diagnostics.hasLateResult()).toBe(false)
     keep()
     vaultApi.disconnectService.mockResolvedValue({ revokedOnServer: true })
-    await controller.unlinkService()
+    controller.unlinkService()
+    await typePassword(presence)
     expect(diagnostics.hasLateResult()).toBe(false)
   })
 })
@@ -549,12 +734,16 @@ describe('disconnecting', () => {
   const OWN: ServiceConnectionStatus = { ...CONNECTED, serverAddress: 'https://sesame.example.test', serverFingerprint: 'a'.repeat(64) }
 
   it('says the device is gone from the server when the revocation was sent', async () => {
-    const { controller, feedback } = harness()
+    const { controller, feedback, presence } = harness()
     controller.state.patch({ serviceConnection: OWN })
     vaultApi.disconnectService.mockResolvedValue({ revokedOnServer: true })
 
-    await controller.unlinkService()
+    controller.unlinkService()
+    expect(presence.state.value().intent).toBe('disconnect-service')
+    expect(vaultApi.disconnectService).not.toHaveBeenCalled()
+    await typePassword(presence)
 
+    expect(vaultApi.disconnectService).toHaveBeenCalledWith(PASSWORD)
     expect(controller.state.value().serviceConnection).toEqual(EMPTY_SERVICE)
     expect(feedback.state.value().notice?.title).toBe('Desktop disconnected')
     expect(feedback.state.value().notice?.message).not.toMatch(/still be linked/)
@@ -562,11 +751,12 @@ describe('disconnecting', () => {
   })
 
   it('warns that an own server may still list the device when the revocation was not sent', async () => {
-    const { controller, feedback } = harness()
+    const { controller, feedback, presence } = harness()
     controller.state.patch({ serviceConnection: OWN })
     vaultApi.disconnectService.mockResolvedValue({ revokedOnServer: false })
 
-    await controller.unlinkService()
+    controller.unlinkService()
+    await typePassword(presence)
 
     expect(controller.state.value().serviceConnection).toEqual(EMPTY_SERVICE)
     expect(feedback.state.value().errorMessage).toMatch(/may still be linked on the server/)
@@ -574,11 +764,12 @@ describe('disconnecting', () => {
   })
 
   it('points an account link at the account when the revocation was not sent', async () => {
-    const { controller, feedback } = harness()
+    const { controller, feedback, presence } = harness()
     controller.state.patch({ serviceConnection: CONNECTED })
     vaultApi.disconnectService.mockResolvedValue({ revokedOnServer: false })
 
-    await controller.unlinkService()
+    controller.unlinkService()
+    await typePassword(presence)
 
     expect(feedback.state.value().errorMessage).toMatch(/may still be linked on the server/)
     expect(feedback.state.value().errorMessage).toMatch(/account/)
@@ -586,14 +777,15 @@ describe('disconnecting', () => {
   })
 
   it('keeps the connection on screen when the local removal fails', async () => {
-    const { controller, feedback } = harness()
+    const { controller, presence } = harness()
     controller.state.patch({ serviceConnection: OWN })
     vaultApi.disconnectService.mockRejectedValue(new Error('Sesame could not remove the desktop account connection.'))
 
-    await controller.unlinkService()
+    controller.unlinkService()
+    await typePassword(presence)
 
     expect(controller.state.value().serviceConnection).toEqual(OWN)
-    expect(feedback.state.value().errorMessage).toBe('Sesame could not remove the desktop account connection.')
+    expect(presence.state.value().error).toBe('Sesame could not remove the desktop account connection.')
   })
 })
 
@@ -931,6 +1123,25 @@ describe('unlock method changes ask for the master password', () => {
   })
 })
 
+describe('linking an account', () => {
+  const CONNECTED: ServiceConnectionStatus = { state: 'connected', connected: true, online: true, deviceName: 'Linux desktop', syncAvailable: false, browserHelperAvailable: false }
+
+  it('asks for the master password before it sends the code', async () => {
+    const { controller, feedback, presence } = harness()
+    vaultApi.linkDesktopService.mockResolvedValue(CONNECTED)
+
+    controller.connectService('fictional-code')
+    expect(presence.state.value().intent).toBe('link-account')
+    expect(vaultApi.linkDesktopService).not.toHaveBeenCalled()
+    await typePassword(presence)
+
+    expect(vaultApi.linkDesktopService).toHaveBeenCalledWith('fictional-code', PASSWORD)
+    expect(controller.state.value().serviceConnection).toEqual(CONNECTED)
+    expect(feedback.state.value().notice?.title).toBe('Desktop connected')
+    expect(controller.state.value().serviceWorking).toBe(false)
+  })
+})
+
 describe('automatic update checks', () => {
   const DAY = 24 * 60 * 60 * 1000
 
@@ -1217,13 +1428,14 @@ describe('the linked account and its plan', () => {
   })
 
   it('does not bring an old account back after a disconnect', async () => {
-    const { controller } = harness()
+    const { controller, presence } = harness()
     let answer!: (value: unknown) => void
     vaultApi.getServiceAccount.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
     vaultApi.getServiceConnectionStatus.mockResolvedValueOnce(HOSTED)
     await controller.refreshServiceConnection()
     vaultApi.disconnectService.mockResolvedValue({ revokedOnServer: true })
-    await controller.unlinkService()
+    controller.unlinkService()
+    await typePassword(presence)
     answer(PAID)
     await Promise.resolve()
     await Promise.resolve()
@@ -1231,13 +1443,15 @@ describe('the linked account and its plan', () => {
   })
 
   it('keeps the account and its plan when the disconnect fails', async () => {
-    const { controller } = harness()
+    const { controller, presence } = harness()
     vaultApi.getServiceAccount.mockResolvedValue(PAID)
     vaultApi.getServiceConnectionStatus.mockResolvedValueOnce(HOSTED)
     await controller.refreshServiceConnection()
     await vi.waitFor(() => expect(controller.state.value().serviceAccount).toEqual(PAID))
     vaultApi.disconnectService.mockRejectedValueOnce(new Error('The wallet is locked.'))
-    await controller.unlinkService()
+    controller.unlinkService()
+    await typePassword(presence)
+    expect(vaultApi.disconnectService).toHaveBeenCalledWith(PASSWORD)
     expect(controller.state.value().serviceAccount).toEqual(PAID)
   })
 

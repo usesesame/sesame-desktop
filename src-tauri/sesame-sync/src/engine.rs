@@ -131,6 +131,26 @@ pub fn verify_server_view(
                 headers = &headers[1..];
             }
         }
+        if let Some(first) = headers.first() {
+            let next = current
+                .revision
+                .checked_add(1)
+                .ok_or_else(|| ProofError::invalid("revision"))?;
+            if first.header.revision > next {
+                verify_header(&list, None, &first.header)?;
+                if headers
+                    .last()
+                    .is_some_and(|last| last.header.revision != view.latest_revision)
+                {
+                    return Err(ProofError::history(
+                        "the history the service sent does not end at its latest revision",
+                    ));
+                }
+                return Err(ProofError::history_not_kept(
+                    "the service no longer keeps the history after the version this device applied",
+                ));
+            }
+        }
         if headers.is_empty() && view.latest_revision != current.revision {
             return Err(ProofError::history(
                 "the service named a newer revision and sent no history for it",
@@ -191,14 +211,21 @@ pub fn oldest_revision_to_compare(
         .min()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PeerCheck {
+    pub confirmed_at: Option<u64>,
+    pub invalid_records: usize,
+}
+
 pub fn check_peer_checkpoints(
     list: &DeviceList,
     head: Option<&Header>,
     own_device_id: &str,
     view: &PeerView<'_>,
     now: u64,
-) -> ProofResult<Option<u64>> {
+) -> ProofResult<PeerCheck> {
     let mut confirmed: Option<u64> = None;
+    let mut invalid_records = 0_usize;
     for served in view.checkpoints {
         let checkpoint = &served.checkpoint;
         if checkpoint.device_id == own_device_id {
@@ -210,9 +237,11 @@ pub fn check_peer_checkpoints(
         ) else {
             continue;
         };
-        checkpoint.verify_signature(&signer.signing_key)?;
-        if checkpoint.vault_id != list.vault_id() {
-            return Err(ProofError::invalid("a checkpoint for another vault"));
+        if checkpoint.verify_signature(&signer.signing_key).is_err()
+            || checkpoint.vault_id != list.vault_id()
+        {
+            invalid_records = invalid_records.saturating_add(1);
+            continue;
         }
         if checkpoint.device_list_index > list.head() {
             return Err(ProofError::device_list(
@@ -233,7 +262,10 @@ pub fn check_peer_checkpoints(
             confirmed = confirmed.max(Some(checkpoint.observed_at));
         }
     }
-    Ok(confirmed)
+    Ok(PeerCheck {
+        confirmed_at: confirmed,
+        invalid_records,
+    })
 }
 
 fn headers_agree(

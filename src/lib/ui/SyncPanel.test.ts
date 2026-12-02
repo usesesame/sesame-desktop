@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { cleanup, render, screen, waitFor } from '@testing-library/svelte'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
 import SyncPanel from './SyncPanel.svelte'
 
@@ -40,4 +40,119 @@ test('a busy server keeps the active summary and says Sesame will try again', as
   await waitFor(() => expect(screen.getAllByRole('status')[0].textContent).toContain('Sesame will try again shortly.'))
   expect(screen.getByText('Active')).toBeTruthy()
   expect(screen.getAllByRole('status')[0].textContent).toMatch(/^Sync is active/)
+})
+
+test('the recovery copy note says when copies are saved and how many are kept', async () => {
+  answer({})
+  render(SyncPanel)
+  await waitFor(() => expect(screen.getByText('Recovery copies')).toBeTruthy())
+  expect(screen.getByText(/before Sync replaces it and before you restore a copy/).textContent).toBe(
+    'Sesame saves a copy of this vault on this device before Sync replaces it and before you restore a copy. It keeps up to 12 copies and removes the oldest first.',
+  )
+})
+
+test('a server error and checks that do not verify each get their own line and no alarm', async () => {
+  core.invoke.mockImplementation(async (command: string) => {
+    if (command === 'sync_status') return { ...status, refreshError: 'sync_busy:30:Sesame Sync is busy right now.', invalidCheckpoints: 1 }
+    if (command === 'sync_coordinator_status') return idle
+    throw new Error(`unexpected ${command}`)
+  })
+  render(SyncPanel)
+  await waitFor(() => expect(screen.getByText('Sesame Sync is busy right now.')).toBeTruthy())
+  expect(screen.getByText('The service sent a check from another device that does not verify, so Sesame ignored it.')).toBeTruthy()
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+test('turning Sync off on a removed device asks for the master password and sends it', async () => {
+  core.invoke.mockImplementation(async (command: string) => {
+    if (command === 'sync_status') return { ...status, state: 'removed' }
+    if (command === 'sync_coordinator_status') return idle
+    if (command === 'sync_disable') return null
+    throw new Error(`unexpected ${command}`)
+  })
+  render(SyncPanel)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Turn Sync off here' }))
+  expect(core.invoke.mock.calls.some((call) => call[0] === 'sync_disable')).toBe(false)
+  const confirm = screen.getByRole('button', { name: 'Turn Sync off' }) as HTMLButtonElement
+  expect(confirm.disabled).toBe(true)
+  await fireEvent.input(screen.getByLabelText('Master password'), { target: { value: 'fictional master password' } })
+  await fireEvent.click(confirm)
+  await waitFor(() =>
+    expect(core.invoke).toHaveBeenCalledWith('sync_disable', { masterPassword: 'fictional master password', force: true }),
+  )
+})
+
+test('a device with older Sync keys is asked for the master password before the synced copy is deleted', async () => {
+  core.invoke.mockImplementation(async (command: string) => {
+    if (command === 'sync_status') return { ...status, state: 'older_keys' }
+    if (command === 'sync_coordinator_status') return { ...idle, phase: 'halted', halt: 'set_up_again' }
+    if (command === 'sync_reset_vault') return null
+    throw new Error(`unexpected ${command}`)
+  })
+  render(SyncPanel)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Set Sync up again' }))
+  expect(screen.getByRole('status').textContent).toBe('This device made its Sync keys with an older Sesame, and this version cannot use them.')
+  expect(screen.getByText(/This deletes the synced copy of your vault on the server/)).toBeTruthy()
+  expect(core.invoke.mock.calls.some((call) => call[0] === 'sync_reset_vault')).toBe(false)
+  const confirm = screen.getByRole('button', { name: 'Delete the synced copy and start again' }) as HTMLButtonElement
+  expect(confirm.disabled).toBe(true)
+  await fireEvent.input(screen.getByLabelText('Master password'), { target: { value: 'fictional master password' } })
+  await fireEvent.click(confirm)
+  await waitFor(() =>
+    expect(core.invoke).toHaveBeenCalledWith('sync_reset_vault', { masterPassword: 'fictional master password' }),
+  )
+})
+
+test('a device whose Sync records do not match its keys can turn Sync off with the master password', async () => {
+  core.invoke.mockImplementation(async (command: string) => {
+    if (command === 'sync_status') return { ...status, state: 'mismatch' }
+    if (command === 'sync_coordinator_status') return idle
+    if (command === 'sync_disable') return null
+    throw new Error(`unexpected ${command}`)
+  })
+  render(SyncPanel)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Turn Sync off here' }))
+  expect(screen.getByText(/Sesame cannot trust the Sync records saved on this device\./)).toBeTruthy()
+  await fireEvent.input(screen.getByLabelText('Master password'), { target: { value: 'fictional master password' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Turn Sync off' }))
+  await waitFor(() =>
+    expect(core.invoke).toHaveBeenCalledWith('sync_disable', { masterPassword: 'fictional master password', force: true }),
+  )
+})
+
+test('a device with older Sync keys can turn Sync off here without deleting the synced copy', async () => {
+  core.invoke.mockImplementation(async (command: string) => {
+    if (command === 'sync_status') return { ...status, state: 'older_keys' }
+    if (command === 'sync_coordinator_status') return { ...idle, phase: 'halted', halt: 'set_up_again' }
+    if (command === 'sync_disable') return null
+    throw new Error(`unexpected ${command}`)
+  })
+  render(SyncPanel)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Turn Sync off here' }))
+  expect(screen.getByText(/Use this when another device has already set Sync up again\./)).toBeTruthy()
+  expect((screen.getByRole('button', { name: 'Set Sync up again' }) as HTMLButtonElement).disabled).toBe(true)
+  await fireEvent.input(screen.getByLabelText('Master password'), { target: { value: 'fictional master password' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Turn Sync off' }))
+  await waitFor(() =>
+    expect(core.invoke).toHaveBeenCalledWith('sync_disable', { masterPassword: 'fictional master password', force: true }),
+  )
+  expect(core.invoke.mock.calls.some((call) => call[0] === 'sync_reset_vault')).toBe(false)
+})
+
+test('a paused join can be stopped with the master password', async () => {
+  core.invoke.mockImplementation(async (command: string) => {
+    if (command === 'sync_status') return { ...status, enrolled: false, state: 'joining' }
+    if (command === 'sync_coordinator_status') return idle
+    if (command === 'sync_disable') return null
+    throw new Error(`unexpected ${command}`)
+  })
+  render(SyncPanel)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Stop joining' }))
+  expect(screen.getByText(/This device stops joining\./)).toBeTruthy()
+  expect(core.invoke.mock.calls.some((call) => call[0] === 'sync_disable')).toBe(false)
+  await fireEvent.input(screen.getByLabelText('Master password'), { target: { value: 'fictional master password' } })
+  await fireEvent.click(screen.getAllByRole('button', { name: 'Stop joining' }).at(-1) as HTMLButtonElement)
+  await waitFor(() =>
+    expect(core.invoke).toHaveBeenCalledWith('sync_disable', { masterPassword: 'fictional master password', force: true }),
+  )
 })

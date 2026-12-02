@@ -966,6 +966,7 @@
         bind:issuedRecoveryConfirmed={$settingsState.issuedRecoveryConfirmed}
         issuedBackupsPruned={$settingsState.issuedBackupsPruned}
         issuedBackupsRemaining={$settingsState.issuedBackupsRemaining}
+        issuedKeyChanged={$settingsState.issuedKeyChanged}
         onRequestRecoveryKit={settingsController.startRecoveryKitRequest}
         onIssueRecoveryKit={settingsController.startRecoveryKitIssue}
         onCancelRecoveryRequest={() => void settingsController.cancelRecoveryKitRequest()}
@@ -1090,6 +1091,7 @@
         bind:confirmPassword={$settingsState.confirmNewMasterPassword}
         bind:recoveryKit={$settingsState.newRecoveryKit}
         backupsRemaining={$settingsState.newBackupsRemaining}
+        keyChanged={$settingsState.newKeyChanged}
         bind:recoveryConfirmed={$settingsState.newRecoveryConfirmed}
         errorMessage={$feedbackState.errorMessage}
         working={$settingsState.changingMasterPassword}
@@ -1100,6 +1102,17 @@
         onRequestNewKit={() => { settingsController.requestNewRecoveryKitFromChange(); navigate('settings') }}
         onSave={() => void settingsController.saveChangedMasterPassword()}
         onDone={settingsController.finishMasterPasswordChange}
+        vaultKeyChangeOffered={$settingsState.vaultKeyChangeOffered}
+        vaultKeyChangeBlocked={$settingsState.vaultKeyChangeBlocked}
+        bind:alsoChangeVaultKey={$settingsState.alsoChangeVaultKey}
+        stagedRecoveryKit={$settingsState.stagedRecoveryKit}
+        bind:stagedRecoveryConfirmed={$settingsState.stagedRecoveryConfirmed}
+        passwordChangedBeforeKey={$settingsState.passwordChangedBeforeKey}
+        vaultKeyChange={$settingsState.vaultKeyChange}
+        vaultKeyChangeError={$settingsState.vaultKeyChangeError}
+        onConfirmStagedKit={() => void settingsController.confirmStagedRecoveryKit()}
+        onRetryVaultKeyChange={() => void settingsController.retryVaultKeyChange()}
+        onFinishBoth={settingsController.finishPasswordAndKeyChange}
       />
     {:else if active?.kind === 'data-controls'}
       <DataControlsModal

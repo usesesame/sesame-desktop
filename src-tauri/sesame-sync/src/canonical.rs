@@ -91,6 +91,7 @@ pub enum ProofKind {
     Invalid,
     DeviceList,
     History,
+    HistoryNotKept,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,6 +121,13 @@ impl ProofError {
             detail,
         }
     }
+
+    pub fn history_not_kept(detail: &'static str) -> Self {
+        Self {
+            kind: ProofKind::HistoryNotKept,
+            detail,
+        }
+    }
 }
 
 impl std::fmt::Display for ProofError {
@@ -128,6 +136,7 @@ impl std::fmt::Display for ProofError {
             ProofKind::Invalid => "The service sent a Sync record this device cannot read",
             ProofKind::DeviceList => "Your devices disagree about the device list",
             ProofKind::History => "Your devices disagree about history",
+            ProofKind::HistoryNotKept => "Sesame could not check the history this device missed",
         };
         write!(formatter, "{lead}: {}.", self.detail)
     }

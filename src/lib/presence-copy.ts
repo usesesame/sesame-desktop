@@ -1,4 +1,4 @@
-export type PresenceIntent = 'reveal' | 'copy' | 'autotype' | 'enable-icons' | 'request-kit' | 'issue-kit' | 'reveal-field' | 'copy-field' | 'check-password' | 'unlock-note' | 'clear-activity' | 'shorten-activity' | 'set-pin' | 'turn-on-hello' | 'turn-off-hello'
+export type PresenceIntent = 'reveal' | 'copy' | 'autotype' | 'enable-icons' | 'request-kit' | 'issue-kit' | 'reveal-field' | 'copy-field' | 'check-password' | 'unlock-note' | 'clear-activity' | 'shorten-activity' | 'set-pin' | 'turn-on-hello' | 'turn-off-hello' | 'link-account' | 'link-server' | 'disconnect-service'
 
 export const presenceCopy: Record<PresenceIntent, { heading: string; description: string; action: string }> = {
   reveal: {
@@ -50,6 +50,21 @@ export const presenceCopy: Record<PresenceIntent, { heading: string; description
     heading: 'Turn off Windows Hello unlock',
     description: 'Sesame asks for your master password before it changes how this vault opens.',
     action: 'Turn off',
+  },
+  'link-account': {
+    heading: 'Connect this desktop',
+    description: 'Sesame asks for your master password before it links this desktop to a Sesame account.',
+    action: 'Connect',
+  },
+  'link-server': {
+    heading: 'Pair with this server',
+    description: 'Sesame asks for your master password before it pairs this desktop with a server.',
+    action: 'Pair',
+  },
+  'disconnect-service': {
+    heading: 'Disconnect this desktop',
+    description: 'Sesame asks for your master password before it removes the account connection from this device. Sync stops here until you connect again.',
+    action: 'Disconnect',
   },
   'check-password': {
     heading: 'Check this password',

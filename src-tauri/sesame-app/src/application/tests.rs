@@ -141,6 +141,16 @@ impl<'a> FakeEffects<'a> {
         self.native_prompts.lock().expect("native prompts").clone()
     }
 
+    pub(super) fn without_sync(path: PathBuf) -> Self {
+        let data_dir = std::env::temp_dir().join(format!("sesame-no-sync-{}", random_id()));
+        Self::with_sync(path, data_dir, Coordinator::new())
+    }
+
+    pub(super) fn syncing(mut self, data_dir: PathBuf) -> Self {
+        self.sync = Some((data_dir, Coordinator::new()));
+        self
+    }
+
     pub(super) fn with_sync(path: PathBuf, data_dir: PathBuf, coordinator: Coordinator) -> Self {
         Self {
             sync: Some((data_dir, coordinator)),
