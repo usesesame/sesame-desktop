@@ -45,7 +45,7 @@ test('the this check catches every shape a regex scan has missed', () => {
 
 test('the controller scan reaches files in nested folders', () => {
   const files = controllerFiles(controllers).map((path) => relative(root, path))
-  assert.ok(files.includes('src/lib/controllers/sync-controller.ts'))
+  assert.ok(files.includes(join('src', 'lib', 'controllers', 'sync-controller.ts')))
   assert.ok(files.every((path) => !path.endsWith('.test.ts')))
 })
 
