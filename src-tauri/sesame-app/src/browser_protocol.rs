@@ -9,6 +9,7 @@ pub const TOTP_PROTOCOL_VERSION: u8 = 4;
 pub const LOOKALIKE_PROTOCOL_VERSION: u8 = 5;
 pub const SITE_MATCH_PROTOCOL_VERSION: u8 = 7;
 pub const PENDING_PASSWORD_PROTOCOL_VERSION: u8 = 8;
+pub const LOCKED_AND_SIGNUP_PROTOCOL_VERSION: u8 = 9;
 pub const MAX_NATIVE_MESSAGE_BYTES: usize = 16 * 1024;
 pub const MAX_CREDENTIAL_FIELD_BYTES: usize = 4096;
 pub const MAX_LOOKALIKE_HOST_CHARS: usize = 128;
@@ -67,9 +68,16 @@ pub fn supported_protocol_version(message_type: &str, version: u8) -> bool {
         ),
         "totp" => version == TOTP_PROTOCOL_VERSION,
         "card" => version == CARD_PROTOCOL_VERSION,
-        "capabilities" => version == CAPABILITIES_PROTOCOL_VERSION,
+        "capabilities" => matches!(
+            version,
+            CAPABILITIES_PROTOCOL_VERSION | LOCKED_AND_SIGNUP_PROTOCOL_VERSION
+        ),
         "save" | "identity" | "activate" => version == PROTOCOL_VERSION,
-        "change" | "create" | "pending" => version == PENDING_PASSWORD_PROTOCOL_VERSION,
+        "create" => matches!(
+            version,
+            PENDING_PASSWORD_PROTOCOL_VERSION | LOCKED_AND_SIGNUP_PROTOCOL_VERSION
+        ),
+        "change" | "pending" => version == PENDING_PASSWORD_PROTOCOL_VERSION,
         _ => false,
     }
 }
@@ -90,6 +98,14 @@ pub fn fill_carries_lookalike(version: u8) -> bool {
 
 pub fn fill_carries_site_match(version: u8) -> bool {
     version == SITE_MATCH_PROTOCOL_VERSION
+}
+
+pub fn capabilities_carries_locked(version: u8) -> bool {
+    version == LOCKED_AND_SIGNUP_PROTOCOL_VERSION
+}
+
+pub fn create_carries_username(version: u8) -> bool {
+    version == LOCKED_AND_SIGNUP_PROTOCOL_VERSION
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -436,13 +452,45 @@ pub struct BrowserResponse {
 
 impl BrowserResponse {
     pub fn capabilities(request_id: &str, desktop_available: bool) -> Self {
+        Self::capabilities_with_version(
+            CAPABILITIES_PROTOCOL_VERSION,
+            request_id,
+            desktop_available,
+            None,
+        )
+    }
+
+    pub fn capabilities_for(
+        request: &BrowserRequest,
+        desktop_available: bool,
+        locked: Option<bool>,
+    ) -> Self {
+        let locked = if desktop_available && capabilities_carries_locked(request.version) {
+            locked
+        } else {
+            None
+        };
+        Self::capabilities_with_version(
+            request.version,
+            &request.request_id,
+            desktop_available,
+            locked,
+        )
+    }
+
+    fn capabilities_with_version(
+        version: u8,
+        request_id: &str,
+        desktop_available: bool,
+        locked: Option<bool>,
+    ) -> Self {
         Self {
-            version: CAPABILITIES_PROTOCOL_VERSION,
+            version,
             message_type: "capabilities".into(),
             request_id: request_id.into(),
             installed: Some(true),
             desktop_available: Some(desktop_available),
-            locked: None,
+            locked,
             fill_available: None,
             opened: None,
             username: None,
@@ -894,9 +942,21 @@ impl BrowserResponse {
     }
 
     pub fn created(request: &BrowserRequest, password: String, handle: String) -> Self {
+        Self::created_with_username(request, password, handle, None)
+    }
+
+    pub fn created_with_username(
+        request: &BrowserRequest,
+        password: String,
+        handle: String,
+        username: Option<String>,
+    ) -> Self {
         let mut response = Self::bare(request.version, "created", &request.request_id);
         response.password = Some(password);
         response.handle = Some(handle);
+        if create_carries_username(request.version) {
+            response.username = username.filter(|value| !value.is_empty());
+        }
         response
     }
 
@@ -976,9 +1036,17 @@ impl BrowserResponse {
         }
         let allowed = match (request.message_type.as_str(), self.message_type.as_str()) {
             ("capabilities", "capabilities") => {
+                let locked_valid = if capabilities_carries_locked(request.version) {
+                    match self.desktop_available {
+                        Some(true) => self.locked.is_some(),
+                        Some(false) => self.locked.is_none(),
+                        None => false,
+                    }
+                } else {
+                    self.desktop_available.is_some() && self.locked.is_none()
+                };
                 self.installed == Some(true)
-                    && self.desktop_available.is_some()
-                    && self.locked.is_none()
+                    && locked_valid
                     && self.fill_available.is_none()
                     && no_credential
                     && self.reason.is_none()
@@ -1168,16 +1236,28 @@ impl BrowserResponse {
             && self.locked.is_none()
             && self.fill_available.is_none()
             && self.opened.is_none()
-            && self.username.is_none()
             && self.saved.is_none()
             && self.identity.is_none()
             && self.card.is_none()
             && self.code.is_none()
             && self.remaining_seconds.is_none();
         if self.message_type == "error" {
-            return quiet && no_secret && self.message.as_deref().is_some_and(valid_error_message);
+            return quiet
+                && self.username.is_none()
+                && no_secret
+                && self.message.as_deref().is_some_and(valid_error_message);
         }
         if !quiet || self.message.is_some() {
+            return false;
+        }
+        let username_valid = match (request.message_type.as_str(), self.message_type.as_str()) {
+            ("create", "created") if create_carries_username(request.version) => self
+                .username
+                .as_deref()
+                .is_none_or(|value| !value.is_empty() && value.len() <= MAX_CREDENTIAL_FIELD_BYTES),
+            _ => self.username.is_none(),
+        };
+        if !username_valid {
             return false;
         }
         let bounded_secret = |value: Option<&str>| {
@@ -1978,6 +2058,29 @@ mod tests {
         assert_eq!(
             vectors["protocolVersion"],
             PENDING_PASSWORD_PROTOCOL_VERSION
+        );
+        for case in vectors["requestCases"].as_array().expect("request cases") {
+            let valid = serde_json::from_value::<BrowserRequest>(case["message"].clone())
+                .is_ok_and(|request| request.validate());
+            assert_eq!(valid, case["valid"] == true, "{}", case["name"]);
+        }
+        for case in vectors["responseCases"].as_array().expect("response cases") {
+            let request: BrowserRequest =
+                serde_json::from_value(case["request"].clone()).expect("request");
+            let accepted = serde_json::from_value::<BrowserResponse>(case["message"].clone())
+                .is_ok_and(|response| response.validate_for(&request));
+            assert_eq!(accepted, case["hostValid"] == true, "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn the_version_nine_vectors_replay_against_the_host_rules() {
+        let vectors: serde_json::Value =
+            serde_json::from_str(include_str!("../../contracts/browser/v9/vectors.json"))
+                .expect("vectors");
+        assert_eq!(
+            vectors["protocolVersion"],
+            LOCKED_AND_SIGNUP_PROTOCOL_VERSION
         );
         for case in vectors["requestCases"].as_array().expect("request cases") {
             let valid = serde_json::from_value::<BrowserRequest>(case["message"].clone())

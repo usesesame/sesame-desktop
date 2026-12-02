@@ -18,7 +18,7 @@
   export let totp: Resolves<string | null>
   export let save: Resolves<boolean> & { neverForSite: () => Promise<void> }
   export let change: Resolves<string | null>
-  export let create: Resolves<boolean>
+  export let create: { resolve: (approved: boolean, username?: string) => Promise<string | null> }
   export let terminal: Pick<TerminalApprovalController, 'allow' | 'deny' | 'dismiss' | 'expire' | 'select' | 'setAllowTerminal' | 'setSecret'>
 
   const { browserFill, browserIdentityFill, browserCardFill, browserTotpFill, browserSave, browserChange, browserCreate, terminalApproval } = useAppStores()
@@ -50,7 +50,7 @@
   {/key}
 {:else if $browserCreate.request}
   {#key $browserCreate.request.approvalId}
-    <BrowserCreateApprovalModal request={$browserCreate.request} working={$browserCreate.working} onCancel={() => void create.resolve(false)} onConfirm={() => void create.resolve(true)} />
+    <BrowserCreateApprovalModal request={$browserCreate.request} working={$browserCreate.working} onCancel={() => void create.resolve(false)} onConfirm={(username) => create.resolve(true, username)} />
   {/key}
 {:else if $terminalApproval.request}
   {#key $terminalApproval.request.approvalId}

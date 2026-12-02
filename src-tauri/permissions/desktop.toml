@@ -187,6 +187,7 @@ commands.allow = [
   "get_browser_integration_status",
   "repair_browser_integration",
   "get_browser_approval_wait",
+  "get_pending_browser_unlock",
   "get_pending_browser_fill",
   "resolve_browser_fill",
   "get_pending_browser_save",

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
+  import { vaultText } from '../vault-text'
   import Icon from '../Icon.svelte'
   import SetupProgress from './SetupProgress.svelte'
   import type { VaultStatus } from '../types'
@@ -17,6 +18,7 @@
   export let isWorking = false
   export let restoreMessage = ''
   export let terminalWaiting: CliUnlockRequestEvent | null = null
+  export let browserWaiting: string | null = null
   export let updateLine = ''
   export let onUnlockWithPin: () => void
   export let onUnlockWithHello: () => void
@@ -81,6 +83,7 @@
     {#if !showPin}<p>{!status.exists ? 'Choose a master password. You will get a one-time recovery kit to write down.' : recoveryUnlockOpen ? 'Enter the master password or the recovery kit for this vault.' : 'This vault opens with the master password you chose.'}</p>{/if}
     {#if restoreMessage}<div class="restore-success" role="status"><Icon name="check" size={16} /><span>{restoreMessage}</span></div>{/if}
     {#if terminalWaiting && status.exists}<p class="terminal-waiting" role="status"><Icon name="keyboard" size={16} /><span>{unlockLine(terminalWaiting)}{terminalWaiting.remote ? ' It came through a remote login.' : ''}</span></p>{/if}
+    {#if browserWaiting && status.exists}<p class="terminal-waiting" role="status"><Icon name="browser" size={16} /><span>Unlock to continue for <bdi>{vaultText(browserWaiting)}</bdi>.</span></p>{/if}
 
     {#if showHello}
       <button type="button" class="secondary-button full hello-unlock" disabled={isWorking} on:click={onUnlockWithHello}>

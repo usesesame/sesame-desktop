@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://usesesame.app/contracts/browser/v9/request.schema.json",
+  "title": "Sesame browser request v9",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/capabilities"
+    },
+    {
+      "$ref": "#/$defs/create"
+    }
+  ],
+  "$defs": {
+    "requestId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+    },
+    "origin": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]+$"
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "type",
+        "requestId"
+      ],
+      "properties": {
+        "version": {
+          "const": 9
+        },
+        "type": {
+          "const": "capabilities"
+        },
+        "requestId": {
+          "$ref": "#/$defs/requestId"
+        }
+      }
+    },
+    "create": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "type",
+        "requestId",
+        "origin",
+        "style",
+        "size"
+      ],
+      "properties": {
+        "version": {
+          "const": 9
+        },
+        "type": {
+          "const": "create"
+        },
+        "requestId": {
+          "$ref": "#/$defs/requestId"
+        },
+        "origin": {
+          "$ref": "#/$defs/origin"
+        },
+        "style": {
+          "enum": [
+            "characters",
+            "passphrase"
+          ]
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 64
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "style": {
+                "const": "characters"
+              }
+            },
+            "required": [
+              "style"
+            ]
+          },
+          "then": {
+            "properties": {
+              "size": {
+                "minimum": 16,
+                "maximum": 64
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "size": {
+                "minimum": 5,
+                "maximum": 10
+              }
+            }
+          }
+        }
+      ],
+      "description": "size is 16 to 64 characters, or 5 to 10 words for a passphrase."
+    }
+  }
+}

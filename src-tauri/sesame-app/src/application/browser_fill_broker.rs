@@ -93,7 +93,7 @@ const PROMPT_TEXT_LIMIT: usize = 120;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfirmedChoice {
     Selected(String),
-    Approved,
+    Create(Option<String>),
     Save(Option<String>),
 }
 
@@ -102,7 +102,14 @@ impl ConfirmedChoice {
         match self {
             Self::Selected(id) => Some(id),
             Self::Save(id) => id.as_deref(),
-            Self::Approved => None,
+            Self::Create(_) => None,
+        }
+    }
+
+    fn create_username(&self) -> Option<&str> {
+        match self {
+            Self::Create(username) => username.as_deref(),
+            _ => None,
         }
     }
 
@@ -111,7 +118,7 @@ impl ConfirmedChoice {
             (Self::Selected(confirmed), ApprovalDecision::Selected(decided)) => {
                 confirmed == decided
             }
-            (Self::Approved, ApprovalDecision::Approved) => true,
+            (Self::Create(confirmed), ApprovalDecision::Create(decided)) => confirmed == decided,
             (Self::Save(_), ApprovalDecision::Saved) => true,
             _ => false,
         }
@@ -121,7 +128,7 @@ impl ConfirmedChoice {
     pub fn for_decision(decision: &ApprovalDecision) -> Option<Self> {
         match decision {
             ApprovalDecision::Selected(id) => Some(Self::Selected(id.clone())),
-            ApprovalDecision::Approved => Some(Self::Approved),
+            ApprovalDecision::Create(username) => Some(Self::Create(username.clone())),
             ApprovalDecision::Saved => Some(Self::Save(None)),
             _ => None,
         }
@@ -261,6 +268,14 @@ impl NativePrompt {
     }
 
     pub fn for_request(event: &ApprovalEvent, selected: Option<&str>) -> Option<Self> {
+        Self::for_request_with_username(event, selected, None)
+    }
+
+    pub fn for_request_with_username(
+        event: &ApprovalEvent,
+        selected: Option<&str>,
+        create_username: Option<&str>,
+    ) -> Option<Self> {
         match event {
             ApprovalEvent::Fill(event) => {
                 let login = event
@@ -346,14 +361,27 @@ impl NativePrompt {
                 }
                 Some(Self::new("Change a saved password", message, "Change"))
             }
-            ApprovalEvent::Create(event) => Some(Self::new(
-                "Create a password",
-                format!(
-                    "Create and save a new password for {}? Sesame gives it to the browser.",
-                    prompt_host(&event.hostname)
-                ),
-                "Create",
-            )),
+            ApprovalEvent::Create(event) => {
+                let host = prompt_host(&event.hostname);
+                let username = create_username.map(prompt_text).unwrap_or_default();
+                if username.is_empty() {
+                    Some(Self::new(
+                        "Create a password",
+                        format!(
+                            "Create and save a new password for {host}? Sesame gives it to the browser."
+                        ),
+                        "Create",
+                    ))
+                } else {
+                    Some(Self::new(
+                        "Create a login",
+                        format!(
+                            "Create and save a new login for {host} as {username}? Sesame gives the email or username and password to the browser."
+                        ),
+                        "Create",
+                    ))
+                }
+            }
             ApprovalEvent::Save(event) => {
                 let host = prompt_host(&event.hostname);
                 match selected {
@@ -469,6 +497,8 @@ impl Drop for PendingApproval {
 #[derive(Default)]
 struct FillInner {
     pending: Option<PendingApproval>,
+    unlock_wait: Option<(u64, String)>,
+    next_unlock_wait_id: u64,
     recent_request_ids: VecDeque<String>,
     last_activation: Option<Instant>,
     focus: FocusDelay,
@@ -613,6 +643,38 @@ impl BrowserFillState {
         }
         inner.last_activation = Some(now);
         true
+    }
+
+    pub fn begin_unlock_wait(&self, hostname: String) -> Option<u64> {
+        let mut inner = self.inner.lock().ok()?;
+        if inner.unlock_wait.is_some() {
+            return None;
+        }
+        inner.next_unlock_wait_id = inner.next_unlock_wait_id.wrapping_add(1);
+        let id = inner.next_unlock_wait_id;
+        inner.unlock_wait = Some((id, hostname));
+        Some(id)
+    }
+
+    pub fn end_unlock_wait(&self, id: u64) {
+        if let Ok(mut inner) = self.inner.lock() {
+            if inner
+                .unlock_wait
+                .as_ref()
+                .is_some_and(|(current, _)| *current == id)
+            {
+                inner.unlock_wait = None;
+            }
+        }
+    }
+
+    pub fn pending_unlock_hostname(&self) -> Option<String> {
+        self.inner
+            .lock()
+            .ok()?
+            .unlock_wait
+            .as_ref()
+            .map(|(_, hostname)| hostname.clone())
     }
 
     fn note_request_id(inner: &mut FillInner, request_id: &str) -> Result<(), &'static str> {
@@ -811,7 +873,7 @@ impl BrowserFillState {
         }
         let approving = matches!(
             decision,
-            ApprovalDecision::Approved | ApprovalDecision::Selected(_) | ApprovalDecision::Saved
+            ApprovalDecision::Create(_) | ApprovalDecision::Selected(_) | ApprovalDecision::Saved
         );
         let confirmed = inner
             .confirmed
@@ -820,7 +882,8 @@ impl BrowserFillState {
         if approving && inner.confirming.as_deref() == Some(approval_id) {
             return Err(APPROVAL_BUSY);
         }
-        if matches!(decision, ApprovalDecision::Approved) && !confirmed && !inner.focus.is_ready() {
+        if matches!(decision, ApprovalDecision::Create(_)) && !confirmed && !inner.focus.is_ready()
+        {
             return Err(APPROVAL_TOO_SOON);
         }
         if let ApprovalDecision::Selected(id) = &decision {
@@ -878,7 +941,9 @@ impl BrowserFillState {
             }
         }
         let event = pending.request_event.as_ref().ok_or("approvalExpired")?;
-        let prompt = NativePrompt::for_request(event, selected).ok_or("selectionNotOffered")?;
+        let prompt =
+            NativePrompt::for_request_with_username(event, selected, choice.create_username())
+                .ok_or("selectionNotOffered")?;
         inner.confirming = Some(approval_id.to_string());
         inner.confirmed = None;
         Ok((

@@ -68,19 +68,28 @@ export function createBrowserCreateController({ stores, feedback, modal, blockin
     listenerFailure: 'create_listener_failed',
   }, stores, blockingOverlayActive)
 
-  async function resolve(approved: boolean) {
+  async function resolve(approved: boolean, username?: string): Promise<string | null> {
     const current = store.value()
     const request = current.request
-    if (!request || current.working) return
+    if (!request || current.working) return null
     store.patch({ working: true })
+    let shouldClose = !approved
+    let errorMessage: string | null = null
     try {
-      await resolveBrowserCreate(request.approvalId, approved)
+      await resolveBrowserCreate(request.approvalId, approved, username)
+      feedback.clearError()
+      shouldClose = true
     } catch (error) {
-      if (approved) feedback.setError(error)
+      if (approved) {
+        errorMessage = error instanceof Error ? error.message : String(error)
+      }
     } finally {
-      if (store.value().request?.approvalId === request.approvalId) store.patch({ request: null, selectedId: '' })
+      if (shouldClose && store.value().request?.approvalId === request.approvalId) {
+        store.patch({ request: null, selectedId: '' })
+      }
       store.patch({ working: false })
     }
+    return errorMessage
   }
 
   return { ...loop, resolve }

@@ -115,7 +115,7 @@ fn approved_create(vault: &TestVault, origin: &str) -> BrowserResponse {
     };
     let_delay_pass(&state, &clock);
     state
-        .decide_as_confirmed(offer.approval.approval_id(), ApprovalDecision::Approved)
+        .decide_as_confirmed(offer.approval.approval_id(), ApprovalDecision::Create(None))
         .expect("approved");
     let decision = offer.receiver.recv().expect("decision");
     complete_create_in_state(
@@ -472,7 +472,7 @@ fn a_create_on_a_never_save_site_is_refused_before_and_after_approval() {
     };
     let_delay_pass(&state, &clock);
     state
-        .decide_as_confirmed(offer.approval.approval_id(), ApprovalDecision::Approved)
+        .decide_as_confirmed(offer.approval.approval_id(), ApprovalDecision::Create(None))
         .expect("approved");
     let decision = offer.receiver.recv().expect("decision");
     {
@@ -511,7 +511,7 @@ fn a_denied_or_disconnected_create_writes_nothing() {
         let decision = if case == "denied" {
             ApprovalDecision::Denied
         } else {
-            ApprovalDecision::Approved
+            ApprovalDecision::Create(None)
         };
         state
             .decide_as_confirmed(offer.approval.approval_id(), decision)
@@ -554,15 +554,147 @@ fn an_approval_too_soon_after_the_window_appears_is_refused() {
         state
             .begin_native_confirmation(
                 offer.approval.approval_id(),
-                crate::application::browser_fill_broker::ConfirmedChoice::Approved,
+                crate::application::browser_fill_broker::ConfirmedChoice::Create(None),
             )
             .err(),
         Some(crate::application::browser_fill::APPROVAL_TOO_SOON)
     );
     assert_eq!(
-        state.decide(offer.approval.approval_id(), ApprovalDecision::Approved),
+        state.decide(offer.approval.approval_id(), ApprovalDecision::Create(None)),
         Err(crate::application::browser_fill::APPROVAL_TOO_SOON)
     );
+}
+
+#[test]
+fn protocol_nine_create_saves_and_returns_the_confirmed_email_while_protocol_eight_omits_it() {
+    let vault = TestVault::with_login("login-a", ORIGIN);
+    {
+        let mut session = vault.state.session.lock().expect("lock");
+        let session = session.as_mut().expect("session");
+        let mut payload = session.open_payload().expect("payload").clone();
+        payload.identities.push(crate::vault::Identity {
+            id: "id-1".to_string(),
+            label: "Personal".to_string(),
+            full_name: "Casey Example".to_string(),
+            email: "casey@example.test".to_string(),
+            phone: String::new(),
+            address_line1: String::new(),
+            address_line2: String::new(),
+            city: String::new(),
+            region: String::new(),
+            postal_code: String::new(),
+            country: String::new(),
+            tags: Vec::new(),
+            legacy_fields: Vec::new(),
+            favourite: false,
+            created_at: 100,
+            updated_at: 100,
+            last_used_at: None,
+            folder_id: None,
+            revision: 1,
+        });
+        crate::vault::storage::commit_payload_change(session, payload).expect("committed");
+    }
+
+    let (state, clock) = state_with_clock();
+    let effects = FakeEffects::new(vault.path().to_path_buf());
+    let mut v9_request = request("create", "https://signup.example.test");
+    v9_request.version = crate::browser_protocol::LOCKED_AND_SIGNUP_PROTOCOL_VERSION;
+    let offer = match create_response_in_state(&vault.state, &state, &effects, &v9_request) {
+        BrowserReply::Approval(offer) => offer,
+        BrowserReply::Response(response) => panic!("no approval: {:?}", response.reason),
+    };
+    let crate::application::browser_fill_broker::ApprovalEvent::Create(event) =
+        offer.approval.event()
+    else {
+        panic!("expected create event");
+    };
+    assert_eq!(event.suggestions, vec!["casey@example.test".to_string()]);
+    let_delay_pass(&state, &clock);
+
+    assert!(
+        crate::application::browser_fill::resolve_browser_create_in_state(
+            &state,
+            &effects,
+            offer.approval.approval_id(),
+            true,
+            Some("bad\nemail@example.test".to_string()),
+        )
+        .is_err()
+    );
+
+    let (claim, prompt) = state
+        .begin_native_confirmation(
+            offer.approval.approval_id(),
+            crate::application::browser_fill_broker::ConfirmedChoice::Create(Some(
+                "casey@example.test".to_string(),
+            )),
+        )
+        .expect("native confirmation");
+    assert!(prompt.message.contains("casey@example.test"));
+    assert!(claim.confirm());
+    assert_eq!(
+        state.decide(
+            offer.approval.approval_id(),
+            ApprovalDecision::Create(Some("other@example.test".to_string())),
+        ),
+        Err(crate::application::browser_fill_broker::APPROVAL_NOT_CONFIRMED)
+    );
+    let (claim, _) = state
+        .begin_native_confirmation(
+            offer.approval.approval_id(),
+            crate::application::browser_fill_broker::ConfirmedChoice::Create(Some(
+                "casey@example.test".to_string(),
+            )),
+        )
+        .expect("native confirmation retry");
+    assert!(claim.confirm());
+    state
+        .decide(
+            offer.approval.approval_id(),
+            ApprovalDecision::Create(Some("casey@example.test".to_string())),
+        )
+        .expect("decided");
+    let decision = offer.receiver.recv().expect("decision");
+    let response = complete_create_in_state(
+        &vault.state,
+        &effects,
+        &v9_request,
+        &offer.approval,
+        decision,
+        &|| true,
+    );
+    assert_eq!(response.version, 9);
+    assert_eq!(response.message_type, "created");
+    assert_eq!(response.username.as_deref(), Some("casey@example.test"));
+    assert!(response.validate_for(&v9_request));
+
+    let mut v8_request = request("create", "https://legacy.example.test");
+    v8_request.request_id = "create-v8-1".to_string();
+    let offer_v8 = match create_response_in_state(&vault.state, &state, &effects, &v8_request) {
+        BrowserReply::Approval(offer) => offer,
+        BrowserReply::Response(response) => panic!("no v8 approval: {:?}", response.reason),
+    };
+    let_delay_pass(&state, &clock);
+    state
+        .decide_as_confirmed(
+            offer_v8.approval.approval_id(),
+            ApprovalDecision::Create(Some("casey@example.test".to_string())),
+        )
+        .expect("v8 decided");
+    let decision_v8 = offer_v8.receiver.recv().expect("v8 decision");
+    let response_v8 = complete_create_in_state(
+        &vault.state,
+        &effects,
+        &v8_request,
+        &offer_v8.approval,
+        decision_v8,
+        &|| true,
+    );
+    assert_eq!(response_v8.version, 8);
+    assert_eq!(response_v8.message_type, "created");
+    assert!(response_v8.username.is_none());
+    assert!(response_v8.validate_for(&v8_request));
 }
 
 #[test]

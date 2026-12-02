@@ -1814,9 +1814,16 @@ export function previewBrowserCreateRequest(): BrowserCreateRequest | null {
     approvalId: PREVIEW_CREATE_APPROVAL_ID,
     origin: 'https://signup.example.com',
     hostname: 'signup.example.com',
+    suggestions: ['alex@example.test', 'alex.work@example.test'],
     expiresInSeconds: 600,
     expiresAtUnixMs: Date.now() + 600_000,
   }
+}
+
+export function previewBrowserUnlockHostname(): string | null {
+  if (!previewMode) return null
+  const host = previewQuery('previewBrowserUnlock')
+  return host && host.trim().length > 0 ? host.trim() : null
 }
 
 function previewPendingChanges(): PendingChangeView[] {
@@ -1888,6 +1895,20 @@ export async function getPendingBrowserChange(): Promise<BrowserChangeRequest | 
   return invoke<BrowserChangeRequest | null>('get_pending_browser_change')
 }
 
+export async function getPendingBrowserUnlock(): Promise<string | null> {
+  if (previewMode) return previewBrowserUnlockHostname()
+  return invoke<string | null>('get_pending_browser_unlock')
+}
+
+export async function subscribeBrowserUnlock(
+  handler: (hostname: string | null) => void,
+): Promise<UnlistenFn> {
+  if (previewMode) return () => {}
+  return listen<{ hostname?: string | null }>('browser-unlock-request', ({ payload }) => {
+    handler(typeof payload?.hostname === 'string' && payload.hostname.length > 0 ? payload.hostname : null)
+  })
+}
+
 export async function getPendingBrowserCreate(): Promise<BrowserCreateRequest | null> {
   if (previewMode) return null
   return invoke<BrowserCreateRequest | null>('get_pending_browser_create')
@@ -1898,9 +1919,13 @@ export async function resolveBrowserChange(approvalId: string, loginId: string |
   await invoke<void>('resolve_browser_change', { approvalId, loginId })
 }
 
-export async function resolveBrowserCreate(approvalId: string, approved: boolean): Promise<void> {
+export async function resolveBrowserCreate(approvalId: string, approved: boolean, username?: string): Promise<void> {
   if (previewMode) return
-  await invoke<void>('resolve_browser_create', { approvalId, approved })
+  await invoke<void>('resolve_browser_create', {
+    approvalId,
+    approved,
+    username: approved && username && username.trim().length > 0 ? username.trim() : null,
+  })
 }
 
 export async function listPendingChanges(): Promise<PendingChangeList> {

@@ -1,16 +1,16 @@
 use std::{
     collections::HashSet,
     sync::mpsc::Receiver,
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use unicode_security::mixed_script::AugmentedScriptSet;
 
 use crate::application::DesktopEffects;
 use crate::browser_protocol::{
-    fill_carries_lookalike, fill_carries_match_kind, fill_carries_site_match, parse_card_fields,
-    parse_identity_fields, BrowserRequest, BrowserResponse, IdentityFillFields,
-    MAX_CREDENTIAL_FIELD_BYTES, MAX_LOOKALIKE_HOST_CHARS,
+    capabilities_carries_locked, fill_carries_lookalike, fill_carries_match_kind,
+    fill_carries_site_match, parse_card_fields, parse_identity_fields, BrowserRequest,
+    BrowserResponse, IdentityFillFields, MAX_CREDENTIAL_FIELD_BYTES, MAX_LOOKALIKE_HOST_CHARS,
 };
 use crate::vault::release_record::{MatchKind, Outcome, ReleaseDraft};
 use crate::vault::snapshot::{current_totp, totp_from_value};
@@ -128,9 +128,9 @@ pub fn record_decision(
     let outcome = match decision {
         ApprovalDecision::Selected(_) => return,
         ApprovalDecision::Saved if kind == ApprovalKind::Save => return,
-        ApprovalDecision::Approved if kind == ApprovalKind::Create => return,
+        ApprovalDecision::Create(_) if kind == ApprovalKind::Create => return,
         ApprovalDecision::Saved
-        | ApprovalDecision::Approved
+        | ApprovalDecision::Create(_)
         | ApprovalDecision::InvalidSelection => Outcome::Mismatch,
         ApprovalDecision::Denied => fill_state
             .take_marked_outcome(approval_id)
@@ -171,8 +171,116 @@ pub struct ActivationReply {
     pub show_window: bool,
 }
 
-pub fn capabilities_response(request: &BrowserRequest) -> BrowserResponse {
-    BrowserResponse::capabilities(&request.request_id, true)
+pub const UNLOCK_WAIT: Duration = Duration::from_secs(60);
+const UNLOCK_POLL: Duration = Duration::from_millis(200);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnlockWait {
+    Unlocked,
+    TimedOut,
+    Disconnected,
+}
+
+pub fn vault_is_unlocked(vault: &VaultState) -> bool {
+    vault
+        .session
+        .lock()
+        .map(|session| session.is_some())
+        .unwrap_or(false)
+}
+
+pub fn request_needs_unlocked_vault(request: &BrowserRequest) -> bool {
+    matches!(
+        request.message_type.as_str(),
+        "fill" | "save" | "identity" | "card" | "totp" | "change" | "create"
+    ) || (request.message_type == "pending" && request.action.as_deref() == Some("accepted"))
+}
+
+pub fn unlock_wait_hostname(request: &BrowserRequest) -> Option<String> {
+    request
+        .origin
+        .as_deref()
+        .and_then(NormalizedOrigin::from_request)
+        .map(|origin| origin.hostname)
+}
+
+pub fn wait_for_unlock(
+    vault: &VaultState,
+    deadline: Instant,
+    now: &dyn Fn() -> Instant,
+    peer_connected: &dyn Fn() -> bool,
+    sleep: &dyn Fn(Duration),
+) -> UnlockWait {
+    loop {
+        if vault_is_unlocked(vault) {
+            return UnlockWait::Unlocked;
+        }
+        if !peer_connected() {
+            return UnlockWait::Disconnected;
+        }
+        let current = now();
+        if current >= deadline {
+            return UnlockWait::TimedOut;
+        }
+        sleep(UNLOCK_POLL.min(deadline.saturating_duration_since(current)));
+    }
+}
+
+fn unavailable_for_request(request: &BrowserRequest, reason: &'static str) -> BrowserResponse {
+    match request.message_type.as_str() {
+        "save" => BrowserResponse::save_unavailable(&request.request_id, reason),
+        "identity" => BrowserResponse::identity_unavailable(&request.request_id, reason),
+        "card" => BrowserResponse::card_unavailable(&request.request_id, reason),
+        "totp" => BrowserResponse::totp_unavailable(&request.request_id, reason),
+        "change" | "create" | "pending" => BrowserResponse::operation_unavailable(request, reason),
+        _ => BrowserResponse::unavailable(request, reason),
+    }
+}
+
+fn unlock_wait_kind(request: &BrowserRequest) -> Option<ApprovalKind> {
+    match request.message_type.as_str() {
+        "fill" => Some(ApprovalKind::Fill),
+        "save" => Some(ApprovalKind::Save),
+        "identity" => Some(ApprovalKind::Identity),
+        "card" => Some(ApprovalKind::Card),
+        "totp" => Some(ApprovalKind::Totp),
+        "change" => Some(ApprovalKind::Change),
+        "create" => Some(ApprovalKind::Create),
+        _ => None,
+    }
+}
+
+pub fn unlock_wait_response(
+    vault: &VaultState,
+    request: &BrowserRequest,
+    outcome: UnlockWait,
+) -> Option<BrowserResponse> {
+    match outcome {
+        UnlockWait::Unlocked => None,
+        UnlockWait::Disconnected => Some(unavailable_for_request(request, "staleRequest")),
+        UnlockWait::TimedOut => {
+            if let (Some(kind), Some(hostname)) =
+                (unlock_wait_kind(request), unlock_wait_hostname(request))
+            {
+                vault
+                    .release_record
+                    .append_locked(browser_draft(kind, Outcome::Locked, &hostname));
+            }
+            Some(unavailable_for_request(request, "locked"))
+        }
+    }
+}
+
+pub fn unlock_wait_busy_response(request: &BrowserRequest) -> BrowserResponse {
+    unavailable_for_request(request, "approvalUnavailable")
+}
+
+pub fn capabilities_response(vault: &VaultState, request: &BrowserRequest) -> BrowserResponse {
+    if capabilities_carries_locked(request.version) {
+        BrowserResponse::capabilities_for(request, true, Some(!vault_is_unlocked(vault)))
+    } else {
+        BrowserResponse::capabilities(&request.request_id, true)
+    }
 }
 
 pub fn activation_response_in_state(
@@ -220,7 +328,7 @@ pub fn fill_response_in_state(
                 Outcome::Locked,
                 &origin.hostname,
             ));
-            return BrowserResponse::unavailable(request, "noMatch").into();
+            return BrowserResponse::unavailable(request, "locked").into();
         };
         let payload = match session.open_payload() {
             Ok(payload) => payload,
@@ -323,7 +431,7 @@ pub fn complete_fill_in_state(
         }
         ApprovalDecision::InvalidSelection
         | ApprovalDecision::Saved
-        | ApprovalDecision::Approved => {
+        | ApprovalDecision::Create(_) => {
             return BrowserResponse::unavailable(request, "invalidSelection")
         }
     };
@@ -506,7 +614,7 @@ pub fn save_response_in_state(
                 Outcome::Locked,
                 &origin.hostname,
             ));
-            return BrowserResponse::save_unavailable(&request.request_id, "noMatch").into();
+            return BrowserResponse::save_unavailable(&request.request_id, "locked").into();
         };
         // `update` candidates come from the vault, never from the extension.
         let payload = match session.open_payload() {
@@ -658,7 +766,7 @@ pub fn card_response_in_state(
                 Outcome::Locked,
                 &origin.hostname,
             ));
-            return BrowserResponse::card_unavailable(&request.request_id, "noMatch").into();
+            return BrowserResponse::card_unavailable(&request.request_id, "locked").into();
         };
         let payload = match session.open_payload() {
             Ok(payload) => payload,
@@ -748,7 +856,7 @@ pub fn complete_card_in_state(
         }
         ApprovalDecision::InvalidSelection
         | ApprovalDecision::Saved
-        | ApprovalDecision::Approved => {
+        | ApprovalDecision::Create(_) => {
             return BrowserResponse::card_unavailable(&request.request_id, "invalidSelection")
         }
     };
@@ -884,7 +992,7 @@ pub fn identity_response_in_state(
                 Outcome::Locked,
                 &origin.hostname,
             ));
-            return BrowserResponse::identity_unavailable(&request.request_id, "noMatch").into();
+            return BrowserResponse::identity_unavailable(&request.request_id, "locked").into();
         };
         let payload = match session.open_payload() {
             Ok(payload) => payload,
@@ -983,7 +1091,7 @@ pub fn complete_identity_in_state(
         }
         ApprovalDecision::InvalidSelection
         | ApprovalDecision::Saved
-        | ApprovalDecision::Approved => {
+        | ApprovalDecision::Create(_) => {
             return BrowserResponse::identity_unavailable(&request.request_id, "invalidSelection")
         }
     };
@@ -1141,7 +1249,7 @@ pub fn totp_response_in_state(
                 Outcome::Locked,
                 &origin.hostname,
             ));
-            return BrowserResponse::totp_unavailable(&request.request_id, "noMatch").into();
+            return BrowserResponse::totp_unavailable(&request.request_id, "locked").into();
         };
         let payload = match session.open_payload() {
             Ok(payload) => payload,
@@ -1226,7 +1334,7 @@ pub fn complete_totp_in_state(
         }
         ApprovalDecision::InvalidSelection
         | ApprovalDecision::Saved
-        | ApprovalDecision::Approved => {
+        | ApprovalDecision::Create(_) => {
             return BrowserResponse::totp_unavailable(&request.request_id, "invalidSelection")
         }
     };

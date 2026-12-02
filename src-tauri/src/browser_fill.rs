@@ -9,7 +9,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::{
-    application::browser_replies::{self, BrowserApproval, BrowserReply},
+    application::browser_replies::{self, BrowserApproval, BrowserReply, UNLOCK_WAIT},
     browser_pipe::PipePeer,
     browser_protocol::{BrowserRequest, BrowserResponse, MAX_NATIVE_MESSAGE_BYTES},
     diagnostics,
@@ -34,6 +34,12 @@ use crate::browser_host::HOST_FILE_NAME;
 
 const APPROVAL_POLL: Duration = Duration::from_millis(200);
 pub(crate) const PENDING_CHANGES_CHANGED: &str = "pending-changes-changed";
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BrowserUnlockRequestEvent {
+    hostname: Option<String>,
+}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -184,6 +190,10 @@ pub fn start(app: AppHandle) -> io::Result<()> {
     Ok(())
 }
 
+pub fn pending_unlock(state: State<'_, BrowserFillState>) -> Option<String> {
+    state.pending_unlock_hostname()
+}
+
 pub fn pending_save(state: State<'_, BrowserFillState>) -> Option<BrowserSaveRequestEvent> {
     state.pending_save_request()
 }
@@ -237,8 +247,18 @@ fn handle_pipe_payload(
     let fill_state = app.state::<BrowserFillState>();
     let effects = crate::adapters::desktop_effects::DesktopHostEffects::new(app);
     let record_before = vault.release_record.mark();
+    if browser_replies::request_needs_unlocked_vault(&request)
+        && !browser_replies::vault_is_unlocked(&vault)
+    {
+        if let Some(response) = wait_for_browser_unlock(app, &vault, &fill_state, &request, peer) {
+            if vault.release_record.mark() != record_before {
+                crate::commands::announce_release_record(app);
+            }
+            return response_bytes(response);
+        }
+    }
     let response = match request.message_type.as_str() {
-        "capabilities" => browser_replies::capabilities_response(&request),
+        "capabilities" => browser_replies::capabilities_response(&vault, &request),
         "activate" => activation_response(app, &fill_state, &request),
         "fill" => fill_response(app, &vault, &fill_state, &effects, &request, peer),
         "save" => save_response(app, &vault, &fill_state, &effects, &mut request, peer),
@@ -260,6 +280,42 @@ fn handle_pipe_payload(
         let _ = app.emit_to("main", PENDING_CHANGES_CHANGED, ());
     }
     response_bytes(response)
+}
+
+fn wait_for_browser_unlock(
+    app: &AppHandle,
+    vault: &VaultState,
+    fill_state: &BrowserFillState,
+    request: &BrowserRequest,
+    peer: &PipePeer,
+) -> Option<BrowserResponse> {
+    let hostname = browser_replies::unlock_wait_hostname(request)?;
+    let Some(waiter) = fill_state.begin_unlock_wait(hostname) else {
+        return Some(browser_replies::unlock_wait_busy_response(request));
+    };
+    if fill_state.note_activation(Instant::now()) {
+        bring_to_foreground(app);
+    }
+    emit_unlock_request(app, fill_state);
+    let outcome = browser_replies::wait_for_unlock(
+        vault,
+        Instant::now() + UNLOCK_WAIT,
+        &Instant::now,
+        &|| peer.is_connected(),
+        &thread::sleep,
+    );
+    fill_state.end_unlock_wait(waiter);
+    emit_unlock_request(app, fill_state);
+    browser_replies::unlock_wait_response(vault, request, outcome)
+}
+
+fn emit_unlock_request(app: &AppHandle, fill_state: &BrowserFillState) {
+    let _ = app.emit(
+        "browser-unlock-request",
+        BrowserUnlockRequestEvent {
+            hostname: fill_state.pending_unlock_hostname(),
+        },
+    );
 }
 
 fn activation_response(

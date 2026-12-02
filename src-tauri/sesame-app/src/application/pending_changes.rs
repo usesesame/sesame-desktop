@@ -21,8 +21,8 @@ use crate::vault::{
 };
 
 use super::browser_fill::{
-    bounded_display, login_match, never_saves, ApprovalDecision, ApprovalKind,
-    BrowserChangeRequestEvent, BrowserCreateRequestEvent, NormalizedOrigin,
+    bounded_display, is_control_or_format, login_match, never_saves, ApprovalDecision,
+    ApprovalKind, BrowserChangeRequestEvent, BrowserCreateRequestEvent, NormalizedOrigin,
 };
 use super::browser_fill_broker::{
     ApprovalEvent, ApprovalRequest, BrowserFillState, APPROVAL_TIMEOUT,
@@ -350,6 +350,59 @@ pub fn complete_change_in_state(
     )
 }
 
+const MAX_CREATE_SUGGESTIONS: usize = 8;
+
+fn clean_suggestion(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > 256
+        || trimmed.chars().any(is_control_or_format)
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn collect_create_suggestions(payload: &VaultPayload) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut suggestions = Vec::new();
+    let mut push = |raw: &str| {
+        if suggestions.len() >= MAX_CREATE_SUGGESTIONS {
+            return;
+        }
+        let Some(value) = clean_suggestion(raw) else {
+            return;
+        };
+        if seen.insert(value.to_ascii_lowercase()) {
+            suggestions.push(value);
+        }
+    };
+    for identity in &payload.identities {
+        push(&identity.email);
+    }
+    let mut recent: Vec<(u64, &str)> = payload
+        .entries
+        .iter()
+        .filter_map(|entry| {
+            let candidate = if !entry.email.trim().is_empty() {
+                entry.email.as_str()
+            } else if entry.username.contains('@')
+                && !entry.username.chars().any(char::is_whitespace)
+            {
+                entry.username.as_str()
+            } else {
+                return None;
+            };
+            Some((entry.last_used_at.unwrap_or(entry.updated_at), candidate))
+        })
+        .collect();
+    recent.sort_by(|left, right| right.0.cmp(&left.0));
+    for (_, value) in recent {
+        push(value);
+    }
+    suggestions
+}
+
 pub fn create_response_in_state(
     vault: &VaultState,
     fill_state: &BrowserFillState,
@@ -367,7 +420,7 @@ pub fn create_response_in_state(
     if style_of(request).is_none() {
         return unavailable(request, "staleRequest").into();
     }
-    let epoch = {
+    let (epoch, suggestions) = {
         let session = match vault.session.lock() {
             Ok(session) => session,
             Err(_) => return unavailable(request, "approvalUnavailable").into(),
@@ -394,7 +447,7 @@ pub fn create_response_in_state(
             );
             return unavailable(request, "approvalDeclined").into();
         }
-        vault.session_epoch()
+        (vault.session_epoch(), collect_create_suggestions(&payload))
     };
     let hostname = origin.hostname.clone();
     let canonical = origin.canonical();
@@ -410,6 +463,7 @@ pub fn create_response_in_state(
                 approval_id: approval_id.to_string(),
                 origin: canonical,
                 hostname,
+                suggestions,
                 expires_in_seconds: APPROVAL_TIMEOUT.as_secs(),
                 expires_at_unix_ms: approval_expires_at_unix_ms(),
             })
@@ -424,14 +478,14 @@ pub fn create_response_in_state(
     }
 }
 
-fn new_login(origin: &NormalizedOrigin, password: String) -> LoginInput {
+fn new_login(origin: &NormalizedOrigin, password: String, username: Option<&str>) -> LoginInput {
     LoginInput {
         urls: Vec::new(),
         tags: Vec::new(),
         id: None,
         title: bounded_display(&origin.hostname, 160),
         url: origin.canonical(),
-        username: String::new(),
+        username: username.unwrap_or_default().to_string(),
         email: String::new(),
         password,
         folder: String::new(),
@@ -457,11 +511,11 @@ pub fn complete_create_in_state(
     decision: ApprovalDecision,
     peer_connected: &dyn Fn() -> bool,
 ) -> BrowserResponse {
-    match decision {
-        ApprovalDecision::Approved => {}
+    let chosen_username = match decision {
+        ApprovalDecision::Create(username) => username,
         ApprovalDecision::Denied => return unavailable(request, "approvalDeclined"),
         _ => return unavailable(request, "invalidSelection"),
-    }
+    };
     if !peer_connected() {
         record(vault, approval.draft(Outcome::ConnectionClosed));
         effects.emit_browser_approval_cancelled(
@@ -504,7 +558,11 @@ pub fn complete_create_in_state(
     let (Ok(password), Ok((handle, digest))) = (generate_password(style), issue_handle()) else {
         return unavailable(request, "approvalUnavailable");
     };
-    let Ok(entry) = entry_from_input(new_login(approval.origin(), password.to_string())) else {
+    let Ok(entry) = entry_from_input(new_login(
+        approval.origin(),
+        password.to_string(),
+        chosen_username.as_deref(),
+    )) else {
         return unavailable(request, "approvalUnavailable");
     };
     let item_id = entry.id.clone();
@@ -526,7 +584,7 @@ pub fn complete_create_in_state(
         accepted_at: None,
         resolution: Resolution::Unconfirmed,
         resolved_at: None,
-        username_attached: false,
+        username_attached: chosen_username.is_some(),
         applied: false,
     };
     if record_unapplied(session, &mut changes, prepared).is_err() {
@@ -538,15 +596,20 @@ pub fn complete_create_in_state(
     }
     mark_applied(session, &mut changes);
     vault.advance_session_epoch();
-    note(
-        vault,
-        Some(session),
-        approval
-            .draft(Outcome::Saved)
-            .item(&item_id, "login")
-            .field("password"),
-    );
-    BrowserResponse::created(request, password.to_string(), handle.to_string())
+    let mut draft = approval
+        .draft(Outcome::Saved)
+        .item(&item_id, "login")
+        .field("password");
+    if chosen_username.is_some() {
+        draft = draft.field("username");
+    }
+    note(vault, Some(session), draft);
+    BrowserResponse::created_with_username(
+        request,
+        password.to_string(),
+        handle.to_string(),
+        chosen_username,
+    )
 }
 
 fn record_unapplied(
@@ -622,34 +685,6 @@ fn attach_username(
     change.username_attached = true;
     change.revision = revision;
     Ok(true)
-}
-
-fn is_control_or_format(character: char) -> bool {
-    character.is_control()
-        || matches!(
-            character,
-            '\u{00AD}'
-                | '\u{0600}'..='\u{0605}'
-                | '\u{061C}'
-                | '\u{06DD}'
-                | '\u{070F}'
-                | '\u{0890}'..='\u{0891}'
-                | '\u{08E2}'
-                | '\u{180E}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{2028}'..='\u{202E}'
-                | '\u{2060}'..='\u{2064}'
-                | '\u{2066}'..='\u{206F}'
-                | '\u{FEFF}'
-                | '\u{FFF9}'..='\u{FFFB}'
-                | '\u{110BD}'
-                | '\u{110CD}'
-                | '\u{13430}'..='\u{1343F}'
-                | '\u{1BCA0}'..='\u{1BCA3}'
-                | '\u{1D173}'..='\u{1D17A}'
-                | '\u{E0001}'
-                | '\u{E0020}'..='\u{E007F}'
-        )
 }
 
 pub fn pending_response_in_state(vault: &VaultState, request: &BrowserRequest) -> BrowserResponse {

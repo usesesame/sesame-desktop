@@ -44,6 +44,7 @@ pub const BROWSER: Channel = Channel {
     verified_contents: &VERIFIED_BROWSER_CONTENTS,
 };
 
+pub const MAX_BROWSER_CONNECTIONS: usize = 4;
 const TERMINAL_REPLY_TIMEOUT: Duration = Duration::from_secs(200);
 pub const MAX_TERMINAL_CONNECTIONS: usize = 4;
 
@@ -135,46 +136,69 @@ pub(super) fn connect_verified(
 
 pub fn serve_forever<F>(expected_client: &Path, handler: F) -> io::Result<()>
 where
-    F: Fn(Vec<u8>, &PipePeer) -> Zeroizing<Vec<u8>>,
+    F: Fn(Vec<u8>, &PipePeer) -> Zeroizing<Vec<u8>> + Send + Sync + 'static,
 {
     let expected_client = PeerIdentity::of_executable(expected_client)?;
-    serve_at(&socket_path()?, &expected_client, handler)
+    serve_at(&socket_path()?, expected_client, handler)
 }
 
-fn serve_at<F>(path: &Path, expected_client: &PeerIdentity, handler: F) -> io::Result<()>
+fn serve_at<F>(path: &Path, expected_client: PeerIdentity, handler: F) -> io::Result<()>
 where
-    F: Fn(Vec<u8>, &PipePeer) -> Zeroizing<Vec<u8>>,
+    F: Fn(Vec<u8>, &PipePeer) -> Zeroizing<Vec<u8>> + Send + Sync + 'static,
 {
     let listener = bind_exclusive(path)?;
     fs::set_permissions(path, fs::Permissions::from_mode(SOCKET_MODE))?;
+    let expected_client = std::sync::Arc::new(expected_client);
+    let handler = std::sync::Arc::new(handler);
+    let open = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
     let mut consecutive_accept_failures = 0_u32;
     loop {
-        let mut stream = match accept_with_retry(&listener, &mut consecutive_accept_failures)? {
-            Some(stream) => stream,
-            None => continue,
+        let Some(stream) = accept_with_retry(&listener, &mut consecutive_accept_failures)? else {
+            continue;
         };
-        if stream.set_read_timeout(Some(IO_TIMEOUT)).is_err()
-            || stream.set_write_timeout(Some(IO_TIMEOUT)).is_err()
-        {
+        if open.fetch_add(1, Ordering::AcqRel) >= MAX_BROWSER_CONNECTIONS {
+            open.fetch_sub(1, Ordering::AcqRel);
             continue;
         }
-        let Ok(peer) = verify_peer(&stream, expected_client) else {
-            continue;
-        };
-        let Ok(request) = read_frame(&mut stream, Instant::now() + IO_TIMEOUT) else {
-            continue;
-        };
-        let response = match catch_unwind(AssertUnwindSafe(|| handler(request, &peer))) {
-            Ok(response) => response,
-            Err(_) => continue,
-        };
-        if validate_payload_size(&response).is_err() {
+        let slot = OpenConnection(std::sync::Arc::clone(&open));
+        let expected_client = std::sync::Arc::clone(&expected_client);
+        let handler = std::sync::Arc::clone(&handler);
+        let spawned = std::thread::Builder::new()
+            .name("sesame-browser-request".into())
+            .spawn(move || {
+                let _slot = slot;
+                serve_browser_connection(stream, &expected_client, handler.as_ref());
+            });
+        if spawned.is_err() {
             continue;
         }
-        let _ = stream.set_write_timeout(Some(RESPONSE_TIMEOUT));
-        let _ = write_frame(&mut stream, &response);
     }
+}
+
+fn serve_browser_connection<F>(mut stream: UnixStream, expected_client: &PeerIdentity, handler: &F)
+where
+    F: Fn(Vec<u8>, &PipePeer) -> Zeroizing<Vec<u8>>,
+{
+    if stream.set_read_timeout(Some(IO_TIMEOUT)).is_err()
+        || stream.set_write_timeout(Some(IO_TIMEOUT)).is_err()
+    {
+        return;
+    }
+    let Ok(peer) = verify_peer(&stream, expected_client) else {
+        return;
+    };
+    let Ok(request) = read_frame(&mut stream, Instant::now() + IO_TIMEOUT) else {
+        return;
+    };
+    let Ok(response) = catch_unwind(AssertUnwindSafe(|| handler(request, &peer))) else {
+        return;
+    };
+    if validate_payload_size(&response).is_err() {
+        return;
+    }
+    let _ = stream.set_write_timeout(Some(RESPONSE_TIMEOUT));
+    let _ = write_frame(&mut stream, &response);
 }
 
 pub(super) fn accept_with_retry(
@@ -660,7 +684,7 @@ mod tests {
     fn serve_in_background(socket: &Path, expected_client: PeerIdentity) {
         let served = socket.to_path_buf();
         std::thread::spawn(move || {
-            let _ = serve_at(&served, &expected_client, |request, _peer| {
+            let _ = serve_at(&served, expected_client, |request, _peer| {
                 Zeroizing::new(request)
             });
         });
@@ -671,6 +695,52 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         panic!("the test server never bound its socket");
+    }
+
+    #[test]
+    fn a_concurrent_request_is_served_while_another_request_waits() {
+        let socket = scratch_socket("concurrent");
+        let this = std::env::current_exe().expect("this test binary");
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let release_rx = std::sync::Mutex::new(release_rx);
+        let served = socket.clone();
+        let expected = path_identity(&this);
+        std::thread::spawn(move || {
+            let _ = serve_at(&served, expected, move |request, _peer| {
+                if request == b"slow" {
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.lock().expect("release lock").recv();
+                    return Zeroizing::new(b"slow-done".to_vec());
+                }
+                Zeroizing::new(b"fast-done".to_vec())
+            });
+        });
+        for _ in 0..200 {
+            if socket.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let slow_socket = socket.clone();
+        let slow_expected = path_identity(&this);
+        let slow_client =
+            std::thread::spawn(move || request_at(&slow_socket, &slow_expected, b"slow"));
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("slow request entered handler");
+
+        let fast = request_at(&socket, &path_identity(&this), b"fast")
+            .expect("fast response while slow waits");
+        assert_eq!(fast.as_slice(), b"fast-done");
+
+        release_tx.send(()).expect("release slow");
+        let slow = slow_client
+            .join()
+            .expect("slow thread")
+            .expect("slow response");
+        assert_eq!(slow.as_slice(), b"slow-done");
     }
 
     #[test]
@@ -863,7 +933,7 @@ mod tests {
         let client = path_identity(&this);
         std::thread::spawn(move || {
             let panicked = std::sync::atomic::AtomicBool::new(false);
-            let _ = serve_at(&served, &client, move |request, _peer| {
+            let _ = serve_at(&served, client, move |request, _peer| {
                 if !panicked.swap(true, std::sync::atomic::Ordering::SeqCst) {
                     panic!("fictional handler panic");
                 }
@@ -1225,7 +1295,7 @@ mod terminal_tests {
         let _ = fs::remove_file(&socket);
         let served = socket.clone();
         std::thread::spawn(move || {
-            let _ = serve_at(&served, &this_executable(), |payload, _peer| {
+            let _ = serve_at(&served, this_executable(), |payload, _peer| {
                 match crate::browser_fill::parse_pipe_request(&payload) {
                     Ok(_) => Zeroizing::new(b"accepted".to_vec()),
                     Err(refusal) => refusal,

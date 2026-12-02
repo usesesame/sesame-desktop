@@ -207,11 +207,39 @@ describe('change and create approvals', () => {
     const modal = createModalController({ stores, feedback })
     const controller = createBrowserCreateController({ stores, feedback, modal, blockingOverlayActive: () => false })
 
-    controller.receive({ approvalId: 'approval-2', origin: 'https://example.com', hostname: 'example.com', expiresInSeconds: 30, expiresAtUnixMs: Date.now() + 30_000 })
+    controller.receive({ approvalId: 'approval-2', origin: 'https://example.com', hostname: 'example.com', suggestions: ['casey@example.test'], expiresInSeconds: 30, expiresAtUnixMs: Date.now() + 30_000 })
     expect(modal.browserFillMayShow()).toBe(false)
     await controller.resolve(false)
 
-    expect(vaultApi.resolveBrowserCreate).toHaveBeenCalledWith('approval-2', false)
+    expect(vaultApi.resolveBrowserCreate).toHaveBeenCalledWith('approval-2', false, undefined)
     expect(modal.browserFillMayShow()).toBe(true)
+  })
+
+  it('forwards the chosen email or username when approving a create request', async () => {
+    const stores = createAppStores()
+    const feedback = createFeedbackController()
+    const modal = createModalController({ stores, feedback })
+    const controller = createBrowserCreateController({ stores, feedback, modal, blockingOverlayActive: () => false })
+
+    controller.receive({ approvalId: 'approval-3', origin: 'https://signup.example.test', hostname: 'signup.example.test', suggestions: ['casey@example.test'], expiresInSeconds: 30, expiresAtUnixMs: Date.now() + 30_000 })
+    await controller.resolve(true, 'casey@example.test')
+
+    expect(vaultApi.resolveBrowserCreate).toHaveBeenCalledWith('approval-3', true, 'casey@example.test')
+    expect(stores.browserCreate.value().request).toBeNull()
+  })
+
+  it('keeps the create modal open and returns the error message when approval validation fails', async () => {
+    const stores = createAppStores()
+    const feedback = createFeedbackController()
+    const modal = createModalController({ stores, feedback })
+    const controller = createBrowserCreateController({ stores, feedback, modal, blockingOverlayActive: () => false })
+    vi.mocked(vaultApi.resolveBrowserCreate).mockRejectedValueOnce(new Error('Remove hidden characters from the email or username.'))
+
+    controller.receive({ approvalId: 'approval-4', origin: 'https://signup.example.test', hostname: 'signup.example.test', suggestions: ['casey@example.test'], expiresInSeconds: 30, expiresAtUnixMs: Date.now() + 30_000 })
+    const error = await controller.resolve(true, 'bad\u200B@example.test')
+
+    expect(error).toBe('Remove hidden characters from the email or username.')
+    expect(stores.browserCreate.value().request?.approvalId).toBe('approval-4')
+    expect(stores.browserCreate.value().working).toBe(false)
   })
 })
