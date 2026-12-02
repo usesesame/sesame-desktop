@@ -75,11 +75,24 @@ pub fn pending_upload_action(
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum JoinAction {
     WaitForAnswer,
     Confirm { confirmation: Vec<u8> },
     WaitForKeyPackage,
+}
+
+impl std::fmt::Debug for JoinAction {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::WaitForAnswer => formatter.write_str("WaitForAnswer"),
+            Self::Confirm { .. } => formatter
+                .debug_struct("Confirm")
+                .field("confirmation", &"<withheld>")
+                .finish(),
+            Self::WaitForKeyPackage => formatter.write_str("WaitForKeyPackage"),
+        }
+    }
 }
 
 pub fn join_action(pending: &SyncState, status: &PairingStatus) -> Result<JoinAction, String> {
@@ -155,6 +168,17 @@ mod tests {
     use super::*;
     use crate::state::{change_digest, payload_digest};
     use sesame_core::types::VaultPayload;
+
+    #[test]
+    fn a_printed_join_action_withholds_the_confirmation_tag() {
+        let action = JoinAction::Confirm {
+            confirmation: b"fictional-confirmation".to_vec(),
+        };
+        let printed = format!("{action:?}");
+        assert!(!printed.contains("102, 105, 99"));
+        assert_eq!(printed, "Confirm { confirmation: \"<withheld>\" }");
+        assert_eq!(format!("{:?}", JoinAction::WaitForAnswer), "WaitForAnswer");
+    }
 
     fn vault(name: &str) -> VaultPayload {
         let mut payload = VaultPayload::default();

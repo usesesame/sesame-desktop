@@ -70,7 +70,7 @@
       {/if}
       {#if $platformCapabilities.os === 'windows'}
       <article>
-        <div class="setting-copy"><strong>Allow screen capture</strong><p>Sesame asks Windows to keep its windows out of screenshots, screen sharing and Recall. Turn this on only while someone helps you in a support session.</p></div>
+        <div class="setting-copy"><strong>Allow screen capture</strong><p>Sesame hides its windows from screenshots, screen sharing and Recall. Turn this on only while someone helps you.</p></div>
         <button type="button" class="switch" class:active={screenCaptureKnown && screenCaptureAllowed} role="switch" aria-checked={screenCaptureKnown ? screenCaptureAllowed : "mixed"} aria-label="Allow screen capture" disabled={screenCaptureWorking || !screenCaptureKnown} on:click={onToggleScreenCapture}><span></span></button>
       </article>
       {/if}
@@ -95,7 +95,7 @@
           <div class="setting-copy"><strong>Recovery kit</strong><p class="recovery-request-warning">A new recovery kit was requested on {formatMoment(recoveryReplacement?.requestedAt)}. It is ready on {formatMoment(recoveryReplacement?.availableAt)}. If you did not ask for this, cancel it and change your master password.</p>{#if !recoveryReplacement?.timeConfirmed}<p>Sesame needs two independent servers to agree on the time before it issues the kit. Connect to the internet to get it.</p>{/if}</div>
           <button type="button" class="secondary-button settings-manage" disabled={recoveryWorking} on:click={onCancelRecoveryRequest}>Cancel request</button>
         {:else}
-          <div class="setting-copy"><strong>Recovery kit</strong><p>Lost your recovery kit? Request a new one with your master password. It is ready 72 hours later, and Sesame warns on every unlock until then. Sesame measures the wait with servers on the internet, not this computer's clock, and it needs two of them to agree.</p></div>
+          <div class="setting-copy"><strong>Recovery kit</strong><p>Request a new kit with your master password. It is ready 72 hours later.</p></div>
           <button type="button" class="secondary-button settings-manage" disabled={recoveryWorking} on:click={onRequestRecoveryKit}>Request new kit</button>
         {/if}
       </article>

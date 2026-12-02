@@ -301,6 +301,7 @@ fn older_device_keys_and_an_older_journal_are_left_alone_and_never_used() {
             &client,
         ))
         .err()
+        .map(String::from)
         .as_deref(),
         Some(crate::sync::identity::OLDER_KEYS)
     );
@@ -312,6 +313,7 @@ fn older_device_keys_and_an_older_journal_are_left_alone_and_never_used() {
             &effects,
         ))
         .err()
+        .map(String::from)
         .as_deref(),
         Some(crate::sync::identity::OLDER_KEYS)
     );
@@ -327,7 +329,9 @@ fn older_device_keys_and_an_older_journal_are_left_alone_and_never_used() {
     assert!(server.requests().is_empty(), "nothing reached the server");
     assert_eq!(
         crate::application::sync_transfer::classify_transfer_failure(
-            crate::sync::identity::OLDER_KEYS
+            &crate::sync::failure::SyncFailure::from_device_keys(
+                crate::sync::identity::OLDER_KEYS.to_string()
+            )
         ),
         crate::sync::coordinator::Outcome::Halt(crate::sync::coordinator::Halt::SetUpAgain)
     );
@@ -367,7 +371,8 @@ fn a_locked_vault_reaches_no_sync_server_and_leaves_the_device_files_alone() {
                 &store,
                 &client(),
             ))
-            .map(|_| ()),
+            .map(|_| ())
+            .map_err(String::from),
         ),
         (
             "download",
@@ -377,7 +382,8 @@ fn a_locked_vault_reaches_no_sync_server_and_leaves_the_device_files_alone() {
                 &client(),
                 &effects,
             ))
-            .map(|_| ()),
+            .map(|_| ())
+            .map_err(String::from),
         ),
         (
             "take the new key",
@@ -464,7 +470,8 @@ fn a_locked_vault_reaches_no_sync_server_and_leaves_the_device_files_alone() {
                     || async { Ok(client()) },
                 ),
             )
-            .map(|_| ()),
+            .map(|_| ())
+            .map_err(String::from),
         ),
         (
             "create",
@@ -629,7 +636,7 @@ fn a_device_list_that_someone_else_began_is_refused_before_any_key_is_used() {
         &client,
     ));
     assert_eq!(
-        refused.err().as_deref(),
+        refused.err().map(String::from).as_deref(),
         Some(crate::sync::identity::LIST_NOT_PINNED)
     );
     let view = block_on(crate::application::sync::sync_status_in_state(
@@ -644,7 +651,9 @@ fn a_device_list_that_someone_else_began_is_refused_before_any_key_is_used() {
     assert!(server.requests().is_empty(), "nothing reached the server");
     assert_eq!(
         crate::application::sync_transfer::classify_transfer_failure(
-            crate::sync::identity::LIST_NOT_PINNED
+            &crate::sync::failure::SyncFailure::from_device_keys(
+                crate::sync::identity::LIST_NOT_PINNED.to_string()
+            )
         ),
         crate::sync::coordinator::Outcome::Halt(crate::sync::coordinator::Halt::SetUpAgain)
     );

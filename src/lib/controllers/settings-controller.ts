@@ -8,6 +8,8 @@ import {
   readSortMode,
   readKeepInTray,
   readQuickAccessShortcut,
+  readUpdateChecks,
+  storeUpdateChecks,
   readSiteIcons,
   readTheme,
   resetOnboardingPreferences,
@@ -22,7 +24,7 @@ import {
   storeTheme,
 } from '../preferences'
 import type { AppStores } from '../stores/app-stores'
-import type { BrowserIntegrationStatus, DesktopUpdateProgress, RemoveUnlockPinResult, DesktopUpdateStatus, DiagnosticStatus, RecoveryReplacementStatus, ServerInspection, ServiceConnectionStatus, Theme, WebsiteIconCacheStatus } from '../types'
+import type { BrowserIntegrationStatus, DesktopUpdateProgress, RemoveUnlockPinResult, DesktopUpdateStatus, DiagnosticStatus, RecoveryReplacementStatus, ServerInspection, ServiceAccount, ServiceConnectionStatus, Theme, WebsiteIconCacheStatus } from '../types'
 import {
   cancelRecoveryReplacement,
   changeMasterPassword,
@@ -54,6 +56,8 @@ import {
 	inspectCustomServer,
 	linkCustomServer,
 	linkDesktopService,
+	getServiceAccount,
+	openSesamePage,
 	onDesktopUpdateProgress,
   previewMode,
   recordDiagnostic,
@@ -70,12 +74,12 @@ import {
 } from '../vault'
 import { controllerStore } from './controller-store'
 import { messageFor } from './feedback-controller'
+import { forgetLateResult } from '../diagnostics-report'
 import type { FeedbackController } from './feedback-controller'
 import type { ModalController } from './modal-controller'
 import type { PresenceController } from './presence-controller'
 import { clearCachedWebsiteIcons } from '../website-icons'
 import { isTrivialPin, isValidPinLength, MAX_PIN_DIGITS, MIN_PIN_DIGITS } from '../pin-rules'
-import { noUpdateNotice } from '../update-freshness-text'
 import type { SettingsTabId } from '../settings-tabs'
 
 interface SettingsControllerOptions {
@@ -90,6 +94,11 @@ const emptyDiagnostics: DiagnosticStatus = { exists: false, eventCount: 0, error
 const emptyService: ServiceConnectionStatus = { state: 'disconnected', connected: false, online: false, syncAvailable: false, browserHelperAvailable: false }
 const emptyWebsiteIconCache: WebsiteIconCacheStatus = { entryCount: 0, iconCount: 0, sizeBytes: 0 }
 
+const UNAVAILABLE_ACCOUNT: ServiceAccount = { plan: { state: 'unavailable' } }
+
+export const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000
+export const UPDATE_CHECK_TICK_MS = 60 * 60 * 1000
+
 export function createSettingsController({ stores, feedback, modal, presence, onPinSetupFinished }: SettingsControllerOptions) {
   const { selection, settings, vault } = stores
   const state = controllerStore({
@@ -101,8 +110,11 @@ export function createSettingsController({ stores, feedback, modal, presence, on
     diagnosticStatus: emptyDiagnostics,
     diagnosticWorking: false,
     serviceConnection: emptyService,
+    serviceAccount: null as ServiceAccount | null,
     serviceWorking: false,
-	updateStatus: { available: false } as DesktopUpdateStatus,
+	updateStatus: null as DesktopUpdateStatus | null,
+    updateReachedAt: null as number | null,
+    updateChecksEnabled: true,
 	updateWorking: false,
 	updateProgress: null as DesktopUpdateProgress | null,
     browserIntegration: null as BrowserIntegrationStatus | null,
@@ -158,6 +170,9 @@ export function createSettingsController({ stores, feedback, modal, presence, on
     vaultKeyChangeError: '',
   })
   let systemDark: MediaQueryList | undefined
+  let backgroundCheck: Promise<void> | null = null
+  let accountGeneration = 0
+  let updateTimer: ReturnType<typeof setInterval> | undefined
 
   function applyTheme(value: Theme) {
     document.documentElement.dataset.theme = value === 'auto' ? (systemDark?.matches ? 'dark' : 'light') : value
@@ -220,30 +235,92 @@ export function createSettingsController({ stores, feedback, modal, presence, on
     } catch { /* the window keeps hiding from capture and the switch stays off until a read succeeds */ }
   }
 
+  async function refreshServiceAccount(connection: ServiceConnectionStatus) {
+    const asked = ++accountGeneration
+    if (!connection.connected || connection.serverAddress) {
+      state.patch({ serviceAccount: null })
+      return
+    }
+    let account: ServiceAccount | null = UNAVAILABLE_ACCOUNT
+    try { account = await getServiceAccount() } catch { /* the account line says the plan is unavailable */ }
+    if (asked === accountGeneration) state.patch({ serviceAccount: account })
+  }
+
+  function applyServiceConnection(connection: ServiceConnectionStatus) {
+    state.patch({ serviceConnection: connection })
+    void refreshServiceAccount(connection)
+  }
+
   async function refreshServiceConnection() {
     state.patch({ serviceWorking: true })
-    try { state.patch({ serviceConnection: await getServiceConnectionStatus() }) } catch { /* local vault stays available */ }
+    try { applyServiceConnection(await getServiceConnectionStatus()) } catch { /* local vault stays available */ }
     finally { state.patch({ serviceWorking: false }) }
   }
 
-  async function checkForUpdate(userInitiated = false) {
-    state.patch({ updateWorking: true })
+  async function runUpdateCheck(userInitiated: boolean) {
     try {
       const updateStatus = await checkDesktopUpdate()
+      const current = state.value()
+      if (!userInitiated && (current.updateWorking || !current.updateChecksEnabled)) return
       state.patch({ updateStatus })
-      if (userInitiated && !updateStatus.available) {
-        const notice = noUpdateNotice(updateStatus)
-        feedback.showNotice(notice.title, notice.message)
-      }
+      if (updateStatus.reached) state.patch({ updateReachedAt: Date.now() })
+      if (!userInitiated) return
+      if (updateStatus.problem || !updateStatus.reached) feedback.setErrorMessage(updateStatus.problem ?? 'Sesame could not reach the update information.')
+      else if (!updateStatus.available && updateStatus.freshness?.state === 'confirmed') feedback.showNotice('No update available', 'You are running the latest version of Sesame.')
     }
     catch (error) { if (userInitiated) feedback.setError(error) }
+  }
+
+  async function checkForUpdate(userInitiated = false) {
+    if (!userInitiated) {
+      const current = state.value()
+      if (backgroundCheck || current.updateWorking || !current.updateChecksEnabled) return
+      backgroundCheck = runUpdateCheck(false).finally(() => { backgroundCheck = null })
+      return backgroundCheck
+    }
+    state.patch({ updateWorking: true })
+    try {
+      if (backgroundCheck) await backgroundCheck
+      await runUpdateCheck(true)
+    }
     finally { state.patch({ updateWorking: false }) }
+  }
+
+  function updateCheckDue() {
+    const last = state.value().updateReachedAt
+    const elapsed = last === null ? Infinity : Date.now() - last
+    return elapsed < 0 || elapsed >= UPDATE_CHECK_INTERVAL_MS
+  }
+
+  function startUpdateTimer() {
+    stopUpdateTimer()
+    updateTimer = setInterval(() => { if (updateCheckDue()) void checkForUpdate() }, UPDATE_CHECK_TICK_MS)
+  }
+
+  function stopUpdateTimer() {
+    if (updateTimer !== undefined) clearInterval(updateTimer)
+    updateTimer = undefined
+  }
+
+  function setUpdateChecks(enabled: boolean) {
+    storeUpdateChecks(enabled)
+    state.patch({ updateChecksEnabled: enabled })
+    if (enabled) {
+      startUpdateTimer()
+      void checkForUpdate()
+    } else {
+      stopUpdateTimer()
+    }
   }
 
   async function installUpdate() {
 	state.patch({ updateWorking: true, updateProgress: { downloadedBytes: 0 } })
     try { await downloadAndInstallDesktopUpdate() }
-    catch (error) { feedback.setError(error); state.patch({ updateWorking: false }) }
+    catch (error) {
+      feedback.setError(error)
+      state.patch({ updateWorking: false })
+      void checkForUpdate()
+    }
   }
 
   async function refreshBrowserIntegration(reportFailure = false) {
@@ -418,7 +495,9 @@ export function createSettingsController({ stores, feedback, modal, presence, on
     state,
     refreshDiagnosticStatus,
     refreshServiceConnection,
+    openAccountPage: (page: 'account' | 'billing' | 'releases' | 'source') => { void openSesamePage(page).catch((error) => feedback.setError(error)) },
     checkForUpdate,
+    setUpdateChecks,
     installUpdate,
     refreshBrowserIntegration,
     refreshWebsiteIconCache,
@@ -435,6 +514,7 @@ export function createSettingsController({ stores, feedback, modal, presence, on
         betaOnboardingDismissed: readBetaOnboardingDismissed(),
         syncNoticeSeen: readSyncNoticeSeen(),
         recoveryVerified: readRecoveryVerified(),
+        updateChecksEnabled: readUpdateChecks(),
         preferenceLoaded: true,
       })
       systemDark = window.matchMedia('(prefers-color-scheme: dark)')
@@ -453,6 +533,10 @@ export function createSettingsController({ stores, feedback, modal, presence, on
       void refreshBrowserIntegration()
       void refreshAutostartStatus()
       void refreshScreenCaptureSetting()
+      if (state.value().updateChecksEnabled) {
+        startUpdateTimer()
+        void checkForUpdate()
+      }
       let listenersDisposed = false
       let stopUpdateProgress = () => {}
       void onDesktopUpdateProgress((progress) => state.patch({ updateProgress: progress }))
@@ -467,6 +551,7 @@ export function createSettingsController({ stores, feedback, modal, presence, on
         listenersDisposed = true
         systemDark?.removeEventListener('change', onScheme)
         stopUpdateProgress()
+        stopUpdateTimer()
       }
     },
     showOnboardingIfNeeded() {
@@ -841,7 +926,8 @@ export function createSettingsController({ stores, feedback, modal, presence, on
       presence.askForPassword('link-account', async (masterPassword) => {
         state.patch({ serviceWorking: true })
         try {
-          state.patch({ serviceConnection: await linkDesktopService(code, masterPassword) })
+          applyServiceConnection(await linkDesktopService(code, masterPassword))
+          forgetLateResult()
           feedback.showNotice('Desktop connected', 'This desktop is linked to your Sesame account. Sync is still unavailable.')
         } finally {
           state.patch({ serviceWorking: false })
@@ -866,7 +952,8 @@ export function createSettingsController({ stores, feedback, modal, presence, on
         presence.askForPassword('link-server', async (masterPassword) => {
           state.patch({ serviceWorking: true })
           try {
-            state.patch({ serviceConnection: await linkCustomServer(input, code, fingerprint, masterPassword) })
+            applyServiceConnection(await linkCustomServer(input, code, fingerprint, masterPassword))
+            forgetLateResult()
             feedback.showNotice('Server connected', 'This desktop is paired with your server. Sync is still unavailable.')
             resolve(true)
           } finally {
@@ -882,7 +969,8 @@ export function createSettingsController({ stores, feedback, modal, presence, on
         try {
           const ownServer = Boolean(state.value().serviceConnection.serverAddress)
           const outcome = await disconnectService(masterPassword)
-          state.patch({ serviceConnection: emptyService })
+          applyServiceConnection(emptyService)
+          forgetLateResult()
           if (outcome?.revokedOnServer === false) {
             feedback.setErrorMessage(`This desktop was disconnected, but Sesame could not tell the server, so the device may still be linked on the server. ${ownServer ? 'Revoke it in the server console.' : 'Revoke it in your Sesame account.'}`)
           } else {

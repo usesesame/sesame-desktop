@@ -1600,6 +1600,18 @@ export async function getWebsiteIconCacheStatus(): Promise<WebsiteIconCacheStatu
   return invoke<WebsiteIconCacheStatus>('get_website_icon_cache_status')
 }
 
+export async function getServiceAccount(): Promise<import('./types').ServiceAccount | null> {
+  if (previewMode) return null
+  return invoke('get_service_account')
+}
+
+export type SesamePage = 'account' | 'billing' | 'releases' | 'source'
+
+export async function openSesamePage(page: SesamePage): Promise<void> {
+  if (previewMode) return
+  await invoke('open_sesame_page', { page })
+}
+
 export async function getServiceConnectionStatus(): Promise<ServiceConnectionStatus> {
   if (previewMode) return { state: 'disconnected', connected: false, online: false, syncAvailable: false, browserHelperAvailable: false }
   return invoke<ServiceConnectionStatus>('get_service_connection_status')
@@ -1626,7 +1638,7 @@ export async function disconnectService(masterPassword: string): Promise<Disconn
 }
 
 export async function checkDesktopUpdate(): Promise<import('./types').DesktopUpdateStatus> {
-  if (previewMode) return { available: false }
+  if (previewMode) return { available: false, reached: false, supported: false }
   return invoke('check_desktop_update')
 }
 

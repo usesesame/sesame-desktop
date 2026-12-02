@@ -11,6 +11,9 @@
   import { startActivityReports } from './lib/activity'
   import { loadPlatformCapabilities, platformCapabilities } from './lib/platform'
   import { nextWebEngineNotice, WEB_ENGINE_NOTICE_TITLE, webEngineMessage, type WebEngineNoticeStage } from './lib/web-engine-notice'
+  import { appVersion } from './lib/app-meta'
+  import { summarizeUpdates } from './lib/update-freshness-text'
+  import { settingsAttention } from './lib/settings-attention'
   import type { ImportSource, NavigationGroup, ReleaseRecordStatus, View } from './lib/types'
   import { storeSortMode } from './lib/preferences'
   import { createFeedbackController } from './lib/controllers/feedback-controller'
@@ -685,6 +688,20 @@
     }
   })
 
+  $: updateSummary = summarizeUpdates({
+    status: $settingsState.updateStatus,
+    enabled: $settingsState.updateChecksEnabled,
+    selfUpdates: $platformCapabilities.desktopUpdates,
+    installed: $appVersion,
+  })
+
+  $: settingsSectionsNeedingAttention = settingsAttention($settingsState.serviceConnection, $settingsState.serviceAccount, updateSummary)
+
+  function openAboutSesame() {
+    settingsController.state.patch({ settingsTab: 'about' })
+    navigate('settings')
+  }
+
   function navigate(view: View) {
     selection.patch({ activeView: view })
     cleanupController.setDuplicateReviewOpen(false)
@@ -703,7 +720,7 @@
   <meta name="description" content="Local-first password and recovery vault." />
 </svelte:head>
 
-<AppChrome syncStatusLabel={syncChrome?.label} syncTone={syncChrome?.tone ?? 'ok'} keepInTray={$settings.keepInTray} idleWarningSeconds={$unlockState.idleWarningSeconds} onStayUnlocked={unlockController.clearIdleWarning} preview={$vault.status.preview} recoveryRequestPending={$vault.status.unlocked && recoveryRequestPending($settingsState.recoveryReplacement)} onReviewRecoveryRequest={() => { settingsController.openRecoveryKitSettings(); navigate('settings') }} />
+<AppChrome syncStatusLabel={syncChrome?.label} syncTone={syncChrome?.tone ?? 'ok'} syncAction={syncChrome?.action ?? false} onOpenSync={() => { settingsController.openSyncSettings(); navigate('settings') }} keepInTray={$settings.keepInTray} idleWarningSeconds={$unlockState.idleWarningSeconds} onStayUnlocked={unlockController.clearIdleWarning} preview={$vault.status.preview} recoveryRequestPending={$vault.status.unlocked && recoveryRequestPending($settingsState.recoveryReplacement)} onReviewRecoveryRequest={() => { settingsController.openRecoveryKitSettings(); navigate('settings') }} />
 
 {#if $unlockState.isWorking && !$vault.status.unlocked}
   <main class="loading-screen state-panel" aria-live="polite">
@@ -730,6 +747,7 @@
 {:else if !$vault.status.unlocked}
   <UnlockScreen
     status={$vault.status}
+    updateLine={updateSummary.unlockLine}
     bind:recoveryUnlockOpen={$unlockState.recoveryUnlockOpen}
     bind:masterPassword={$unlockState.masterPassword}
     bind:unlockPin={$unlockState.unlockPin}
@@ -753,6 +771,10 @@
     errorMessage={$feedbackState.errorMessage}
     onNavigate={navigate}
     onLock={() => unlockController.lock()}
+    updateFooter={updateSummary.footer}
+    updateAttention={updateSummary.attention}
+    onOpenAbout={openAboutSesame}
+    attentionViews={settingsSectionsNeedingAttention.length ? ['settings'] : []}
     onDismissNotice={feedbackController.dismissNotice}
     onHoldNotice={feedbackController.holdNotice}
     onResumeNotice={feedbackController.resumeNotice}
@@ -988,11 +1010,16 @@
         serviceConnection={$settingsState.serviceConnection}
         serviceWorking={$settingsState.serviceWorking}
         serviceConnectionAvailable={!previewMode}
-        desktopUpdate={$settingsState.updateStatus}
         updateWorking={$settingsState.updateWorking}
         updateProgress={$settingsState.updateProgress}
         onCheckForUpdate={() => settingsController.checkForUpdate(true)}
         onInstallUpdate={settingsController.installUpdate}
+        updateChecksEnabled={$settingsState.updateChecksEnabled}
+        onSetUpdateChecks={settingsController.setUpdateChecks}
+        {updateSummary}
+        attention={settingsSectionsNeedingAttention}
+        serviceAccount={$settingsState.serviceAccount}
+        onOpenAccountPage={settingsController.openAccountPage}
         onLinkService={settingsController.connectService}
         onInspectServer={settingsController.inspectServer}
         onConnectServer={settingsController.connectServer}

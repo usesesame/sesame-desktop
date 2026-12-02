@@ -8,7 +8,7 @@ use crate::vault::VaultResult;
 
 pub(crate) use sesame_app::network::account_service::*;
 
-fn service_connection_path(app: &AppHandle) -> VaultResult<PathBuf> {
+pub(crate) fn service_connection_path(app: &AppHandle) -> VaultResult<PathBuf> {
     let mut path = app
         .path()
         .app_local_data_dir()
@@ -30,6 +30,10 @@ pub fn write_service_connection(
     let bytes = serde_json::to_vec(connection)
         .map_err(|_| "Sesame could not save the desktop connection.".to_string())?;
     crate::vault::storage::atomic_replace(&path, &bytes)
+}
+
+pub fn service_connection_stored(app: &AppHandle) -> bool {
+    service_connection_path(app).is_ok_and(|path| path.exists())
 }
 
 pub fn read_service_connection(app: &AppHandle) -> VaultResult<ServiceConnectionFile> {

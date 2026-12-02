@@ -138,6 +138,10 @@
     <circle cx="12" cy="12" r="8.5" />
     <path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 3.2V14" />
     <circle cx="12" cy="17.2" r=".8" fill="currentColor" stroke="none" />
+  {:else if name === 'info'}
+    <circle cx="12" cy="12" r="8.5" />
+    <path d="M12 11v5.5" />
+    <circle cx="12" cy="7.8" r=".8" fill="currentColor" stroke="none" />
   {:else if name === 'keyboard'}
     <rect x="2.5" y="6" width="19" height="12.5" rx="2.2" />
     <path d="M6 10h.01M9.5 10h.01M13 10h.01M16.5 10h.01M6 14h9.5" />

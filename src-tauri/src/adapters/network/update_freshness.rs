@@ -81,50 +81,100 @@ pub fn verify_statement(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Freshness {
-    Confirmed { at: u64 },
-    NewerExists { version: String },
-    Unconfirmed { last_confirmed: Option<u64> },
+pub struct Knowledge {
+    pub issued_at: u64,
+    pub latest_version: Option<String>,
 }
 
-pub struct Inputs<'a> {
-    pub statement: Option<&'a Statement>,
-    pub last_confirmed: Option<u64>,
-    pub installed: &'a str,
-    pub manifest_newest: Option<&'a str>,
-    pub now: u64,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Unreachable,
+    Refused,
+    FromFuture,
+    Rollback,
+    TooOld,
+    Decisive,
 }
 
-fn within_age(issued_at: u64, now: u64) -> bool {
-    issued_at <= now.saturating_add(MAX_FUTURE_SKEW_SECONDS)
-        && now.saturating_sub(issued_at) <= MAX_STATEMENT_AGE_SECONDS
+pub fn learn(
+    stored: Option<Knowledge>,
+    fetched: Option<Result<Statement, StatementError>>,
+    now: u64,
+) -> (Option<Knowledge>, Outcome) {
+    let statement = match fetched {
+        None => return (stored, Outcome::Unreachable),
+        Some(Err(_)) => return (stored, Outcome::Refused),
+        Some(Ok(statement)) => statement,
+    };
+    if statement.issued_at > now.saturating_add(MAX_FUTURE_SKEW_SECONDS) {
+        return (stored, Outcome::FromFuture);
+    }
+    if stored
+        .as_ref()
+        .is_some_and(|known| statement.issued_at < known.issued_at)
+    {
+        return (stored, Outcome::Rollback);
+    }
+    let outcome = if now.saturating_sub(statement.issued_at) <= MAX_STATEMENT_AGE_SECONDS {
+        Outcome::Decisive
+    } else {
+        Outcome::TooOld
+    };
+    (
+        Some(Knowledge {
+            issued_at: statement.issued_at,
+            latest_version: Some(statement.latest_version),
+        }),
+        outcome,
+    )
 }
 
-pub fn assess(inputs: &Inputs<'_>) -> Freshness {
-    let installed = Version::parse_build(inputs.installed);
-    if let (Some(statement), Some(installed)) = (inputs.statement, installed) {
-        let announced = Version::parse_floor(&statement.latest_version);
-        let shown = inputs.manifest_newest.and_then(Version::parse_build);
-        let newer_than_installed = announced.is_some_and(|announced| announced > installed);
-        let manifest_shows_it =
-            matches!((shown, announced), (Some(shown), Some(announced)) if shown >= announced);
-        let not_from_the_far_future =
-            statement.issued_at <= inputs.now.saturating_add(MAX_FUTURE_SKEW_SECONDS);
-        if newer_than_installed && !manifest_shows_it && not_from_the_far_future {
-            return Freshness::NewerExists {
-                version: statement.latest_version.clone(),
-            };
-        }
-        if within_age(statement.issued_at, inputs.now) {
-            return Freshness::Confirmed {
-                at: statement.issued_at,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Standing {
+    Unknown,
+    Current { at: u64 },
+    Newer { version: String },
+    Stale { at: u64 },
+}
+
+pub fn standing(
+    knowledge: Option<&Knowledge>,
+    installed: &str,
+    manifest_newest: Option<&str>,
+    now: u64,
+) -> Standing {
+    let Some(known) = knowledge else {
+        return Standing::Unknown;
+    };
+    let announced = known
+        .latest_version
+        .as_deref()
+        .and_then(Version::parse_floor);
+    let installed = Version::parse_build(installed);
+    let shown = manifest_newest.and_then(Version::parse_build);
+    if let (Some(announced), Some(installed), Some(version)) =
+        (announced, installed, known.latest_version.as_ref())
+    {
+        let manifest_shows_it = shown.is_some_and(|shown| shown >= announced);
+        if announced > installed && !manifest_shows_it {
+            return Standing::Newer {
+                version: version.clone(),
             };
         }
     }
-    match inputs.last_confirmed {
-        Some(at) if within_age(at, inputs.now) => Freshness::Confirmed { at },
-        last_confirmed => Freshness::Unconfirmed { last_confirmed },
+    let at = known.issued_at;
+    if known.latest_version.is_some()
+        && at <= now.saturating_add(MAX_FUTURE_SKEW_SECONDS)
+        && now.saturating_sub(at) <= MAX_STATEMENT_AGE_SECONDS
+    {
+        Standing::Current { at }
+    } else {
+        Standing::Stale { at }
     }
+}
+
+pub fn clock_looks_wrong(standing: &Standing, now: u64) -> bool {
+    matches!(standing, Standing::Stale { at } if *at > now.saturating_add(MAX_FUTURE_SKEW_SECONDS))
 }
 
 #[derive(Clone, Serialize, ts_rs::TS)]
@@ -136,25 +186,58 @@ pub struct UpdateFreshness {
     pub at: Option<u64>,
 }
 
-impl From<Freshness> for UpdateFreshness {
-    fn from(freshness: Freshness) -> Self {
-        match freshness {
-            Freshness::Confirmed { at } => Self {
+impl From<Standing> for UpdateFreshness {
+    fn from(standing: Standing) -> Self {
+        match standing {
+            Standing::Current { at } => Self {
                 state: "confirmed".to_string(),
                 version: None,
                 at: Some(at),
             },
-            Freshness::NewerExists { version } => Self {
+            Standing::Newer { version } => Self {
                 state: "newer_exists".to_string(),
                 version: Some(version),
                 at: None,
             },
-            Freshness::Unconfirmed { last_confirmed } => Self {
+            Standing::Stale { at } => Self {
                 state: "unconfirmed".to_string(),
                 version: None,
-                at: last_confirmed,
+                at: Some(at),
+            },
+            Standing::Unknown => Self {
+                state: "unconfirmed".to_string(),
+                version: None,
+                at: None,
             },
         }
+    }
+}
+
+pub struct CheckedFreshness {
+    pub freshness: UpdateFreshness,
+    pub reached: bool,
+    pub problem: Option<&'static str>,
+}
+
+pub const UNREACHABLE: &str =
+    "Sesame could not reach the signed update information. Check your connection and try again.";
+pub const REFUSED: &str =
+    "The update information Sesame received did not verify, so Sesame did not use it.";
+pub const WRONG_CLOCK: &str = "The update information does not match this computer's clock. Check that the date and time are right.";
+pub const ROLLED_BACK: &str = "The update information Sesame received is older than what it already knows, so Sesame did not use it.";
+pub const TOO_OLD: &str = "The update information Sesame received is more than 30 days old by this computer's clock, so Sesame cannot confirm that no newer version exists. Check that the date and time are right.";
+
+pub fn problem_for(outcome: Outcome, standing: &Standing, now: u64) -> Option<&'static str> {
+    if clock_looks_wrong(standing, now) {
+        return Some(WRONG_CLOCK);
+    }
+    match outcome {
+        Outcome::Decisive => None,
+        Outcome::Unreachable => Some(UNREACHABLE),
+        Outcome::Refused => Some(REFUSED),
+        Outcome::FromFuture => Some(WRONG_CLOCK),
+        Outcome::Rollback => Some(ROLLED_BACK),
+        Outcome::TooOld => Some(TOO_OLD),
     }
 }
 
@@ -164,61 +247,90 @@ fn unix_now() -> u64 {
         .map_or(0, |elapsed| elapsed.as_secs())
 }
 
+static CHECK_LOCK: std::sync::OnceLock<tauri::async_runtime::Mutex<()>> =
+    std::sync::OnceLock::new();
+
 pub(crate) async fn current(
     app: &tauri::AppHandle,
     manifest_newest: Option<&str>,
-) -> Option<UpdateFreshness> {
+) -> Option<CheckedFreshness> {
     use tauri::Manager;
 
     let (endpoint, key, key_id) = super::public_updates::freshness_trust()?;
     let data_dir = app.path().app_local_data_dir().ok()?;
+    let _one_check_at_a_time = CHECK_LOCK
+        .get_or_init(|| tauri::async_runtime::Mutex::new(()))
+        .lock()
+        .await;
     let now = unix_now();
-    let statement = match super::sync_floor::fetch_manifest(endpoint).await {
-        Some(value) => verify_statement(&value, key, key_id).ok(),
-        None => None,
-    };
-    let mut last_confirmed = read_confirmation(&data_dir);
-    if let Some(statement) = statement.as_ref() {
-        if within_age(statement.issued_at, now)
-            && last_confirmed.is_none_or(|stored| stored < statement.issued_at)
-        {
-            let _ = record_confirmation(&data_dir, statement.issued_at);
-            last_confirmed = Some(statement.issued_at);
+    let fetched = super::sync_floor::fetch_manifest(endpoint)
+        .await
+        .map(|value| verify_statement(&value, key, key_id));
+    let stored = read_knowledge(&data_dir);
+    let (known, checked) = decide(
+        stored.clone(),
+        fetched,
+        env!("CARGO_PKG_VERSION"),
+        manifest_newest,
+        now,
+    );
+    if known != stored {
+        if let Some(known) = known.as_ref() {
+            let _ = record_knowledge(&data_dir, known);
         }
     }
-    Some(
-        assess(&Inputs {
-            statement: statement.as_ref(),
-            last_confirmed,
-            installed: env!("CARGO_PKG_VERSION"),
-            manifest_newest,
-            now,
-        })
-        .into(),
-    )
+    Some(checked)
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct StoredConfirmation {
-    confirmed_at: u64,
+pub fn decide(
+    stored: Option<Knowledge>,
+    fetched: Option<Result<Statement, StatementError>>,
+    installed: &str,
+    manifest_newest: Option<&str>,
+    now: u64,
+) -> (Option<Knowledge>, CheckedFreshness) {
+    let (known, outcome) = learn(stored, fetched, now);
+    let standing = standing(known.as_ref(), installed, manifest_newest, now);
+    let problem = problem_for(outcome, &standing, now);
+    let checked = CheckedFreshness {
+        reached: outcome == Outcome::Decisive,
+        problem,
+        freshness: standing.into(),
+    };
+    (known, checked)
 }
 
 fn confirmation_path(data_dir: &Path) -> PathBuf {
     data_dir.join(FILE_NAME)
 }
 
-pub fn read_confirmation(data_dir: &Path) -> Option<u64> {
+pub fn read_knowledge(data_dir: &Path) -> Option<Knowledge> {
     let body = read_tagged(&confirmation_path(data_dir), TAG_LABEL)?;
     serde_json::from_slice::<StoredConfirmation>(&body)
         .ok()
-        .map(|stored| stored.confirmed_at)
+        .map(|stored| Knowledge {
+            issued_at: stored.confirmed_at,
+            latest_version: stored
+                .latest_version
+                .filter(|version| Version::parse_floor(version).is_some()),
+        })
 }
 
-pub fn record_confirmation(data_dir: &Path, confirmed_at: u64) -> VaultResult<()> {
-    let body = serde_json::to_vec(&StoredConfirmation { confirmed_at })
-        .map_err(|_| "Sesame could not record the update check.".to_string())?;
+pub fn record_knowledge(data_dir: &Path, known: &Knowledge) -> VaultResult<()> {
+    let body = serde_json::to_vec(&StoredConfirmation {
+        confirmed_at: known.issued_at,
+        latest_version: known.latest_version.clone(),
+    })
+    .map_err(|_| "Sesame could not record the update check.".to_string())?;
     write_tagged(&confirmation_path(data_dir), TAG_LABEL, &body)
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StoredConfirmation {
+    confirmed_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    latest_version: Option<String>,
 }
 
 #[cfg(test)]
@@ -255,21 +367,6 @@ mod tests {
         Statement {
             latest_version: version.to_string(),
             issued_at,
-        }
-    }
-
-    fn inputs<'a>(
-        statement: Option<&'a Statement>,
-        installed: &'a str,
-        manifest_newest: Option<&'a str>,
-        last_confirmed: Option<u64>,
-    ) -> Inputs<'a> {
-        Inputs {
-            statement,
-            last_confirmed,
-            installed,
-            manifest_newest,
-            now: NOW,
         }
     }
 
@@ -368,120 +465,331 @@ mod tests {
         }
     }
 
+    fn known(version: &str, issued_at: u64) -> Knowledge {
+        Knowledge {
+            issued_at,
+            latest_version: Some(version.to_string()),
+        }
+    }
+
     #[test]
-    fn a_fresh_statement_for_the_installed_version_confirms_the_check() {
-        let current = statement("0.4.4", NOW - DAY);
+    fn a_fresh_statement_is_decisive_and_becomes_what_is_known() {
+        let (known, outcome) = learn(None, Some(Ok(statement("0.6.0", NOW - DAY))), NOW);
+        assert_eq!(outcome, Outcome::Decisive);
+        assert_eq!(known, Some(self::known("0.6.0", NOW - DAY)));
         assert_eq!(
-            assess(&inputs(Some(&current), "0.4.4", None, None)),
-            Freshness::Confirmed { at: NOW - DAY }
+            standing(known.as_ref(), "0.6.0", None, NOW),
+            Standing::Current { at: NOW - DAY }
         );
     }
 
     #[test]
-    fn a_newer_release_than_the_manifest_shows_means_the_manifest_is_frozen() {
-        let announced = statement("0.4.9", NOW - DAY);
+    fn a_newer_version_stays_known_after_a_check_that_reached_nothing() {
+        let (stored, _) = learn(None, Some(Ok(statement("0.7.1", NOW - DAY))), NOW);
+        let (known, outcome) = learn(stored, None, NOW + 3 * DAY);
+        assert_eq!(outcome, Outcome::Unreachable);
         assert_eq!(
-            assess(&inputs(Some(&announced), "0.4.4", None, None)),
-            Freshness::NewerExists {
-                version: "0.4.9".to_string()
+            standing(known.as_ref(), "0.6.0", None, NOW + 3 * DAY),
+            Standing::Newer {
+                version: "0.7.1".into()
             }
         );
         assert_eq!(
-            assess(&inputs(Some(&announced), "0.4.4", Some("0.4.5"), None)),
-            Freshness::NewerExists {
-                version: "0.4.9".to_string()
-            }
+            standing(known.as_ref(), "0.7.1", None, NOW + 3 * DAY),
+            Standing::Current { at: NOW - DAY }
         );
     }
 
     #[test]
-    fn a_manifest_that_already_shows_the_announced_release_is_not_frozen() {
-        let announced = statement("0.4.9", NOW - DAY);
-        assert_eq!(
-            assess(&inputs(Some(&announced), "0.4.4", Some("0.4.9"), None)),
-            Freshness::Confirmed { at: NOW - DAY }
+    fn an_older_statement_than_the_one_known_is_a_rollback_and_changes_nothing() {
+        let stored = Some(known("0.6.1", NOW - DAY));
+        let (known, outcome) = learn(
+            stored.clone(),
+            Some(Ok(statement("0.6.0", NOW - 4 * DAY))),
+            NOW,
         );
-    }
-
-    #[test]
-    fn an_old_statement_still_proves_that_a_newer_release_exists_but_never_confirms_freshness() {
-        let old = statement("0.4.9", NOW - 90 * DAY);
+        assert_eq!(outcome, Outcome::Rollback);
+        assert_eq!(known, stored);
         assert_eq!(
-            assess(&inputs(Some(&old), "0.4.4", None, None)),
-            Freshness::NewerExists {
-                version: "0.4.9".to_string()
-            }
-        );
-        let old_current = statement("0.4.4", NOW - 90 * DAY);
-        assert_eq!(
-            assess(&inputs(Some(&old_current), "0.4.4", None, None)),
-            Freshness::Unconfirmed {
-                last_confirmed: None
-            }
-        );
-    }
-
-    #[test]
-    fn a_statement_from_the_far_future_confirms_nothing() {
-        let future = statement("0.4.4", NOW + 10 * DAY);
-        assert_eq!(
-            assess(&inputs(Some(&future), "0.4.4", None, None)),
-            Freshness::Unconfirmed {
-                last_confirmed: None
-            }
-        );
-        let announcing = statement("0.4.9", NOW + 10 * DAY);
-        assert_eq!(
-            assess(&inputs(Some(&announcing), "0.4.4", None, None)),
-            Freshness::Unconfirmed {
-                last_confirmed: None
+            standing(known.as_ref(), "0.6.0", None, NOW),
+            Standing::Newer {
+                version: "0.6.1".into()
             }
         );
     }
 
     #[test]
-    fn without_a_statement_a_recent_confirmation_stands_and_an_old_one_does_not() {
+    fn a_statement_older_than_30_days_is_learned_but_not_decisive() {
+        let (known, outcome) = learn(None, Some(Ok(statement("0.6.1", NOW - 60 * DAY))), NOW);
+        assert_eq!(outcome, Outcome::TooOld);
         assert_eq!(
-            assess(&inputs(None, "0.4.4", None, Some(NOW - 10 * DAY))),
-            Freshness::Confirmed { at: NOW - 10 * DAY }
-        );
-        assert_eq!(
-            assess(&inputs(None, "0.4.4", None, Some(NOW - 45 * DAY))),
-            Freshness::Unconfirmed {
-                last_confirmed: Some(NOW - 45 * DAY)
+            standing(known.as_ref(), "0.6.0", None, NOW),
+            Standing::Newer {
+                version: "0.6.1".into()
             }
         );
+        let (current, outcome) = learn(None, Some(Ok(statement("0.6.0", NOW - 60 * DAY))), NOW);
+        assert_eq!(outcome, Outcome::TooOld);
         assert_eq!(
-            assess(&inputs(None, "0.4.4", None, None)),
-            Freshness::Unconfirmed {
-                last_confirmed: None
+            standing(current.as_ref(), "0.6.0", None, NOW),
+            Standing::Stale { at: NOW - 60 * DAY }
+        );
+    }
+
+    #[test]
+    fn a_statement_from_the_far_future_is_not_learned() {
+        let stored = Some(known("0.6.0", NOW - DAY));
+        let (known, outcome) = learn(
+            stored.clone(),
+            Some(Ok(statement("0.7.1", NOW + 3 * DAY))),
+            NOW,
+        );
+        assert_eq!(outcome, Outcome::FromFuture);
+        assert_eq!(known, stored);
+        assert_eq!(
+            problem_for(outcome, &standing(known.as_ref(), "0.6.0", None, NOW), NOW),
+            Some(WRONG_CLOCK)
+        );
+    }
+
+    #[test]
+    fn a_refused_or_missing_statement_leaves_what_is_known() {
+        let stored = Some(known("0.6.0", NOW - DAY));
+        assert_eq!(
+            learn(stored.clone(), Some(Err(StatementError::Signature)), NOW),
+            (stored.clone(), Outcome::Refused)
+        );
+        assert_eq!(
+            learn(stored.clone(), None, NOW),
+            (stored, Outcome::Unreachable)
+        );
+        assert_eq!(learn(None, None, NOW), (None, Outcome::Unreachable));
+    }
+
+    #[test]
+    fn what_is_known_goes_stale_after_30_days_and_a_clock_set_back_is_named() {
+        let stored = known("0.6.0", NOW - DAY);
+        assert_eq!(
+            standing(Some(&stored), "0.6.0", None, NOW + 29 * DAY),
+            Standing::Current { at: NOW - DAY }
+        );
+        assert_eq!(
+            standing(Some(&stored), "0.6.0", None, NOW + 31 * DAY),
+            Standing::Stale { at: NOW - DAY }
+        );
+        let back = standing(Some(&stored), "0.6.0", None, NOW - 10 * DAY);
+        assert_eq!(back, Standing::Stale { at: NOW - DAY });
+        assert!(clock_looks_wrong(&back, NOW - 10 * DAY));
+        assert_eq!(
+            problem_for(Outcome::Unreachable, &back, NOW - 10 * DAY),
+            Some(WRONG_CLOCK)
+        );
+        assert_eq!(standing(None, "0.6.0", None, NOW), Standing::Unknown);
+    }
+
+    #[test]
+    fn each_outcome_names_its_own_problem() {
+        let current = Standing::Current { at: NOW - DAY };
+        assert_eq!(problem_for(Outcome::Decisive, &current, NOW), None);
+        assert_eq!(
+            problem_for(Outcome::Unreachable, &current, NOW),
+            Some(UNREACHABLE)
+        );
+        assert_eq!(problem_for(Outcome::Refused, &current, NOW), Some(REFUSED));
+        assert_eq!(
+            problem_for(Outcome::Rollback, &current, NOW),
+            Some(ROLLED_BACK)
+        );
+        assert_eq!(problem_for(Outcome::TooOld, &current, NOW), Some(TOO_OLD));
+    }
+
+    #[test]
+    fn a_manifest_that_already_shows_the_announced_release_does_not_repeat_it() {
+        let stored = known("0.7.1", NOW - DAY);
+        assert_eq!(
+            standing(Some(&stored), "0.6.0", Some("0.7.1"), NOW),
+            Standing::Current { at: NOW - DAY }
+        );
+        assert_eq!(
+            standing(Some(&stored), "0.6.0", Some("0.7.0"), NOW),
+            Standing::Newer {
+                version: "0.7.1".into()
             }
         );
     }
 
     #[test]
     fn a_prerelease_build_is_compared_by_its_core_version() {
-        let announced = statement("0.4.4", NOW);
+        let stored = known("0.7.0", NOW - DAY);
         assert_eq!(
-            assess(&inputs(Some(&announced), "0.4.4-beta.1", None, None)),
-            Freshness::NewerExists {
-                version: "0.4.4".to_string()
+            standing(Some(&stored), "0.7.0-rc.1", None, NOW),
+            Standing::Newer {
+                version: "0.7.0".into()
             }
+        );
+        assert_eq!(
+            standing(Some(&stored), "0.7.0", None, NOW),
+            Standing::Current { at: NOW - DAY }
         );
     }
 
     #[test]
-    fn the_confirmation_time_is_stored_and_an_edited_file_is_not_trusted() {
-        let dir = std::env::temp_dir().join(format!("sesame-freshness-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(read_confirmation(&dir), None);
-        record_confirmation(&dir, 123).unwrap();
-        assert_eq!(read_confirmation(&dir), Some(123));
-        let path = confirmation_path(&dir);
+    fn what_is_known_is_stored_an_old_file_still_reads_and_an_edited_file_is_not_trusted() {
+        let folder = std::env::temp_dir().join(format!("sesame-knowledge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let dir = folder.as_path();
+        assert_eq!(read_knowledge(dir), None);
+        record_knowledge(dir, &known("0.7.1", 123)).unwrap();
+        assert_eq!(read_knowledge(dir), Some(known("0.7.1", 123)));
+        write_tagged(
+            &confirmation_path(dir),
+            TAG_LABEL,
+            br#"{"confirmedAt":456}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read_knowledge(dir),
+            Some(Knowledge {
+                issued_at: 456,
+                latest_version: None
+            })
+        );
+        write_tagged(
+            &confirmation_path(dir),
+            TAG_LABEL,
+            br#"{"confirmedAt":456,"latestVersion":"not a version"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read_knowledge(dir).and_then(|known| known.latest_version),
+            None
+        );
+        record_knowledge(dir, &known("0.7.1", 123)).unwrap();
+        let path = confirmation_path(dir);
         let body = std::fs::read_to_string(&path).unwrap();
-        std::fs::write(&path, body.replace("123", "999")).unwrap();
-        assert_eq!(read_confirmation(&dir), None);
-        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::write(&path, body.replace("0.7.1", "0.6.0")).unwrap();
+        assert_eq!(read_knowledge(dir), None);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    fn state_of(checked: &CheckedFreshness) -> (&str, Option<&str>, bool, Option<&'static str>) {
+        (
+            checked.freshness.state.as_str(),
+            checked.freshness.version.as_deref(),
+            checked.reached,
+            checked.problem,
+        )
+    }
+
+    #[test]
+    fn a_restart_offline_after_a_newer_version_still_shows_it() {
+        let (stored, first) = decide(
+            None,
+            Some(Ok(statement("0.7.1", NOW - DAY))),
+            "0.6.0",
+            None,
+            NOW,
+        );
+        assert_eq!(
+            state_of(&first),
+            ("newer_exists", Some("0.7.1"), true, None)
+        );
+        let (_, offline) = decide(stored, None, "0.6.0", None, NOW + DAY);
+        assert_eq!(
+            state_of(&offline),
+            ("newer_exists", Some("0.7.1"), false, Some(UNREACHABLE))
+        );
+    }
+
+    #[test]
+    fn a_replayed_older_statement_never_reads_as_current_or_reached() {
+        let (stored, _) = decide(
+            None,
+            Some(Ok(statement("0.6.1", NOW - DAY))),
+            "0.6.0",
+            None,
+            NOW,
+        );
+        let (_, replay) = decide(
+            stored,
+            Some(Ok(statement("0.6.0", NOW - 4 * DAY))),
+            "0.6.0",
+            None,
+            NOW,
+        );
+        assert_eq!(
+            state_of(&replay),
+            ("newer_exists", Some("0.6.1"), false, Some(ROLLED_BACK))
+        );
+    }
+
+    #[test]
+    fn a_blocked_channel_reads_as_unconfirmed_at_once_and_after_30_days() {
+        let (_, never) = decide(None, None, "0.6.0", None, NOW);
+        assert_eq!(
+            state_of(&never),
+            ("unconfirmed", None, false, Some(UNREACHABLE))
+        );
+        let stored = Some(Knowledge {
+            issued_at: NOW - 31 * DAY,
+            latest_version: Some("0.6.0".into()),
+        });
+        let (_, month) = decide(stored, None, "0.6.0", None, NOW);
+        assert_eq!(
+            state_of(&month),
+            ("unconfirmed", None, false, Some(UNREACHABLE))
+        );
+    }
+
+    #[test]
+    fn a_fresh_current_statement_is_the_only_way_to_read_as_reached_and_current() {
+        let (_, fresh) = decide(
+            None,
+            Some(Ok(statement("0.6.0", NOW - DAY))),
+            "0.6.0",
+            None,
+            NOW,
+        );
+        assert_eq!(state_of(&fresh), ("confirmed", None, true, None));
+        let stored = Some(Knowledge {
+            issued_at: NOW + 40 * DAY,
+            latest_version: Some("0.6.0".into()),
+        });
+        let (_, clock) = decide(
+            stored,
+            Some(Ok(statement("0.6.0", NOW - DAY))),
+            "0.6.0",
+            None,
+            NOW,
+        );
+        assert_eq!(
+            state_of(&clock),
+            ("unconfirmed", None, false, Some(WRONG_CLOCK))
+        );
+    }
+
+    #[test]
+    fn a_stored_time_with_no_version_backs_no_confirmation() {
+        let old = Knowledge {
+            issued_at: NOW - DAY,
+            latest_version: None,
+        };
+        assert_eq!(
+            standing(Some(&old), "0.7.0", None, NOW),
+            Standing::Stale { at: NOW - DAY }
+        );
+        let (known, outcome) = learn(Some(old), Some(Ok(statement("0.7.0", NOW))), NOW);
+        assert_eq!(outcome, Outcome::Decisive);
+        assert_eq!(
+            standing(known.as_ref(), "0.7.0", None, NOW),
+            Standing::Current { at: NOW }
+        );
+    }
+
+    #[test]
+    fn the_too_old_text_names_the_clock_and_claims_nothing_was_discarded() {
+        assert!(TOO_OLD.contains("by this computer's clock"));
+        assert!(!TOO_OLD.contains("did not use"));
     }
 }

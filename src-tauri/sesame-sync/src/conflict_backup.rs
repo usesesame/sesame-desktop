@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 
+use sha2::Sha256;
+
 use sesame_core::crypto::encrypt_bytes;
-use sesame_core::loader::{AuthenticatedPayload, Credential, VaultLoader};
+use sesame_core::loader::{AuthenticatedPayload, Credential, LoadFailure, VaultLoader};
 use sesame_core::{UnlockedVault, VaultFile, VaultResult, PAYLOAD_AAD, VAULT_FORMAT_VERSION};
 
 pub const BACKUP_DIR_NAME: &str = "sync-conflict-backups";
@@ -16,6 +18,7 @@ pub const BACKUP_DIR_NAME: &str = "sync-conflict-backups";
 pub enum Side {
     ThisDevice,
     OtherDevice,
+    BeforeJoin,
 }
 
 impl Side {
@@ -23,6 +26,7 @@ impl Side {
         match self {
             Side::ThisDevice => "this-device",
             Side::OtherDevice => "other-device",
+            Side::BeforeJoin => "before-join",
         }
     }
 }
@@ -45,6 +49,18 @@ pub fn write_verified(
     }
     std::fs::create_dir_all(directory)
         .map_err(|_| "Sesame could not create the recovery copy folder.".to_string())?;
+    let content = match side {
+        Side::BeforeJoin => {
+            Some(vault.expose_vault_key(|key| Ok(content_tag(key, payload_bytes)))?)
+        }
+        Side::ThisDevice | Side::OtherDevice => None,
+    };
+    if let Some(existing) = content
+        .as_deref()
+        .and_then(|tag| kept_copy_of(directory, tag))
+    {
+        return Ok(existing);
+    }
 
     let encrypted_payload =
         vault.expose_vault_key(|key| encrypt_bytes(key, payload_bytes, PAYLOAD_AAD))?;
@@ -63,7 +79,14 @@ pub fn write_verified(
     let body = serde_json::to_vec(&file)
         .map_err(|_| "Sesame could not write the recovery copy.".to_string())?;
 
-    let path = create_new_file(directory, side, revision, stamp, &body)?;
+    let path = create_new_file(
+        directory,
+        side,
+        revision,
+        stamp,
+        &body,
+        content.as_deref().unwrap_or(""),
+    )?;
 
     let recovered = vault.expose_vault_key(|key| read_verified(&path, key))?;
     if recovered.payload.bytes() != payload_bytes || recovered.revision != revision {
@@ -75,14 +98,38 @@ pub fn write_verified(
 }
 
 /// Exclusive creation, retrying with a fresh random name; never truncates an existing file.
+const COPY_TAG_LABEL: &[u8] = b"sesame-before-join-copy-tag-v1";
+
+fn content_tag(vault_key: &[u8; 32], payload_bytes: &[u8]) -> String {
+    let mut tag = [0_u8; 8];
+    hkdf::Hkdf::<Sha256>::new(Some(COPY_TAG_LABEL), vault_key)
+        .expand(payload_bytes, &mut tag)
+        .map(|()| tag.iter().map(|byte| format!("{byte:02x}")).collect())
+        .unwrap_or_default()
+}
+
+fn kept_copy_of(directory: &Path, tag: &str) -> Option<PathBuf> {
+    let marker = format!("-{}-0-{tag}-", Side::BeforeJoin.slug());
+    std::fs::read_dir(directory)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().contains(&marker))
+                && before_join_state(path) == Some(BeforeJoinState::Readable)
+        })
+}
+
 fn create_new_file(
     directory: &Path,
     side: Side,
     revision: i64,
     stamp: &str,
     body: &[u8],
+    tag: &str,
 ) -> VaultResult<PathBuf> {
-    create_new_file_with(directory, side, revision, stamp, |file| {
+    create_new_file_with(directory, side, revision, stamp, tag, |file| {
         use std::io::Write;
         file.write_all(body).and_then(|()| file.sync_all())
     })
@@ -93,13 +140,19 @@ fn create_new_file_with(
     side: Side,
     revision: i64,
     stamp: &str,
+    tag: &str,
     persist: impl Fn(&mut std::fs::File) -> std::io::Result<()>,
 ) -> VaultResult<PathBuf> {
     for _ in 0..8 {
         let mut suffix = [0_u8; 8];
         sesame_core::util::fill_random(&mut suffix);
+        let tagged = if tag.is_empty() {
+            String::new()
+        } else {
+            format!("{tag}-")
+        };
         let name = format!(
-            "{stamp}-{}-{revision}-{}.sesame",
+            "{stamp}-{}-{revision}-{tagged}{}.sesame",
             side.slug(),
             URL_SAFE_NO_PAD.encode(suffix)
         );
@@ -171,7 +224,7 @@ pub struct BackupListing {
 
 /// Finds a side slug rather than splitting on `-`, which appears inside the slugs themselves.
 fn parse_file_name(file_name: &str) -> Option<((&str, Side), i64)> {
-    for side in [Side::ThisDevice, Side::OtherDevice] {
+    for side in [Side::ThisDevice, Side::OtherDevice, Side::BeforeJoin] {
         let marker = format!("-{}-", side.slug());
         let Some(index) = file_name.find(&marker) else {
             continue;
@@ -184,7 +237,7 @@ fn parse_file_name(file_name: &str) -> Option<((&str, Side), i64)> {
     None
 }
 
-/// Lists artifacts this key can open, newest first; another key's artifacts are skipped.
+/// Lists artifacts this key can open and copies kept from before joining, newest first; other artifacts are skipped.
 pub fn list(directory: &Path, key: &[u8; 32]) -> Vec<BackupListing> {
     let mut found = Vec::new();
     let Ok(entries) = std::fs::read_dir(directory) else {
@@ -195,21 +248,29 @@ pub fn list(directory: &Path, key: &[u8; 32]) -> Vec<BackupListing> {
         if path.extension().and_then(|value| value.to_str()) != Some("sesame") {
             continue;
         }
-        let Ok(recovered) = read_verified(&path, key) else {
-            continue;
-        };
         let file_name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let Some(((stamp, side), _)) = parse_file_name(&file_name) else {
+        let Some(((stamp, side), revision)) = parse_file_name(&file_name) else {
             continue;
+        };
+        let entry_count = if side == Side::BeforeJoin {
+            if before_join_state(&path) != Some(BeforeJoinState::Readable) {
+                continue;
+            }
+            0
+        } else {
+            let Ok(recovered) = read_verified(&path, key) else {
+                continue;
+            };
+            recovered.entry_count
         };
         found.push(BackupListing {
             file_name: file_name.clone(),
             side: side.slug().to_string(),
-            revision: recovered.revision,
-            entry_count: recovered.entry_count,
+            revision,
+            entry_count,
             created_at: stamp.to_string(),
         });
     }
@@ -217,9 +278,45 @@ pub fn list(directory: &Path, key: &[u8; 32]) -> Vec<BackupListing> {
     found
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BeforeJoinState {
+    Readable,
+    Unreadable,
+    NotAVault,
+}
+
+fn before_join_state(path: &Path) -> Option<BeforeJoinState> {
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if !matches!(
+        parse_file_name(&file_name),
+        Some(((_, Side::BeforeJoin), _))
+    ) {
+        return None;
+    }
+    Some(match VaultLoader::read(path) {
+        Ok(_) => BeforeJoinState::Readable,
+        Err(LoadFailure::InvalidStructure) => BeforeJoinState::NotAVault,
+        Err(_) => BeforeJoinState::Unreadable,
+    })
+}
+
+fn stamp_of(path: &Path) -> String {
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    parse_file_name(&file_name)
+        .map(|((stamp, _), _)| stamp.to_string())
+        .unwrap_or_default()
+}
+
 /// Bounded directory: two copies per resolution near the 10 MiB snapshot limit can fill a disk.
 pub const MAX_BACKUPS: usize = 12;
 pub const MAX_BACKUP_BYTES: u64 = 256 * 1024 * 1024;
+pub const MAX_BEFORE_JOIN_COPIES: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Pruned {
@@ -243,6 +340,7 @@ pub fn prune_counting(directory: &Path, keep: &[PathBuf]) -> Pruned {
     let mut failed = 0_usize;
     let mut removed = 0_usize;
     let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
+    let mut before_join: Vec<(String, PathBuf)> = Vec::new();
     for entry in entries {
         let Ok(entry) = entry else {
             failed += 1;
@@ -252,6 +350,14 @@ pub fn prune_counting(directory: &Path, keep: &[PathBuf]) -> Pruned {
         if path.extension().and_then(|value| value.to_str()) != Some("sesame") {
             continue;
         }
+        match before_join_state(&path) {
+            Some(BeforeJoinState::Readable) => {
+                before_join.push((stamp_of(&path), path));
+                continue;
+            }
+            Some(BeforeJoinState::Unreadable) => continue,
+            Some(BeforeJoinState::NotAVault) | None => {}
+        }
         match entry.metadata() {
             Ok(metadata) => files.push((
                 metadata.modified().unwrap_or(std::time::UNIX_EPOCH),
@@ -259,6 +365,21 @@ pub fn prune_counting(directory: &Path, keep: &[PathBuf]) -> Pruned {
                 path,
             )),
             Err(_) => failed += 1,
+        }
+    }
+    before_join.sort();
+    let removable = before_join
+        .len()
+        .saturating_sub(1)
+        .saturating_sub(MAX_BEFORE_JOIN_COPIES.saturating_sub(1));
+    for (_, path) in before_join.into_iter().skip(1).take(removable) {
+        if keep.iter().any(|reserved| reserved == &path) {
+            continue;
+        }
+        if std::fs::remove_file(&path).is_err() {
+            failed += 1;
+        } else {
+            removed += 1;
         }
     }
     // Newest first, so draining from the end removes the oldest.
@@ -291,6 +412,7 @@ mod tests {
     use sesame_core::storage::commit_payload_change;
     use sesame_core::util::random_id;
     use sesame_core::{VaultEntry, VaultState};
+    use sha2::Digest;
     use std::time::{Duration, SystemTime};
 
     const TEST_PASSWORD: &str = "fictional master password";
@@ -365,7 +487,7 @@ mod tests {
     fn a_failed_write_leaves_no_partial_copy_behind() {
         let directory = scratch("partial");
 
-        let result = create_new_file_with(&directory, Side::ThisDevice, 3, "stamp", |file| {
+        let result = create_new_file_with(&directory, Side::ThisDevice, 3, "stamp", "", |file| {
             use std::io::Write;
             file.write_all(b"half a vault")?;
             Err(std::io::Error::other("disk full"))
@@ -380,7 +502,7 @@ mod tests {
     fn a_copy_that_reaches_the_disk_stays() {
         let directory = scratch("whole");
 
-        let path = create_new_file_with(&directory, Side::OtherDevice, 4, "stamp", |file| {
+        let path = create_new_file_with(&directory, Side::OtherDevice, 4, "stamp", "", |file| {
             use std::io::Write;
             file.write_all(b"a vault").and_then(|()| file.sync_all())
         })
@@ -527,6 +649,270 @@ mod tests {
         let not_a_directory = directory.join("plain-file");
         std::fs::write(&not_a_directory, b"x").expect("plain file");
         assert_eq!(prune_counting(&not_a_directory, &[]).failed, 1);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+    fn before_join_payload(session: &UnlockedVault, name: &str) -> Vec<u8> {
+        let mut value = serde_json::to_value(&*session.open_payload().expect("payload"))
+            .expect("payload value");
+        value["vaultName"] = serde_json::json!(name);
+        serde_json::to_vec(&value).expect("payload bytes")
+    }
+
+    fn before_join_files(directory: &Path) -> Vec<PathBuf> {
+        copies(directory)
+            .into_iter()
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|name| name.to_string_lossy().contains("-before-join-"))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn repeated_joins_never_delete_the_oldest_copy_from_before_joining() {
+        let vault = TestVault::with_login("login-a", "https://northwind.example");
+        let directory = scratch("before-join-limit");
+        let guard = vault.state.session.lock().expect("session lock");
+        let session = guard.as_ref().expect("session");
+        let mut written = Vec::new();
+        for index in 0..5_u64 {
+            let payload = before_join_payload(session, &format!("Fictional vault {index}"));
+            let path = write_verified(
+                &directory,
+                session,
+                Side::BeforeJoin,
+                0,
+                &payload,
+                &format!("2026010{}T000000Z", index + 1),
+            )
+            .expect("written copy");
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .expect("opened copy")
+                .set_modified(SystemTime::now() - Duration::from_secs(index * 3600))
+                .expect("set age");
+            assert_eq!(
+                prune_counting(&directory, std::slice::from_ref(&path)).failed,
+                0
+            );
+            written.push(path);
+        }
+        let left = before_join_files(&directory);
+        assert!(left.contains(&written[0]), "the oldest copy was removed");
+        assert!(left.contains(&written[3]));
+        assert!(left.contains(&written[4]));
+        assert!(!left.contains(&written[1]));
+        assert!(!left.contains(&written[2]));
+        assert_eq!(left.len(), MAX_BEFORE_JOIN_COPIES);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn the_copy_tag_is_keyed_by_the_vault_key_and_never_a_plain_hash_of_the_vault() {
+        let payload = br#"{"vaultName":"Fictional vault"}"#;
+        let first = content_tag(&[1_u8; 32], payload);
+        let second = content_tag(&[2_u8; 32], payload);
+        assert_eq!(first.len(), 16);
+        assert_ne!(first, second);
+        assert_eq!(first, content_tag(&[1_u8; 32], payload));
+
+        let vault = TestVault::with_login("login-a", "https://northwind.example");
+        let directory = scratch("before-join-keyed");
+        let guard = vault.state.session.lock().expect("session lock");
+        let session = guard.as_ref().expect("session");
+        let bytes = before_join_payload(session, "Fictional vault");
+        let path = write_verified(
+            &directory,
+            session,
+            Side::BeforeJoin,
+            0,
+            &bytes,
+            "20260101T000000Z",
+        )
+        .expect("written copy");
+        let name = path
+            .file_name()
+            .expect("name")
+            .to_string_lossy()
+            .into_owned();
+        let plain: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert!(!name.contains(&plain[..16]), "{name}");
+        let keyed = session
+            .expose_vault_key(|key| Ok(content_tag(key, &bytes)))
+            .expect("tag");
+        assert!(name.contains(&keyed), "{name}");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn joining_again_with_the_same_local_vault_keeps_one_copy() {
+        let vault = TestVault::with_login("login-a", "https://northwind.example");
+        let directory = scratch("before-join-same");
+        let guard = vault.state.session.lock().expect("session lock");
+        let session = guard.as_ref().expect("session");
+        let payload = before_join_payload(session, "Fictional vault");
+        let first = write_verified(
+            &directory,
+            session,
+            Side::BeforeJoin,
+            0,
+            &payload,
+            "20260101T000000Z",
+        )
+        .expect("first copy");
+        let second = write_verified(
+            &directory,
+            session,
+            Side::BeforeJoin,
+            0,
+            &payload,
+            "20260102T000000Z",
+        )
+        .expect("second copy");
+        assert_eq!(first, second);
+        assert_eq!(before_join_files(&directory).len(), 1);
+        let other = before_join_payload(session, "Another fictional vault");
+        let third = write_verified(
+            &directory,
+            session,
+            Side::BeforeJoin,
+            0,
+            &other,
+            "20260103T000000Z",
+        )
+        .expect("third copy");
+        assert_ne!(third, first);
+        assert_eq!(before_join_files(&directory).len(), 2);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn a_copy_from_before_joining_that_cannot_be_read_now_is_left_alone() {
+        let directory = scratch("before-join-unreadable");
+        let vault = TestVault::with_login("login-a", "https://northwind.example");
+        let guard = vault.state.session.lock().expect("session lock");
+        let session = guard.as_ref().expect("session");
+        let payload = before_join_payload(session, "Fictional vault");
+        let written = write_verified(
+            &directory,
+            session,
+            Side::BeforeJoin,
+            0,
+            &payload,
+            "20260101T000000Z",
+        )
+        .expect("written copy");
+        let newer = directory.join("20260101T000000Z-before-join-0-newer.sesame");
+        let mut file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&written).expect("copy bytes")).expect("json");
+        file["formatVersion"] = serde_json::json!(250);
+        std::fs::write(&newer, serde_json::to_vec(&file).expect("bytes")).expect("newer copy");
+        std::fs::remove_file(&written).expect("removed original");
+        let unreadable = directory.join("20260102T000000Z-before-join-0-busy.sesame");
+        std::fs::create_dir_all(&unreadable).expect("unreadable entry");
+        let aged = SystemTime::now() - Duration::from_secs(10 * 365 * 24 * 60 * 60);
+        std::fs::File::options()
+            .write(true)
+            .open(&newer)
+            .expect("opened copy")
+            .set_modified(aged)
+            .expect("set age");
+        for index in 0..MAX_BACKUPS + 2 {
+            write_aged(
+                &directory,
+                &format!("copy-{index:02}.sesame"),
+                60 + index as u64,
+            );
+        }
+        let pruned = prune_counting(&directory, &[]);
+        assert_eq!(pruned.removed, 2);
+        assert!(newer.exists(), "a newer-format copy was removed");
+        assert!(
+            unreadable.exists(),
+            "a copy that could not be read was removed"
+        );
+        assert!(list(&directory, &[7_u8; 32]).is_empty());
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn a_copy_from_before_joining_is_listed_under_any_key_and_never_pruned() {
+        let vault = TestVault::with_login("login-a", "https://northwind.example");
+        let directory = scratch("before-join");
+        let guard = vault.state.session.lock().expect("session lock");
+        let session = guard.as_ref().expect("session");
+        let payload =
+            serde_json::to_vec(&*session.open_payload().expect("payload")).expect("payload bytes");
+        let before_join = write_verified(
+            &directory,
+            session,
+            Side::BeforeJoin,
+            0,
+            &payload,
+            "20260101T000000Z",
+        )
+        .expect("written copy");
+        let aged = std::time::SystemTime::now() - Duration::from_secs(10 * 365 * 24 * 60 * 60);
+        std::fs::File::options()
+            .write(true)
+            .open(&before_join)
+            .expect("opened copy")
+            .set_modified(aged)
+            .expect("set age");
+        for index in 0..MAX_BACKUPS + 2 {
+            write_aged(
+                &directory,
+                &format!("copy-{index:02}.sesame"),
+                (MAX_BACKUPS as u64 + 2 - index as u64) * 60,
+            );
+        }
+
+        assert_eq!(
+            prune_counting(&directory, &[]),
+            Pruned {
+                removed: 2,
+                failed: 0
+            }
+        );
+        assert!(copies(&directory).contains(&before_join));
+
+        let listed = list(&directory, &[7_u8; 32]);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].side, "before-join");
+        assert_eq!(listed[0].revision, 0);
+        assert_eq!(listed[0].created_at, "20260101T000000Z");
+        assert_eq!(
+            session
+                .expose_vault_key(|key| Ok(list(&directory, key).len()))
+                .expect("listed"),
+            1
+        );
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn a_file_that_only_claims_to_be_from_before_joining_is_neither_listed_nor_kept() {
+        let directory = scratch("fake-before-join");
+        let fake = write_aged(&directory, "stamp-before-join-0-fake.sesame", 600);
+        std::fs::write(&fake, b"not a vault").expect("fake copy");
+        let old = std::time::SystemTime::now() - Duration::from_secs(10 * 365 * 24 * 60 * 60);
+        std::fs::File::options()
+            .write(true)
+            .open(&fake)
+            .expect("opened fake")
+            .set_modified(old)
+            .expect("set age");
+        for index in 0..MAX_BACKUPS {
+            write_aged(&directory, &format!("copy-{index:02}.sesame"), 60);
+        }
+
+        assert!(list(&directory, &[7_u8; 32]).is_empty());
+        assert_eq!(prune_counting(&directory, &[]).removed, 1);
+        assert!(!copies(&directory).contains(&fake));
         let _ = std::fs::remove_dir_all(&directory);
     }
 }

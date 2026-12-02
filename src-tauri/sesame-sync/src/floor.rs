@@ -229,6 +229,42 @@ pub fn confirmed_at_with(path: &Path, protector: &dyn DeviceProtector) -> Option
     read_floor_with(path, protector).map(|stored| stored.confirmed_at)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FloorRefusal {
+    TooOld,
+    Damaged,
+}
+
+impl FloorRefusal {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::TooOld => REFUSAL,
+            Self::Damaged => DAMAGED_REFUSAL,
+        }
+    }
+}
+
+pub fn check_allowed_with(
+    build_version: &str,
+    client_platform: &str,
+    path: &Path,
+    can_fetch: bool,
+    protector: &dyn DeviceProtector,
+) -> Result<(), FloorRefusal> {
+    let _ = client_platform;
+    let stored = match floor_state_with(path, protector) {
+        FloorState::Absent => return Ok(()),
+        FloorState::Damaged if can_fetch => return Err(FloorRefusal::Damaged),
+        FloorState::Damaged => return Ok(()),
+        FloorState::Present(stored) => stored,
+    };
+    let minimum = Version::parse_floor(&stored.minimum).ok_or(FloorRefusal::TooOld)?;
+    match Version::parse_build(build_version) {
+        Some(build) if build >= minimum => Ok(()),
+        _ => Err(FloorRefusal::TooOld),
+    }
+}
+
 pub fn require_allowed_with(
     build_version: &str,
     client_platform: &str,
@@ -236,18 +272,8 @@ pub fn require_allowed_with(
     can_fetch: bool,
     protector: &dyn DeviceProtector,
 ) -> Result<(), String> {
-    let _ = client_platform;
-    let stored = match floor_state_with(path, protector) {
-        FloorState::Absent => return Ok(()),
-        FloorState::Damaged if can_fetch => return Err(DAMAGED_REFUSAL.to_string()),
-        FloorState::Damaged => return Ok(()),
-        FloorState::Present(stored) => stored,
-    };
-    let minimum = Version::parse_floor(&stored.minimum).ok_or_else(|| REFUSAL.to_string())?;
-    match Version::parse_build(build_version) {
-        Some(build) if build >= minimum => Ok(()),
-        _ => Err(REFUSAL.to_string()),
-    }
+    check_allowed_with(build_version, client_platform, path, can_fetch, protector)
+        .map_err(|refusal| refusal.message().to_string())
 }
 
 #[cfg(test)]
@@ -555,6 +581,20 @@ mod tests {
             require_allowed("9.9.9", &path, true),
             Err(DAMAGED_REFUSAL.to_string())
         );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn each_floor_refusal_has_its_own_kind() {
+        let check = |build: &str, path: &Path| {
+            check_allowed_with(build, crate::DESKTOP_PLATFORM, path, true, &TestProtector)
+        };
+        let path = scratch("typed");
+        raise_floor(&path, "0.4.0", 100).unwrap();
+        assert_eq!(check("0.3.9", &path), Err(FloorRefusal::TooOld));
+        assert_eq!(check("0.4.0", &path), Ok(()));
+        std::fs::write(&path, b"damaged").unwrap();
+        assert_eq!(check("9.9.9", &path), Err(FloorRefusal::Damaged));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

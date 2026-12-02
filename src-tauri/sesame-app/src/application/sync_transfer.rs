@@ -6,9 +6,8 @@ use zeroize::Zeroize;
 use crate::application::sync::{
     confirm_master_password, local_payload_bytes, master_password_proof, prepare_recovery, present,
     present_proof, refresh, release_claim_after_failure, require_activated, require_sync_size,
-    signed_revision, too_large_message, transfer_result, unix_now, vault_has_local_changes,
-    vault_id_of, Refreshed, SyncStore, SyncTransferResult, BUSY_PREFIX, NOT_ACTIVATED,
-    SEAL_OVERHEAD_BYTES, TOO_LARGE_PREFIX,
+    signed_revision, transfer_result, unix_now, vault_has_local_changes, vault_id_of, Refreshed,
+    SyncFailure, SyncStore, SyncTransferResult, SEAL_OVERHEAD_BYTES,
 };
 use crate::application::sync_adopt::{
     adopt_prepared, digest_after_commit, AdoptionWraps, KeptThroughAdoption,
@@ -50,48 +49,54 @@ pub async fn upload_on_in_state(
     base: &SyncState,
     client: &SyncClient,
     refreshed: Refreshed,
-) -> Result<SyncTransferResult, String> {
-    let identity = store.this_identity(state)?;
+) -> Result<SyncTransferResult, SyncFailure> {
+    let identity = store
+        .this_identity(state)
+        .map_err(SyncFailure::from_device_keys)?;
     let list = refreshed.update.list;
-    let plan = plan_header(&identity.device_id, &list, previous.as_ref()).map_err(present_proof)?;
+    let plan = plan_header(&identity.device_id, &list, previous.as_ref())
+        .map_err(SyncFailure::from_proof)?;
     let aad = plan.aad();
     let (blob, entry_count, plaintext_digest, vault_bytes) = {
         let session = state
             .session
             .lock()
-            .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
-        let unlocked = session.as_ref().ok_or("Unlock Sesame before syncing.")?;
-        let payload = unlocked.open_payload()?;
+            .map_err(|_| "Sesame could not read the unlocked vault.".to_string())
+            .map_err(SyncFailure::local)?;
+        let unlocked = session.as_ref().ok_or_else(SyncFailure::locked)?;
+        let payload = unlocked.open_payload().map_err(SyncFailure::local)?;
         let entries = payload.entries.len();
-        let digest = change_digest(&payload)?;
-        let padded = crate::vault::crypto::serialize_payload(&payload)?;
+        let digest = change_digest(&payload).map_err(SyncFailure::local)?;
+        let padded =
+            crate::vault::crypto::serialize_payload(&payload).map_err(SyncFailure::local)?;
         drop(payload);
         let vault_bytes = u64::try_from(padded.len())
             .unwrap_or(u64::MAX)
             .saturating_add(SEAL_OVERHEAD_BYTES);
         require_sync_size(vault_bytes)?;
         let blob = unlocked
-            .expose_vault_key(|key| crate::vault::crypto::encrypt_bytes(key, &padded, &aad))?;
+            .expose_vault_key(|key| crate::vault::crypto::encrypt_bytes(key, &padded, &aad))
+            .map_err(SyncFailure::local)?;
         (blob, entries, digest, vault_bytes)
     };
-    let nonce = decode_bytes(&blob.nonce)?;
-    let ciphertext = decode_bytes(&blob.ciphertext)?;
+    let nonce = decode_bytes(&blob.nonce).map_err(SyncFailure::local)?;
+    let ciphertext = decode_bytes(&blob.ciphertext).map_err(SyncFailure::local)?;
     let header = build_header(&identity, &plan, &nonce, &ciphertext);
     let mut staged = base.clone();
     staged.pending_upload = Some(crate::sync::state::PendingUpload {
         header: header.clone(),
         payload_digest: plaintext_digest.clone(),
     });
-    store.save_state(&staged)?;
+    store.save_state(&staged).map_err(SyncFailure::local)?;
     let accepted = client
         .upload(&identity, &header, &ciphertext)
         .await
         .map_err(|error| match error {
             SyncError::TooLarge => {
-                too_large_message(vault_bytes, crate::sync::canonical::MAX_CIPHERTEXT_BYTES)
+                SyncFailure::too_large(vault_bytes, crate::sync::canonical::MAX_CIPHERTEXT_BYTES)
             }
-            SyncError::StorageFull => too_large_message(vault_bytes, 0),
-            other => present(other),
+            SyncError::StorageFull => SyncFailure::too_large(vault_bytes, 0),
+            other => SyncFailure::Service(other),
         })?;
     let receipt = verify_accepted(
         &header,
@@ -101,14 +106,14 @@ pub async fn upload_on_in_state(
         &accepted.accepted_at,
         client.instance_key(),
     )
-    .map_err(present_proof)?;
+    .map_err(SyncFailure::from_proof)?;
     let mut next = base.clone();
     next.pending_upload = None;
     next.entries = refreshed.update.entries;
     next.head = Some(header.clone());
     next.payload_digest = plaintext_digest;
     next.receipt = Some(receipt);
-    store.save_state(&next)?;
+    store.save_state(&next).map_err(SyncFailure::local)?;
     Ok(transfer_result(
         header.revision,
         header.vault_epoch,
@@ -122,7 +127,7 @@ pub async fn reconcile_pending_upload_in_state(
     store: &SyncStore,
     client: &SyncClient,
     local: SyncState,
-) -> Result<SyncState, String> {
+) -> Result<SyncState, SyncFailure> {
     use crate::sync::state::{landed_state, pending_outcome, PendingOutcome};
 
     let Some(pending) = local.pending_upload.clone() else {
@@ -139,12 +144,12 @@ pub async fn reconcile_pending_upload_in_state(
     if outcome == PendingOutcome::Landed {
         let served = client
             .headers(pending.header.revision.saturating_sub(1))
-            .await
-            .map_err(present)?;
+            .await?;
         let item = served
             .into_iter()
             .find(|item| item.header.revision == pending.header.revision)
-            .ok_or("The service did not list the upload this device made.")?;
+            .ok_or("The service did not list the upload this device made.")
+            .map_err(SyncFailure::local)?;
         let receipt = verify_accepted(
             &pending.header,
             &item.digest,
@@ -153,15 +158,15 @@ pub async fn reconcile_pending_upload_in_state(
             &item.accepted_at,
             client.instance_key(),
         )
-        .map_err(present_proof)?;
+        .map_err(SyncFailure::from_proof)?;
         let next = landed_state(&local, &pending, refreshed.update.entries, receipt);
-        store.save_state(&next)?;
+        store.save_state(&next).map_err(SyncFailure::local)?;
         return Ok(next);
     }
     let mut next = local;
     next.pending_upload = None;
     next.entries = refreshed.update.entries;
-    store.save_state(&next)?;
+    store.save_state(&next).map_err(SyncFailure::local)?;
     Ok(next)
 }
 
@@ -169,13 +174,20 @@ pub async fn upload_vault_in_state(
     state: &VaultState,
     store: &SyncStore,
     client: &SyncClient,
-) -> Result<SyncTransferResult, String> {
-    store.require_no_pending_key_change()?;
-    crate::application::sync::require_unlocked(state, "Unlock Sesame before syncing.")?;
-    store.require_pinned_list(state)?;
+) -> Result<SyncTransferResult, SyncFailure> {
+    store
+        .require_no_pending_key_change()
+        .map_err(SyncFailure::local)?;
+    crate::application::sync::require_unlocked(state, crate::sync::failure::LOCKED)
+        .map_err(|_| SyncFailure::locked())?;
+    store
+        .require_pinned_list(state)
+        .map_err(SyncFailure::from_device_keys)?;
     let local = store
-        .load_state()?
-        .ok_or("Set up Sesame Sync on this device first.")?;
+        .load_state()
+        .map_err(SyncFailure::local)?
+        .ok_or("Set up Sesame Sync on this device first.")
+        .map_err(SyncFailure::local)?;
     let local = reconcile_pending_upload_in_state(store, client, local).await?;
     let refreshed = refresh(client, &local).await?;
     require_activated(&refreshed)?;
@@ -185,8 +197,8 @@ pub async fn upload_vault_in_state(
     ) {
         crate::sync::state::UploadDecision::Offer { .. } => {}
         crate::sync::state::UploadDecision::Conflict { server_revision } => {
-            persist(store, local, refreshed.update.entries)?;
-            return Err(format!("sync_conflict:{server_revision}"));
+            persist(store, local, refreshed.update.entries).map_err(SyncFailure::local)?;
+            return Err(SyncFailure::conflict(server_revision));
         }
     }
     let previous = local.head.clone();
@@ -197,17 +209,17 @@ pub fn decrypt_remote(
     key: &[u8; 32],
     header: &Header,
     ciphertext_b64: &str,
-) -> VaultResult<sesame_core::loader::AuthenticatedPayload> {
-    let ciphertext = decode_bytes(ciphertext_b64)?;
+) -> Result<sesame_core::loader::AuthenticatedPayload, SyncFailure> {
+    let ciphertext = decode_bytes(ciphertext_b64).map_err(SyncFailure::local)?;
     header
         .verify_ciphertext(&ciphertext)
-        .map_err(present_proof)?;
+        .map_err(SyncFailure::from_proof)?;
     let blob = crate::vault::types::CipherBlob {
         nonce: header.nonce.clone(),
         ciphertext: ciphertext_b64.to_string(),
     };
     sesame_core::loader::VaultLoader::open_snapshot(header.version, key, &blob, &header.aad())
-        .map_err(Into::into)
+        .map_err(SyncFailure::from_snapshot)
 }
 
 pub fn apply_remote_payload(
@@ -231,18 +243,19 @@ struct Remote {
     ciphertext: String,
 }
 
-async fn fetch_remote(client: &SyncClient, local: &SyncState) -> Result<Remote, String> {
+async fn fetch_remote(client: &SyncClient, local: &SyncState) -> Result<Remote, SyncFailure> {
     let refreshed = refresh(client, local).await?;
     let head = refreshed
         .update
         .head
         .clone()
-        .ok_or("This vault has not been synced from another device yet.")?;
-    let snapshot = client.snapshot().await.map_err(present)?;
+        .ok_or("This vault has not been synced from another device yet.")
+        .map_err(SyncFailure::local)?;
+    let snapshot = client.snapshot().await?;
     if snapshot.header.digest() != head.digest() {
-        return Err(
-            "sync_fork:The snapshot the service sent is not the one its history names.".into(),
-        );
+        return Err(SyncFailure::Fork(
+            "The snapshot the service sent is not the one its history names.".into(),
+        ));
     }
     Ok(Remote {
         refreshed,
@@ -277,18 +290,25 @@ pub async fn download_vault_in_state(
     store: &SyncStore,
     client: &SyncClient,
     effects: &dyn DesktopEffects,
-) -> Result<SyncTransferResult, String> {
-    store.require_no_pending_key_change()?;
-    crate::application::sync::require_unlocked(state, "Unlock Sesame before syncing.")?;
-    store.require_pinned_list(state)?;
+) -> Result<SyncTransferResult, SyncFailure> {
+    store
+        .require_no_pending_key_change()
+        .map_err(SyncFailure::local)?;
+    crate::application::sync::require_unlocked(state, crate::sync::failure::LOCKED)
+        .map_err(|_| SyncFailure::locked())?;
+    store
+        .require_pinned_list(state)
+        .map_err(SyncFailure::from_device_keys)?;
     let local = store
-        .load_state()?
-        .ok_or("Set up Sesame Sync on this device first.")?;
+        .load_state()
+        .map_err(SyncFailure::local)?
+        .ok_or("Set up Sesame Sync on this device first.")
+        .map_err(SyncFailure::local)?;
     let remote = fetch_remote(client, &local).await?;
     require_activated(&remote.refreshed)?;
     let current_revision = local.head_revision();
     if remote.header.revision <= current_revision && local.head.is_some() {
-        persist(store, local, remote.refreshed.update.entries)?;
+        persist(store, local, remote.refreshed.update.entries).map_err(SyncFailure::local)?;
         return Ok(transfer_result(
             current_revision,
             remote.header.vault_epoch,
@@ -299,15 +319,19 @@ pub async fn download_vault_in_state(
         let mut session = state
             .session
             .lock()
-            .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
-        let unlocked = session.as_mut().ok_or("Unlock Sesame before syncing.")?;
-        if vault_has_local_changes(&local, unlocked)? {
-            return Err("This device has changes that are not synced yet. Upload them, or resolve the difference.".into());
+            .map_err(|_| "Sesame could not read the unlocked vault.".to_string())
+            .map_err(SyncFailure::local)?;
+        let unlocked = session.as_mut().ok_or_else(SyncFailure::locked)?;
+        if vault_has_local_changes(&local, unlocked).map_err(SyncFailure::local)? {
+            return Err(SyncFailure::local("This device has changes that are not synced yet. Upload them, or resolve the difference."));
         }
         let authenticated = unlocked
-            .expose_vault_key(|key| decrypt_remote(key, &remote.header, &remote.ciphertext))?;
-        save_copy_before_replacing(unlocked, store, effects, current_revision)?;
-        let applied = apply_remote_payload(unlocked, authenticated.payload().clone())?;
+            .expose_vault_key(|key| Ok(decrypt_remote(key, &remote.header, &remote.ciphertext)))
+            .map_err(SyncFailure::local)??;
+        save_copy_before_replacing(unlocked, store, effects, current_revision)
+            .map_err(SyncFailure::local)?;
+        let applied = apply_remote_payload(unlocked, authenticated.payload().clone())
+            .map_err(SyncFailure::local)?;
         state.advance_session_epoch();
         applied
     };
@@ -317,7 +341,7 @@ pub async fn download_vault_in_state(
     next.head = Some(remote.header.clone());
     next.payload_digest = applied_digest;
     next.receipt = remote.refreshed.update.receipt;
-    store.save_state(&next)?;
+    store.save_state(&next).map_err(SyncFailure::local)?;
     Ok(transfer_result(
         remote.header.revision,
         remote.header.vault_epoch,
@@ -632,13 +656,21 @@ pub fn every_member_has_the_newer_key(list: &DeviceList) -> bool {
 pub fn refused_before_commit(error: &SyncError) -> bool {
     !matches!(
         error,
-        SyncError::Unavailable(_)
+        SyncError::SyncOff { .. }
             | SyncError::Failed(_)
             | SyncError::Busy { .. }
             | SyncError::RateLimited { .. }
             | SyncError::TooLarge
             | SyncError::LinkEnded
             | SyncError::Unreachable
+            | SyncError::NoAnswer
+            | SyncError::CertificateUntrusted
+            | SyncError::ServerError
+            | SyncError::Unrecognized
+            | SyncError::SignatureRefused
+            | SyncError::Replayed
+            | SyncError::ServerFull { .. }
+            | SyncError::AccountSuspended { .. }
     )
 }
 
@@ -922,8 +954,8 @@ pub async fn sync_conflict_details_in_state(
         .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
     let unlocked = session.as_ref().ok_or("Unlock Sesame before syncing.")?;
     let local_payload = unlocked.open_payload()?;
-    let authenticated =
-        unlocked.expose_vault_key(|key| decrypt_remote(key, &remote.header, &remote.ciphertext))?;
+    let authenticated = unlocked
+        .expose_vault_key(|key| Ok(decrypt_remote(key, &remote.header, &remote.ciphertext)))??;
     let label = sender_label(
         unlocked,
         &local,
@@ -996,8 +1028,9 @@ pub async fn resolve_conflict_in_state(
             .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
         let unlocked = session.as_ref().ok_or("Unlock Sesame before syncing.")?;
         let (local_bytes, local_count) = local_payload_bytes(unlocked)?;
-        let decrypted = unlocked
-            .expose_vault_key(|key| decrypt_remote(key, &remote.header, &remote.ciphertext))?;
+        let decrypted = unlocked.expose_vault_key(|key| {
+            Ok(decrypt_remote(key, &remote.header, &remote.ciphertext))
+        })??;
         let remote_count = decrypted.payload().entries.len();
         let directory = data_dir;
         let stamp = backup_stamp();
@@ -1109,86 +1142,21 @@ pub fn confirm_unchanged(
     Ok(())
 }
 
-pub fn classify_transfer_failure(message: &str) -> crate::sync::coordinator::Outcome {
-    use crate::sync::coordinator::{Halt, Outcome};
-
-    if message == crate::sync::floor::REFUSAL {
-        return Outcome::Halt(Halt::Incompatible);
-    }
-    if message == crate::sync::floor::DAMAGED_REFUSAL {
-        return Outcome::Halt(Halt::FloorDamaged);
-    }
-    if let Some(revision) = message.strip_prefix("sync_conflict:") {
-        return Outcome::Halt(Halt::Conflict {
-            server_revision: revision.parse().unwrap_or(0),
-        });
-    }
-    if message == NOT_ACTIVATED {
-        return Outcome::Halt(Halt::NeedsNewKey);
-    }
-    if message == "sync_locked" || message.contains("Unlock Sesame") {
-        return Outcome::Halt(Halt::Locked);
-    }
-    if message.starts_with(crate::application::sync::FORK_PREFIX) {
-        return Outcome::Halt(Halt::Fork);
-    }
-    if message == crate::application::sync::HISTORY_NOT_KEPT {
-        return Outcome::Halt(Halt::HistoryNotKept);
-    }
-    if message == crate::sync::identity::OLDER_KEYS
-        || message == crate::sync::identity::LIST_NOT_PINNED
-    {
-        return Outcome::Halt(Halt::SetUpAgain);
-    }
-    if let Some(rest) = message.strip_prefix(BUSY_PREFIX) {
-        if let Some(seconds) = rest
-            .split(':')
-            .next()
-            .and_then(|value| value.parse::<u64>().ok())
-        {
-            return Outcome::Busy {
-                retry_after_secs: seconds.clamp(
-                    sesame_sync::wire::RETRY_AFTER_MIN_SECS,
-                    sesame_sync::wire::RETRY_AFTER_MAX_SECS,
-                ),
-            };
-        }
-    }
-    if let Some(rest) = message.strip_prefix(TOO_LARGE_PREFIX) {
-        let mut sizes = rest.splitn(3, ':').map(|value| value.parse::<u64>());
-        if let (Some(Ok(vault_bytes)), Some(Ok(limit_bytes))) = (sizes.next(), sizes.next()) {
-            return Outcome::Halt(Halt::TooLarge {
-                vault_bytes,
-                limit_bytes,
-            });
-        }
-    }
-    if message == sesame_sync::wire::LINK_ENDED {
-        return Outcome::Halt(Halt::LinkEnded);
-    }
-    if message.contains("not approved") {
-        return Outcome::Halt(Halt::Revoked);
-    }
-    if message.starts_with("sync_not_entitled:") {
-        return Outcome::Halt(Halt::NotEntitled);
-    }
-    if message.contains("does not match the expected format") || message.contains("version") {
-        return Outcome::Halt(Halt::Incompatible);
-    }
-    Outcome::Transient
+pub fn classify_transfer_failure(failure: &SyncFailure) -> crate::sync::coordinator::Outcome {
+    failure.outcome()
 }
 
 pub fn finish_run_in_state(
     state: &VaultState,
     store: Option<&SyncStore>,
     coordinator: &crate::sync::coordinator::Coordinator,
-    result: Result<crate::sync::coordinator::Outcome, String>,
+    result: Result<crate::sync::coordinator::Outcome, SyncFailure>,
 ) -> bool {
     match (result, store) {
         (Ok(outcome), _) => coordinator.finish(outcome),
-        (Err(message), None) => coordinator.finish(classify_transfer_failure(&message)),
-        (Err(message), Some(store)) => release_claim_after_failure(state, store, || {
-            coordinator.finish(classify_transfer_failure(&message))
+        (Err(failure), None) => coordinator.finish(classify_transfer_failure(&failure)),
+        (Err(failure), Some(store)) => release_claim_after_failure(state, store, || {
+            coordinator.finish(classify_transfer_failure(&failure))
         }),
     }
 }
@@ -1251,28 +1219,33 @@ pub async fn run_one_transfer_in_state<Reconnect, Connecting>(
     effects: &dyn DesktopEffects,
     local: SyncState,
     reconnect: Reconnect,
-) -> Result<crate::sync::coordinator::Outcome, String>
+) -> Result<crate::sync::coordinator::Outcome, SyncFailure>
 where
     Reconnect: Fn() -> Connecting,
-    Connecting: std::future::Future<Output = Result<SyncClient, String>>,
+    Connecting: std::future::Future<Output = Result<SyncClient, SyncFailure>>,
 {
     use crate::sync::coordinator::Outcome;
 
-    crate::application::sync::require_unlocked(state, "sync_locked")?;
-    store.require_pinned_list(state)?;
+    crate::application::sync::require_unlocked(state, crate::sync::failure::LOCKED)
+        .map_err(|_| SyncFailure::locked())?;
+    store
+        .require_pinned_list(state)
+        .map_err(SyncFailure::from_device_keys)?;
     let local = reconcile_pending_upload_in_state(store, client, local).await?;
-    let server = client.state().await.map_err(present)?;
+    let server = client.state().await?;
     let verified = local.clone();
-    let outcome: Result<Outcome, String> = async {
+    let outcome: Result<Outcome, SyncFailure> = async {
         let (has_local_changes, local) = {
             let mut session = state
                 .session
                 .lock()
-                .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
-            let unlocked = session.as_mut().ok_or("sync_locked")?;
+                .map_err(|_| "Sesame could not read the unlocked vault.".to_string())
+                .map_err(SyncFailure::local)?;
+            let unlocked = session.as_mut().ok_or_else(SyncFailure::locked)?;
             super::sync::recall_format_upgrade(store, unlocked);
-            let changed = vault_has_local_changes(&local, unlocked)?;
-            let settled = super::sync::settle_format_upgrade(store, &local, unlocked)?;
+            let changed = vault_has_local_changes(&local, unlocked).map_err(SyncFailure::local)?;
+            let settled = super::sync::settle_format_upgrade(store, &local, unlocked)
+                .map_err(SyncFailure::local)?;
             (changed, settled.unwrap_or(local))
         };
         if has_local_changes || must_publish_after_key_change(&local, &server) {
@@ -1294,10 +1267,8 @@ where
         Ok(Outcome::AlreadyCurrent)
     }
     .await;
-    if let Err(message) = &outcome {
-        if message.starts_with(crate::application::sync::FORK_PREFIX)
-            || message == crate::application::sync::HISTORY_NOT_KEPT
-        {
+    if let Err(failure) = &outcome {
+        if failure.leaves_evidence() {
             leave_evidence_after_fork_in_state(state, store, client, &verified, &server).await;
         }
     }

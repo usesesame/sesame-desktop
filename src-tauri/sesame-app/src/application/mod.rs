@@ -84,6 +84,9 @@ pub mod sync_join_e2e_tests;
 pub mod sync_seal_tests;
 
 #[cfg(test)]
+pub mod sync_join_copy_tests;
+
+#[cfg(test)]
 pub mod sync_pairing_tests;
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 pub enum Halt {
     Revoked,
     NotEntitled,
+    PaymentDue,
     Incompatible,
     FloorDamaged,
     Fork,
@@ -15,6 +16,48 @@ pub enum Halt {
     Locked,
     TooLarge { vault_bytes: u64, limit_bytes: u64 },
     LinkEnded,
+    SyncOff { hosted: bool },
+    AccountSuspended { hosted: bool },
+    StorageFull,
+    ServerFull { hosted: bool },
+    NewerVault,
+    ServerKeyChanged,
+    ServerOutdated { hosted: bool },
+    NotLinked,
+}
+
+impl Halt {
+    pub fn fixable_elsewhere(&self) -> bool {
+        matches!(
+            self,
+            Self::NotEntitled
+                | Self::PaymentDue
+                | Self::Incompatible
+                | Self::FloorDamaged
+                | Self::LinkEnded
+                | Self::TooLarge { .. }
+                | Self::SyncOff { .. }
+                | Self::AccountSuspended { .. }
+                | Self::StorageFull
+                | Self::ServerFull { .. }
+                | Self::NewerVault
+                | Self::ServerOutdated { .. }
+                | Self::NotLinked
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trouble {
+    Unreachable,
+    NoAnswer,
+    CertificateUntrusted,
+    ServerError,
+    Unrecognized,
+    Clock,
+    ServerClock,
+    ServerIdentity,
+    Local,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +79,7 @@ pub struct Status {
     pub last_success_revision: Option<i64>,
     pub consecutive_failures: u32,
     pub downloads_applied: u32,
+    pub trouble: Option<Trouble>,
 }
 
 impl Default for Status {
@@ -46,6 +90,7 @@ impl Default for Status {
             last_success_revision: None,
             consecutive_failures: 0,
             downloads_applied: 0,
+            trouble: None,
         }
     }
 }
@@ -55,7 +100,7 @@ pub enum Outcome {
     Uploaded { revision: i64 },
     Downloaded { revision: i64 },
     AlreadyCurrent,
-    Transient,
+    Transient(Trouble),
     Busy { retry_after_secs: u64 },
     Halt(Halt),
 }
@@ -179,18 +224,22 @@ impl Coordinator {
         let Ok(mut state) = self.inner.lock() else {
             return;
         };
-        if matches!(
-            state.status.phase,
-            Phase::Halted(Halt::NotEntitled)
-                | Phase::Halted(Halt::Incompatible)
-                | Phase::Halted(Halt::FloorDamaged)
-                | Phase::Halted(Halt::LinkEnded)
-                | Phase::Halted(Halt::TooLarge { .. })
-        ) {
+        Self::clear_fixable_stop(&mut state);
+        state.wait_until = None;
+    }
+
+    pub fn recheck_stop(&self) {
+        let Ok(mut state) = self.inner.lock() else {
+            return;
+        };
+        Self::clear_fixable_stop(&mut state);
+    }
+
+    fn clear_fixable_stop(state: &mut State) {
+        if matches!(&state.status.phase, Phase::Halted(halt) if halt.fixable_elsewhere()) {
             state.status.phase = Phase::Idle;
             state.status.pending = false;
         }
-        state.wait_until = None;
     }
 
     pub fn halted_size(&self) -> Option<u64> {
@@ -231,6 +280,7 @@ impl Coordinator {
             Outcome::Uploaded { revision } | Outcome::Downloaded { revision } => {
                 state.status.last_success_revision = Some(revision);
                 state.status.consecutive_failures = 0;
+                state.status.trouble = None;
                 state.status.phase = Phase::Idle;
                 state.status.pending = state.follow_up;
                 let again = state.follow_up;
@@ -239,6 +289,7 @@ impl Coordinator {
             }
             Outcome::AlreadyCurrent => {
                 state.status.consecutive_failures = 0;
+                state.status.trouble = None;
                 state.status.phase = Phase::Idle;
                 state.status.pending = state.follow_up;
                 let again = state.follow_up;
@@ -265,7 +316,8 @@ impl Coordinator {
                 state.follow_up = false;
                 false
             }
-            Outcome::Transient => {
+            Outcome::Transient(trouble) => {
+                state.status.trouble = Some(trouble);
                 state.status.consecutive_failures += 1;
                 if state.status.consecutive_failures >= MAX_ATTEMPTS {
                     state.status.phase = Phase::GaveUp;
@@ -293,7 +345,7 @@ mod tests {
         for outcome in [
             Outcome::Uploaded { revision: 2 },
             Outcome::AlreadyCurrent,
-            Outcome::Transient,
+            Outcome::Transient(Trouble::Unreachable),
             Outcome::Halt(Halt::Conflict { server_revision: 3 }),
         ] {
             coordinator.resume();
@@ -357,11 +409,11 @@ mod tests {
         let coordinator = Coordinator::new();
         for attempt in 1..MAX_ATTEMPTS {
             assert!(coordinator.begin());
-            assert!(coordinator.finish(Outcome::Transient));
+            assert!(coordinator.finish(Outcome::Transient(Trouble::Unreachable)));
             assert_eq!(coordinator.status().phase, Phase::Retrying { attempt });
         }
         assert!(coordinator.begin());
-        assert!(!coordinator.finish(Outcome::Transient));
+        assert!(!coordinator.finish(Outcome::Transient(Trouble::Unreachable)));
         assert_eq!(coordinator.status().phase, Phase::GaveUp);
         assert_eq!(coordinator.status().consecutive_failures, MAX_ATTEMPTS);
     }
@@ -371,7 +423,7 @@ mod tests {
         let coordinator = Coordinator::new();
         for _ in 0..MAX_ATTEMPTS {
             assert!(coordinator.begin());
-            coordinator.finish(Outcome::Transient);
+            coordinator.finish(Outcome::Transient(Trouble::Unreachable));
         }
         assert_eq!(coordinator.status().phase, Phase::GaveUp);
 
@@ -388,7 +440,7 @@ mod tests {
     fn a_locked_pause_does_not_reset_the_failure_count() {
         let coordinator = Coordinator::new();
         assert!(coordinator.begin());
-        coordinator.finish(Outcome::Transient);
+        coordinator.finish(Outcome::Transient(Trouble::Unreachable));
         assert!(coordinator.begin());
         coordinator.finish(Outcome::Halt(Halt::Locked));
         assert_eq!(coordinator.status().consecutive_failures, 1);
@@ -414,7 +466,7 @@ mod tests {
 
         let coordinator = Coordinator::new();
         assert!(coordinator.begin());
-        coordinator.finish(Outcome::Transient);
+        coordinator.finish(Outcome::Transient(Trouble::Unreachable));
         coordinator.resume();
         assert_eq!(coordinator.status().phase, Phase::Retrying { attempt: 1 });
     }
@@ -443,7 +495,7 @@ mod tests {
     fn a_busy_server_never_counts_toward_giving_up() {
         let coordinator = Coordinator::new();
         assert!(coordinator.begin());
-        coordinator.finish(Outcome::Transient);
+        coordinator.finish(Outcome::Transient(Trouble::Unreachable));
         let mut now = Instant::now();
         for _ in 0..(MAX_ATTEMPTS * 3) {
             assert!(coordinator.begin_at(now));
@@ -598,5 +650,98 @@ mod tests {
         };
         assert!(attempt().is_err());
         assert!(coordinator.begin_manual().is_some());
+    }
+
+    const STOPS_A_PERSON_FIXES_ELSEWHERE: [Halt; 12] = [
+        Halt::NotEntitled,
+        Halt::Incompatible,
+        Halt::FloorDamaged,
+        Halt::LinkEnded,
+        Halt::SyncOff { hosted: true },
+        Halt::SyncOff { hosted: false },
+        Halt::AccountSuspended { hosted: true },
+        Halt::StorageFull,
+        Halt::ServerFull { hosted: false },
+        Halt::NewerVault,
+        Halt::ServerOutdated { hosted: false },
+        Halt::NotLinked,
+    ];
+
+    #[test]
+    fn a_stop_a_person_must_act_on_never_retries_by_itself() {
+        for halt in STOPS_A_PERSON_FIXES_ELSEWHERE {
+            let coordinator = Coordinator::new();
+            assert!(coordinator.begin());
+            assert!(!coordinator.finish(Outcome::Halt(halt.clone())));
+            for _ in 0..3 {
+                assert!(!coordinator.begin(), "{halt:?}");
+            }
+            assert_eq!(coordinator.status().phase, Phase::Halted(halt.clone()));
+            assert!(!coordinator.status().pending);
+        }
+    }
+
+    #[test]
+    fn sync_now_an_unlock_or_the_slow_timer_check_such_a_stop_again() {
+        for halt in STOPS_A_PERSON_FIXES_ELSEWHERE {
+            let coordinator = Coordinator::new();
+            assert!(coordinator.begin());
+            coordinator.finish(Outcome::Halt(halt.clone()));
+            coordinator.recheck_stop();
+            assert!(coordinator.begin(), "{halt:?}");
+
+            let coordinator = Coordinator::new();
+            assert!(coordinator.begin());
+            coordinator.finish(Outcome::Halt(halt.clone()));
+            coordinator.retry_after_user_action();
+            assert!(coordinator.begin(), "{halt:?}");
+        }
+    }
+
+    #[test]
+    fn a_recheck_leaves_stops_that_need_a_decision_here_and_a_busy_wait_alone() {
+        for halt in [
+            Halt::Revoked,
+            Halt::Fork,
+            Halt::Conflict { server_revision: 2 },
+            Halt::NeedsNewKey,
+            Halt::ServerKeyChanged,
+        ] {
+            let coordinator = Coordinator::new();
+            assert!(coordinator.begin());
+            coordinator.finish(Outcome::Halt(halt.clone()));
+            coordinator.recheck_stop();
+            assert_eq!(coordinator.status().phase, Phase::Halted(halt.clone()));
+            coordinator.retry_after_user_action();
+            assert_eq!(coordinator.status().phase, Phase::Halted(halt));
+        }
+        let coordinator = Coordinator::new();
+        let now = Instant::now();
+        assert!(coordinator.begin_at(now));
+        coordinator.finish_at(
+            Outcome::Busy {
+                retry_after_secs: 60,
+            },
+            now,
+        );
+        coordinator.recheck_stop();
+        assert!(!coordinator.begin_at(now + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn a_retry_remembers_why_it_failed_until_a_run_succeeds() {
+        let coordinator = Coordinator::new();
+        for trouble in [
+            Trouble::Unrecognized,
+            Trouble::CertificateUntrusted,
+            Trouble::ServerError,
+        ] {
+            assert!(coordinator.begin());
+            coordinator.finish(Outcome::Transient(trouble));
+            assert_eq!(coordinator.status().trouble, Some(trouble));
+        }
+        assert!(coordinator.begin());
+        coordinator.finish(Outcome::AlreadyCurrent);
+        assert_eq!(coordinator.status().trouble, None);
     }
 }

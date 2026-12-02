@@ -17,6 +17,16 @@ use crate::vault::{
     random_id,
 };
 
+mod report;
+#[cfg(test)]
+pub(crate) mod report_tests;
+
+pub use report::{
+    BuiltReport, DiagnosticReportState, ReportContext, ReportLinkage, MAX_UNTIED_REPORT_EVENTS,
+};
+
+const MAX_EXPORT_EVENTS: usize = report::MAX_REPORT_EVENTS;
+
 const DIAGNOSTIC_FILE: &str = "sesame-diagnostics.jsonl";
 const MAX_DIAGNOSTIC_BYTES: u64 = 1024 * 1024;
 // Routine events expire; error events stay until exported or cleared.
@@ -119,7 +129,16 @@ fn unix_now() -> u64 {
 /// Per-process correlation tag, never an identifier of machine, user, or vault.
 fn session_id() -> &'static str {
     static SESSION_ID: OnceLock<String> = OnceLock::new();
-    SESSION_ID.get_or_init(crate::vault::util::random_id)
+    SESSION_ID.get_or_init(new_session_id)
+}
+
+fn new_session_id() -> String {
+    loop {
+        let candidate = crate::vault::util::random_id();
+        if report::server_accepts_session(&candidate) {
+            return candidate;
+        }
+    }
 }
 
 fn severity(code: &str) -> &'static str {
@@ -196,6 +215,7 @@ fn severity(code: &str) -> &'static str {
         | "change_denied"
         | "change_locked"
         | "change_no_match"
+        | "change_never_site"
         | "change_timeout"
         | "change_connection_closed"
         | "change_vault_changed"
@@ -237,7 +257,13 @@ pub fn install_panic_hook(app: AppHandle) {
     let Ok(path) = diagnostic_path(&app) else {
         return;
     };
-    let panic_path = path.clone();
+    install_panic_hook_at(path.clone());
+    // Each launch prunes routine events; failures are retained for support.
+    let _ = prune_stale_at(&path, unix_now());
+    let _ = append_event(&path, "app", "started");
+}
+
+fn install_panic_hook_at(panic_path: PathBuf) {
     std::panic::set_hook(Box::new(move |info| {
         let crash_site = info.location().map(|location| {
             let mut hasher = DefaultHasher::new();
@@ -248,29 +274,29 @@ pub fn install_panic_hook(app: AppHandle) {
         });
         let _ = append_event_with_site(&panic_path, "runtime", "panic", crash_site);
     }));
-    // Each launch prunes routine events; failures are retained for support.
-    let _ = prune_stale_at(&path, unix_now());
-    let _ = append_event(&path, "app", "started");
 }
 
 pub fn record_browser_host_registration(app: &AppHandle, code: &'static str) {
-    if !allowed_browser_host_code(code) {
-        return;
-    }
     if let Ok(path) = diagnostic_path(app) {
-        let _ = append_event(&path, "browser_host", code);
+        record_browser_host_at(&path, code);
+    }
+}
+
+fn record_browser_host_at(path: &Path, code: &'static str) {
+    if allowed_browser_host_code(code) {
+        let _ = append_event(path, "browser_host", code);
     }
 }
 
 pub fn record_terminal_listener(app: &AppHandle, code: &'static str) {
-    if !matches!(
-        code,
-        "pipe_server_started" | "pipe_server_failed" | "pipe_served_elsewhere"
-    ) {
-        return;
-    }
     if let Ok(path) = diagnostic_path(app) {
-        let _ = append_event(&path, "terminal", code);
+        record_terminal_listener_at(&path, code);
+    }
+}
+
+fn record_terminal_listener_at(path: &Path, code: &'static str) {
+    if allowed_terminal_code(code) {
+        let _ = append_event(path, "terminal", code);
     }
 }
 
@@ -281,11 +307,14 @@ pub fn record_backup_io_error(app: &AppHandle) {
 }
 
 pub fn record_vault_key_fallback(app: &AppHandle, code: &'static str) {
-    if !allowed_code(code) {
-        return;
-    }
     if let Ok(path) = diagnostic_path(app) {
-        let _ = append_event(&path, "vault_open", code);
+        record_vault_key_fallback_at(&path, code);
+    }
+}
+
+fn record_vault_key_fallback_at(path: &Path, code: &'static str) {
+    if allowed_code(code) {
+        let _ = append_event(path, "vault_open", code);
     }
 }
 
@@ -304,15 +333,50 @@ pub fn record_browser_host_process(code: &'static str) {
     };
     let directory = PathBuf::from(local_data).join(APP_IDENTIFIER).join("logs");
     if fs::create_dir_all(&directory).is_ok() {
-        let _ = append_event(&directory.join(DIAGNOSTIC_FILE), "browser_host", code);
+        record_browser_host_at(&directory.join(DIAGNOSTIC_FILE), code);
     }
 }
 
 pub fn record(app: &AppHandle, input: DiagnosticInput) -> DiagnosticResult<()> {
+    record_at(&diagnostic_path(app)?, &input)
+}
+
+fn record_at(path: &Path, input: &DiagnosticInput) -> DiagnosticResult<()> {
     if !allowed_operation(&input.operation) || !allowed_code(&input.code) {
         return Err("Sesame rejected an unsupported diagnostic event.".into());
     }
-    append_event(&diagnostic_path(app)?, &input.operation, &input.code)
+    append_event(path, &input.operation, &input.code)
+}
+
+fn report_context(sync_state: Option<&str>, max_events: usize) -> ReportContext<'_> {
+    ReportContext {
+        app_version: crate::app_identity::APP_VERSION,
+        platform: std::env::consts::OS,
+        sync_state,
+        now: unix_now(),
+        max_events,
+    }
+}
+
+pub fn log_path(app: &AppHandle) -> DiagnosticResult<PathBuf> {
+    diagnostic_path(app)
+}
+
+pub fn build_report_at(
+    log: &Path,
+    sync_state: Option<&str>,
+    linkage: ReportLinkage,
+) -> DiagnosticResult<BuiltReport> {
+    report::build_report_from(log, &report_context(sync_state, linkage.max_events()))
+}
+
+pub fn save_report(destination: &Path, text: &str) -> DiagnosticResult<String> {
+    report::write_report(destination, text)?;
+    destination
+        .file_name()
+        .and_then(|value| value.to_str())
+        .map(str::to_string)
+        .ok_or_else(|| "Sesame saved the report, but could not read its file name.".to_string())
 }
 
 pub fn status(app: &AppHandle) -> DiagnosticResult<DiagnosticStatus> {
@@ -443,22 +507,19 @@ fn prune_stale_at(path: &Path, now: u64) -> DiagnosticResult<()> {
         .map_err(|_| "Sesame could not tidy its local diagnostic log.".to_string())
 }
 
-pub fn export(app: &AppHandle, destination: &Path) -> DiagnosticResult<String> {
+pub fn export(
+    app: &AppHandle,
+    destination: &Path,
+    sync_state: Option<&str>,
+) -> DiagnosticResult<String> {
     let source = diagnostic_path(app)?;
     ensure_not_link(&source)?;
     if !source.is_file() {
         return Err("There is no local diagnostic log to export yet.".into());
     }
-    if destination.extension().and_then(|value| value.to_str()) != Some("jsonl") {
-        return Err("Save the diagnostic log with a .jsonl extension.".into());
-    }
-    fs::copy(&source, destination)
-        .map_err(|_| "Sesame could not export the local diagnostic log.".to_string())?;
-    destination
-        .file_name()
-        .and_then(|value| value.to_str())
-        .map(str::to_string)
-        .ok_or_else(|| "Sesame exported the log, but could not read its file name.".to_string())
+    let report =
+        report::build_report_from(&source, &report_context(sync_state, MAX_EXPORT_EVENTS))?;
+    save_report(destination, &report.text)
 }
 
 pub fn clear(app: &AppHandle) -> DiagnosticResult<()> {
@@ -556,6 +617,13 @@ fn append_event_with_site(
         .map_err(|_| "Sesame could not write its local diagnostic log.".to_string())?;
     writeln!(file, "{line}")
         .map_err(|_| "Sesame could not write its local diagnostic log.".to_string())
+}
+
+fn allowed_terminal_code(value: &str) -> bool {
+    matches!(
+        value,
+        "pipe_server_started" | "pipe_server_failed" | "pipe_served_elsewhere"
+    )
 }
 
 fn allowed_operation(value: &str) -> bool {
@@ -706,6 +774,7 @@ fn allowed_browser_host_code(value: &str) -> bool {
             | "change_denied"
             | "change_locked"
             | "change_no_match"
+            | "change_never_site"
             | "change_timeout"
             | "change_connection_closed"
             | "change_vault_changed"

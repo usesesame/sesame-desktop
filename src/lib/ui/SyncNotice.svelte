@@ -16,7 +16,7 @@
     </p>
     <p class="modal-lede">
       Sync has not had an independent security review. You can read what it does and turn it on
-      later in Settings, under Connections.
+      later in Settings, under Sync.
     </p>
   </div>
   <div class="modal-actions">

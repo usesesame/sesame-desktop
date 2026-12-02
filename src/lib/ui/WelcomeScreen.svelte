@@ -9,6 +9,8 @@
 
   let heading: HTMLHeadingElement
 
+  $: stepCount = $platformCapabilities.pinUnlock || $platformCapabilities.biometricUnlock ? 'three' : 'two'
+
   onMount(() => heading?.focus({ preventScroll: true }))
 </script>
 
@@ -17,7 +19,7 @@
     <div class="brand"><img class="sesame-mark" src="/favicon.svg" alt="" width="512" height="512" /><span>Sesame</span></div>
     <h1 bind:this={heading} id="welcome-heading" tabindex="-1">Welcome to Sesame</h1>
     <p id="welcome-description" class="lede">
-      Sesame keeps your passwords in an encrypted vault on this computer. Setup has four short steps, and you can change any of it later in Settings.
+      Sesame keeps your passwords in an encrypted vault on this computer. Setup has {stepCount} short steps, and you can change any of it later in Settings.
     </p>
 
     <ul class="welcome-steps">
@@ -29,6 +31,7 @@
     <button type="button" class="start-button" on:click={onStart}>Start setup</button>
     <button type="button" class="restore-button" on:click={onRestoreBackup}>Restore from a backup</button>
     {#if errorMessage}<p class="form-error" role="alert">{errorMessage}</p>{/if}
+    <p class="tiny-note">Already use Sesame on another device? Set up here first, then join your synced vault in Settings, under Sync. Joining replaces the vault you create here with your synced vault and gives you a new recovery kit, and your master password stays the same.</p>
     <p class="tiny-note">Already have an encrypted Sesame backup? Restoring it brings back the vault it was taken from. Otherwise your vault, master password, and recovery kit stay on this computer.</p>
   </section>
 </main>

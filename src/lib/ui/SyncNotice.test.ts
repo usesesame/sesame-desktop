@@ -22,6 +22,12 @@ test('the notice says Sync is off and has had no independent review, and claims 
   expect(document.body.textContent).not.toMatch(/\b(audited|secure by|production-ready)\b/i)
 })
 
+test('the notice names the Sync tab where Sync can be turned on later', () => {
+  render(SyncNotice, { onKeepOff: vi.fn(), onOpenSettings: vi.fn() })
+  expect(document.body.textContent).toMatch(/later in Settings, under\s+Sync\./)
+  expect(document.body.textContent).not.toMatch(/Connections/)
+})
+
 test('keeping Sync off is the focused default and Escape means the same', async () => {
   const onKeepOff = vi.fn()
   render(SyncNotice, { onKeepOff, onOpenSettings: vi.fn() })

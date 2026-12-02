@@ -78,7 +78,7 @@ pub fn landed_state(
     next
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SyncState {
     pub version: u8,
@@ -100,6 +100,31 @@ pub struct SyncState {
     pub pending_upload: Option<PendingUpload>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub names: Option<String>,
+}
+
+impl std::fmt::Debug for SyncState {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SyncState")
+            .field("version", &self.version)
+            .field("vault_id", &self.vault_id)
+            .field("device_id", &self.device_id)
+            .field("entries", &self.entries)
+            .field("head", &self.head)
+            .field("payload_digest", &self.payload_digest)
+            .field("floor", &self.floor)
+            .field("receipt", &self.receipt)
+            .field("activated_epoch", &self.activated_epoch)
+            .field("last_checkpoint", &self.last_checkpoint)
+            .field("pending_join", &self.pending_join)
+            .field(
+                "pending_confirmation",
+                &self.pending_confirmation.as_ref().map(|_| "<withheld>"),
+            )
+            .field("pending_upload", &self.pending_upload)
+            .field("names", &self.names.as_ref().map(|_| "<withheld>"))
+            .finish()
+    }
 }
 
 pub const STATE_VERSION: u8 = 3;
@@ -470,6 +495,19 @@ mod tests {
         state.payload_digest = payload_digest(b"payload-bytes");
         state.floor = revision;
         state
+    }
+
+    #[test]
+    fn a_printed_state_withholds_the_pairing_confirmation_and_the_device_names() {
+        let mut state = sample_base(3);
+        state.pending_confirmation = Some("ZmljdGlvbmFsLWNvbmZpcm1hdGlvbi10YWc".to_string());
+        state.names = Some("ZmljdGlvbmFsLXNlYWxlZC1uYW1lcw".to_string());
+        let printed = format!("{state:?}");
+        assert!(!printed.contains("ZmljdGlvbmFsLWNvbmZpcm1hdGlvbi10YWc"));
+        assert!(!printed.contains("ZmljdGlvbmFsLXNlYWxlZC1uYW1lcw"));
+        assert!(printed.contains("vault-1-0000000000000"));
+        assert!(printed.contains("<withheld>"));
+        assert!(format!("{:?}", sample_base(3)).contains("pending_confirmation: None"));
     }
 
     fn signed_header(revision: u64, signature: &str) -> Header {

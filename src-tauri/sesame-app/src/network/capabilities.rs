@@ -20,7 +20,7 @@ pub(crate) fn official_capability_public_key() -> VaultResult<String> {
         })
 }
 
-fn official_capability_key() -> VaultResult<VerifyingKey> {
+pub(crate) fn official_capability_key() -> VaultResult<VerifyingKey> {
     let encoded = official_capability_public_key()?;
     let key_bytes = URL_SAFE_NO_PAD
         .decode(encoded.as_str())
@@ -55,16 +55,18 @@ pub(crate) async fn fetch_signed_document(
         .get(format!("{base_url}/v1/capabilities"))
         .send()
         .await
-        .map_err(|_| {
-            CapabilityError::Unavailable(
-                "Sesame could not retrieve the signed capability configuration.".to_string(),
-            )
-        })?;
+        .map_err(
+            |error| match crate::sync::failure::transport_failure(&error) {
+                sesame_sync::wire::SyncError::CertificateUntrusted => {
+                    CapabilityError::CertificateUntrusted
+                }
+                _ => CapabilityError::Unreachable,
+            },
+        )?;
     if !response.status().is_success() {
-        return Err(CapabilityError::Unavailable(
-            "Sesame capability configuration is unavailable. Desktop linking stays disabled."
-                .to_string(),
-        ));
+        return Err(CapabilityError::Refused {
+            status: response.status().as_u16(),
+        });
     }
     let body = read_limited(response, MAX_CAPABILITY_BYTES)
         .await
@@ -341,13 +343,37 @@ mod tests {
         let failing = TestServer::start(|_| Reply::bytes(503, b"{}".to_vec()));
         assert!(matches!(
             fetch(&failing, &fake),
-            Err(CapabilityError::Unavailable(_))
+            Err(CapabilityError::Refused { status: 503 })
         ));
         let huge = TestServer::start(|_| Reply::bytes(200, vec![b' '; MAX_CAPABILITY_BYTES + 1]));
         assert!(matches!(
             fetch(&huge, &fake),
             Err(CapabilityError::Unavailable(_))
         ));
+    }
+
+    #[test]
+    fn no_server_text_reaches_what_the_capability_check_says() {
+        const MARKER: &str = "FICTIONAL-SERVER-MARKER-7Q";
+        let fake = FakeSesame::new(1);
+        for status in [200, 400, 401, 403, 404, 418, 429, 500, 502, 503, 507] {
+            let body = serde_json::to_vec(&serde_json::json!({
+                "error": {"code": MARKER, "message": MARKER},
+                "payload": MARKER,
+                "signature": MARKER,
+                "keyId": MARKER,
+            }))
+            .unwrap();
+            let server = TestServer::start(move |_| Reply::bytes(status, body.clone()));
+            let error = fetch(&server, &fake).unwrap_err();
+            for hosted in [true, false] {
+                let failure =
+                    crate::sync::failure::SyncFailure::from_capability(error.clone(), hosted);
+                assert!(!format!("{failure:?}").contains(MARKER), "{status}");
+                assert!(!String::from(failure).contains(MARKER), "{status}");
+            }
+            assert!(!String::from(error).contains(MARKER), "{status}");
+        }
     }
 
     #[test]

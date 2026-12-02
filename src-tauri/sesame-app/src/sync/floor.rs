@@ -36,3 +36,17 @@ pub fn require_allowed(build_version: &str, path: &Path, can_fetch: bool) -> Res
         &DEVICE_PROTECTOR,
     )
 }
+
+pub fn check_allowed(
+    build_version: &str,
+    path: &Path,
+    can_fetch: bool,
+) -> Result<(), FloorRefusal> {
+    check_allowed_with(
+        build_version,
+        sesame_sync::DESKTOP_PLATFORM,
+        path,
+        can_fetch,
+        &DEVICE_PROTECTOR,
+    )
+}

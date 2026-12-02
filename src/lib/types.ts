@@ -97,6 +97,8 @@ export type { VaultItemSummary } from './generated/VaultItemSummary'
 export type { VaultEntrySummary } from './generated/VaultEntrySummary'
 export type { SecuritySummary } from './generated/SecuritySummary'
 export type { ServiceConnectionStatus } from './generated/ServiceConnectionStatus'
+export type { ServiceAccount } from './generated/ServiceAccount'
+export type { SyncPlanSummary } from './generated/SyncPlanSummary'
 export type { DisconnectOutcome } from './generated/DisconnectOutcome'
 export type { ServerInspection } from './generated/ServerInspection'
 // Frontend name for backend's `VaultEntrySummary`: the frontend's own name

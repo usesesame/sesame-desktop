@@ -19,6 +19,18 @@ pub fn parse_instance(body: &[u8], client_version: &str) -> Result<InstanceInfo,
     sesame_sync::server_trust::parse_instance(body, client_version, sesame_sync::DESKTOP_PLATFORM)
 }
 
+fn capability_failure(error: CapabilityError) -> ServerFailure {
+    match error {
+        CapabilityError::Unreachable => ServerFailure::Unreachable,
+        CapabilityError::CertificateUntrusted => ServerFailure::CertificateUntrusted,
+        CapabilityError::Refused { status: 429 } => ServerFailure::RateLimited {
+            retry_after_secs: sesame_sync::wire::RATE_LIMITED_DEFAULT_SECS,
+        },
+        CapabilityError::Refused { status } if status >= 500 => ServerFailure::ServerError,
+        other => ServerFailure::Invalid(String::from(other)),
+    }
+}
+
 fn invalid() -> ServerFailure {
     ServerFailure::Invalid(NOT_A_SESAME_SERVER.to_string())
 }
@@ -32,10 +44,29 @@ pub async fn fetch_instance(
         .get(address.url("/v1/instance"))
         .send()
         .await
-        .map_err(|_| ServerFailure::Unreachable)?;
+        .map_err(
+            |error| match crate::sync::failure::transport_failure(&error) {
+                sesame_sync::wire::SyncError::CertificateUntrusted => {
+                    ServerFailure::CertificateUntrusted
+                }
+                _ => ServerFailure::Unreachable,
+            },
+        )?;
     let status = response.status();
-    if status.is_server_error() || status.as_u16() == 429 {
-        return Err(ServerFailure::Unreachable);
+    if status.as_u16() == 429 {
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok());
+        return Err(ServerFailure::RateLimited {
+            retry_after_secs: sesame_sync::wire::retry_after_secs(
+                retry_after,
+                sesame_sync::wire::RATE_LIMITED_DEFAULT_SECS,
+            ),
+        });
+    }
+    if status.is_server_error() {
+        return Err(ServerFailure::ServerError);
     }
     if !status.is_success() {
         return Err(invalid());
@@ -47,7 +78,7 @@ pub async fn fetch_instance(
         .and_then(super::time::parse_http_date);
     let body = read_limited(response, MAX_INSTANCE_BYTES)
         .await
-        .ok_or_else(invalid)?;
+        .ok_or(ServerFailure::Unrecognized)?;
     Ok((parse_instance(&body, build_version)?, date))
 }
 
@@ -75,7 +106,7 @@ pub async fn inspect_server(
         CapabilityError::ClockDifference => {
             ServerFailure::ClockDifference(String::from(CapabilityError::ClockDifference))
         }
-        CapabilityError::Unavailable(message) => ServerFailure::Invalid(message),
+        other => capability_failure(other),
     })?;
     require_instance(&document, &info.instance_id)
         .map_err(|error| ServerFailure::Invalid(String::from(error)))?;
@@ -101,7 +132,7 @@ pub async fn verify_pinned_server(
                 CapabilityError::ClockDifference => {
                     ServerFailure::ClockDifference(String::from(CapabilityError::ClockDifference))
                 }
-                CapabilityError::Unavailable(message) => ServerFailure::Invalid(message),
+                other => capability_failure(other),
             })?;
     require_instance(&document, &pin.instance_id)
         .map_err(|error| ServerFailure::Invalid(String::from(error)))?;
@@ -151,6 +182,13 @@ mod tests {
         }
     }
 
+    fn outdated(result: Result<InstanceInfo, ServerFailure>) -> String {
+        match result {
+            Err(ServerFailure::ServerOutdated(message)) => message,
+            other => panic!("expected a server that needs an update, got {other:?}"),
+        }
+    }
+
     #[test]
     fn a_valid_instance_document_gives_its_key_and_fingerprint() {
         let fake = FakeSesame::new(1);
@@ -179,12 +217,16 @@ mod tests {
 
     #[test]
     fn another_api_version_is_refused_with_a_clear_message() {
-        for version in [0u64, 2, 99] {
+        for version in [2u64, 99] {
             let message = incompatible(edited(|document| {
                 document["apiVersion"] = serde_json::json!(version);
             }));
             assert!(message.contains(&format!("version {version}")), "{message}");
         }
+        let message = outdated(edited(|document| {
+            document["apiVersion"] = serde_json::json!(0u64);
+        }));
+        assert!(message.contains("version 0"), "{message}");
         assert!(matches!(
             edited(|document| document["apiVersion"] = serde_json::json!("1")),
             Err(ServerFailure::Invalid(_))
@@ -216,7 +258,7 @@ mod tests {
 
     #[test]
     fn a_server_that_supports_only_older_clients_is_refused() {
-        let message = incompatible(edited(|document| {
+        let message = outdated(edited(|document| {
             document["maximumClientVersion"] = serde_json::json!("0.2.9");
         }));
         assert_eq!(
@@ -465,6 +507,43 @@ mod tests {
     }
 
     #[test]
+    fn a_server_older_than_this_desktop_is_named_as_the_side_that_needs_the_update() {
+        let mut fake = FakeSesame::new(1);
+        fake.maximum_client_version = Some("0.1.0".into());
+        let server = TestServer::start(fake.handler());
+        assert!(matches!(
+            inspect(&server, None),
+            Err(ServerFailure::ServerOutdated(_))
+        ));
+    }
+
+    #[test]
+    fn no_server_text_reaches_what_the_server_check_says() {
+        const MARKER: &str = "FICTIONAL-SERVER-MARKER-7Q";
+        let fake = FakeSesame::new(1);
+        let pin = parse(&fake).unwrap().pin();
+        for status in [200, 400, 401, 403, 404, 418, 429, 500, 502, 503, 507] {
+            let body = serde_json::to_vec(&serde_json::json!({
+                "error": {"code": MARKER, "message": MARKER},
+                "name": MARKER,
+                "apiVersion": MARKER,
+            }))
+            .unwrap();
+            let server = TestServer::start(move |_| {
+                Reply::bytes(status, body.clone()).with_header("Retry-After", MARKER)
+            });
+            for failure in [
+                inspect(&server, None).unwrap_err(),
+                verify_pin(&server, &pin).unwrap_err(),
+            ] {
+                assert!(!failure.message().contains(MARKER), "{status}");
+                let sync = crate::sync::failure::SyncFailure::from_server(failure);
+                assert!(!String::from(sync).contains(MARKER), "{status}");
+            }
+        }
+    }
+
+    #[test]
     fn an_incompatible_server_is_reported_before_anything_else_is_fetched() {
         let mut fake = FakeSesame::new(1);
         fake.api_version = 2;
@@ -493,16 +572,29 @@ mod tests {
         let down = TestServer::start(|_| Reply::bytes(503, Vec::new()));
         assert_eq!(
             inspect(&down, None).unwrap_err(),
-            ServerFailure::Unreachable
+            ServerFailure::ServerError
+        );
+        let limited =
+            TestServer::start(|_| Reply::bytes(429, Vec::new()).with_header("Retry-After", "40"));
+        assert_eq!(
+            inspect(&limited, None).unwrap_err(),
+            ServerFailure::RateLimited {
+                retry_after_secs: 40
+            }
+        );
+        let cut = TestServer::start(|_| Reply::truncated(200, b"{\"apiVersion\":".to_vec()));
+        assert_eq!(
+            inspect(&cut, None).unwrap_err(),
+            ServerFailure::Unrecognized
+        );
+        let huge = TestServer::start(|_| Reply::bytes(200, vec![b' '; MAX_INSTANCE_BYTES + 1]));
+        assert_eq!(
+            inspect(&huge, None).unwrap_err(),
+            ServerFailure::Unrecognized
         );
         let html = TestServer::start(|_| Reply::bytes(200, b"<html>login</html>".to_vec()));
         assert!(matches!(
             inspect(&html, None),
-            Err(ServerFailure::Invalid(_))
-        ));
-        let huge = TestServer::start(|_| Reply::bytes(200, vec![b' '; MAX_INSTANCE_BYTES + 1]));
-        assert!(matches!(
-            inspect(&huge, None),
             Err(ServerFailure::Invalid(_))
         ));
     }
@@ -602,11 +694,11 @@ mod tests {
     }
 
     #[test]
-    fn a_pinned_server_that_is_down_is_unreachable_not_changed() {
+    fn a_pinned_server_that_is_down_answers_with_a_server_error_not_a_changed_key() {
         let fake = FakeSesame::new(1);
         let pin = parse(&fake).unwrap().pin();
         let down = TestServer::start(|_| Reply::bytes(502, Vec::new()));
-        assert_eq!(verify_pin(&down, &pin), Err(ServerFailure::Unreachable));
+        assert_eq!(verify_pin(&down, &pin), Err(ServerFailure::ServerError));
         let closed = ServerAddress::parse(&closed_port_base()).unwrap();
         let (client, _) = client(&down);
         assert_eq!(

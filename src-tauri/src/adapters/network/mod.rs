@@ -8,6 +8,8 @@ pub(crate) mod email_alias;
 pub(crate) mod public_updates;
 pub(crate) mod server_address;
 pub(crate) mod server_trust;
+pub(crate) mod service_account;
+pub(crate) mod support_report;
 pub(crate) mod sync;
 pub(crate) mod sync_floor;
 #[cfg(test)]

@@ -280,13 +280,24 @@ impl CliItemSummary {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CliField {
     pub name: String,
     pub hidden: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
+}
+
+impl std::fmt::Debug for CliField {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CliField")
+            .field("name", &self.name)
+            .field("hidden", &self.hidden)
+            .field("value", &self.value.as_ref().map(|_| "<withheld>"))
+            .finish()
+    }
 }
 
 impl Drop for CliField {
@@ -577,6 +588,18 @@ mod tests {
     use super::*;
 
     const REQUEST_ID: &str = "3f9a0c1e5b7d2a4c6e8f0a1b2c3d4e5f";
+
+    #[test]
+    fn a_printed_field_withholds_its_value() {
+        let field = CliField {
+            name: "password".into(),
+            hidden: false,
+            value: Some("Fictional-Master-Passw0rd!".into()),
+        };
+        let printed = format!("{field:?}");
+        assert!(!printed.contains("Fictional-Master-Passw0rd!"));
+        assert!(printed.contains("password"));
+    }
 
     fn parse(value: serde_json::Value) -> Result<(String, CliCommand), CliRejection> {
         parse_request(&serde_json::to_vec(&value).expect("encodes"))

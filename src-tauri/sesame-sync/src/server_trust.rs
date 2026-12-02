@@ -15,9 +15,14 @@ pub const SUPPORTED_API_VERSION: u64 = 1;
 pub const NOT_A_SESAME_SERVER: &str = "That address did not answer like a Sesame server.";
 pub const MAX_PIN_FIELD_BYTES: usize = 256;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServerFailure {
     Unreachable,
+    CertificateUntrusted,
+    RateLimited { retry_after_secs: u64 },
+    ServerError,
+    Unrecognized,
+    ServerOutdated(String),
     Incompatible(String),
     Invalid(String),
     KeyChanged,
@@ -32,7 +37,17 @@ impl ServerFailure {
                 "Sesame could not reach that server. Check the address and your connection."
                     .to_string()
             }
-            Self::Incompatible(message) | Self::Invalid(message) | Self::ClockDifference(message) => {
+            Self::CertificateUntrusted => crate::wire::CERTIFICATE_UNTRUSTED.to_string(),
+            Self::RateLimited { retry_after_secs } => crate::wire::SyncError::RateLimited {
+                retry_after_secs: *retry_after_secs,
+            }
+            .to_string(),
+            Self::ServerError => crate::wire::SERVER_ERROR.to_string(),
+            Self::Unrecognized => crate::wire::UNRECOGNIZED.to_string(),
+            Self::ServerOutdated(message)
+            | Self::Incompatible(message)
+            | Self::Invalid(message)
+            | Self::ClockDifference(message) => {
                 message.clone()
             }
             Self::KeyChanged => "This server now uses a different key than the one this desktop pinned. Disconnect, then pair again only if you expect the change.".to_string(),
@@ -110,10 +125,15 @@ pub fn parse_instance(
 ) -> Result<InstanceInfo, ServerFailure> {
     let document: InstanceDocument = serde_json::from_slice(body).map_err(|_| invalid())?;
     if document.api_version != SUPPORTED_API_VERSION {
-        return Err(ServerFailure::Incompatible(format!(
+        let message = format!(
             "This server uses API version {}, and this version of Sesame supports version {SUPPORTED_API_VERSION}. Update Sesame or the server.",
             document.api_version
-        )));
+        );
+        return Err(if document.api_version > SUPPORTED_API_VERSION {
+            ServerFailure::Incompatible(message)
+        } else {
+            ServerFailure::ServerOutdated(message)
+        });
     }
     let client = version::parse(client_version).ok_or_else(invalid)?;
     let minimum = version::parse(&document.minimum_client_version).ok_or_else(invalid)?;
@@ -145,7 +165,7 @@ pub fn parse_instance(
             )));
         }
         if let Some(maximum) = maximum.filter(|maximum| client > *maximum) {
-            return Err(ServerFailure::Incompatible(format!(
+            return Err(ServerFailure::ServerOutdated(format!(
                 "This server supports Sesame up to {}. Update the server, then try again.",
                 version::display(maximum)
             )));

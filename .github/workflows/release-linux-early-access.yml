@@ -55,6 +55,9 @@ jobs:
       # Public half of the account-service capability signing key, stored as a
       # repository variable. It must hold the same value the server publishes.
       SESAME_CAPABILITY_PUBLIC_KEY: ${{ vars.SESAME_CAPABILITY_PUBLIC_KEY }}
+      SESAME_UPDATE_FRESHNESS_URL: https://github.com/${{ github.repository }}/releases/download/freshness/freshness.json
+      SESAME_UPDATE_FRESHNESS_PUBLIC_KEY: ${{ vars.SESAME_UPDATE_FRESHNESS_PUBLIC_KEY }}
+      SESAME_UPDATE_FRESHNESS_KEY_ID: ${{ vars.SESAME_UPDATE_FRESHNESS_KEY_ID }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -110,6 +113,17 @@ jobs:
         run: |
           if ! [[ "${SESAME_CAPABILITY_PUBLIC_KEY:-}" =~ ^[A-Za-z0-9_-]{43}$ ]]; then
             echo "SESAME_CAPABILITY_PUBLIC_KEY is missing or not a 32-byte base64url key." >&2
+            exit 1
+          fi
+
+      - name: Require the update freshness configuration
+        run: |
+          if ! [[ "${SESAME_UPDATE_FRESHNESS_PUBLIC_KEY:-}" =~ ^[A-Za-z0-9_-]{43}$ ]]; then
+            echo "SESAME_UPDATE_FRESHNESS_PUBLIC_KEY is missing or not a 32-byte base64url key." >&2
+            exit 1
+          fi
+          if ! [[ "${SESAME_UPDATE_FRESHNESS_KEY_ID:-}" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; then
+            echo "SESAME_UPDATE_FRESHNESS_KEY_ID is missing." >&2
             exit 1
           fi
 

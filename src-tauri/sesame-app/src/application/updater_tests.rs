@@ -486,6 +486,9 @@ fn a_verified_update_becomes_an_available_status_and_no_update_becomes_unavailab
 #[test]
 fn installing_without_a_verified_update_is_refused() {
     let error = require_available_update::<()>(None).expect_err("no update");
-    assert_eq!(error, "Sesame is already up to date.");
+    assert_eq!(
+        error,
+        "The update is no longer offered. Check again in a moment."
+    );
     assert_eq!(require_available_update(Some(7)).expect("available"), 7);
 }

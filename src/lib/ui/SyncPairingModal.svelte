@@ -14,6 +14,9 @@
 
   $: minutes = Math.floor(secondsLeft / 60)
   $: seconds = String(secondsLeft % 60).padStart(2, '0')
+  let codeShown = false
+  $: if (phase === 'waiting') codeShown = true
+  $: if (phase === 'starting' || !open) codeShown = false
   $: grouped = code.length === 10 ? `${code.slice(0, 5)} ${code.slice(5)}` : code
 </script>
 
@@ -25,17 +28,24 @@
         <p class="modal-lede" role="status">{doneLabel} was added to this vault.</p>
       {:else if phase === 'waiting'}
         <p class="modal-lede">
-          On the new device, open Sesame Sync, choose Join with a code, and type this code. Keep
-          this window open until it finishes.
+          Type this code on the other computer to add it to this vault. Keep this window open until
+          it finishes.
         </p>
         <p class="pairing-code" aria-label="Pairing code">{grouped}</p>
         <p class="pairing-note" role="status">
           The code works once and expires in {minutes}:{seconds}. It is never sent to the server.
         </p>
+        <p class="pairing-steps-intro" id="pairing-steps-title">On the other computer</p>
+        <ol class="pairing-steps" aria-labelledby="pairing-steps-title">
+          <li>Install Sesame and set it up.</li>
+          <li>In Settings, under Sync, link it to the same Sesame account or server as this computer.</li>
+          <li>Choose Join with a code and type this code.</li>
+        </ol>
+        <p class="pairing-note">If the code runs out first, choose Show a new code here.</p>
       {:else if phase === 'starting'}
         <p class="modal-lede" role="status">Getting a code…</p>
       {:else}
-        <p class="modal-lede">Sesame could not start pairing.</p>
+        <p class="modal-lede">{codeShown ? 'Sesame could not confirm that a device was added with that code. Close this window and check the devices list before you show a new code.' : 'Sesame could not start pairing.'}</p>
       {/if}
       {#if error}<p class="form-error" role="alert">{error}</p>{/if}
       {#if olderKeyRefused && phase === 'idle'}
@@ -71,6 +81,33 @@
     color: var(--text);
     font-size: var(--type-2);
     line-height: 1.5;
+  }
+  .pairing-steps-intro {
+    margin: var(--space-4) 0 0;
+    color: var(--text-heading);
+    font-size: var(--type-2);
+    font-weight: var(--weight-medium);
+  }
+  .pairing-steps {
+    margin: var(--space-2) 0 var(--space-3);
+    padding: 0;
+    list-style: none;
+    counter-reset: pairing-step;
+    color: var(--text);
+    font-size: var(--type-2);
+    line-height: 1.5;
+  }
+  .pairing-steps li {
+    display: grid;
+    grid-template-columns: 1.25rem minmax(0, 1fr);
+    counter-increment: pairing-step;
+  }
+  .pairing-steps li::before {
+    content: counter(pairing-step) ".";
+    color: var(--text-muted);
+  }
+  .pairing-steps li + li {
+    margin-top: var(--space-1);
   }
   .pairing-note {
     margin: 0;
