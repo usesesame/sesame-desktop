@@ -140,8 +140,12 @@ impl VaultLoader {
         if bytes.len() as u64 > MAX_VAULT_FILE_BYTES {
             return Err(LoadFailure::SizeLimit);
         }
-        let file = serde_json::from_slice(bytes).map_err(|_| LoadFailure::InvalidStructure)?;
+        let mut file: VaultFile =
+            serde_json::from_slice(bytes).map_err(|_| LoadFailure::InvalidStructure)?;
         Self::validate(&file)?;
+        file.hello_wrap = file
+            .hello_wrap
+            .filter(|wrap| crate::windows_hello::is_sesame_key_name(&wrap.key_name));
         Ok(file)
     }
 

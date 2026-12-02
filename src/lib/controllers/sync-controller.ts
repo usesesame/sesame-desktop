@@ -31,7 +31,7 @@ export interface SyncControllerState {
   allowOlderKeys: boolean
   olderKeyRefused: boolean
   pairingSecondsLeft: number
-  pairingPhase: 'idle' | 'starting' | 'waiting' | 'done'
+  pairingPhase: 'idle' | 'password' | 'starting' | 'waiting' | 'done'
   pairingDone: string
   conflictDetailsLoaded: boolean
   conflictDetailsError: string
@@ -662,10 +662,22 @@ export function createSyncController() {
         fail(error)
       }
     },
-    async openPairing() {
-      store.patch({ pairingOpen: true, error: '', olderKeyRefused: false, pairingDone: '', pairingPhase: 'starting', pairingCode: '' })
+    openPairing() {
+      store.patch({ pairingOpen: true, error: '', olderKeyRefused: false, pairingDone: '', pairingPhase: 'password', pairingCode: '' })
+    },
+    askPairingPassword() {
+      store.patch({ pairingPhase: 'password', pairingCode: '', pairingDone: '', error: '' })
+    },
+    async startPairing(masterPassword: string) {
+      store.patch({ error: '', olderKeyRefused: false, pairingDone: '', pairingPhase: 'starting', pairingCode: '' })
+      let shown: { code: string; expiresInSeconds: number }
       try {
-        const shown = await invoke<{ code: string; expiresInSeconds: number }>('sync_pairing_code')
+        shown = await invoke<{ code: string; expiresInSeconds: number }>('sync_pairing_code', { masterPassword })
+      } catch (error) {
+        store.patch({ pairingPhase: 'password', pairingCode: '', error: syncErrorText(error, 'Sesame could not start pairing.') })
+        return
+      }
+      try {
         const deadline = Date.now() + shown.expiresInSeconds * 1000
         store.patch({
           pairingCode: shown.code,

@@ -249,6 +249,17 @@ impl NativePrompt {
         }
     }
 
+    pub fn for_device_pairing(label: &str) -> Self {
+        Self::new(
+            "Add a device to Sync",
+            format!(
+                "Add {} to this synced vault? It gets the vault key and can open every item. Add it only if you typed this code on it yourself.",
+                prompt_text(label)
+            ),
+            "Add device",
+        )
+    }
+
     pub fn for_request(event: &ApprovalEvent, selected: Option<&str>) -> Option<Self> {
         match event {
             ApprovalEvent::Fill(event) => {

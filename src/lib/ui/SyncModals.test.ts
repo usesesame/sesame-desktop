@@ -107,7 +107,7 @@ test('joining shows the wait and the error and cannot be submitted twice', () =>
 })
 
 test('the pairing code is grouped, counts down and says it never reaches the server', () => {
-  render(SyncPairingModal, { open: true, code: 'ABCDEFGHJK', phase: 'waiting', secondsLeft: 125, onClose: vi.fn(), onRetry: vi.fn() })
+  render(SyncPairingModal, { open: true, code: 'ABCDEFGHJK', phase: 'waiting', secondsLeft: 125, onClose: vi.fn(), onRetry: vi.fn(), onStart: vi.fn() })
   expect(screen.getByLabelText('Pairing code').textContent).toBe('ABCDE FGHJK')
   expect(document.body.textContent).toMatch(/expires in 2:05/)
   expect(document.body.textContent).toMatch(/never sent to the server/)
@@ -115,7 +115,7 @@ test('the pairing code is grouped, counts down and says it never reaches the ser
 
 test('a finished pairing names the device and offers Done', async () => {
   const onClose = vi.fn()
-  render(SyncPairingModal, { open: true, phase: 'done', doneLabel: 'Fictional phone', onClose, onRetry: vi.fn() })
+  render(SyncPairingModal, { open: true, phase: 'done', doneLabel: 'Fictional phone', onClose, onRetry: vi.fn(), onStart: vi.fn() })
   expect(screen.getByRole('status').textContent).toMatch(/Fictional phone was added to this vault/)
   await fireEvent.click(screen.getByRole('button', { name: 'Done' }))
   expect(onClose).toHaveBeenCalled()
@@ -123,7 +123,7 @@ test('a finished pairing names the device and offers Done', async () => {
 
 test('a failed pairing offers a new code and shows no old one', async () => {
   const onRetry = vi.fn()
-  render(SyncPairingModal, { open: true, phase: 'idle', error: 'Pairing was cancelled.', onClose: vi.fn(), onRetry })
+  render(SyncPairingModal, { open: true, phase: 'idle', error: 'Pairing was cancelled.', onClose: vi.fn(), onRetry, onStart: vi.fn() })
   expect(screen.queryByLabelText('Pairing code')).toBeNull()
   await fireEvent.click(screen.getByRole('button', { name: 'Show a new code' }))
   expect(onRetry).toHaveBeenCalled()
@@ -247,7 +247,7 @@ test('an expired code says so and what to do, without blaming the connection', (
 })
 
 test('the pairing code stays first and the steps for the other computer follow it', () => {
-  render(SyncPairingModal, { open: true, code: 'ABCDEFGHJK', phase: 'waiting', secondsLeft: 600, onClose: vi.fn(), onRetry: vi.fn() })
+  render(SyncPairingModal, { open: true, code: 'ABCDEFGHJK', phase: 'waiting', secondsLeft: 600, onClose: vi.fn(), onRetry: vi.fn(), onStart: vi.fn() })
   const code = screen.getByLabelText('Pairing code')
   const steps = screen.getByRole('list', { name: 'On the other computer' })
   expect(code.compareDocumentPosition(steps) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
@@ -261,8 +261,8 @@ test('the pairing code stays first and the steps for the other computer follow i
 })
 
 test('a code that ran out says Sesame could not confirm a device was added, not that pairing could not start', async () => {
-  const view = render(SyncPairingModal, { open: true, code: 'ABCDEFGHJK', phase: 'waiting', secondsLeft: 3, onClose: vi.fn(), onRetry: vi.fn() })
-  await view.rerender({ open: true, code: '', phase: 'idle', secondsLeft: 0, error: 'No device entered the code in time.', onClose: vi.fn(), onRetry: vi.fn() })
+  const view = render(SyncPairingModal, { open: true, code: 'ABCDEFGHJK', phase: 'waiting', secondsLeft: 3, onClose: vi.fn(), onRetry: vi.fn(), onStart: vi.fn() })
+  await view.rerender({ open: true, code: '', phase: 'idle', secondsLeft: 0, error: 'No device entered the code in time.', onClose: vi.fn(), onRetry: vi.fn(), onStart: vi.fn() })
   expect(screen.queryByText('Sesame could not start pairing.')).toBeNull()
   expect(screen.getByText('Sesame could not confirm that a device was added with that code. Close this window and check the devices list before you show a new code.')).toBeTruthy()
   expect(screen.queryByText('No device was added with that code.')).toBeNull()

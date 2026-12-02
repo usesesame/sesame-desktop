@@ -8,14 +8,17 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use serde_json::{json, Value};
 
+use crate::application::browser_fill_broker::NativePrompt;
 use crate::application::sync::SyncStore;
 use crate::application::sync_join::{
     check_join_available, complete_join, finish_join_transaction, join_preflight_in_state,
     join_with_code_in_state, prepare_join, JoinRequest, PreparedJoin,
 };
 use crate::application::sync_pairing::{
-    approve_in_state, deliver_key_package, newcomer_matches_offer, refuse_classical_downgrade,
-    reset_cancellation, set_cancelled, ApproveRequest, CLASSICAL_KEY_REFUSAL,
+    approval_still_wanted, approve_in_state, cancel_pairing, current_attempt, deliver_key_package,
+    newcomer_matches_offer, pairing_code_in_state, refuse_classical_downgrade, reset_cancellation,
+    set_cancelled, take_shown_code, ApproveRequest, CLASSICAL_KEY_REFUSAL, DEVICE_NOT_ADDED,
+    SEVERAL_OFFERS,
 };
 use crate::application::tests::FakeEffects;
 use crate::network::test_server::{Recorded, Reply, TestServer};
@@ -37,6 +40,10 @@ const PASSWORD: &str = "fictional master password";
 const WRONG_PASSWORD: &str = "fictional wrong password";
 
 async fn no_wait() {}
+
+async fn approve_without_asking(_: NativePrompt) -> bool {
+    true
+}
 
 fn vault_id_of_test_vault(vault: &TestVault) -> String {
     let session = vault.state.session.lock().expect("session lock");
@@ -139,6 +146,17 @@ impl Approver {
 
     fn store(&self) -> SyncStore {
         self.scratch.store()
+    }
+
+    fn session(&self) -> u64 {
+        self.vault
+            .state
+            .session
+            .lock()
+            .expect("session lock")
+            .as_ref()
+            .expect("unlocked")
+            .opened_in_lock_generation()
     }
 
     fn client(&self, server: &TestServer) -> SyncClient {
@@ -603,10 +621,13 @@ fn a_cancelled_pairing_stops_the_approve_loop_before_it_asks_for_devices() {
         &approver.identity,
         ApproveRequest {
             code: "ABCDEFGHJK",
+            session: approver.session(),
+            attempt: current_attempt(),
             started: Instant::now(),
             allow_classical: false,
         },
         pause,
+        approve_without_asking,
     ));
     reset_cancellation();
 
@@ -850,10 +871,13 @@ fn a_busy_or_unreachable_service_keeps_the_approver_waiting_for_the_new_device()
         &approver.identity,
         ApproveRequest {
             code: "ABCDEFGHJK",
+            session: approver.session(),
+            attempt: current_attempt(),
             started: Instant::now(),
             allow_classical: false,
         },
         pause,
+        approve_without_asking,
     ));
 
     assert_eq!(refusal(result), "This device is not approved to sync.");
@@ -901,10 +925,13 @@ fn an_offer_whose_newcomer_does_not_match_is_refused_without_adding_a_device() {
             &approver.identity,
             ApproveRequest {
                 code: "ABCDEFGHJK",
+                session: approver.session(),
+                attempt: current_attempt(),
                 started: Instant::now(),
                 allow_classical: false,
             },
             no_wait,
+            approve_without_asking,
         ))),
         "The device and the service disagree about the new device's keys. Pairing stopped."
     );
@@ -951,10 +978,13 @@ fn a_classical_newcomer_is_refused_for_a_hybrid_vault_unless_the_person_allows_i
             &approver.identity,
             ApproveRequest {
                 code: "ABCDEFGHJK",
+                session: approver.session(),
+                attempt: current_attempt(),
                 started: Instant::now(),
                 allow_classical: false,
             },
             no_wait,
+            approve_without_asking,
         ))),
         CLASSICAL_KEY_REFUSAL
     );
@@ -970,10 +1000,13 @@ fn a_classical_newcomer_is_refused_for_a_hybrid_vault_unless_the_person_allows_i
         &approver.identity,
         ApproveRequest {
             code: "ABCDEFGHJK",
+            session: approver.session(),
+            attempt: current_attempt(),
             started: Instant::now(),
             allow_classical: true,
         },
         no_wait,
+        approve_without_asking,
     )));
     assert_ne!(allowed, CLASSICAL_KEY_REFUSAL);
     assert!(server
@@ -1212,4 +1245,476 @@ fn a_new_device_is_recorded_only_once_the_service_takes_its_key() {
         assert_eq!(result.is_ok(), status == 200, "{status}");
         assert_eq!(paired_entries(&vault), recorded, "{status}");
     }
+}
+
+const PAIRING_CODE: &str = "ABCDEFGHJK";
+
+struct NewcomerServer {
+    server: TestServer,
+    newcomer: DeviceIdentity,
+}
+
+fn newcomer_server(approver: &Approver, label: &str) -> NewcomerServer {
+    let newcomer = DeviceIdentity::generate().expect("newcomer");
+    let (signing_key, package_key, ad) = newcomer_offer(&newcomer, label);
+    let offer = Offer::begin(PAIRING_CODE, &ad).expect("offer");
+    let offered = PairingRecord {
+        device_id: newcomer.device_id.clone(),
+        signing_key,
+        package_key,
+        state: "offered".to_string(),
+        offer: URL_SAFE_NO_PAD.encode(&offer.message),
+        confirm: None,
+    };
+    let answer_path = format!("/v1/sync/pairings/{}/answer", newcomer.device_id);
+    let pending_offer = std::sync::Mutex::new(Some(offer));
+    let confirmation = std::sync::Mutex::new(None::<String>);
+    let state = vault_state_json(&approver.state.vault_id, 1, 1, 1);
+    let header = approver.header.clone();
+    let server = TestServer::start(move |request: &Recorded| match request.path.as_str() {
+        "/v1/sync/checkpoints" => Reply::json(404, &json!({"error":{"code":"sync_not_found"}})),
+        "/v1/sync/state" => Reply::json(200, &state),
+        path if path.starts_with("/v1/sync/device-list") => {
+            Reply::json(200, &json!({"entries": []}))
+        }
+        path if path.starts_with("/v1/sync/headers") => {
+            Reply::json(200, &json!({"headers": [header.clone()]}))
+        }
+        "/v1/sync/devices" if request.method == "GET" => {
+            let mut pairing = offered.clone();
+            pairing.confirm = confirmation.lock().expect("confirmation").clone();
+            Reply::json(200, &json!({"pairings": [pairing_json(&pairing)]}))
+        }
+        "/v1/sync/devices" => Reply::json(200, &json!({})),
+        path if path == answer_path => {
+            let body: Value = serde_json::from_slice(&request.body).expect("answer body");
+            let answer = URL_SAFE_NO_PAD
+                .decode(body["message"].as_str().expect("answer message"))
+                .expect("answer bytes");
+            let completed = pending_offer
+                .lock()
+                .expect("offer")
+                .take()
+                .expect("one answer")
+                .finish(&answer)
+                .expect("finished exchange");
+            *confirmation.lock().expect("confirmation") =
+                Some(URL_SAFE_NO_PAD.encode(completed.confirmation));
+            Reply::bytes(204, Vec::new())
+        }
+        path if path.starts_with("/v1/sync/pairings/") => Reply::bytes(204, Vec::new()),
+        other => panic!("unexpected route {other}"),
+    });
+    NewcomerServer { server, newcomer }
+}
+
+fn delivered_a_key(server: &TestServer) -> bool {
+    server
+        .requests()
+        .iter()
+        .any(|request| request.method == "POST" && request.path == "/v1/sync/devices")
+}
+
+fn cancelled_on_the_service(server: &TestServer, newcomer: &DeviceIdentity) -> bool {
+    let path = format!("/v1/sync/pairings/{}", newcomer.device_id);
+    server.paths().iter().any(|seen| seen.as_str() == path)
+}
+
+fn approve_with<C, CF>(
+    approver: &Approver,
+    server: &TestServer,
+    confirm: C,
+) -> Result<String, String>
+where
+    C: FnOnce(NativePrompt) -> CF,
+    CF: std::future::Future<Output = bool>,
+{
+    let store = approver.store();
+    let client = approver.client(server);
+    reset_cancellation();
+    let result = block_on(approve_in_state(
+        &approver.vault.state,
+        &store,
+        &client,
+        &approver.identity,
+        ApproveRequest {
+            code: PAIRING_CODE,
+            session: approver.session(),
+            attempt: current_attempt(),
+            started: Instant::now(),
+            allow_classical: false,
+        },
+        no_wait,
+        confirm,
+    ));
+    reset_cancellation();
+    result.map(|approved| approved.label)
+}
+
+#[test]
+fn a_pairing_code_needs_the_master_password_and_a_wrong_one_clears_the_last_code() {
+    let _pairing = pairing_state_guard();
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+
+    let shown = pairing_code_in_state(&vault.state, PASSWORD).expect("a code");
+    assert_eq!(*take_shown_code().expect("shown").code, shown.code);
+
+    for wrong in [WRONG_PASSWORD, ""] {
+        pairing_code_in_state(&vault.state, PASSWORD).expect("a code");
+        assert_eq!(
+            refusal(pairing_code_in_state(&vault.state, wrong)),
+            "That master password is not correct."
+        );
+        assert_eq!(
+            take_shown_code().err(),
+            Some("Show a pairing code on this device first.".to_string()),
+            "{wrong:?}"
+        );
+    }
+}
+
+#[test]
+fn a_locked_vault_gets_no_pairing_code() {
+    let _pairing = pairing_state_guard();
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    vault.state.lock_for_lifecycle().expect("locked");
+
+    assert_eq!(
+        refusal(pairing_code_in_state(&vault.state, PASSWORD)),
+        "Unlock Sesame before adding a device."
+    );
+    assert!(take_shown_code().is_err());
+}
+
+#[test]
+fn a_code_shown_before_a_lock_cannot_approve_after_the_next_unlock() {
+    let _pairing = pairing_state_guard();
+    let approver = Approver::new();
+    pairing_code_in_state(&approver.vault.state, PASSWORD).expect("a code");
+    let shown = take_shown_code().expect("shown");
+    approver.vault.state.lock_for_lifecycle().expect("locked");
+    approver.vault.reopen();
+    let server = TestServer::start(|request: &Recorded| {
+        panic!("a stale code must not reach the service: {}", request.path)
+    });
+    let store = approver.store();
+    let client = approver.client(&server);
+
+    let result = block_on(approve_in_state(
+        &approver.vault.state,
+        &store,
+        &client,
+        &approver.identity,
+        ApproveRequest {
+            code: &shown.code,
+            session: shown.session,
+            attempt: shown.attempt,
+            started: Instant::now(),
+            allow_classical: false,
+        },
+        no_wait,
+        approve_without_asking,
+    ));
+
+    assert_eq!(
+        refusal(result),
+        "Sesame was locked after this code was shown. Show a new code."
+    );
+    cancel_pairing().expect("cleared");
+    reset_cancellation();
+}
+
+#[test]
+fn a_declined_dialog_seals_nothing_and_cancels_the_pairing() {
+    let _pairing = pairing_state_guard();
+    let approver = Approver::new();
+    let NewcomerServer { server, newcomer } =
+        newcomer_server(&approver, "Fictional\u{7}tablet\u{200b}");
+    let shown = std::sync::Mutex::new(None);
+
+    let result = approve_with(&approver, &server, |prompt| {
+        *shown.lock().expect("prompt") = Some(prompt);
+        std::future::ready(false)
+    });
+
+    assert_eq!(refusal(result), DEVICE_NOT_ADDED);
+    assert!(!delivered_a_key(&server));
+    assert!(cancelled_on_the_service(&server, &newcomer));
+    let prompt = shown
+        .lock()
+        .expect("prompt")
+        .take()
+        .expect("the dialog was shown");
+    assert_eq!(prompt.title, "Add a device to Sync");
+    assert_eq!(prompt.action, "Add device");
+    assert!(
+        prompt.message.starts_with("Add Fictional tablet "),
+        "{}",
+        prompt.message
+    );
+    assert!(!prompt.message.contains('\u{7}') && !prompt.message.contains('\u{200b}'));
+    assert_eq!(paired_entries(&approver.vault), 0);
+    assert_eq!(
+        approver
+            .store()
+            .load_state()
+            .expect("state")
+            .map(|state| state.entries.len()),
+        Some(1)
+    );
+}
+
+#[test]
+fn an_approved_dialog_adds_the_device() {
+    let _pairing = pairing_state_guard();
+    let approver = Approver::new();
+    let NewcomerServer { server, .. } = newcomer_server(&approver, "Fictional tablet");
+
+    let label = approve_with(&approver, &server, |_| std::future::ready(true))
+        .expect("the device is added");
+
+    assert_eq!(label, "Fictional tablet");
+    assert!(delivered_a_key(&server));
+    assert_eq!(paired_entries(&approver.vault), 1);
+}
+
+#[test]
+fn a_lock_while_the_dialog_is_open_seals_nothing() {
+    let _pairing = pairing_state_guard();
+    let approver = Approver::new();
+    let NewcomerServer { server, .. } = newcomer_server(&approver, "Fictional tablet");
+
+    let result = approve_with(&approver, &server, |_| {
+        approver.vault.state.lock_for_lifecycle().expect("locked");
+        std::future::ready(true)
+    });
+
+    assert_eq!(refusal(result), "Unlock Sesame before adding a device.");
+    assert!(!delivered_a_key(&server));
+}
+
+#[test]
+fn a_new_unlock_while_the_dialog_is_open_seals_nothing() {
+    let _pairing = pairing_state_guard();
+    let approver = Approver::new();
+    let NewcomerServer { server, .. } = newcomer_server(&approver, "Fictional tablet");
+
+    let result = approve_with(&approver, &server, |_| {
+        approver.vault.state.lock_for_lifecycle().expect("locked");
+        approver.vault.reopen();
+        std::future::ready(true)
+    });
+
+    assert_eq!(
+        refusal(result),
+        "Sesame was locked after this code was shown. Show a new code."
+    );
+    assert!(!delivered_a_key(&server));
+}
+
+#[test]
+fn a_pairing_cancelled_while_the_dialog_is_open_seals_nothing() {
+    let _pairing = pairing_state_guard();
+    let approver = Approver::new();
+    let NewcomerServer { server, .. } = newcomer_server(&approver, "Fictional tablet");
+
+    let result = approve_with(&approver, &server, |_| {
+        set_cancelled();
+        std::future::ready(true)
+    });
+
+    assert_eq!(refusal(result), "Pairing was cancelled.");
+    assert!(!delivered_a_key(&server));
+}
+
+#[test]
+fn a_pairing_code_can_start_only_one_approval() {
+    let _pairing = pairing_state_guard();
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    pairing_code_in_state(&vault.state, PASSWORD).expect("a code");
+
+    assert!(take_shown_code().is_ok());
+    assert_eq!(
+        take_shown_code().err(),
+        Some("Show a pairing code on this device first.".to_string())
+    );
+}
+
+#[test]
+fn a_new_code_or_a_cancel_ends_the_approval_that_used_the_old_code() {
+    let _pairing = pairing_state_guard();
+    let approver = Approver::new();
+    let server = TestServer::start(|request: &Recorded| {
+        panic!(
+            "an ended approval must not reach the service: {}",
+            request.path
+        )
+    });
+    let store = approver.store();
+    let client = approver.client(&server);
+    for end in ["new code", "cancel"] {
+        pairing_code_in_state(&approver.vault.state, PASSWORD).expect("a code");
+        let old = take_shown_code().expect("shown");
+        if end == "new code" {
+            pairing_code_in_state(&approver.vault.state, PASSWORD).expect("a newer code");
+        } else {
+            cancel_pairing().expect("cancelled");
+        }
+        reset_cancellation();
+
+        let result = block_on(approve_in_state(
+            &approver.vault.state,
+            &store,
+            &client,
+            &approver.identity,
+            ApproveRequest {
+                code: &old.code,
+                session: old.session,
+                attempt: old.attempt,
+                started: Instant::now(),
+                allow_classical: false,
+            },
+            no_wait,
+            approve_without_asking,
+        ));
+
+        assert_eq!(refusal(result), "Pairing was cancelled.", "{end}");
+    }
+    cancel_pairing().expect("cleared");
+    reset_cancellation();
+}
+
+#[test]
+fn the_dialog_stops_waiting_once_the_vault_locks_or_the_attempt_ends() {
+    let _pairing = pairing_state_guard();
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    pairing_code_in_state(&vault.state, PASSWORD).expect("a code");
+    let shown = take_shown_code().expect("shown");
+    assert!(approval_still_wanted(
+        &vault.state,
+        shown.session,
+        shown.attempt
+    ));
+
+    pairing_code_in_state(&vault.state, PASSWORD).expect("a newer code");
+    assert!(!approval_still_wanted(
+        &vault.state,
+        shown.session,
+        shown.attempt
+    ));
+
+    let newer = take_shown_code().expect("shown");
+    assert!(approval_still_wanted(
+        &vault.state,
+        newer.session,
+        newer.attempt
+    ));
+    cancel_pairing().expect("cancelled");
+    assert!(!approval_still_wanted(
+        &vault.state,
+        newer.session,
+        newer.attempt
+    ));
+    reset_cancellation();
+
+    pairing_code_in_state(&vault.state, PASSWORD).expect("a code");
+    let last = take_shown_code().expect("shown");
+    vault.state.lock_for_lifecycle().expect("locked");
+    assert!(!approval_still_wanted(
+        &vault.state,
+        last.session,
+        last.attempt
+    ));
+    vault.reopen();
+    assert!(!approval_still_wanted(
+        &vault.state,
+        last.session,
+        last.attempt
+    ));
+}
+
+#[test]
+fn two_devices_offering_at_once_are_both_refused() {
+    let _pairing = pairing_state_guard();
+    let approver = Approver::new();
+    let offers: Vec<(DeviceIdentity, Value)> = ["Fictional tablet", "Fictional phone"]
+        .into_iter()
+        .map(|label| {
+            let newcomer = DeviceIdentity::generate().expect("newcomer");
+            let (signing_key, package_key, ad) = newcomer_offer(&newcomer, label);
+            let offer = Offer::begin(PAIRING_CODE, &ad).expect("offer");
+            let record = PairingRecord {
+                device_id: newcomer.device_id.clone(),
+                signing_key,
+                package_key,
+                state: "offered".to_string(),
+                offer: URL_SAFE_NO_PAD.encode(&offer.message),
+                confirm: None,
+            };
+            (newcomer, pairing_json(&record))
+        })
+        .collect();
+    let server = approver.server(offers.iter().map(|(_, json)| json.clone()).collect());
+
+    let result = approve_with(&approver, &server, |_| std::future::ready(true));
+
+    assert_eq!(refusal(result), SEVERAL_OFFERS);
+    assert!(!delivered_a_key(&server));
+    for (newcomer, _) in &offers {
+        assert!(cancelled_on_the_service(&server, newcomer));
+    }
+}
+
+#[test]
+fn a_cancel_during_the_password_check_shows_no_code() {
+    let _pairing = pairing_state_guard();
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    *vault.state.test_pause.lock().expect("pause") = Some(std::sync::Arc::new(|_, point| {
+        if point == "pairing-code-checked" {
+            cancel_pairing().expect("cancelled");
+        }
+    }));
+
+    let result = pairing_code_in_state(&vault.state, PASSWORD);
+    *vault.state.test_pause.lock().expect("pause") = None;
+
+    assert_eq!(refusal(result), "Pairing was cancelled.");
+    assert!(take_shown_code().is_err());
+    reset_cancellation();
+    assert!(pairing_code_in_state(&vault.state, PASSWORD).is_ok());
+    cancel_pairing().expect("cleared");
+    reset_cancellation();
+}
+
+#[test]
+fn joining_while_a_payment_is_due_names_the_payment_and_not_downloads() {
+    let _pairing = pairing_state_guard();
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let effects = FakeEffects::new(PathBuf::new());
+    let server = TestServer::start(|request: &Recorded| match request.path.as_str() {
+        "/v1/sync/state" => Reply::json(403, &json!({"error":{"code":"sync_forbidden"}})),
+        "/v1/sync/pairings" => Reply::json(402, &json!({"error":{"code":"sync_payment_due"}})),
+        other => panic!("unexpected route {other}"),
+    });
+    let client = SyncClient::hosted_for_tests(&server.base(), "fictional-token", "unused");
+    reset_cancellation();
+    let result = block_on(join_with_code_in_state(
+        &vault.state,
+        &store,
+        &effects,
+        &client,
+        JoinRequest {
+            code: "ABCDEFGHJK",
+            label: "Fictional tablet",
+            master_password: PASSWORD,
+            pending: None,
+        },
+        || std::future::ready(()),
+    ));
+    let error = refusal(result);
+    assert_eq!(error, sesame_sync::wire::PAYMENT_DUE_JOIN);
+    assert!(!error.contains("download"));
+    assert!(error.contains("Sync plan page"));
 }

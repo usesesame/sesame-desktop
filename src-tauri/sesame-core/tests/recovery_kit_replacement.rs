@@ -122,7 +122,7 @@ fn vault_key_from_pin_wrap(wrap: &PinWrap) -> [u8; 32] {
 
 fn fictional_hello_wrap() -> HelloWrap {
     HelloWrap {
-        key_name: "sesame-vault-hello-fictional".to_string(),
+        key_name: "sesame-vault-hello-fictional-key_01".to_string(),
         ciphertext: "ZmljdGlvbmFsIGhlbGxvIGNpcGhlcnRleHQ".to_string(),
     }
 }

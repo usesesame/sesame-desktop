@@ -1,5 +1,5 @@
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -8,6 +8,7 @@ use base64::Engine;
 use serde::Serialize;
 use zeroize::Zeroize;
 
+use crate::application::browser_fill_broker::NativePrompt;
 use crate::application::sync::{
     confirm_master_password, master_password_proof, present, present_proof, refresh, vault_id_of,
     SyncStore,
@@ -53,10 +54,27 @@ where
 struct ShownCode {
     code: String,
     shown_at: Instant,
+    session: u64,
+    attempt: u64,
 }
+
+pub struct ShownPairing {
+    pub code: zeroize::Zeroizing<String>,
+    pub session: u64,
+    pub attempt: u64,
+}
+
+const ADD_DEVICE_LOCKED: &str = "Unlock Sesame before adding a device.";
+const RELOCKED_SINCE_CODE: &str = "Sesame was locked after this code was shown. Show a new code.";
+pub const DEVICE_NOT_ADDED: &str = "The new device was not added.";
 
 static SHOWN: Mutex<Option<ShownCode>> = Mutex::new(None);
 static CANCELLED: AtomicBool = AtomicBool::new(false);
+static ATTEMPT: AtomicU64 = AtomicU64::new(0);
+
+const PAIRING_CANCELLED: &str = "Pairing was cancelled.";
+pub const SEVERAL_OFFERS: &str =
+    "More than one device is trying to join. Show a new code and try again on one device.";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -65,17 +83,49 @@ pub struct PairingCodeView {
     pub expires_in_seconds: u64,
 }
 
-pub fn take_shown_code() -> Result<String, String> {
-    let guard = SHOWN
+pub fn take_shown_code() -> Result<ShownPairing, String> {
+    let mut guard = SHOWN
         .lock()
         .map_err(|_| "Sesame could not read the pairing code.".to_string())?;
-    let shown = guard
-        .as_ref()
+    let mut shown = guard
+        .take()
         .ok_or("Show a pairing code on this device first.")?;
+    let code = zeroize::Zeroizing::new(std::mem::take(&mut shown.code));
     if shown.shown_at.elapsed() >= PAIRING_WINDOW {
         return Err("That pairing code expired. Show a new one.".into());
     }
-    Ok(shown.code.clone())
+    Ok(ShownPairing {
+        code,
+        session: shown.session,
+        attempt: shown.attempt,
+    })
+}
+
+pub fn current_attempt() -> u64 {
+    ATTEMPT.load(Ordering::SeqCst)
+}
+
+fn still_current(attempt: u64) -> Result<(), String> {
+    cancelled()?;
+    if ATTEMPT.load(Ordering::SeqCst) != attempt {
+        return Err(PAIRING_CANCELLED.into());
+    }
+    Ok(())
+}
+
+pub fn approval_still_wanted(state: &VaultState, session: u64, attempt: u64) -> bool {
+    still_current(attempt).is_ok() && unlocked_session_of(state).is_ok_and(|now| now == session)
+}
+
+fn unlocked_session_of(state: &VaultState) -> Result<u64, String> {
+    let session = state
+        .session
+        .lock()
+        .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
+    session
+        .as_ref()
+        .map(|unlocked| unlocked.opened_in_lock_generation())
+        .ok_or_else(|| ADD_DEVICE_LOCKED.to_string())
 }
 
 pub fn clear_shown_code() {
@@ -88,7 +138,7 @@ pub fn clear_shown_code() {
 
 pub fn cancelled() -> Result<(), String> {
     if CANCELLED.load(Ordering::SeqCst) {
-        return Err("Pairing was cancelled.".into());
+        return Err(PAIRING_CANCELLED.into());
     }
     Ok(())
 }
@@ -102,15 +152,40 @@ pub fn set_cancelled() {
     CANCELLED.store(true, Ordering::SeqCst);
 }
 
-pub fn pairing_code() -> Result<PairingCodeView, String> {
+pub fn pairing_code_in_state(
+    state: &VaultState,
+    master_password: &str,
+) -> Result<PairingCodeView, String> {
+    clear_shown_code();
+    let before = ATTEMPT.load(Ordering::SeqCst);
+    let proof = master_password_proof(state, master_password, ADD_DEVICE_LOCKED)?;
+    let session = {
+        let guard = state
+            .session
+            .lock()
+            .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
+        let unlocked = guard.as_ref().ok_or(ADD_DEVICE_LOCKED)?;
+        confirm_master_password(unlocked, &proof)?;
+        unlocked.opened_in_lock_generation()
+    };
+    state.pause_for_test("pairing-code-checked");
     let code = crate::sync::pake::generate_code()?;
-    reset_cancellation();
     let mut guard = SHOWN
         .lock()
         .map_err(|_| "Sesame could not prepare a pairing code.".to_string())?;
+    let attempt = before + 1;
+    if ATTEMPT
+        .compare_exchange(before, attempt, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err(PAIRING_CANCELLED.into());
+    }
+    reset_cancellation();
     *guard = Some(ShownCode {
         code: code.clone(),
         shown_at: Instant::now(),
+        session,
+        attempt,
     });
     Ok(PairingCodeView {
         code,
@@ -120,6 +195,7 @@ pub fn pairing_code() -> Result<PairingCodeView, String> {
 
 pub fn cancel_pairing() -> Result<(), String> {
     CANCELLED.store(true, Ordering::SeqCst);
+    ATTEMPT.fetch_add(1, Ordering::SeqCst);
     clear_shown_code();
     Ok(())
 }
@@ -183,6 +259,8 @@ pub struct ApprovedDeviceView {
 
 pub struct ApproveRequest<'a> {
     pub code: &'a str,
+    pub session: u64,
+    pub attempt: u64,
     pub started: Instant,
     pub allow_classical: bool,
 }
@@ -213,23 +291,32 @@ pub(super) async fn deliver_key_package(
     Ok(())
 }
 
-pub async fn approve_in_state<P, F>(
+pub async fn approve_in_state<P, F, C, CF>(
     vault: &VaultState,
     store: &SyncStore,
     client: &SyncClient,
     identity: &DeviceIdentity,
     request: ApproveRequest<'_>,
     pause: P,
+    confirm: C,
 ) -> Result<ApprovedDeviceView, String>
 where
     P: Fn() -> F,
     F: Future<Output = ()>,
+    C: FnOnce(NativePrompt) -> CF,
+    CF: Future<Output = bool>,
 {
     let ApproveRequest {
         code,
+        session,
+        attempt,
         started,
         allow_classical,
     } = request;
+    still_current(attempt)?;
+    if unlocked_session_of(vault)? != session {
+        return Err(RELOCKED_SINCE_CODE.into());
+    }
     store.require_no_pending_key_change()?;
     let local = store
         .load_state()?
@@ -252,7 +339,7 @@ where
     }
 
     let offered = loop {
-        cancelled()?;
+        still_current(attempt)?;
         if started.elapsed() >= PAIRING_WINDOW {
             return Err("No device entered the code in time.".into());
         }
@@ -263,11 +350,18 @@ where
                 continue;
             }
         };
-        if let Some(found) = view
+        let mut offers: Vec<PairingRecord> = view
             .pairings
             .into_iter()
-            .find(|pairing| pairing.state == "offered")
-        {
+            .filter(|pairing| pairing.state == "offered")
+            .collect();
+        if offers.len() > 1 {
+            for extra in &offers {
+                let _ = client.cancel_pairing(identity, &extra.device_id).await;
+            }
+            return Err(SEVERAL_OFFERS.into());
+        }
+        if let Some(found) = offers.pop() {
             break found;
         }
         pause().await;
@@ -310,7 +404,7 @@ where
         .map_err(present)?;
 
     let confirmation = loop {
-        cancelled()?;
+        still_current(attempt)?;
         if started.elapsed() >= PAIRING_WINDOW {
             return Err("The new device did not finish in time.".into());
         }
@@ -347,14 +441,20 @@ where
     let recipient = URL_SAFE_NO_PAD
         .decode(&offered.package_key)
         .map_err(|_| "The new device offered a key Sesame cannot use.".to_string())?;
+    if !confirm(NativePrompt::for_device_pairing(&newcomer.label)).await {
+        let _ = client.cancel_pairing(identity, &offered.device_id).await;
+        return Err(DEVICE_NOT_ADDED.into());
+    }
+    still_current(attempt)?;
     let (sealed_label, package_bytes) = {
-        let session = vault
+        let guard = vault
             .session
             .lock()
             .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
-        let unlocked = session
-            .as_ref()
-            .ok_or("Unlock Sesame before adding a device.")?;
+        let unlocked = guard.as_ref().ok_or(ADD_DEVICE_LOCKED)?;
+        if unlocked.opened_in_lock_generation() != session {
+            return Err(RELOCKED_SINCE_CODE.into());
+        }
         if vault_id_of(unlocked)? != state.vault_id {
             return Err("The unlocked vault is not the Sync vault.".into());
         }

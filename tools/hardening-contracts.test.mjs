@@ -1720,7 +1720,7 @@ test('the sync commands hand their policy to the application module', () => {
     [transfer, 'sync_rotate_vault_key', /rekey_without_in_state\(/],
     [transfer, 'sync_coordinator_status', /coordinator_view\(/],
     [transfer, 'sync_now', /run_one_transfer\(/],
-    [pairing, 'sync_pairing_code', /pairing_code\(/],
+    [pairing, 'sync_pairing_code', /pairing_code_in_state\(&vault, &master_password\)/],
     [pairing, 'sync_cancel_pairing', /cancel_pairing\(/],
     [pairing, 'sync_approve_with_code', /approve\(/],
     [pairing, 'sync_join_with_code', /join_preflight_in_state\(/],
@@ -1733,7 +1733,10 @@ test('the sync commands hand their policy to the application module', () => {
   assert.match(recoveryCommands, /restore_conflict_backup_in_state\(/, 'restoring a recovery copy bypasses the application rule')
   assert.match(recovery, /fn restore_conflict_backup_in_state\(/, 'the recovery copy rule is missing from the application module')
   assert.match(recovery, /fn list_conflict_backups_in_state\(/, 'the recovery copy listing rule is missing from the application module')
-  assert.match(applicationPairing, /fn pairing_code\(/, 'the pairing code rule is missing from the application module')
+  assert.match(applicationPairing, /fn pairing_code_in_state\(/, 'the pairing code rule is missing from the application module')
+  assert.match(braceBody(applicationPairing, applicationPairing.indexOf('fn pairing_code_in_state(')), /confirm_master_password\(/, 'a pairing code is shown without the master password')
+  assert.match(braceBody(pairing, pairing.indexOf('fn confirm_on_this_device(')), /native_confirm::confirm\(/, 'adding a Sync device skips the native dialog')
+  assert.match(braceBody(applicationPairing, applicationPairing.indexOf('pub async fn approve_in_state')), /confirm\(NativePrompt::for_device_pairing\([^)]*\)\)\s*\.await[\s\S]*expose_vault_key/, 'the vault key is sealed for a new device before the person confirms it')
   assert.match(application, /fn prepare_key_change_in_state\(/, 'the key change rule is missing from the application module')
   assert.match(application, /fn disable_needs_leave\(/, 'the disable decision is missing from the application module')
   assert.match(application, /fn refuse_self_removal\(/, 'the self-removal rule is missing from the application module')

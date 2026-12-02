@@ -125,19 +125,25 @@ fn stored_vault_has_pin(path: &std::path::Path) -> bool {
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct StoredVaultHelloStatus {
-    #[serde(default)]
-    hello_wrap: Option<serde::de::IgnoredAny>,
+struct StoredHelloName {
+    key_name: String,
 }
 
-fn stored_vault_has_hello(path: &std::path::Path) -> bool {
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredVaultHelloStatus {
+    #[serde(default)]
+    hello_wrap: Option<StoredHelloName>,
+}
+
+pub(crate) fn stored_vault_has_hello(path: &std::path::Path) -> bool {
     let Ok(bytes) = read_file_with_limit(path, MAX_VAULT_FILE_BYTES) else {
         return false;
     };
     serde_json::from_slice::<StoredVaultHelloStatus>(&bytes)
         .ok()
         .and_then(|status| status.hello_wrap)
-        .is_some()
+        .is_some_and(|wrap| windows_hello::is_sesame_key_name(&wrap.key_name))
 }
 
 pub fn create_vault_in_state(
