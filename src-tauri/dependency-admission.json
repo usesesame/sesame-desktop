@@ -302,7 +302,7 @@
     },
     {
       "name": "typescript-eslint",
-      "version": "8.72",
+      "version": "8.74",
       "source": "npm",
       "reason": "In use before this gate was adopted."
     },
