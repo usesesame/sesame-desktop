@@ -141,7 +141,9 @@ pub async fn sync_remove_device(
     prepared: tauri::State<'_, PreparedKeyChange>,
     device_id: String,
     master_password: String,
+    recovery_kit: String,
 ) -> Result<(), String> {
+    let recovery_kit = zeroize::Zeroizing::new(recovery_kit);
     let store = SyncStore::new(local_data_dir(&app)?);
     let identity = store.this_identity(&state)?;
     crate::application::sync::refuse_self_removal(&device_id, &identity.device_id)?;
@@ -156,6 +158,7 @@ pub async fn sync_remove_device(
             subject: Some(&device_id),
             master_password: &master_password,
             adopt_locally: true,
+            shown_kit: Some(&recovery_kit),
         },
     )
     .await
@@ -167,7 +170,9 @@ pub async fn sync_rotate_vault_key(
     state: tauri::State<'_, VaultState>,
     prepared: tauri::State<'_, PreparedKeyChange>,
     master_password: String,
+    recovery_kit: String,
 ) -> Result<(), String> {
+    let recovery_kit = zeroize::Zeroizing::new(recovery_kit);
     let store = SyncStore::new(local_data_dir(&app)?);
     crate::application::sync::require_unlocked(
         &state,
@@ -184,6 +189,7 @@ pub async fn sync_rotate_vault_key(
             subject: None,
             master_password: &master_password,
             adopt_locally: true,
+            shown_kit: Some(&recovery_kit),
         },
     )
     .await

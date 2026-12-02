@@ -211,7 +211,25 @@ impl SyncStore {
     }
 
     pub fn seal_device_files_for(&self, vault: &UnlockedVault) -> VaultResult<()> {
+        self.forget_the_journal_of_a_finished_join(vault);
         self.drop_spare_seal_for(vault)
+    }
+
+    fn forget_the_journal_of_a_finished_join(&self, vault: &UnlockedVault) {
+        if !self.pending_key_change() {
+            return;
+        }
+        let joined = self
+            .load_join_state()
+            .ok()
+            .flatten()
+            .is_some_and(|local| local.require_join_complete().is_ok());
+        let join_journal = self
+            .load_journal_for(vault)
+            .is_ok_and(|journal| journal.purpose == crate::sync::rekey_journal::Purpose::Join);
+        if joined && join_journal {
+            let _ = crate::sync::rekey_journal::forget(&self.journal_path());
+        }
     }
 
     pub fn older_keys(&self) -> bool {
@@ -241,9 +259,9 @@ impl SyncStore {
 
     pub fn forget_everything(&self) -> VaultResult<()> {
         crate::sync::rekey_journal::forget(&self.journal_path())?;
-        crate::sync::identity::forget(&self.identity_path())?;
         self.forget_upgrade()?;
-        crate::sync::state::forget_protected(&self.state_path())
+        crate::sync::state::forget_protected(&self.state_path())?;
+        crate::sync::identity::forget(&self.identity_path())
     }
 }
 
@@ -793,15 +811,13 @@ pub async fn sync_status_in_state(
     identity_present: bool,
     client: &SyncClient,
 ) -> Result<SyncStatusView, String> {
-    if store.require_pinned_list(vault).err().as_deref()
-        == Some(crate::sync::identity::LIST_NOT_PINNED)
-    {
-        let mut view = status("mismatch");
+    if store.older_keys() {
+        let mut view = status("older_keys");
         view.enrolled = true;
         return Ok(view);
     }
-    if store.older_keys() {
-        let mut view = status("older_keys");
+    if store.require_pinned_list(vault).is_err() {
+        let mut view = status("mismatch");
         view.enrolled = true;
         return Ok(view);
     }
@@ -883,12 +899,16 @@ pub async fn sync_status_in_state(
     Ok(view)
 }
 
+pub const ACCOUNT_HAS_A_VAULT: &str =
+    "This account already has a synced vault. Join it with a code from another device.";
+
 pub async fn create_vault_in_state(
     state: &VaultState,
     store: &SyncStore,
     client: &SyncClient,
     label: &str,
 ) -> Result<SyncStatusView, String> {
+    const LOCKED: &str = "Unlock Sesame before setting up Sync.";
     if store.load_state()?.is_some() {
         return Err("Sesame Sync is already set up on this device.".into());
     }
@@ -897,64 +917,93 @@ pub async fn create_vault_in_state(
             .session
             .lock()
             .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
-        let unlocked = session
-            .as_ref()
-            .ok_or("Unlock Sesame before setting up Sync.")?;
+        let unlocked = session.as_ref().ok_or(LOCKED)?;
         require_sync_size(sync_size_of(unlocked)?)?;
     }
     match client.state().await {
         Err(SyncError::NotFound) => {}
-        Ok(_) => {
-            return Err(
-                "This account already has a synced vault. Join it with a code from another device."
-                    .into(),
-            )
-        }
+        Ok(_) => return finish_interrupted_create(state, store, client).await,
         Err(other) => return Err(present(other)),
     }
     let path = store.identity_path();
-    let (identity, vault_id, sealed) = {
+    let (identity, vault_id, entry) = {
         let session = state
             .session
             .lock()
             .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
-        let unlocked = session
-            .as_ref()
-            .ok_or("Unlock Sesame before setting up Sync.")?;
+        let unlocked = session.as_ref().ok_or(LOCKED)?;
+        require_sync_size(sync_size_of(unlocked)?)?;
         let vault_id = vault_id_of(unlocked)?;
         let identity =
             unlocked.expose_vault_key(|key| crate::sync::identity::load_or_create(&path, key))?;
         let sealed = unlocked.expose_vault_key(|key| {
             seal_label(key, &vault_id, &identity.device_id, label).map_err(present_proof)
         })?;
-        (identity, vault_id, sealed)
+        let entry = create_entry(&identity, &vault_id, &sealed);
+        let list = DeviceList::verify(std::slice::from_ref(&entry)).map_err(present_proof)?;
+        store.pin_device_list_for(unlocked, &list)?;
+        (identity, vault_id, entry)
     };
-    let entry = create_entry(&identity, &vault_id, &sealed);
-    let list = DeviceList::verify(std::slice::from_ref(&entry)).map_err(present_proof)?;
     client
         .create_vault(&identity, &entry)
         .await
         .map_err(crate::sync::failure::present_for_create)?;
-    {
-        let session = state
-            .session
-            .lock()
-            .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
-        store.pin_device_list_for(
-            session
-                .as_ref()
-                .ok_or("Unlock Sesame before setting up Sync.")?,
-            &list,
-        )?;
-    }
-    let mut state = SyncState::new(&vault_id, &identity.device_id);
-    state.entries = vec![entry];
+    save_created_vault(store, &vault_id, &identity.device_id, vec![entry])
+}
+
+fn save_created_vault(
+    store: &SyncStore,
+    vault_id: &str,
+    device_id: &str,
+    entries: Vec<crate::sync::devicelist::DeviceListEntry>,
+) -> Result<SyncStatusView, String> {
+    let mut state = SyncState::new(vault_id, device_id);
+    state.entries = entries;
     state.activated_epoch = 1;
     store.save_state(&state)?;
     let mut view = status("approved");
     view.enrolled = true;
     view.vault_epoch = 1;
     Ok(view)
+}
+
+async fn finish_interrupted_create(
+    state: &VaultState,
+    store: &SyncStore,
+    client: &SyncClient,
+) -> Result<SyncStatusView, String> {
+    if !store.identity_present() || store.older_keys() {
+        return Err(ACCOUNT_HAS_A_VAULT.into());
+    }
+    let (identity, vault_id) = {
+        let session = state
+            .session
+            .lock()
+            .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
+        let unlocked = session
+            .as_ref()
+            .ok_or("Unlock Sesame before setting up Sync.")?;
+        let Ok(identity) = store.this_identity_for(unlocked) else {
+            return Err(ACCOUNT_HAS_A_VAULT.into());
+        };
+        (identity, vault_id_of(unlocked)?)
+    };
+    let entries = client.device_list(0).await.map_err(present)?;
+    let created_here = entries.len() == 1
+        && DeviceList::verify(&entries).is_ok_and(|list| {
+            list.vault_id() == vault_id
+                && identity.require_pinned(&list).is_ok()
+                && identity
+                    .pinned_list()
+                    .is_some_and(|pinned| pinned.index == list.head())
+                && list
+                    .member(&identity.device_id)
+                    .is_some_and(|member| member.removed_index == 0)
+        });
+    if !created_here {
+        return Err(ACCOUNT_HAS_A_VAULT.into());
+    }
+    save_created_vault(store, &vault_id, &identity.device_id, entries)
 }
 
 pub fn require_unlocked(state: &VaultState, locked: &str) -> Result<(), String> {

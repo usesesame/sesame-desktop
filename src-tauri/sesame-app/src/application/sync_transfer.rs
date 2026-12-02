@@ -531,7 +531,14 @@ pub fn reconcile_key_change(
     }
     .map_err(|error| format!("{error} Turn Sesame Sync off on this device and pair it again."))?;
     if journal.purpose == Purpose::Join {
-        return Err("Finish joining the synced vault on this device first.".into());
+        let joined = store
+            .load_join_state()?
+            .is_some_and(|local| local.require_join_complete().is_ok());
+        if !joined {
+            return Err("Finish joining the synced vault on this device first.".into());
+        }
+        rekey_journal::forget(path)?;
+        return Ok(KeyChange::Proceed);
     }
     if journal.outcome(list) == Outcome::Adopt {
         return Ok(KeyChange::Adopt(Box::new(journal)));
@@ -679,6 +686,7 @@ pub struct RekeyRequest<'a> {
     pub subject: Option<&'a str>,
     pub master_password: &'a str,
     pub adopt_locally: bool,
+    pub shown_kit: Option<&'a str>,
 }
 
 pub async fn rekey_without_in_state(
@@ -693,6 +701,7 @@ pub async fn rekey_without_in_state(
         subject,
         master_password,
         adopt_locally,
+        shown_kit,
     } = request;
     let identity = store.this_identity(state)?;
     store.require_no_pending_key_change()?;
@@ -735,7 +744,7 @@ pub async fn rekey_without_in_state(
     let mut new_key = zeroize::Zeroizing::new([0u8; 32]);
     let mut staged_kit = None;
     let recovery = if adopt_locally {
-        let taken = prepared.take_all(std::time::Instant::now())?;
+        let taken = prepared.take_all_shown(shown_kit, std::time::Instant::now())?;
         *new_key = *taken.key;
         staged_kit = taken.kit;
         Some(taken.recovery)
@@ -895,6 +904,7 @@ pub async fn leave_vault_in_state(
             subject: Some(own_device_id),
             master_password,
             adopt_locally: false,
+            shown_kit: None,
         },
     )
     .await
@@ -1275,7 +1285,7 @@ where
     outcome
 }
 
-async fn leave_evidence_after_fork_in_state(
+pub(crate) async fn leave_evidence_after_fork_in_state(
     state: &VaultState,
     store: &SyncStore,
     client: &SyncClient,
@@ -1308,11 +1318,13 @@ async fn leave_evidence_after_fork_in_state(
     {
         return;
     }
-    let mut next = verified.clone();
-    next.last_checkpoint = Some(crate::sync::state::PostedCheckpoint {
+    let Ok(Some(mut saved)) = store.load_state() else {
+        return;
+    };
+    saved.last_checkpoint = Some(crate::sync::state::PostedCheckpoint {
         device_list_index: checkpoint.device_list_index,
         header_revision: checkpoint.header_revision,
         at: now,
     });
-    let _ = store.save_checkpoint_state(&next);
+    let _ = store.save_checkpoint_state(&saved);
 }

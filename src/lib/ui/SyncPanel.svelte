@@ -56,6 +56,13 @@
 
   $: coordinatorNote = describeCoordinatorState($syncPanel.coordinator)
   $: stopped = $syncPanel.state === 'approved' && $syncPanel.coordinator.phase === 'halted'
+  const FORGET_REASONS: Record<string, string> = {
+    removed: 'This device was removed from the vault.',
+    mismatch: 'Sesame cannot trust the Sync records saved on this device.',
+    older_keys: 'Use this when another device has already set Sync up again. This device then joins it with a code and nothing is deleted on the server.',
+    joining: 'This device stops joining. Before you join again with a new code, remove this device on a device that already syncs, if it is listed there.',
+  }
+  $: forgetReason = FORGET_REASONS[$syncPanel.state] ?? ''
   $: needsSettingUp = $syncPanel.state === 'older_keys' || $syncPanel.state === 'mismatch'
   $: refreshTrouble = $syncPanel.state === 'approved' && $syncPanel.refreshFailed && Boolean($syncPanel.loadError) && !stopped
   $: statusLabel = $syncPanel.needsNewKey ? 'Needs the new key' : stopped || refreshTrouble ? 'Needs attention' : (stateLabels[$syncPanel.state] ?? 'Unknown')
@@ -168,8 +175,11 @@
               Add a device
             </button>
           {:else if $syncPanel.state === 'older_keys'}
-            <button type="button" class="secondary-button settings-manage" disabled={$syncPanel.working || resetting} on:click={() => (resetting = true)}>
+            <button type="button" class="secondary-button settings-manage" disabled={$syncPanel.working || resetting || forgetting} on:click={() => (resetting = true)}>
               Set Sync up again
+            </button>
+            <button type="button" class="secondary-button settings-manage" disabled={$syncPanel.working || resetting || forgetting} on:click={() => (forgetting = true)}>
+              Turn Sync off here
             </button>
           {:else if $syncPanel.state === 'removed' || $syncPanel.state === 'mismatch'}
             <button type="button" class="secondary-button settings-manage" disabled={$syncPanel.working || forgetting} on:click={() => (forgetting = true)}>
@@ -184,7 +194,7 @@
       {#if resetting && $syncPanel.state === 'older_keys'}
         <div class="sync-own-code">
           <strong>Set Sync up again</strong>
-          <p>This deletes the synced copy of your vault on the server and forgets the old Sync keys on this device. Your local vault stays here. Afterwards, set Sync up on this device, turn Sync off on each other device and add it again with a code.</p>
+          <p>This deletes the synced copy of your vault on the server and forgets the old Sync keys on this device. Your local vault stays here. Afterwards, set Sync up on this device. On each other device, choose Turn Sync off here and then add it again with a code. If another device has already set Sync up again, cancel this and choose Turn Sync off here instead.</p>
           <input type="password" bind:value={resetPassword} placeholder="Master password" aria-label="Master password" autocomplete="current-password" />
           <div class="modal-actions">
             <button
@@ -204,29 +214,40 @@
           </div>
         </div>
       {/if}
-      {#if forgetting && ($syncPanel.state === 'removed' || $syncPanel.state === 'mismatch')}
-        <div class="sync-own-code">
-          <strong>Turn Sync off on this device</strong>
-          <p>{$syncPanel.state === 'removed' ? 'This device was removed from the vault.' : 'Sesame cannot trust the Sync records saved on this device.'} Enter your master password to forget its Sync keys here. Your local vault stays here.</p>
-          <input type="password" bind:value={forgetPassword} placeholder="Master password" aria-label="Master password" autocomplete="current-password" />
-          <div class="modal-actions">
-            <button
-              type="button"
-              class="secondary-button"
-              disabled={$syncPanel.working}
-              on:click={() => {
-                forgetting = false
-                forgetPassword = ''
-              }}
-            >
-              Cancel
-            </button>
-            <button type="button" class="primary-button" disabled={!forgetPassword || $syncPanel.working} on:click={confirmForget}>
-              Turn Sync off
-            </button>
-          </div>
+    {/if}
+    {#if $syncPanel.state === 'joining' && !forgetting}
+      <article>
+        <div class="setting-copy">
+          <strong>Stop joining</strong>
+          <p>Use this when joining cannot finish. This device forgets its Sync keys and your local vault stays here.</p>
         </div>
-      {/if}
+        <button type="button" class="text-button" disabled={$syncPanel.working} on:click={() => (forgetting = true)}>
+          Stop joining
+        </button>
+      </article>
+    {/if}
+    {#if forgetting && forgetReason}
+      <div class="sync-own-code">
+        <strong>{$syncPanel.state === 'joining' ? 'Stop joining on this device' : 'Turn Sync off on this device'}</strong>
+        <p>{forgetReason} Enter your master password to forget its Sync keys here. Your local vault stays here.</p>
+        <input type="password" bind:value={forgetPassword} placeholder="Master password" aria-label="Master password" autocomplete="current-password" />
+        <div class="modal-actions">
+          <button
+            type="button"
+            class="secondary-button"
+            disabled={$syncPanel.working}
+            on:click={() => {
+              forgetting = false
+              forgetPassword = ''
+            }}
+          >
+            Cancel
+          </button>
+          <button type="button" class="primary-button" disabled={!forgetPassword || $syncPanel.working} on:click={confirmForget}>
+            {$syncPanel.state === 'joining' ? 'Stop joining' : 'Turn Sync off'}
+          </button>
+        </div>
+      </div>
     {/if}
     {#if $syncPanel.needsNewKey}
       <div class="sync-own-code">

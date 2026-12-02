@@ -232,14 +232,14 @@ describe('changing keys', () => {
     expect(get(sync).working).toBe(false)
   })
 
-  it('shows the new recovery kit before the vault key changes and sends no kit back afterwards', async () => {
+  it('shows the new recovery kit before the vault key changes, names that kit when it changes the key and keeps none afterwards', async () => {
     answer({ sync_status: status(), sync_coordinator_status: idle, sync_prepare_key_change: { recoveryKit: 'FICTIONAL-KIT' }, sync_rotate_vault_key: {} })
     const sync = createSyncController()
     await sync.prepareKeyChange('fictional master password')
     expect(core.invoke).toHaveBeenCalledWith('sync_prepare_key_change', { masterPassword: 'fictional master password' })
     expect(get(sync).preparedRecoveryKit).toBe('FICTIONAL-KIT')
     await sync.rotateVaultKey('fictional master password')
-    expect(core.invoke).toHaveBeenCalledWith('sync_rotate_vault_key', { masterPassword: 'fictional master password' })
+    expect(core.invoke).toHaveBeenCalledWith('sync_rotate_vault_key', { masterPassword: 'fictional master password', recoveryKit: 'FICTIONAL-KIT' })
     expect(get(sync).preparedRecoveryKit).toBe('')
     expect(get(sync).removalRecoveryKit).toBe('')
   })
@@ -261,6 +261,7 @@ describe('changing keys', () => {
     answer({ sync_prepare_key_change: { recoveryKit: 'FICTIONAL-KIT' }, sync_remove_device: new Error('Show and save the new recovery kit first.') })
     await sync.prepareKeyChange('right')
     await sync.removeDevice('d2', 'right')
+    expect(core.invoke).toHaveBeenCalledWith('sync_remove_device', { deviceId: 'd2', masterPassword: 'right', recoveryKit: 'FICTIONAL-KIT' })
     expect(get(sync).preparedRecoveryKit).toBe('')
     expect(get(sync).loadError).toBe('Show and save the new recovery kit first.')
   })

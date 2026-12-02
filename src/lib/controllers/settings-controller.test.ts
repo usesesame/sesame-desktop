@@ -278,6 +278,24 @@ describe('master password change', () => {
       expect(vaultApi.changeMasterPasswordBeforeKeyChange).not.toHaveBeenCalled()
     })
 
+    it('goes on to the vault key change when the status refresh fails after the password changed', async () => {
+      const { controller } = await ticked()
+      vaultApi.changeMasterPasswordBeforeKeyChange.mockResolvedValue({ recoveryKit: STAGED, backupsRemaining: 0, keyChanged: false })
+      vaultApi.runStagedVaultKeyChange.mockResolvedValue(undefined)
+      await controller.saveChangedMasterPassword()
+      controller.state.patch({ stagedRecoveryConfirmed: true })
+      vaultApi.getVaultStatus.mockRejectedValueOnce(new Error('Sesame could not read the vault status.'))
+
+      await controller.confirmStagedRecoveryKit()
+
+      expect(controller.state.value().passwordChangedBeforeKey).toBe(true)
+      expect(controller.state.value().currentMasterPassword).toBe('')
+      expect(vaultApi.runStagedVaultKeyChange).toHaveBeenCalledWith(NEW, STAGED)
+      expect(controller.state.value().vaultKeyChange).toBe('changed')
+      await controller.confirmStagedRecoveryKit()
+      expect(vaultApi.changeMasterPasswordBeforeKeyChange).toHaveBeenCalledTimes(1)
+    })
+
     it('changes the password with the staged kit and then the vault key with the new password', async () => {
       const { controller, feedback, modal } = await ticked()
       vaultApi.changeMasterPasswordBeforeKeyChange.mockResolvedValue({ recoveryKit: STAGED, backupsRemaining: 0, keyChanged: false })
@@ -287,8 +305,8 @@ describe('master password change', () => {
 
       await controller.confirmStagedRecoveryKit()
 
-      expect(vaultApi.changeMasterPasswordBeforeKeyChange).toHaveBeenCalledWith('fictional current password', KIT, NEW)
-      expect(vaultApi.runStagedVaultKeyChange).toHaveBeenCalledWith(NEW)
+      expect(vaultApi.changeMasterPasswordBeforeKeyChange).toHaveBeenCalledWith('fictional current password', KIT, NEW, STAGED)
+      expect(vaultApi.runStagedVaultKeyChange).toHaveBeenCalledWith(NEW, STAGED)
       expect(vaultApi.changeMasterPasswordBeforeKeyChange.mock.invocationCallOrder[0]).toBeLessThan(vaultApi.runStagedVaultKeyChange.mock.invocationCallOrder[0])
       expect(controller.state.value().vaultKeyChange).toBe('changed')
       expect(controller.state.value().newMasterPassword).toBe('')
@@ -313,7 +331,7 @@ describe('master password change', () => {
 
       vaultApi.runStagedVaultKeyChange.mockResolvedValueOnce(undefined)
       await controller.retryVaultKeyChange()
-      expect(vaultApi.runStagedVaultKeyChange).toHaveBeenLastCalledWith(NEW)
+      expect(vaultApi.runStagedVaultKeyChange).toHaveBeenLastCalledWith(NEW, STAGED)
       expect(vaultApi.changeMasterPasswordBeforeKeyChange).toHaveBeenCalledTimes(1)
       expect(controller.state.value().vaultKeyChange).toBe('changed')
       expect(feedback.state.value().errorMessage).toBe('')

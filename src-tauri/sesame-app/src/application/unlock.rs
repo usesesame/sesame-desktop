@@ -593,7 +593,14 @@ pub fn change_master_password_in_state(
     effects: &dyn DesktopEffects,
     request: ChangeMasterPasswordRequest,
 ) -> VaultResult<ChangeMasterPasswordResult> {
-    change_master_password_with(state, presence, effects, request, None)
+    change_master_password_with(
+        state,
+        presence,
+        effects,
+        request,
+        vault_key_choice(effects),
+        None,
+    )
 }
 
 pub fn change_master_password_before_a_key_change_in_state(
@@ -602,12 +609,21 @@ pub fn change_master_password_before_a_key_change_in_state(
     effects: &dyn DesktopEffects,
     prepared: &crate::sync::key_change::PreparedKeyChange,
     request: ChangeMasterPasswordRequest,
+    shown_kit: &str,
 ) -> VaultResult<ChangeMasterPasswordResult> {
-    if vault_key_choice(effects) != crate::vault::storage::VaultKeyChoice::Keep {
+    let choice = vault_key_choice(effects);
+    if choice != crate::vault::storage::VaultKeyChoice::Keep {
         return Err(STAGED_KIT_NEEDS_SYNC.to_string());
     }
-    let kit = prepared.staged_kit(std::time::Instant::now())?;
-    change_master_password_with(state, presence, effects, request, Some(kit))
+    let kit = prepared.staged_kit_shown(shown_kit, std::time::Instant::now())?;
+    change_master_password_with(
+        state,
+        presence,
+        effects,
+        request,
+        choice,
+        Some((prepared, kit)),
+    )
 }
 
 fn change_master_password_with(
@@ -615,10 +631,13 @@ fn change_master_password_with(
     presence: &ReleasePresence,
     effects: &dyn DesktopEffects,
     request: ChangeMasterPasswordRequest,
-    staged_kit: Option<Zeroizing<String>>,
+    choice: crate::vault::storage::VaultKeyChoice,
+    staged_kit: Option<(
+        &crate::sync::key_change::PreparedKeyChange,
+        Zeroizing<String>,
+    )>,
 ) -> VaultResult<ChangeMasterPasswordResult> {
     const LOCKED: &str = "Unlock your vault before changing its master password.";
-    let choice = vault_key_choice(effects);
     let current_password = request.current_password.map(Zeroizing::new);
     let recovery_kit = request.recovery_kit.map(Zeroizing::new);
     let new_password = Zeroizing::new(request.new_password);
@@ -650,10 +669,9 @@ fn change_master_password_with(
     }
     drop(checking);
     let wraps = match &staged_kit {
-        Some(kit) => NewKeyWraps::keeping(&new_password, kit)?,
+        Some((_, kit)) => NewKeyWraps::keeping(&new_password, kit)?,
         None => NewKeyWraps::derive(&new_password)?,
     };
-    drop(staged_kit);
     drop(new_password);
     state.pause_for_test("passwordChangeDerived");
     let mut session = state
@@ -664,6 +682,12 @@ fn change_master_password_with(
     if choice != vault_key_choice(effects) {
         return Err(VAULT_CHANGED_DURING_CHECK.into());
     }
+    if let Some((prepared, kit)) = &staged_kit {
+        if !prepared.still_shows(kit) {
+            return Err(crate::sync::key_change::KIT_REPLACED.into());
+        }
+    }
+    drop(staged_kit);
     let rotation = commit_master_password_rotation(session, &proofs, &wraps, choice)?;
     retire_unlock_methods_after_key_rotation(state, effects);
     crate::application::release_record::open_release_record(state, session);

@@ -34,6 +34,8 @@ struct Served {
     key_package_fetches_after_activation: usize,
     drop_next_activation_answer: bool,
     refuse_next_activation: bool,
+    key_changed_elsewhere: bool,
+    snapshot_fetches: usize,
 }
 
 struct JoinWorld {
@@ -65,11 +67,16 @@ fn key_of(vault: &TestVault) -> [u8; 32] {
         .expect("key")
 }
 
-fn journal_is_sealed(path: &std::path::Path) -> bool {
-    std::fs::read(path)
+fn journal_is_sealed(path: &std::path::Path, key: &[u8; 32], package_digest: &str) -> bool {
+    let keeps_no_plain_key = std::fs::read(path)
         .ok()
         .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
-        .is_some_and(|body| body["version"] == 2 && body.get("protectedKey").is_none())
+        .is_some_and(|body| body["version"] == 2 && body.get("protectedKey").is_none());
+    keeps_no_plain_key
+        && crate::sync::rekey_journal::load_sealed(path, key).is_ok_and(|journal| {
+            journal.purpose == Purpose::Join
+                && journal.package_digest.as_deref() == Some(package_digest)
+        })
 }
 
 fn join_world() -> JoinWorld {
@@ -175,6 +182,7 @@ fn join_world() -> JoinWorld {
     let handler_served = served.clone();
     let journal_path = store.journal_path();
     let package_json = serde_json::to_value(&package).expect("package json");
+    let served_package_digest = package.digest();
     let snapshot_ciphertext = blob.ciphertext.clone();
     let handler_vault = vault_id.clone();
     let server = TestServer::start(move |request: &Recorded| {
@@ -190,9 +198,11 @@ fn join_world() -> JoinWorld {
             ("POST", "/v1/sync/activate") => {
                 served.activations += 1;
                 served.activation_bodies.push(request.body.clone());
-                served
-                    .journal_sealed_at_activation
-                    .push(journal_is_sealed(&journal_path));
+                served.journal_sealed_at_activation.push(journal_is_sealed(
+                    &journal_path,
+                    &joiner_key,
+                    &served_package_digest,
+                ));
                 if served.refuse_next_activation {
                     served.refuse_next_activation = false;
                     return Reply::json(503, &json!({"error":{"code":"sync_unavailable"}}));
@@ -208,7 +218,7 @@ fn join_world() -> JoinWorld {
                 200,
                 &json!({
                     "vaultId": handler_vault,
-                    "vaultEpoch": 1,
+                    "vaultEpoch": if served.key_changed_elsewhere { 2 } else { 1 },
                     "currentRevision": 1,
                     "deviceState": "approved",
                     "activatedEpoch": if served.activated { 1 } else { 0 },
@@ -226,14 +236,17 @@ fn join_world() -> JoinWorld {
             ("GET", path) if path.starts_with("/v1/sync/headers") => {
                 Reply::json(200, &json!({ "headers": [header_json.clone()] }))
             }
-            ("GET", "/v1/sync/snapshot") => Reply::json(
-                200,
-                &json!({
-                    "header": header_json.clone(),
-                    "acceptedAt": ACCEPTED_AT,
-                    "ciphertext": snapshot_ciphertext.clone(),
-                }),
-            ),
+            ("GET", "/v1/sync/snapshot") => {
+                served.snapshot_fetches += 1;
+                Reply::json(
+                    200,
+                    &json!({
+                        "header": header_json.clone(),
+                        "acceptedAt": ACCEPTED_AT,
+                        "ciphertext": snapshot_ciphertext.clone(),
+                    }),
+                )
+            }
             (method, path) => panic!("unexpected request {method} {path}"),
         }
     });
@@ -454,4 +467,119 @@ fn a_journal_left_by_a_join_for_another_vault_is_not_used() {
     assert_eq!(key_of(&world.joiner), world.synced_key);
     assert_ne!(joined.recovery_kit, "FICTI-ONALO-THERK-ITAAA-AAAAA");
     assert!(!world.store.journal_path().exists());
+}
+
+fn save_a_join_journal(world: &JoinWorld, kit: &str) {
+    let journal = Journal::for_join(
+        &world.package,
+        &DeviceList::verify(&world.pending.entries).expect("list"),
+        &world.synced_key,
+        crate::sync::key_change::fictional_recovery(),
+        kit.into(),
+        1,
+    )
+    .expect("journal");
+    let session = world.joiner.state.session.lock().expect("session lock");
+    world
+        .store
+        .save_journal_for(session.as_ref().expect("unlocked"), &journal)
+        .expect("saved");
+}
+
+#[test]
+fn a_join_retried_after_the_vault_was_adopted_keeps_the_edits_made_since() {
+    const KIT: &str = "FICTI-ONALK-ITAAA-AAAAA-AAAAA";
+    let world = join_world();
+    world.join().expect("joined");
+    let mut unfinished = world.store.load_state().expect("state").expect("joined");
+    let adopted_head = unfinished.head.clone().expect("head");
+    unfinished.pending_join = world.pending.pending_join.clone();
+    unfinished.activated_epoch = 0;
+    world.store.save_state(&unfinished).expect("unfinished");
+    save_a_join_journal(&world, KIT);
+    world
+        .joiner
+        .seed(|payload| payload.vault_name = "Fictional edit after joining".into());
+    let fetched = world.served().snapshot_fetches;
+
+    let joined = world.join().expect("the retry finishes");
+
+    assert_eq!(world.vault_name(), "Fictional edit after joining");
+    assert_eq!(world.served().snapshot_fetches, fetched);
+    assert_eq!(world.served().activations, 1, "no second activation");
+    assert_eq!(joined.recovery_kit, KIT);
+    assert_eq!(joined.revision, adopted_head.revision);
+    assert_eq!(key_of(&world.joiner), world.synced_key);
+    let state = world.store.load_state().expect("state").expect("joined");
+    assert!(state.pending_join.is_none());
+    assert_eq!(state.activated_epoch, 1);
+    assert_eq!(state.head, Some(adopted_head));
+    assert_eq!(state.payload_digest, unfinished.payload_digest);
+    assert!(!world.store.journal_path().exists());
+}
+
+#[test]
+fn a_join_overtaken_by_a_key_change_says_so_and_can_be_stopped() {
+    let world = join_world();
+    world.served().refuse_next_activation = true;
+    assert!(world.join().is_err());
+    assert!(world.store.journal_path().exists());
+    world.served().key_changed_elsewhere = true;
+    let before = std::fs::read(world.joiner.path()).expect("vault bytes");
+    let fetched = world.served().snapshot_fetches;
+
+    for _ in 0..2 {
+        assert_eq!(
+            world.join().err().as_deref(),
+            Some(crate::application::sync_join::JOIN_OVERTAKEN)
+        );
+    }
+
+    assert_eq!(world.served().snapshot_fetches, fetched);
+    assert_eq!(world.served().activations, 1);
+    assert_eq!(
+        std::fs::read(world.joiner.path()).expect("vault bytes"),
+        before
+    );
+    crate::application::sync::forget_sync_in_state(&world.joiner.state, &world.store, PASSWORD)
+        .expect("stopped joining");
+    assert!(!world.store.journal_path().exists());
+    assert!(!world.store.identity_present());
+    assert!(world.store.load_join_state().expect("state").is_none());
+}
+
+#[test]
+fn a_join_journal_left_after_the_join_finished_is_forgotten_and_blocks_nothing() {
+    let world = join_world();
+    world.join().expect("joined");
+    let list = world
+        .store
+        .load_state()
+        .expect("state")
+        .expect("joined")
+        .list()
+        .expect("list");
+
+    save_a_join_journal(&world, "FICTI-ONALK-ITAAA-AAAAA-AAAAA");
+    assert!(world.store.pending_key_change());
+    assert!(matches!(
+        crate::application::sync_transfer::reconcile_key_change(
+            &world.joiner.state,
+            &world.store,
+            &list,
+            1,
+        ),
+        Ok(crate::application::sync_transfer::KeyChange::Proceed)
+    ));
+    assert!(!world.store.pending_key_change());
+
+    save_a_join_journal(&world, "FICTI-ONALK-ITAAA-AAAAA-AAAAA");
+    {
+        let session = world.joiner.state.session.lock().expect("session lock");
+        world
+            .store
+            .seal_device_files_for(session.as_ref().expect("unlocked"))
+            .expect("sealed");
+    }
+    assert!(!world.store.pending_key_change());
 }

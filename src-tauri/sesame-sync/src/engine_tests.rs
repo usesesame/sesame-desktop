@@ -253,6 +253,16 @@ fn a_gap_is_only_a_missing_range_and_anything_else_is_still_a_fork() {
     let error = verify_server_view(&state, &key, &view(&unlinked, 2)).unwrap_err();
     assert_eq!(error.kind, ProofKind::History, "the next header must link");
 
+    let beyond = vec![served(&world, &third)];
+    for latest in [1, 2, 4] {
+        let error = verify_server_view(&state, &key, &view(&beyond, latest)).unwrap_err();
+        assert_eq!(
+            error.kind,
+            ProofKind::History,
+            "a gap that does not end at the latest revision {latest}"
+        );
+    }
+
     let mut forged = third.clone();
     forged.signature = URL_SAFE_NO_PAD.encode([7u8; 64]);
     let forged = vec![served(&world, &forged)];

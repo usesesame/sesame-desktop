@@ -172,18 +172,28 @@ impl Journal {
         }
     }
 
-    fn seal_aad(
-        vault_id: &str,
-        entry_digest: &str,
-        epoch_after: u64,
-        purpose: Option<&str>,
-    ) -> Vec<u8> {
-        crate::canonical::Canonical::new(SEAL_AAD_LABEL)
-            .text(vault_id)
-            .text(entry_digest)
-            .number(epoch_after)
-            .text(purpose.unwrap_or_default())
-            .bytes()
+    fn seal_aad(stored: &StoredJournal) -> Vec<u8> {
+        let mut aad = crate::canonical::Canonical::new(SEAL_AAD_LABEL);
+        aad.text(&stored.vault_id)
+            .text(&stored.entry_digest)
+            .number(stored.epoch_after)
+            .text(stored.purpose.as_deref().unwrap_or_default())
+            .number(stored.entry_index)
+            .text(&stored.base_head_digest)
+            .text(stored.package_digest.as_deref().unwrap_or_default());
+        match &stored.recovery {
+            Some(recovery) => aad
+                .number(1)
+                .text(&recovery.wrap.nonce)
+                .text(&recovery.wrap.ciphertext)
+                .text(&recovery.kdf.algorithm)
+                .text(&recovery.kdf.salt)
+                .number(u64::from(recovery.kdf.memory_kib))
+                .number(u64::from(recovery.kdf.iterations))
+                .number(u64::from(recovery.kdf.parallelism)),
+            None => aad.number(0),
+        };
+        aad.bytes()
     }
 
     fn sealed_secrets(&self) -> Zeroizing<Vec<u8>> {
@@ -222,12 +232,8 @@ impl Journal {
         session_key: &[u8; 32],
     ) -> VaultResult<()> {
         protector.ensure_available()?;
-        let aad = Self::seal_aad(
-            &self.vault_id,
-            &self.entry_digest,
-            self.epoch_after,
-            self.purpose_text(),
-        );
+        let mut stored = self.stored_facts();
+        let aad = Self::seal_aad(&stored);
         let secrets = self.sealed_secrets();
         let mut seals = vec![crate::seal::seal(
             session_key,
@@ -242,7 +248,6 @@ impl Journal {
             serde_json::to_vec(&seals)
                 .map_err(|_| "Sesame could not save the vault key change.".to_string())?,
         );
-        let mut stored = self.stored_facts();
         stored.protected_seals = Some(URL_SAFE_NO_PAD.encode(protector.protect(&listed)?));
         let body = serde_json::to_vec(&stored)
             .map_err(|_| "Sesame could not save the vault key change.".to_string())?;
@@ -279,12 +284,7 @@ impl Journal {
         );
         let seals: Vec<crate::seal::Sealed> =
             serde_json::from_slice(&listed).map_err(|_| UNREADABLE.to_string())?;
-        let aad = Self::seal_aad(
-            &stored.vault_id,
-            &stored.entry_digest,
-            stored.epoch_after,
-            stored.purpose.as_deref(),
-        );
+        let aad = Self::seal_aad(&stored);
         let secrets = crate::seal::open(&seals, session_key, SEAL_PURPOSE, &aad)?;
         if secrets.len() < 32 {
             return Err(UNREADABLE.to_string());
@@ -814,6 +814,56 @@ mod tests {
                 "a secret is readable"
             );
         }
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_sealed_journal_whose_saved_record_was_changed_does_not_open() {
+        let world = world();
+        let (path, _) = sealed_adoption(&world, "sealed-record");
+        let saved = std::fs::read(&path).unwrap();
+        let changes: [(&str, fn(&mut serde_json::Value)); 9] = [
+            ("the recovery wrap", |stored| {
+                stored["recovery"]["wrap"]["ciphertext"] = "other-ciphertext".into()
+            }),
+            ("the recovery nonce", |stored| {
+                stored["recovery"]["wrap"]["nonce"] = "other-nonce".into()
+            }),
+            ("the recovery salt", |stored| {
+                stored["recovery"]["kdf"]["salt"] = "other-salt".into()
+            }),
+            ("the recovery cost", |stored| {
+                stored["recovery"]["kdf"]["memoryKib"] = 8.into()
+            }),
+            ("the recovery passes", |stored| {
+                stored["recovery"]["kdf"]["iterations"] = 1.into()
+            }),
+            ("a missing recovery wrap", |stored| {
+                stored["recovery"] = serde_json::Value::Null
+            }),
+            ("the key package", |stored| {
+                stored["packageDigest"] = "A".repeat(43).into()
+            }),
+            ("the list head", |stored| {
+                stored["baseHeadDigest"] = "A".repeat(43).into()
+            }),
+            ("the entry index", |stored| {
+                stored["entryIndex"] = (stored["entryIndex"].as_u64().unwrap() + 1).into()
+            }),
+        ];
+        for (what, change) in changes {
+            let mut stored: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+            let before = stored.clone();
+            change(&mut stored);
+            assert_ne!(stored, before, "{what} was not changed");
+            std::fs::write(&path, serde_json::to_vec(&stored).unwrap()).unwrap();
+            assert!(
+                Journal::load_sealed_with(&path, &TestProtector, &SESSION).is_err(),
+                "{what}"
+            );
+        }
+        std::fs::write(&path, &saved).unwrap();
+        assert!(Journal::load_sealed_with(&path, &TestProtector, &SESSION).is_ok());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

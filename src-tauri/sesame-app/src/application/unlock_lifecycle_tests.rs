@@ -722,11 +722,7 @@ fn a_password_change_on_a_sync_device_keeps_the_key_and_only_the_new_secrets_ope
     use sesame_core::loader::Credential;
 
     let vault = TestVault::with_login("fictional-login", "https://northwind.example");
-    {
-        let mut session = vault.state.session.lock().expect("session lock");
-        crate::vault::storage::set_pin_for_session(session.as_mut().expect("session"), PIN)
-            .expect("pin");
-    }
+    store_pin_wrap(&vault, PIN);
     let before = key_of(&vault);
     let effects = FakeEffects::new(vault.path().to_path_buf()).syncing(folder_with_sync(true));
 

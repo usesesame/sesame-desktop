@@ -66,6 +66,9 @@ pub fn join_preflight_in_state(
     Ok((label, pending))
 }
 
+const UNLOCK_TO_JOIN: &str = "Unlock Sesame before joining a synced vault.";
+pub const JOIN_OVERTAKEN: &str = "The vault key changed on another device before this one finished joining, so this join cannot finish. Stop joining here, remove this device on another one and join again with a new code.";
+
 pub async fn join_with_code_in_state<P, F>(
     state: &VaultState,
     store: &SyncStore,
@@ -84,10 +87,7 @@ where
         master_password,
         pending,
     } = request;
-    crate::application::sync::require_unlocked(
-        state,
-        "Unlock Sesame before joining a synced vault.",
-    )?;
+    crate::application::sync::require_unlocked(state, UNLOCK_TO_JOIN)?;
     check_join_available(client).await?;
     let path = store.identity_path();
     if let Some(pending) = pending {
@@ -113,6 +113,7 @@ where
             &identity,
             pending,
             |state| store.save_state(state),
+            || crate::application::sync::require_unlocked(state, UNLOCK_TO_JOIN),
             &pause,
         )
         .await?;
@@ -247,6 +248,7 @@ where
         identity,
         pending,
         |state| store.save_state(state),
+        || crate::application::sync::require_unlocked(state, UNLOCK_TO_JOIN),
         pause,
     )
     .await?;
@@ -267,6 +269,7 @@ pub async fn prepare_join<P, F>(
     identity: &DeviceIdentity,
     mut pending: SyncState,
     mut persist: impl FnMut(&SyncState) -> Result<(), String>,
+    still_unlocked: impl Fn() -> Result<(), String>,
     pause: &P,
 ) -> Result<(SyncState, KeyPackageV3), String>
 where
@@ -286,6 +289,7 @@ where
                 let confirmation = URL_SAFE_NO_PAD
                     .decode(confirmation)
                     .map_err(|_| "The saved pairing confirmation could not be read.".to_string())?;
+                still_unlocked()?;
                 client
                     .confirm_pairing(identity, &confirmation)
                     .await
@@ -461,6 +465,30 @@ async fn adopt_join_journal(
         .clone()
         .ok_or("Sesame could not read the saved join.")?;
     let server = client.state().await.map_err(present)?;
+    if let Some(adopted) = adopted_before(state, &journal, &pending)? {
+        let recovery_kit = journal
+            .recovery_kit()
+            .ok_or("Sesame could not read the saved join.")?;
+        if server.activated_epoch < journal.epoch_after {
+            client
+                .activate(identity, &package_digest)
+                .await
+                .map_err(present)?;
+        }
+        pending.activated_epoch = journal.epoch_after;
+        pending.pending_join = None;
+        pending.pending_confirmation = None;
+        store.save_state(&pending)?;
+        let _ = crate::sync::rekey_journal::forget(&store.journal_path());
+        return Ok(SyncAdoptResult {
+            entry_count: adopted.entry_count,
+            revision: adopted.revision,
+            recovery_kit,
+        });
+    }
+    if server.vault_epoch > journal.epoch_after {
+        return Err(JOIN_OVERTAKEN.into());
+    }
     if server.current_revision == 0 {
         return Err(
             "The other device has not uploaded the vault yet. Try again in a moment.".into(),
@@ -554,12 +582,40 @@ async fn adopt_join_journal(
         },
     )
     .await?;
-    crate::sync::rekey_journal::forget(&store.journal_path())?;
+    let _ = crate::sync::rekey_journal::forget(&store.journal_path());
     Ok(SyncAdoptResult {
         entry_count,
         revision: head.revision,
         recovery_kit,
     })
+}
+
+struct AdoptedBefore {
+    entry_count: usize,
+    revision: u64,
+}
+
+fn adopted_before(
+    state: &VaultState,
+    journal: &Journal,
+    pending: &SyncState,
+) -> Result<Option<AdoptedBefore>, String> {
+    let Some(head) = pending.head.as_ref() else {
+        return Ok(None);
+    };
+    let session = state
+        .session
+        .lock()
+        .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
+    let unlocked = session.as_ref().ok_or(UNLOCK_TO_JOIN)?;
+    let journal_key = zeroize::Zeroizing::new(journal.key());
+    if !unlocked.expose_vault_key(|key| Ok(key == &*journal_key))? {
+        return Ok(None);
+    }
+    Ok(Some(AdoptedBefore {
+        entry_count: unlocked.open_payload()?.entries.len(),
+        revision: head.revision,
+    }))
 }
 
 pub struct JoinActivation<'a> {

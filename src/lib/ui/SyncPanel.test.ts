@@ -119,3 +119,40 @@ test('a device whose Sync records do not match its keys can turn Sync off with t
     expect(core.invoke).toHaveBeenCalledWith('sync_disable', { masterPassword: 'fictional master password', force: true }),
   )
 })
+
+test('a device with older Sync keys can turn Sync off here without deleting the synced copy', async () => {
+  core.invoke.mockImplementation(async (command: string) => {
+    if (command === 'sync_status') return { ...status, state: 'older_keys' }
+    if (command === 'sync_coordinator_status') return { ...idle, phase: 'halted', halt: 'set_up_again' }
+    if (command === 'sync_disable') return null
+    throw new Error(`unexpected ${command}`)
+  })
+  render(SyncPanel)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Turn Sync off here' }))
+  expect(screen.getByText(/Use this when another device has already set Sync up again\./)).toBeTruthy()
+  expect((screen.getByRole('button', { name: 'Set Sync up again' }) as HTMLButtonElement).disabled).toBe(true)
+  await fireEvent.input(screen.getByLabelText('Master password'), { target: { value: 'fictional master password' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Turn Sync off' }))
+  await waitFor(() =>
+    expect(core.invoke).toHaveBeenCalledWith('sync_disable', { masterPassword: 'fictional master password', force: true }),
+  )
+  expect(core.invoke.mock.calls.some((call) => call[0] === 'sync_reset_vault')).toBe(false)
+})
+
+test('a paused join can be stopped with the master password', async () => {
+  core.invoke.mockImplementation(async (command: string) => {
+    if (command === 'sync_status') return { ...status, enrolled: false, state: 'joining' }
+    if (command === 'sync_coordinator_status') return idle
+    if (command === 'sync_disable') return null
+    throw new Error(`unexpected ${command}`)
+  })
+  render(SyncPanel)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Stop joining' }))
+  expect(screen.getByText(/This device stops joining\./)).toBeTruthy()
+  expect(core.invoke.mock.calls.some((call) => call[0] === 'sync_disable')).toBe(false)
+  await fireEvent.input(screen.getByLabelText('Master password'), { target: { value: 'fictional master password' } })
+  await fireEvent.click(screen.getAllByRole('button', { name: 'Stop joining' }).at(-1) as HTMLButtonElement)
+  await waitFor(() =>
+    expect(core.invoke).toHaveBeenCalledWith('sync_disable', { masterPassword: 'fictional master password', force: true }),
+  )
+})

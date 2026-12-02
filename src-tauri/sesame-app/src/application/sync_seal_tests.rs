@@ -408,6 +408,7 @@ fn a_locked_vault_reaches_no_sync_server_and_leaves_the_device_files_alone() {
                     subject: Some("fictionalOtherDevice01"),
                     master_password: PASSWORD,
                     adopt_locally: true,
+                    shown_kit: None,
                 },
             )),
         ),
@@ -423,6 +424,7 @@ fn a_locked_vault_reaches_no_sync_server_and_leaves_the_device_files_alone() {
                     subject: None,
                     master_password: PASSWORD,
                     adopt_locally: true,
+                    shown_kit: None,
                 },
             )),
         ),
@@ -727,4 +729,35 @@ fn sealed_keys_with_no_pinned_position_do_not_work_with_a_complete_sync_state() 
         "the pinned position is covered by the seal"
     );
     let _ = state;
+}
+
+#[test]
+fn device_keys_sealed_for_another_vault_key_show_as_needing_to_join_again() {
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let folder = Folder::new();
+    let store = folder.store();
+    let identity = sealed_identity(&vault, &store);
+    let entry = crate::sync::engine::create_entry(&identity, "fictionalVault00000001", "label");
+    let mut joined = SyncState::new("fictionalVault00000001", &identity.device_id);
+    joined.entries = vec![entry];
+    joined.activated_epoch = 1;
+    store.save_state(&joined).expect("state");
+    crate::sync::identity::save_sealed(&identity, &store.identity_path(), &[9u8; 32])
+        .expect("sealed for another key");
+    assert!(store.this_identity(&vault.state).is_err());
+    let server = TestServer::start(|_| Reply::json(500, &serde_json::json!({})));
+    let client = SyncClient::for_tests(&server.base(), "fictional-token", "unused");
+
+    let view = block_on(crate::application::sync::sync_status_in_state(
+        &vault.state,
+        &store,
+        Some(joined),
+        true,
+        &client,
+    ))
+    .expect("status");
+
+    assert_eq!(view.state, "mismatch");
+    assert!(view.enrolled);
+    assert!(server.requests().is_empty(), "nothing reached the server");
 }

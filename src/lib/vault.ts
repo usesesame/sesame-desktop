@@ -677,8 +677,8 @@ export async function changeMasterPassword(currentPassword: string | null, recov
   return invoke<ChangeMasterPasswordResult>('change_master_password', { request: { currentPassword, recoveryKit, newPassword } })
 }
 
-export async function changeMasterPasswordBeforeKeyChange(currentPassword: string, recoveryKit: string, newPassword: string): Promise<ChangeMasterPasswordResult> {
-  return invoke<ChangeMasterPasswordResult>('change_master_password', { request: { currentPassword, recoveryKit, newPassword }, keepStagedKit: true })
+export async function changeMasterPasswordBeforeKeyChange(currentPassword: string, recoveryKit: string, newPassword: string, stagedKit: string): Promise<ChangeMasterPasswordResult> {
+  return invoke<ChangeMasterPasswordResult>('change_master_password', { request: { currentPassword, recoveryKit, newPassword }, stagedKit })
 }
 
 export interface VaultKeyChangeReadiness {
@@ -706,8 +706,8 @@ export async function stageVaultKeyChange(masterPassword: string): Promise<strin
   return staged.recoveryKit
 }
 
-export async function runStagedVaultKeyChange(masterPassword: string): Promise<void> {
-  await invoke('sync_rotate_vault_key', { masterPassword })
+export async function runStagedVaultKeyChange(masterPassword: string, stagedKit: string): Promise<void> {
+  await invoke('sync_rotate_vault_key', { masterPassword, recoveryKit: stagedKit })
 }
 
 export async function dropStagedVaultKeyChange(): Promise<void> {

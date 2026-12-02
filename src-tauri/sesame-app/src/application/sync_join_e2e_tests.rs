@@ -38,6 +38,10 @@ fn key_of(vault: &TestVault) -> [u8; 32] {
 fn forward(upstream: &str, request: &Recorded) -> Reply {
     let address = upstream.trim_start_matches("http://");
     let mut stream = std::net::TcpStream::connect(address).expect("upstream");
+    let wait = Some(std::time::Duration::from_secs(30));
+    stream.set_read_timeout(wait).expect("read deadline");
+    stream.set_write_timeout(wait).expect("write deadline");
+    let asked = format!("{} {}", request.method, request.path);
     let mut head = format!(
         "{} {} HTTP/1.0\r\nHost: {address}\r\n",
         request.method, request.path
@@ -57,7 +61,9 @@ fn forward(upstream: &str, request: &Recorded) -> Reply {
     stream.write_all(head.as_bytes()).expect("forward head");
     stream.write_all(&request.body).expect("forward body");
     let mut answer = Vec::new();
-    stream.read_to_end(&mut answer).expect("upstream answer");
+    stream
+        .read_to_end(&mut answer)
+        .unwrap_or_else(|error| panic!("the test service did not answer {asked} in time: {error}"));
     let split = answer
         .windows(4)
         .position(|window| window == b"\r\n\r\n")

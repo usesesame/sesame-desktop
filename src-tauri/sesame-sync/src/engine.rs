@@ -138,6 +138,14 @@ pub fn verify_server_view(
                 .ok_or_else(|| ProofError::invalid("revision"))?;
             if first.header.revision > next {
                 verify_header(&list, None, &first.header)?;
+                if headers
+                    .last()
+                    .is_some_and(|last| last.header.revision != view.latest_revision)
+                {
+                    return Err(ProofError::history(
+                        "the history the service sent does not end at its latest revision",
+                    ));
+                }
                 return Err(ProofError::history_not_kept(
                     "the service no longer keeps the history after the version this device applied",
                 ));

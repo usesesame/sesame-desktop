@@ -357,7 +357,7 @@ export function createSettingsController({ stores, feedback, modal, presence, on
     if (current.changingMasterPassword || !current.passwordChangedBeforeKey || !current.newMasterPassword) return
     state.patch({ changingMasterPassword: true, vaultKeyChangeError: '' })
     try {
-      await runStagedVaultKeyChange(current.newMasterPassword)
+      await runStagedVaultKeyChange(current.newMasterPassword, current.stagedRecoveryKit)
       state.patch({ vaultKeyChange: 'changed', newMasterPassword: '', confirmNewMasterPassword: '' })
     } catch (error) {
       state.patch({ vaultKeyChange: 'failed', vaultKeyChangeError: messageFor(error) })
@@ -873,13 +873,17 @@ export function createSettingsController({ stores, feedback, modal, presence, on
       state.patch({ changingMasterPassword: true })
       feedback.clearError()
       try {
-        const result = await changeMasterPasswordBeforeKeyChange(current.currentMasterPassword, current.currentRecoveryKit.trim().toUpperCase(), current.newMasterPassword)
-        vault.patch({ status: await getVaultStatus() })
+        const result = await changeMasterPasswordBeforeKeyChange(current.currentMasterPassword, current.currentRecoveryKit.trim().toUpperCase(), current.newMasterPassword, current.stagedRecoveryKit)
         state.patch({ currentMasterPassword: '', currentRecoveryKit: '', newBackupsRemaining: result.backupsRemaining ?? null, passwordChangedBeforeKey: true, recoveryReplacement: null })
       } catch (error) {
         feedback.setError(error)
         state.patch({ changingMasterPassword: false })
         return
+      }
+      try {
+        vault.patch({ status: await getVaultStatus() })
+      } catch {
+        vault.patch({ status: { ...vault.value().status, pinUnlockAvailable: false, helloUnlockAvailable: false } })
       }
       state.patch({ changingMasterPassword: false })
       await runVaultKeyChange()

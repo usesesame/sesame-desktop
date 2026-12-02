@@ -750,7 +750,7 @@ export function createSyncController() {
     async removeDevice(deviceId: string, masterPassword: string) {
       store.patch({ working: true, loadError: '' })
       try {
-        await invoke('sync_remove_device', { deviceId, masterPassword })
+        await invoke('sync_remove_device', { deviceId, masterPassword, recoveryKit: store.value().preparedRecoveryKit })
         store.patch({
           working: false,
           preparedRecoveryKit: '',
@@ -781,7 +781,7 @@ export function createSyncController() {
     async rotateVaultKey(masterPassword: string) {
       store.patch({ working: true, loadError: '' })
       try {
-        await invoke('sync_rotate_vault_key', { masterPassword })
+        await invoke('sync_rotate_vault_key', { masterPassword, recoveryKit: store.value().preparedRecoveryKit })
         store.patch({
           working: false,
           preparedRecoveryKit: '',
