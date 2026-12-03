@@ -817,6 +817,17 @@ test('the Windows update installer runs only from a file Sesame holds shut', () 
   assert.match(install, /#\[cfg\(all\(test, windows\)\)\]\nmod windows_tests/)
 })
 
+test('every tauri build in a workflow refuses to change Cargo.lock', () => {
+  const workflowDirectory = join(root, '.github', 'workflows')
+  for (const name of readdirSync(workflowDirectory).filter((file) => /\.ya?ml$/.test(file))) {
+    const workflow = readFileSync(join(workflowDirectory, name), 'utf8')
+    for (const step of workflow.split(/\n(?= {6}- )/).filter((text) => /npx tauri build/.test(text))) {
+      const command = step.slice(step.indexOf('npx tauri build'))
+      assert.match(command, /(?:^|\s)-- --locked(?:\s|$)/, `${name}: ${step.split('\n')[0].trim()} builds without --locked`)
+    }
+  }
+})
+
 test('desktop updates use an account-independent signed static manifest', () => {
   const updater = read('src-tauri', 'src', 'commands', 'updater.rs')
   const applicationUpdater = read('src-tauri', 'sesame-app', 'src', 'application', 'updater.rs')
