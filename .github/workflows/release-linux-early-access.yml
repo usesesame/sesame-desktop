@@ -401,7 +401,9 @@ jobs:
             echo "The packages are not signed by a distribution key. Every file was built in"
             echo "public CI from tag $GITHUB_REF_NAME and signed keylessly with Sigstore."
             echo
-            echo "SHA-256 digests are in SHA256SUMS-linux."
+            echo "SHA-256 digests are in SHA256SUMS-linux. Check a package before you install"
+            echo "it with the steps and expected signer at"
+            echo "https://usesesame.app/releases#check-a-download, which this page cannot change."
           } > release-section.md
           {
             echo "$changes"

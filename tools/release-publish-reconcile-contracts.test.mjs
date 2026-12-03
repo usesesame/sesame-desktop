@@ -69,7 +69,6 @@ async function evidenceFixture() {
   }
   await writeFile(path.join(root, 'sigstore-evidence.json'), `${JSON.stringify(evidence, null, 2)}\n`)
   await writeFile(path.join(root, 'SHA256SUMS'), `${manifest.artifact.sha256}  ${files.artifact}\n`)
-  await writeFile(path.join(root, 'verify-sesame-release.ps1'), 'param([string]$Installer)\n')
   return { files, manifest, root }
 }
 
@@ -112,7 +111,7 @@ async function publishFixture() {
   await writeFile(path.join(evidence.root, LATEST_MANIFEST_FILENAME), `${JSON.stringify(latest, null, 2)}\n`)
   const publicRoot = `${evidence.root}-public`
   await mkdir(publicRoot)
-  for (const name of ['SHA256SUMS', `${evidence.files.artifact}.sigstore.json`, `${evidence.files.manifest}.sigstore.json`, evidence.files.sbom, evidence.files.manifest, 'sigstore-evidence.json', 'verify-sesame-release.ps1']) {
+  for (const name of ['SHA256SUMS', `${evidence.files.artifact}.sigstore.json`, `${evidence.files.manifest}.sigstore.json`, evidence.files.sbom, evidence.files.manifest, 'sigstore-evidence.json']) {
     await writeFile(path.join(publicRoot, name), await readFile(path.join(evidence.root, name)))
   }
   const { assets } = await collectPublishAssets(evidence.root, publicRoot, evidence.files.manifest)
@@ -126,7 +125,7 @@ test('the publish set is exactly the installer, updater signature, static manife
   const value = await publishFixture()
   try {
     const names = value.assets.map((asset) => asset.name).sort()
-    assert.equal(names.length, 10)
+    assert.equal(names.length, 9)
     assert.deepEqual(names, [
       'SHA256SUMS',
       LATEST_MANIFEST_FILENAME,
@@ -137,7 +136,6 @@ test('the publish set is exactly the installer, updater signature, static manife
       value.evidence.files.artifact,
       `${value.evidence.files.artifact}.sigstore.json`,
       value.evidence.files.updaterSignature,
-      'verify-sesame-release.ps1',
     ].sort())
     assert.equal(value.assets.find((asset) => asset.role === 'installer').sha256, value.evidence.manifest.artifact.sha256)
   } finally {
@@ -365,7 +363,6 @@ test('the counterpart lane shares the release without weakening asset checks', (
     LATEST_MANIFEST_FILENAME,
     'SHA256SUMS',
     'sigstore-evidence.json',
-    'verify-sesame-release.ps1',
   ]
   const foreign = (name) => remoteAsset({ name, bytes: 1, sha256: 'd'.repeat(64) })
   const digestLine = `${RELEASE_SET_DIGEST_LABEL}: ${setDigest}`
@@ -547,6 +544,12 @@ test('both publish tools look releases up through the list that includes drafts'
   }
 })
 
+test('a verification script on the release is a foreign file for both lanes', () => {
+  for (const patterns of [windowsLaneAssetPatterns(version), linuxLaneAssetPatterns(version)]) {
+    assert.ok(!patterns.some((pattern) => pattern.test('verify-sesame-release.ps1')))
+  }
+})
+
 test('the Windows checksum file names only files that the release ships', async () => {
   const source = await readFile(new URL('./prepare-release-evidence.mjs', import.meta.url), 'utf8')
   const listed = source.match(/const sums = \[([^\]]+)\]\.map/)?.[1].split(',').map((name) => name.trim())
@@ -566,7 +569,7 @@ const windowsSection = [
   '',
   'This installer is not Authenticode signed, so SmartScreen will warn you.',
   '',
-  '    .\\verify-sesame-release.ps1 -Installer .\\Sesame_1.2.3_x64-setup.exe -EvidenceDirectory .',
+  '    gh release download v1.2.3 --repo usesesame/sesame-desktop',
 ].join('\n')
 const linuxSection = [
   'Early access build for Linux x86_64: deb, rpm, and AppImage packages.',

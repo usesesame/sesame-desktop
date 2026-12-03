@@ -55,7 +55,6 @@ async function fixture() {
   }
   await writeFile(path.join(root, 'sigstore-evidence.json'), `${JSON.stringify(evidence, null, 2)}\n`)
   await writeFile(path.join(root, 'SHA256SUMS'), `${manifest.artifact.sha256}  ${files.artifact}\n`)
-  await writeFile(path.join(root, 'verify-sesame-release.ps1'), 'param([string]$Installer)\n')
   return { files, manifest, root }
 }
 
@@ -132,7 +131,6 @@ test('public evidence uses an explicit safe allowlist and rejects added secret m
       'sesame-1.2.3.cdx.json',
       value.files.manifest,
       'sigstore-evidence.json',
-      'verify-sesame-release.ps1',
     ].sort())
     assert.ok(!names.includes(value.files.artifact))
     assert.ok(!names.includes(value.files.updaterSignature))
