@@ -1,0 +1,195 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://usesesame.app/contracts/browser/v9/response.schema.json",
+  "title": "Sesame browser response v9",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/capabilitiesRunning"
+    },
+    {
+      "$ref": "#/$defs/capabilitiesOffline"
+    },
+    {
+      "$ref": "#/$defs/created"
+    },
+    {
+      "$ref": "#/$defs/createUnavailable"
+    },
+    {
+      "$ref": "#/$defs/error"
+    }
+  ],
+  "$defs": {
+    "requestId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+    },
+    "credential": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "handle": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{43}$"
+    },
+    "reason": {
+      "type": "string",
+      "enum": [
+        "desktopUnavailable",
+        "locked",
+        "noMatch",
+        "approvalUnavailable",
+        "approvalDeclined",
+        "approvalTimeout",
+        "staleRequest",
+        "invalidSelection",
+        "multipleMatches"
+      ]
+    },
+    "capabilitiesRunning": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "type",
+        "requestId",
+        "installed",
+        "desktopAvailable",
+        "locked"
+      ],
+      "properties": {
+        "version": {
+          "const": 9
+        },
+        "type": {
+          "const": "capabilities"
+        },
+        "requestId": {
+          "$ref": "#/$defs/requestId"
+        },
+        "installed": {
+          "const": true
+        },
+        "desktopAvailable": {
+          "const": true
+        },
+        "locked": {
+          "type": "boolean"
+        }
+      }
+    },
+    "capabilitiesOffline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "type",
+        "requestId",
+        "installed",
+        "desktopAvailable"
+      ],
+      "properties": {
+        "version": {
+          "const": 9
+        },
+        "type": {
+          "const": "capabilities"
+        },
+        "requestId": {
+          "$ref": "#/$defs/requestId"
+        },
+        "installed": {
+          "const": true
+        },
+        "desktopAvailable": {
+          "const": false
+        }
+      }
+    },
+    "created": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "type",
+        "requestId",
+        "password",
+        "handle"
+      ],
+      "properties": {
+        "version": {
+          "const": 9
+        },
+        "type": {
+          "const": "created"
+        },
+        "requestId": {
+          "$ref": "#/$defs/requestId"
+        },
+        "password": {
+          "$ref": "#/$defs/credential"
+        },
+        "handle": {
+          "$ref": "#/$defs/handle"
+        },
+        "username": {
+          "$ref": "#/$defs/credential"
+        }
+      }
+    },
+    "createUnavailable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "type",
+        "requestId",
+        "reason"
+      ],
+      "properties": {
+        "version": {
+          "const": 9
+        },
+        "type": {
+          "const": "create-unavailable"
+        },
+        "requestId": {
+          "$ref": "#/$defs/requestId"
+        },
+        "reason": {
+          "$ref": "#/$defs/reason"
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "type",
+        "requestId",
+        "message"
+      ],
+      "properties": {
+        "version": {
+          "const": 9
+        },
+        "type": {
+          "const": "error"
+        },
+        "requestId": {
+          "$ref": "#/$defs/requestId"
+        },
+        "message": {
+          "enum": [
+            "Unsupported protocol version.",
+            "Invalid browser request.",
+            "Unsupported browser request.",
+            "Browser response unavailable."
+          ]
+        }
+      }
+    }
+  }
+}

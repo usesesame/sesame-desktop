@@ -14,6 +14,7 @@ const capabilitiesCanonical = join(root, 'src-tauri', 'contracts', 'browser', 'v
 const lookalikeCanonical = join(root, 'src-tauri', 'contracts', 'browser', 'v5')
 const siteMatchCanonical = join(root, 'src-tauri', 'contracts', 'browser', 'v7')
 const pendingPasswordCanonical = join(root, 'src-tauri', 'contracts', 'browser', 'v8')
+const lockedAndSignupCanonical = join(root, 'src-tauri', 'contracts', 'browser', 'v9')
 
 function json(path) {
   return JSON.parse(readFileSync(path, 'utf8'))
@@ -85,7 +86,10 @@ test('only the current contract version of each message type is accepted', () =>
     json(join(totpCanonical, 'contract.json')).compatibility.currentHostProtocolVersion,
     4,
   )
-  assert.match(rust, /"capabilities" => version == CAPABILITIES_PROTOCOL_VERSION/)
+  assert.match(
+    rust,
+    /"capabilities" => matches!\(\s*version,\s*CAPABILITIES_PROTOCOL_VERSION \| LOCKED_AND_SIGNUP_PROTOCOL_VERSION\s*\)/,
+  )
   assert.match(rust, /pub const CAPABILITIES_PROTOCOL_VERSION: u8 = 6;/)
   const vectors = json(join(capabilitiesCanonical, 'vectors.json'))
   assert.equal(vectors.protocolVersion, 6)
@@ -113,7 +117,7 @@ test('capabilities answer desktop availability only on a new tagged contract', (
   assert.match(rust, /pub fn capabilities\(request_id: &str, desktop_available: bool\)/)
   assert.match(
     rust,
-    /self\.installed == Some\(true\)\s*&& self\.desktop_available\.is_some\(\)\s*&& self\.locked\.is_none\(\)\s*&& self\.fill_available\.is_none\(\)/,
+    /self\.desktop_available\.is_some\(\) && self\.locked\.is_none\(\)/,
   )
 
   const fill = readFileSync(join(root, 'src-tauri', 'src', 'browser_fill.rs'), 'utf8')
@@ -124,8 +128,8 @@ test('capabilities answer desktop availability only on a new tagged contract', (
   const capabilitiesStart = replies.indexOf('fn capabilities_response(')
   assert.ok(capabilitiesStart >= 0, 'capabilities_response is missing from the application module')
   const capabilitiesBody = replies.slice(capabilitiesStart, replies.indexOf('\n}\n', capabilitiesStart))
-  assert.match(capabilitiesBody, /BrowserResponse::capabilities\(&request\.request_id, true\)/, 'capabilities must report only that the desktop app is available')
-  assert.doesNotMatch(capabilitiesBody, /locked|session/, 'capabilities must not reveal whether the vault is locked')
+  assert.match(capabilitiesBody, /BrowserResponse::capabilities\(&request\.request_id, true\)/, 'version 6 capabilities must keep reporting only desktop availability')
+  assert.match(capabilitiesBody, /capabilities_carries_locked\(request\.version\)/, 'locked state must stay gated behind protocol v9')
   assert.match(fill, /"capabilities" => browser_replies::capabilities_response\(/, 'the pipe no longer answers capabilities through the application rule')
   const preApprovalSlices = [
     ['application/browser_replies.rs', replies, 'fn fill_response_in_state'],
@@ -140,8 +144,8 @@ test('capabilities answer desktop availability only on a new tagged contract', (
     assert.ok(start >= 0 && end > start, `${file} does not declare ${functionName}`)
     assert.doesNotMatch(
       source.slice(start, end),
-      /"locked"|"multipleMatches"/,
-      `${functionName} answers before approval with a distinguishable reason`,
+      /"multipleMatches"/,
+      `${functionName} answers before approval with multipleMatches`,
     )
   }
   for (const name of [
@@ -546,4 +550,35 @@ test('the version 8 request schema enforces the size and username rules the host
       `no vector refuses a username with ${action}`,
     )
   }
+})
+
+test('protocol v9 reports lock state when running and returns chosen signup usernames only on v9', () => {
+  const contract = json(join(lockedAndSignupCanonical, 'contract.json'))
+  const requestSchema = json(join(lockedAndSignupCanonical, 'request.schema.json'))
+  const responseSchema = json(join(lockedAndSignupCanonical, 'response.schema.json'))
+  const vectors = json(join(lockedAndSignupCanonical, 'vectors.json'))
+  const rust = readFileSync(join(root, 'src-tauri', 'sesame-app', 'src', 'browser_protocol.rs'), 'utf8')
+  const fill = readFileSync(join(root, 'src-tauri', 'src', 'browser_fill.rs'), 'utf8')
+
+  assert.equal(contract.tag, 'browser-protocol-v9')
+  assert.equal(contract.protocolVersion, 9)
+  assert.deepEqual(contract.requestTypes, ['capabilities', 'create'])
+  assert.deepEqual(contract.acceptedCapabilitiesVersions, [6, 9])
+  assert.deepEqual(contract.acceptedCreateVersions, [8, 9])
+  assert.equal(requestSchema.$defs.capabilities.properties.version.const, 9)
+  assert.equal(requestSchema.$defs.create.properties.version.const, 9)
+  assert.equal(requestSchema.$defs.create.additionalProperties, false)
+  assert.equal(responseSchema.$defs.capabilitiesRunning.properties.locked.type, 'boolean')
+  assert.equal('locked' in responseSchema.$defs.capabilitiesOffline.properties, false)
+  assert.equal(responseSchema.$defs.created.properties.username.$ref, '#/$defs/credential')
+  assert.equal(responseSchema.$defs.created.additionalProperties, false)
+  assert.equal(vectors.protocolVersion, 9)
+  assert.equal(vectors.fictionalDataOnly, true)
+  assert.ok(vectors.responseCases.some((entry) => entry.hostValid === true && entry.message.locked === true))
+  assert.ok(vectors.responseCases.some((entry) => entry.hostValid === false && entry.message.desktopAvailable === false && 'locked' in entry.message))
+  assert.ok(vectors.responseCases.some((entry) => entry.hostValid === true && entry.message.type === 'created' && entry.message.username))
+  assert.ok(vectors.responseCases.some((entry) => entry.hostValid === false && entry.request.version === 8 && entry.message.type === 'created' && entry.message.username))
+  assert.match(rust, /pub const LOCKED_AND_SIGNUP_PROTOCOL_VERSION: u8 = 9;/)
+  assert.match(rust, /include_str!\(\s*"\.\.\/\.\.\/contracts\/browser\/v9\/vectors\.json"\s*\)/)
+  assert.match(fill, /wait_for_browser_unlock\(/)
 })

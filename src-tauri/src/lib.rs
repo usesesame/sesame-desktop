@@ -172,6 +172,7 @@ macro_rules! sesame_invoke_handler {
             commands::get_browser_integration_status,
             commands::repair_browser_integration,
             commands::get_browser_approval_wait,
+            commands::get_pending_browser_unlock,
             commands::get_pending_browser_fill,
             commands::resolve_browser_fill,
             commands::get_pending_browser_save,

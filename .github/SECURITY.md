@@ -168,7 +168,11 @@ good-faith report that turns out to be out of scope is not held against you.
   from whoever starts it and cannot check it. The approval prompt in the
   Sesame window shows the requesting site and is the only check before a fill,
   and it needs the vault to be unlocked. Malware that controls your browser
-  profile can do the same.
+  profile can do the same. Under browser protocol v9, a capabilities probe
+  answers immediately while Sesame is running with whether the vault is locked.
+  When the vault is locked and no other unlock wait is active, an eligible vault
+  action brings Sesame forward and waits up to 60 seconds for unlock, returning
+  `locked` if the wait times out.
 - Any program running as you can run the `sesame` command and ask for an
   item, the same way it can start the browser helper. The approval in the
   Sesame window is the check, and a hidden value also needs the master

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 
-import { fictionalLogin, judgeApprovedFill, judgeRefusedFill, promptCount, stationOriginPolicy } from './extension-journey.mjs'
+import { fictionalLogin, judgeApprovedFill, judgeLockedFill, judgeRefusedFill, promptCount, stationOriginPolicy } from './extension-journey.mjs'
 import {
   brokerSocketFits,
   createApprover,
@@ -275,6 +275,18 @@ test('a refusal counts only when nothing was filled, no approval was asked for a
   assert.equal(judgeRefusedFill(refused, 1, asked, otherOrigin).ok, true, 'an earlier approval must not count against a later attempt')
   assert.equal(promptCount(asked, origin), 0)
   assert.equal(promptCount(asked, otherOrigin), 1)
+})
+
+test('a locked fill counts only when nothing was filled, no approval was asked for and desktop recorded the unlock wait', () => {
+  const approver = { approvals: [], refusals: [] }
+  const waiting = { offered: true, values: { username: '', password: '' }, feedback: 'Waiting for approval in Sesame…' }
+  assert.equal(judgeLockedFill(waiting, 0, approver, origin, '127.0.0.1').ok, true)
+  assert.equal(judgeLockedFill({ ...waiting, values: { username: '', password: 'filled' } }, 0, approver, origin, '127.0.0.1').ok, false)
+  assert.equal(judgeLockedFill(waiting, 0, approver, origin, null).ok, false)
+  assert.equal(judgeLockedFill(waiting, 0, approver, origin, 'other.example').ok, false)
+  assert.equal(judgeLockedFill({ ...waiting, feedback: 'Username and password filled.' }, 0, approver, origin, '127.0.0.1').ok, false)
+  const asked = { approvals: [{ kind: 'fill', origin }], refusals: [] }
+  assert.equal(judgeLockedFill(waiting, 0, asked, origin, '127.0.0.1').ok, false)
 })
 
 test('the desktop broker socket must fit the Unix path limit', () => {

@@ -434,6 +434,7 @@ pub async fn resolve_browser_create(
     app: AppHandle,
     approval_id: String,
     approved: bool,
+    username: Option<String>,
 ) -> VaultResult<()> {
     off_window_thread(app, move |app| {
         resolve_browser_create_in_state(
@@ -441,9 +442,17 @@ pub async fn resolve_browser_create(
             &DesktopHostEffects::new(app),
             &approval_id,
             approved,
+            username,
         )
     })
     .await
+}
+
+#[tauri::command]
+pub fn get_pending_browser_unlock(
+    state: State<'_, browser_fill::BrowserFillState>,
+) -> Option<String> {
+    browser_fill::pending_unlock(state)
 }
 
 #[tauri::command]

@@ -1040,7 +1040,7 @@ mod native_approval_tests {
             .expect("dialog");
         assert!(claim.confirm());
         assert_eq!(
-            state.decide(&approval_id, ApprovalDecision::Approved),
+            state.decide(&approval_id, ApprovalDecision::Create(None)),
             Err(APPROVAL_NOT_CONFIRMED)
         );
         assert_eq!(

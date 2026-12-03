@@ -5,7 +5,7 @@
   import { isSortMode } from './lib/vault-collections'
   import { vaultItems } from './lib/vault-items'
   import { createAppStores, provideAppStores } from './lib/stores/app-stores'
-  import { exportRecoveryKit, onIdleWarning, onIdleWarningCleared, onQuickAccessOpenItem, previewMode, recordDiagnostic } from './lib/vault'
+  import { exportRecoveryKit, getPendingBrowserUnlock, onIdleWarning, onIdleWarningCleared, onQuickAccessOpenItem, previewBrowserUnlockHostname, previewMode, recordDiagnostic, subscribeBrowserUnlock } from './lib/vault'
   import { clearEmailAliases, refreshEmailAliases } from './lib/email-aliases'
   import { clearReleaseRecord, onReleaseRecordChanged, setReleaseRecordRetention } from './lib/release-record-api'
   import { startActivityReports } from './lib/activity'
@@ -513,6 +513,7 @@
     onboarding: onboardingController,
     modal: modalController,
   })
+  let browserWaiting: string | null = previewBrowserUnlockHostname()
   const unlockState = unlockController.state
   const rollbackController = createRollbackController()
   const rollbackState = rollbackController.state
@@ -649,6 +650,21 @@
     window.addEventListener('error', onRendererError)
     window.addEventListener('unhandledrejection', onUnhandledRejection)
     // Failing to subscribe costs the warning, never the lock: Rust decides.
+    let stopBrowserUnlock = () => {}
+    let browserUnlockDisposed = false
+    let browserUnlockEventReceived = false
+    void subscribeBrowserUnlock((hostname) => {
+      if (browserUnlockDisposed) return
+      browserUnlockEventReceived = true
+      browserWaiting = hostname
+    })
+      .then((stop) => { if (browserUnlockDisposed) stop(); else stopBrowserUnlock = stop })
+      .catch(() => {})
+    void getPendingBrowserUnlock()
+      .then((hostname) => {
+        if (!browserUnlockDisposed && !browserUnlockEventReceived) browserWaiting = hostname
+      })
+      .catch(() => {})
     let stopIdleWarning = () => {}
     let stopIdleCleared = () => {}
     let idleListenersDisposed = false
@@ -671,6 +687,8 @@
       stopTerminalApproval()
       stopApprovalWake()
       stopPendingChanges()
+      browserUnlockDisposed = true
+      stopBrowserUnlock()
       idleListenersDisposed = true
       quickAccessListenerDisposed = true
       stopQuickAccessOpen()
@@ -756,6 +774,7 @@
     isWorking={$unlockState.isWorking}
     restoreMessage={$unlockState.restoreMessage}
     terminalWaiting={$terminalApproval.unlock}
+    {browserWaiting}
     onUnlockWithPin={unlockController.unlockUsingPin}
     onUnlockWithHello={unlockController.unlockUsingHello}
     onSubmitMasterPassword={unlockController.submitMasterPassword}

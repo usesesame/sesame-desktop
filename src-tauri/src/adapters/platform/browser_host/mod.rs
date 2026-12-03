@@ -524,7 +524,7 @@ fn desktop_response(request: &BrowserRequest) -> BrowserResponse {
 
 fn unavailable_without_desktop(request: &BrowserRequest) -> BrowserResponse {
     match request.message_type.as_str() {
-        "capabilities" => BrowserResponse::capabilities(&request.request_id, false),
+        "capabilities" => BrowserResponse::capabilities_for(request, false, None),
         "activate" => BrowserResponse::activated(&request.request_id, launch_desktop_app()),
         "identity" => {
             BrowserResponse::identity_unavailable(&request.request_id, "desktopUnavailable")

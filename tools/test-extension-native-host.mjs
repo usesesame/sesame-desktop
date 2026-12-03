@@ -6,7 +6,7 @@ import process from 'node:process'
 
 import { UNSTAGED_TAURI_CONFIG, executableSuffix } from './browser-host.mjs'
 import { launchApp, openBridge, recordStep, stopApp } from './desktop-e2e-bridge.mjs'
-import { fictionalLogin, judgeApprovedFill, judgeRefusedFill, openJourney, promptCount, startFixtureServer, stationOriginPolicy } from './extension-journey.mjs'
+import { fictionalLogin, judgeApprovedFill, judgeLockedFill, judgeRefusedFill, openJourney, promptCount, startFixtureServer, stationOriginPolicy } from './extension-journey.mjs'
 import { brokerSocketFits, createApprover, createCallQueue, isLoopbackOrigin, judgeStation, nativeDialogTitles, stationTargetDirectory, stationTauriConfig } from './extension-station.mjs'
 
 const root = resolve('.')
@@ -185,15 +185,22 @@ async function journey({ options, steps, call, approver, hostManifest, environme
     const locked = await call('lock_vault')
     if (!locked.ok) throw new Error(`The vault did not lock: ${locked.error}`)
     const lockedBefore = promptCount(approver, home.origin)
-    const lockedAttempt = await station.attemptFill(`${home.origin}/login`, { waitMs: 8_000 })
-    const lockedJudgement = judgeRefusedFill(lockedAttempt, lockedBefore, approver, home.origin)
+    const lockedAttempt = await station.attemptFill(`${home.origin}/login`, { waitMs: 3_000 })
+    const pendingUnlock = await call('get_pending_browser_unlock')
+    const lockedJudgement = judgeLockedFill(lockedAttempt, lockedBefore, approver, home.origin, pendingUnlock.ok ? pendingUnlock.value : null)
     recordStep(steps, 'fill.locked', lockedJudgement)
     if (!lockedJudgement.ok) await station.capture(lockedAttempt, join(evidenceDirectory, 'fill-locked.png'))
     await station.release(lockedAttempt)
-    await call('unlock_vault', { request: { masterPassword } })
   } finally {
     await station.close().catch(() => undefined)
   }
+  const clearDeadline = Date.now() + 2_000
+  while (Date.now() < clearDeadline) {
+    const waiting = await call('get_pending_browser_unlock')
+    if (!waiting.ok || waiting.value === null) break
+    await new Promise((resolveWait) => setTimeout(resolveWait, 100))
+  }
+  await call('unlock_vault', { request: { masterPassword } })
 }
 
 async function main() {

@@ -202,6 +202,21 @@ export function judgeRefusedFill(attempt, promptsBefore, approver, origin) {
   return { ok: true, value: { feedback: attempt.feedback.slice(0, 160) } }
 }
 
+export function judgeLockedFill(attempt, promptsBefore, approver, origin, waitingHostname) {
+  if (attempt.values.username !== nothingFilled.username || attempt.values.password !== nothingFilled.password) {
+    return { ok: false, error: `A field was filled on ${origin} while locked.` }
+  }
+  if (promptCount(approver, origin) > promptsBefore) return { ok: false, error: `The desktop asked for approval for ${origin} while locked.` }
+  const expectedHost = new URL(origin).hostname
+  if (waitingHostname !== expectedHost) {
+    return { ok: false, error: `The desktop did not record an unlock wait for ${expectedHost}: ${String(waitingHostname)}` }
+  }
+  if (!/waiting for (approval|sesame to unlock)|locked/i.test(attempt.feedback)) {
+    return { ok: false, error: `The popup did not wait for unlock or report a locked vault: ${attempt.feedback.slice(0, 200)}` }
+  }
+  return { ok: true, value: { waitingHostname, feedback: attempt.feedback.slice(0, 160) } }
+}
+
 export function stationOriginPolicy(origins) {
   const ports = origins.map((origin) => Number(new URL(origin).port))
   return (origin) => isLoopbackOrigin(origin, ports)

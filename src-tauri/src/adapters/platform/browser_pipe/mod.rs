@@ -58,7 +58,7 @@ impl PipePeer {
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn serve_forever<F>(_expected_client: &Path, _handler: F) -> io::Result<()>
 where
-    F: Fn(Vec<u8>, &PipePeer) -> Zeroizing<Vec<u8>>,
+    F: Fn(Vec<u8>, &PipePeer) -> Zeroizing<Vec<u8>> + Send + Sync + 'static,
 {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,

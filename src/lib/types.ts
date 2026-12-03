@@ -303,6 +303,8 @@ export interface BrowserCreateRequest {
   approvalId: string
   origin: string
   hostname: string
+  suggestions: string[]
+  allowUsername?: boolean
   expiresInSeconds: number
   expiresAtUnixMs: number
 }

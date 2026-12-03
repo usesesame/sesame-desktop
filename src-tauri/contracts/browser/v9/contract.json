@@ -1,0 +1,94 @@
+{
+  "contractSchemaVersion": 1,
+  "name": "Sesame browser native messaging protocol",
+  "tag": "browser-protocol-v9",
+  "protocolVersion": 9,
+  "compatibility": {
+    "minimumHostProtocolVersion": 9,
+    "currentHostProtocolVersion": 9,
+    "minimumExtensionProtocolVersion": 9,
+    "currentExtensionProtocolVersion": 9
+  },
+  "limits": {
+    "nativeMessageBytes": 16384,
+    "requestIdBytes": 64,
+    "originBytes": 2048,
+    "credentialFieldBytes": 4096,
+    "handleChars": 43,
+    "approvalSeconds": 30,
+    "unlockWaitSeconds": 60,
+    "handleLifetimeSeconds": 86400,
+    "characters": {
+      "minimum": 16,
+      "maximum": 64
+    },
+    "passphraseWords": {
+      "minimum": 5,
+      "maximum": 10
+    }
+  },
+  "requestTypes": [
+    "capabilities",
+    "create"
+  ],
+  "responseTypes": [
+    "capabilities",
+    "created",
+    "create-unavailable",
+    "error"
+  ],
+  "unavailableReasons": [
+    "desktopUnavailable",
+    "locked",
+    "noMatch",
+    "approvalUnavailable",
+    "approvalDeclined",
+    "approvalTimeout",
+    "staleRequest",
+    "invalidSelection",
+    "multipleMatches"
+  ],
+  "errorMessages": [
+    "Unsupported protocol version.",
+    "Invalid browser request.",
+    "Unsupported browser request.",
+    "Browser response unavailable."
+  ],
+  "bindings": {
+    "requestId": "Every response carries the initiating requestId; both peers reject a mismatch.",
+    "capabilities": "A version 9 capabilities reply includes locked when desktopAvailable is true and omits locked when desktopAvailable is false. Version 6 capabilities stays unchanged and omits locked for older extensions.",
+    "noInboundPassword": "No version 9 create request carries a password or username. The desktop generates the password and reads any chosen email or username only inside the desktop approval and native OS confirmation.",
+    "create": "The desktop refuses a site on the never save list before and after approval. In the approval the person may pick a saved email or type a username, which passes through native confirmation before the login is saved. When chosen, version 9 returns that username alongside the generated password and handle so the extension can fill both fields in one approval; version 8 omits username.",
+    "handle": "43 base64url characters from 32 random bytes. The desktop stores only its SHA-256 digest. A handle is bound to the origin it was issued for and is honoured for 24 hours.",
+    "expiry": "The desktop owns the 60-second unlock wait and the 30-second approval deadline."
+  },
+  "schemas": {
+    "request": "request.schema.json",
+    "response": "response.schema.json"
+  },
+  "vectors": "vectors.json",
+  "messageVersions": {
+    "capabilities": 9,
+    "activate": 1,
+    "identity": 1,
+    "save": 1,
+    "card": 2,
+    "totp": 4,
+    "fill": 7,
+    "change": 8,
+    "create": 9,
+    "pending": 8
+  },
+  "acceptedCapabilitiesVersions": [
+    6,
+    9
+  ],
+  "acceptedCreateVersions": [
+    8,
+    9
+  ],
+  "acceptedFillVersions": [
+    5,
+    7
+  ]
+}

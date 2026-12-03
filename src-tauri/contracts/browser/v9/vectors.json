@@ -1,0 +1,403 @@
+{
+  "vectorSchemaVersion": 1,
+  "protocolVersion": 9,
+  "fictionalDataOnly": true,
+  "requestCases": [
+    {
+      "name": "capabilities request on protocol nine",
+      "valid": true,
+      "message": {
+        "version": 9,
+        "type": "capabilities",
+        "requestId": "caps-9-1"
+      }
+    },
+    {
+      "name": "create request on protocol nine with character length",
+      "valid": true,
+      "message": {
+        "version": 9,
+        "type": "create",
+        "requestId": "create-9-1",
+        "origin": "https://signup.example.test",
+        "style": "characters",
+        "size": 20
+      }
+    },
+    {
+      "name": "create request on protocol nine with passphrase words",
+      "valid": true,
+      "message": {
+        "version": 9,
+        "type": "create",
+        "requestId": "create-9-2",
+        "origin": "https://signup.example.test",
+        "style": "passphrase",
+        "size": 6
+      }
+    },
+    {
+      "name": "capabilities request with an origin is refused",
+      "valid": false,
+      "message": {
+        "version": 9,
+        "type": "capabilities",
+        "requestId": "caps-9-2",
+        "origin": "https://signup.example.test"
+      }
+    },
+    {
+      "name": "create request on protocol nine never carries a username",
+      "valid": false,
+      "message": {
+        "version": 9,
+        "type": "create",
+        "requestId": "create-9-3",
+        "origin": "https://signup.example.test",
+        "style": "characters",
+        "size": 20,
+        "username": "casey@example.test"
+      }
+    },
+    {
+      "name": "create request on protocol nine never carries a password",
+      "valid": false,
+      "message": {
+        "version": 9,
+        "type": "create",
+        "requestId": "create-9-4",
+        "origin": "https://signup.example.test",
+        "style": "characters",
+        "size": 20,
+        "password": "fictional-example-value"
+      }
+    },
+    {
+      "name": "create request with character size below minimum",
+      "valid": false,
+      "message": {
+        "version": 9,
+        "type": "create",
+        "requestId": "create-9-5",
+        "origin": "https://signup.example.test",
+        "style": "characters",
+        "size": 10
+      }
+    },
+    {
+      "name": "create request with passphrase size above maximum",
+      "valid": false,
+      "message": {
+        "version": 9,
+        "type": "create",
+        "requestId": "create-9-6",
+        "origin": "https://signup.example.test",
+        "style": "passphrase",
+        "size": 16
+      }
+    },
+    {
+      "name": "change request is not accepted on protocol nine",
+      "valid": false,
+      "message": {
+        "version": 9,
+        "type": "change",
+        "requestId": "change-9-1",
+        "origin": "https://signup.example.test",
+        "style": "characters",
+        "size": 20
+      }
+    },
+    {
+      "name": "fill request is not accepted on protocol nine",
+      "valid": false,
+      "message": {
+        "version": 9,
+        "type": "fill",
+        "requestId": "fill-9-1",
+        "origin": "https://signup.example.test"
+      }
+    }
+  ],
+  "responseCases": [
+    {
+      "name": "capabilities reports running and unlocked desktop",
+      "hostValid": true,
+      "request": {
+        "version": 9,
+        "type": "capabilities",
+        "requestId": "caps-9-1"
+      },
+      "message": {
+        "version": 9,
+        "type": "capabilities",
+        "requestId": "caps-9-1",
+        "installed": true,
+        "desktopAvailable": true,
+        "locked": false
+      },
+      "extensionResult": {
+        "ok": true,
+        "protocolVersion": 9,
+        "capabilities": {
+          "desktopAvailable": true,
+          "locked": false
+        }
+      }
+    },
+    {
+      "name": "capabilities reports running and locked desktop",
+      "hostValid": true,
+      "request": {
+        "version": 9,
+        "type": "capabilities",
+        "requestId": "caps-9-1"
+      },
+      "message": {
+        "version": 9,
+        "type": "capabilities",
+        "requestId": "caps-9-1",
+        "installed": true,
+        "desktopAvailable": true,
+        "locked": true
+      },
+      "extensionResult": {
+        "ok": true,
+        "protocolVersion": 9,
+        "capabilities": {
+          "desktopAvailable": true,
+          "locked": true
+        }
+      }
+    },
+    {
+      "name": "capabilities reports closed desktop without locked",
+      "hostValid": true,
+      "request": {
+        "version": 9,
+        "type": "capabilities",
+        "requestId": "caps-9-1"
+      },
+      "message": {
+        "version": 9,
+        "type": "capabilities",
+        "requestId": "caps-9-1",
+        "installed": true,
+        "desktopAvailable": false
+      },
+      "extensionResult": {
+        "ok": true,
+        "protocolVersion": 9,
+        "capabilities": {
+          "desktopAvailable": false
+        }
+      }
+    },
+    {
+      "name": "capabilities running desktop without locked is rejected",
+      "hostValid": false,
+      "request": {
+        "version": 9,
+        "type": "capabilities",
+        "requestId": "caps-9-1"
+      },
+      "message": {
+        "version": 9,
+        "type": "capabilities",
+        "requestId": "caps-9-1",
+        "installed": true,
+        "desktopAvailable": true
+      },
+      "extensionResult": {
+        "ok": false,
+        "code": "invalid-response"
+      }
+    },
+    {
+      "name": "capabilities closed desktop carrying locked is rejected",
+      "hostValid": false,
+      "request": {
+        "version": 9,
+        "type": "capabilities",
+        "requestId": "caps-9-1"
+      },
+      "message": {
+        "version": 9,
+        "type": "capabilities",
+        "requestId": "caps-9-1",
+        "installed": true,
+        "desktopAvailable": false,
+        "locked": true
+      },
+      "extensionResult": {
+        "ok": false,
+        "code": "unsafe-response"
+      }
+    },
+    {
+      "name": "capabilities carrying fillAvailable is rejected on protocol nine",
+      "hostValid": false,
+      "request": {
+        "version": 9,
+        "type": "capabilities",
+        "requestId": "caps-9-1"
+      },
+      "message": {
+        "version": 9,
+        "type": "capabilities",
+        "requestId": "caps-9-1",
+        "installed": true,
+        "desktopAvailable": true,
+        "locked": false,
+        "fillAvailable": true
+      },
+      "extensionResult": {
+        "ok": false,
+        "code": "unsafe-response"
+      }
+    },
+    {
+      "name": "create answers with password, handle, and chosen email",
+      "hostValid": true,
+      "request": {
+        "version": 9,
+        "type": "create",
+        "requestId": "create-9-1",
+        "origin": "https://signup.example.test",
+        "style": "characters",
+        "size": 20
+      },
+      "message": {
+        "version": 9,
+        "type": "created",
+        "requestId": "create-9-1",
+        "password": "fictional-new-value-20",
+        "handle": "fictional-handle-for-examples-only-AAAAAAAA",
+        "username": "casey@example.test"
+      },
+      "extensionResult": {
+        "ok": true,
+        "created": {
+          "password": "fictional-new-value-20",
+          "handle": "fictional-handle-for-examples-only-AAAAAAAA",
+          "username": "casey@example.test"
+        }
+      }
+    },
+    {
+      "name": "create answers with password and handle when no email was chosen",
+      "hostValid": true,
+      "request": {
+        "version": 9,
+        "type": "create",
+        "requestId": "create-9-2",
+        "origin": "https://signup.example.test",
+        "style": "passphrase",
+        "size": 6
+      },
+      "message": {
+        "version": 9,
+        "type": "created",
+        "requestId": "create-9-2",
+        "password": "fictional-new-value-20",
+        "handle": "fictional-handle-for-examples-only-AAAAAAAA"
+      },
+      "extensionResult": {
+        "ok": true,
+        "created": {
+          "password": "fictional-new-value-20",
+          "handle": "fictional-handle-for-examples-only-AAAAAAAA"
+        }
+      }
+    },
+    {
+      "name": "create refuses empty username string on protocol nine",
+      "hostValid": false,
+      "request": {
+        "version": 9,
+        "type": "create",
+        "requestId": "create-9-1",
+        "origin": "https://signup.example.test",
+        "style": "characters",
+        "size": 20
+      },
+      "message": {
+        "version": 9,
+        "type": "created",
+        "requestId": "create-9-1",
+        "password": "fictional-new-value-20",
+        "handle": "fictional-handle-for-examples-only-AAAAAAAA",
+        "username": ""
+      },
+      "extensionResult": {
+        "ok": false,
+        "code": "unsafe-response"
+      }
+    },
+    {
+      "name": "create refuses username on protocol eight",
+      "hostValid": false,
+      "request": {
+        "version": 8,
+        "type": "create",
+        "requestId": "create-8-1",
+        "origin": "https://signup.example.test",
+        "style": "characters",
+        "size": 20
+      },
+      "message": {
+        "version": 8,
+        "type": "created",
+        "requestId": "create-8-1",
+        "password": "fictional-new-value-20",
+        "handle": "fictional-handle-for-examples-only-AAAAAAAA",
+        "username": "casey@example.test"
+      },
+      "extensionResult": {
+        "ok": false,
+        "code": "unsafe-response"
+      }
+    },
+    {
+      "name": "create refused because the vault stayed locked",
+      "hostValid": true,
+      "request": {
+        "version": 9,
+        "type": "create",
+        "requestId": "create-9-1",
+        "origin": "https://signup.example.test",
+        "style": "characters",
+        "size": 20
+      },
+      "message": {
+        "version": 9,
+        "type": "create-unavailable",
+        "requestId": "create-9-1",
+        "reason": "locked"
+      },
+      "extensionResult": {
+        "ok": false,
+        "code": "vault-locked"
+      }
+    },
+    {
+      "name": "older host refuses protocol nine with unsupported version error",
+      "hostValid": true,
+      "request": {
+        "version": 9,
+        "type": "capabilities",
+        "requestId": "caps-9-1"
+      },
+      "message": {
+        "version": 9,
+        "type": "error",
+        "requestId": "caps-9-1",
+        "message": "Unsupported protocol version."
+      },
+      "extensionResult": {
+        "ok": false,
+        "code": "capabilities-version-unsupported"
+      }
+    }
+  ]
+}

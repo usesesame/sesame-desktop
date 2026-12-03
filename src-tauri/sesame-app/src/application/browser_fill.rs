@@ -260,6 +260,8 @@ pub struct BrowserCreateRequestEvent {
     pub approval_id: String,
     pub origin: String,
     pub hostname: String,
+    pub suggestions: Vec<String>,
+    pub allow_username: bool,
     pub expires_in_seconds: u64,
     pub expires_at_unix_ms: u64,
 }
@@ -347,7 +349,7 @@ pub enum ApprovalDecision {
     InvalidSelection,
     Selected(String),
     Saved,
-    Approved,
+    Create(Option<String>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -518,25 +520,80 @@ pub fn resolve_browser_change_in_state(
     }
 }
 
+pub(crate) fn is_control_or_format(character: char) -> bool {
+    character.is_control()
+        || matches!(
+            character,
+            '\u{00AD}'
+                | '\u{0600}'..='\u{0605}'
+                | '\u{061C}'
+                | '\u{06DD}'
+                | '\u{070F}'
+                | '\u{0890}'..='\u{0891}'
+                | '\u{08E2}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{206F}'
+                | '\u{FEFF}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{110BD}'
+                | '\u{110CD}'
+                | '\u{13430}'..='\u{1343F}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0001}'
+                | '\u{E0020}'..='\u{E007F}'
+        )
+}
+
+fn sanitize_create_username(raw: Option<String>) -> VaultResult<Option<String>> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > 2_048
+        || trimmed.len() > MAX_CREDENTIAL_FIELD_BYTES
+        || trimmed.chars().any(is_control_or_format)
+    {
+        return Err("Enter a shorter email or username without control characters.".into());
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
 pub fn resolve_browser_create_in_state(
     state: &BrowserFillState,
     effects: &dyn DesktopEffects,
     approval_id: &str,
     approved: bool,
+    username: Option<String>,
 ) -> VaultResult<()> {
     if approval_id.is_empty() || approval_id.len() > 64 {
         return Err(APPROVAL_GONE.into());
     }
+    let allows_username = state
+        .pending_create_request()
+        .filter(|event| event.approval_id == approval_id)
+        .is_some_and(|event| event.allow_username);
+    let chosen_username = if approved && allows_username {
+        sanitize_create_username(username)?
+    } else {
+        None
+    };
     let approved = approved
         && natively_confirmed(
             state,
             effects,
             ApprovalKind::Create,
             approval_id,
-            ConfirmedChoice::Approved,
+            ConfirmedChoice::Create(chosen_username.clone()),
         )? == Some(true);
     let decision = if approved {
-        ApprovalDecision::Approved
+        ApprovalDecision::Create(chosen_username)
     } else {
         ApprovalDecision::Denied
     };

@@ -88,6 +88,14 @@ test('says which command a waiting terminal wants and clears when the wait ends'
   expect(screen.queryByText(/A terminal wants/)).toBeNull()
 })
 
+test('says which site a waiting browser wants and clears when the wait ends', async () => {
+  const rendered = render(UnlockScreen, { props: { status, onUnlockWithPin: vi.fn(), onUnlockWithHello: vi.fn(), onSubmitMasterPassword: vi.fn(), browserWaiting: 'signup.example.test' } } as never)
+  const waiting = screen.getByRole('status')
+  expect(waiting.textContent).toBe('Unlock to continue for signup.example.test.')
+  await rendered.rerender({ browserWaiting: null })
+  expect(waiting.isConnected).toBe(false)
+})
+
 test('names a newer Sesame under the form only when there is one', async () => {
   const rendered = render(UnlockScreen, { props: { status, onUnlockWithPin: vi.fn(), onUnlockWithHello: vi.fn(), onSubmitMasterPassword: vi.fn(), updateLine: 'Sesame 0.7.1 is available. Update it the way you installed Sesame.' } } as never)
   expect(screen.getByText('Sesame 0.7.1 is available. Update it the way you installed Sesame.')).toBeTruthy()

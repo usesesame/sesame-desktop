@@ -20,8 +20,10 @@ use super::browser_replies::{
     activation_response_in_state, capabilities_response, card_response_in_state,
     complete_card_in_state, complete_fill_in_state, complete_identity_in_state,
     complete_totp_in_state, fill_response_in_state, identity_response_in_state, lookalike_host,
-    matching_entries, matching_totp_entries, save_response_in_state, totp_response_for_secret,
-    totp_response_in_state, BrowserReply, MAX_MATCHING_CANDIDATES,
+    matching_entries, matching_totp_entries, request_needs_unlocked_vault, save_response_in_state,
+    totp_response_for_secret, totp_response_in_state, unlock_wait_busy_response,
+    unlock_wait_hostname, unlock_wait_response, wait_for_unlock, BrowserReply, UnlockWait,
+    MAX_MATCHING_CANDIDATES,
 };
 
 const CANARY_PASSWORD: &str = "fictional-stored-secret";
@@ -105,13 +107,125 @@ fn capabilities_answer_desktop_availability_for_its_own_version() {
     };
     assert!(request.validate());
 
-    let response = capabilities_response(&request);
+    let vault = TestVault::with_login("login-northwind", "https://northwind.example");
+    let response = capabilities_response(&vault.state, &request);
 
     assert_eq!(response.message_type, "capabilities");
     assert_eq!(response.request_id, "capabilities-1");
     assert_eq!(response.installed, Some(true));
     assert_eq!(response.desktop_available, Some(true));
+    assert_eq!(response.locked, None);
     assert!(response.validate_for(&request));
+}
+
+#[test]
+fn version_nine_capabilities_report_locked_and_unlocked_states() {
+    let vault = TestVault::with_login("login-northwind", "https://northwind.example");
+    let request = BrowserRequest {
+        version: crate::browser_protocol::LOCKED_AND_SIGNUP_PROTOCOL_VERSION,
+        message_type: "capabilities".to_string(),
+        request_id: "capabilities-9".to_string(),
+        origin: None,
+        fields: None,
+        username: None,
+        password: None,
+        title: None,
+        kind: None,
+        style: None,
+        size: None,
+        handle: None,
+        action: None,
+    };
+    assert!(request.validate());
+
+    let unlocked = capabilities_response(&vault.state, &request);
+    assert_eq!(unlocked.desktop_available, Some(true));
+    assert_eq!(unlocked.locked, Some(false));
+    assert!(unlocked.validate_for(&request));
+
+    *vault.state.session.lock().expect("session lock") = None;
+    let locked = capabilities_response(&vault.state, &request);
+    assert_eq!(locked.desktop_available, Some(true));
+    assert_eq!(locked.locked, Some(true));
+    assert!(locked.validate_for(&request));
+}
+
+#[test]
+fn wait_for_unlock_covers_vault_actions_and_handles_unlock_timeout_disconnect_and_concurrency() {
+    let vault = TestVault::with_login("login-northwind", "https://northwind.example");
+    *vault.state.session.lock().expect("session lock") = None;
+
+    let fill = fill_request("https://northwind.example");
+    assert!(request_needs_unlocked_vault(&fill));
+    assert_eq!(
+        unlock_wait_hostname(&fill).as_deref(),
+        Some("northwind.example")
+    );
+    assert!(unlock_wait_hostname(&fill_request("not-a-url")).is_none());
+
+    let mut pending_filled = fill_request("https://northwind.example");
+    pending_filled.version = crate::browser_protocol::PENDING_PASSWORD_PROTOCOL_VERSION;
+    pending_filled.message_type = "pending".to_string();
+    pending_filled.action = Some("filled".to_string());
+    assert!(!request_needs_unlocked_vault(&pending_filled));
+
+    let mut pending_accepted = pending_filled.clone();
+    pending_accepted.action = Some("accepted".to_string());
+    assert!(request_needs_unlocked_vault(&pending_accepted));
+
+    let state = BrowserFillState::default();
+    let now = Instant::now();
+    assert!(state.note_activation(now));
+    assert!(!state.note_activation(now + std::time::Duration::from_secs(2)));
+    assert!(state.note_activation(now + std::time::Duration::from_secs(6)));
+
+    let first = state
+        .begin_unlock_wait("northwind.example".to_string())
+        .expect("first waiter");
+    assert_eq!(
+        state.pending_unlock_hostname().as_deref(),
+        Some("northwind.example")
+    );
+    assert!(state.begin_unlock_wait("other.test".to_string()).is_none());
+    let busy = unlock_wait_busy_response(&fill);
+    assert_eq!(busy.reason.as_deref(), Some("approvalUnavailable"));
+    state.end_unlock_wait(first);
+    assert!(state.pending_unlock_hostname().is_none());
+
+    let start = Instant::now();
+    let clock = std::cell::Cell::new(start);
+    let timed_out = wait_for_unlock(
+        &vault.state,
+        start + std::time::Duration::from_millis(200),
+        &|| clock.get(),
+        &|| true,
+        &|step| clock.set(clock.get() + step),
+    );
+    assert_eq!(timed_out, UnlockWait::TimedOut);
+    let locked_reply = unlock_wait_response(&vault.state, &fill, timed_out).expect("locked reply");
+    assert_eq!(locked_reply.reason.as_deref(), Some("locked"));
+
+    let disconnected = wait_for_unlock(
+        &vault.state,
+        start + std::time::Duration::from_secs(60),
+        &|| start,
+        &|| false,
+        &|_| panic!("should not sleep after disconnect"),
+    );
+    assert_eq!(disconnected, UnlockWait::Disconnected);
+    let stale_reply = unlock_wait_response(&vault.state, &fill, disconnected).expect("stale reply");
+    assert_eq!(stale_reply.reason.as_deref(), Some("staleRequest"));
+
+    let unlocked_vault = TestVault::with_login("login-northwind", "https://northwind.example");
+    let unlocked = wait_for_unlock(
+        &unlocked_vault.state,
+        start + std::time::Duration::from_secs(60),
+        &|| start,
+        &|| true,
+        &|_| panic!("should not sleep when already unlocked"),
+    );
+    assert_eq!(unlocked, UnlockWait::Unlocked);
+    assert!(unlock_wait_response(&unlocked_vault.state, &fill, unlocked).is_none());
 }
 
 #[test]
@@ -169,7 +283,7 @@ fn a_fill_for_a_lookalike_origin_offers_no_candidates() {
 }
 
 #[test]
-fn a_fill_on_a_locked_vault_answers_no_match_and_releases_nothing() {
+fn a_fill_on_a_locked_vault_answers_locked_and_releases_nothing() {
     let vault = TestVault::with_login("login-apple", "https://apple.com");
     let state = BrowserFillState::default();
     let effects = FakeEffects::new(vault.path().to_path_buf());
@@ -183,7 +297,7 @@ fn a_fill_on_a_locked_vault_answers_no_match_and_releases_nothing() {
     };
 
     assert_eq!(response.message_type, "fill-unavailable");
-    assert_eq!(response.reason.as_deref(), Some("noMatch"));
+    assert_eq!(response.reason.as_deref(), Some("locked"));
     assert!(response.username.is_none());
     assert!(response.password.is_none());
     assert!(state.pending_fill_request().is_none());

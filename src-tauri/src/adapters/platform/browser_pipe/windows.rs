@@ -49,11 +49,11 @@ const CONNECT_TIMEOUT: Duration = Duration::from_millis(1_500);
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 // Standard Windows SYNCHRONIZE access right, required before WaitForSingleObject.
 const PROCESS_SYNCHRONIZE: u32 = 0x0010_0000;
-// The app can wait up to 30 seconds for approval; this transport deadline is slightly longer.
-const RESPONSE_TIMEOUT: Duration = Duration::from_secs(32);
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(120);
 // Long enough for a transient name collision, short enough to report a name held indefinitely.
 const MAX_CREATE_RETRIES: u32 = 150;
 const CREATE_RETRY_DELAY: Duration = Duration::from_millis(200);
+const CREATE_DEGRADED_RETRY_DELAY: Duration = Duration::from_secs(1);
 
 pub struct Channel {
     pub(super) label: &'static str,
@@ -66,6 +66,8 @@ pub struct Channel {
 }
 
 const TERMINAL_REPLY_TIMEOUT: Duration = Duration::from_secs(200);
+pub const MAX_BROWSER_CONNECTIONS: u32 = 4;
+const BROWSER_PIPE_INSTANCES: u32 = MAX_BROWSER_CONNECTIONS + 1;
 pub const MAX_TERMINAL_CONNECTIONS: u32 = 4;
 const TERMINAL_PIPE_INSTANCES: u32 = MAX_TERMINAL_CONNECTIONS + 1;
 const REPLACE_AFTER_CONNECT_ERRORS: u32 = 3;
@@ -184,7 +186,7 @@ pub(super) fn connect_verified(
     expected_server: &Path,
     payload: &[u8],
 ) -> io::Result<(OwnedHandle, OwnedHandle)> {
-    connect_verified_with(channel, expected_server, payload, false)
+    connect_verified_with(channel, expected_server, payload, true)
 }
 
 fn open_pipe(identity: &UserIdentity, wait: Duration) -> io::Result<OwnedHandle> {
@@ -245,79 +247,157 @@ fn connect_verified_with(
     Ok((pipe, server))
 }
 
-pub fn serve_forever<F>(expected_client: &Path, handler: F) -> io::Result<()>
-where
-    F: Fn(Vec<u8>, &PipePeer) -> Zeroizing<Vec<u8>>,
-{
+fn create_browser_instance(identity: &UserIdentity, first: bool) -> io::Result<OwnedHandle> {
     let channel = &BROWSER;
-    let identity = current_user_identity(channel)?;
-    let expected_client = fs::canonicalize(expected_client)?;
-    let mut consecutive_create_failures = 0_u32;
+    let descriptor = security_descriptor_for_sid(&identity.sid)?;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.0,
+        bInheritHandle: 0,
+    };
+    let first_flag = if first {
+        FILE_FLAG_FIRST_PIPE_INSTANCE
+    } else {
+        0
+    };
+    let created = OwnedHandle::new(unsafe {
+        CreateNamedPipeW(
+            identity.pipe_name.as_ptr(),
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | first_flag,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            BROWSER_PIPE_INSTANCES,
+            channel.buffer_bytes(channel.max_reply_bytes),
+            channel.buffer_bytes(channel.max_request_bytes),
+            millis(channel.request_deadline),
+            &attributes,
+        )
+    });
+    drop(descriptor);
+    created
+}
+
+fn first_browser_instance(identity: &UserIdentity) -> io::Result<OwnedHandle> {
+    let mut failures = 0_u32;
     loop {
-        let descriptor = security_descriptor_for_sid(&identity.sid)?;
-        let attributes = SECURITY_ATTRIBUTES {
-            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: descriptor.0,
-            bInheritHandle: 0,
-        };
-        // First-instance flags make a squatter's name grab fail loudly; a lost race is retried, not fatal.
-        let created = OwnedHandle::new(unsafe {
-            CreateNamedPipeW(
-                identity.pipe_name.as_ptr(),
-                PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                1,
-                channel.buffer_bytes(channel.max_reply_bytes),
-                channel.buffer_bytes(channel.max_request_bytes),
-                millis(channel.request_deadline),
-                &attributes,
-            )
-        });
-        // The descriptor only needs to live through CreateNamedPipeW.
-        drop(descriptor);
-        let pipe = match created {
-            Ok(pipe) => {
-                consecutive_create_failures = 0;
-                pipe
-            }
+        match create_browser_instance(identity, true) {
+            Ok(pipe) => return Ok(pipe),
             Err(error) => {
-                consecutive_create_failures += 1;
-                if consecutive_create_failures > MAX_CREATE_RETRIES {
+                failures += 1;
+                if failures > MAX_CREATE_RETRIES {
                     return Err(error);
                 }
                 std::thread::sleep(CREATE_RETRY_DELAY);
+            }
+        }
+    }
+}
+
+fn next_browser_instance(identity: &UserIdentity, failures: &mut u32) -> Option<OwnedHandle> {
+    match create_browser_instance(identity, false) {
+        Ok(pipe) => {
+            *failures = 0;
+            Some(pipe)
+        }
+        Err(error) => {
+            *failures = failures.saturating_add(1);
+            if *failures == MAX_CREATE_RETRIES {
+                eprintln!(
+                    "Sesame browser pipe listener degraded after {MAX_CREATE_RETRIES} replacement retries: {error}"
+                );
+            }
+            let delay = if *failures >= MAX_CREATE_RETRIES {
+                CREATE_DEGRADED_RETRY_DELAY
+            } else {
+                CREATE_RETRY_DELAY
+            };
+            std::thread::sleep(delay);
+            None
+        }
+    }
+}
+
+pub fn serve_forever<F>(expected_client: &Path, handler: F) -> io::Result<()>
+where
+    F: Fn(Vec<u8>, &PipePeer) -> Zeroizing<Vec<u8>> + Send + Sync + 'static,
+{
+    use std::sync::atomic::Ordering;
+    let channel = &BROWSER;
+    let identity = current_user_identity(channel)?;
+    let expected_client = std::sync::Arc::new(fs::canonicalize(expected_client)?);
+    let handler = std::sync::Arc::new(handler);
+    let open = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let mut waiting = Some(first_browser_instance(&identity)?);
+    let mut create_failures = 0_u32;
+    let mut connect_errors = 0_u32;
+    loop {
+        let current = match waiting.take() {
+            Some(pipe) => pipe,
+            None => match next_browser_instance(&identity, &mut create_failures) {
+                Some(pipe) => pipe,
+                None => continue,
+            },
+        };
+        match connect_with_timeout(current.raw(), Duration::MAX) {
+            Ok(true) => connect_errors = 0,
+            Ok(false) => {
+                waiting = Some(current);
                 continue;
             }
-        };
-
-        if !connect_with_timeout(pipe.raw(), channel.connect_deadline)? {
+            Err(_) => {
+                disconnect(&current);
+                connect_errors += 1;
+                if connect_errors >= REPLACE_AFTER_CONNECT_ERRORS {
+                    drop(current);
+                    waiting = next_browser_instance(&identity, &mut create_failures);
+                    connect_errors = 0;
+                    continue;
+                }
+                waiting = Some(current);
+                continue;
+            }
+        }
+        if open.load(Ordering::Acquire) >= MAX_BROWSER_CONNECTIONS {
+            disconnect(&current);
+            waiting = Some(current);
             continue;
         }
-        let peer = match verified_peer(channel, pipe.raw(), &expected_client) {
-            Ok(peer) => peer,
-            Err(_) => continue,
-        };
-        let request = match read_frame_on(
-            channel,
-            pipe.raw(),
-            channel.max_request_bytes,
-            channel.request_deadline,
-        ) {
-            Ok(request) => request,
-            Err(_) => continue,
-        };
-        let response = handler(request, &peer);
-        if validate_size_on(channel, &response, channel.max_reply_bytes).is_err() {
-            continue;
-        }
-        let _ = write_frame_on(
-            channel,
-            pipe.raw(),
-            &response,
-            channel.max_reply_bytes,
-            channel.request_deadline,
-        );
-        // Dropping the server handle ends this one request; the next gets a fresh instance.
+        waiting = next_browser_instance(&identity, &mut create_failures);
+        let pipe = current;
+        open.fetch_add(1, Ordering::AcqRel);
+        let slot = OpenConnection(std::sync::Arc::clone(&open));
+        let expected_client = std::sync::Arc::clone(&expected_client);
+        let handler = std::sync::Arc::clone(&handler);
+        let _ = std::thread::Builder::new()
+            .name("sesame-browser-request".into())
+            .spawn(move || {
+                let _slot = slot;
+                let Ok(peer) = verified_peer(channel, pipe.raw(), &expected_client) else {
+                    return;
+                };
+                let Ok(request) = read_frame_on(
+                    channel,
+                    pipe.raw(),
+                    channel.max_request_bytes,
+                    channel.request_deadline,
+                ) else {
+                    return;
+                };
+                let Ok(response) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    handler(request, &peer)
+                })) else {
+                    return;
+                };
+                if validate_size_on(channel, &response, channel.max_reply_bytes).is_err() {
+                    return;
+                }
+                let _ = write_frame_on(
+                    channel,
+                    pipe.raw(),
+                    &response,
+                    channel.max_reply_bytes,
+                    channel.request_deadline,
+                );
+            });
     }
 }
 
