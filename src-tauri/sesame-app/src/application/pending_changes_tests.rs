@@ -609,6 +609,7 @@ fn protocol_nine_create_saves_and_returns_the_confirmed_email_while_protocol_eig
     else {
         panic!("expected create event");
     };
+    assert!(event.allow_username);
     assert_eq!(event.suggestions, vec!["casey@example.test".to_string()]);
     let_delay_pass(&state, &clock);
 
@@ -675,6 +676,13 @@ fn protocol_nine_create_saves_and_returns_the_confirmed_email_while_protocol_eig
         BrowserReply::Approval(offer) => offer,
         BrowserReply::Response(response) => panic!("no v8 approval: {:?}", response.reason),
     };
+    let crate::application::browser_fill_broker::ApprovalEvent::Create(v8_event) =
+        offer_v8.approval.event()
+    else {
+        panic!("expected v8 create event");
+    };
+    assert!(!v8_event.allow_username);
+    assert!(v8_event.suggestions.is_empty());
     let_delay_pass(&state, &clock);
     state
         .decide_as_confirmed(
@@ -695,6 +703,18 @@ fn protocol_nine_create_saves_and_returns_the_confirmed_email_while_protocol_eig
     assert_eq!(response_v8.message_type, "created");
     assert!(response_v8.username.is_none());
     assert!(response_v8.validate_for(&v8_request));
+    let v8_handle = response_v8.handle.clone().expect("v8 handle");
+    let mut accept = pending(&v8_handle, "accepted", "https://legacy.example.test");
+    accept.username = Some("site-accepted@example.test".to_string());
+    let reported = pending_response_in_state(&vault.state, &accept);
+    assert_eq!(reported.state.as_deref(), Some("confirmed"));
+    let list = list_pending_changes_in_state(&vault.state).expect("list");
+    let legacy = list
+        .changes
+        .iter()
+        .find(|change| change.host == "legacy.example.test")
+        .expect("legacy pending change");
+    assert_eq!(legacy.username, "site-accepted@example.test");
 }
 
 #[test]

@@ -261,6 +261,7 @@ pub struct BrowserCreateRequestEvent {
     pub origin: String,
     pub hostname: String,
     pub suggestions: Vec<String>,
+    pub allow_username: bool,
     pub expires_in_seconds: u64,
     pub expires_at_unix_ms: u64,
 }
@@ -574,7 +575,11 @@ pub fn resolve_browser_create_in_state(
     if approval_id.is_empty() || approval_id.len() > 64 {
         return Err(APPROVAL_GONE.into());
     }
-    let chosen_username = if approved {
+    let allows_username = state
+        .pending_create_request()
+        .filter(|event| event.approval_id == approval_id)
+        .is_some_and(|event| event.allow_username);
+    let chosen_username = if approved && allows_username {
         sanitize_create_username(username)?
     } else {
         None

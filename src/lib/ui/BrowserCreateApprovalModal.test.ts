@@ -97,3 +97,22 @@ test('sanitizes direction overrides in saved email suggestions and shows inline 
   await fireEvent.input(input, { target: { value: 'clean@example.test' } })
   expect(screen.queryByRole('alert')).toBeNull()
 })
+
+test('hides the email field and submits empty username for legacy protocol clients', async () => {
+  const onConfirm = vi.fn()
+  render(BrowserCreateApprovalModal, {
+    target: appRoot,
+    props: {
+      request: { ...createRequest(['casey@example.test']), allowUsername: false },
+      working: false,
+      onCancel: vi.fn(),
+      onConfirm,
+    },
+  } as never)
+
+  expect(screen.queryByLabelText('Email or username')).toBeNull()
+  const confirm = screen.getByRole('button', { name: 'Create login' }) as HTMLButtonElement
+  await vi.waitFor(() => { expect(confirm.disabled).toBe(false) })
+  await fireEvent.click(confirm)
+  expect(onConfirm).toHaveBeenCalledWith('')
+})

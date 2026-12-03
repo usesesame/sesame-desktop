@@ -420,7 +420,7 @@ pub fn create_response_in_state(
     if style_of(request).is_none() {
         return unavailable(request, "staleRequest").into();
     }
-    let (epoch, suggestions) = {
+    let (epoch, allow_username, suggestions) = {
         let session = match vault.session.lock() {
             Ok(session) => session,
             Err(_) => return unavailable(request, "approvalUnavailable").into(),
@@ -447,7 +447,14 @@ pub fn create_response_in_state(
             );
             return unavailable(request, "approvalDeclined").into();
         }
-        (vault.session_epoch(), collect_create_suggestions(&payload))
+        let allow_username =
+            request.version >= crate::browser_protocol::LOCKED_AND_SIGNUP_PROTOCOL_VERSION;
+        let suggestions = if allow_username {
+            collect_create_suggestions(&payload)
+        } else {
+            Vec::new()
+        };
+        (vault.session_epoch(), allow_username, suggestions)
     };
     let hostname = origin.hostname.clone();
     let canonical = origin.canonical();
@@ -464,6 +471,7 @@ pub fn create_response_in_state(
                 origin: canonical,
                 hostname,
                 suggestions,
+                allow_username,
                 expires_in_seconds: APPROVAL_TIMEOUT.as_secs(),
                 expires_at_unix_ms: approval_expires_at_unix_ms(),
             })
@@ -512,7 +520,12 @@ pub fn complete_create_in_state(
     peer_connected: &dyn Fn() -> bool,
 ) -> BrowserResponse {
     let chosen_username = match decision {
-        ApprovalDecision::Create(username) => username,
+        ApprovalDecision::Create(username)
+            if request.version >= crate::browser_protocol::LOCKED_AND_SIGNUP_PROTOCOL_VERSION =>
+        {
+            username
+        }
+        ApprovalDecision::Create(_) => None,
         ApprovalDecision::Denied => return unavailable(request, "approvalDeclined"),
         _ => return unavailable(request, "invalidSelection"),
     };

@@ -304,6 +304,7 @@ export interface BrowserCreateRequest {
   origin: string
   hostname: string
   suggestions: string[]
+  allowUsername?: boolean
   expiresInSeconds: number
   expiresAtUnixMs: number
 }

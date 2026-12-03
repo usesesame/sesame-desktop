@@ -17,11 +17,12 @@
   }
 
   let lastApprovalId = request.approvalId
-  let username = stripHiddenChars(request.suggestions?.[0] ?? '')
+  $: allowUsername = request.allowUsername !== false
+  let username = request.allowUsername === false ? '' : stripHiddenChars(request.suggestions?.[0] ?? '')
   let errorMessage = ''
   $: if (request.approvalId !== lastApprovalId) {
     lastApprovalId = request.approvalId
-    username = stripHiddenChars(request.suggestions?.[0] ?? '')
+    username = request.allowUsername === false ? '' : stripHiddenChars(request.suggestions?.[0] ?? '')
     errorMessage = ''
   }
 
@@ -45,13 +46,13 @@
   async function confirm(settled: boolean) {
     if (working || remaining === 0 || $approvalWait.ms > 0 || !settled) return
     errorMessage = ''
-    const result = await onConfirm(username.trim())
+    const result = await onConfirm(allowUsername ? username.trim() : '')
     if (typeof result === 'string' && result.length > 0) {
       errorMessage = result
     }
   }
 
-  $: trimmedUsername = username.trim()
+  $: trimmedUsername = allowUsername ? username.trim() : ''
 </script>
 
 <ModalShell
@@ -81,49 +82,53 @@
   </div>
 
   <form on:submit|preventDefault={() => void confirm(settled)}>
-    <div class="browser-create-account">
-      <label for="browser-create-username">Email or username</label>
-      <input
-        id="browser-create-username"
-        name="browser-create-username"
-        type="text"
-        autocomplete="off"
-        spellcheck="false"
-        maxlength="2048"
-        placeholder="Leave blank to fill password only"
-        disabled={working}
-        bind:value={username}
-        on:input={() => { errorMessage = '' }}
-      />
-      {#if errorMessage}
-        <p class="browser-create-error" role="alert">{errorMessage}</p>
-      {/if}
-      {#if request.suggestions && request.suggestions.length > 0}
-        <div class="browser-create-suggestions" role="group" aria-label="Saved email suggestions">
-          {#each request.suggestions as suggestion (suggestion)}
-            <button
-              type="button"
-              class="browser-create-suggestion"
-              class:selected={trimmedUsername === stripHiddenChars(suggestion)}
-              disabled={working}
-              on:click={() => { username = stripHiddenChars(suggestion); errorMessage = '' }}
-            >
-              <bdi>{vaultText(suggestion)}</bdi>
-            </button>
-          {/each}
-          {#if trimmedUsername}
-            <button
-              type="button"
-              class="browser-create-suggestion quiet"
-              disabled={working}
-              on:click={() => { username = ''; errorMessage = '' }}
-            >
-              Password only
-            </button>
-          {/if}
-        </div>
-      {/if}
-    </div>
+    {#if allowUsername}
+      <div class="browser-create-account">
+        <label for="browser-create-username">Email or username</label>
+        <input
+          id="browser-create-username"
+          name="browser-create-username"
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          maxlength="2048"
+          placeholder="Leave blank to fill password only"
+          disabled={working}
+          bind:value={username}
+          on:input={() => { errorMessage = '' }}
+        />
+        {#if errorMessage}
+          <p class="browser-create-error" role="alert">{errorMessage}</p>
+        {/if}
+        {#if request.suggestions && request.suggestions.length > 0}
+          <div class="browser-create-suggestions" role="group" aria-label="Saved email suggestions">
+            {#each request.suggestions as suggestion (suggestion)}
+              <button
+                type="button"
+                class="browser-create-suggestion"
+                class:selected={trimmedUsername === stripHiddenChars(suggestion)}
+                disabled={working}
+                on:click={() => { username = stripHiddenChars(suggestion); errorMessage = '' }}
+              >
+                <bdi>{vaultText(suggestion)}</bdi>
+              </button>
+            {/each}
+            {#if trimmedUsername}
+              <button
+                type="button"
+                class="browser-create-suggestion quiet"
+                disabled={working}
+                on:click={() => { username = ''; errorMessage = '' }}
+              >
+                Password only
+              </button>
+            {/if}
+          </div>
+        {/if}
+      </div>
+    {:else if errorMessage}
+      <p class="browser-create-error" role="alert">{errorMessage}</p>
+    {/if}
 
     <div class="browser-fill-footer">
       <span>{approvalFooterText(remaining, $approvalWait)}</span>

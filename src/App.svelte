@@ -652,11 +652,18 @@
     // Failing to subscribe costs the warning, never the lock: Rust decides.
     let stopBrowserUnlock = () => {}
     let browserUnlockDisposed = false
-    void subscribeBrowserUnlock((hostname) => { if (!browserUnlockDisposed) browserWaiting = hostname })
+    let browserUnlockEventReceived = false
+    void subscribeBrowserUnlock((hostname) => {
+      if (browserUnlockDisposed) return
+      browserUnlockEventReceived = true
+      browserWaiting = hostname
+    })
       .then((stop) => { if (browserUnlockDisposed) stop(); else stopBrowserUnlock = stop })
       .catch(() => {})
     void getPendingBrowserUnlock()
-      .then((hostname) => { if (!browserUnlockDisposed) browserWaiting = hostname })
+      .then((hostname) => {
+        if (!browserUnlockDisposed && !browserUnlockEventReceived) browserWaiting = hostname
+      })
       .catch(() => {})
     let stopIdleWarning = () => {}
     let stopIdleCleared = () => {}

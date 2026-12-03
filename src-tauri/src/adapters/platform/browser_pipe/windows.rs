@@ -53,6 +53,7 @@ const RESPONSE_TIMEOUT: Duration = Duration::from_secs(120);
 // Long enough for a transient name collision, short enough to report a name held indefinitely.
 const MAX_CREATE_RETRIES: u32 = 150;
 const CREATE_RETRY_DELAY: Duration = Duration::from_millis(200);
+const CREATE_DEGRADED_RETRY_DELAY: Duration = Duration::from_secs(1);
 
 pub struct Channel {
     pub(super) label: &'static str,
@@ -291,22 +292,26 @@ fn first_browser_instance(identity: &UserIdentity) -> io::Result<OwnedHandle> {
     }
 }
 
-fn next_browser_instance(
-    identity: &UserIdentity,
-    failures: &mut u32,
-) -> io::Result<Option<OwnedHandle>> {
+fn next_browser_instance(identity: &UserIdentity, failures: &mut u32) -> Option<OwnedHandle> {
     match create_browser_instance(identity, false) {
         Ok(pipe) => {
             *failures = 0;
-            Ok(Some(pipe))
+            Some(pipe)
         }
         Err(error) => {
-            *failures += 1;
-            if *failures > MAX_CREATE_RETRIES {
-                return Err(error);
+            *failures = failures.saturating_add(1);
+            if *failures == MAX_CREATE_RETRIES {
+                eprintln!(
+                    "Sesame browser pipe listener degraded after {MAX_CREATE_RETRIES} replacement retries: {error}"
+                );
             }
-            std::thread::sleep(CREATE_RETRY_DELAY);
-            Ok(None)
+            let delay = if *failures >= MAX_CREATE_RETRIES {
+                CREATE_DEGRADED_RETRY_DELAY
+            } else {
+                CREATE_RETRY_DELAY
+            };
+            std::thread::sleep(delay);
+            None
         }
     }
 }
@@ -327,7 +332,7 @@ where
     loop {
         let current = match waiting.take() {
             Some(pipe) => pipe,
-            None => match next_browser_instance(&identity, &mut create_failures)? {
+            None => match next_browser_instance(&identity, &mut create_failures) {
                 Some(pipe) => pipe,
                 None => continue,
             },
@@ -343,7 +348,7 @@ where
                 connect_errors += 1;
                 if connect_errors >= REPLACE_AFTER_CONNECT_ERRORS {
                     drop(current);
-                    waiting = next_browser_instance(&identity, &mut create_failures)?;
+                    waiting = next_browser_instance(&identity, &mut create_failures);
                     connect_errors = 0;
                     continue;
                 }
@@ -356,7 +361,7 @@ where
             waiting = Some(current);
             continue;
         }
-        waiting = next_browser_instance(&identity, &mut create_failures)?;
+        waiting = next_browser_instance(&identity, &mut create_failures);
         let pipe = current;
         open.fetch_add(1, Ordering::AcqRel);
         let slot = OpenConnection(std::sync::Arc::clone(&open));
