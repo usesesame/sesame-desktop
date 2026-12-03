@@ -218,7 +218,7 @@
     },
     {
       "name": "svelte",
-      "version": "5.57",
+      "version": "5.59",
       "source": "npm",
       "reason": "In use before this gate was adopted."
     },
@@ -230,7 +230,7 @@
     },
     {
       "name": "svelte-eslint-parser",
-      "version": "1.10",
+      "version": "1.12",
       "source": "npm",
       "reason": "In use before this gate was adopted."
     },
