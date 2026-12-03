@@ -227,6 +227,9 @@ jobs:
             throw "SESAME_UPDATE_FRESHNESS_KEY_ID is not a valid key id."
           }
 
+      - name: Refuse a build environment that weakens update transport
+        run: node tools/refuse-insecure-update-build.mjs
+
       - name: Build the immutable unsigned Windows installer
         shell: pwsh
         env:
