@@ -122,7 +122,7 @@ jobs:
           name: webkit-runtime
 
       - name: Install Cosign
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3, Cosign v3.1.4
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4, Cosign v3.1.5
 
       - name: Keylessly sign the runtime
         run: cosign sign-blob --yes "$KEY.tar.gz" --bundle "$KEY.tar.gz.sigstore.json"

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 
 const run = promisify(execFile)
 
-export const verifiedCliVersion = '2.12.4'
+export const verifiedCliVersion = '2.12.6'
 
 export const pinnedBundleTools = {
   x86_64: [
