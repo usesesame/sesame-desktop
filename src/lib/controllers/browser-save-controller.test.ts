@@ -3,6 +3,7 @@ import type { BrowserSaveRequest, VaultSnapshot } from '../types'
 import { get } from 'svelte/store'
 import { neverSaveSites } from '../never-save-sites'
 import { createAppStores } from '../stores/app-stores'
+import { NOT_CONFIRMED_NOTICE } from './approval-answer'
 import { createBrowserSaveController } from './browser-save-controller'
 import { createFeedbackController } from './feedback-controller'
 import type { ModalController } from './modal-controller'
@@ -68,7 +69,7 @@ beforeEach(() => {
 describe('browser save notices', () => {
   it('clears the security filter when the update resolves the active login issue', async () => {
     const resolved = snapshotWith(['totp'])
-    vaultApi.resolveBrowserSave.mockResolvedValue({ id: 'login-a', snapshot: resolved })
+    vaultApi.resolveBrowserSave.mockResolvedValue({ answer: 'sent', saved: { id: 'login-a', snapshot: resolved } })
     const { stores, controller } = harness('login-a')
     controller.receive(request('update'))
 
@@ -79,7 +80,7 @@ describe('browser save notices', () => {
   })
 
   it('keeps the security filter when the active login still has the issue', async () => {
-    vaultApi.resolveBrowserSave.mockResolvedValue({ id: 'login-a', snapshot: snapshotWith(['old-password']) })
+    vaultApi.resolveBrowserSave.mockResolvedValue({ answer: 'sent', saved: { id: 'login-a', snapshot: snapshotWith(['old-password']) } })
     const { stores, controller } = harness('login-a')
     controller.receive(request('update'))
 
@@ -89,7 +90,7 @@ describe('browser save notices', () => {
   })
 
   it('keeps the security filter when another login is active', async () => {
-    vaultApi.resolveBrowserSave.mockResolvedValue({ id: 'login-a', snapshot: snapshotWith(['totp']) })
+    vaultApi.resolveBrowserSave.mockResolvedValue({ answer: 'sent', saved: { id: 'login-a', snapshot: snapshotWith(['totp']) } })
     const { stores, controller } = harness('login-b')
     controller.receive(request('update'))
 
@@ -159,5 +160,21 @@ describe('never for this site', () => {
     controller.clearSecrets()
 
     expect(get(neverSaveSites)).toBeNull()
+  })
+})
+
+describe('a save whose Sesame dialog was not confirmed', () => {
+  it('keeps the request and saves nothing yet', async () => {
+    vaultApi.resolveBrowserSave.mockResolvedValue({ answer: 'waiting' })
+    const { stores, feedback, controller } = harness('login-a')
+    const showNotice = vi.spyOn(feedback, 'showNotice').mockImplementation(() => {})
+    controller.receive(request('update'))
+
+    await controller.resolve(true)
+
+    expect(stores.browserSave.value()).toMatchObject({ request: { approvalId: expect.any(String) }, working: false })
+    expect(showNotice).toHaveBeenCalledWith(NOT_CONFIRMED_NOTICE.title, NOT_CONFIRMED_NOTICE.message)
+    expect(showNotice).not.toHaveBeenCalledWith('Login updated', expect.anything())
+    expect(vaultApi.resolveBrowserSave).toHaveBeenCalledWith('approval-1', true, 'login-a')
   })
 })

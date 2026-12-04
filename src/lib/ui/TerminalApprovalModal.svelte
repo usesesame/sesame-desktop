@@ -84,6 +84,7 @@
 
 <ModalShell
   approval
+  dismissible={notice}
   let:settled
   settleKey={settleKeyFor(request, state.selectedId, request.needsPresence)}
   open={true}

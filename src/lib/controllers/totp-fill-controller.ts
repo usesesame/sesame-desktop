@@ -6,6 +6,7 @@ import {
   subscribeBrowserTotpFill,
 } from '../vault'
 import { approvalLoop } from './approval-loop'
+import { keepsWaiting } from './approval-answer'
 import type { FeedbackController } from './feedback-controller'
 import type { ModalController } from './modal-controller'
 
@@ -39,13 +40,15 @@ export function createTotpFillController({ stores, feedback, onVaultLocked: hand
     const request = current.request
     if (!request || current.working) return
     browserTotpFill.patch({ working: true })
+    let waiting = false
     try {
-      await resolveBrowserTotpFillRequest(request.approvalId, loginId)
-      if (loginId) feedback.showNotice('Code approved', `Filled a one-time code on ${request.hostname}.`)
+      const answer = await resolveBrowserTotpFillRequest(request.approvalId, loginId)
+      waiting = keepsWaiting(feedback, answer, loginId !== null)
+      if (answer === 'sent') feedback.showNotice('Code approved', `Filled a one-time code on ${request.hostname}.`)
     } catch (error) {
       if (loginId) feedback.setError(error)
     } finally {
-      if (browserTotpFill.value().request?.approvalId === request.approvalId) browserTotpFill.patch({ request: null, selectedId: '' })
+      if (!waiting && browserTotpFill.value().request?.approvalId === request.approvalId) browserTotpFill.patch({ request: null, selectedId: '' })
       browserTotpFill.patch({ working: false })
     }
   }

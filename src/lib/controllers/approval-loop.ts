@@ -13,7 +13,7 @@ interface ApprovalFlow<R extends { approvalId: string }, C extends { approvalId:
   held?: () => boolean
   offersNothing?: (request: R) => boolean
   initialSelection: (request: R) => string
-  decline: (approvalId: string) => Promise<void>
+  decline: (approvalId: string) => Promise<unknown>
   pending: () => Promise<R | null>
   subscribe: (handlers: { request: (payload: R) => void; cancelled: (payload: C) => void }) => Promise<() => void>
   preview: () => R | null

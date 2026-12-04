@@ -98,11 +98,11 @@ test('a dialog that opens while an approval is showing waits behind it and appea
   expect(document.querySelector('.modal-backdrop-pending')).toBeNull()
 })
 
-test('an approval ignores a click on its backdrop and Escape until it has stayed in place for a moment', async () => {
+test('an approval that can be dismissed ignores a click on its backdrop and Escape until it has stayed in place for a moment', async () => {
   vi.useFakeTimers()
   try {
     const onClose = vi.fn()
-    render(ModalShell, { approval: true, onClose })
+    render(ModalShell, { approval: true, dismissible: true, onClose })
     await vi.advanceTimersByTimeAsync(0)
     const shell = document.querySelector('[data-modal-shell]') as HTMLElement
     shell.click()
@@ -121,4 +121,29 @@ test('an approval ignores a click on its backdrop and Escape until it has stayed
   } finally {
     vi.useRealTimers()
   }
+})
+
+test('an approval is never answered by a click on its backdrop or by Escape', async () => {
+  vi.useFakeTimers()
+  try {
+    const onClose = vi.fn()
+    render(ModalShell, { approval: true, onClose })
+    await vi.advanceTimersByTimeAsync(2_000)
+    const shell = document.querySelector('[data-modal-shell]') as HTMLElement
+    shell.click()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(onClose).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('a modal that is not an approval still closes on its backdrop and on Escape', async () => {
+  const onClose = vi.fn()
+  render(ModalShell, { onClose })
+  await Promise.resolve()
+  const shell = document.querySelector('[data-modal-shell]') as HTMLElement
+  shell.click()
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  expect(onClose).toHaveBeenCalledTimes(2)
 })

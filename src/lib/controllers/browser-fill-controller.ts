@@ -7,6 +7,7 @@ import {
 } from '../vault'
 import { previewBrowserFillRequest } from '../release-record-api'
 import { approvalLoop } from './approval-loop'
+import { keepsWaiting } from './approval-answer'
 import type { FeedbackController } from './feedback-controller'
 import type { ModalController } from './modal-controller'
 
@@ -40,15 +41,15 @@ export function createBrowserFillController({ stores, feedback, onVaultLocked: h
     const request = current.request
     if (!request || current.working) return
     browserFill.patch({ working: true })
+    let waiting = false
     try {
-      await resolveBrowserFillRequest(request.approvalId, loginId)
-      if (loginId) {
-        feedback.showNotice('Login approved', `Filled one login for ${request.hostname}.`)
-      }
+      const answer = await resolveBrowserFillRequest(request.approvalId, loginId)
+      waiting = keepsWaiting(feedback, answer, loginId !== null)
+      if (answer === 'sent') feedback.showNotice('Login approved', `Filled one login for ${request.hostname}.`)
     } catch (error) {
       if (loginId) feedback.setError(error)
     } finally {
-      if (browserFill.value().request?.approvalId === request.approvalId) browserFill.patch({ request: null, selectedId: '' })
+      if (!waiting && browserFill.value().request?.approvalId === request.approvalId) browserFill.patch({ request: null, selectedId: '' })
       browserFill.patch({ working: false })
     }
   }

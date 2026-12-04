@@ -11,6 +11,7 @@ import {
   subscribeBrowserSave,
 } from '../vault'
 import type { FeedbackController } from './feedback-controller'
+import { keepsWaiting } from './approval-answer'
 import type { ModalController } from './modal-controller'
 
 interface BrowserSaveControllerOptions {
@@ -78,8 +79,10 @@ export function createBrowserSaveController({ stores, feedback, onVaultLocked: h
     if (!request || current.working) return
     const selectedId = request.kind === 'update' ? current.selectedId || undefined : undefined
     browserSave.patch({ working: true })
+    let waiting = false
     try {
-      const result = await resolveBrowserSaveRequest(request.approvalId, approved, selectedId)
+      const { answer, saved: result } = await resolveBrowserSaveRequest(request.approvalId, approved, selectedId)
+      waiting = keepsWaiting(feedback, answer, approved)
       if (approved && result) {
         vault.patch({ snapshot: result.snapshot })
         const activeFilter = selection.value().securityFilter
@@ -101,7 +104,7 @@ export function createBrowserSaveController({ stores, feedback, onVaultLocked: h
     } catch (error) {
       if (approved) feedback.setError(error)
     } finally {
-      if (browserSave.value().request?.approvalId === request.approvalId) browserSave.patch({ request: null, selectedId: '' })
+      if (!waiting && browserSave.value().request?.approvalId === request.approvalId) browserSave.patch({ request: null, selectedId: '' })
       browserSave.patch({ working: false })
     }
   }
