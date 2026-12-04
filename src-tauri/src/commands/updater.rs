@@ -242,8 +242,21 @@ fn combine_update_check(
     manifest: ManifestCheck,
     freshness: Option<crate::adapters::network::update_freshness::CheckedFreshness>,
 ) -> DesktopUpdateStatus {
+    let mut withheld = None;
     let (release, refusal) = match manifest {
-        ManifestCheck::Verified(release) => (Some(release), None),
+        ManifestCheck::Verified(release) => {
+            let gate = match freshness.as_ref() {
+                None => Some(crate::adapters::network::update_freshness::CANNOT_CONFIRM),
+                Some(checked) => checked.install_refusal,
+            };
+            match gate {
+                Some(refusal) => {
+                    withheld = Some(release.version);
+                    (None, Some(refusal.to_string()))
+                }
+                None => (Some(release), None),
+            }
+        }
         ManifestCheck::Refused(refusal) => (None, Some(refusal)),
         ManifestCheck::Skipped | ManifestCheck::NoUpdate | ManifestCheck::Unreachable(_) => {
             (None, None)
@@ -267,7 +280,7 @@ fn combine_update_check(
     let status = update_status(release);
     DesktopUpdateStatus {
         available: status.available,
-        version: status.version,
+        version: status.version.or(withheld),
         body: status.body,
         freshness: freshness.map(|checked| checked.freshness),
         reached,
@@ -279,6 +292,8 @@ fn combine_update_check(
 #[tauri::command]
 pub async fn download_and_install_desktop_update(app: AppHandle) -> VaultResult<()> {
     let verified = require_available_update(check(&app).await?)?;
+    crate::adapters::network::update_freshness::confirm_install(&app, &verified.update.version)
+        .await?;
     let progress_app = app.clone();
     let bytes = download_verified_artifact(&verified, move |downloaded_bytes, total_bytes| {
         let _ = progress_app.emit(
@@ -994,7 +1009,7 @@ mod check_tests {
         ManifestCheck, UpdateRelease, CANNOT_CHECK,
     };
     use crate::adapters::network::update_freshness::{
-        CheckedFreshness, Standing, REFUSED, UNREACHABLE,
+        CheckedFreshness, Standing, CANNOT_CONFIRM, REFUSED, TOO_OLD, UNREACHABLE,
     };
 
     fn checked(
@@ -1006,6 +1021,7 @@ mod check_tests {
             freshness: standing.into(),
             reached,
             problem,
+            install_refusal: None,
         }
     }
 
@@ -1132,5 +1148,22 @@ mod check_tests {
         );
         assert!(status.available && status.reached && status.problem.is_none());
         assert_eq!(status.version.as_deref(), Some("0.7.1"));
+    }
+
+    #[test]
+    fn an_update_the_install_gate_would_refuse_is_not_offered_and_says_why() {
+        let stale = CheckedFreshness {
+            install_refusal: Some(TOO_OLD),
+            ..checked(current(), false, Some(TOO_OLD))
+        };
+        let status = combine_update_check(ManifestCheck::Verified(release("0.7.1")), Some(stale));
+        assert!(!status.available);
+        assert_eq!(status.version.as_deref(), Some("0.7.1"));
+        assert_eq!(status.problem.as_deref(), Some(TOO_OLD));
+
+        let unkeyed = combine_update_check(ManifestCheck::Verified(release("0.7.1")), None);
+        assert!(!unkeyed.available);
+        assert_eq!(unkeyed.version.as_deref(), Some("0.7.1"));
+        assert_eq!(unkeyed.problem.as_deref(), Some(CANNOT_CONFIRM));
     }
 }

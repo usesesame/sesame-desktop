@@ -84,7 +84,7 @@ test('the Windows build forwards the freshness settings and refuses to build wit
   assert.match(updates, /pub\(crate\) fn freshness_trust\(\) -> Option</)
 })
 
-test('the freshness code only informs and never installs or lowers a floor', () => {
+test('the freshness code never installs or lowers a floor', () => {
   const source = read('src-tauri', 'src', 'adapters', 'network', 'update_freshness.rs').split('#[cfg(test)]')[0]
   assert.doesNotMatch(source, /download_and_install|install_update|raise_floor|record_manifest_floor|create_dir/)
   const updater = read('src-tauri', 'src', 'commands', 'updater.rs')
@@ -93,10 +93,27 @@ test('the freshness code only informs and never installs or lowers a floor', () 
 })
 
 test('one update check at a time reads and writes what Sesame knows', () => {
-  const freshness = read('src-tauri', 'src', 'adapters', 'network', 'update_freshness.rs')
-  const lock = freshness.indexOf('let _one_check_at_a_time = CHECK_LOCK')
-  assert.ok(lock > 0, 'the check takes a process-wide lock')
-  assert.ok(lock < freshness.indexOf('let stored = read_knowledge(&data_dir);'), 'the lock is held before the stored file is read')
-  assert.ok(lock < freshness.indexOf('fetch_manifest(endpoint)'), 'the lock is held before the statement is fetched')
+  const freshness = read('src-tauri', 'src', 'adapters', 'network', 'update_freshness.rs').split('#[cfg(test)]')[0]
+  for (const name of ['current', 'confirm_install']) {
+    const fn = freshness.match(new RegExp(`pub\\(crate\\) async fn ${name}\\b[\\s\\S]*?\\n}\\n`))?.[0] ?? ''
+    const lock = fn.indexOf('let _one_check_at_a_time = CHECK_LOCK')
+    assert.ok(lock > 0, `${name} takes the process-wide lock`)
+    assert.ok(lock < fn.indexOf('let stored = read_knowledge(&data_dir);'), `${name} holds the lock before the stored file is read`)
+    assert.ok(lock < fn.indexOf('fetch_manifest(endpoint)'), `${name} holds the lock before the statement is fetched`)
+  }
+})
+
+test('an update is confirmed against fresh signed information before anything is downloaded or locked', () => {
+  const updater = read('src-tauri', 'src', 'commands', 'updater.rs')
+  const fn = updater.match(/pub async fn download_and_install_desktop_update[\s\S]*?\n}\n/)?.[0] ?? ''
+  const confirm = fn.indexOf('update_freshness::confirm_install(&app, &verified.update.version)')
+  assert.ok(confirm > 0, 'the install command asks the freshness gate')
+  assert.match(fn.slice(confirm), /^update_freshness::confirm_install\(&app, &verified\.update\.version\)\s*\.await\?;/)
+  for (const later of ['download_verified_artifact(', 'lock_vault_if_unlocked(', 'cancel_pending_approvals(', 'install_verified(']) {
+    assert.ok(confirm < fn.indexOf(later), `the gate runs before ${later}`)
+  }
+  const freshness = read('src-tauri', 'src', 'adapters', 'network', 'update_freshness.rs').split('#[cfg(test)]')[0]
+  const gate = freshness.match(/pub\(crate\) async fn confirm_install[\s\S]*?\n}\n/)?.[0] ?? ''
+  assert.match(gate, /install_gate\(known\.as_ref\(\), outcome, candidate, now\)/)
 })
 
