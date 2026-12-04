@@ -1,8 +1,9 @@
 use crate::vault::history::restore_version;
-use crate::vault::storage::commit_payload_change;
-use crate::vault::trash::restore_item;
+use crate::vault::storage::{commit_payload_change, commit_payload_change_without_previous};
+use crate::vault::trash::{delete_trashed_item, empty_trash, restore_item};
 use crate::vault::{
-    ItemPreview, RestoreHistoryVersionResult, RestoreTrashedItemResult, VaultResult, VaultState,
+    ItemPreview, RestoreHistoryVersionResult, RestoreTrashedItemResult, VaultResult, VaultSnapshot,
+    VaultState,
 };
 
 pub fn preview_history_version_in_state(state: &VaultState, id: &str) -> VaultResult<ItemPreview> {
@@ -79,4 +80,46 @@ pub fn restore_trashed_item_in_state(
         restored_id: id.to_string(),
         snapshot: session.snapshot(),
     })
+}
+
+pub fn delete_trashed_item_in_state(
+    state: &VaultState,
+    id: &str,
+    deleted_at: u64,
+) -> VaultResult<VaultSnapshot> {
+    let id = id.trim();
+    if id.is_empty() {
+        return Err("Choose a deleted item to delete.".into());
+    }
+    let mut session = state
+        .session
+        .lock()
+        .map_err(|_| "Sesame could not read the vault session.".to_string())?;
+    let session = session
+        .as_mut()
+        .ok_or("Unlock your vault before deleting an item for good.")?;
+    let payload = session.open_payload()?;
+    let next_payload = delete_trashed_item(&payload, id, deleted_at)?;
+    commit_payload_change_without_previous(session, next_payload)?;
+    state.advance_session_epoch();
+    Ok(session.snapshot())
+}
+
+pub fn empty_trash_in_state(
+    state: &VaultState,
+    shown: &[(String, u64)],
+) -> VaultResult<VaultSnapshot> {
+    let mut session = state
+        .session
+        .lock()
+        .map_err(|_| "Sesame could not read the vault session.".to_string())?;
+    let session = session
+        .as_mut()
+        .ok_or("Unlock your vault before emptying the trash.")?;
+    let payload = session.open_payload()?;
+    if let Some(next_payload) = empty_trash(&payload, shown) {
+        commit_payload_change_without_previous(session, next_payload)?;
+        state.advance_session_epoch();
+    }
+    Ok(session.snapshot())
 }

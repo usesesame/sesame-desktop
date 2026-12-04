@@ -611,7 +611,7 @@
           <div><h2><bdi>{vaultText(loginCard.title)}</bdi></h2><div class="login-meta">{#if loginCard.url}<a href={loginCard.url} target="_blank" rel="noreferrer noopener"><bdi>{vaultText(loginCard.site)}</bdi></a>{:else}<span class="site-missing">Website not saved</span>{/if}{#if loginCard.folderId}<span class="login-meta-sep" aria-hidden="true">·</span><button type="button" class="login-folder" on:click={() => onShowCollection(loginCard.folderId ?? '')}><Icon name="folder" size={12} /><bdi>{vaultText(loginCard.folder)}</bdi></button>{/if}{#if selectedEntry?.issueKinds.length}{#each issueChips(selectedEntry.issueKinds).shown as issue (issue)}<span class="issue-chip"><Icon name="alert" size={11} />{issueChipLabel(issue)}</span>{/each}{#if issueChips(selectedEntry.issueKinds).extra}<span class="issue-chip issue-chip-more">+{issueChips(selectedEntry.issueKinds).extra} more</span>{/if}{/if}</div></div>
           <div class="login-title-actions">
             <button type="button" class="card-favourite" class:active={loginCard.favourite} aria-label={loginCard.favourite ? 'Remove from favourites' : 'Add to favourites'} title={loginCard.favourite ? 'Remove from favourites' : 'Add to favourites'} aria-pressed={loginCard.favourite} on:click={() => onToggleFavourite(loginCard.id, !loginCard.favourite)}><Icon name={loginCard.favourite ? 'star-filled' : 'star'} size={17} /></button>
-            <button class="more-button" aria-label="Edit login" title="Edit login" on:click={onOpenLoginEditor}><Icon name="more" size={19} /></button>
+            <button class="more-button" aria-label="Edit login" title="Edit login" on:click={onOpenLoginEditor}><Icon name="pencil" size={17} /></button>
           </div>
         </div>
 

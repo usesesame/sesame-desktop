@@ -404,6 +404,55 @@ describe('secret fields', () => {
     expect(get(feedback.state).notice?.title).toBe('\u2068Security code\u2069 copied')
   })
 
+  it('copies the first hidden field of the selected item for the copy shortcut', async () => {
+    const { controller, feedback } = openCard()
+    vi.mocked(copyItemField).mockResolvedValue(undefined)
+    controller.state.patch({
+      detail: {
+        title: 'Fictional travel card',
+        subtitle: '',
+        fields: [
+          { label: 'Cardholder', value: 'Fictional Person', secret: false, multiline: false, icon: 'user' },
+          { label: 'Card number', value: '', secret: true, secretKey: 'number', multiline: false, icon: 'card' },
+          { label: 'Security code', value: '', secret: true, secretKey: 'securityCode', multiline: false, icon: 'key' },
+        ],
+        notes: '',
+        tags: [],
+        attachments: [],
+        legacyFields: [],
+        favourite: false,
+      } as never,
+    })
+
+    await controller.copyPrimaryField()
+
+    expect(copyItemField).toHaveBeenCalledWith('card', 'card-1', 'number')
+    expect(get(feedback.state).notice?.title).toBe('\u2068Card number\u2069 copied')
+  })
+
+  it('says there is nothing to copy when the selected item has no hidden field', async () => {
+    vi.stubGlobal('window', globalThis)
+    const { controller, feedback } = openCard()
+    controller.state.patch({
+      detail: {
+        title: 'Fictional note',
+        subtitle: '',
+        fields: [{ label: 'Cardholder', value: 'Fictional Person', secret: false, multiline: false, icon: 'user' }],
+        notes: '',
+        tags: [],
+        attachments: [],
+        legacyFields: [],
+        favourite: false,
+      } as never,
+    })
+
+    await controller.copyPrimaryField()
+
+    expect(copyItemField).not.toHaveBeenCalled()
+    expect(get(feedback.state).notice?.title).toBe('Nothing to copy')
+    vi.unstubAllGlobals()
+  })
+
   it('asks for the master password before a copy and copies after the grant', async () => {
     const { controller, presence } = openCard()
     vi.mocked(copyItemField).mockRejectedValueOnce(presenceRequired()).mockResolvedValueOnce(undefined)

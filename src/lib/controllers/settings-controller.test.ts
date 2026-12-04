@@ -5,7 +5,7 @@ import { createAppStores } from '../stores/app-stores'
 import { createFeedbackController } from './feedback-controller'
 import { createModalController } from './modal-controller'
 import { createPresenceController } from './presence-controller'
-import { createSettingsController } from './settings-controller'
+import { createSettingsController, linkedText } from './settings-controller'
 import * as diagnostics from '../diagnostics-report'
 
 const vaultApi = vi.hoisted(() => ({
@@ -51,6 +51,7 @@ const vaultApi = vi.hoisted(() => ({
   setQuickAccessShortcut: vi.fn(),
   setScreenCaptureAllowed: vi.fn(),
   setTrayEnabled: vi.fn(),
+  getPlatformCapabilities: vi.fn(),
   setUnlockPin: vi.fn(),
   setWebsiteIconsEnabled: vi.fn(),
 }))
@@ -190,6 +191,65 @@ describe('website icon opt-in on startup', () => {
     await vi.waitFor(() => expect(stores.settings.value().siteIconsEnabled).toBe(true))
     expect(localStorage.getItem('sesame-site-icons')).toBe('enabled')
     expect(vaultApi.setWebsiteIconsEnabled).not.toHaveBeenCalled()
+  })
+})
+
+describe('applying the tray and shortcut on startup', () => {
+  it('shows close as quitting when turning the tray off fails, since the host already quits on close', async () => {
+    const { controller, stores, feedback } = harness()
+    stores.settings.patch({ keepInTray: true })
+    vaultApi.setTrayEnabled.mockRejectedValue(new Error('Sesame could not change the tray.'))
+
+    await controller.toggleTray()
+
+    expect(stores.settings.value().keepInTray).toBe(false)
+    expect(localStorage.getItem('sesame-keep-in-tray')).toBe('disabled')
+    expect(feedback.state.value().errorMessage).toBe('Sesame could not change the tray.')
+  })
+
+  it('leaves close to tray off when turning the tray on fails', async () => {
+    const { controller, stores } = harness()
+    stores.settings.patch({ keepInTray: false })
+    vaultApi.setTrayEnabled.mockRejectedValue(new Error('Sesame could not find its tray icon.'))
+
+    await controller.toggleTray()
+
+    expect(stores.settings.value().keepInTray).toBe(false)
+    expect(localStorage.getItem('sesame-keep-in-tray')).toBeNull()
+  })
+
+  it('says closing quits when the tray icon cannot be shown and shows the tray switch off for this session', async () => {
+    const { controller, stores, feedback } = harness()
+    localStorage.setItem('sesame-keep-in-tray', 'enabled')
+    vaultApi.setTrayEnabled.mockRejectedValue(new Error('Sesame could not find its tray icon.'))
+
+    controller.start()
+
+    await vi.waitFor(() => expect(feedback.state.value().errorMessage).toBe("The tray icon isn't available, so closing the window quits Sesame."))
+    expect(stores.settings.value().keepInTray).toBe(false)
+    expect(localStorage.getItem('sesame-keep-in-tray')).toBe('enabled')
+  })
+
+  it('reports a shortcut that failed where shortcuts work', async () => {
+    const { controller, feedback } = harness()
+    vaultApi.getPlatformCapabilities.mockResolvedValue({ quickAccessShortcut: true })
+    vaultApi.setQuickAccessShortcut.mockRejectedValue(new Error('Sesame could not use that combination. Another program may already use it.'))
+
+    controller.start()
+
+    await vi.waitFor(() => expect(feedback.state.value().errorMessage).toBe("The quick access shortcut didn't work. Sesame could not use that combination. Another program may already use it."))
+  })
+
+  it('stays quiet where the session has no global shortcuts', async () => {
+    const { controller, feedback } = harness()
+    vaultApi.getPlatformCapabilities.mockResolvedValue({ quickAccessShortcut: false })
+    vaultApi.setQuickAccessShortcut.mockRejectedValue(new Error('This desktop session does not support a global shortcut.'))
+
+    controller.start()
+
+    await vi.waitFor(() => expect(vaultApi.getPlatformCapabilities).toHaveBeenCalled())
+    await Promise.resolve()
+    expect(feedback.state.value().errorMessage).toBe('')
   })
 })
 
@@ -1138,7 +1198,31 @@ describe('linking an account', () => {
     expect(vaultApi.linkDesktopService).toHaveBeenCalledWith('fictional-code', PASSWORD)
     expect(controller.state.value().serviceConnection).toEqual(CONNECTED)
     expect(feedback.state.value().notice?.title).toBe('Desktop connected')
+    expect(feedback.state.value().notice?.message).toBe("Linked to your Sesame account. Sync isn't available yet.")
     expect(controller.state.value().serviceWorking).toBe(false)
+  })
+
+  it('says where to go next when the account offers Sync', async () => {
+    const { controller, feedback, presence } = harness()
+    vaultApi.linkDesktopService.mockResolvedValue({ ...CONNECTED, syncAvailable: true })
+
+    controller.connectService('fictional-code')
+    await typePassword(presence)
+
+    expect(feedback.state.value().notice?.message).toBe('Linked to your Sesame account.')
+  })
+})
+
+describe('the notice after linking', () => {
+  const base: ServiceConnectionStatus = { state: 'connected', connected: true, online: true, syncAvailable: false, browserHelperAvailable: false }
+
+  it('never claims Sync is unavailable when the server offers it', () => {
+    expect(linkedText({ ...base, syncAvailable: true }, true)).toBe('Paired with your server. You can set up Sync now.')
+    expect(linkedText(base, true)).toBe('Paired with your server. Sync is off on this server.')
+  })
+
+  it('does not promise Sync to a hosted account whose plan may not include it', () => {
+    expect(linkedText({ ...base, syncAvailable: true }, false)).toBe('Linked to your Sesame account.')
   })
 })
 

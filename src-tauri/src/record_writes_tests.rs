@@ -10,8 +10,8 @@ use crate::vault::{
 };
 
 use crate::application::history::{
-    preview_history_version_in_state, preview_trashed_item_in_state,
-    restore_history_version_in_state, restore_trashed_item_in_state,
+    delete_trashed_item_in_state, empty_trash_in_state, preview_history_version_in_state,
+    preview_trashed_item_in_state, restore_history_version_in_state, restore_trashed_item_in_state,
 };
 use crate::application::record_writes::{
     add_document_attachment_in_state, delete_record_in_state, remove_document_attachment_in_state,
@@ -674,4 +674,162 @@ fn a_note_save_cannot_turn_the_lock_off() {
     assert!(stored.locked);
     assert_eq!(stored.content, CANARY);
     assert_eq!(stored.revision, 2);
+}
+
+fn shown_trash(vault: &TestVault) -> Vec<(String, u64)> {
+    payload(vault)
+        .trash
+        .iter()
+        .map(|entry| (entry.item.id().to_string(), entry.deleted_at))
+        .collect()
+}
+
+fn previous_copy(vault: &TestVault) -> std::path::PathBuf {
+    vault.path().with_extension("sesame.prev")
+}
+
+fn trashed_card(vault: &TestVault, title: &str) -> (String, u64) {
+    let card_id = save_card_in_state(card_input(None, title, "", &[]), &vault.state)
+        .expect("saved card")
+        .id;
+    save_card_in_state(
+        card_input(Some(&card_id), &format!("{title} renamed"), "", &[]),
+        &vault.state,
+    )
+    .expect("edited card");
+    delete_record_in_state::<Card>(
+        &vault.state,
+        &card_id,
+        "card",
+        "Unlock your vault before deleting a card.",
+        "Choose a saved card to delete.",
+    )
+    .expect("deleted card");
+    let deleted_at = payload(vault)
+        .trash
+        .iter()
+        .find(|entry| entry.item.id() == card_id)
+        .expect("in trash")
+        .deleted_at;
+    (card_id, deleted_at)
+}
+
+#[test]
+fn deleting_forever_writes_once_and_takes_the_history_with_it() {
+    let vault = vault();
+    let (first, first_at) = trashed_card(&vault, "Fictional card one");
+    let (second, _) = trashed_card(&vault, "Fictional card two");
+    assert!(payload(&vault)
+        .history
+        .iter()
+        .any(|entry| entry.item.id() == first));
+    let before = bytes(&vault);
+    let epoch = vault.state.session_epoch();
+
+    assert!(previous_copy(&vault).exists());
+    let snapshot = delete_trashed_item_in_state(&vault.state, &format!(" {first} "), first_at)
+        .expect("deleted forever");
+    assert!(!previous_copy(&vault).exists());
+
+    assert_ne!(bytes(&vault), before);
+    assert_eq!(vault.state.session_epoch(), epoch + 1);
+    let trash_ids: Vec<&str> = snapshot
+        .trash
+        .iter()
+        .map(|entry| entry.id.as_str())
+        .collect();
+    assert_eq!(trash_ids, vec![second.as_str()]);
+    let stored = payload(&vault);
+    assert!(!stored.history.iter().any(|entry| entry.item.id() == first));
+    assert!(stored.history.iter().any(|entry| entry.item.id() == second));
+    assert_eq!(
+        restore_trashed_item_in_state(&vault.state, &first).err(),
+        Some("That deleted item is no longer in trash.".to_string())
+    );
+}
+
+#[test]
+fn a_refused_delete_forever_or_an_empty_trash_writes_nothing() {
+    let vault = vault();
+    let before = bytes(&vault);
+    let epoch = vault.state.session_epoch();
+    empty_trash_in_state(&vault.state, &[]).expect("nothing to empty");
+    assert_eq!(bytes(&vault), before);
+    assert_eq!(vault.state.session_epoch(), epoch);
+
+    let (card_id, deleted_at) = trashed_card(&vault, "Fictional card");
+    let before = bytes(&vault);
+    let epoch = vault.state.session_epoch();
+    let missing = Some("That deleted item is no longer in trash.".to_string());
+    assert_eq!(
+        delete_trashed_item_in_state(&vault.state, "fictional-missing", deleted_at).err(),
+        missing
+    );
+    assert_eq!(
+        delete_trashed_item_in_state(&vault.state, &card_id, deleted_at + 1).err(),
+        missing
+    );
+    assert_eq!(
+        delete_trashed_item_in_state(&vault.state, "  ", deleted_at).err(),
+        Some("Choose a deleted item to delete.".to_string())
+    );
+    restore_trashed_item_in_state(&vault.state, &card_id).expect("restored first");
+    let before_restore = bytes(&vault);
+    assert_eq!(
+        delete_trashed_item_in_state(&vault.state, &card_id, deleted_at).err(),
+        missing
+    );
+    assert_eq!(bytes(&vault), before_restore);
+    assert_ne!(before_restore, before);
+    assert_eq!(vault.state.session_epoch(), epoch + 1);
+}
+
+#[test]
+fn emptying_the_trash_keeps_the_history_of_saved_items() {
+    let vault = vault();
+    let (gone, _) = trashed_card(&vault, "Fictional card gone");
+    let kept = save_card_in_state(
+        card_input(None, "Fictional card kept", "", &[]),
+        &vault.state,
+    )
+    .expect("saved card")
+    .id;
+    save_card_in_state(
+        card_input(Some(&kept), "Fictional card kept renamed", "", &[]),
+        &vault.state,
+    )
+    .expect("edited card");
+    let epoch = vault.state.session_epoch();
+
+    assert!(previous_copy(&vault).exists());
+    let snapshot = empty_trash_in_state(&vault.state, &shown_trash(&vault)).expect("emptied");
+    assert!(!previous_copy(&vault).exists());
+
+    assert!(snapshot.trash.is_empty());
+    assert_eq!(vault.state.session_epoch(), epoch + 1);
+    let stored = payload(&vault);
+    assert!(stored.trash.is_empty());
+    assert!(!stored.history.iter().any(|entry| entry.item.id() == gone));
+    assert!(stored.history.iter().any(|entry| entry.item.id() == kept));
+    assert_eq!(stored.cards.len(), 1);
+}
+
+#[test]
+fn deleting_forever_or_emptying_the_trash_needs_an_unlocked_vault() {
+    let vault = vault();
+    let (card_id, deleted_at) = trashed_card(&vault, "Fictional card");
+    lock(&vault);
+    let before = bytes(&vault);
+    let epoch = vault.state.session_epoch();
+
+    assert_eq!(
+        delete_trashed_item_in_state(&vault.state, &card_id, deleted_at).err(),
+        Some("Unlock your vault before deleting an item for good.".to_string())
+    );
+    assert_eq!(
+        empty_trash_in_state(&vault.state, &[(card_id.clone(), deleted_at)]).err(),
+        Some("Unlock your vault before emptying the trash.".to_string())
+    );
+    assert_eq!(bytes(&vault), before);
+    assert_eq!(vault.state.session_epoch(), epoch);
 }
