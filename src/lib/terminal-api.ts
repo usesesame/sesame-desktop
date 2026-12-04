@@ -1,5 +1,6 @@
 import { invoke as tauriInvoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import type { ApprovalAnswer } from './generated/ApprovalAnswer'
 import type { CliApprovalCancelledEvent } from './generated/CliApprovalCancelledEvent'
 import type { CliApprovalRequestEvent } from './generated/CliApprovalRequestEvent'
 import type { CliDecisionInput } from './generated/CliDecisionInput'
@@ -116,9 +117,9 @@ export async function getTerminalApprovalWait(): Promise<number> {
   return invoke<number>('get_terminal_approval_wait')
 }
 
-export async function resolveTerminalRequest(decision: CliDecisionInput): Promise<void> {
-  if (previewMode) return
-  await invoke<void>('resolve_terminal_request', { decision })
+export async function resolveTerminalRequest(decision: CliDecisionInput): Promise<ApprovalAnswer> {
+  if (previewMode) return decision.decision === 'allow' ? 'sent' : 'declined'
+  return invoke<ApprovalAnswer>('resolve_terminal_request', { decision })
 }
 
 export async function listTerminalPermissions(): Promise<TerminalAllowanceList> {

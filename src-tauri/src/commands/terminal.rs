@@ -1,13 +1,12 @@
 use tauri::{AppHandle, Manager, State};
 
-use crate::adapters::platform::native_confirm;
+use crate::adapters::desktop_effects::DesktopHostEffects;
 use crate::application::browser_fill::{
-    APPROVAL_BUSY_MESSAGE, APPROVAL_TOO_SOON, APPROVAL_TOO_SOON_MESSAGE,
+    ApprovalAnswer, APPROVAL_BUSY_MESSAGE, APPROVAL_TOO_SOON, APPROVAL_TOO_SOON_MESSAGE,
 };
 use crate::application::browser_fill_broker::APPROVAL_BUSY;
-use crate::application::cli_broker::{
-    CliApprovalRequestEvent, CliDecisionInput, CliDecisionKind, PRESENCE_NEEDED,
-};
+use crate::application::cli_broker::{CliApprovalRequestEvent, CliDecisionInput, PRESENCE_NEEDED};
+use crate::application::cli_requests::resolve_terminal_request_in_state;
 use crate::application::terminal_allowances::TerminalAllowanceList;
 use crate::commands::lifecycle::off_window_thread;
 use crate::release::ReleasePresence;
@@ -42,28 +41,19 @@ fn terminal_refusal(error: &'static str) -> String {
 pub async fn resolve_terminal_request(
     app: AppHandle,
     decision: CliDecisionInput,
-) -> VaultResult<()> {
+) -> VaultResult<ApprovalAnswer> {
     off_window_thread(app, move |app| {
-        let approvals = app.state::<CliApprovalState>();
         let allowances = app.state::<TerminalAllowances>();
         let vault = app.state::<VaultState>();
         let presence = app.state::<ReleasePresence>();
-        let mut decision = decision;
-        let presence_ready = presence.require(vault.session_epoch()).is_ok();
-        if let Some((claim, prompt)) = approvals
-            .begin_native_confirmation(&decision, presence_ready)
-            .map_err(terminal_refusal)?
-        {
-            let approval_id = decision.approval_id.clone();
-            let still_waiting = || approvals.is_waiting_for_confirmation(&approval_id);
-            if !(native_confirm::confirm(app, &prompt, &still_waiting) && claim.confirm()) {
-                decision.decision = CliDecisionKind::Deny;
-            }
-        }
-        let presence_ready = presence.require(vault.session_epoch()).is_ok();
-        approvals
-            .decide(decision, allowances.revision(), presence_ready)
-            .map_err(terminal_refusal)
+        resolve_terminal_request_in_state(
+            &app.state::<CliApprovalState>(),
+            &DesktopHostEffects::new(app),
+            decision,
+            &|| allowances.revision(),
+            &|| presence.require(vault.session_epoch()).is_ok(),
+        )
+        .map_err(terminal_refusal)
     })
     .await
 }

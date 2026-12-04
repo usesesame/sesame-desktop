@@ -13,6 +13,7 @@ use super::approval_slot::{ApprovalSlot, SlotClaim};
 use super::browser_fill::APPROVAL_TOO_SOON;
 use super::browser_fill_broker::{
     prompt_text, Clock, FocusDelay, NativePrompt, APPROVAL_BUSY, APPROVAL_NOT_CONFIRMED,
+    NATIVE_PROMPTS_PER_APPROVAL,
 };
 use super::terminal_allowances::{SystemClock, UnverifiedProgram};
 use crate::cli_protocol::CliErrorCode;
@@ -120,9 +121,14 @@ pub struct CliNativeConfirmation<'a> {
     approval_id: String,
     item: Option<String>,
     allow_terminal: bool,
+    last_prompt: bool,
 }
 
 impl CliNativeConfirmation<'_> {
+    pub fn is_last_prompt(&self) -> bool {
+        self.last_prompt
+    }
+
     pub fn confirm(self) -> bool {
         let mut inner = self.state.lock();
         let still_pending = inner.pending.as_ref().is_some_and(|pending| {
@@ -243,6 +249,7 @@ struct CliPending {
     terminal_allowed: bool,
     event: CliApprovalRequestEvent,
     deadline: Instant,
+    native_prompts: u8,
     sender: SyncSender<CliDecision>,
     _slot: SlotClaim,
 }
@@ -420,6 +427,7 @@ impl CliApprovalState {
             terminal_allowed: subject.terminal_allowed,
             event: event.clone(),
             deadline,
+            native_prompts: 0,
             sender,
             _slot: claim,
         });
@@ -606,6 +614,9 @@ impl CliApprovalState {
         if input.decision != CliDecisionKind::Allow || pending.not_found {
             return Ok(None);
         }
+        if pending.native_prompts >= NATIVE_PROMPTS_PER_APPROVAL {
+            return Err(APPROVAL_EXPIRED);
+        }
         if !inner.focus.is_ready() {
             return Err(APPROVAL_TOO_SOON);
         }
@@ -636,6 +647,9 @@ impl CliApprovalState {
         let allow_terminal = pending.terminal_allowed && input.allow_terminal.unwrap_or(false);
         let prompt = terminal_prompt(&pending.event, item.as_deref(), allow_terminal);
         let item = item.clone();
+        let pending = inner.pending.as_mut().ok_or(APPROVAL_EXPIRED)?;
+        pending.native_prompts += 1;
+        let last_prompt = pending.native_prompts >= NATIVE_PROMPTS_PER_APPROVAL;
         inner.confirming = Some(input.approval_id.clone());
         inner.confirmed = None;
         Ok(Some((
@@ -644,9 +658,16 @@ impl CliApprovalState {
                 approval_id: input.approval_id.clone(),
                 item,
                 allow_terminal,
+                last_prompt,
             },
             prompt,
         )))
+    }
+
+    pub fn is_open(&self, approval_id: &str) -> bool {
+        self.lock().pending.as_ref().is_some_and(|pending| {
+            pending.approval_id == approval_id && pending.deadline > Instant::now()
+        })
     }
 
     pub fn is_waiting_for_confirmation(&self, approval_id: &str) -> bool {
