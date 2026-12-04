@@ -51,6 +51,17 @@ export function summarizeUpdates(input: {
       releasesLink: true,
     }
   }
+  if (!status.available && status.version && status.problem) {
+    return {
+      title: `Sesame ${status.version} is available`,
+      detail: status.problem,
+      footer: 'Update available',
+      unlockLine: `Sesame ${status.version} is available on the releases page.`,
+      attention: true,
+      canInstall: false,
+      releasesLink: true,
+    }
+  }
   if (!status.supported) {
     const advice = input.selfUpdates ? '' : ' Sesame does not update itself on this system, so update it the way you installed it to get security fixes.'
     return { ...quiet, title: `Sesame ${installed}`, detail: `${status.problem ?? ''}${advice}`.trim(), footer: off ?? '' }
