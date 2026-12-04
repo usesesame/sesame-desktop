@@ -1157,6 +1157,108 @@ mod native_approval_tests {
         ));
     }
 
+    fn candidate(match_kind: &'static str) -> BrowserFillCandidate {
+        BrowserFillCandidate {
+            id: "login-a".to_string(),
+            title: "Northwind".to_string(),
+            username: "fictional-user".to_string(),
+            email: String::new(),
+            saved_origin: "https://north\u{202E}wind.example".to_string(),
+            match_kind,
+        }
+    }
+
+    fn replace_prompt(match_kind: &'static str) -> String {
+        let event =
+            ApprovalEvent::Save(crate::application::browser_fill::BrowserSaveRequestEvent {
+                approval_id: "save-site".to_string(),
+                origin: "https://shop.northwind.example".to_string(),
+                hostname: "shop.northwind.example".to_string(),
+                kind: "update",
+                title: "Northwind".to_string(),
+                username: "fictional-user".to_string(),
+                candidates: vec![candidate(match_kind)],
+                expires_in_seconds: 60,
+                expires_at_unix_ms: 0,
+            });
+        NativePrompt::for_request(&event, Some("login-a"))
+            .expect("prompt")
+            .message
+    }
+
+    #[test]
+    fn the_replace_prompt_warns_about_a_login_saved_for_another_address() {
+        for match_kind in ["site", "wwwAlias"] {
+            assert_eq!(
+                replace_prompt(match_kind),
+                "Replace the saved password of Northwind as fictional-user with the one from shop.northwind.example? This login was saved for https://northwind.example, not for this exact address."
+            );
+        }
+        assert_eq!(
+            replace_prompt("exact"),
+            "Replace the saved password of Northwind as fictional-user with the one from shop.northwind.example?"
+        );
+    }
+
+    #[test]
+    fn the_one_time_code_prompt_warns_about_a_login_saved_for_another_address() {
+        let totp = |match_kind: &'static str| {
+            let event =
+                ApprovalEvent::Totp(crate::application::browser_fill::BrowserTotpRequestEvent {
+                    approval_id: "totp-site".to_string(),
+                    origin: "https://shop.northwind.example".to_string(),
+                    hostname: "shop.northwind.example".to_string(),
+                    candidates: vec![crate::application::browser_fill::TotpFillCandidate {
+                        id: "login-a".to_string(),
+                        title: "Northwind".to_string(),
+                        username: "fictional-user".to_string(),
+                        saved_origin: "https://northwind.example".to_string(),
+                        match_kind,
+                    }],
+                    expires_in_seconds: 60,
+                    expires_at_unix_ms: 0,
+                });
+            NativePrompt::for_request(&event, Some("login-a"))
+                .expect("prompt")
+                .message
+        };
+        assert!(totp("site").ends_with(
+            "? This login was saved for https://northwind.example, not for this exact address."
+        ));
+        assert!(!totp("exact").contains("This login was saved for"));
+    }
+
+    #[test]
+    fn the_change_prompt_warns_about_a_login_saved_for_another_address() {
+        let change = |match_kind: &'static str| {
+            let event = ApprovalEvent::Change(
+                crate::application::browser_fill::BrowserChangeRequestEvent {
+                    approval_id: "change-site".to_string(),
+                    origin: "https://shop.northwind.example".to_string(),
+                    hostname: "shop.northwind.example".to_string(),
+                    candidates: vec![crate::application::browser_fill::BrowserFillCandidate {
+                        id: "login-a".to_string(),
+                        title: "Northwind".to_string(),
+                        username: "fictional-user".to_string(),
+                        email: String::new(),
+                        saved_origin: "https://northwind.example".to_string(),
+                        match_kind,
+                    }],
+                    unconfirmed: Vec::new(),
+                    expires_in_seconds: 60,
+                    expires_at_unix_ms: 0,
+                },
+            );
+            NativePrompt::for_request(&event, Some("login-a"))
+                .expect("prompt")
+                .message
+        };
+        assert!(change("wwwAlias").ends_with(
+            "keeps the current one in history. This login was saved for https://northwind.example, not for this exact address."
+        ));
+        assert!(change("exact").ends_with("keeps the current one in history."));
+    }
+
     #[test]
     fn invisible_direction_and_zero_width_characters_are_removed() {
         assert_eq!(
