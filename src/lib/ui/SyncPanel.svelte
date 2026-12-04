@@ -194,7 +194,7 @@
       {#if resetting && $syncPanel.state === 'older_keys'}
         <div class="sync-own-code">
           <strong>Set Sync up again</strong>
-          <p>This deletes the synced copy of your vault on the server and forgets the old Sync keys on this device. Your local vault stays here. Afterwards, set Sync up on this device. On each other device, choose Turn Sync off here and then add it again with a code. If another device has already set Sync up again, cancel this and choose Turn Sync off here instead.</p>
+          <p>This deletes the synced copy on the server, and your vault here stays. Then set Sync up here, and on each other device choose Turn Sync off here and join with a code. If another device already did this, cancel and choose Turn Sync off here.</p>
           <input type="password" bind:value={resetPassword} placeholder="Master password" aria-label="Master password" autocomplete="current-password" />
           <div class="modal-actions">
             <button

@@ -143,9 +143,9 @@ test('a linked desktop whose server has Sync off is not offered setup', async ()
 test('a paired server with Sync off gets the sentence for a server someone runs', async () => {
   answer('not_enrolled', false)
   show(OWN_SERVER)
-  await waitFor(() => expect(text(steps()[1])).toContain('Sesame Sync is turned off on this server'))
+  await waitFor(() => expect(text(steps()[1])).toContain('Sync is off on this server'))
   expect(text(steps()[0])).toContain('Done. This desktop is paired with Fictional home server.')
-  expect(text(steps()[1])).toContain('Otherwise ask whoever runs it to turn Sync on. After Sync is on, choose Check again. Check again')
+  expect(text(steps()[1])).toContain('or ask whoever runs the server. After Sync is on, choose Check again. Check again')
   expect(screen.queryByRole('button', { name: 'Start a new synced vault' })).toBeNull()
 })
 

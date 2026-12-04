@@ -22,7 +22,7 @@ const status = (overrides: Record<string, unknown> = {}) => ({
 const idle = { phase: 'idle', halt: '', conflictRevision: 0, pending: false, lastSuccessRevision: 0, consecutiveFailures: 0, downloadsApplied: 0 }
 const retrying = { ...idle, phase: 'retrying', consecutiveFailures: 1, trouble: 'unreachable', reason: 'Sesame could not reach the Sync server. Check this computer\'s connection, and if you run the server, check that it is running.' }
 const UNREACHABLE = 'Sesame could not reach the Sync server. Check this computer\'s connection, and if you run the server, check that it is running.'
-const TURNED_OFF = 'Sesame Sync is turned off on this server, so this device cannot sync. Your vault on this device still works. If you run the server, turn Sync on in the server console. Otherwise ask whoever runs it to turn Sync on.'
+const TURNED_OFF = 'Sync is off on this server. Your vault here still works. Turn Sync on in the server console, or ask whoever runs the server.'
 
 function answer(responses: Record<string, unknown>) {
   core.invoke.mockImplementation(async (command: string) => {

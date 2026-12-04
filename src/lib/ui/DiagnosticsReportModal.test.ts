@@ -185,7 +185,7 @@ test('the words in the view are plain sentences with no dashes or brackets', () 
   for (const linkage of ['account', 'anonymous', 'ownServer', 'unknown'] as const) {
     const holds = copy.reportHolds(linkage)
     expect(holds).toContain('time to the minute')
-    expect(holds).toContain('filled or saved a login')
+    expect(holds).toContain('The times show when you used Sesame.')
     expect(holds).toContain('session label')
     expect(holds).toContain('level')
     expect(holds).toContain('crash number')

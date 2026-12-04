@@ -976,7 +976,7 @@ export function createSettingsController({ stores, feedback, modal, presence, on
           applyServiceConnection(emptyService)
           forgetLateResult()
           if (outcome?.revokedOnServer === false) {
-            feedback.setErrorMessage(`This desktop was disconnected, but Sesame could not tell the server, so the device may still be linked on the server. ${ownServer ? 'Revoke it in the server console.' : 'Revoke it in your Sesame account.'}`)
+            feedback.setErrorMessage(`This desktop is disconnected, but Sesame couldn't tell the server, so it may still list this device. ${ownServer ? 'Revoke it in the server console.' : 'Revoke it in your Sesame account.'}`)
           } else {
             feedback.showNotice('Desktop disconnected', 'The account connection was removed from this device. Your vault is unchanged.')
           }

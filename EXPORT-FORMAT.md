@@ -74,3 +74,21 @@ Each entry in `trash` is `{ "deletedAt", "item" }`. `deletedAt` is in seconds
 since 1 January 1970 UTC. `item` has the fields of the item it was, plus a `kind`
 that names its list: `login`, `identity`, `secure_note`, `card`, `wifi_network`,
 `ssh_key`, `software_license`, `document` or `custom_record`.
+
+## Readable CSV export
+
+Settings, then Export and deletion, then Readable CSV export writes a logins
+file and, when the vault has identities, a second file named after it with
+`-identities` added. Neither file is encrypted. The logins file has the columns `name`,
+`url`, `username`, `email`, `password`, `folder`, `totp`, `backup_codes`,
+`recovery_email`, `recovery_phone`, `recovery_not_applicable`, `notes` and
+`custom_fields`. The identities file has `label`, `full_name`, `email`, `phone`,
+`address_line1`, `address_line2`, `city`, `region`, `postal_code` and `country`.
+Cards, secure notes, documents, SSH keys, Wi-Fi networks, licences, custom
+records and Trash are left out, so use the complete export to take them.
+
+A spreadsheet can run a cell that starts with `=`, `+`, `-`, `@`, a tab or a line
+break as a formula. Sesame puts a `'` in front of every such value except
+passwords, 2FA secrets and backup codes, which stay exact. Import the file as
+plain text so a spreadsheet doesn't run those values, or use the complete export,
+which keeps every value as it was saved.

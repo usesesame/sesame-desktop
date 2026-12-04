@@ -88,7 +88,7 @@ export const presenceCopy: Record<PresenceIntent, { heading: string; description
   },
   'issue-kit': {
     heading: 'Get your new recovery kit',
-    description: 'Enter your master password. Sesame gives the vault a new encryption key and a new kit. Your master password stays the same. The old kit stops opening this vault, and PIN and Windows Hello unlock turn off until you set them up again. Backups made before today still open with the old kit.',
+    description: 'Enter your master password. Sesame makes a new kit, and a new vault key if Sync is off. The old kit stops working, and PIN and Windows Hello turn off. Older backups still open with the old kit.',
     action: 'Get kit',
   },
 }

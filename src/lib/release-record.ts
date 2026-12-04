@@ -314,7 +314,7 @@ export function statusNotice(status: ReleaseRecordStatus | null): string | null 
     return `Sesame could not write ${status.unwritten === 1 ? 'one entry' : `${status.unwritten} entries`} to the activity record. It keeps ${status.unwritten === 1 ? 'it' : 'them'} in memory and will try again, but the record is incomplete until then.`
   }
   if (status.notice === 'unreadable') {
-    return 'Sesame could not read part of the activity record, so it kept what it could read and started a new record. This can happen after a master password change if Sesame closed before it finished, or after restoring an older backup.'
+    return "Part of the activity record couldn't be read, so Sesame kept the rest and started a new record."
   }
   if (status.notice === 'interrupted') return 'Sesame was interrupted while writing the last entry, so that entry is missing.'
   if (status.notice === 'fileChanged') return 'The activity file changed while Sesame was running, so Sesame wrote it again from what it had in memory.'

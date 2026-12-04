@@ -89,7 +89,7 @@ test('a verified older backup says the copy is upgraded and the file is left unc
   renderDrill({ selection: selection('upgrade'), verification: verification('upgrade') })
   await Promise.resolve()
   expect(screen.getByRole('status').textContent).toContain('Older Sesame format 8')
-  const note = screen.getByText(/upgrades a copy to the current format and leaves the selected backup unchanged/)
+  const note = screen.getByText(/upgrades a copy and leaves your backup unchanged/)
   expect(note).toBeTruthy()
   expect(note.textContent).not.toMatch(/broken|damaged|corrupt/i)
 })

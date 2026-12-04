@@ -182,9 +182,9 @@ describe('activity notices', () => {
     readable(notice ?? '')
   })
 
-  test('an unreadable record explains the likely cause', () => {
+  test('an unreadable record says the readable part was kept', () => {
     const notice = statusNotice(status({ notice: 'unreadable' }))
-    expect(notice).toContain('master password change')
+    expect(notice).toContain('kept the rest and started a new record')
     readable(notice ?? '')
   })
 
