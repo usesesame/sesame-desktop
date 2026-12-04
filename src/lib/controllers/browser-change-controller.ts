@@ -11,6 +11,7 @@ import {
   subscribeBrowserCreate,
 } from '../vault'
 import { approvalLoop } from './approval-loop'
+import { keepsWaiting } from './approval-answer'
 import type { FeedbackController } from './feedback-controller'
 import type { ModalController } from './modal-controller'
 
@@ -41,12 +42,14 @@ export function createBrowserChangeController({ stores, feedback, modal, blockin
     const request = current.request
     if (!request || current.working) return
     store.patch({ working: true })
+    let waiting = false
     try {
-      await resolveBrowserChange(request.approvalId, loginId)
+      const answer = await resolveBrowserChange(request.approvalId, loginId)
+      waiting = keepsWaiting(feedback, answer, loginId !== null)
     } catch (error) {
       if (loginId) feedback.setError(error)
     } finally {
-      if (store.value().request?.approvalId === request.approvalId) store.patch({ request: null, selectedId: '' })
+      if (!waiting && store.value().request?.approvalId === request.approvalId) store.patch({ request: null, selectedId: '' })
       store.patch({ working: false })
     }
   }
@@ -76,9 +79,9 @@ export function createBrowserCreateController({ stores, feedback, modal, blockin
     let shouldClose = !approved
     let errorMessage: string | null = null
     try {
-      await resolveBrowserCreate(request.approvalId, approved, username)
+      const answer = await resolveBrowserCreate(request.approvalId, approved, username)
       feedback.clearError()
-      shouldClose = true
+      shouldClose = !keepsWaiting(feedback, answer, approved)
     } catch (error) {
       if (approved) {
         errorMessage = error instanceof Error ? error.message : String(error)

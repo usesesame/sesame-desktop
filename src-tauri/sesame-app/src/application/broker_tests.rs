@@ -717,10 +717,12 @@ fn revealing_a_login_secret_still_needs_presence() {
 mod native_approval_tests {
     use super::*;
     use crate::application::browser_fill::{
-        resolve_browser_fill_in_state, ApprovalKind, BrowserFillCandidate, APPROVAL_BUSY_MESSAGE,
+        resolve_browser_fill_in_state, ApprovalAnswer, ApprovalKind, BrowserFillCandidate,
+        APPROVAL_BUSY_MESSAGE,
     };
     use crate::application::browser_fill_broker::{
         prompt_text, ConfirmedChoice, NativePrompt, APPROVAL_BUSY, APPROVAL_NOT_CONFIRMED,
+        NATIVE_PROMPTS_PER_APPROVAL,
     };
     use crate::application::tests::{Effect, FakeEffects};
 
@@ -782,7 +784,7 @@ mod native_approval_tests {
                 &approval_id,
                 Some("login-a".to_string())
             ),
-            Ok(())
+            Ok(ApprovalAnswer::Sent)
         );
         assert_eq!(
             effects.native_prompts(),
@@ -797,27 +799,137 @@ mod native_approval_tests {
         );
     }
 
+    fn fill(
+        state: &BrowserFillState,
+        effects: &FakeEffects,
+        approval_id: &str,
+    ) -> Result<ApprovalAnswer, String> {
+        resolve_browser_fill_in_state(state, effects, approval_id, Some("login-a".to_string()))
+    }
+
+    fn declined(effects: &FakeEffects, approval_id: &str) -> bool {
+        effects
+            .calls()
+            .contains(&Effect::EmitBrowserApprovalCancelled {
+                kind: ApprovalKind::Fill,
+                approval_id: approval_id.to_string(),
+                reason: "denied",
+            })
+    }
+
     #[test]
-    fn cancelling_the_native_dialog_denies_the_request() {
+    fn cancelling_the_native_dialog_keeps_the_request_waiting() {
         let (state, approval_id, receiver) = ready_fill("Northwind", "fictional-user");
         let effects = FakeEffects::refusing_natively(std::env::temp_dir());
         assert_eq!(
-            resolve_browser_fill_in_state(
-                &state,
-                &effects,
-                &approval_id,
-                Some("login-a".to_string())
-            ),
-            Ok(())
+            fill(&state, &effects, &approval_id),
+            Ok(ApprovalAnswer::Waiting)
         );
+        assert!(receiver.try_recv().is_err());
+        assert!(state.is_open(&approval_id));
+        assert!(!declined(&effects, &approval_id));
+        assert!(effects.calls().is_empty());
+    }
+
+    #[test]
+    fn approving_again_after_a_native_cancel_sends_the_login() {
+        let (state, approval_id, receiver) = ready_fill("Northwind", "fictional-user");
+        let effects = FakeEffects::answering_natively(std::env::temp_dir(), &[false, true]);
+        assert_eq!(
+            fill(&state, &effects, &approval_id),
+            Ok(ApprovalAnswer::Waiting)
+        );
+        assert_eq!(
+            fill(&state, &effects, &approval_id),
+            Ok(ApprovalAnswer::Sent)
+        );
+        assert_eq!(effects.native_prompts().len(), 2);
+        assert!(
+            matches!(receiver.try_recv(), Ok(ApprovalDecision::Selected(id)) if id == "login-a")
+        );
+    }
+
+    #[test]
+    fn the_third_unconfirmed_dialog_declines_the_request() {
+        let (state, approval_id, receiver) = ready_fill("Northwind", "fictional-user");
+        let effects = FakeEffects::refusing_natively(std::env::temp_dir());
+        assert_eq!(
+            fill(&state, &effects, &approval_id),
+            Ok(ApprovalAnswer::Waiting)
+        );
+        assert_eq!(
+            fill(&state, &effects, &approval_id),
+            Ok(ApprovalAnswer::Waiting)
+        );
+        assert!(!declined(&effects, &approval_id));
+        assert_eq!(
+            fill(&state, &effects, &approval_id),
+            Ok(ApprovalAnswer::Declined)
+        );
+        assert!(matches!(receiver.try_recv(), Ok(ApprovalDecision::Denied)));
+        assert!(declined(&effects, &approval_id));
+        assert_eq!(effects.native_prompts().len(), 3);
+        assert!(fill(&state, &effects, &approval_id).is_err());
+        assert_eq!(effects.native_prompts().len(), 3);
+    }
+
+    #[test]
+    fn the_window_declines_at_once_without_a_dialog() {
+        let (state, approval_id, receiver) = ready_fill("Northwind", "fictional-user");
+        let effects = effects();
+        assert_eq!(
+            resolve_browser_fill_in_state(&state, &effects, &approval_id, None),
+            Ok(ApprovalAnswer::Declined)
+        );
+        assert!(effects.native_prompts().is_empty());
+        assert!(matches!(receiver.try_recv(), Ok(ApprovalDecision::Denied)));
+    }
+
+    #[test]
+    fn a_request_that_ends_while_the_dialog_is_open_is_not_left_waiting() {
+        let (state, approval_id, receiver) = ready_fill("Northwind", "fictional-user");
+        let end = || state.cancel_pending();
+        let effects = FakeEffects::acting_during_native(std::env::temp_dir(), &end);
+        let answer = fill(&state, &effects, &approval_id);
+        assert!(answer.is_err(), "{answer:?}");
         assert!(matches!(receiver.try_recv(), Ok(ApprovalDecision::Denied)));
         assert!(effects
             .calls()
             .contains(&Effect::EmitBrowserApprovalCancelled {
                 kind: ApprovalKind::Fill,
                 approval_id: approval_id.clone(),
-                reason: "denied",
+                reason: "expired",
             }));
+    }
+
+    #[test]
+    fn a_request_that_expires_while_the_dialog_is_open_is_not_left_waiting() {
+        let (state, approval_id, _receiver) = ready_fill("Northwind", "fictional-user");
+        let end = || state.expire_pending();
+        let effects = FakeEffects::acting_during_native(std::env::temp_dir(), &end);
+        let answer = fill(&state, &effects, &approval_id);
+        assert!(answer.is_err(), "{answer:?}");
+        assert!(!state.is_open(&approval_id));
+    }
+
+    #[test]
+    fn the_broker_opens_no_more_than_three_dialogs_for_one_request() {
+        let (state, approval_id, _receiver) = ready_fill("Northwind", "fictional-user");
+        let choice = || ConfirmedChoice::Selected("login-a".to_string());
+        let mut last = Vec::new();
+        for _ in 0..NATIVE_PROMPTS_PER_APPROVAL {
+            let (claim, _) = state
+                .begin_native_confirmation(&approval_id, choice())
+                .expect("dialog");
+            last.push(claim.is_last_prompt());
+        }
+        assert_eq!(last, vec![false, false, true]);
+        assert_eq!(
+            state
+                .begin_native_confirmation(&approval_id, choice())
+                .err(),
+            Some("approvalExpired")
+        );
     }
 
     #[test]

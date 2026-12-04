@@ -9,19 +9,22 @@ const POLL: Duration = Duration::from_millis(100);
 
 #[cfg(target_os = "linux")]
 mod gtk_dialog {
-    use std::ffi::{c_char, c_int, c_uint, c_void, CString};
+    use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void, CString};
     use std::ptr::null_mut;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::SyncSender;
     use std::sync::Arc;
     use std::time::Instant;
 
     use super::{ANSWER_DELAY, POLL};
 
-    const GTK_DIALOG_MODAL: c_int = 1;
+    const GTK_DIALOG_NOT_MODAL: c_int = 0;
     const GTK_MESSAGE_WARNING: c_int = 1;
     const GTK_BUTTONS_NONE: c_int = 0;
     const GTK_RESPONSE_OK: c_int = -5;
     const GTK_RESPONSE_CANCEL: c_int = -6;
+
+    type Callback = Option<unsafe extern "C" fn()>;
 
     #[link(name = "gtk-3")]
     extern "C" {
@@ -43,7 +46,7 @@ mod gtk_dialog {
         fn gtk_dialog_response(dialog: *mut c_void, response: c_int);
         fn gtk_window_set_title(window: *mut c_void, title: *const c_char);
         fn gtk_window_set_keep_above(window: *mut c_void, setting: c_int);
-        fn gtk_dialog_run(dialog: *mut c_void) -> c_int;
+        fn gtk_window_present(window: *mut c_void);
         fn gtk_widget_destroy(widget: *mut c_void);
         fn gtk_widget_get_mapped(widget: *mut c_void) -> c_int;
     }
@@ -55,11 +58,24 @@ mod gtk_dialog {
             function: unsafe extern "C" fn(*mut c_void) -> c_int,
             data: *mut c_void,
         ) -> c_uint;
+        fn g_idle_add(
+            function: unsafe extern "C" fn(*mut c_void) -> c_int,
+            data: *mut c_void,
+        ) -> c_uint;
         fn g_source_remove(tag: c_uint) -> c_int;
     }
 
     #[link(name = "gobject-2.0")]
     extern "C" {
+        fn g_signal_connect_data(
+            instance: *mut c_void,
+            signal: *const c_char,
+            handler: Callback,
+            data: *mut c_void,
+            destroy: *mut c_void,
+            flags: c_int,
+        ) -> c_ulong;
+        fn g_signal_handler_disconnect(instance: *mut c_void, handler: c_ulong);
         fn g_object_ref(object: *mut c_void) -> *mut c_void;
         fn g_object_unref(object: *mut c_void);
     }
@@ -70,6 +86,9 @@ mod gtk_dialog {
         answerable: bool,
         closing: bool,
         stop: Arc<AtomicBool>,
+        answer: Option<SyncSender<bool>>,
+        timer: c_uint,
+        handlers: Vec<c_ulong>,
     }
 
     unsafe extern "C" fn tick(data: *mut c_void) -> c_int {
@@ -92,22 +111,72 @@ mod gtk_dialog {
         1
     }
 
-    pub fn run(stop: Arc<AtomicBool>, title: &str, message: &str, action: &str) -> bool {
+    unsafe extern "C" fn responded(_dialog: *mut c_void, response: c_int, data: *mut c_void) {
+        let watch = unsafe { &mut *(data as *mut Watch) };
+        let Some(answer) = watch.answer.take() else {
+            return;
+        };
+        let _ = answer.send(response == GTK_RESPONSE_OK && watch.answerable && !watch.closing);
+        unsafe {
+            g_source_remove(watch.timer);
+            g_idle_add(finish, data);
+        }
+    }
+
+    unsafe extern "C" fn deleted(
+        dialog: *mut c_void,
+        _event: *mut c_void,
+        _data: *mut c_void,
+    ) -> c_int {
+        unsafe { gtk_dialog_response(dialog, GTK_RESPONSE_CANCEL) };
+        1
+    }
+
+    unsafe extern "C" fn finish(data: *mut c_void) -> c_int {
+        let watch = unsafe { Box::from_raw(data as *mut Watch) };
+        unsafe {
+            for handler in &watch.handlers {
+                g_signal_handler_disconnect(watch.dialog, *handler);
+            }
+            gtk_widget_destroy(watch.dialog);
+            g_object_unref(watch.dialog);
+        }
+        0
+    }
+
+    fn connect(
+        dialog: *mut c_void,
+        signal: &std::ffi::CStr,
+        handler: Callback,
+        data: *mut c_void,
+    ) -> c_ulong {
+        unsafe { g_signal_connect_data(dialog, signal.as_ptr(), handler, data, null_mut(), 0) }
+    }
+
+    pub fn open(
+        stop: Arc<AtomicBool>,
+        title: &str,
+        message: &str,
+        action: &str,
+        answer: SyncSender<bool>,
+    ) {
         let (Ok(title), Ok(message), Ok(action), Ok(cancel)) = (
             CString::new(title),
             CString::new(message),
             CString::new(action),
             CString::new("Cancel"),
         ) else {
-            return false;
+            let _ = answer.send(false);
+            return;
         };
         if stop.load(Ordering::Acquire) {
-            return false;
+            let _ = answer.send(false);
+            return;
         }
         let dialog = unsafe {
             gtk_message_dialog_new(
                 null_mut(),
-                GTK_DIALOG_MODAL,
+                GTK_DIALOG_NOT_MODAL,
                 GTK_MESSAGE_WARNING,
                 GTK_BUTTONS_NONE,
                 c"%s".as_ptr(),
@@ -115,9 +184,11 @@ mod gtk_dialog {
             )
         };
         if dialog.is_null() {
-            return false;
+            let _ = answer.send(false);
+            return;
         }
         unsafe {
+            g_object_ref(dialog);
             gtk_window_set_title(dialog, title.as_ptr());
             gtk_dialog_add_button(dialog, cancel.as_ptr(), GTK_RESPONSE_CANCEL);
             gtk_dialog_add_button(dialog, action.as_ptr(), GTK_RESPONSE_OK);
@@ -131,22 +202,31 @@ mod gtk_dialog {
             answerable: false,
             closing: false,
             stop,
+            answer: Some(answer),
+            timer: 0,
+            handlers: Vec::new(),
         }));
-        let source =
-            unsafe { g_timeout_add(POLL.as_millis() as c_uint, tick, watch as *mut c_void) };
-        let response = unsafe {
-            g_object_ref(dialog);
-            gtk_dialog_run(dialog)
-        };
-        let watch = unsafe {
-            g_source_remove(source);
-            Box::from_raw(watch)
-        };
+        let data = watch as *mut c_void;
+        let on_response: unsafe extern "C" fn(*mut c_void, c_int, *mut c_void) = responded;
+        let on_delete: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> c_int =
+            deleted;
         unsafe {
-            gtk_widget_destroy(dialog);
-            g_object_unref(dialog);
+            let response = connect(
+                dialog,
+                c"response",
+                Some(std::mem::transmute(on_response)),
+                data,
+            );
+            let delete = connect(
+                dialog,
+                c"delete-event",
+                Some(std::mem::transmute(on_delete)),
+                data,
+            );
+            (*watch).handlers = vec![response, delete];
+            (*watch).timer = g_timeout_add(POLL.as_millis() as c_uint, tick, data);
+            gtk_window_present(dialog);
         }
-        response == GTK_RESPONSE_OK && watch.answerable && !watch.closing
     }
 }
 
@@ -162,12 +242,13 @@ pub fn confirm(app: &AppHandle, prompt: &NativePrompt, still_waiting: &dyn Fn() 
     let owned = prompt.clone();
     if app
         .run_on_main_thread(move || {
-            let _ = sender.send(gtk_dialog::run(
+            gtk_dialog::open(
                 dialog_stop,
                 &owned.title,
                 &owned.message,
                 &owned.action,
-            ));
+                sender,
+            );
         })
         .is_err()
     {
@@ -279,18 +360,46 @@ pub fn confirm(
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use std::ffi::{c_char, c_int};
+    use std::ffi::{c_char, c_int, c_ulong, c_void, CString};
     use std::process::Command;
     use std::ptr::null_mut;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{sync_channel, Receiver};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use super::gtk_dialog;
 
+    const MESSAGE: &str = "Fill Northwind as fictional-user on northwind.example? Sesame gives the browser this login's password.";
+
     #[link(name = "gtk-3")]
     extern "C" {
         fn gtk_init_check(argc: *mut c_int, argv: *mut *mut *mut c_char) -> c_int;
+        fn gtk_window_new(kind: c_int) -> *mut c_void;
+        fn gtk_window_set_title(window: *mut c_void, title: *const c_char);
+        fn gtk_window_set_default_size(window: *mut c_void, width: c_int, height: c_int);
+        fn gtk_window_move(window: *mut c_void, x: c_int, y: c_int);
+        fn gtk_button_new_with_label(label: *const c_char) -> *mut c_void;
+        fn gtk_container_add(container: *mut c_void, widget: *mut c_void);
+        fn gtk_widget_show_all(widget: *mut c_void);
+        fn gtk_widget_destroy(widget: *mut c_void);
+    }
+
+    #[link(name = "glib-2.0")]
+    extern "C" {
+        fn g_main_context_iteration(context: *mut c_void, may_block: c_int) -> c_int;
+    }
+
+    #[link(name = "gobject-2.0")]
+    extern "C" {
+        fn g_signal_connect_data(
+            instance: *mut c_void,
+            signal: *const c_char,
+            handler: Option<unsafe extern "C" fn()>,
+            data: *mut c_void,
+            destroy: *mut c_void,
+            flags: c_int,
+        ) -> c_ulong;
     }
 
     fn xdotool(args: &[&str]) {
@@ -302,41 +411,67 @@ mod tests {
         assert!(status.success(), "xdotool {args:?}");
     }
 
-    fn press_after(wait: Duration, keys: &'static [&'static str]) -> std::thread::JoinHandle<()> {
+    fn press_after(
+        title: &'static str,
+        wait: Duration,
+        keys: &'static [&'static str],
+    ) -> std::thread::JoinHandle<()> {
         std::thread::spawn(move || {
-            xdotool(&["search", "--sync", "--name", "Fill a login"]);
+            xdotool(&["search", "--sync", "--name", title]);
             std::thread::sleep(wait);
-            let mut args = vec![
-                "search",
-                "--name",
-                "Fill a login",
-                "windowfocus",
-                "--sync",
-                "key",
-            ];
+            let mut args = vec!["search", "--name", title, "windowfocus", "--sync", "key"];
             args.extend_from_slice(keys);
             xdotool(&args);
         })
     }
 
-    fn open_dialog(stop: Arc<AtomicBool>) -> bool {
+    fn init() {
         assert_eq!(
             unsafe { gtk_init_check(null_mut(), null_mut()) },
             1,
             "GTK needs a display"
         );
-        gtk_dialog::run(
-            stop,
-            "Fill a login",
-            "Fill Northwind as fictional-user on northwind.example? Sesame gives the browser this login's password.",
-            "Fill",
-        )
+    }
+
+    fn open(stop: Arc<AtomicBool>, title: &str) -> Receiver<bool> {
+        let (sender, receiver) = sync_channel(1);
+        gtk_dialog::open(stop, title, MESSAGE, "Fill", sender);
+        receiver
+    }
+
+    fn settle() {
+        for _ in 0..20 {
+            unsafe { g_main_context_iteration(null_mut(), 0) };
+        }
+    }
+
+    fn wait_for(receiver: &Receiver<bool>) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            if let Ok(answer) = receiver.try_recv() {
+                settle();
+                return answer;
+            }
+            assert!(Instant::now() < deadline, "the dialog gave no answer");
+            unsafe { g_main_context_iteration(null_mut(), 0) };
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn open_dialog(stop: Arc<AtomicBool>) -> bool {
+        init();
+        let receiver = open(stop, "Fill a login");
+        wait_for(&receiver)
+    }
+
+    unsafe extern "C" fn pressed(_button: *mut c_void, data: *mut c_void) {
+        unsafe { &*(data as *const AtomicBool) }.store(true, Ordering::Release);
     }
 
     #[test]
     #[ignore = "opens a real dialog; run under Xvfb with SESAME_XDOTOOL set"]
     fn pressing_enter_in_the_native_dialog_chooses_cancel() {
-        let presser = press_after(Duration::from_millis(1000), &["Return"]);
+        let presser = press_after("Fill a login", Duration::from_millis(1000), &["Return"]);
         let answer = open_dialog(Arc::new(AtomicBool::new(false)));
         presser.join().expect("keys sent");
         assert!(!answer);
@@ -345,7 +480,7 @@ mod tests {
     #[test]
     #[ignore = "opens a real dialog; run under Xvfb with SESAME_XDOTOOL set"]
     fn the_action_cannot_be_chosen_in_its_first_moments() {
-        let presser = press_after(Duration::from_millis(0), &["Tab", "Return"]);
+        let presser = press_after("Fill a login", Duration::from_millis(0), &["Tab", "Return"]);
         let answer = open_dialog(Arc::new(AtomicBool::new(false)));
         presser.join().expect("keys sent");
         assert!(!answer);
@@ -354,10 +489,47 @@ mod tests {
     #[test]
     #[ignore = "opens a real dialog; run under Xvfb with SESAME_XDOTOOL set"]
     fn the_dialog_enables_its_action_by_itself() {
-        let presser = press_after(Duration::from_millis(1100), &["Tab", "Return"]);
+        let presser = press_after(
+            "Fill a login",
+            Duration::from_millis(1100),
+            &["Tab", "Return"],
+        );
         let answer = open_dialog(Arc::new(AtomicBool::new(false)));
         presser.join().expect("keys sent");
         assert!(answer);
+    }
+
+    #[test]
+    #[ignore = "opens a real dialog; run under Xvfb with SESAME_XDOTOOL set"]
+    fn escape_answers_no_and_closes_the_dialog() {
+        let presser = std::thread::spawn(|| {
+            xdotool(&["search", "--sync", "--name", "Fill a login"]);
+            std::thread::sleep(Duration::from_millis(1100));
+            let xdotool = std::env::var("SESAME_XDOTOOL").unwrap_or_else(|_| "xdotool".to_string());
+            let _ = Command::new(xdotool)
+                .args([
+                    "search",
+                    "--name",
+                    "Fill a login",
+                    "windowfocus",
+                    "--sync",
+                    "key",
+                    "Escape",
+                ])
+                .status();
+        });
+        let started = Instant::now();
+        let answer = open_dialog(Arc::new(AtomicBool::new(false)));
+        presser.join().expect("keys sent");
+        assert!(!answer);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let xdotool = std::env::var("SESAME_XDOTOOL").unwrap_or_else(|_| "xdotool".to_string());
+        let left = Command::new(xdotool)
+            .args(["search", "--name", "Fill a login"])
+            .stdout(std::process::Stdio::null())
+            .status()
+            .expect("xdotool runs");
+        assert!(!left.success(), "the dialog is still open");
     }
 
     #[test]
@@ -375,5 +547,108 @@ mod tests {
         closer.join().expect("closed");
         assert!(!answer);
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    #[ignore = "opens a real dialog; run under Xvfb with SESAME_XDOTOOL set"]
+    fn another_window_still_takes_clicks_while_the_dialog_is_open() {
+        init();
+        let clicked = Arc::new(AtomicBool::new(false));
+        let title = CString::new("Sesame main window").expect("title");
+        let label = CString::new("Press").expect("label");
+        let window = unsafe {
+            let window = gtk_window_new(0);
+            gtk_window_set_title(window, title.as_ptr());
+            gtk_window_set_default_size(window, 200, 120);
+            gtk_window_move(window, 420, 340);
+            let button = gtk_button_new_with_label(label.as_ptr());
+            let handler: unsafe extern "C" fn(*mut c_void, *mut c_void) = pressed;
+            g_signal_connect_data(
+                button,
+                c"clicked".as_ptr(),
+                Some(std::mem::transmute::<
+                    unsafe extern "C" fn(*mut c_void, *mut c_void),
+                    unsafe extern "C" fn(),
+                >(handler)),
+                Arc::as_ptr(&clicked) as *mut c_void,
+                null_mut(),
+                0,
+            );
+            gtk_container_add(window, button);
+            gtk_widget_show_all(window);
+            window
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopper = Arc::clone(&stop);
+        let seen = Arc::clone(&clicked);
+        let clicker = std::thread::spawn(move || {
+            xdotool(&["search", "--sync", "--name", "Fill a login"]);
+            xdotool(&[
+                "search",
+                "--sync",
+                "--onlyvisible",
+                "--name",
+                "Sesame main window",
+            ]);
+            std::thread::sleep(Duration::from_millis(300));
+            xdotool(&[
+                "search",
+                "--onlyvisible",
+                "--name",
+                "Sesame main window",
+                "mousemove",
+                "--window",
+                "%1",
+                "100",
+                "60",
+                "click",
+                "1",
+            ]);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !seen.load(Ordering::Acquire) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            stopper.store(true, Ordering::Release);
+        });
+        let receiver = open(stop, "Fill a login");
+        let answer = wait_for(&receiver);
+        clicker.join().expect("clicked");
+        unsafe { gtk_widget_destroy(window) };
+        settle();
+        assert!(!answer);
+        assert!(
+            clicked.load(Ordering::Acquire),
+            "the other window took no click"
+        );
+    }
+
+    #[test]
+    #[ignore = "opens a real dialog; run under Xvfb with SESAME_XDOTOOL set"]
+    fn two_dialogs_open_at_once_each_return_their_own_answer() {
+        init();
+        let first_stop = Arc::new(AtomicBool::new(false));
+        let stopper = Arc::clone(&first_stop);
+        let first = open(first_stop, "Fill a login");
+        let second = open(Arc::new(AtomicBool::new(false)), "Pair a device");
+        let presser = std::thread::spawn(move || {
+            xdotool(&["search", "--sync", "--name", "Pair a device"]);
+            std::thread::sleep(Duration::from_millis(1100));
+            xdotool(&[
+                "search",
+                "--name",
+                "Pair a device",
+                "windowfocus",
+                "--sync",
+                "key",
+                "Tab",
+                "Return",
+            ]);
+        });
+        let second_answer = wait_for(&second);
+        presser.join().expect("keys sent");
+        stopper.store(true, Ordering::Release);
+        let first_answer = wait_for(&first);
+        assert!(second_answer);
+        assert!(!first_answer);
     }
 }
