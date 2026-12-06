@@ -344,6 +344,8 @@ async fn install_verified(
     .await
     .map_err(|_| "Sesame could not start the verified update.".to_string())?
     .map_err(refusal_message)?;
+    crate::desktop_shell::lock_vault_if_unlocked(&app);
+    crate::browser_fill::cancel_pending_approvals(&app);
     app.cleanup_before_exit();
     std::process::exit(0);
 }

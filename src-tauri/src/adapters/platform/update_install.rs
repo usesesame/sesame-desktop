@@ -111,7 +111,7 @@ pub(crate) fn wait_for_handoff(
     loop {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
-            return InstallerState::Starting;
+            return poll(std::time::Duration::ZERO);
         }
         let state = poll(step.min(left));
         if state != InstallerState::Starting {
@@ -487,14 +487,43 @@ mod tests {
     }
 
     #[test]
-    fn a_handoff_with_no_time_left_does_not_poll() {
-        let mut polls = 0;
-        let state = wait_for_handoff(Duration::ZERO, Duration::from_millis(1), |_| {
-            polls += 1;
-            InstallerState::Ready
+    fn a_handoff_with_no_time_left_checks_the_installer_once_without_waiting() {
+        let mut waits = Vec::new();
+        let state = wait_for_handoff(Duration::ZERO, Duration::from_millis(1), |wait| {
+            waits.push(wait);
+            InstallerState::Exited(Some(7))
         });
+        assert_eq!(state, InstallerState::Exited(Some(7)));
+        assert_eq!(waits, [Duration::ZERO]);
+    }
+
+    #[test]
+    fn an_installer_that_fails_during_the_last_wait_keeps_sesame_open() {
+        let limit = Duration::from_millis(40);
+        let state = wait_for_handoff(limit, Duration::from_millis(10), |wait| {
+            if wait.is_zero() {
+                InstallerState::Exited(Some(7))
+            } else {
+                std::thread::sleep(wait);
+                InstallerState::Starting
+            }
+        });
+        assert_eq!(state, InstallerState::Exited(Some(7)));
+        assert_eq!(handoff_result(state), Err(InstallerRefusal::Stopped));
+    }
+
+    #[test]
+    fn an_installer_still_starting_at_the_limit_lets_sesame_leave() {
+        let state = wait_for_handoff(
+            Duration::from_millis(20),
+            Duration::from_millis(10),
+            |wait| {
+                std::thread::sleep(wait);
+                InstallerState::Starting
+            },
+        );
         assert_eq!(state, InstallerState::Starting);
-        assert_eq!(polls, 0);
+        assert_eq!(handoff_result(state), Ok(()));
     }
 
     #[test]
