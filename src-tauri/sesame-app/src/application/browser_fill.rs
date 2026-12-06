@@ -429,23 +429,15 @@ pub fn resolve_browser_fill_in_state(
     effects: &dyn DesktopEffects,
     approval_id: &str,
     login_id: Option<String>,
-) -> VaultResult<()> {
+) -> VaultResult<ApprovalAnswer> {
     if approval_id.is_empty() || approval_id.len() > 64 {
         return Err(APPROVAL_GONE.into());
     }
     let decision = match login_id {
-        Some(id) => {
-            match natively_confirmed(
-                state,
-                effects,
-                ApprovalKind::Fill,
-                approval_id,
-                ConfirmedChoice::Selected(id.clone()),
-            )? {
-                Some(false) => ApprovalDecision::Denied,
-                _ => ApprovalDecision::Selected(id),
-            }
-        }
+        Some(id) => match native_selection(state, effects, ApprovalKind::Fill, approval_id, id)? {
+            Some(decision) => decision,
+            None => return Ok(ApprovalAnswer::Waiting),
+        },
         None => ApprovalDecision::Denied,
     };
     let denied = matches!(decision, ApprovalDecision::Denied);
@@ -459,7 +451,11 @@ pub fn resolve_browser_fill_in_state(
             if denied {
                 effects.emit_browser_approval_cancelled(ApprovalKind::Fill, approval_id, "denied");
             }
-            Ok(())
+            Ok(if denied {
+                ApprovalAnswer::Declined
+            } else {
+                ApprovalAnswer::Sent
+            })
         }
         Err(error) => Err(rejected_decision(
             effects,
@@ -475,21 +471,15 @@ pub fn resolve_browser_change_in_state(
     effects: &dyn DesktopEffects,
     approval_id: &str,
     login_id: Option<String>,
-) -> VaultResult<()> {
+) -> VaultResult<ApprovalAnswer> {
     if approval_id.is_empty() || approval_id.len() > 64 {
         return Err(APPROVAL_GONE.into());
     }
     let decision = match login_id {
         Some(id) => {
-            match natively_confirmed(
-                state,
-                effects,
-                ApprovalKind::Change,
-                approval_id,
-                ConfirmedChoice::Selected(id.clone()),
-            )? {
-                Some(false) => ApprovalDecision::Denied,
-                _ => ApprovalDecision::Selected(id),
+            match native_selection(state, effects, ApprovalKind::Change, approval_id, id)? {
+                Some(decision) => decision,
+                None => return Ok(ApprovalAnswer::Waiting),
             }
         }
         None => ApprovalDecision::Denied,
@@ -509,7 +499,11 @@ pub fn resolve_browser_change_in_state(
                     "denied",
                 );
             }
-            Ok(())
+            Ok(if denied {
+                ApprovalAnswer::Declined
+            } else {
+                ApprovalAnswer::Sent
+            })
         }
         Err(error) => Err(rejected_decision(
             effects,
@@ -571,7 +565,7 @@ pub fn resolve_browser_create_in_state(
     approval_id: &str,
     approved: bool,
     username: Option<String>,
-) -> VaultResult<()> {
+) -> VaultResult<ApprovalAnswer> {
     if approval_id.is_empty() || approval_id.len() > 64 {
         return Err(APPROVAL_GONE.into());
     }
@@ -584,19 +578,22 @@ pub fn resolve_browser_create_in_state(
     } else {
         None
     };
-    let approved = approved
-        && natively_confirmed(
+    let decision = if approved {
+        match natively_confirmed(
             state,
             effects,
             ApprovalKind::Create,
             approval_id,
             ConfirmedChoice::Create(chosen_username.clone()),
-        )? == Some(true);
-    let decision = if approved {
-        ApprovalDecision::Create(chosen_username)
+        )? {
+            NativeAnswer::Confirmed => ApprovalDecision::Create(chosen_username),
+            NativeAnswer::NotConfirmed => return Ok(ApprovalAnswer::Waiting),
+            NativeAnswer::LastNotConfirmed | NativeAnswer::NotOffered => ApprovalDecision::Denied,
+        }
     } else {
         ApprovalDecision::Denied
     };
+    let approved = matches!(decision, ApprovalDecision::Create(_));
     match state.decide(approval_id, decision) {
         Ok(()) => {
             effects.record_browser_host_registration(if approved {
@@ -611,7 +608,11 @@ pub fn resolve_browser_create_in_state(
                     "denied",
                 );
             }
-            Ok(())
+            Ok(if approved {
+                ApprovalAnswer::Sent
+            } else {
+                ApprovalAnswer::Declined
+            })
         }
         Err(error) => Err(rejected_decision(
             effects,
@@ -630,10 +631,10 @@ pub fn resolve_browser_save_in_state(
     approval_id: &str,
     approved: bool,
     selected_id: Option<String>,
-) -> VaultResult<Option<SaveLoginResult>> {
+) -> VaultResult<BrowserSaveAnswer> {
     if !approved {
         resolve_save(state, effects, approval_id, false)?;
-        return Ok(None);
+        return Ok(BrowserSaveAnswer::declined());
     }
 
     ensure_save_approval_ready(state, approval_id)?;
@@ -644,12 +645,13 @@ pub fn resolve_browser_save_in_state(
         approval_id,
         ConfirmedChoice::Save(selected_id.clone()),
     )? {
-        Some(true) => {}
-        Some(false) => {
+        NativeAnswer::Confirmed => {}
+        NativeAnswer::NotConfirmed => return Ok(BrowserSaveAnswer::waiting()),
+        NativeAnswer::LastNotConfirmed => {
             resolve_save(state, effects, approval_id, false)?;
-            return Ok(None);
+            return Ok(BrowserSaveAnswer::declined());
         }
-        None => return Err(CHOOSE_UPDATE_TARGET.into()),
+        NativeAnswer::NotOffered => return Err(CHOOSE_UPDATE_TARGET.into()),
     }
 
     let payload = save_payload(state, approval_id).ok_or(APPROVAL_EXPIRED)?;
@@ -662,7 +664,10 @@ pub fn resolve_browser_save_in_state(
     match save_result {
         Ok(result) => {
             resolve_save(state, effects, approval_id, true)?;
-            Ok(Some(result))
+            Ok(BrowserSaveAnswer {
+                answer: ApprovalAnswer::Sent,
+                saved: Some(result),
+            })
         }
         Err(error) => {
             // Release the broker so the extension is not left waiting.
@@ -766,21 +771,17 @@ pub fn resolve_browser_identity_fill_in_state(
     effects: &dyn DesktopEffects,
     approval_id: &str,
     identity_id: Option<String>,
-) -> VaultResult<()> {
+) -> VaultResult<ApprovalAnswer> {
     if approval_id.is_empty() || approval_id.len() > 64 {
         return Err(APPROVAL_GONE.into());
     }
     let decision = match identity_id {
-        Some(id) => match natively_confirmed(
-            state,
-            effects,
-            ApprovalKind::Identity,
-            approval_id,
-            ConfirmedChoice::Selected(id.clone()),
-        )? {
-            Some(false) => ApprovalDecision::Denied,
-            _ => ApprovalDecision::Selected(id),
-        },
+        Some(id) => {
+            match native_selection(state, effects, ApprovalKind::Identity, approval_id, id)? {
+                Some(decision) => decision,
+                None => return Ok(ApprovalAnswer::Waiting),
+            }
+        }
         None => ApprovalDecision::Denied,
     };
     let denied = matches!(decision, ApprovalDecision::Denied);
@@ -798,7 +799,11 @@ pub fn resolve_browser_identity_fill_in_state(
                     "denied",
                 );
             }
-            Ok(())
+            Ok(if denied {
+                ApprovalAnswer::Declined
+            } else {
+                ApprovalAnswer::Sent
+            })
         }
         Err(error) => Err(rejected_decision(
             effects,
@@ -814,23 +819,15 @@ pub fn resolve_browser_card_fill_in_state(
     effects: &dyn DesktopEffects,
     approval_id: &str,
     card_id: Option<String>,
-) -> VaultResult<()> {
+) -> VaultResult<ApprovalAnswer> {
     if approval_id.is_empty() || approval_id.len() > 64 {
         return Err(APPROVAL_GONE.into());
     }
     let decision = match card_id {
-        Some(id) => {
-            match natively_confirmed(
-                state,
-                effects,
-                ApprovalKind::Card,
-                approval_id,
-                ConfirmedChoice::Selected(id.clone()),
-            )? {
-                Some(false) => ApprovalDecision::Denied,
-                _ => ApprovalDecision::Selected(id),
-            }
-        }
+        Some(id) => match native_selection(state, effects, ApprovalKind::Card, approval_id, id)? {
+            Some(decision) => decision,
+            None => return Ok(ApprovalAnswer::Waiting),
+        },
         None => ApprovalDecision::Denied,
     };
     let denied = matches!(decision, ApprovalDecision::Denied);
@@ -844,7 +841,11 @@ pub fn resolve_browser_card_fill_in_state(
             if denied {
                 effects.emit_browser_approval_cancelled(ApprovalKind::Card, approval_id, "denied");
             }
-            Ok(())
+            Ok(if denied {
+                ApprovalAnswer::Declined
+            } else {
+                ApprovalAnswer::Sent
+            })
         }
         Err(error) => Err(rejected_decision(
             effects,
@@ -861,23 +862,15 @@ pub fn resolve_browser_totp_fill_in_state(
     effects: &dyn DesktopEffects,
     approval_id: &str,
     login_id: Option<String>,
-) -> VaultResult<()> {
+) -> VaultResult<ApprovalAnswer> {
     if approval_id.is_empty() || approval_id.len() > 64 {
         return Err(APPROVAL_GONE.into());
     }
     let decision = match login_id {
-        Some(id) => {
-            match natively_confirmed(
-                state,
-                effects,
-                ApprovalKind::Totp,
-                approval_id,
-                ConfirmedChoice::Selected(id.clone()),
-            )? {
-                Some(false) => ApprovalDecision::Denied,
-                _ => ApprovalDecision::Selected(id),
-            }
-        }
+        Some(id) => match native_selection(state, effects, ApprovalKind::Totp, approval_id, id)? {
+            Some(decision) => decision,
+            None => return Ok(ApprovalAnswer::Waiting),
+        },
         None => ApprovalDecision::Denied,
     };
     let denied = matches!(decision, ApprovalDecision::Denied);
@@ -891,7 +884,11 @@ pub fn resolve_browser_totp_fill_in_state(
             if denied {
                 effects.emit_browser_approval_cancelled(ApprovalKind::Totp, approval_id, "denied");
             }
-            Ok(())
+            Ok(if denied {
+                ApprovalAnswer::Declined
+            } else {
+                ApprovalAnswer::Sent
+            })
         }
         Err(error) => Err(rejected_decision(
             effects,
@@ -957,24 +954,103 @@ pub fn verify_update_target(
         .any(|entry| entry.id == target_id && login_match(entry, &origin, true).is_some())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub enum ApprovalAnswer {
+    Sent,
+    Declined,
+    Waiting,
+}
+
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export, optional_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserSaveAnswer {
+    pub answer: ApprovalAnswer,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved: Option<SaveLoginResult>,
+}
+
+impl BrowserSaveAnswer {
+    fn declined() -> Self {
+        Self {
+            answer: ApprovalAnswer::Declined,
+            saved: None,
+        }
+    }
+
+    fn waiting() -> Self {
+        Self {
+            answer: ApprovalAnswer::Waiting,
+            saved: None,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum NativeAnswer {
+    Confirmed,
+    NotConfirmed,
+    LastNotConfirmed,
+    NotOffered,
+}
+
 fn natively_confirmed(
     state: &BrowserFillState,
     effects: &dyn DesktopEffects,
     kind: ApprovalKind,
     approval_id: &str,
     choice: ConfirmedChoice,
-) -> VaultResult<Option<bool>> {
+) -> VaultResult<NativeAnswer> {
     if approval_id.is_empty() || approval_id.len() > 64 {
         return Err(APPROVAL_GONE.into());
     }
     match state.begin_native_confirmation(approval_id, choice) {
-        Ok((claim, prompt)) => Ok(Some(
-            effects.confirm_natively(&prompt, &|| state.is_waiting_for_confirmation(approval_id))
-                && claim.confirm(),
-        )),
-        Err("selectionNotOffered") => Ok(None),
+        Ok((claim, prompt)) => {
+            let last_prompt = claim.is_last_prompt();
+            let confirmed = effects
+                .confirm_natively(&prompt, &|| state.is_waiting_for_confirmation(approval_id))
+                && claim.confirm();
+            if confirmed {
+                Ok(NativeAnswer::Confirmed)
+            } else if !state.is_open(approval_id) {
+                Err(rejected_decision(
+                    effects,
+                    kind,
+                    approval_id,
+                    "approvalExpired",
+                ))
+            } else if last_prompt {
+                Ok(NativeAnswer::LastNotConfirmed)
+            } else {
+                Ok(NativeAnswer::NotConfirmed)
+            }
+        }
+        Err("selectionNotOffered") => Ok(NativeAnswer::NotOffered),
         Err(error) => Err(rejected_decision(effects, kind, approval_id, error)),
     }
+}
+
+fn native_selection(
+    state: &BrowserFillState,
+    effects: &dyn DesktopEffects,
+    kind: ApprovalKind,
+    approval_id: &str,
+    id: String,
+) -> VaultResult<Option<ApprovalDecision>> {
+    let answer = natively_confirmed(
+        state,
+        effects,
+        kind,
+        approval_id,
+        ConfirmedChoice::Selected(id.clone()),
+    )?;
+    Ok(match answer {
+        NativeAnswer::NotConfirmed => None,
+        NativeAnswer::LastNotConfirmed => Some(ApprovalDecision::Denied),
+        NativeAnswer::Confirmed | NativeAnswer::NotOffered => Some(ApprovalDecision::Selected(id)),
+    })
 }
 
 const CHOOSE_UPDATE_TARGET: &str =

@@ -2,6 +2,7 @@
 import { writable } from 'svelte/store'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { createAppStores } from '../stores/app-stores'
+import { DECLINED_AFTER_TRIES_NOTICE, NOT_CONFIRMED_NOTICE } from './approval-answer'
 import { claimPromptSurface, createApprovalGate } from './approval-gate'
 import { createBrowserFillController } from './browser-fill-controller'
 import { createCardFillController } from './card-fill-controller'
@@ -114,7 +115,7 @@ describe.each(flows)('$name approvals', (flow) => {
       return stopLocked
     })
     flow.pending.mockResolvedValue(null)
-    flow.answer.mockResolvedValue(undefined)
+    flow.answer.mockResolvedValue('sent')
     vaultApi.recordDiagnostic.mockResolvedValue(undefined)
   })
 
@@ -232,6 +233,43 @@ describe.each(flows)('$name approvals', (flow) => {
     stop()
   })
 
+  it('keeps the request open when the Sesame dialog was not confirmed', async () => {
+    const { controller, stop } = await started()
+    handlers.request(request('approval-1'))
+    flow.answer.mockResolvedValueOnce('waiting')
+    await controller.resolve('candidate-a')
+    expect(state()).toMatchObject({ request: { approvalId: 'approval-1' }, working: false })
+    expect(feedback.showNotice).toHaveBeenCalledWith(NOT_CONFIRMED_NOTICE.title, NOT_CONFIRMED_NOTICE.message)
+    expect(feedback.showNotice).not.toHaveBeenCalledWith(flow.notice, expect.anything())
+    flow.answer.mockResolvedValueOnce('sent')
+    await controller.resolve('candidate-a')
+    expect(flow.answer).toHaveBeenCalledTimes(2)
+    expect(feedback.showNotice).toHaveBeenCalledWith(flow.notice, expect.stringContaining('shop.example.test'))
+    expect(state()).toMatchObject({ request: null, working: false })
+    stop()
+  })
+
+  it('closes a request Sesame declined after the dialog was closed three times and calls it declined', async () => {
+    const { controller, stop } = await started()
+    handlers.request(request('approval-1'))
+    flow.answer.mockResolvedValueOnce('declined')
+    await controller.resolve('candidate-a')
+    expect(state()).toMatchObject({ request: null, working: false })
+    expect(feedback.showNotice).toHaveBeenCalledWith(DECLINED_AFTER_TRIES_NOTICE.title, DECLINED_AFTER_TRIES_NOTICE.message)
+    expect(feedback.showNotice).not.toHaveBeenCalledWith(flow.notice, expect.anything())
+    stop()
+  })
+
+  it('shows no notice when the window declines', async () => {
+    const { controller, stop } = await started()
+    handlers.request(request('approval-1'))
+    flow.answer.mockResolvedValueOnce('declined')
+    await controller.resolve(null)
+    expect(state()).toMatchObject({ request: null, working: false })
+    expect(feedback.showNotice).not.toHaveBeenCalled()
+    stop()
+  })
+
   it('answers once and ignores a second answer while the first is in flight', async () => {
     const { controller, stop } = await started()
     handlers.request(request('approval-1'))
@@ -239,7 +277,7 @@ describe.each(flows)('$name approvals', (flow) => {
     flow.answer.mockReturnValueOnce(answer.promise)
     const first = controller.resolve('candidate-a')
     await controller.resolve('candidate-a')
-    answer.settle()
+    answer.settle('sent')
     await first
     expect(flow.answer).toHaveBeenCalledTimes(1)
     expect(flow.answer).toHaveBeenCalledWith('approval-1', 'candidate-a')
@@ -416,7 +454,7 @@ describe.each(flows)('$name approvals behind something the person is answering',
     })
     vaultApi.onVaultLocked.mockImplementation(async () => () => {})
     flow.pending.mockResolvedValue(null)
-    flow.answer.mockResolvedValue(undefined)
+    flow.answer.mockResolvedValue('sent')
     vaultApi.recordDiagnostic.mockResolvedValue(undefined)
   })
 

@@ -10,8 +10,8 @@ use crate::vault::{Card, VaultEntry, VaultPayload};
 
 use super::browser_fill::{
     card_candidate, card_supports_fields, resolve_browser_fill_in_state,
-    resolve_browser_save_in_state, selected_card_fields, verify_update_target, ApprovalDecision,
-    ApprovalKind, BrowserFillCandidate, NormalizedOrigin, SaveKind,
+    resolve_browser_save_in_state, selected_card_fields, verify_update_target, ApprovalAnswer,
+    ApprovalDecision, ApprovalKind, BrowserFillCandidate, NormalizedOrigin, SaveKind,
 };
 use super::browser_fill_broker::{ApprovalRequest, BrowserFillState, Clock};
 use super::tests::{Effect, FakeEffects};
@@ -394,6 +394,7 @@ fn an_approved_update_commits_the_new_password() {
         Some("login-a".to_string()),
     )
     .expect("saved update")
+    .saved
     .expect("save result");
 
     assert_eq!(result.id, "login-a");
@@ -407,6 +408,99 @@ fn an_approved_update_commits_the_new_password() {
         vec![Effect::RecordBrowserHostRegistration(
             "save_approved".to_string()
         )]
+    );
+}
+
+#[test]
+fn a_cancelled_save_dialog_keeps_the_held_login_for_a_later_save() {
+    let vault = TestVault::with_login("login-a", "https://northwind.example");
+    let (state, clock) = state_with_clock();
+    let effects = FakeEffects::answering_natively(vault.path().to_path_buf(), &[false, true]);
+    let (approval_id, receiver) = begin_save(
+        &state,
+        "save-again",
+        vault.state.session_epoch(),
+        SaveKind::Update,
+        vec![crate::test_support::test_update_candidate(
+            "login-a",
+            "https://northwind.example",
+        )],
+    );
+    let_delay_pass(&state, &clock);
+    let save = || {
+        resolve_browser_save_in_state(
+            &state,
+            &vault.state,
+            &effects,
+            &approval_id,
+            true,
+            Some("login-a".to_string()),
+        )
+        .expect("answered")
+    };
+
+    let first = save();
+    assert_eq!(first.answer, ApprovalAnswer::Waiting);
+    assert!(first.saved.is_none());
+    assert!(receiver.try_recv().is_err());
+    assert_eq!(
+        vault.stored_login("login-a").password,
+        "fictional-stored-secret"
+    );
+
+    let second = save();
+    assert_eq!(second.answer, ApprovalAnswer::Sent);
+    assert_eq!(second.saved.expect("saved").id, "login-a");
+    assert!(matches!(receiver.try_recv(), Ok(ApprovalDecision::Saved)));
+    assert_eq!(
+        vault.stored_login("login-a").password,
+        "fictional-new-secret"
+    );
+}
+
+#[test]
+fn a_save_whose_dialog_is_cancelled_three_times_is_declined_and_writes_nothing() {
+    let vault = TestVault::with_login("login-a", "https://northwind.example");
+    let (state, clock) = state_with_clock();
+    let effects = FakeEffects::refusing_natively(vault.path().to_path_buf());
+    let (approval_id, receiver) = begin_save(
+        &state,
+        "save-refused",
+        vault.state.session_epoch(),
+        SaveKind::Update,
+        vec![crate::test_support::test_update_candidate(
+            "login-a",
+            "https://northwind.example",
+        )],
+    );
+    let_delay_pass(&state, &clock);
+    let answers: Vec<ApprovalAnswer> = (0..3)
+        .map(|_| {
+            resolve_browser_save_in_state(
+                &state,
+                &vault.state,
+                &effects,
+                &approval_id,
+                true,
+                Some("login-a".to_string()),
+            )
+            .expect("answered")
+            .answer
+        })
+        .collect();
+    assert_eq!(
+        answers,
+        vec![
+            ApprovalAnswer::Waiting,
+            ApprovalAnswer::Waiting,
+            ApprovalAnswer::Declined
+        ]
+    );
+    assert!(matches!(receiver.try_recv(), Ok(ApprovalDecision::Denied)));
+    assert!(state.save_payload_if_bound(&approval_id).is_none());
+    assert_eq!(
+        vault.stored_login("login-a").password,
+        "fictional-stored-secret"
     );
 }
 

@@ -412,6 +412,41 @@ fn a_login_set_to_never_fill_is_not_offered_for_a_change() {
 }
 
 #[test]
+fn a_cancelled_create_dialog_keeps_the_request_until_it_is_confirmed() {
+    let vault = TestVault::with_login("login-a", ORIGIN);
+    let (state, clock) = state_with_clock();
+    let effects = FakeEffects::answering_natively(vault.path().to_path_buf(), &[false, true]);
+    let request = request("create", ORIGIN);
+    let offer = match create_response_in_state(&vault.state, &state, &effects, &request) {
+        BrowserReply::Approval(offer) => offer,
+        BrowserReply::Response(response) => panic!("no approval: {:?}", response.reason),
+    };
+    let_delay_pass(&state, &clock);
+    let approve = || {
+        crate::application::browser_fill::resolve_browser_create_in_state(
+            &state,
+            &effects,
+            offer.approval.approval_id(),
+            true,
+            None,
+        )
+    };
+    assert_eq!(
+        approve(),
+        Ok(crate::application::browser_fill::ApprovalAnswer::Waiting)
+    );
+    assert!(offer.receiver.try_recv().is_err());
+    assert_eq!(
+        approve(),
+        Ok(crate::application::browser_fill::ApprovalAnswer::Sent)
+    );
+    assert!(matches!(
+        offer.receiver.try_recv(),
+        Ok(ApprovalDecision::Create(None))
+    ));
+}
+
+#[test]
 fn an_approved_create_saves_a_new_login_for_the_page() {
     let vault = TestVault::with_login("login-a", ORIGIN);
 

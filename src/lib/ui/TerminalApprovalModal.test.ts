@@ -180,13 +180,14 @@ test('Enter in the master password field does not allow', async () => {
   expect(allowButton().disabled).toBe(false)
 })
 
-test('Escape and the Deny button both refuse', async () => {
+test('Escape leaves the request open and only the Deny button refuses', async () => {
   vi.useFakeTimers()
   const { props } = show()
   await armed()
   await fireEvent.keyDown(window, { key: 'Escape' })
+  expect(props.onDeny).not.toHaveBeenCalled()
   await fireEvent.click(screen.getByRole('button', { name: 'Deny' }))
-  expect(props.onDeny).toHaveBeenCalledTimes(2)
+  expect(props.onDeny).toHaveBeenCalledTimes(1)
   expect(props.onAllow).not.toHaveBeenCalled()
 })
 

@@ -2,7 +2,7 @@ import { invoke as tauriInvoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { uniqueTags } from './vault-items'
-import type { BackupInspection, BackupSelection, BackupVerification, BreachCheckResult, BreachScanProgress, BreachScanReport, BrowserApprovalCancelled, BrowserChangeRequest, BrowserCreateRequest, PendingChangeList, PendingChangeView, BrowserCardFillCancelled, BrowserCardFillRequest, BrowserFillCancelled, BrowserFillRequest, BrowserIdentityFillCancelled, BrowserIdentityFillRequest, BrowserIntegrationStatus, BrowserSaveCancelled, BrowserSaveRequest, BrowserTotpFillCancelled, BrowserTotpFillRequest, Card, CardInput, ChangeMasterPasswordResult, ChosenFile, RemoveUnlockPinResult, CustomRecord, CustomRecordInput, DeleteCardResult, DeleteCustomRecordResult, DeleteDocumentMetadataResult, DeleteIdentityResult, DeleteLoginResult, DeleteSecureNoteResult, DeleteSoftwareLicenseResult, DeleteSshKeyResult, DeleteWifiNetworkResult, DesktopUpdateProgress, DiagnosticStatus, DocumentMetadata, DocumentMetadataInput, DuplicateGroup, EmailAliasSettingsInput, EmailAliasStatus, Identity, IdentityInput, ImportAccounting, ImportPreviewResult, ImportResult, ImportSource, ItemPreview, LoginCard, LoginInput, LoginSummary, MasterPasswordRequest, MergeChoices, MergeComparison, MergeDuplicateLoginsResult, PasswordAnalysis, ItemKind, PlatformCapabilities, QuickAccessItem, QuickAccessStatus, RecoveryHealth, RecoveryReplacementResult, RecoveryReplacementStatus, RestoreBackupResult, RestoreHistoryVersionResult, RestoreTrashedItemResult, SaveCardResult, SecretView, SaveCustomRecordResult, SaveDocumentMetadataResult, SaveIdentityResult, SaveLoginResult, SaveSecureNoteResult, SaveSoftwareLicenseResult, SaveSshKeyResult, SaveWifiNetworkResult, SecureNote, SecureNoteInput, DisconnectOutcome, ServerInspection, ServiceConnectionStatus, SoftwareLicense, SoftwareLicenseInput, SshKey, SshKeyInput, TotpCodeEntry, TotpRefresh, VaultEntry, VaultItemSummary, VaultSetup, VaultSnapshot, VaultStatus, WebsiteIconCacheStatus, WifiNetwork, WifiNetworkInput } from './types'
+import type { ApprovalAnswer, BackupInspection, BackupSelection, BackupVerification, BreachCheckResult, BreachScanProgress, BreachScanReport, BrowserApprovalCancelled, BrowserChangeRequest, BrowserCreateRequest, PendingChangeList, PendingChangeView, BrowserCardFillCancelled, BrowserCardFillRequest, BrowserFillCancelled, BrowserFillRequest, BrowserIdentityFillCancelled, BrowserIdentityFillRequest, BrowserIntegrationStatus, BrowserSaveAnswer, BrowserSaveCancelled, BrowserSaveRequest, BrowserTotpFillCancelled, BrowserTotpFillRequest, Card, CardInput, ChangeMasterPasswordResult, ChosenFile, RemoveUnlockPinResult, CustomRecord, CustomRecordInput, DeleteCardResult, DeleteCustomRecordResult, DeleteDocumentMetadataResult, DeleteIdentityResult, DeleteLoginResult, DeleteSecureNoteResult, DeleteSoftwareLicenseResult, DeleteSshKeyResult, DeleteWifiNetworkResult, DesktopUpdateProgress, DiagnosticStatus, DocumentMetadata, DocumentMetadataInput, DuplicateGroup, EmailAliasSettingsInput, EmailAliasStatus, Identity, IdentityInput, ImportAccounting, ImportPreviewResult, ImportResult, ImportSource, ItemPreview, LoginCard, LoginInput, LoginSummary, MasterPasswordRequest, MergeChoices, MergeComparison, MergeDuplicateLoginsResult, PasswordAnalysis, ItemKind, PlatformCapabilities, QuickAccessItem, QuickAccessStatus, RecoveryHealth, RecoveryReplacementResult, RecoveryReplacementStatus, RestoreBackupResult, RestoreHistoryVersionResult, RestoreTrashedItemResult, SaveCardResult, SecretView, SaveCustomRecordResult, SaveDocumentMetadataResult, SaveIdentityResult, SaveLoginResult, SaveSecureNoteResult, SaveSoftwareLicenseResult, SaveSshKeyResult, SaveWifiNetworkResult, SecureNote, SecureNoteInput, DisconnectOutcome, ServerInspection, ServiceConnectionStatus, SoftwareLicense, SoftwareLicenseInput, SshKey, SshKeyInput, TotpCodeEntry, TotpRefresh, VaultEntry, VaultItemSummary, VaultSetup, VaultSnapshot, VaultStatus, WebsiteIconCacheStatus, WifiNetwork, WifiNetworkInput } from './types'
 
 const hasTauriInternals = typeof window !== 'undefined' && Boolean((window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__)
 export const previewMode = !hasTauriInternals
@@ -1703,9 +1703,9 @@ export async function repairBrowserIntegration(): Promise<BrowserIntegrationStat
   return invoke<BrowserIntegrationStatus>('repair_browser_integration')
 }
 
-export async function resolveBrowserFill(approvalId: string, loginId: string | null): Promise<void> {
-  if (previewMode) return
-  await invoke('resolve_browser_fill', { approvalId, loginId })
+export async function resolveBrowserFill(approvalId: string, loginId: string | null): Promise<ApprovalAnswer> {
+  if (previewMode) return loginId ? 'sent' : 'declined'
+  return invoke<ApprovalAnswer>('resolve_browser_fill', { approvalId, loginId })
 }
 
 export async function getBrowserApprovalWait(): Promise<number> {
@@ -1718,9 +1718,9 @@ export async function getPendingBrowserFill(): Promise<BrowserFillRequest | null
   return invoke<BrowserFillRequest | null>('get_pending_browser_fill')
 }
 
-export async function resolveBrowserIdentityFill(approvalId: string, identityId: string | null): Promise<void> {
-  if (previewMode) return
-  await invoke('resolve_browser_identity_fill', { approvalId, identityId })
+export async function resolveBrowserIdentityFill(approvalId: string, identityId: string | null): Promise<ApprovalAnswer> {
+  if (previewMode) return identityId ? 'sent' : 'declined'
+  return invoke<ApprovalAnswer>('resolve_browser_identity_fill', { approvalId, identityId })
 }
 
 export async function getPendingBrowserIdentityFill(): Promise<BrowserIdentityFillRequest | null> {
@@ -1728,9 +1728,9 @@ export async function getPendingBrowserIdentityFill(): Promise<BrowserIdentityFi
   return invoke<BrowserIdentityFillRequest | null>('get_pending_browser_identity_fill')
 }
 
-export async function resolveBrowserCardFill(approvalId: string, cardId: string | null): Promise<void> {
-  if (previewMode) return
-  await invoke('resolve_browser_card_fill', { approvalId, cardId })
+export async function resolveBrowserCardFill(approvalId: string, cardId: string | null): Promise<ApprovalAnswer> {
+  if (previewMode) return cardId ? 'sent' : 'declined'
+  return invoke<ApprovalAnswer>('resolve_browser_card_fill', { approvalId, cardId })
 }
 
 export async function getPendingBrowserCardFill(): Promise<BrowserCardFillRequest | null> {
@@ -1738,9 +1738,9 @@ export async function getPendingBrowserCardFill(): Promise<BrowserCardFillReques
   return invoke<BrowserCardFillRequest | null>('get_pending_browser_card_fill')
 }
 
-export async function resolveBrowserTotpFill(approvalId: string, loginId: string | null): Promise<void> {
-  if (previewMode) return
-  await invoke('resolve_browser_totp_fill', { approvalId, loginId })
+export async function resolveBrowserTotpFill(approvalId: string, loginId: string | null): Promise<ApprovalAnswer> {
+  if (previewMode) return loginId ? 'sent' : 'declined'
+  return invoke<ApprovalAnswer>('resolve_browser_totp_fill', { approvalId, loginId })
 }
 
 export async function getPendingBrowserTotpFill(): Promise<BrowserTotpFillRequest | null> {
@@ -1752,9 +1752,9 @@ export async function resolveBrowserSave(
   approvalId: string,
   approved: boolean,
   selectedId?: string
-): Promise<SaveLoginResult | null> {
-  if (previewMode) return null
-  return invoke<SaveLoginResult | null>('resolve_browser_save', { approvalId, approved, selectedId })
+): Promise<BrowserSaveAnswer> {
+  if (previewMode) return { answer: 'declined' }
+  return invoke<BrowserSaveAnswer>('resolve_browser_save', { approvalId, approved, selectedId })
 }
 
 export async function neverSaveBrowserSite(approvalId: string): Promise<string[]> {
@@ -1948,14 +1948,14 @@ export async function getPendingBrowserCreate(): Promise<BrowserCreateRequest | 
   return invoke<BrowserCreateRequest | null>('get_pending_browser_create')
 }
 
-export async function resolveBrowserChange(approvalId: string, loginId: string | null): Promise<void> {
-  if (previewMode) return
-  await invoke<void>('resolve_browser_change', { approvalId, loginId })
+export async function resolveBrowserChange(approvalId: string, loginId: string | null): Promise<ApprovalAnswer> {
+  if (previewMode) return loginId ? 'sent' : 'declined'
+  return invoke<ApprovalAnswer>('resolve_browser_change', { approvalId, loginId })
 }
 
-export async function resolveBrowserCreate(approvalId: string, approved: boolean, username?: string): Promise<void> {
-  if (previewMode) return
-  await invoke<void>('resolve_browser_create', {
+export async function resolveBrowserCreate(approvalId: string, approved: boolean, username?: string): Promise<ApprovalAnswer> {
+  if (previewMode) return approved ? 'sent' : 'declined'
+  return invoke<ApprovalAnswer>('resolve_browser_create', {
     approvalId,
     approved,
     username: approved && username && username.trim().length > 0 ? username.trim() : null,

@@ -6,6 +6,7 @@ import {
   subscribeBrowserCardFill,
 } from '../vault'
 import { approvalLoop } from './approval-loop'
+import { keepsWaiting } from './approval-answer'
 import type { FeedbackController } from './feedback-controller'
 import type { ModalController } from './modal-controller'
 
@@ -38,13 +39,15 @@ export function createCardFillController({ stores, feedback, onVaultLocked: hand
     const request = browserCardFill.value().request
     if (!request || browserCardFill.value().working) return
     browserCardFill.patch({ working: true })
+    let waiting = false
     try {
-      await resolveBrowserCardFillRequest(request.approvalId, cardId)
-      if (cardId) feedback.showNotice('Card approved', `Filled card fields on ${request.hostname}.`)
+      const answer = await resolveBrowserCardFillRequest(request.approvalId, cardId)
+      waiting = keepsWaiting(feedback, answer, cardId !== null)
+      if (answer === 'sent') feedback.showNotice('Card approved', `Filled card fields on ${request.hostname}.`)
     } catch (error) {
       if (cardId) feedback.setError(error)
     } finally {
-      if (browserCardFill.value().request?.approvalId === request.approvalId) browserCardFill.patch({ request: null, selectedId: '' })
+      if (!waiting && browserCardFill.value().request?.approvalId === request.approvalId) browserCardFill.patch({ request: null, selectedId: '' })
       browserCardFill.patch({ working: false })
     }
   }

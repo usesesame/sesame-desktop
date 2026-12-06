@@ -1843,7 +1843,8 @@ test('the browser approval commands hand their decisions to the application modu
   assert.doesNotMatch(report, /payload_with_saved_login|Some\(old_password|go_back/, 'a browser report can change which password is live')
 
   const save = braceBody(application, application.indexOf('fn resolve_browser_save_in_state('))
-  assert.match(save, /if !approved \{[\s\S]*resolve_save\(state, effects, approval_id, false\)\?;[\s\S]*return Ok\(None\);/, 'a denied save no longer resolves the broker before returning')
+  assert.match(save, /if !approved \{[\s\S]*resolve_save\(state, effects, approval_id, false\)\?;[\s\S]*return Ok\(BrowserSaveAnswer::declined\(\)\);/, 'a denied save no longer resolves the broker before returning')
+  assert.match(save, /NativeAnswer::NotConfirmed => return Ok\(BrowserSaveAnswer::waiting\(\)\),/, 'a save whose dialog was not confirmed is no longer left waiting')
   assert.match(save, /ensure_save_approval_ready\(state, approval_id\)\?;/, 'a save is committed before the approval is ready')
   assert.match(save, /save_payload\(state, approval_id\)[\s\S]*ok_or\(APPROVAL_EXPIRED\)\?/, 'a save runs without the bound payload')
   for (const name of ['save_new_login', 'save_login_update']) {
