@@ -15,24 +15,37 @@ const listCaches = async (repository, key) => {
   return stdout.split('\n').filter(Boolean).map((line) => JSON.parse(line))
 }
 
+export const waitForRuntime = async ({ key, event, ref, deadline, isPublished, cachedRuntimes, sleep, log }) => {
+  for (;;) {
+    if (await isPublished()) {
+      log(`The pinned WebKitGTK runtime ${key} is published.\n`)
+      return
+    }
+    if (event === 'merge_group') throw new Error(`The merge queue uses only a published WebKitGTK runtime, and ${key} is not published. Merge a pull request that changes the runtime outside the queue.`)
+    if (event === 'pull_request' && runtimeCached(await cachedRuntimes(), key, [ref].filter(Boolean))) {
+      log(`This pull request's build of the WebKitGTK runtime ${key} is in its cache.\n`)
+      return
+    }
+    if (Date.now() > deadline) throw new Error(`The pinned WebKitGTK runtime ${key} was never published or cached. Check the WebKitGTK runtime workflow for this ref.`)
+    log('Waiting for the WebKitGTK runtime workflow to finish its build.\n')
+    await sleep(60_000)
+  }
+}
+
 const main = async () => {
   const [key] = process.argv.slice(2)
   const repository = process.env.GITHUB_REPOSITORY
   if (!key || !repository) throw new Error('Usage: GITHUB_REPOSITORY=<owner/name> node tools/wait-for-webkit-runtime.mjs <cache key>')
-  const deadline = Date.now() + Number(process.env.SESAME_WEBKIT_WAIT_MINUTES ?? 340) * 60_000
-  for (;;) {
-    if (await runtimeIsPublished(repository, key)) {
-      process.stdout.write(`The pinned WebKitGTK runtime ${key} is published.\n`)
-      return
-    }
-    if (process.env.GITHUB_EVENT_NAME === 'pull_request' && runtimeCached(await listCaches(repository, key), key, [process.env.GITHUB_REF].filter(Boolean))) {
-      process.stdout.write(`This pull request's build of the WebKitGTK runtime ${key} is in its cache.\n`)
-      return
-    }
-    if (Date.now() > deadline) throw new Error(`The pinned WebKitGTK runtime ${key} was never published or cached. Check the WebKitGTK runtime workflow for this ref.`)
-    process.stdout.write('Waiting for the WebKitGTK runtime workflow to finish its build.\n')
-    await new Promise((resolve) => setTimeout(resolve, 60_000))
-  }
+  await waitForRuntime({
+    key,
+    event: process.env.GITHUB_EVENT_NAME,
+    ref: process.env.GITHUB_REF,
+    deadline: Date.now() + Number(process.env.SESAME_WEBKIT_WAIT_MINUTES ?? 340) * 60_000,
+    isPublished: () => runtimeIsPublished(repository, key),
+    cachedRuntimes: () => listCaches(repository, key),
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    log: (line) => process.stdout.write(line),
+  })
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -8,7 +8,7 @@ import { checkedUpstream, collectSbomAdvisories } from './audit-sbom.mjs'
 import { advisoryLinks, compareVersions, findMissingFixes, fixedVersions, shippedVersion } from './check-webkitgtk-advisories.mjs'
 import { buildInventory, readBuildId } from './create-appimage-sbom.mjs'
 import { isLinkedFile, linkCheckFailure, missingLibraries, ownerLookupFailure, parseOwners, planInstall } from './install-webkit-runtime.mjs'
-import { runtimeCached } from './wait-for-webkit-runtime.mjs'
+import { runtimeCached, waitForRuntime } from './wait-for-webkit-runtime.mjs'
 import { archiveProblems, linkEscapes, publishedRelease, RUNTIME_SIGNER, runtimeAssets } from './fetch-webkit-runtime.mjs'
 import { selectPreviousLinuxRelease } from './previous-linux-release.mjs'
 
@@ -232,6 +232,51 @@ test('the wait ends only on the exact runtime key in a cache this run can restor
   assert.equal(runtimeCached([{ key, ref: 'refs/pull/7/merge' }], key, refs), false)
   assert.equal(runtimeCached([{ key, ref: 'refs/pull/401/merge' }], key, refs), true)
   assert.equal(runtimeCached([{ key, ref: 'refs/heads/main' }], key, refs), true)
+})
+
+const unpublishedWait = (event, extra = {}) => {
+  const calls = { sleeps: 0, cacheLookups: 0 }
+  const run = waitForRuntime({
+    key: 'webkit-runtime-aaaa',
+    event,
+    ref: 'refs/pull/7/merge',
+    deadline: Date.now() + 30 * 60_000,
+    isPublished: async () => false,
+    cachedRuntimes: async () => { calls.cacheLookups += 1; return [] },
+    sleep: async () => { calls.sleeps += 1; if (calls.sleeps > 2) throw new Error('kept waiting') },
+    log: () => {},
+    ...extra,
+  })
+  return { run, calls }
+}
+
+test('a merge queue run stops at once when the runtime is not published', async () => {
+  const { run, calls } = unpublishedWait('merge_group')
+  await assert.rejects(run, /merge queue uses only a published WebKitGTK runtime, and webkit-runtime-aaaa is not published/)
+  assert.deepEqual(calls, { sleeps: 0, cacheLookups: 0 })
+})
+
+test('a pull request run still waits for its own cached build, and a merge queue run never reads one', async () => {
+  const pull = unpublishedWait('pull_request')
+  await assert.rejects(pull.run, /kept waiting/)
+  assert.equal(pull.calls.cacheLookups, 3)
+  const cached = unpublishedWait('pull_request', { cachedRuntimes: async () => [{ key: 'webkit-runtime-aaaa', ref: 'refs/pull/7/merge' }] })
+  await cached.run
+  const queue = unpublishedWait('merge_group', { cachedRuntimes: async () => [{ key: 'webkit-runtime-aaaa', ref: 'refs/pull/7/merge' }] })
+  await assert.rejects(queue.run, /merge queue uses only a published/)
+  const published = unpublishedWait('merge_group', { isPublished: async () => true })
+  await published.run
+  assert.equal(published.calls.sleeps, 0)
+})
+
+test('the merge queue and pull requests run CI, and the release workflows do not', () => {
+  for (const workflow of ['ci.yml', 'boundary.yml']) {
+    const source = read('.github', 'workflows', workflow)
+    assert.match(source.slice(0, source.indexOf('\njobs:')), /\non:\n {2}pull_request:\n {2}merge_group:\n/, workflow)
+  }
+  for (const workflow of ['release-early-access.yml', 'release-linux-early-access.yml', 'webkit-runtime.yml', 'update-freshness.yml']) {
+    assert.doesNotMatch(read('.github', 'workflows', workflow), /merge_group/, workflow)
+  }
 })
 
 test('the installer stops when dpkg cannot say who owns the files it would replace', () => {
