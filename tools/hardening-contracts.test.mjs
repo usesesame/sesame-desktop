@@ -942,9 +942,9 @@ const withoutEnv = (words) => words.slice(words.findIndex((word) => !/^[A-Za-z_]
 function npmScript(command) {
   const words = withoutEnv(command)
   if (words[0] !== 'npm') return null
-  if (words[1] === 'test' || words[1] === 'start') return words[1]
-  if (!/^run(?:-script)?$/.test(words[1] ?? '')) return null
-  return words.slice(2).find((word) => !word.startsWith('-')) ?? null
+  const [verb, ...rest] = words.slice(1).filter((word) => !word.startsWith('-'))
+  if (verb === 'test' || verb === 'start') return verb
+  return /^run(?:-script)?$/.test(verb ?? '') ? rest[0] ?? null : null
 }
 
 function buildWords(command) {
@@ -1172,7 +1172,7 @@ test('the workflow scan reads every job and shell or refuses the file', () => {
   }
   assert.equal(unlocked(job('      - run: >\n          npx tauri\n          build --no-bundle\n')), true)
   assert.equal(unlocked(job('      - run: npx tauri\n          build --no-bundle\n')), true)
-  for (const call of ['CI=1 npm run bundle', 'npm run -s bundle', 'npm run --silent bundle', 'npm run-script bundle', 'npm test']) {
+  for (const call of ['CI=1 npm run bundle', 'npm run -s bundle', 'npm run --silent bundle', 'npm --silent run bundle', 'npm run-script bundle', 'npm test']) {
     const withTest = { ...scripts, test: 'npm run bundle' }
     assert.equal(workflowBuilds(job(`      - run: ${call}\n`), withTest).builds.some(({ invocation }) => !lockedBuild(invocation)), true, call)
   }
