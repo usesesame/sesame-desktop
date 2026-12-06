@@ -6,9 +6,11 @@ use std::{
 use sesame_core::secret_fields::redact;
 use zeroize::{Zeroize, Zeroizing};
 
+use super::browser_fill::ApprovalAnswer;
 use super::cli_broker::{
     ApprovalSubject, CliApprovalRequestEvent, CliApprovalState, CliCandidate, CliCommandKind,
-    CliDecision, CliUnlockRequestEvent, StartRefusal, CLI_UNLOCK_TIMEOUT, COOLING_MESSAGE,
+    CliDecision, CliDecisionInput, CliDecisionKind, CliUnlockRequestEvent, StartRefusal,
+    CLI_UNLOCK_TIMEOUT, COOLING_MESSAGE,
 };
 use super::logins::terminal_totp_in_session;
 use super::release_record::record;
@@ -90,6 +92,45 @@ enum Stop {
     Reply(CliErrorCode),
     ReplyWith(CliErrorCode, &'static str),
     Gone,
+}
+
+pub fn resolve_terminal_request_in_state(
+    approvals: &CliApprovalState,
+    effects: &dyn DesktopEffects,
+    mut decision: CliDecisionInput,
+    allowance_revision: &dyn Fn() -> u64,
+    presence_ready: &dyn Fn() -> bool,
+) -> Result<ApprovalAnswer, &'static str> {
+    let mut last_allow = false;
+    if let Some((claim, prompt)) =
+        approvals.begin_native_confirmation(&decision, presence_ready())?
+    {
+        let last_prompt = claim.is_last_prompt();
+        let approval_id = decision.approval_id.clone();
+        let confirmed = effects.confirm_natively(&prompt, &|| {
+            approvals.is_waiting_for_confirmation(&approval_id)
+        }) && claim.confirm();
+        if !confirmed {
+            if !last_prompt && approvals.is_open(&approval_id) {
+                return Ok(ApprovalAnswer::Waiting);
+            }
+            decision.decision = CliDecisionKind::Deny;
+        }
+        last_allow = confirmed && last_prompt;
+    }
+    let allowed = decision.decision == CliDecisionKind::Allow;
+    match approvals.decide(decision.clone(), allowance_revision(), presence_ready()) {
+        Ok(()) if allowed => Ok(ApprovalAnswer::Sent),
+        Ok(()) => Ok(ApprovalAnswer::Declined),
+        Err(error) if last_allow => {
+            decision.decision = CliDecisionKind::Deny;
+            approvals
+                .decide(decision, allowance_revision(), presence_ready())
+                .map(|()| ApprovalAnswer::Declined)
+                .map_err(|_| error)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 pub fn parse_or_refuse(payload: &[u8]) -> Result<(String, CliCommand), Box<CliReply>> {

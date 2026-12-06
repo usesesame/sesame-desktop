@@ -13,6 +13,7 @@ import {
 import { cancelledLine, noticeOnly, secretNeeded } from '../terminal-text'
 import { grantPresence, previewMode, recordDiagnostic } from '../vault'
 import { approvalLoop } from './approval-loop'
+import { keepsWaiting } from './approval-answer'
 import { messageFor, type FeedbackController } from './feedback-controller'
 import type { ModalController } from './modal-controller'
 
@@ -208,7 +209,13 @@ export function createTerminalApprovalController({ stores, feedback, modal, bloc
 
   async function send(request: CliApprovalRequestEvent, decision: CliDecisionInput): Promise<boolean> {
     try {
-      await resolveTerminalRequest(decision)
+      const answer = await resolveTerminalRequest(decision)
+      const shown = store.value().request?.approvalId === request.approvalId
+      if (answer === 'waiting' && !shown) return false
+      if (keepsWaiting(feedback, answer, true)) {
+        store.patch({ working: false })
+        return false
+      }
       return true
     } catch (error) {
       const message = messageFor(error)

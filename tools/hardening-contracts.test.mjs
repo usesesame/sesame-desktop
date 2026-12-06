@@ -2611,6 +2611,11 @@ test('every approval that can open the native dialog runs off the window thread'
   }
   const terminal = read('src-tauri', 'src', 'commands', 'terminal.rs')
   assert.match(terminal, /pub async fn resolve_terminal_request\([\s\S]*?off_window_thread\(/)
+  assert.match(braceBody(terminal, terminal.indexOf('pub async fn resolve_terminal_request(')), /resolve_terminal_request_in_state\(/, 'the terminal command decides outside the application module')
+  const cli = withoutComments(read('src-tauri', 'sesame-app', 'src', 'application', 'cli_requests.rs'))
+  const resolve = braceBody(cli, cli.indexOf('pub fn resolve_terminal_request_in_state('))
+  assert.match(resolve, /confirm_natively\([\s\S]*\) && claim\.confirm\(\)/, 'a terminal allow is sent without the native dialog')
+  assert.match(resolve, /if !last_prompt && approvals\.is_open\(&approval_id\) \{\s*return Ok\(ApprovalAnswer::Waiting\);/, 'a terminal request whose dialog was closed is no longer left waiting')
   const dialog = read('src-tauri', 'src', 'adapters', 'platform', 'native_confirm.rs')
   assert.match(dialog, /gtk_dialog_set_default_response\(dialog, GTK_RESPONSE_CANCEL\)/)
   assert.match(dialog, /MB_DEFBUTTON2/)

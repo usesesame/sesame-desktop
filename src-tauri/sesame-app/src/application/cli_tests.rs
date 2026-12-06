@@ -17,13 +17,17 @@ use crate::vault::release_record::{EntryKind, FieldKind, Outcome};
 use crate::vault::{CustomFieldEntry, VaultEntry};
 
 use super::approval_slot::ApprovalSlot;
+use super::browser_fill::ApprovalAnswer;
 use super::browser_fill::NormalizedOrigin;
 use super::browser_fill_broker::{ApprovalRequest, BrowserFillState};
 use super::cli_broker::{
     CliApprovalRequestEvent, CliApprovalState, CliCandidate, CliDecisionInput, CliDecisionKind,
     CliUnlockRequestEvent, COOLING_FIRST, COOLING_MESSAGE,
 };
-use super::cli_requests::{list_within, release_at, serve_cli_request, CliContext, CliHost};
+use super::cli_requests::{
+    list_within, release_at, resolve_terminal_request_in_state, serve_cli_request, CliContext,
+    CliHost,
+};
 use super::lifecycle::{lock_and_notify, unlock_vault_in_state};
 use super::release_record::{release_record_page_in_state, ReleaseRecordQuery};
 use super::terminal_allowances::{
@@ -2550,4 +2554,257 @@ fn a_hidden_value_asks_for_the_password_before_the_dialog_opens() {
         },
     );
     assert!(!wire(&replies).contains(CANARY));
+}
+
+impl Harness {
+    fn answer_natively(
+        &self,
+        effects: &FakeEffects<'_>,
+        input: CliDecisionInput,
+    ) -> Result<ApprovalAnswer, &'static str> {
+        self.approvals.window_focus_changed(true);
+        self.clock.advance(Duration::from_secs(1));
+        resolve_terminal_request_in_state(
+            &self.approvals,
+            effects,
+            input,
+            &|| self.allowances.revision(),
+            &|| {
+                self.presence
+                    .require(self.vault.state.session_epoch())
+                    .is_ok()
+            },
+        )
+    }
+}
+
+#[test]
+fn cancelling_the_terminal_dialog_keeps_the_request_waiting() {
+    let harness = Harness::new();
+    let native = FakeEffects::answering_natively(std::env::temp_dir(), &[false]);
+    let (replies, _) = harness.run_with(
+        &get(181, Some("username"), false),
+        &terminal(100),
+        |host, _| {
+            let event = harness.pending();
+            assert_eq!(
+                harness.answer_natively(&native, allow_input(&event, false)),
+                Ok(ApprovalAnswer::Waiting)
+            );
+            assert_eq!(native.native_prompts().len(), 1);
+            assert_eq!(
+                harness
+                    .approvals
+                    .pending_request()
+                    .map(|pending| pending.approval_id),
+                Some(event.approval_id.clone())
+            );
+            assert!(host
+                .sent()
+                .iter()
+                .all(|reply| reply.error_code().is_none() && reply.value.is_none()));
+            harness.deny();
+        },
+    );
+    assert_eq!(error_code(&replies), Some(CliErrorCode::Cancelled));
+}
+
+#[test]
+fn allowing_again_after_a_terminal_cancel_sends_the_value() {
+    let harness = Harness::new();
+    let native = FakeEffects::answering_natively(std::env::temp_dir(), &[false, true]);
+    let (replies, _) = harness.run_with(
+        &get(182, Some("username"), false),
+        &terminal(100),
+        |_, _| {
+            let event = harness.pending();
+            assert_eq!(
+                harness.answer_natively(&native, allow_input(&event, false)),
+                Ok(ApprovalAnswer::Waiting)
+            );
+            assert_eq!(
+                harness.answer_natively(&native, allow_input(&event, false)),
+                Ok(ApprovalAnswer::Sent)
+            );
+        },
+    );
+    assert_eq!(native.native_prompts().len(), 2);
+    assert_eq!(
+        replies
+            .last()
+            .and_then(|reply| reply.value.clone())
+            .as_deref(),
+        Some("casey@northwind.example")
+    );
+}
+
+#[test]
+fn the_third_unconfirmed_terminal_dialog_denies_the_request() {
+    let harness = Harness::new();
+    let native = FakeEffects::refusing_natively(std::env::temp_dir());
+    let (replies, _) = harness.run_with(
+        &get(183, Some("username"), false),
+        &terminal(100),
+        |_, _| {
+            let event = harness.pending();
+            for _ in 0..2 {
+                assert_eq!(
+                    harness.answer_natively(&native, allow_input(&event, false)),
+                    Ok(ApprovalAnswer::Waiting)
+                );
+            }
+            assert_eq!(
+                harness.answer_natively(&native, allow_input(&event, false)),
+                Ok(ApprovalAnswer::Declined)
+            );
+            assert!(harness.approvals.pending_request().is_none());
+        },
+    );
+    assert_eq!(native.native_prompts().len(), 3);
+    assert_eq!(error_code(&replies), Some(CliErrorCode::Cancelled));
+}
+
+#[test]
+fn a_confirmed_last_terminal_dialog_that_cannot_send_declines_the_request() {
+    let harness = Harness::new();
+    grant(&harness.vault, &harness.presence);
+    let dialogs = std::sync::atomic::AtomicUsize::new(0);
+    let lapse = || {
+        if dialogs.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 2 {
+            harness.presence.revoke();
+        }
+    };
+    let native =
+        FakeEffects::answering_natively_while(std::env::temp_dir(), &[false, false, true], &lapse);
+    let (replies, _) = harness.run_with(
+        &get(186, Some("password"), false),
+        &terminal(100),
+        |_, _| {
+            let event = harness.pending();
+            for _ in 0..2 {
+                assert_eq!(
+                    harness.answer_natively(&native, allow_input(&event, false)),
+                    Ok(ApprovalAnswer::Waiting)
+                );
+            }
+            assert_eq!(
+                harness.answer_natively(&native, allow_input(&event, false)),
+                Ok(ApprovalAnswer::Declined)
+            );
+            assert!(harness.approvals.pending_request().is_none());
+        },
+    );
+    assert_eq!(native.native_prompts().len(), 3);
+    assert_eq!(error_code(&replies), Some(CliErrorCode::Cancelled));
+}
+
+#[test]
+fn a_confirmed_last_terminal_dialog_still_sends_the_value() {
+    let harness = Harness::new();
+    let native = FakeEffects::answering_natively(std::env::temp_dir(), &[false, false, true]);
+    let (replies, _) = harness.run_with(
+        &get(187, Some("username"), false),
+        &terminal(100),
+        |_, _| {
+            let event = harness.pending();
+            for _ in 0..2 {
+                assert_eq!(
+                    harness.answer_natively(&native, allow_input(&event, false)),
+                    Ok(ApprovalAnswer::Waiting)
+                );
+            }
+            assert_eq!(
+                harness.answer_natively(&native, allow_input(&event, false)),
+                Ok(ApprovalAnswer::Sent)
+            );
+        },
+    );
+    assert_eq!(native.native_prompts().len(), 3);
+    assert_eq!(
+        replies
+            .last()
+            .and_then(|reply| reply.value.clone())
+            .as_deref(),
+        Some("casey@northwind.example")
+    );
+}
+
+#[test]
+fn the_terminal_broker_opens_no_more_than_three_dialogs_for_one_request() {
+    let harness = Harness::new();
+    let (replies, _) = harness.run_with(
+        &get(184, Some("username"), false),
+        &terminal(100),
+        |_, _| {
+            let event = harness.pending();
+            harness.approvals.window_focus_changed(true);
+            harness.clock.advance(Duration::from_secs(1));
+            let mut last = Vec::new();
+            for _ in 0..3 {
+                let (claim, _) = harness
+                    .approvals
+                    .begin_native_confirmation(&allow_input(&event, false), true)
+                    .expect("dialog")
+                    .expect("an allow needs the dialog");
+                last.push(claim.is_last_prompt());
+            }
+            assert_eq!(last, vec![false, false, true]);
+            assert_eq!(
+                harness
+                    .approvals
+                    .begin_native_confirmation(&allow_input(&event, false), true)
+                    .err(),
+                Some("approvalExpired")
+            );
+            let mut deny = allow_input(&event, false);
+            deny.decision = CliDecisionKind::Deny;
+            let native = FakeEffects::answering_natively(std::env::temp_dir(), &[]);
+            assert_eq!(
+                harness.answer_natively(&native, deny),
+                Ok(ApprovalAnswer::Declined)
+            );
+            assert!(native.native_prompts().is_empty());
+        },
+    );
+    assert_eq!(error_code(&replies), Some(CliErrorCode::Cancelled));
+}
+
+#[test]
+fn a_terminal_request_that_ends_while_the_dialog_is_open_is_not_left_waiting() {
+    let harness = Harness::new();
+    let (replies, _) = harness.run_with(
+        &get(185, Some("username"), false),
+        &terminal(100),
+        |_, _| {
+            let event = harness.pending();
+            let end = || harness.approvals.revoke(&event.approval_id);
+            let native = FakeEffects::acting_during_native(std::env::temp_dir(), &end);
+            assert_eq!(
+                harness.answer_natively(&native, allow_input(&event, false)),
+                Err("approvalExpired")
+            );
+        },
+    );
+    assert!(replies.iter().all(|reply| reply.value.is_none()));
+}
+
+#[test]
+fn a_terminal_deny_answers_at_once_without_a_dialog() {
+    let harness = Harness::new();
+    let native = FakeEffects::answering_natively(std::env::temp_dir(), &[true]);
+    let (replies, _) = harness.run_with(
+        &get(186, Some("username"), false),
+        &terminal(100),
+        |_, _| {
+            let event = harness.pending();
+            let mut input = allow_input(&event, false);
+            input.decision = CliDecisionKind::Deny;
+            assert_eq!(
+                harness.answer_natively(&native, input),
+                Ok(ApprovalAnswer::Declined)
+            );
+        },
+    );
+    assert!(native.native_prompts().is_empty());
+    assert_eq!(error_code(&replies), Some(CliErrorCode::Cancelled));
 }

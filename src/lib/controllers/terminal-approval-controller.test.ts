@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CliApprovalRequestEvent } from '../terminal-api'
 import { createAppStores } from '../stores/app-stores'
+import { DECLINED_AFTER_TRIES_NOTICE, NOT_CONFIRMED_NOTICE } from './approval-answer'
 import { createFeedbackController } from './feedback-controller'
 import { createModalController } from './modal-controller'
 import { createTerminalApprovalController, PRESENCE_NEEDED_MESSAGE, TOO_SOON_MESSAGE } from './terminal-approval-controller'
@@ -76,7 +77,7 @@ describe('terminal approvals in the window', () => {
       return () => {}
     })
     terminalApi.getPendingTerminalRequest.mockResolvedValue(null)
-    terminalApi.resolveTerminalRequest.mockResolvedValue(undefined)
+    terminalApi.resolveTerminalRequest.mockResolvedValue('sent')
     vaultApi.grantPresence.mockResolvedValue(undefined)
     vaultApi.recordDiagnostic.mockResolvedValue(undefined)
   })
@@ -236,6 +237,59 @@ describe('terminal approvals in the window', () => {
     expect(feedback.showRefusal).toHaveBeenCalledWith('Terminal request closed', 'This terminal request is no longer waiting in Sesame.')
     handlers.cancelled({ approvalId: 'approval-1', reason: 'vaultChanged' })
     expect(feedback.showRefusal).toHaveBeenCalledTimes(1)
+    stop()
+  })
+
+  it('keeps the request open when the Sesame dialog was not confirmed and lets the person allow again', async () => {
+    const showNotice = vi.spyOn(feedback, 'showNotice')
+    const { controller, stop } = await started()
+    handlers.request(request('approval-1', { fieldHidden: false }))
+    terminalApi.resolveTerminalRequest.mockResolvedValueOnce('waiting')
+    await controller.allow()
+    expect(state()).toMatchObject({ working: false, error: '' })
+    expect(state().request?.approvalId).toBe('approval-1')
+    expect(showNotice).toHaveBeenCalledWith(NOT_CONFIRMED_NOTICE.title, NOT_CONFIRMED_NOTICE.message)
+
+    await controller.allow()
+    expect(decisions()).toHaveLength(2)
+    expect(state().request).toBeNull()
+    stop()
+  })
+
+  it('shows no not confirmed notice for a request the person denied while the allow was in flight', async () => {
+    const showNotice = vi.spyOn(feedback, 'showNotice')
+    const { controller, stop } = await started()
+    handlers.request(request('approval-1', { fieldHidden: false }))
+    let answerAllow: (answer: 'waiting') => void = () => {}
+    terminalApi.resolveTerminalRequest.mockImplementationOnce(() => new Promise((resolve) => { answerAllow = resolve }))
+    const allowing = controller.allow()
+    await controller.deny()
+    answerAllow('waiting')
+    await allowing
+    expect(state().request).toBeNull()
+    expect(showNotice).not.toHaveBeenCalledWith(NOT_CONFIRMED_NOTICE.title, NOT_CONFIRMED_NOTICE.message)
+    stop()
+  })
+
+  it('closes a request Sesame declined after three unconfirmed dialogs and says so', async () => {
+    const showNotice = vi.spyOn(feedback, 'showNotice')
+    const { controller, stop } = await started()
+    handlers.request(request('approval-1', { fieldHidden: false }))
+    terminalApi.resolveTerminalRequest.mockResolvedValueOnce('declined')
+    await controller.allow()
+    expect(state().request).toBeNull()
+    expect(showNotice).toHaveBeenCalledWith(DECLINED_AFTER_TRIES_NOTICE.title, DECLINED_AFTER_TRIES_NOTICE.message)
+    stop()
+  })
+
+  it('shows no declined notice when the person denies', async () => {
+    const showNotice = vi.spyOn(feedback, 'showNotice')
+    const { controller, stop } = await started()
+    handlers.request(request('approval-1', { fieldHidden: false }))
+    terminalApi.resolveTerminalRequest.mockResolvedValueOnce('declined')
+    await controller.deny()
+    expect(state().request).toBeNull()
+    expect(showNotice).not.toHaveBeenCalled()
     stop()
   })
 
