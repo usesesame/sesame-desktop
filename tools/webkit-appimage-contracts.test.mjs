@@ -260,7 +260,7 @@ test('a merge queue run stops at once when the runtime is not published', () => 
 test('the merge queue and pull requests run CI, and the release workflows do not', () => {
   for (const workflow of ['ci.yml', 'boundary.yml']) {
     const source = read('.github', 'workflows', workflow)
-    assert.match(source.slice(0, source.indexOf('\njobs:')), /\non:\n  pull_request:\n  merge_group:\n/, workflow)
+    assert.match(source.slice(0, source.indexOf('\njobs:')), /\non:\n {2}pull_request:\n {2}merge_group:\n/, workflow)
   }
   for (const workflow of ['release-early-access.yml', 'release-linux-early-access.yml', 'webkit-runtime.yml', 'update-freshness.yml']) {
     assert.doesNotMatch(read('.github', 'workflows', workflow), /merge_group/, workflow)
