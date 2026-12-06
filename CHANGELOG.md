@@ -4,6 +4,133 @@ Every released version has a section here. The release workflow reads the
 section matching the tag and puts it at the top of the GitHub release, so a
 release cannot be published without saying what changed in it.
 
+## 0.7.0
+
+### Before you update
+
+- Sync stops on every device that synced on 0.6.0 until you set it up again.
+  0.7.0 seals the Sync device keys under the vault key, so a program running
+  as you cannot read them while Sesame is locked, and it cannot reuse the
+  keys 0.6.0 wrote. Let every device finish syncing on 0.6.0 and then update
+  all of them. On the device with the newest vault, open Sync and choose Set
+  Sync up again, which deletes the old synced copy on the server, and then
+  set Sync up on that device. On each other device, choose Turn Sync off
+  here and add it again with a code.
+- The vault stays at format 11, so 0.6.0 still opens a vault that 0.7.0 has
+  used. Sync does not work on a device that goes back to 0.6.0, because
+  0.6.0 cannot read the device keys 0.7.0 wrote.
+- Waiting for unlock and choosing an email when you create a login from the
+  browser need browser extension 0.4.0. Everything else works with
+  extension 0.3.1, including the native approval dialog.
+- The Windows release no longer carries verify-sesame-release.ps1. The
+  steps to check a download and the expected signer are on usesesame.app.
+
+### Approvals
+
+- Browser fill, save, change and create requests and command line requests
+  are confirmed in a native system dialog, which adds one click to each
+  approval. The dialog names the item and the site, keeps its confirm button
+  unavailable for its first 700 ms, has Cancel as the default, and closes
+  when the request ends. The window can no longer approve a request by
+  itself.
+- Closing that dialog leaves the browser or command line request waiting in
+  the window, so you can approve it again, and the third closed dialog for
+  one request declines it. On Linux the dialog no longer blocks clicks in
+  the main window.
+- The replace and one-time code prompts for the browser say when the login
+  was saved for another address on the same site, as the fill and change
+  prompts already did.
+- Setting or removing a PIN and turning Windows Hello on or off ask for the
+  master password. Removing a PIN also asks for the recovery kit and gives
+  the vault a new key, so the old PIN no longer opens later versions of the
+  vault. A copy made before then still opens with the old PIN on this
+  device. With Sync on, the vault keeps its key and only the PIN is removed.
+- Adding a Sync device asks for the master password and a native
+  confirmation that names the new device.
+
+### Sync
+
+- Turning Sync on uploads the vault right away. Sync setup is shown as
+  steps, and a Sync failure is named from the server's reason.
+- A download saves a recovery copy first. The warning about two different
+  histories shows only when Sesame has proof that they disagree.
+- Resetting Sync, turning it off on a device, and linking or disconnecting
+  the desktop from an account or a server ask for the master password.
+- Changing the master password keeps the vault key while Sync is on, and
+  Sesame offers Change vault key in the same step so every device gets a new
+  key. A new recovery kit also keeps the key and points you to Change vault
+  key in Sync.
+- After you link or pair the desktop, Settings says whether Sync is open on
+  that server or service.
+
+### Settings
+
+- Settings is a list of sections. Account shows the linked email and the
+  Sync plan, with Update payment when a payment failed. About Sesame shows
+  the version and Check now.
+- You can review a diagnostics report before you send it.
+
+### Updates
+
+- Sesame checks GitHub for a new version when it starts, once a day, and
+  once an hour after a check that could not get through. The check carries
+  no account or vault details, and you can turn it off under About Sesame.
+- On Windows, Sesame offers and installs an update only after it checks the
+  signed daily statement of the newest version. It refuses when the newest
+  statement it has is more than 30 days old or more than a day ahead of the
+  computer's clock, or when the statement names a newer version than the
+  one offered. An update that a newer release replaced more than 30 days
+  ago can no longer be offered as if it were current.
+- On Windows, Sesame writes the installer itself, holds it with a handle
+  that refuses writers while it checks the bytes against the signed receipt,
+  and starts it while that handle stays open, so another program cannot swap
+  the file first. The Windows release is built from the locked dependencies.
+
+### Linux
+
+- The AppImage carries WebKitGTK 2.54.3, built from the signed upstream
+  source, in place of Ubuntu's 2.52.6.
+- The deb and rpm use the system's WebKitGTK. When it is older than 2.54.3,
+  Sesame warns after unlock and Security settings has a Web engine row that
+  says to update the system or use the AppImage.
+
+### Browser
+
+- A browser request that needs an unlocked vault brings Sesame forward and
+  waits up to 60 seconds for you to unlock, and the unlock screen names the
+  site that is waiting.
+- Creating a login from the browser lets you pick a saved email address or
+  type a username, and the new login returns to the page with its password.
+
+### Trash
+
+- A deleted item can be deleted for good from Trash, and Empty trash removes
+  every item Trash showed you. Both ask first, and the item's saved versions
+  leave the vault with it. Copies made before then can still hold it, such
+  as your backups, the copies Sesame keeps before an import or merge, the
+  Sync recovery copies on each device, older versions on the sync server,
+  and the previous copy on your other synced devices.
+- Each Trash row shows the item's kind icon.
+
+### Everyday use
+
+- The breach check in Checkup works again. Since 0.3.0 Sesame refused the
+  service's answers as too large, so every password showed as could not be
+  checked.
+- Ctrl E edits the selected item of any kind, and Ctrl C copies the first
+  hidden field of a selected item that is not a login.
+- The button beside an item shows a pencil, because it opens the editor.
+- Quick access says when it could not read the vault and offers Try again,
+  instead of saying Sesame is not set up or that the vault is locked.
+- When the tray icon cannot be shown, closing the window quits Sesame and
+  the window says so, instead of hiding Sesame with no icon to bring it back.
+  A quick access shortcut that failed at start is reported where the desktop
+  supports global shortcuts, and Sesame tries it again.
+- Document files are saved through a native dialog, so their bytes never
+  pass through the window.
+- The CSV export quotes text that a spreadsheet would run as a formula.
+- Windows Hello ignores key names that Sesame did not create.
+
 ## 0.6.0
 
 ### Before you update
