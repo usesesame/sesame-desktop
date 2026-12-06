@@ -147,6 +147,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node tools/fetch-webkit-runtime.mjs --key "webkit-runtime-${{ hashFiles('tools/webkit-runtime/**', 'tools/build-webkit-runtime.mjs') }}" --out webkit-runtime-output
 
+      - name: Refuse a build environment that weakens update transport
+        run: node tools/refuse-insecure-update-build.mjs
+
       - name: Build the immutable deb and rpm, which use the system WebKitGTK
         run: >-
           npx tauri build --bundles deb,rpm
@@ -155,6 +158,9 @@ jobs:
 
       - name: Put the pinned WebKitGTK in place for the AppImage
         run: node tools/install-webkit-runtime.mjs --runtime webkit-runtime-output --record webkit-runtime-plan.json
+
+      - name: Refuse a build environment that weakens update transport
+        run: node tools/refuse-insecure-update-build.mjs
 
       - name: Build the immutable AppImage with the pinned WebKitGTK
         run: >-
@@ -395,7 +401,9 @@ jobs:
             echo "The packages are not signed by a distribution key. Every file was built in"
             echo "public CI from tag $GITHUB_REF_NAME and signed keylessly with Sigstore."
             echo
-            echo "SHA-256 digests are in SHA256SUMS-linux."
+            echo "SHA-256 digests are in SHA256SUMS-linux. Check a package before you install"
+            echo "it with the steps and expected signer at"
+            echo "https://usesesame.app/releases#check-a-download, which this page cannot change."
           } > release-section.md
           {
             echo "$changes"
