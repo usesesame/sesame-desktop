@@ -236,6 +236,16 @@ pub fn prompt_host(value: &str) -> String {
     }
 }
 
+fn saved_elsewhere(match_kind: &str, saved_origin: &str) -> String {
+    if match_kind == "exact" {
+        return String::new();
+    }
+    format!(
+        " This login was saved for {}, not for this exact address.",
+        prompt_host(saved_origin)
+    )
+}
+
 fn named(title: &str, username: &str) -> String {
     let title = prompt_text(title);
     let username = prompt_text(username);
@@ -282,17 +292,12 @@ impl NativePrompt {
                     .candidates
                     .iter()
                     .find(|login| Some(login.id.as_str()) == selected)?;
-                let mut message = format!(
-                    "Fill {} on {}? Sesame gives the browser this login's password.",
+                let message = format!(
+                    "Fill {} on {}? Sesame gives the browser this login's password.{}",
                     named(&login.title, &login.username),
-                    prompt_host(&event.hostname)
+                    prompt_host(&event.hostname),
+                    saved_elsewhere(login.match_kind, &login.saved_origin)
                 );
-                if login.match_kind != "exact" {
-                    message.push_str(&format!(
-                        " This login was saved for {}, not for this exact address.",
-                        prompt_host(&login.saved_origin)
-                    ));
-                }
                 Some(Self::new("Fill a login", message, "Fill"))
             }
             ApprovalEvent::Totp(event) => {
@@ -303,9 +308,10 @@ impl NativePrompt {
                 Some(Self::new(
                     "Fill a one-time code",
                     format!(
-                        "Fill the one-time code for {} on {}?",
+                        "Fill the one-time code for {} on {}?{}",
                         named(&login.title, &login.username),
-                        prompt_host(&event.hostname)
+                        prompt_host(&event.hostname),
+                        saved_elsewhere(login.match_kind, &login.saved_origin)
                     ),
                     "Fill code",
                 ))
@@ -348,17 +354,12 @@ impl NativePrompt {
                     .candidates
                     .iter()
                     .find(|login| Some(login.id.as_str()) == selected)?;
-                let mut message = format!(
-                    "Change the saved password of {} for {}? Sesame gives the browser the current password and a new one, and keeps the current one in history.",
+                let message = format!(
+                    "Change the saved password of {} for {}? Sesame gives the browser the current password and a new one, and keeps the current one in history.{}",
                     named(&login.title, &login.username),
-                    prompt_host(&event.hostname)
+                    prompt_host(&event.hostname),
+                    saved_elsewhere(login.match_kind, &login.saved_origin)
                 );
-                if login.match_kind != "exact" {
-                    message.push_str(&format!(
-                        " This login was saved for {}, not for this exact address.",
-                        prompt_host(&login.saved_origin)
-                    ));
-                }
                 Some(Self::new("Change a saved password", message, "Change"))
             }
             ApprovalEvent::Create(event) => {
@@ -390,9 +391,10 @@ impl NativePrompt {
                         Some(Self::new(
                             "Replace a saved password",
                             format!(
-                                "Replace the saved password of {} with the one from {}?",
+                                "Replace the saved password of {} with the one from {}?{}",
                                 named(&login.title, &login.username),
-                                host
+                                host,
+                                saved_elsewhere(login.match_kind, &login.saved_origin)
                             ),
                             "Replace",
                         ))
