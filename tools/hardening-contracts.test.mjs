@@ -511,7 +511,7 @@ function callerSuppliedBooleanGates(text) {
 test('the quick-access window cannot reach deliberate release or input-injection commands', () => {
   const manifests = JSON.parse(read('src-tauri', 'gen', 'schemas', 'acl-manifests.json'))
   const capabilities = JSON.parse(read('src-tauri', 'gen', 'schemas', 'capabilities.json'))
-  const forbidden = ['reveal_login_secret', 'auto_type', 'export_backup', 'export_vault_csv', 'export_recovery_kit', 'grant_presence', 'check_release_presence', 'release_item_field', 'set_secure_note_lock', 'copy_item_field', 'check_login_breach', 'copy_secret', 'clear_clipboard_if_unchanged']
+  const forbidden = ['reveal_login_secret', 'auto_type', 'export_backup', 'export_vault_csv', 'export_recovery_kit', 'grant_presence', 'check_release_presence', 'release_item_field', 'set_secure_note_lock', 'copy_item_field', 'check_login_breach', 'copy_secret', 'clear_clipboard_if_unchanged', 'delete_trashed_item', 'empty_trash']
 
   const permission = manifests['__app-acl__'].permissions['quick-access']
   assert.ok(permission, 'the generated ACL does not define the quick-access permission')

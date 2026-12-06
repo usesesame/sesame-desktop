@@ -120,6 +120,8 @@ macro_rules! sesame_invoke_handler {
             commands::delete_custom_record,
             commands::preview_trashed_item,
             commands::restore_trashed_item,
+            commands::delete_trashed_item,
+            commands::empty_trash,
             commands::preview_history_version,
             commands::restore_history_version,
             commands::merge_duplicate_logins,
@@ -362,12 +364,7 @@ pub fn run() {
             diagnostics::install_panic_hook(app.handle().clone());
             commands::load_release_record_settings(app.handle());
             desktop_shell::setup(app)?;
-            if desktop_shell::global_shortcut_available() {
-                use tauri_plugin_global_shortcut::GlobalShortcutExt;
-                let _ = app
-                    .global_shortcut()
-                    .register(desktop_shell::QUICK_ACCESS_SHORTCUT);
-            }
+            desktop_shell::register_startup_shortcut(app);
             match browser_host::install() {
                 Ok(_) => {
                     diagnostics::record_browser_host_registration(app.handle(), "registration_ok")

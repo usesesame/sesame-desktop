@@ -28,9 +28,14 @@
   export let onOpenSearch: () => void = () => {}
   export let onFocusResults: () => void = () => {}
   export let onCopyTotp: () => void = () => {}
+  export let onCopySelectedItem: () => void = () => {}
   export let onOpenSelectedSite: () => void = () => {}
 
   const { selection, settings, vault } = useAppStores()
+
+  function otherItemSelected() {
+    return Boolean($selection.activeItemId && $selection.activeItemKind && $selection.activeItemKind !== 'login')
+  }
 
   function hasSelectedText() {
     return (window.getSelection()?.toString() ?? '') !== ''
@@ -71,13 +76,16 @@
       event.preventDefault()
       if (event.shiftKey) onCopyUsername()
       else onCopyPassword()
+    } else if (key === 'c' && !event.shiftKey && $selection.activeView === 'vault' && otherItemSelected() && !hasSelectedText()) {
+      event.preventDefault()
+      onCopySelectedItem()
     } else if (key === 't' && $selection.activeView === 'vault' && $vault.loginCard?.totpCode) {
       event.preventDefault()
       onCopyTotp()
     } else if (key === 'o' && $selection.activeView === 'vault' && $vault.loginCard?.url) {
       event.preventDefault()
       onOpenSelectedSite()
-    } else if (key === 'e' && $selection.activeView === 'vault' && $vault.loginCard) {
+    } else if (key === 'e' && $selection.activeView === 'vault' && ($vault.loginCard || otherItemSelected())) {
       event.preventDefault()
       onEditSelected()
     }

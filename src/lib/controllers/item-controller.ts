@@ -1,5 +1,5 @@
 import { derived, readable, type Readable } from 'svelte/store'
-import { itemDetail, type ItemDetail, type ItemRecordView, type RecordKind } from '../item-fields'
+import { itemDetail, primaryCopyField, type ItemDetail, type ItemRecordView, type RecordKind } from '../item-fields'
 import type { AppStores } from '../stores/app-stores'
 import type { ItemKind, SecurityFilter } from '../types'
 import {
@@ -306,6 +306,13 @@ export function createItemController({ stores, feedback, login, presence, editor
     select,
     copy,
     copyField,
+    async copyPrimaryField() {
+      const { detail } = state.value()
+      if (!detail) return
+      const field = primaryCopyField(detail)
+      if (field?.secretKey) await copyField(field.secretKey, field.label)
+      else feedback.showNotice('Nothing to copy', 'This item has no hidden field.')
+    },
     revealField,
     hideField,
     setNoteLock,

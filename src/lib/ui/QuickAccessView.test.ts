@@ -134,3 +134,32 @@ test('an item that cannot be opened says so', async () => {
 
   expect((await screen.findByRole('alert')).textContent).toContain('Sesame could not open that')
 })
+
+test('a failed status check offers a retry instead of saying Sesame is not set up', async () => {
+  vaultApi.getQuickAccessStatus.mockRejectedValueOnce(new Error('Sesame could not read the vault session.'))
+  render(QuickAccessView)
+
+  expect(await screen.findByText("Couldn't read the vault.")).toBeTruthy()
+  expect(screen.queryByText(/not set up/)).toBeNull()
+
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Try again' })))
+  await fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+  expect(await screen.findByRole('button', { name: /Copy password/ })).toBeTruthy()
+})
+
+test('a failed search on an unlocked vault does not claim the vault is locked', async () => {
+  vaultApi.searchQuickAccessItems.mockRejectedValueOnce(new Error('Sesame could not search the vault.'))
+  render(QuickAccessView)
+
+  expect(await screen.findByText("Couldn't read the vault.")).toBeTruthy()
+  expect(screen.queryByText(/Unlock your vault/)).toBeNull()
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Try again' })))
+})
+
+test('a search that fails because the vault locked shows the locked state', async () => {
+  vaultApi.getQuickAccessStatus.mockResolvedValueOnce({ exists: true, unlocked: true }).mockResolvedValueOnce({ exists: true, unlocked: false })
+  vaultApi.searchQuickAccessItems.mockRejectedValueOnce(new Error('Unlock your vault first.'))
+  render(QuickAccessView)
+
+  expect(await screen.findByText('Unlock your vault in the main Sesame window.')).toBeTruthy()
+})

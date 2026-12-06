@@ -82,6 +82,7 @@
   import AuthenticatorView from './lib/ui/AuthenticatorView.svelte'
   import BackupsView from './lib/ui/BackupsView.svelte'
   import TrashView from './lib/ui/TrashView.svelte'
+  import ConfirmPurgeTrashModal from './lib/ui/ConfirmPurgeTrashModal.svelte'
   import HistoryView from './lib/ui/HistoryView.svelte'
   import SettingsView from './lib/ui/SettingsView.svelte'
   import BetaOnboarding from './lib/ui/BetaOnboarding.svelte'
@@ -348,6 +349,7 @@
   const trashController = createTrashController({
     stores: appStores,
     feedback: feedbackController,
+    modals: modalController,
   })
 
   const historyController = createHistoryController({
@@ -801,7 +803,8 @@
     onNewLogin={() => loginController.openNew()}
     onCopyPassword={() => void loginController.copySelectedField('password')}
     onCopyUsername={() => void loginController.copySelectedField('username')}
-    onEditSelected={loginController.openEditor}
+    onEditSelected={() => void itemController.openEditor()}
+    onCopySelectedItem={() => void itemController.copyPrimaryField()}
     onOpenSearch={openUniversalSearch}
     onFocusResults={focusSearchResults}
     onCopyTotp={copySelectedTotp}
@@ -941,6 +944,9 @@
         onPreview={(id) => void trashController.preview(id)}
         onCancelPreview={trashController.cancelPreview}
         onRestore={(id) => void trashController.restore(id)}
+        purging={$trashState.purging}
+        onDeleteForever={trashController.openPurgeOne}
+        onEmptyTrash={trashController.openPurgeAll}
       />
     {:else if $selection.activeView === 'activity'}
       <ReleaseRecordView titleFor={historyItemTitle} onOpenItem={openActivityItem} onClear={clearActivity} onSetRetention={setActivityRetention} />
@@ -1147,6 +1153,8 @@
         onConfirmPresence={cleanupController.confirmExportPresence}
         onOpenDeleteVault={cleanupController.openDeleteVault}
       />
+    {:else if active?.kind === 'purge-trash'}
+      <ConfirmPurgeTrashModal target={$trashState.purgeTarget} purging={$trashState.purging} onCancel={trashController.cancelPurge} onConfirm={() => void trashController.confirmPurge()} />
     {:else if active?.kind === 'delete-vault'}
       <DeleteVaultModal bind:deleteVaultPassword={$cleanupState.deleteVaultPassword} errorMessage={$feedbackState.errorMessage} dataActionWorking={$cleanupState.dataActionWorking} onCancel={cleanupController.closeDeleteVault} onConfirm={cleanupController.confirmDeleteVault} />
     {:else if active?.kind === 'delete-login'}

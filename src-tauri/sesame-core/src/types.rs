@@ -2142,9 +2142,8 @@ impl VaultPayload {
         None
     }
 
-    pub fn insert_active_item(&mut self, item: &mut TaggedItem) -> Result<(), String> {
-        let id = item.id();
-        if self.entries.iter().any(|item| item.id == id)
+    pub fn has_active_item(&self, id: &str) -> bool {
+        self.entries.iter().any(|item| item.id == id)
             || self.identities.iter().any(|item| item.id == id)
             || self.secure_notes.iter().any(|item| item.id == id)
             || self.cards.iter().any(|item| item.id == id)
@@ -2153,7 +2152,10 @@ impl VaultPayload {
             || self.software_licenses.iter().any(|item| item.id == id)
             || self.documents.iter().any(|item| item.id == id)
             || self.custom_records.iter().any(|item| item.id == id)
-        {
+    }
+
+    pub fn insert_active_item(&mut self, item: &mut TaggedItem) -> Result<(), String> {
+        if self.has_active_item(item.id()) {
             return Err("A saved item with that id already exists.".into());
         }
         match item {

@@ -31,6 +31,14 @@ describe('modal controller', () => {
     expect(modal.open({ kind: 'login-editor' })).toBe(true)
   })
 
+  it('keeps a delete for good confirmation on top until it resolves', () => {
+    expect(modal.open({ kind: 'purge-trash' })).toBe(true)
+    expect(modal.open({ kind: 'login-editor' })).toBe(false)
+    expect(modal.state.value().active?.kind).toBe('purge-trash')
+    modal.close('purge-trash')
+    expect(modal.open({ kind: 'login-editor' })).toBe(true)
+  })
+
   it('closes only the matching modal kind', () => {
     expect(modal.open({ kind: 'login-editor' })).toBe(true)
     modal.close('folder-name')
