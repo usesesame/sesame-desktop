@@ -834,8 +834,13 @@ function runScript(step) {
     if (line.trim() !== '' && line.search(/\S/) <= keyIndent) break
     body.push(line)
   }
-  const style = value.match(/^([|>])[+-]?\s*$/)
-  if (!style) return [value, ...body.map((line) => line.trim())].filter(Boolean).join(' ')
+  const style = value.match(/^([|>])(?:[+-]?[1-9]?|[1-9]?[+-]?)\s*(?:#.*)?$/)
+  if (!style) {
+    const plain = [value, ...body.map((line) => line.trim())].filter(Boolean).join(' ')
+    const quoted = plain.match(/^(['"])([\s\S]*)\1$/)
+    if (!quoted) return plain
+    return quoted[1] === "'" ? quoted[2].replace(/''/g, "'") : quoted[2].replace(/\\(["\\])/g, '$1').replace(/\\n/g, '\n')
+  }
   const indent = Math.min(...body.filter((line) => line.trim() !== '').map((line) => line.search(/\S/)))
   const text = body.map((line) => line.slice(indent))
   if (style[1] === '|') return text.join('\n')
@@ -859,6 +864,10 @@ function shellCommands(script) {
     if (quote) {
       if (character === quote) quote = null
       current += character
+      continue
+    }
+    if (character === '#' && (current === '' || /\s$/.test(current))) {
+      while (index + 1 < text.length && text[index + 1] !== '\n') index += 1
       continue
     }
     if (character === "'" || character === '"') {
@@ -890,7 +899,7 @@ function tauriBuildInvocations(step) {
 }
 
 const lockedBuild = (invocation) => {
-  const words = invocation.split(/\s+/)
+  const words = invocation.split(/\s+/).map((word) => word.replace(/\)+$/, ''))
   const separator = words.indexOf('--')
   return separator >= 0 && words.slice(separator + 1).includes('--locked')
 }
@@ -910,6 +919,13 @@ test('the locked build check reads each tauri build on its own', () => {
   assert.equal(locked('- run: npx tauri build --bundles deb \\\n    -- --locked'), true)
   assert.equal(tauriBuildInvocations('- run: npx tauri build a && npx tauri build b -- --locked').length, 2)
   assert.equal(tauriBuildInvocations('- name: Build\n  run: |\n    npx tauri build a -- --locked\n- name: Next\n  run: npx tauri build b').length, 1)
+  assert.equal(locked('- run: "npx tauri build --bundles deb"'), false)
+  assert.equal(locked("- run: 'npx tauri build --bundles deb'"), false)
+  assert.equal(locked('- run: "npx tauri build --bundles deb -- --locked"'), true)
+  assert.equal(locked('- run: npx tauri build --bundles deb # -- --locked'), false)
+  assert.equal(locked('- run: | # build\n    npx tauri build --bundles deb\n    -- --locked'), false)
+  assert.equal(locked('- run: |2\n    npx tauri build --bundles deb\n    -- --locked'), false)
+  assert.equal(locked('- run: (cd src-tauri && npx tauri build -- --locked)'), true)
 })
 
 test('every tauri build in a workflow refuses to change Cargo.lock', () => {
@@ -918,6 +934,8 @@ test('every tauri build in a workflow refuses to change Cargo.lock', () => {
   for (const name of readdirSync(workflowDirectory).filter((file) => /\.ya?ml$/.test(file))) {
     const workflow = readFileSync(join(workflowDirectory, name), 'utf8')
     for (const step of workflow.split(/\n(?= {6}- )/).filter((text) => /npx tauri build/.test(text))) {
+      const mentions = step.split('\n').filter((line) => !/^\s*#/.test(line)).join('\n').match(/npx tauri build/g)?.length ?? 0
+      assert.equal(tauriBuildInvocations(step).length, mentions, `${name}: a tauri build in this step was not read as a command`)
       for (const invocation of tauriBuildInvocations(step)) {
         builds += 1
         assert.ok(lockedBuild(invocation), `${name}: ${invocation} builds without --locked`)
