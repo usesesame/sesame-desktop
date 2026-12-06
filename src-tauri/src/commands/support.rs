@@ -16,7 +16,7 @@ use crate::application::browser_fill::{
     resolve_browser_card_fill_in_state, resolve_browser_change_in_state,
     resolve_browser_create_in_state, resolve_browser_fill_in_state,
     resolve_browser_identity_fill_in_state, resolve_browser_save_in_state,
-    resolve_browser_totp_fill_in_state,
+    resolve_browser_totp_fill_in_state, ApprovalAnswer, BrowserSaveAnswer,
 };
 use crate::application::file_choices::{resolve_path, FilePurpose, FileSelectionState};
 use crate::application::pending_changes::{
@@ -25,7 +25,7 @@ use crate::application::pending_changes::{
 };
 use crate::commands::lifecycle::off_window_thread;
 use crate::vault::ServiceConnectionFile;
-use crate::vault::{SaveLoginResult, VaultResult, VaultState};
+use crate::vault::{VaultResult, VaultState};
 use crate::{browser_fill, browser_host, diagnostics};
 
 #[derive(Serialize, ts_rs::TS)]
@@ -259,7 +259,7 @@ pub async fn resolve_browser_fill(
     app: AppHandle,
     approval_id: String,
     login_id: Option<String>,
-) -> VaultResult<()> {
+) -> VaultResult<ApprovalAnswer> {
     off_window_thread(app, move |app| {
         resolve_browser_fill_in_state(
             &app.state::<browser_fill::BrowserFillState>(),
@@ -289,7 +289,7 @@ pub async fn resolve_browser_save(
     approval_id: String,
     approved: bool,
     selected_id: Option<String>,
-) -> VaultResult<Option<SaveLoginResult>> {
+) -> VaultResult<BrowserSaveAnswer> {
     off_window_thread(app, move |app| {
         resolve_browser_save_in_state(
             &app.state::<browser_fill::BrowserFillState>(),
@@ -338,7 +338,7 @@ pub async fn resolve_browser_identity_fill(
     app: AppHandle,
     approval_id: String,
     identity_id: Option<String>,
-) -> VaultResult<()> {
+) -> VaultResult<ApprovalAnswer> {
     off_window_thread(app, move |app| {
         resolve_browser_identity_fill_in_state(
             &app.state::<browser_fill::BrowserFillState>(),
@@ -362,7 +362,7 @@ pub async fn resolve_browser_card_fill(
     app: AppHandle,
     approval_id: String,
     card_id: Option<String>,
-) -> VaultResult<()> {
+) -> VaultResult<ApprovalAnswer> {
     off_window_thread(app, move |app| {
         resolve_browser_card_fill_in_state(
             &app.state::<browser_fill::BrowserFillState>(),
@@ -386,7 +386,7 @@ pub async fn resolve_browser_totp_fill(
     app: AppHandle,
     approval_id: String,
     login_id: Option<String>,
-) -> VaultResult<()> {
+) -> VaultResult<ApprovalAnswer> {
     off_window_thread(app, move |app| {
         resolve_browser_totp_fill_in_state(
             &app.state::<browser_fill::BrowserFillState>(),
@@ -410,7 +410,7 @@ pub async fn resolve_browser_change(
     app: AppHandle,
     approval_id: String,
     login_id: Option<String>,
-) -> VaultResult<()> {
+) -> VaultResult<ApprovalAnswer> {
     off_window_thread(app, move |app| {
         resolve_browser_change_in_state(
             &app.state::<browser_fill::BrowserFillState>(),
@@ -435,7 +435,7 @@ pub async fn resolve_browser_create(
     approval_id: String,
     approved: bool,
     username: Option<String>,
-) -> VaultResult<()> {
+) -> VaultResult<ApprovalAnswer> {
     off_window_thread(app, move |app| {
         resolve_browser_create_in_state(
             &app.state::<browser_fill::BrowserFillState>(),

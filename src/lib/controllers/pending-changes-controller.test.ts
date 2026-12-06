@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BrowserChangeRequest, PendingChangeView, VaultSnapshot } from '../types'
 import { createAppStores } from '../stores/app-stores'
+import { DECLINED_AFTER_TRIES_NOTICE, NOT_CONFIRMED_NOTICE } from './approval-answer'
 import { createBrowserChangeController, createBrowserCreateController } from './browser-change-controller'
 import { createFeedbackController } from './feedback-controller'
 import { createModalController } from './modal-controller'
@@ -158,8 +159,8 @@ describe('pending password controller', () => {
 describe('change and create approvals', () => {
   beforeEach(() => {
     for (const mock of Object.values(vaultApi)) mock.mockReset()
-    vaultApi.resolveBrowserChange.mockResolvedValue(undefined)
-    vaultApi.resolveBrowserCreate.mockResolvedValue(undefined)
+    vaultApi.resolveBrowserChange.mockResolvedValue('sent')
+    vaultApi.resolveBrowserCreate.mockResolvedValue('sent')
   })
 
   function changeRequest(): BrowserChangeRequest {
@@ -226,6 +227,53 @@ describe('change and create approvals', () => {
 
     expect(vaultApi.resolveBrowserCreate).toHaveBeenCalledWith('approval-3', true, 'casey@example.test')
     expect(stores.browserCreate.value().request).toBeNull()
+  })
+
+  it('keeps a change request open when its Sesame dialog was not confirmed', async () => {
+    const stores = createAppStores()
+    const feedback = createFeedbackController()
+    const showNotice = vi.spyOn(feedback, 'showNotice').mockImplementation(() => {})
+    const modal = createModalController({ stores, feedback })
+    const controller = createBrowserChangeController({ stores, feedback, modal, blockingOverlayActive: () => false })
+    vaultApi.resolveBrowserChange.mockResolvedValueOnce('waiting')
+
+    controller.receive(changeRequest())
+    await controller.resolve('login-a')
+
+    expect(stores.browserChange.value()).toMatchObject({ request: { approvalId: 'approval-1' }, selectedId: 'login-a', working: false })
+    expect(showNotice).toHaveBeenCalledWith(NOT_CONFIRMED_NOTICE.title, NOT_CONFIRMED_NOTICE.message)
+  })
+
+  it('keeps a create request open when its Sesame dialog was not confirmed', async () => {
+    const stores = createAppStores()
+    const feedback = createFeedbackController()
+    const showNotice = vi.spyOn(feedback, 'showNotice').mockImplementation(() => {})
+    const modal = createModalController({ stores, feedback })
+    const controller = createBrowserCreateController({ stores, feedback, modal, blockingOverlayActive: () => false })
+    vaultApi.resolveBrowserCreate.mockResolvedValueOnce('waiting')
+
+    controller.receive({ approvalId: 'approval-5', origin: 'https://signup.example.test', hostname: 'signup.example.test', suggestions: ['casey@example.test'], expiresInSeconds: 30, expiresAtUnixMs: Date.now() + 30_000 })
+    const error = await controller.resolve(true, 'casey@example.test')
+
+    expect(error).toBeNull()
+    expect(stores.browserCreate.value()).toMatchObject({ request: { approvalId: 'approval-5' }, working: false })
+    expect(modal.browserFillMayShow()).toBe(false)
+    expect(showNotice).toHaveBeenCalledWith(NOT_CONFIRMED_NOTICE.title, NOT_CONFIRMED_NOTICE.message)
+  })
+
+  it('closes a create request that was declined after three unconfirmed dialogs', async () => {
+    const stores = createAppStores()
+    const feedback = createFeedbackController()
+    const showNotice = vi.spyOn(feedback, 'showNotice').mockImplementation(() => {})
+    const modal = createModalController({ stores, feedback })
+    const controller = createBrowserCreateController({ stores, feedback, modal, blockingOverlayActive: () => false })
+    vaultApi.resolveBrowserCreate.mockResolvedValueOnce('declined')
+
+    controller.receive({ approvalId: 'approval-6', origin: 'https://signup.example.test', hostname: 'signup.example.test', suggestions: ['casey@example.test'], expiresInSeconds: 30, expiresAtUnixMs: Date.now() + 30_000 })
+    await controller.resolve(true, 'casey@example.test')
+
+    expect(stores.browserCreate.value().request).toBeNull()
+    expect(showNotice).toHaveBeenCalledWith(DECLINED_AFTER_TRIES_NOTICE.title, DECLINED_AFTER_TRIES_NOTICE.message)
   })
 
   it('keeps the create modal open and returns the error message when approval validation fails', async () => {

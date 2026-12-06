@@ -17,6 +17,7 @@
   export let initialFocus: ((dialog: HTMLElement) => void) | null = null
   export let ariaBusy: boolean | undefined = undefined
   export let approval = false
+  export let dismissible: boolean | undefined = undefined
   export let settleKey = ''
 
   const steady = typeof document !== 'undefined' && (document.querySelector('[data-modal-shell]') !== null || performance.now() - lastClosedAt < HANDOVER_MS)
@@ -112,7 +113,7 @@
   }
 
   function closeOnBackdrop(event: MouseEvent) {
-    if (event.target === event.currentTarget && isTopmostModal()) onClose()
+    if ((dismissible ?? !approval) && event.target === event.currentTarget && isTopmostModal()) onClose()
   }
 
   function handleKeydown(event: KeyboardEvent) {
@@ -120,7 +121,7 @@
     if (event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
-      if (settled) onClose()
+      if (settled && (dismissible ?? !approval)) onClose()
       return
     }
     if (event.key !== 'Tab') return
