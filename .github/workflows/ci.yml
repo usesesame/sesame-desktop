@@ -678,6 +678,7 @@ jobs:
             libayatana-appindicator3-dev \
             librsvg2-dev \
             libsecret-tools \
+            gnome-keyring \
             patchelf \
             xdg-utils \
             rpm \

@@ -176,6 +176,7 @@ test('Linux CI installs a package and runs the gate before the build finishes', 
   assert.match(workflow, /linux-installed-package-gate\.mjs/, 'the Linux job does not run the installed-package gate')
   assert.match(workflow, /xvfb-run -a dbus-run-session -- node tools\/linux-installed-package-gate\.mjs/, 'the installed-package gate needs a display server and a session bus, or every device key lookup waits out its 20 second budget')
   const job = workflow.slice(workflow.indexOf('  linux-installed:'), workflow.indexOf('  desktop-linux:'))
+  assert.match(job, /\n\s+gnome-keyring \\\n/, 'the installed-package gate needs a secret service Sesame can start, or every device key lookup waits out its 20 second budget')
   assert.match(job, /--bundles deb/, 'the Linux job does not build the deb the gate installs')
   assert.match(job, /--features wdio/, 'the Linux job does not build the test-featured package the gate drives')
 })
