@@ -79,7 +79,7 @@ button { cursor: pointer; }
 button:disabled { cursor: not-allowed; opacity: var(--control-disabled); }
 button:focus-visible, a:focus-visible, [role]:focus-visible { outline: var(--focus-outline); outline-offset: var(--focus-offset); }
 input:not([type="checkbox"]):hover:not(:focus), textarea:hover:not(:focus), select:hover:not(:focus) { background-color: var(--field-bg-hover); }
-h1[tabindex="-1"]:focus, h2[tabindex="-1"]:focus, h3[tabindex="-1"]:focus { outline: none; }
+h1[tabindex="-1"]:focus, h2[tabindex="-1"]:focus, h3[tabindex="-1"]:focus, .trash-view:focus { outline: none; }
 input:not([type="checkbox"]):focus-visible, textarea:focus-visible, select:focus-visible { background-color: var(--field-bg-focus); box-shadow: var(--field-ring); outline: none; }
 input[type="checkbox"] { appearance: none; display: inline-grid; width: 17px; height: 17px; flex: none; place-items: center; margin: 0; border: 1px solid var(--border-input); border-radius: var(--radius-sm); background: var(--surface); cursor: pointer; transition: background-color var(--t-fast) ease, border-color var(--t-fast) ease; }
 input[type="checkbox"]:hover:not(:disabled):not(:checked) { border-color: var(--text-muted); }

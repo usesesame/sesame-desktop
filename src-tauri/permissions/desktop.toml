@@ -96,6 +96,8 @@ commands.allow = [
   "save_custom_record",
   "delete_custom_record",
   "restore_trashed_item",
+  "delete_trashed_item",
+  "empty_trash",
   "restore_history_version",
   "merge_duplicate_logins",
   "remove_never_save_site",

@@ -46,6 +46,7 @@ import {
   getAutostartEnabled,
   getBrowserIntegrationStatus,
 	getDiagnosticStatus,
+  getPlatformCapabilities,
   getScreenCaptureAllowed,
   getServiceConnectionStatus,
   getVaultStatus,
@@ -522,9 +523,16 @@ export function createSettingsController({ stores, feedback, modal, presence, on
       systemDark.addEventListener('change', onScheme)
       applyTheme(settings.value().theme)
       if (!previewMode) {
-        void setTrayEnabled(settings.value().keepInTray).catch(() => {})
+        void setTrayEnabled(settings.value().keepInTray).catch(() => {
+          if (!settings.value().keepInTray) return
+          settings.patch({ keepInTray: false })
+          feedback.setErrorMessage("The tray icon isn't available, so closing the window quits Sesame.")
+        })
         void setNativeAutoLockMinutes(settings.value().autoLockMinutes).catch(() => feedback.setErrorMessage('Sesame could not apply the automatic lock setting.'))
-        void setQuickAccessShortcut(settings.value().quickAccessShortcut).catch(() => {})
+        void setQuickAccessShortcut(settings.value().quickAccessShortcut).catch(async (error) => {
+          const capabilities = await getPlatformCapabilities().catch(() => null)
+          if (capabilities?.quickAccessShortcut) feedback.setErrorMessage(`The quick access shortcut didn't work. ${messageFor(error)}`)
+        })
       }
       void refreshDiagnosticStatus()
       void refreshWebsiteIconCache()
@@ -666,6 +674,10 @@ export function createSettingsController({ stores, feedback, modal, presence, on
         storeKeepInTray(next)
         feedback.showNotice(next ? 'Tray enabled' : 'Tray disabled', next ? 'Closing the window keeps it in the tray.' : 'Closing the window quits the app.')
       } catch (error) {
+        if (!next) {
+          settings.patch({ keepInTray: false })
+          storeKeepInTray(false)
+        }
         feedback.setError(error)
       } finally {
         state.patch({ trayWorking: false })
@@ -930,9 +942,10 @@ export function createSettingsController({ stores, feedback, modal, presence, on
       presence.askForPassword('link-account', async (masterPassword) => {
         state.patch({ serviceWorking: true })
         try {
-          applyServiceConnection(await linkDesktopService(code, masterPassword))
+          const connection = await linkDesktopService(code, masterPassword)
+          applyServiceConnection(connection)
           forgetLateResult()
-          feedback.showNotice('Desktop connected', 'This desktop is linked to your Sesame account. Sync is still unavailable.')
+          feedback.showNotice('Desktop connected', linkedText(connection, false))
         } finally {
           state.patch({ serviceWorking: false })
         }
@@ -956,9 +969,10 @@ export function createSettingsController({ stores, feedback, modal, presence, on
         presence.askForPassword('link-server', async (masterPassword) => {
           state.patch({ serviceWorking: true })
           try {
-            applyServiceConnection(await linkCustomServer(input, code, fingerprint, masterPassword))
+            const connection = await linkCustomServer(input, code, fingerprint, masterPassword)
+            applyServiceConnection(connection)
             forgetLateResult()
-            feedback.showNotice('Server connected', 'This desktop is paired with your server. Sync is still unavailable.')
+            feedback.showNotice('Server connected', linkedText(connection, true))
             resolve(true)
           } finally {
             state.patch({ serviceWorking: false })
@@ -1023,4 +1037,10 @@ export function createSettingsController({ stores, feedback, modal, presence, on
       })
     },
   }
+}
+
+export function linkedText(connection: ServiceConnectionStatus, ownServer: boolean): string {
+  if (ownServer) return connection.syncAvailable ? 'Paired with your server. You can set up Sync now.' : "Paired with your server. Sync is off on this server."
+  return connection.syncAvailable ? 'Linked to your Sesame account.' : "Linked to your Sesame account. Sync isn't available yet."
+
 }

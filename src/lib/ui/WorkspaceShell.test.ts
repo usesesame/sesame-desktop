@@ -37,6 +37,8 @@ function renderShell(overrides: Record<string, unknown> = {}, stores = createApp
     onOpenSelectedSite: vi.fn(),
     onCopyPassword: vi.fn(),
     onCopyUsername: vi.fn(),
+    onCopySelectedItem: vi.fn(),
+    onEditSelected: vi.fn(),
     ...overrides,
   }
   const rendered = render(WorkspaceShell, {
@@ -111,4 +113,45 @@ test('Ctrl C leaves text the person has selected to the ordinary copy instead of
   expect(props.onCopyPassword).not.toHaveBeenCalled()
   expect(event.defaultPrevented).toBe(false)
   window.getSelection()?.removeAllRanges()
+})
+
+test('Ctrl C and Ctrl E work on a selected card, not only on logins', async () => {
+  const { props, stores } = renderShell()
+  stores.selection.patch({ activeView: 'vault' })
+  await fireEvent.keyDown(document.body, { key: 'c', ctrlKey: true })
+  await fireEvent.keyDown(document.body, { key: 'e', ctrlKey: true })
+  expect(props.onCopySelectedItem).not.toHaveBeenCalled()
+  expect(props.onEditSelected).not.toHaveBeenCalled()
+
+  stores.selection.patch({ activeItemId: 'card-a', activeItemKind: 'card' })
+  await fireEvent.keyDown(document.body, { key: 'c', ctrlKey: true })
+  await fireEvent.keyDown(document.body, { key: 'e', ctrlKey: true })
+  expect(props.onCopySelectedItem).toHaveBeenCalledOnce()
+  expect(props.onEditSelected).toHaveBeenCalledOnce()
+  expect(props.onCopyPassword).not.toHaveBeenCalled()
+})
+
+test('Ctrl Shift C copies nothing from a card, and Ctrl C leaves selected text alone', async () => {
+  const { props, stores } = renderShell()
+  stores.selection.patch({ activeView: 'vault', activeItemId: 'card-a', activeItemKind: 'card' })
+  await fireEvent.keyDown(document.body, { key: 'c', ctrlKey: true, shiftKey: true })
+  expect(props.onCopySelectedItem).not.toHaveBeenCalled()
+  expect(props.onCopyUsername).not.toHaveBeenCalled()
+
+  const text = document.createElement('p')
+  text.textContent = 'Fictional selected text'
+  document.body.appendChild(text)
+  window.getSelection()?.selectAllChildren(text)
+  await fireEvent.keyDown(document.body, { key: 'c', ctrlKey: true })
+  expect(props.onCopySelectedItem).not.toHaveBeenCalled()
+  window.getSelection()?.removeAllRanges()
+})
+
+test('Ctrl C on a selected login still copies the login password', async () => {
+  const { props, stores } = renderShell()
+  stores.selection.patch({ activeView: 'vault', activeItemId: 'login-a', activeItemKind: 'login' })
+  stores.vault.patch({ loginCard: loginCard() })
+  await fireEvent.keyDown(document.body, { key: 'c', ctrlKey: true })
+  expect(props.onCopyPassword).toHaveBeenCalledOnce()
+  expect(props.onCopySelectedItem).not.toHaveBeenCalled()
 })

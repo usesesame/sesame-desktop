@@ -7,7 +7,7 @@
   import type { QuickAccessAction, QuickAccessItem } from '../types'
   import { itemKindIcon, itemKindLabel } from '../vault-items'
 
-  type Stage = 'loading' | 'locked' | 'ready' | 'unavailable'
+  type Stage = 'loading' | 'locked' | 'ready' | 'unavailable' | 'failed'
 
   let stage: Stage = 'loading'
   let items: QuickAccessItem[] = []
@@ -21,6 +21,7 @@
   let searchInput: HTMLInputElement | undefined
   let resultList: HTMLUListElement | undefined
   let searchSequence = 0
+  let retryButton: HTMLButtonElement | undefined
 
   $: if (selectedIndex >= items.length) selectedIndex = Math.max(0, items.length - 1)
 
@@ -47,28 +48,43 @@
       selectedIndex = 0
       presenceItem = null
     } catch {
-      if (sequence === searchSequence) stage = 'locked'
+      if (sequence !== searchSequence) return
+      await settleStage()
+      if (sequence === searchSequence && stage === 'ready') stage = 'failed'
+      await focusRetry()
     }
   }
 
-  async function refresh() {
+  async function settleStage(): Promise<boolean> {
     try {
       const status = await getQuickAccessStatus()
-      if (!status.exists) {
-        stage = 'unavailable'
-        return
-      }
-      if (!status.unlocked) {
-        stage = 'locked'
-        return
-      }
-      stage = 'ready'
-      await updateSearch()
-      await tick()
-      searchInput?.focus()
+      stage = !status.exists ? 'unavailable' : !status.unlocked ? 'locked' : 'ready'
     } catch {
-      stage = 'unavailable'
+      stage = 'failed'
     }
+    return stage === 'ready'
+  }
+
+  async function focusRetry() {
+    if (stage !== 'failed') return
+    await tick()
+    retryButton?.focus()
+  }
+
+  async function refresh() {
+    if (!(await settleStage())) {
+      await focusRetry()
+      return
+    }
+    await updateSearch()
+    if (stage !== 'ready') return
+    await tick()
+    searchInput?.focus()
+  }
+
+  function retry() {
+    stage = 'loading'
+    void refresh()
   }
 
   async function runAction(item: QuickAccessItem, action: QuickAccessAction) {
@@ -180,6 +196,8 @@
     <div class="quick-access-status"><span class="inline-spinner" aria-hidden="true"></span><p>Checking the vault…</p></div>
   {:else if stage === 'unavailable'}
     <div class="quick-access-status"><Icon name="alert" size={18} /><p>Sesame is not set up on this device yet.</p></div>
+  {:else if stage === 'failed'}
+    <div class="quick-access-status" role="alert"><Icon name="alert" size={18} /><p>Couldn't read the vault.</p><button bind:this={retryButton} type="button" class="secondary-button" on:click={retry}>Try again</button></div>
   {:else if stage === 'locked'}
     <div class="quick-access-status"><Icon name="lock" size={18} /><p>Unlock your vault in the main Sesame window.</p></div>
   {:else}

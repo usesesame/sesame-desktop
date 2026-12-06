@@ -32,6 +32,7 @@ export type ActiveModal =
   | { kind: 'merge' }
   | { kind: 'folder-manager' }
   | { kind: 'folder-name' }
+  | { kind: 'purge-trash' }
   | null
 
 export type ModalKind = NonNullable<ActiveModal>['kind']
@@ -157,6 +158,7 @@ export function createModalController({ stores, feedback }: ModalControllerOptio
 function modalKindsConflict(a: NonNullable<ActiveModal>['kind'], b: NonNullable<ActiveModal>['kind']): boolean {
   if (a === 'restore' || b === 'restore') return true
   if (a === 'delete-login' || b === 'delete-login') return true
+  if (a === 'purge-trash' || b === 'purge-trash') return true
   return a === b
 }
 

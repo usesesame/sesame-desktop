@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { itemDetail, type ItemRecordView } from './item-fields'
+import { itemDetail, primaryCopyField, type ItemRecordView } from './item-fields'
 
 const base = { id: 'fictional-id', tags: [], favourite: false, createdAt: 1, updatedAt: 2, revision: 1, legacyFields: [] }
 
@@ -88,5 +88,42 @@ describe('itemDetail', () => {
     const locked = itemDetail('secure_note', { ...base, title: 'Fictional note', content: '', locked: true, tags: [], secretFields: [] } as ItemRecordView)
     expect(locked.locked).toBe(true)
     expect(locked.fields).toEqual([])
+  })
+})
+
+describe('primaryCopyField', () => {
+  it('picks the first hidden field, which is the card number on a card', () => {
+    const detail = itemDetail('card', {
+      ...base,
+      title: 'Fictional card',
+      cardholderName: 'Casey Example',
+      number: '',
+      expiryMonth: '04',
+      expiryYear: '2031',
+      securityCode: '',
+      brand: 'Fictional brand',
+      notes: '',
+      secretFields: ['number', 'securityCode'],
+    } as ItemRecordView)
+
+    expect(primaryCopyField(detail)).toMatchObject({ label: 'Card number', secretKey: 'number' })
+  })
+
+  it('returns nothing for an item with no hidden field, or while the detail loads', () => {
+    const detail = itemDetail('card', {
+      ...base,
+      title: 'Fictional card',
+      cardholderName: 'Casey Example',
+      number: '',
+      expiryMonth: '',
+      expiryYear: '',
+      securityCode: '',
+      brand: '',
+      notes: '',
+      secretFields: [],
+    } as ItemRecordView)
+
+    expect(primaryCopyField(detail)).toBeNull()
+    expect(primaryCopyField(null)).toBeNull()
   })
 })

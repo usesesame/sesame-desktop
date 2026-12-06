@@ -344,13 +344,40 @@ pub fn set_tray_enabled(
     state: State<'_, DesktopShellState>,
     enabled: bool,
 ) -> Result<(), String> {
-    let tray = app
+    let shown = app
         .tray_by_id("sesame-tray")
-        .ok_or("Sesame could not find its tray icon.")?;
-    tray.set_visible(enabled)
-        .map_err(|_| "Sesame could not update the tray icon.".to_string())?;
-    state.close_to_tray.store(enabled, Ordering::Release);
-    Ok(())
+        .ok_or_else(|| "Sesame could not find its tray icon.".to_string())
+        .and_then(|tray| {
+            tray.set_visible(enabled)
+                .map_err(|_| "Sesame could not update the tray icon.".to_string())
+        });
+    state
+        .close_to_tray
+        .store(closes_to_tray(enabled, &shown), Ordering::Release);
+    shown
+}
+
+fn closes_to_tray(enabled: bool, shown: &Result<(), String>) -> bool {
+    enabled && shown.is_ok()
+}
+
+pub fn register_startup_shortcut(app: &App) {
+    let registered = global_shortcut_available()
+        && app
+            .global_shortcut()
+            .register(QUICK_ACCESS_SHORTCUT)
+            .is_ok();
+    if let Ok(mut active) = app.state::<DesktopShellState>().active_shortcut.lock() {
+        *active = startup_active_shortcut(registered);
+    }
+}
+
+fn startup_active_shortcut(registered: bool) -> String {
+    if registered {
+        QUICK_ACCESS_SHORTCUT.to_string()
+    } else {
+        String::new()
+    }
 }
 
 /// Register first so a failed change leaves the previous shortcut working.
@@ -651,6 +678,26 @@ pub fn lock_vault_if_unlocked(app: &AppHandle) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_default_shortcut_that_failed_at_startup_is_tried_again_by_the_window() {
+        assert_eq!(startup_active_shortcut(true), QUICK_ACCESS_SHORTCUT);
+        assert_eq!(startup_active_shortcut(false), "");
+    }
+
+    #[test]
+    fn closing_quits_when_the_tray_icon_could_not_be_shown() {
+        assert!(closes_to_tray(true, &Ok(())));
+        assert!(!closes_to_tray(
+            true,
+            &Err("Sesame could not find its tray icon.".into())
+        ));
+        assert!(!closes_to_tray(false, &Ok(())));
+        assert!(!closes_to_tray(
+            false,
+            &Err("Sesame could not update the tray icon.".into())
+        ));
+    }
 
     #[test]
     fn a_short_loss_of_focus_does_not_hide_the_quick_access_window() {

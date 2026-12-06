@@ -1413,6 +1413,40 @@ export async function restoreTrashedItem(id: string): Promise<RestoreTrashedItem
   return invoke<RestoreTrashedItemResult>('restore_trashed_item', { id })
 }
 
+function forgetPreviewHistory(itemId: string, kind: string) {
+  if (previewRecordTitle(kind, itemId) !== null || previewSnapshot.trash.some((item) => item.id === itemId)) return
+  previewSnapshot.history = previewSnapshot.history.filter((version) => version.itemId !== itemId)
+  for (const [historyId, version] of Object.entries(previewHistoryRecords)) {
+    if (version.itemId === itemId) delete previewHistoryRecords[historyId]
+  }
+}
+
+export async function deleteTrashedItem(id: string, deletedAt: number): Promise<VaultSnapshot> {
+  if (previewMode) {
+    const trashIndex = previewSnapshot.trash.findIndex((item) => item.id === id && item.deletedAt === deletedAt)
+    if (trashIndex < 0) throw new Error('That deleted item is no longer in trash.')
+    const [removed] = previewSnapshot.trash.splice(trashIndex, 1)
+    delete previewTrashRecords[id]
+    forgetPreviewHistory(id, removed.kind)
+    return previewSnapshot
+  }
+  return invoke<VaultSnapshot>('delete_trashed_item', { id, deletedAt })
+}
+
+export async function emptyTrash(entries: Array<{ id: string; deletedAt: number }>): Promise<VaultSnapshot> {
+  if (previewMode) {
+    const shown = (item: { id: string; deletedAt: number }) => entries.some((entry) => entry.id === item.id && entry.deletedAt === item.deletedAt)
+    const removed = previewSnapshot.trash.filter(shown)
+    previewSnapshot.trash = previewSnapshot.trash.filter((item) => !shown(item))
+    for (const item of removed) {
+      delete previewTrashRecords[item.id]
+      forgetPreviewHistory(item.id, item.kind)
+    }
+    return previewSnapshot
+  }
+  return invoke<VaultSnapshot>('empty_trash', { entries: entries.map(({ id, deletedAt }) => ({ id, deletedAt })) })
+}
+
 export async function restoreHistoryVersion(id: string): Promise<RestoreHistoryVersionResult> {
   if (previewMode) {
     const version = previewHistoryRecords[id]

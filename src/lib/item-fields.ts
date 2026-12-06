@@ -169,3 +169,7 @@ export function itemDetail(kind: RecordKind, record: ItemRecordView): ItemDetail
     }
   }
 }
+
+export function primaryCopyField(detail: ItemDetail | null): ItemField | null {
+  return detail?.fields.find((candidate) => candidate.secret && candidate.secretKey) ?? null
+}
