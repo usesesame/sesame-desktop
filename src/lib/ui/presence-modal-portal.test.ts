@@ -56,7 +56,7 @@ test('the new kit check offers to delete local backups and says the old kit stil
   const rendered = render(PasswordPresenceModal, { intent: 'issue-kit', presenceSecret: 'x', errorMessage: '', onCancel: vi.fn(), onConfirm: vi.fn() })
   await Promise.resolve()
   expect(screen.getByRole('heading', { name: 'Get your new recovery kit' })).toBeTruthy()
-  expect(screen.getByText(/Backups made before today still open with the old kit/)).toBeTruthy()
+  expect(screen.getByText(/Older backups still open with the old kit/)).toBeTruthy()
   const box = screen.getByRole('checkbox', { name: /delete the backup copies/i }) as HTMLInputElement
   expect(box.checked).toBe(false)
   rendered.unmount()

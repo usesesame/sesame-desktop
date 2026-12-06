@@ -19,7 +19,7 @@ test('a kept backup folder is called out as still opening with the old kit', asy
   render(IssuedRecoveryKitModal, { recoveryKit: kit, backupsPruned: false, onDone: vi.fn() })
   await Promise.resolve()
   expect(screen.getByText(/Backups made before today still open with your old recovery kit\. Delete them or keep them offline\./)).toBeTruthy()
-  expect(screen.getByText(/PIN and Windows Hello unlock are off/)).toBeTruthy()
+  expect(screen.getByText(/PIN and Windows Hello are off for now/)).toBeTruthy()
 })
 
 test('a pruned backup folder says what was removed and that copies elsewhere still open', async () => {
@@ -38,14 +38,13 @@ test('a partly pruned backup folder warns with the number that remain', async ()
 test('an unchecked prune result is reported as unknown', async () => {
   render(IssuedRecoveryKitModal, { recoveryKit: kit, backupsPruned: true, backupsRemaining: null, onDone: vi.fn() })
   await Promise.resolve()
-  expect(screen.getByRole('alert').textContent).toContain('could not check')
+  expect(screen.getByRole('alert').textContent).toContain("couldn't confirm it removed")
 })
 
 test('a kit issued while Sync is on says the key was kept and how to change it', async () => {
   render(IssuedRecoveryKitModal, { recoveryKit: kit, backupsPruned: true, backupsRemaining: 0, keyChanged: false, onDone: vi.fn() })
   await Promise.resolve()
-  expect(screen.getByText(/Sync is on, so the vault kept its encryption key\./)).toBeTruthy()
-  expect(screen.getByText(/Someone who has the old kit and a copy of the vault saved before today can still read what you save from now on\./)).toBeTruthy()
+  expect(screen.getByText(/Sync is on, so the vault kept its key, and someone with your old kit and an old copy of the vault could still read new changes\./)).toBeTruthy()
   expect(screen.getByText(/Use Change vault key in Sync to stop that\./)).toBeTruthy()
-  expect(screen.queryByText(/the vault has a new encryption key/)).toBeNull()
+  expect(screen.queryByText(/the vault has a new key/)).toBeNull()
 })

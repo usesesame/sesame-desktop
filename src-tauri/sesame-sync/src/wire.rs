@@ -50,9 +50,9 @@ pub fn pairing_cancel_path(device_id: &str) -> String {
     format!("{PATH_PAIRINGS}/{device_id}")
 }
 
-pub const SYNC_TURNED_OFF: &str = "Sesame Sync is turned off on this server, so this device cannot sync. Your vault on this device still works. If you run the server, turn Sync on in the server console. Otherwise ask whoever runs it to turn Sync on.";
+pub const SYNC_TURNED_OFF: &str = "Sync is off on this server. Your vault here still works. Turn Sync on in the server console, or ask whoever runs the server.";
 pub const SYNC_NOT_OPEN: &str = "Sesame Sync is not open for this account yet, or Sesame has switched it off for now. Your vault on this device still works, and Sesame checks again when you choose Sync now.";
-pub const LINK_ENDED: &str = "Sesame Sync no longer accepts this desktop's link. If your account still exists, link this desktop again in Settings, under Sync, with a new one-time code. If you deleted the account, turn Sync off on this device. Your vault on this device still works.";
+pub const LINK_ENDED: &str = "Sesame Sync no longer accepts this desktop's link. If your account still exists, link this desktop again in Settings, under Sync. If you deleted the account, turn Sync off on this device.";
 pub const STORAGE_FULL: &str = "The Sync server has no more space for this vault. Remove large attachments to make it smaller, then try again.";
 pub const SERVER_FULL_HOSTED: &str = "The Sesame Sync server cannot store new data right now. Your vault on this device still works, and Sesame checks again when you choose Sync now.";
 pub const SERVER_FULL_CUSTOM: &str = "This Sync server cannot store new data because its disk is full. Your vault on this device still works. If you run the server, free some space on it, then choose Sync now.";
@@ -60,7 +60,7 @@ pub const SERVER_CLOCK: &str = "This computer's clock and the Sync server's cloc
 pub const SERVER_IDENTITY: &str = "Sesame could not confirm that this is the Sync server this device was linked to, so it sent nothing. Check the server address, or ask whoever runs the server.";
 pub const SERVER_OUTDATED_HOSTED: &str = "Sesame needs to update the Sync service before this version of Sesame can use it. Your vault on this device still works. Try again later.";
 pub const SERVER_OUTDATED_CUSTOM: &str = "This Sync server is older than this version of Sesame supports. Your vault on this device still works. If you run the server, update it, then choose Sync now. Otherwise ask whoever runs it.";
-pub const PAYMENT_DUE: &str = "Sesame Sync is paused because the last payment for your plan did not go through. Update your payment method on the Sync plan page of your Sesame account. This device can still download the synced vault, but it cannot upload changes or add a device until the payment goes through.";
+pub const PAYMENT_DUE: &str = "Sync is paused because the last payment for your plan did not go through. Update your payment method on the Sync plan page of your Sesame account. This device can still download changes, but it cannot upload changes or add a device.";
 pub const PAYMENT_DUE_JOIN: &str = "This device cannot join the synced vault because the last payment for your Sesame Sync plan did not go through. Update your payment method on the Sync plan page of your Sesame account, then try again.";
 pub const PAYMENT_DUE_CREATE: &str = "Sesame cannot turn Sync on because the last payment for your Sesame Sync plan did not go through. Update your payment method on the Sync plan page of your Sesame account, then try again.";
 pub const SUSPENDED_HOSTED: &str = "Your Sesame account is suspended, so Sync is paused. Your vault on this device still works. Contact Sesame support to restore the account.";
@@ -531,7 +531,7 @@ mod tests {
         assert!(hosted.contains("Sesame has switched it off"));
         assert!(!hosted.contains("console"));
         assert!(!hosted.contains("whoever runs"));
-        assert!(custom.contains("turn Sync on in the server console"));
+        assert!(custom.contains("Turn Sync on in the server console"));
         assert!(SyncError::AccountSuspended { hosted: true }
             .to_string()
             .contains("Contact Sesame support"));

@@ -275,11 +275,11 @@ export function describeCoordinatorState(state: {
       case 'incompatible':
         return 'Sesame Sync needs a newer version of this app.'
       case 'floor_damaged':
-        return 'Sesame could not read its Sync version file. It repairs the file at the next update check. If Sync stays refused, close Sesame and delete sync-floor.json, sync-floor.json.tag and sync-floor.json.next in its local data folder.'
+        return "Sesame couldn't read its Sync version file. If Sync stays refused after the next update check, close Sesame and delete sync-floor.json, sync-floor.json.tag and sync-floor.json.next from its data folder."
       case 'fork':
         return 'Your devices disagree about this vault. Sync is paused and nothing was changed here.'
       case 'history_not_kept':
-        return 'Sesame could not check the changes this device missed, because the service no longer has the history after the version on this device. This is expected after a long time away. Turn Sync off here, remove this device from another one and join again with a code.'
+        return 'This device was away too long to catch up. Turn Sync off here, remove this device from another one, and join again with a code.'
       case 'set_up_again':
         return 'This device cannot use its Sync keys with the records saved here. Open Sync in Settings to set it up again.'
       case 'conflict':

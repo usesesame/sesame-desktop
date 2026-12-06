@@ -23,7 +23,7 @@
 
   $: formatCopy = restoreSelection ? describeBackupCompatibility(restoreSelection.compatibility, restoreSelection.formatVersion) : null
   $: replacementNote = restoreSelection?.compatibility === 'upgrade'
-    ? 'Sesame opens the backup and upgrades a copy before replacing anything. The selected backup file is not changed. Your current vault is saved to the local backup folder first, and the restore names that safety copy.'
+    ? "Sesame upgrades a copy and leaves your backup unchanged. It keeps a safety copy of your current vault in the backup folder first."
     : 'Sesame opens the backup before replacing anything. Your current vault is saved to the local backup folder first, and the restore names that safety copy.'
 </script>
 

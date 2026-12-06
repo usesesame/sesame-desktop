@@ -15,7 +15,7 @@ const TAG_LABEL: &[u8] = b"sesame-sync-floor-tag-v1";
 const MANIFEST_RECEIPT_SET_LABEL: &str = "sesame-release-set-candidate-v1";
 pub const REFUSAL: &str =
     "This version of Sesame can no longer use Sync. Update Sesame to keep syncing.";
-pub const DAMAGED_REFUSAL: &str = "Sesame could not read its Sync version file. It repairs the file at the next update check. If Sync stays refused, close Sesame and delete sync-floor.json, sync-floor.json.tag and sync-floor.json.next in its local data folder.";
+pub const DAMAGED_REFUSAL: &str = "Sesame couldn't read its Sync version file. If Sync stays refused after the next update check, close Sesame and delete sync-floor.json, sync-floor.json.tag and sync-floor.json.next from its data folder.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version {

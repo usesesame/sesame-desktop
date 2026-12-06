@@ -819,7 +819,7 @@ describe('disconnecting', () => {
     await typePassword(presence)
 
     expect(controller.state.value().serviceConnection).toEqual(EMPTY_SERVICE)
-    expect(feedback.state.value().errorMessage).toMatch(/may still be linked on the server/)
+    expect(feedback.state.value().errorMessage).toMatch(/may still list this device/)
     expect(feedback.state.value().errorMessage).toMatch(/server console/)
   })
 
@@ -831,7 +831,7 @@ describe('disconnecting', () => {
     controller.unlinkService()
     await typePassword(presence)
 
-    expect(feedback.state.value().errorMessage).toMatch(/may still be linked on the server/)
+    expect(feedback.state.value().errorMessage).toMatch(/may still list this device/)
     expect(feedback.state.value().errorMessage).toMatch(/account/)
     expect(feedback.state.value().errorMessage).not.toMatch(/server console/)
   })

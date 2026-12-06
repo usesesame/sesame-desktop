@@ -77,7 +77,7 @@ test('an unreadable record shows its notice', async () => {
   getReleaseRecord.mockResolvedValue(page([entry({ kind: 'unreadable', outcome: 'noted' })], { notice: 'unreadable' }))
   render(ReleaseRecordView, { titleFor })
   const notice = await screen.findByRole('status')
-  expect(notice.textContent).toContain('could not read part of the activity record')
+  expect(notice.textContent).toContain("Part of the activity record couldn't be read")
 })
 
 test('the filter asks only for refused and unanswered requests', async () => {

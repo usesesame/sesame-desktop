@@ -228,7 +228,7 @@ fn an_account_report_over_the_untied_limit_that_is_refused_says_why_and_is_not_r
     assert_eq!(view.event_count, 600);
     let failure = send(&sources, &held, &view.report_id, |_| Ok(TOKEN.to_string())).unwrap_err();
     assert!(
-        failure.contains("at most 500 events and this one holds 600"),
+        failure.contains("It has 600 events, and support takes at most 500"),
         "{failure}"
     );
     assert_eq!(sesame.requests().len(), 1);

@@ -25,16 +25,15 @@ const handlers = {
 test('a new kit after a password change says the vault has a new key', async () => {
   render(ChangeMasterPasswordModal, { ...handlers, recoveryKit: 'FICTI-ONALN-EWKIT-AAAAA-BBBBB', backupsRemaining: 0 })
   await Promise.resolve()
-  expect(screen.getByText(/Your vault now uses a new encryption key\./)).toBeTruthy()
+  expect(screen.getByText(/Your vault has a new key, and your old recovery kit no longer opens it\./)).toBeTruthy()
 })
 
 test('a new kit after a password change with Sync on says the key was kept and how to change it', async () => {
   render(ChangeMasterPasswordModal, { ...handlers, recoveryKit: 'FICTI-ONALN-EWKIT-AAAAA-BBBBB', backupsRemaining: 0, keyChanged: false })
   await Promise.resolve()
-  expect(screen.getByText(/Sync is on, so the vault kept its encryption key and your other devices can still open it\./)).toBeTruthy()
-  expect(screen.getByText(/Someone who has the old password or kit and a copy of the vault saved before this change can still read what you save from now on\./)).toBeTruthy()
+  expect(screen.getByText(/Sync is on, so the vault kept its key, and someone with your old password or kit and an old copy of the vault could still read new changes\./)).toBeTruthy()
   expect(screen.getByText(/Use Change vault key in Sync to stop that\./)).toBeTruthy()
-  expect(screen.queryByText(/Your vault now uses a new encryption key/)).toBeNull()
+  expect(screen.queryByText(/Your vault has a new key/)).toBeNull()
 })
 
 const details = { ...handlers, step: 'details' as const, currentPassword: 'fictional current password' }
@@ -94,7 +93,7 @@ test('a finished password and vault key change says both changed', async () => {
   const onFinishBoth = vi.fn()
   render(ChangeMasterPasswordModal, { ...details, passwordChangedBeforeKey: true, vaultKeyChange: 'changed' as const, onFinishBoth })
   await Promise.resolve()
-  expect(screen.getByText(/Your master password and vault key changed\. Your other devices get the new key the next time they sync\./)).toBeTruthy()
+  expect(screen.getByText(/Your master password and vault key changed, and your other devices get the new key when they sync\./)).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: 'Done' }))
   expect(onFinishBoth).toHaveBeenCalledTimes(1)
 })

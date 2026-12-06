@@ -417,12 +417,12 @@ describe('what Sesame says when the service is busy, full or unlinked', () => {
 
   it('tells a device that was away too long to join again instead of saying devices disagree', () => {
     const text = describeCoordinatorState({ phase: 'halted', halt: 'history_not_kept', consecutiveFailures: 0, lastSuccessRevision: 3 })
-    expect(text).toBe('Sesame could not check the changes this device missed, because the service no longer has the history after the version on this device. This is expected after a long time away. Turn Sync off here, remove this device from another one and join again with a code.')
+    expect(text).toBe('This device was away too long to catch up. Turn Sync off here, remove this device from another one, and join again with a code.')
     expect(text).not.toContain('disagree')
   })
 
   it('shows the desktop words Rust gives for an ended link instead of saying it was removed', () => {
-    const reason = 'Sesame Sync no longer accepts this desktop\'s link. If your account still exists, link this desktop again in Settings, under Sync, with a new one-time code. If you deleted the account, turn Sync off on this device. Your vault on this device still works.'
+    const reason = "Sesame Sync no longer accepts this desktop's link. If your account still exists, link this desktop again in Settings, under Sync. If you deleted the account, turn Sync off on this device."
     const text = describeCoordinatorState({ phase: 'halted', halt: 'link_ended', consecutiveFailures: 0, lastSuccessRevision: 3, reason })
     expect(text).toBe(reason)
     expect(text).not.toContain('removed')
@@ -434,7 +434,7 @@ describe('what Sesame says when the service is busy, full or unlinked', () => {
       account_suspended: 'Your Sesame account is suspended, so Sync is paused. Your vault on this device still works. Contact Sesame support to restore the account.',
       storage_full: 'The Sync server has no more space for this vault. Remove large attachments to make it smaller, then try again.',
       server_full: 'This Sync server cannot store new data because its disk is full. Your vault on this device still works. If you run the server, free some space on it, then choose Sync now.',
-      newer_vault: 'This device cannot read the vault another device saved. It may have been saved with a newer version of Sesame, so update Sesame on this device, then choose Sync now. Your vault on this device was not changed.',
+      newer_vault: "This device can't read the vault another device saved. It may have been saved with a newer version of Sesame, so update Sesame here, then choose Sync now. Your vault on this device was not changed.",
     }
     for (const [halt, reason] of Object.entries(stops)) {
       const text = describeCoordinatorState({ phase: 'halted', halt, consecutiveFailures: 0, lastSuccessRevision: 3, reason })

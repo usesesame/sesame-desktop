@@ -61,7 +61,7 @@
     if (current.code === 'failed') return 'Sesame could not start listening for the command line tool. Restart Sesame to try again.'
     if (current.code === 'starting') return 'Sesame is getting ready to answer the command line tool.'
     if (onWindows) return 'Run sesame list, sesame get or sesame totp in a terminal, and Sesame asks in this window before it answers.'
-    return 'Run sesame list, sesame get or sesame totp in a terminal, and Sesame asks in this window before it answers. A terminal you allowed is answered without asking, unless the request needs your master password or a choice between items.'
+    return 'Run sesame list, sesame get or sesame totp in a terminal, and Sesame asks here first. Terminals you allowed skip the question unless the master password or a choice is needed.'
   }
 
   function titleFor(itemId: string | undefined): string | null {
