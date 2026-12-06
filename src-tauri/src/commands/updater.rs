@@ -319,7 +319,7 @@ async fn install_verified(
     bytes: Vec<u8>,
 ) -> VaultResult<()> {
     use crate::adapters::platform::update_install::{
-        installer_parameters, refusal_message, stage_installer,
+        handoff_result, installer_parameters, refusal_message, stage_installer,
     };
 
     verified
@@ -338,7 +338,7 @@ async fn install_verified(
     let _held = tauri::async_runtime::spawn_blocking(move || {
         let held = stage_installer(&std::env::temp_dir(), &bytes)?.hold(&artifact)?;
         let started = held.launch(&parameters)?;
-        started.hand_off(INSTALLER_HOLD);
+        handoff_result(started.hand_off(INSTALLER_HOLD))?;
         Ok::<_, crate::adapters::platform::update_install::InstallerRefusal>(held)
     })
     .await

@@ -782,7 +782,7 @@ test('the Windows update installer runs only from a file Sesame holds shut', () 
   const stage = windowsInstall.indexOf('stage_installer(')
   const hold = windowsInstall.indexOf('.hold(&artifact)')
   const launch = windowsInstall.indexOf('.launch(&parameters)')
-  const wait = windowsInstall.indexOf('started.hand_off(INSTALLER_HOLD)')
+  const wait = windowsInstall.indexOf('handoff_result(started.hand_off(INSTALLER_HOLD))?')
   const exit = windowsInstall.indexOf('std::process::exit(0)')
   assert.ok(verify >= 0 && verify < stage && stage < hold && hold < launch && launch < wait && wait < exit,
     'Windows must check the signature, stage, hold, start and wait, in that order, before it exits')
@@ -815,40 +815,101 @@ test('the Windows update installer runs only from a file Sesame holds shut', () 
     'a_failed_or_refused_install_removes_its_folder',
     'a_real_program_starts_from_a_held_file_and_gets_its_arguments',
     'the_handoff_returns_when_a_program_exits_before_it_has_a_window',
+    'staging_leaves_alone_a_file_it_did_not_create',
   ]) {
     assert.match(install, new RegExp(`#\\[test\\]\\s*fn ${name}\\(`), `missing Windows test ${name}`)
   }
   assert.match(install, /#\[cfg\(all\(test, windows\)\)\]\nmod windows_tests/)
 })
 
-function tauriBuildInvocations(step) {
-  const invocations = []
-  for (const line of step.split('\n')) {
-    const text = line.trim()
-    const continues = invocations.length > 0 && (/^-/.test(text) || /\\$/.test(invocations.at(-1)))
-    let rest = text
-    if (continues && !text.includes('npx tauri build')) invocations[invocations.length - 1] += ` ${text}`
-    while (rest.includes('npx tauri build')) {
-      const start = rest.indexOf('npx tauri build')
-      const next = rest.indexOf('npx tauri build', start + 1)
-      invocations.push(rest.slice(start, next < 0 ? undefined : next).trim())
-      rest = next < 0 ? '' : rest.slice(next)
-    }
+function runScript(step) {
+  const lines = step.split('\n')
+  const at = lines.findIndex((line) => /^\s*(?:- )?run:/.test(line))
+  if (at < 0) return ''
+  const key = lines[at].match(/^(\s*)(?:- )?run:\s*(.*)$/)
+  const keyIndent = key[1].length + (lines[at].trimStart().startsWith('- ') ? 2 : 0)
+  const value = key[2]
+  const body = []
+  for (const line of lines.slice(at + 1)) {
+    if (line.trim() !== '' && line.search(/\S/) <= keyIndent) break
+    body.push(line)
   }
-  return invocations
+  const style = value.match(/^([|>])[+-]?\s*$/)
+  if (!style) return [value, ...body.map((line) => line.trim())].filter(Boolean).join(' ')
+  const indent = Math.min(...body.filter((line) => line.trim() !== '').map((line) => line.search(/\S/)))
+  const text = body.map((line) => line.slice(indent))
+  if (style[1] === '|') return text.join('\n')
+  let folded = ''
+  text.forEach((line, index) => {
+    const previous = text[index - 1]
+    if (index === 0) folded = line
+    else if (line === '' || previous === '' || /^\s/.test(line) || /^\s/.test(previous)) folded += `\n${line}`
+    else folded += ` ${line}`
+  })
+  return folded
 }
 
-const lockedBuild = (invocation) => /(?:^|\s)-- --locked(?:\s|$)/.test(invocation.replace(/\\(?=\s|$)/g, ''))
+function shellCommands(script) {
+  const commands = []
+  let current = ''
+  let quote = null
+  const text = script.replace(/\\\n/g, ' ')
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index]
+    if (quote) {
+      if (character === quote) quote = null
+      current += character
+      continue
+    }
+    if (character === "'" || character === '"') {
+      quote = character
+      current += character
+      continue
+    }
+    if (character === '\\' && index + 1 < text.length) {
+      current += /\s/.test(text[index + 1]) ? ' ' : character + text[index + 1]
+      index += 1
+      continue
+    }
+    if (character === '\n' || character === ';' || character === '|' || (character === '&' && text[index + 1] === '&')) {
+      commands.push(current.trim())
+      current = ''
+      if (text[index + 1] === character) index += 1
+      continue
+    }
+    current += character
+  }
+  commands.push(current.trim())
+  return commands.filter(Boolean)
+}
+
+function tauriBuildInvocations(step) {
+  return shellCommands(runScript(step))
+    .filter((command) => /(?:^|\s)npx tauri build(?:\s|$)/.test(command))
+    .map((command) => command.slice(command.indexOf('npx tauri build')))
+}
+
+const lockedBuild = (invocation) => {
+  const words = invocation.split(/\s+/)
+  const separator = words.indexOf('--')
+  return separator >= 0 && words.slice(separator + 1).includes('--locked')
+}
 
 test('the locked build check reads each tauri build on its own', () => {
-  const locked = (step) => tauriBuildInvocations(step).every(lockedBuild)
-  assert.equal(locked('run: |\n  npx tauri build --bundles deb -- --locked\n  npx tauri build --bundles rpm -- --locked'), true)
-  assert.equal(locked('run: |\n  npx tauri build --bundles deb\n  npx tauri build --bundles rpm -- --locked'), false)
-  assert.equal(locked('run: |\n  npx tauri build --bundles deb -- --locked\n  npx tauri build --bundles rpm'), false)
-  assert.equal(locked('run: >\n  npx tauri build --bundles deb\n  --config x\n  -- --locked\n  xvfb-run node gate.mjs -- --locked'), true)
-  assert.equal(locked('run: >\n  npx tauri build --bundles deb\n  xvfb-run node gate.mjs -- --locked'), false)
-  assert.equal(locked('run: npx tauri build --bundles deb \\\n  -- --locked'), true)
-  assert.equal(tauriBuildInvocations('run: npx tauri build a && npx tauri build b -- --locked').length, 2)
+  const locked = (step) => tauriBuildInvocations(step).length > 0 && tauriBuildInvocations(step).every(lockedBuild)
+  assert.equal(locked('- run: |\n    npx tauri build --bundles deb -- --locked\n    npx tauri build --bundles rpm -- --locked'), true)
+  assert.equal(locked('- run: |\n    npx tauri build --bundles deb\n    npx tauri build --bundles rpm -- --locked'), false)
+  assert.equal(locked('- run: |\n    npx tauri build --bundles deb -- --locked\n    npx tauri build --bundles rpm'), false)
+  assert.equal(locked('- run: |\n    npx tauri build --bundles deb\n    -- --locked'), false)
+  assert.equal(locked('- run: |\n    npx tauri build --bundles deb \\\n      -- --locked'), true)
+  assert.equal(locked('- run: >\n    npx tauri build --bundles deb\n    --config x\n    -- --locked'), true)
+  assert.equal(locked('- run: |\n    npx tauri build --bundles deb\n    xvfb-run node gate.mjs -- --locked'), false)
+  assert.equal(locked("- run: npx tauri build --no-bundle; printf '%s\\n' -- --locked"), false)
+  assert.equal(locked('- run: npx tauri build --no-bundle && node gate.mjs -- --locked'), false)
+  assert.equal(locked('- run: npx tauri build --no-bundle | tee log -- --locked'), false)
+  assert.equal(locked('- run: npx tauri build --bundles deb \\\n    -- --locked'), true)
+  assert.equal(tauriBuildInvocations('- run: npx tauri build a && npx tauri build b -- --locked').length, 2)
+  assert.equal(tauriBuildInvocations('- name: Build\n  run: |\n    npx tauri build a -- --locked\n- name: Next\n  run: npx tauri build b').length, 1)
 })
 
 test('every tauri build in a workflow refuses to change Cargo.lock', () => {

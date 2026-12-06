@@ -58,6 +58,7 @@ pub(crate) enum InstallerRefusal {
     Link,
     Cancelled,
     Launch(u32),
+    Stopped,
 }
 
 pub(crate) fn launch_refusal(code: u32) -> InstallerRefusal {
@@ -77,6 +78,7 @@ pub(crate) fn refusal_message(refusal: InstallerRefusal) -> String {
         }
         InstallerRefusal::Cancelled => "The update was cancelled before it started.",
         InstallerRefusal::Launch(_) => "Sesame could not start the verified update.",
+        InstallerRefusal::Stopped => "The update installer closed before it started the update.",
     }
     .to_string()
 }
@@ -87,6 +89,16 @@ pub(crate) enum InstallerState {
     Starting,
     Ready,
     Exited(Option<u32>),
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn handoff_result(state: InstallerState) -> Result<(), InstallerRefusal> {
+    match state {
+        InstallerState::Ready | InstallerState::Starting | InstallerState::Exited(Some(0)) => {
+            Ok(())
+        }
+        InstallerState::Exited(_) => Err(InstallerRefusal::Stopped),
+    }
 }
 
 #[cfg(any(windows, test))]
@@ -146,6 +158,7 @@ mod held {
         folder: Option<File>,
         folder_path: PathBuf,
         path: PathBuf,
+        file_created: bool,
     }
 
     pub(crate) struct HeldInstaller {
@@ -189,6 +202,7 @@ mod held {
         let mut staged = StagedInstaller {
             folder: None,
             path: folder_path.join(file_name),
+            file_created: false,
             folder_path,
         };
         staged.folder = Some(open_folder(&staged.folder_path)?);
@@ -199,6 +213,7 @@ mod held {
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(&staged.path)
             .map_err(|_| InstallerRefusal::Staging)?;
+        staged.file_created = true;
         file.write_all(bytes)
             .and_then(|()| file.sync_all())
             .map_err(|_| InstallerRefusal::Staging)?;
@@ -278,7 +293,9 @@ mod held {
     impl Drop for StagedInstaller {
         fn drop(&mut self) {
             self.folder = None;
-            let _ = fs::remove_file(&self.path);
+            if self.file_created {
+                let _ = fs::remove_file(&self.path);
+            }
             let _ = fs::remove_dir(&self.folder_path);
         }
     }
@@ -388,11 +405,35 @@ mod tests {
     #![cfg_attr(test, allow(clippy::unwrap_used))]
 
     use super::{
-        installer_parameters, launch_refusal, matches_receipt, quote_installer_argument,
-        refusal_message, wait_for_handoff, InstallerRefusal, InstallerState,
+        handoff_result, installer_parameters, launch_refusal, matches_receipt,
+        quote_installer_argument, refusal_message, wait_for_handoff, InstallerRefusal,
+        InstallerState,
     };
     use crate::application::updater::ReceiptArtifact;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn an_installer_that_closes_with_an_error_before_its_window_keeps_sesame_open() {
+        assert_eq!(
+            handoff_result(InstallerState::Exited(Some(2))),
+            Err(InstallerRefusal::Stopped)
+        );
+        assert_eq!(
+            handoff_result(InstallerState::Exited(None)),
+            Err(InstallerRefusal::Stopped)
+        );
+    }
+
+    #[test]
+    fn a_ready_finished_or_slow_installer_lets_sesame_leave() {
+        for state in [
+            InstallerState::Ready,
+            InstallerState::Starting,
+            InstallerState::Exited(Some(0)),
+        ] {
+            assert_eq!(handoff_result(state), Ok(()));
+        }
+    }
 
     #[test]
     fn the_handoff_ends_as_soon_as_the_installer_is_ready() {
@@ -508,6 +549,7 @@ mod tests {
             InstallerRefusal::Staging,
             InstallerRefusal::Cancelled,
             InstallerRefusal::Launch(2),
+            InstallerRefusal::Stopped,
         ] {
             assert!(!refusal_message(refusal).is_empty());
         }
@@ -784,6 +826,20 @@ mod windows_tests {
         let started = held.launch("/d /c exit 7").expect("launch");
         assert_eq!(started.wait(Duration::from_secs(30)), Some(7));
         assert_locked(held.path(), held.folder_path());
+    }
+
+    #[test]
+    fn staging_leaves_alone_a_file_it_did_not_create() {
+        let root = Root::new();
+        let other = root.0.join("other-program.exe");
+        fs::write(&other, b"MZ fictional file another program owns").expect("other file");
+        let refused = stage_named(&root.0, "staging", "..\\other-program.exe", BODY);
+        assert!(matches!(refused, Err(InstallerRefusal::Staging)));
+        assert_eq!(
+            fs::read(&other).expect("the other file is still there"),
+            b"MZ fictional file another program owns"
+        );
+        assert!(!root.0.join("staging").exists());
     }
 
     #[test]
