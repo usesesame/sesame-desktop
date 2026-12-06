@@ -256,6 +256,21 @@ describe('terminal approvals in the window', () => {
     stop()
   })
 
+  it('shows no not confirmed notice for a request the person denied while the allow was in flight', async () => {
+    const showNotice = vi.spyOn(feedback, 'showNotice')
+    const { controller, stop } = await started()
+    handlers.request(request('approval-1', { fieldHidden: false }))
+    let answerAllow: (answer: 'waiting') => void = () => {}
+    terminalApi.resolveTerminalRequest.mockImplementationOnce(() => new Promise((resolve) => { answerAllow = resolve }))
+    const allowing = controller.allow()
+    await controller.deny()
+    answerAllow('waiting')
+    await allowing
+    expect(state().request).toBeNull()
+    expect(showNotice).not.toHaveBeenCalledWith(NOT_CONFIRMED_NOTICE.title, NOT_CONFIRMED_NOTICE.message)
+    stop()
+  })
+
   it('closes a request Sesame declined after three unconfirmed dialogs and says so', async () => {
     const showNotice = vi.spyOn(feedback, 'showNotice')
     const { controller, stop } = await started()

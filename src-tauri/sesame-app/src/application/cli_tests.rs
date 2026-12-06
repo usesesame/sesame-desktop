@@ -2665,6 +2665,71 @@ fn the_third_unconfirmed_terminal_dialog_denies_the_request() {
 }
 
 #[test]
+fn a_confirmed_last_terminal_dialog_that_cannot_send_declines_the_request() {
+    let harness = Harness::new();
+    grant(&harness.vault, &harness.presence);
+    let dialogs = std::sync::atomic::AtomicUsize::new(0);
+    let lapse = || {
+        if dialogs.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 2 {
+            harness.presence.revoke();
+        }
+    };
+    let native =
+        FakeEffects::answering_natively_while(std::env::temp_dir(), &[false, false, true], &lapse);
+    let (replies, _) = harness.run_with(
+        &get(186, Some("password"), false),
+        &terminal(100),
+        |_, _| {
+            let event = harness.pending();
+            for _ in 0..2 {
+                assert_eq!(
+                    harness.answer_natively(&native, allow_input(&event, false)),
+                    Ok(ApprovalAnswer::Waiting)
+                );
+            }
+            assert_eq!(
+                harness.answer_natively(&native, allow_input(&event, false)),
+                Ok(ApprovalAnswer::Declined)
+            );
+            assert!(harness.approvals.pending_request().is_none());
+        },
+    );
+    assert_eq!(native.native_prompts().len(), 3);
+    assert_eq!(error_code(&replies), Some(CliErrorCode::Cancelled));
+}
+
+#[test]
+fn a_confirmed_last_terminal_dialog_still_sends_the_value() {
+    let harness = Harness::new();
+    let native = FakeEffects::answering_natively(std::env::temp_dir(), &[false, false, true]);
+    let (replies, _) = harness.run_with(
+        &get(187, Some("username"), false),
+        &terminal(100),
+        |_, _| {
+            let event = harness.pending();
+            for _ in 0..2 {
+                assert_eq!(
+                    harness.answer_natively(&native, allow_input(&event, false)),
+                    Ok(ApprovalAnswer::Waiting)
+                );
+            }
+            assert_eq!(
+                harness.answer_natively(&native, allow_input(&event, false)),
+                Ok(ApprovalAnswer::Sent)
+            );
+        },
+    );
+    assert_eq!(native.native_prompts().len(), 3);
+    assert_eq!(
+        replies
+            .last()
+            .and_then(|reply| reply.value.clone())
+            .as_deref(),
+        Some("casey@northwind.example")
+    );
+}
+
+#[test]
 fn the_terminal_broker_opens_no_more_than_three_dialogs_for_one_request() {
     let harness = Harness::new();
     let (replies, _) = harness.run_with(

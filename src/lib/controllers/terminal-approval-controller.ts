@@ -210,8 +210,10 @@ export function createTerminalApprovalController({ stores, feedback, modal, bloc
   async function send(request: CliApprovalRequestEvent, decision: CliDecisionInput): Promise<boolean> {
     try {
       const answer = await resolveTerminalRequest(decision)
+      const shown = store.value().request?.approvalId === request.approvalId
+      if (answer === 'waiting' && !shown) return false
       if (keepsWaiting(feedback, answer, true)) {
-        if (store.value().request?.approvalId === request.approvalId) store.patch({ working: false })
+        store.patch({ working: false })
         return false
       }
       return true

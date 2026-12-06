@@ -101,6 +101,7 @@ pub fn resolve_terminal_request_in_state(
     allowance_revision: &dyn Fn() -> u64,
     presence_ready: &dyn Fn() -> bool,
 ) -> Result<ApprovalAnswer, &'static str> {
+    let mut last_allow = false;
     if let Some((claim, prompt)) =
         approvals.begin_native_confirmation(&decision, presence_ready())?
     {
@@ -115,14 +116,21 @@ pub fn resolve_terminal_request_in_state(
             }
             decision.decision = CliDecisionKind::Deny;
         }
+        last_allow = confirmed && last_prompt;
     }
     let allowed = decision.decision == CliDecisionKind::Allow;
-    approvals.decide(decision, allowance_revision(), presence_ready())?;
-    Ok(if allowed {
-        ApprovalAnswer::Sent
-    } else {
-        ApprovalAnswer::Declined
-    })
+    match approvals.decide(decision.clone(), allowance_revision(), presence_ready()) {
+        Ok(()) if allowed => Ok(ApprovalAnswer::Sent),
+        Ok(()) => Ok(ApprovalAnswer::Declined),
+        Err(error) if last_allow => {
+            decision.decision = CliDecisionKind::Deny;
+            approvals
+                .decide(decision, allowance_revision(), presence_ready())
+                .map(|()| ApprovalAnswer::Declined)
+                .map_err(|_| error)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 pub fn parse_or_refuse(payload: &[u8]) -> Result<(String, CliCommand), Box<CliReply>> {

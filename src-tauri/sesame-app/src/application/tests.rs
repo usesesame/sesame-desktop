@@ -147,6 +147,18 @@ impl<'a> FakeEffects<'a> {
         }
     }
 
+    pub(super) fn answering_natively_while(
+        path: PathBuf,
+        answers: &[bool],
+        action: &'a (dyn Fn() + Sync),
+    ) -> Self {
+        Self {
+            native_queue: Mutex::new(answers.iter().copied().collect()),
+            during_native: Some(action),
+            ..Self::new(path)
+        }
+    }
+
     pub(super) fn answering_natively(path: PathBuf, answers: &[bool]) -> Self {
         Self {
             native_queue: Mutex::new(answers.iter().copied().collect()),
