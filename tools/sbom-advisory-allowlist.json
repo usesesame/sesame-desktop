@@ -21,6 +21,12 @@
         "expires": "2027-02-15"
       },
       {
+        "package": "gcc-14",
+        "reason": "The AppImage bundles only libatomic from this source package, for a bundled library that needs it. Every advisory is in libstdc++, which the AppImage does not carry, so Sesame uses the computer's own copy and gets its fix from the computer's updates. Ubuntu has published no fix for 24.04 and rates the advisories below high.",
+        "reviewed": "2026-12-06",
+        "expires": "2027-03-06"
+      },
+      {
         "package": "gdk-pixbuf",
         "reason": "GTK uses gdk-pixbuf to load Sesame's own window and tray icons and the icon theme installed on the computer. Sesame gives it no image from outside. The only outside image is a website icon, which Sesame decodes in Rust and hands to the webview as its own PNG of at most 256 pixels. Ubuntu has published no fix for 24.04 and rates the advisory below high.",
         "reviewed": "2026-11-17",
