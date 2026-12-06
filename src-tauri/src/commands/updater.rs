@@ -338,7 +338,7 @@ async fn install_verified(
     let _held = tauri::async_runtime::spawn_blocking(move || {
         let held = stage_installer(&std::env::temp_dir(), &bytes)?.hold(&artifact)?;
         let started = held.launch(&parameters)?;
-        started.wait(INSTALLER_HOLD);
+        started.hand_off(INSTALLER_HOLD);
         Ok::<_, crate::adapters::platform::update_install::InstallerRefusal>(held)
     })
     .await
