@@ -65,6 +65,14 @@ export const loadUnfixedLibraryRules = (file = allowlistPath) => {
   for (const library of libraries) {
     requireText(library, ['package', 'reason', 'reviewed'], 'library rule')
     requireReviewWindow(library, 'library rule')
+    if (
+      library.ids !== undefined &&
+      (!Array.isArray(library.ids) ||
+        library.ids.length === 0 ||
+        library.ids.some((id) => typeof id !== 'string' || id.length === 0))
+    ) {
+      throw new Error(`A library rule's ids must list the reviewed advisories: ${JSON.stringify(library)}`)
+    }
   }
   return { release: section.release, libraries }
 }
@@ -335,7 +343,9 @@ export const collectSbomAdvisories = async (
       usedRules.add(rule)
       return 'reviewed'
     }
-    const library = libraries.find((entry) => entry.package === component.name)
+    const library = libraries.find(
+      (entry) => entry.package === component.name && (entry.ids === undefined || entry.ids.includes(vulnerability.id)),
+    )
     if (library && awaitsUbuntuFix(vulnerability, component, unfixed.release)) {
       usedLibraries.add(library)
       return 'waiting'

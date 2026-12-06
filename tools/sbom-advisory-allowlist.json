@@ -22,6 +22,14 @@
       },
       {
         "package": "gcc-14",
+        "ids": [
+          "UBUNTU-CVE-2026-102010",
+          "UBUNTU-CVE-2026-114690",
+          "UBUNTU-CVE-2026-114691",
+          "UBUNTU-CVE-2026-115455",
+          "UBUNTU-CVE-2026-115456",
+          "UBUNTU-CVE-2026-125709"
+        ],
         "reason": "The AppImage bundles only libatomic from this source package, for a bundled library that needs it. Every advisory is in libstdc++, which the AppImage does not carry, so Sesame uses the computer's own copy and gets its fix from the computer's updates. Ubuntu has published no fix for 24.04 and rates the advisories below high.",
         "reviewed": "2026-12-06",
         "expires": "2027-03-06"
