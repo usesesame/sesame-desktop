@@ -129,11 +129,13 @@ mod held {
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
         FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
-    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, WaitForInputIdle, WaitForSingleObject,
+    };
     use windows_sys::Win32::UI::Shell::{
         ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
     };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{WaitForInputIdle, SW_SHOW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOW;
 
     use super::{
         launch_refusal, matches_receipt, wait_for_handoff, InstallerRefusal, InstallerState,
