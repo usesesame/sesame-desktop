@@ -19,7 +19,7 @@ use crate::vault::VaultResult;
 const HIBP_RANGE_URL: &str = "https://api.pwnedpasswords.com/range/";
 const HIBP_TIMEOUT_SECS: u64 = 10;
 const HIBP_CONNECT_TIMEOUT_SECS: u64 = 4;
-const HIBP_MAX_BODY_BYTES: usize = 64 * 1024;
+const HIBP_MAX_BODY_BYTES: usize = 512 * 1024;
 
 #[derive(Serialize, ts_rs::TS)]
 #[ts(export, optional_fields)]
@@ -103,19 +103,30 @@ pub async fn fetch_range(client: &Client, prefix: &str) -> VaultResult<String> {
         return Err("Sesame could not reach the breach-check service. Try again.".to_string());
     }
     let limit = range_client_policy().max_body_bytes;
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| "Sesame could not read the breach-check response.".to_string())?
-    {
-        if body_exceeds_limit(bytes.len(), chunk.len(), limit) {
-            return Err("Sesame could not read the breach-check response.".to_string());
-        }
-        bytes.extend_from_slice(&chunk);
+    let expected = response
+        .content_length()
+        .map_or(0, |length| usize::try_from(length).unwrap_or(limit));
+    let mut bytes = Vec::with_capacity(expected.min(limit));
+    while let Some(chunk) = response.chunk().await.map_err(|_| unreadable_range())? {
+        append_range_chunk(&mut bytes, &chunk, limit)?;
     }
-    String::from_utf8(bytes)
-        .map_err(|_| "Sesame could not read the breach-check response.".to_string())
+    finish_range_body(bytes)
+}
+
+fn unreadable_range() -> String {
+    "Sesame could not read the breach-check response.".to_string()
+}
+
+fn append_range_chunk(bytes: &mut Vec<u8>, chunk: &[u8], limit: usize) -> VaultResult<()> {
+    if body_exceeds_limit(bytes.len(), chunk.len(), limit) {
+        return Err(unreadable_range());
+    }
+    bytes.extend_from_slice(chunk);
+    Ok(())
+}
+
+fn finish_range_body(bytes: Vec<u8>) -> VaultResult<String> {
+    String::from_utf8(bytes).map_err(|_| unreadable_range())
 }
 
 /// `None` means the suffix did not appear in the range at all. A suffix that
@@ -437,7 +448,7 @@ mod tests {
         let policy = range_client_policy();
         assert!(policy.https_only);
         assert!(!policy.follow_redirects);
-        assert_eq!(policy.max_body_bytes, 64 * 1024);
+        assert_eq!(policy.max_body_bytes, 512 * 1024);
         assert!(policy.timeout_secs > 0);
         assert!(policy.connect_timeout_secs > 0);
         assert!(policy.connect_timeout_secs <= policy.timeout_secs);
@@ -450,6 +461,80 @@ mod tests {
             crate::test_support::block_on(client.get("http://127.0.0.1:1/range/ABCDE").send())
                 .expect_err("plain http refused");
         assert!(error.is_builder());
+    }
+
+    const NETWORK_CHUNK: usize = 16 * 1024;
+
+    fn generated_range(lines: usize, count: &str, last: Option<(&str, u32)>) -> String {
+        let mut body = String::new();
+        for index in 0..lines {
+            let fictional =
+                (index as u128 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15_F39C_C060_5CED_C835);
+            body.push_str(&format!("{fictional:035X}:{count}\r\n"));
+        }
+        if let Some((suffix, hits)) = last {
+            body.push_str(&format!("{suffix}:{hits}\r\n"));
+        }
+        body
+    }
+
+    fn read_in_chunks(body: &[u8]) -> (Result<String, String>, usize) {
+        let mut bytes = Vec::new();
+        let mut largest = 0;
+        for chunk in body.chunks(NETWORK_CHUNK) {
+            let appended = append_range_chunk(&mut bytes, chunk, HIBP_MAX_BODY_BYTES);
+            largest = largest.max(bytes.len());
+            if let Err(error) = appended {
+                return (Err(error), largest);
+            }
+        }
+        (finish_range_body(bytes), largest)
+    }
+
+    #[test]
+    fn a_padded_range_the_size_the_service_sends_is_read() {
+        let range = password_range("fictional-one");
+        let body = generated_range(2_700, "0", Some((&range.suffix, 42)));
+        assert!(body.len() > 100_000);
+        let (read, _) = read_in_chunks(body.as_bytes());
+        let read = read.expect("a full padded range is read");
+        assert_eq!(count_for_suffix(&read, &range.suffix), Some(42));
+    }
+
+    #[test]
+    fn a_range_with_room_to_grow_is_read() {
+        let body = generated_range(4_000, "12345678", None);
+        assert!(body.len() > 180_000);
+        let (read, _) = read_in_chunks(body.as_bytes());
+        assert_eq!(read.expect("a larger range is read").len(), body.len());
+    }
+
+    #[test]
+    fn a_body_past_the_limit_is_refused_before_it_is_stored() {
+        let body = vec![b'A'; HIBP_MAX_BODY_BYTES + 1];
+        let (read, largest) = read_in_chunks(&body);
+        assert!(read.is_err());
+        assert!(largest <= HIBP_MAX_BODY_BYTES);
+    }
+
+    #[test]
+    fn a_suffix_present_only_as_padding_is_safe() {
+        let range = password_range("fictional-one");
+        let body = format!("{}:0\r\n", *range.suffix);
+        let fetcher = FakeFetcher::default().with_body(&range.prefix, &body);
+        let cancel = AtomicBool::new(false);
+        let outcome = crate::test_support::block_on(scan_logins(
+            vec![LoginRange {
+                id: "login-a".to_string(),
+                prefix: range.prefix,
+                suffix: range.suffix,
+            }],
+            &fetcher,
+            &cancel,
+            |_, _| {},
+        ));
+        assert_eq!(outcome.checks[0].verdict, BreachVerdict::Safe);
+        assert_eq!(outcome.checks[0].count, 0);
     }
 
     #[test]
