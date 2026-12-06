@@ -893,7 +893,8 @@ function shellCommands(script, shell = 'bash') {
       index += 1
       continue
     }
-    if (character === '\n' || character === ';' || character === '|' || (character === '&' && text[index + 1] === '&')) {
+    const background = shell === 'bash' && character === '&' && !/[<>&]/.test(text[index - 1] ?? '') && !/[>&]/.test(text[index + 1] ?? '')
+    if (character === '\n' || character === ';' || character === '|' || background || (character === '&' && text[index + 1] === '&')) {
       commands.push(current.trim())
       current = ''
       if (text[index + 1] === character) index += 1
@@ -932,10 +933,15 @@ function shellWords(command, shell = 'bash') {
   return words
 }
 
+const TAURI_BUILD_MENTION = /(?:\btauri|@tauri-apps\/cli)["']?\s+(?:--\s+)?["']?build\b/g
+
 function tauriBuildInvocations(step, shell = 'bash') {
-  return shellCommands(runScript(step), shell)
+  const script = runScript(step)
+  if (shell === 'pwsh' && script.includes('<#')) throw new Error('the scan does not read PowerShell block comments')
+  return shellCommands(script, shell)
     .map((command) => shellWords(command, shell))
     .map((words) => words.slice(words.findIndex((word) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(word))))
+    .map((words) => (words.slice(0, 5).join(' ') === 'npm run tauri -- build' ? ['npx', 'tauri', 'build', ...words.slice(5)] : words))
     .filter((words) => words[0] === 'npx' && words[1] === 'tauri' && words[2] === 'build')
 }
 
@@ -945,9 +951,10 @@ const lockedBuild = (invocation) => {
   return separator >= 0 && words.slice(separator + 1).includes('--locked')
 }
 
-const shellIn = (block) => block.match(/^\s+shell:\s*([\w-]+)/m)?.[1]
+const shellIn = (block) => block.match(/^\s*(?:- )?shell:[ \t]*([^\n#]*?)[ \t]*(?:#.*)?$/m)?.[1]
 
 function defaultsShell(lines, indent) {
+  if (lines.some((line) => new RegExp(`^ {${indent}}defaults:[ \\t]*[^\\s#]`).test(line))) throw new Error('the scan does not read flow style defaults')
   const at = lines.findIndex((line) => new RegExp(`^ {${indent}}defaults:[ \\t]*(?:#.*)?$`).test(line))
   if (at < 0) return undefined
   const block = []
@@ -958,12 +965,16 @@ function defaultsShell(lines, indent) {
   return shellIn(block.join('\n'))
 }
 
-const normalShell = (shell) => (/^(pwsh|powershell)$/.test(shell) ? 'pwsh' : 'bash')
+function normalShell(shell) {
+  if (/^(pwsh|powershell)$/.test(shell)) return 'pwsh'
+  if (/^(bash|sh)$/.test(shell)) return 'bash'
+  throw new Error(`the scan cannot read the shell ${shell}`)
+}
 
 function stepShells(step, job, workflowShell) {
   const lines = job.split('\n')
   const steps = lines.findIndex((line) => /^ {4}steps:/.test(line))
-  const own = step.match(/^\s*(?:- )?shell:\s*([\w-]+)/m)?.[1] ?? defaultsShell(steps < 0 ? lines : lines.slice(0, steps), 4) ?? workflowShell
+  const own = shellIn(step) ?? defaultsShell(steps < 0 ? lines : lines.slice(0, steps), 4) ?? workflowShell
   const runner = job.match(/\n {4}runs-on:\s*([^\n]+)/)?.[1] ?? ''
   const shells = own ? [own] : /windows/.test(runner) ? ['pwsh'] : /ubuntu|macos/.test(runner) ? ['bash'] : ['bash', 'pwsh']
   return shells.map(normalShell)
@@ -971,6 +982,7 @@ function stepShells(step, job, workflowShell) {
 
 function workflowBuilds(source) {
   const text = source.replace(/\r\n?/g, '\n')
+  if (/(?::|^\s*-|^\s*<<:)[ \t]+[&*][\w-]+[ \t]*(?:[|>][+-]?[ \t]*)?(?:#.*)?$/m.test(text)) throw new Error('the scan does not read YAML anchors or aliases')
   const jobsAt = text.search(/^jobs:[ \t]*(?:#.*)?$/m)
   if (jobsAt < 0) throw new Error('the workflow has no jobs block the scan can read')
   const workflowShell = defaultsShell(text.slice(0, jobsAt).split('\n'), 0)
@@ -981,11 +993,14 @@ function workflowBuilds(source) {
     else if (jobs.length > 0 && line.search(/\S/) > 2) jobs.at(-1).push(line)
     else throw new Error(`the scan cannot read the job line ${line}`)
   }
-  const mentionsIn = (part) => part.split('\n').filter((line) => !/^\s*#/.test(line)).join('\n').match(/npx\s+tauri\s+build/g)?.length ?? 0
+  const mentionsIn = (part) => part.split('\n').filter((line) => !/^\s*#/.test(line)).join('\n').match(TAURI_BUILD_MENTION)?.length ?? 0
   const mentions = mentionsIn(text)
   const builds = []
   let counted = 0
   for (const job of jobs.map((lines) => lines.join('\n'))) {
+    const after = job.split(/\n {4}steps:[ \t]*(?:#.*)?\n/)[1]
+    const first = after?.split('\n').find((line) => line.trim() !== '' && !/^\s*#/.test(line))
+    if (first !== undefined && !/^ {6}- /.test(first)) throw new Error('the scan reads only steps indented by six spaces')
     for (const step of job.split(/\n(?= {6}- )/)) {
       const stepMentions = mentionsIn(step)
       if (stepMentions === 0) continue
@@ -1045,13 +1060,14 @@ test('every tauri build in a workflow refuses to change Cargo.lock', () => {
   let builds = 0
   for (const name of readdirSync(workflowDirectory).filter((file) => /\.ya?ml$/.test(file))) {
     const workflow = readFileSync(join(workflowDirectory, name), 'utf8')
-    if (!/npx\s+tauri\s+build/.test(workflow)) continue
+    if (!TAURI_BUILD_MENTION.test(workflow)) continue
+    TAURI_BUILD_MENTION.lastIndex = 0
     for (const { shell, invocation } of workflowBuilds(workflow).builds) {
       builds += 1
       assert.ok(lockedBuild(invocation), `${name}: ${invocation.join(' ')} builds without --locked under ${shell}`)
     }
   }
-  assert.ok(builds >= 7, `found only ${builds} tauri builds`)
+  assert.ok(builds >= 10, `found only ${builds} tauri builds`)
 })
 
 test('the workflow scan reads every job and shell or refuses the file', () => {
@@ -1070,6 +1086,24 @@ test('the workflow scan reads every job and shell or refuses the file', () => {
   assert.throws(() => workflowBuilds(linux('', '\n  build:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo npx tauri build -- --locked\n')), /not read as a command/)
   assert.equal(unlocked(linux('', '\n  build:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: CI=true npx tauri build --no-bundle\n')), true)
   assert.throws(() => workflowBuilds(linux('', '\n    build:\n      runs-on: ubuntu-24.04\n      steps:\n        - run: npx tauri build --no-bundle\n')), /cannot read the job line/)
+  const job = (steps, runner = 'ubuntu-24.04') => linux('', `\n  build:\n    runs-on: ${runner}\n    steps:\n${steps}`)
+  assert.equal(unlocked(job("      - run: >-\n          npm run tauri -- build --bundles deb\n          --config '{}'\n          -- --locked\n")), false)
+  assert.equal(unlocked(job('      - run: npm run tauri -- build --bundles deb -- --config x\n')), true)
+  assert.equal(unlocked(job('      - run: npm run tauri -- build --bundles deb\n')), true)
+  assert.equal(unlocked(job('      - run: npx "tauri" build -- --locked\n')), false)
+  assert.equal(unlocked(job('      - run: npx "tauri" build\n')), true)
+  for (const other of ['npx --yes tauri build -- --locked', 'npx @tauri-apps/cli build -- --locked', 'cargo tauri build -- --locked', '& npx tauri build -- --locked']) {
+    assert.throws(() => workflowBuilds(job(`      - shell: pwsh\n        run: ${other}\n`)), /not read as a command/, other)
+  }
+  for (const shell of ['"pwsh"', '${{ matrix.shell }}', 'cmd', 'bash -e {0}']) {
+    assert.throws(() => workflowBuilds(job(`      - shell: ${shell}\n        run: npx tauri build -- --locked\n`)), /cannot read the shell/, shell)
+  }
+  assert.throws(() => workflowBuilds(linux('defaults: { run: { shell: pwsh } }\n', '\n  build:\n    runs-on: ubuntu-24.04\n    steps:\n' + build)), /flow style defaults/)
+  assert.throws(() => workflowBuilds(linux('', '\n  build:\n    runs-on: windows-latest\n    steps:\n    - shell: bash\n      run: echo\n    - run: npx tauri build -- --locked\n')), /six spaces/)
+  assert.throws(() => workflowBuilds(linux('', '\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: &b |\n          npx tauri build \\\n            -- --locked\n  w:\n    runs-on: windows-latest\n    steps:\n      - run: *b\n')), /anchors or aliases/)
+  assert.equal(unlocked(job('      - run: npx tauri build --no-bundle & echo -- --locked\n')), true)
+  assert.equal(unlocked(job('      - run: npx tauri build --no-bundle 2>&1 -- --locked\n')), false)
+  assert.throws(() => workflowBuilds(job('      - shell: pwsh\n        run: npx tauri build <# -- --locked #>\n')), /block comments/)
 })
 
 test('desktop updates use an account-independent signed static manifest', () => {
