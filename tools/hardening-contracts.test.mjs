@@ -769,6 +769,103 @@ test('no release workflow enables the insecure loopback update path', () => {
   assert.deepEqual(offenders, [], `a release workflow enables the loopback-only insecure update path:\n  ${offenders.join('\n  ')}`)
 })
 
+test('the Windows update installer runs only from a file Sesame holds shut', () => {
+  const updater = read('src-tauri', 'src', 'commands', 'updater.rs')
+  const install = read('src-tauri', 'src', 'adapters', 'platform', 'update_install.rs')
+  const windowsInstall = updater.slice(updater.indexOf('#[cfg(windows)]\nasync fn install_verified'))
+  const otherInstall = updater.slice(updater.indexOf('#[cfg(not(windows))]\nasync fn install_verified'), updater.indexOf('#[cfg(windows)]\nconst INSTALLER_HOLD'))
+
+  assert.ok(windowsInstall.length > 0 && otherInstall.length > 0, 'both install paths must exist')
+  assert.doesNotMatch(windowsInstall, /\.install\(/, 'Windows must not use the plugin install, which writes and closes the file before starting it')
+  assert.match(otherInstall, /\.install\(&bytes\)/)
+  const verify = windowsInstall.indexOf('.verify(&bytes)')
+  const stage = windowsInstall.indexOf('stage_installer(')
+  const hold = windowsInstall.indexOf('.hold(&artifact)')
+  const launch = windowsInstall.indexOf('.launch(&parameters)')
+  const wait = windowsInstall.indexOf('started.hand_off(INSTALLER_HOLD)')
+  const exit = windowsInstall.indexOf('std::process::exit(0)')
+  assert.ok(verify >= 0 && verify < stage && stage < hold && hold < launch && launch < wait && wait < exit,
+    'Windows must check the signature, stage, hold, start and wait, in that order, before it exits')
+  assert.doesNotMatch(windowsInstall, /started\.wait\(/, 'waiting for the installer to exit keeps Sesame running into its running app check')
+  assert.match(windowsInstall, /let _held = /, 'the held installer must stay in scope until the process exits')
+
+  const production = install.slice(0, install.indexOf('#[cfg(test)]\nmod tests'))
+  assert.ok(production.length > 0 && production.includes('fn launch_path'))
+  assert.doesNotMatch(production, /FILE_SHARE_DELETE/, 'no handle on the installer or its folder may allow delete or rename')
+  assert.match(production, /\.create_new\(true\)\s*\.share_mode\(0\)/, 'the installer is written once with no sharing')
+  assert.match(production, /\.read\(true\)\s*\.share_mode\(FILE_SHARE_READ\)\s*\.custom_flags\(FILE_FLAG_OPEN_REPARSE_POINT\)/,
+    'the held handle allows only readers and does not follow a link')
+  assert.match(production, /\.share_mode\(FILE_SHARE_READ \| FILE_SHARE_WRITE\)\s*\.custom_flags\(FILE_FLAG_BACKUP_SEMANTICS \| FILE_FLAG_OPEN_REPARSE_POINT\)/,
+    'the folder handle forbids rename and does not follow a junction')
+  assert.match(production, /if !matches_receipt\(&contents, artifact\)/, 'the held bytes are checked against the signed receipt')
+  assert.match(production, /SEE_MASK_NOCLOSEPROCESS \| SEE_MASK_NOASYNC/)
+  assert.match(production, /match unsafe \{ WaitForInputIdle\(self\.process, milliseconds\) \} \{\n\s+0 => InstallerState::Ready,/, 'Sesame leaves once the installer has its window, which NSIS opens only after it holds its own file')
+  assert.match(production, /#\[cfg\(test\)\]\n\s+pub\(crate\) fn wait\(/, 'only the tests wait for the installer to exit')
+  assert.match(production, /fn start<T>\(&self, launcher/)
+  for (const name of [
+    'a_held_installer_cannot_be_renamed_deleted_or_written',
+    'the_launcher_runs_while_the_handle_still_forbids_rename_and_delete',
+    'hold_refuses_while_another_program_keeps_a_write_handle',
+    'hold_refuses_while_another_program_keeps_a_delete_handle',
+    'hold_refuses_bytes_changed_after_staging',
+    'hold_refuses_a_file_swapped_in_after_staging',
+    'hold_refuses_a_link_swapped_in_after_staging',
+    'staging_refuses_a_folder_that_already_exists',
+    'staging_refuses_a_folder_swapped_for_a_junction',
+    'a_failed_or_refused_install_removes_its_folder',
+    'a_real_program_starts_from_a_held_file_and_gets_its_arguments',
+    'the_handoff_returns_when_a_program_exits_before_it_has_a_window',
+  ]) {
+    assert.match(install, new RegExp(`#\\[test\\]\\s*fn ${name}\\(`), `missing Windows test ${name}`)
+  }
+  assert.match(install, /#\[cfg\(all\(test, windows\)\)\]\nmod windows_tests/)
+})
+
+function tauriBuildInvocations(step) {
+  const invocations = []
+  for (const line of step.split('\n')) {
+    const text = line.trim()
+    const continues = invocations.length > 0 && (/^-/.test(text) || /\\$/.test(invocations.at(-1)))
+    let rest = text
+    if (continues && !text.includes('npx tauri build')) invocations[invocations.length - 1] += ` ${text}`
+    while (rest.includes('npx tauri build')) {
+      const start = rest.indexOf('npx tauri build')
+      const next = rest.indexOf('npx tauri build', start + 1)
+      invocations.push(rest.slice(start, next < 0 ? undefined : next).trim())
+      rest = next < 0 ? '' : rest.slice(next)
+    }
+  }
+  return invocations
+}
+
+const lockedBuild = (invocation) => /(?:^|\s)-- --locked(?:\s|$)/.test(invocation.replace(/\\(?=\s|$)/g, ''))
+
+test('the locked build check reads each tauri build on its own', () => {
+  const locked = (step) => tauriBuildInvocations(step).every(lockedBuild)
+  assert.equal(locked('run: |\n  npx tauri build --bundles deb -- --locked\n  npx tauri build --bundles rpm -- --locked'), true)
+  assert.equal(locked('run: |\n  npx tauri build --bundles deb\n  npx tauri build --bundles rpm -- --locked'), false)
+  assert.equal(locked('run: |\n  npx tauri build --bundles deb -- --locked\n  npx tauri build --bundles rpm'), false)
+  assert.equal(locked('run: >\n  npx tauri build --bundles deb\n  --config x\n  -- --locked\n  xvfb-run node gate.mjs -- --locked'), true)
+  assert.equal(locked('run: >\n  npx tauri build --bundles deb\n  xvfb-run node gate.mjs -- --locked'), false)
+  assert.equal(locked('run: npx tauri build --bundles deb \\\n  -- --locked'), true)
+  assert.equal(tauriBuildInvocations('run: npx tauri build a && npx tauri build b -- --locked').length, 2)
+})
+
+test('every tauri build in a workflow refuses to change Cargo.lock', () => {
+  const workflowDirectory = join(root, '.github', 'workflows')
+  let builds = 0
+  for (const name of readdirSync(workflowDirectory).filter((file) => /\.ya?ml$/.test(file))) {
+    const workflow = readFileSync(join(workflowDirectory, name), 'utf8')
+    for (const step of workflow.split(/\n(?= {6}- )/).filter((text) => /npx tauri build/.test(text))) {
+      for (const invocation of tauriBuildInvocations(step)) {
+        builds += 1
+        assert.ok(lockedBuild(invocation), `${name}: ${invocation} builds without --locked`)
+      }
+    }
+  }
+  assert.ok(builds >= 7, `found only ${builds} tauri builds`)
+})
+
 test('desktop updates use an account-independent signed static manifest', () => {
   const updater = read('src-tauri', 'src', 'commands', 'updater.rs')
   const applicationUpdater = read('src-tauri', 'sesame-app', 'src', 'application', 'updater.rs')

@@ -13,7 +13,6 @@ const allow = new Set([
   manifest.sbom.filename,
   'SHA256SUMS',
   'sigstore-evidence.json',
-  'verify-sesame-release.ps1',
 ])
 const existing = new Set(await readdir(source))
 for (const required of allow) if (!existing.has(required)) throw new Error(`Public release evidence is missing ${required}.`)

@@ -217,6 +217,7 @@ pub struct CheckedFreshness {
     pub freshness: UpdateFreshness,
     pub reached: bool,
     pub problem: Option<&'static str>,
+    pub install_refusal: Option<&'static str>,
 }
 
 pub const UNREACHABLE: &str =
@@ -226,6 +227,47 @@ pub const REFUSED: &str =
 pub const WRONG_CLOCK: &str = "The update information does not match this computer's clock. Check that the date and time are right.";
 pub const ROLLED_BACK: &str = "The update information Sesame received is older than what it already knows, so Sesame did not use it.";
 pub const TOO_OLD: &str = "The update information Sesame received is more than 30 days old by this computer's clock, so Sesame cannot confirm that no newer version exists. Check that the date and time are right.";
+
+pub const NEWER_THAN_OFFERED: &str =
+    "A newer version exists, so Sesame didn't install this one. Check for updates again.";
+pub const NOT_A_RELEASE: &str = "This update isn't a regular release, so Sesame didn't install it.";
+pub const CANNOT_CONFIRM: &str =
+    "This build can't verify updates. Download the new version from the website.";
+
+pub fn install_gate(
+    known: Option<&Knowledge>,
+    outcome: Outcome,
+    candidate: &str,
+    now: u64,
+) -> Result<(), &'static str> {
+    let Some(known) = known else {
+        return Err(match outcome {
+            Outcome::Refused => REFUSED,
+            Outcome::FromFuture => WRONG_CLOCK,
+            _ => UNREACHABLE,
+        });
+    };
+    if known.issued_at > now.saturating_add(MAX_FUTURE_SKEW_SECONDS) {
+        return Err(WRONG_CLOCK);
+    }
+    if now.saturating_sub(known.issued_at) > MAX_STATEMENT_AGE_SECONDS {
+        return Err(match outcome {
+            Outcome::Unreachable => UNREACHABLE,
+            Outcome::Refused => REFUSED,
+            _ => TOO_OLD,
+        });
+    }
+    let named = known
+        .latest_version
+        .as_deref()
+        .and_then(Version::parse_floor)
+        .ok_or(REFUSED)?;
+    let offered = Version::parse_floor(candidate).ok_or(NOT_A_RELEASE)?;
+    if offered < named {
+        return Err(NEWER_THAN_OFFERED);
+    }
+    Ok(())
+}
 
 pub fn problem_for(outcome: Outcome, standing: &Standing, now: u64) -> Option<&'static str> {
     if clock_looks_wrong(standing, now) {
@@ -282,6 +324,32 @@ pub(crate) async fn current(
     Some(checked)
 }
 
+pub(crate) async fn confirm_install(app: &tauri::AppHandle, candidate: &str) -> VaultResult<()> {
+    use tauri::Manager;
+
+    let (endpoint, key, key_id) = super::public_updates::freshness_trust().ok_or(CANNOT_CONFIRM)?;
+    let data_dir = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|_| CANNOT_CONFIRM.to_string())?;
+    let _one_check_at_a_time = CHECK_LOCK
+        .get_or_init(|| tauri::async_runtime::Mutex::new(()))
+        .lock()
+        .await;
+    let now = unix_now();
+    let fetched = super::sync_floor::fetch_manifest(endpoint)
+        .await
+        .map(|value| verify_statement(&value, key, key_id));
+    let stored = read_knowledge(&data_dir);
+    let (known, outcome) = learn(stored.clone(), fetched, now);
+    if known != stored {
+        if let Some(known) = known.as_ref() {
+            let _ = record_knowledge(&data_dir, known);
+        }
+    }
+    install_gate(known.as_ref(), outcome, candidate, now).map_err(str::to_string)
+}
+
 pub fn decide(
     stored: Option<Knowledge>,
     fetched: Option<Result<Statement, StatementError>>,
@@ -290,11 +358,14 @@ pub fn decide(
     now: u64,
 ) -> (Option<Knowledge>, CheckedFreshness) {
     let (known, outcome) = learn(stored, fetched, now);
+    let install_refusal = manifest_newest
+        .and_then(|candidate| install_gate(known.as_ref(), outcome, candidate, now).err());
     let standing = standing(known.as_ref(), installed, manifest_newest, now);
     let problem = problem_for(outcome, &standing, now);
     let checked = CheckedFreshness {
         reached: outcome == Outcome::Decisive,
         problem,
+        install_refusal,
         freshness: standing.into(),
     };
     (known, checked)
@@ -470,6 +541,136 @@ mod tests {
             issued_at,
             latest_version: Some(version.to_string()),
         }
+    }
+
+    #[test]
+    fn an_install_needs_a_statement_this_computer_has_learned() {
+        assert_eq!(
+            install_gate(None, Outcome::Unreachable, "0.7.0", NOW),
+            Err(UNREACHABLE)
+        );
+        assert_eq!(
+            install_gate(None, Outcome::Refused, "0.7.0", NOW),
+            Err(REFUSED)
+        );
+    }
+
+    #[test]
+    fn an_install_is_refused_when_the_newest_statement_is_too_old_or_from_the_future() {
+        let old = known("0.7.0", NOW - MAX_STATEMENT_AGE_SECONDS - 1);
+        assert_eq!(
+            install_gate(Some(&old), Outcome::TooOld, "0.7.0", NOW),
+            Err(TOO_OLD)
+        );
+        let edge = known("0.7.0", NOW - MAX_STATEMENT_AGE_SECONDS);
+        assert_eq!(
+            install_gate(Some(&edge), Outcome::Decisive, "0.7.0", NOW),
+            Ok(())
+        );
+        let ahead = known("0.7.0", NOW + MAX_FUTURE_SKEW_SECONDS + 1);
+        assert_eq!(
+            install_gate(Some(&ahead), Outcome::FromFuture, "0.7.0", NOW),
+            Err(WRONG_CLOCK)
+        );
+    }
+
+    #[test]
+    fn a_bad_or_older_fetch_cannot_make_a_stale_statement_count() {
+        let stale = Some(known("0.7.0", NOW - 40 * DAY));
+        for (fetched, reason) in [
+            (Some(Err(StatementError::Signature)), REFUSED),
+            (Some(Ok(statement("0.7.0", NOW - 50 * DAY))), TOO_OLD),
+            (None, UNREACHABLE),
+        ] {
+            let (kept, outcome) = learn(stale.clone(), fetched, NOW);
+            assert_eq!(
+                install_gate(kept.as_ref(), outcome, "0.7.0", NOW),
+                Err(reason)
+            );
+        }
+    }
+
+    #[test]
+    fn an_offered_update_older_than_the_named_version_is_a_replay() {
+        let current = known("0.7.1", NOW - DAY);
+        assert_eq!(
+            install_gate(Some(&current), Outcome::Decisive, "0.7.0", NOW),
+            Err(NEWER_THAN_OFFERED)
+        );
+        assert_eq!(
+            install_gate(Some(&current), Outcome::Decisive, "0.7.1", NOW),
+            Ok(())
+        );
+        assert_eq!(
+            install_gate(Some(&current), Outcome::Unreachable, "0.7.2", NOW),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_future_statement_with_nothing_stored_blames_the_clock() {
+        let (known, outcome) = learn(None, Some(Ok(statement("0.7.0", NOW + 2 * DAY))), NOW);
+        assert_eq!(
+            install_gate(known.as_ref(), outcome, "0.7.0", NOW),
+            Err(WRONG_CLOCK)
+        );
+    }
+
+    #[test]
+    fn a_prerelease_or_build_suffix_is_never_installed() {
+        let current = known("0.7.1", NOW - DAY);
+        for candidate in ["0.8.0-rc.1", "0.7.1-beta", "0.7.2+build.5"] {
+            assert_eq!(
+                install_gate(Some(&current), Outcome::Decisive, candidate, NOW),
+                Err(NOT_A_RELEASE),
+                "{candidate}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_check_reports_the_same_refusal_the_install_would_give() {
+        let stale = Some(known("0.7.1", NOW - 40 * DAY));
+        let (_, checked) = decide(stale.clone(), None, "0.7.0", Some("0.7.1"), NOW);
+        assert_eq!(checked.install_refusal, Some(UNREACHABLE));
+        let (_, old) = decide(
+            stale.clone(),
+            Some(Ok(statement("0.7.1", NOW - 50 * DAY))),
+            "0.7.0",
+            Some("0.7.1"),
+            NOW,
+        );
+        assert_eq!(old.install_refusal, Some(TOO_OLD));
+        let fresh = Some(known("0.7.1", NOW - DAY));
+        let (_, ready) = decide(fresh, None, "0.7.0", Some("0.7.1"), NOW);
+        assert_eq!(ready.install_refusal, None);
+        let (_, replay) = decide(
+            Some(known("0.7.2", NOW - DAY)),
+            None,
+            "0.7.0",
+            Some("0.7.1"),
+            NOW,
+        );
+        assert_eq!(replay.install_refusal, Some(NEWER_THAN_OFFERED));
+        let (_, nothing_offered) = decide(stale, None, "0.7.0", None, NOW);
+        assert_eq!(nothing_offered.install_refusal, None);
+    }
+
+    #[test]
+    fn an_unreadable_version_is_refused() {
+        let current = known("0.7.1", NOW - DAY);
+        assert_eq!(
+            install_gate(Some(&current), Outcome::Decisive, "seven", NOW),
+            Err(NOT_A_RELEASE)
+        );
+        let unnamed = Knowledge {
+            issued_at: NOW - DAY,
+            latest_version: None,
+        };
+        assert_eq!(
+            install_gate(Some(&unnamed), Outcome::Decisive, "0.7.1", NOW),
+            Err(REFUSED)
+        );
     }
 
     #[test]

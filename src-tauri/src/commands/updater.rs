@@ -9,7 +9,9 @@ use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::task::Poll;
-use tauri::{process::restart, AppHandle, Emitter, Manager};
+#[cfg(not(windows))]
+use tauri::{process::restart, Manager};
+use tauri::{AppHandle, Emitter};
 #[derive(Clone, serde::Serialize, ts_rs::TS)]
 #[ts(export, optional_fields)]
 #[serde(rename_all = "camelCase")]
@@ -240,8 +242,21 @@ fn combine_update_check(
     manifest: ManifestCheck,
     freshness: Option<crate::adapters::network::update_freshness::CheckedFreshness>,
 ) -> DesktopUpdateStatus {
+    let mut withheld = None;
     let (release, refusal) = match manifest {
-        ManifestCheck::Verified(release) => (Some(release), None),
+        ManifestCheck::Verified(release) => {
+            let gate = match freshness.as_ref() {
+                None => Some(crate::adapters::network::update_freshness::CANNOT_CONFIRM),
+                Some(checked) => checked.install_refusal,
+            };
+            match gate {
+                Some(refusal) => {
+                    withheld = Some(release.version);
+                    (None, Some(refusal.to_string()))
+                }
+                None => (Some(release), None),
+            }
+        }
         ManifestCheck::Refused(refusal) => (None, Some(refusal)),
         ManifestCheck::Skipped | ManifestCheck::NoUpdate | ManifestCheck::Unreachable(_) => {
             (None, None)
@@ -265,7 +280,7 @@ fn combine_update_check(
     let status = update_status(release);
     DesktopUpdateStatus {
         available: status.available,
-        version: status.version,
+        version: status.version.or(withheld),
         body: status.body,
         freshness: freshness.map(|checked| checked.freshness),
         reached,
@@ -277,6 +292,8 @@ fn combine_update_check(
 #[tauri::command]
 pub async fn download_and_install_desktop_update(app: AppHandle) -> VaultResult<()> {
     let verified = require_available_update(check(&app).await?)?;
+    crate::adapters::network::update_freshness::confirm_install(&app, &verified.update.version)
+        .await?;
     let progress_app = app.clone();
     let bytes = download_verified_artifact(&verified, move |downloaded_bytes, total_bytes| {
         let _ = progress_app.emit(
@@ -291,11 +308,59 @@ pub async fn download_and_install_desktop_update(app: AppHandle) -> VaultResult<
     // Nothing decrypted may stay alive while the updater replaces the executable.
     crate::desktop_shell::lock_vault_if_unlocked(&app);
     crate::browser_fill::cancel_pending_approvals(&app);
+    install_verified(app, verified, bytes).await
+}
+
+#[cfg(not(windows))]
+async fn install_verified(
+    app: AppHandle,
+    verified: VerifiedDesktopUpdate,
+    bytes: Vec<u8>,
+) -> VaultResult<()> {
     verified
         .update
         .install(&bytes)
         .map_err(|_| "Sesame could not install the verified update.".to_string())?;
     restart(&app.env());
+}
+
+#[cfg(windows)]
+const INSTALLER_HOLD: std::time::Duration = std::time::Duration::from_secs(60);
+
+#[cfg(windows)]
+async fn install_verified(
+    app: AppHandle,
+    verified: VerifiedDesktopUpdate,
+    bytes: Vec<u8>,
+) -> VaultResult<()> {
+    use crate::adapters::platform::update_install::{
+        installer_parameters, refusal_message, stage_installer,
+    };
+
+    verified
+        .update
+        .verify(&bytes)
+        .map_err(|_| "Sesame could not install the verified update.".to_string())?;
+    let artifact = crate::application::updater::ReceiptArtifact {
+        sha256: verified.artifact.sha256.clone(),
+        bytes: verified.artifact.bytes,
+    };
+    let arguments = std::env::args_os()
+        .skip(1)
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    let parameters = installer_parameters(&arguments);
+    let _held = tauri::async_runtime::spawn_blocking(move || {
+        let held = stage_installer(&std::env::temp_dir(), &bytes)?.hold(&artifact)?;
+        let started = held.launch(&parameters)?;
+        started.hand_off(INSTALLER_HOLD);
+        Ok::<_, crate::adapters::platform::update_install::InstallerRefusal>(held)
+    })
+    .await
+    .map_err(|_| "Sesame could not start the verified update.".to_string())?
+    .map_err(refusal_message)?;
+    app.cleanup_before_exit();
+    std::process::exit(0);
 }
 
 #[cfg(test)]
@@ -944,7 +1009,7 @@ mod check_tests {
         ManifestCheck, UpdateRelease, CANNOT_CHECK,
     };
     use crate::adapters::network::update_freshness::{
-        CheckedFreshness, Standing, REFUSED, UNREACHABLE,
+        CheckedFreshness, Standing, CANNOT_CONFIRM, REFUSED, TOO_OLD, UNREACHABLE,
     };
 
     fn checked(
@@ -956,6 +1021,7 @@ mod check_tests {
             freshness: standing.into(),
             reached,
             problem,
+            install_refusal: None,
         }
     }
 
@@ -1082,5 +1148,22 @@ mod check_tests {
         );
         assert!(status.available && status.reached && status.problem.is_none());
         assert_eq!(status.version.as_deref(), Some("0.7.1"));
+    }
+
+    #[test]
+    fn an_update_the_install_gate_would_refuse_is_not_offered_and_says_why() {
+        let stale = CheckedFreshness {
+            install_refusal: Some(TOO_OLD),
+            ..checked(current(), false, Some(TOO_OLD))
+        };
+        let status = combine_update_check(ManifestCheck::Verified(release("0.7.1")), Some(stale));
+        assert!(!status.available);
+        assert_eq!(status.version.as_deref(), Some("0.7.1"));
+        assert_eq!(status.problem.as_deref(), Some(TOO_OLD));
+
+        let unkeyed = combine_update_check(ManifestCheck::Verified(release("0.7.1")), None);
+        assert!(!unkeyed.available);
+        assert_eq!(unkeyed.version.as_deref(), Some("0.7.1"));
+        assert_eq!(unkeyed.problem.as_deref(), Some(CANNOT_CONFIRM));
     }
 }

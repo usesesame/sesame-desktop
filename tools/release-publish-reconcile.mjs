@@ -32,7 +32,6 @@ export function windowsLaneAssetPatterns(version) {
     /^latest\.json$/,
     /^SHA256SUMS$/,
     /^sigstore-evidence\.json$/,
-    /^verify-sesame-release\.ps1$/,
     new RegExp(`^sesame-${escaped}\\.cdx\\.json$`),
     new RegExp(`^sesame-${escaped}-windows-[^/]+\\.release\\.json(\\.sigstore\\.json)?$`),
     new RegExp(`^Sesame_${escaped}_[^/]+\\.exe$`),
