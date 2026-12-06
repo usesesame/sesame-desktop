@@ -495,7 +495,7 @@ fn a_refusal_names_the_untied_limit_only_for_an_account_report_over_it() {
     );
     assert!(SupportSendFailure::RefusedUntiedLimit { events: 640 }
         .to_string()
-        .contains("at most 500 events and this one holds 640"));
+        .contains("It has 640 events, and support takes at most 500"));
 }
 
 #[test]

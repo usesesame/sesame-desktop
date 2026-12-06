@@ -9,7 +9,7 @@ describe('web engine notice', () => {
   })
 
   it('points a system engine at an update or the AppImage', () => {
-    expect(webEngineMessage({ version: '2.52.6', floor: '2.54.3', current: false, bundled: false })).toBe("This device's WebKitGTK is 2.52.6. Sesame expects 2.54.3 or newer, because older versions have flaws that crafted content can use to run code. Update your system, or use the Sesame AppImage, which carries its own.")
+    expect(webEngineMessage({ version: '2.52.6', floor: '2.54.3', current: false, bundled: false })).toBe('WebKitGTK 2.52.6 is older than 2.54.3 and has known security flaws. Update your system, or use the Sesame AppImage, which has its own WebKitGTK.')
   })
 
   it('points a bundled engine at a Sesame update', () => {

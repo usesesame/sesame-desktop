@@ -22,7 +22,7 @@
 >
   <span class="confirm-icon"><Icon name="key" size={20} /></span>
   <h2 id="remove-pin-heading">Remove the PIN</h2>
-  <p id="remove-pin-description">Without Sync, Sesame gives the vault a new encryption key, so copies of the vault saved while the PIN was on no longer open what you save from now on. Windows Hello unlock turns off too, and Sesame tries to delete its backup copies in this vault folder and tells you if any remain. Your master password and recovery kit stay the same. If Sync is on, Sesame removes only the PIN and keeps the key and Windows Hello unlock, because your other devices use the key.</p>
+  <p id="remove-pin-description">Without Sync, Sesame gives the vault a new key and deletes its backups in this vault folder, so older copies can't open what you save later. Windows Hello turns off too. With Sync on, only the PIN is removed. Your master password and kit stay the same.</p>
   <form novalidate on:submit|preventDefault={() => { if (canRemove && !working) onConfirm() }}>
     <label>Master password<input id="remove-pin-password" name="remove-pin-password" type="password" bind:value={masterPassword} autocomplete="current-password" spellcheck="false" aria-invalid={Boolean(errorMessage)} aria-describedby={errorMessage ? 'remove-pin-error' : undefined} /></label>
     <label>Recovery kit<input name="remove-pin-recovery-kit" type="password" bind:value={recoveryKit} autocomplete="off" spellcheck="false" autocapitalize="characters" aria-invalid={Boolean(errorMessage)} aria-describedby={errorMessage ? 'remove-pin-error' : undefined} /></label>

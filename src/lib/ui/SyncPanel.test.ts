@@ -92,7 +92,7 @@ test('a device with older Sync keys is asked for the master password before the 
   render(SyncPanel)
   await fireEvent.click(await screen.findByRole('button', { name: 'Set Sync up again' }))
   expect(screen.getByRole('status').textContent).toBe('This device made its Sync keys with an older Sesame, and this version cannot use them.')
-  expect(screen.getByText(/This deletes the synced copy of your vault on the server/)).toBeTruthy()
+  expect(screen.getByText(/This deletes the synced copy on the server/)).toBeTruthy()
   expect(core.invoke.mock.calls.some((call) => call[0] === 'sync_reset_vault')).toBe(false)
   const confirm = screen.getByRole('button', { name: 'Delete the synced copy and start again' }) as HTMLButtonElement
   expect(confirm.disabled).toBe(true)

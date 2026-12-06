@@ -9,7 +9,7 @@ use sesame_sync::wire::{
     SERVER_IDENTITY, SERVER_OUTDATED_CUSTOM, SERVER_OUTDATED_HOSTED,
 };
 
-pub const NEWER_VAULT: &str = "This device cannot read the vault another device saved. It may have been saved with a newer version of Sesame, so update Sesame on this device, then choose Sync now. Your vault on this device was not changed.";
+pub const NEWER_VAULT: &str = "This device can't read the vault another device saved. It may have been saved with a newer version of Sesame, so update Sesame here, then choose Sync now. Your vault on this device was not changed.";
 pub const LOCAL_TROUBLE: &str = "Sesame could not finish syncing on this device.";
 pub const LOCKED: &str = "Unlock Sesame before syncing.";
 pub const NOT_APPROVED: &str = "This device is not approved to sync.";

@@ -9,7 +9,7 @@ import type { SentReport } from './generated/SentReport'
 export type { DiagnosticsReportView, ReportLinkage, SentReport }
 
 const REPORT_CONTENTS =
-  'It lists the diagnostic events of the last 30 days, each with its time to the minute, area, code, level and a session label, and a crash number for a crash. It also names the Sesame version, the platform and the Sync state. The times show when Sesame was used, for example when it filled or saved a login. It never holds vault contents, passwords, item names, website, server or email addresses, file paths or error text.'
+  'It lists the diagnostic events of the last 30 days, each with its time to the minute, area, code, level and session label, and a crash number for a crash, plus the Sesame version, platform and Sync state. The times show when you used Sesame. It never holds vault contents, passwords, item names, addresses, file paths or error text.'
 
 export function reportHolds(linkage: ReportLinkage): string {
   const opening = linkage === 'account'

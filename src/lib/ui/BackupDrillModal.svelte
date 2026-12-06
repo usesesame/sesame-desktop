@@ -24,7 +24,7 @@
   $: formatCopy = selection ? describeBackupCompatibility(selection.compatibility, selection.formatVersion) : null
   $: verifiedCopy = verification ? describeBackupCompatibility(verification.compatibility, verification.formatVersion) : null
   $: restoreNote = verification?.compatibility === 'upgrade'
-    ? 'Restoring upgrades a copy to the current format and leaves the selected backup unchanged. Sesame first keeps a safety copy of the vault currently open, then locks so you can open the restored vault yourself.'
+    ? "For a complete drill, restore this verified copy. Restoring upgrades a copy and leaves your backup unchanged. Sesame keeps a safety copy of the open vault first, then locks so you can open the restored one."
     : 'For a complete drill, restore this verified copy. Sesame first keeps a safety copy of the vault currently open, then locks so you can open the restored vault yourself.'
 
   function focusInitial() {

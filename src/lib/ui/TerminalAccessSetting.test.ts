@@ -220,5 +220,5 @@ test('the countdown follows elapsed time, not the wall clock', async () => {
 test('says that an allowed terminal skips the question only when nothing more is needed', async () => {
   renderSetting()
   await vi.advanceTimersByTimeAsync(0)
-  expect(screen.getByText(/A terminal you allowed is answered without asking, unless the request needs your master password or a choice between items\./)).toBeTruthy()
+  expect(screen.getByText(/Terminals you allowed skip the question unless the master password or a choice is needed\./)).toBeTruthy()
 })

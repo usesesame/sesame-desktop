@@ -49,7 +49,7 @@ impl std::fmt::Display for SupportSendFailure {
             Self::ConnectionUnreadable => write!(formatter, "Sesame could not read this desktop's account connection, so it sent nothing. You can still save the report to a file."),
             Self::Refused => write!(formatter, "Sesame support refused this report, so it was not stored. You can still save it to a file."),
             Self::Suspended => write!(formatter, "Your Sesame account is suspended, so Sesame support did not take this report. You can still save it to a file."),
-            Self::RefusedUntiedLimit { events } => write!(formatter, "Sesame support refused this report, so it was not stored. A report that is not tied to an account can hold at most {MAX_UNTIED_REPORT_EVENTS} events and this one holds {events}, so Sesame support may no longer know this desktop's account link. You can still save it to a file."),
+            Self::RefusedUntiedLimit { events } => write!(formatter, "Sesame support refused this report. It has {events} events, and support takes at most {MAX_UNTIED_REPORT_EVENTS} from a desktop it can't match to an account. You can still save it to a file."),
             Self::RateLimited { retry_after_secs: Some(seconds) } => write!(formatter, "Sesame support has had too many reports from this connection or this account. Wait {}, then try again.", wait_words(*seconds)),
             Self::RateLimited { retry_after_secs: None } => write!(formatter, "Sesame support has had too many reports from this connection or this account. Wait a while, then try again."),
             Self::ServerProblem => write!(formatter, "Sesame support has a problem right now and did not store this report. Try again later, or save it to a file."),

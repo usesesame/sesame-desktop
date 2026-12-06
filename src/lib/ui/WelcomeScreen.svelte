@@ -31,7 +31,7 @@
     <button type="button" class="start-button" on:click={onStart}>Start setup</button>
     <button type="button" class="restore-button" on:click={onRestoreBackup}>Restore from a backup</button>
     {#if errorMessage}<p class="form-error" role="alert">{errorMessage}</p>{/if}
-    <p class="tiny-note">Already use Sesame on another device? Set up here first, then join your synced vault in Settings, under Sync. Joining replaces the vault you create here with your synced vault and gives you a new recovery kit, and your master password stays the same.</p>
+    <p class="tiny-note">Already use Sesame? Set up here, then join your synced vault in Settings, under Sync. Your synced vault replaces this one, and you get a new recovery kit.</p>
     <p class="tiny-note">Already have an encrypted Sesame backup? Restoring it brings back the vault it was taken from. Otherwise your vault, master password, and recovery kit stay on this computer.</p>
   </section>
 </main>

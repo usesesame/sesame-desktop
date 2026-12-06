@@ -7,7 +7,7 @@ import { syncController } from '../sync'
 const core = vi.hoisted(() => ({ invoke: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => core)
 
-const TURNED_OFF = 'Sesame Sync is turned off on this server, so this device cannot sync. Your vault on this device still works. If you run the server, turn Sync on in the server console. Otherwise ask whoever runs it to turn Sync on.'
+const TURNED_OFF = 'Sync is off on this server. Your vault here still works. Turn Sync on in the server console, or ask whoever runs the server.'
 const REACH = 'Sesame could not reach the Sync server. Check this computer\'s connection, and if you run the server, check that it is running.'
 
 const status = {
@@ -64,12 +64,12 @@ test('a refresh that brings a new answer replaces the older retry line and the A
   await waitFor(() => expect(panelText()).toContain('attempt 1'))
   answer({ sync_status: new Error(TURNED_OFF), sync_coordinator_status: retrying })
   await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
-  await waitFor(() => expect(panelText()).toContain('Sesame Sync is turned off on this server'))
+  await waitFor(() => expect(panelText()).toContain('Sync is off on this server'))
   expect(panelText()).not.toContain('attempt 1')
   expect(panelText()).not.toContain(REACH)
   expect(screen.queryByText('Active')).toBeNull()
   expect(screen.getByText('Needs attention')).toBeTruthy()
-  expect(count(panelText(), 'Sesame Sync is turned off on this server')).toBe(1)
+  expect(count(panelText(), 'Sync is off on this server')).toBe(1)
 })
 
 test('the turned-off message shows once and names the action the tab offers', async () => {
@@ -79,7 +79,7 @@ test('the turned-off message shows once and names the action the tab offers', as
   answer({ sync_status: new Error(TURNED_OFF), sync_coordinator_status: turnedOff, sync_now: turnedOff })
   await syncController.syncNow()
   await waitFor(() => expect(screen.getByText('Needs attention')).toBeTruthy())
-  expect(count(panelText(), 'Sesame Sync is turned off on this server')).toBe(1)
+  expect(count(panelText(), 'Sync is off on this server')).toBe(1)
   expect(panelText()).toContain('After Sync is on, choose Sync now.')
   expect(panelText()).not.toContain('Check again')
   expect(screen.getByRole('button', { name: 'Sync now' })).toBeTruthy()

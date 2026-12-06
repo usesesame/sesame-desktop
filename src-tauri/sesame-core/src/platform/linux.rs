@@ -19,7 +19,7 @@ const WALLET_DAEMONS: [(&str, &[&str]); 2] = [
 ];
 const DEVICE_KEY_HEADER: &[u8] = b"sesame:linux-device-key:v1\0";
 const DEVICE_KEY_AAD: &[u8] = b"sesame:linux-device-protection:v1";
-const DEVICE_KEY_CHANGED: &str = "The Sesame device key in your system wallet has changed since this was saved. This happens when the wallet is reset or a different wallet app is running. Unlock with your master password or recovery kit, then set your PIN again in Settings.";
+const DEVICE_KEY_CHANGED: &str = "The Sesame key in your system wallet changed, usually after a wallet reset. Unlock with your master password or recovery kit, then set your PIN again in Settings.";
 
 const SECRET_TOOL_STDOUT_LIMIT: usize = 4096;
 const SECRET_SERVICE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
