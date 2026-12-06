@@ -942,9 +942,11 @@ const withoutEnv = (words) => words.slice(words.findIndex((word) => !/^[A-Za-z_]
 function npmScript(command) {
   const words = withoutEnv(command)
   if (words[0] !== 'npm') return null
-  const [verb, ...rest] = words.slice(1).filter((word) => !word.startsWith('-'))
-  if (verb === 'test' || verb === 'start') return verb
-  return /^run(?:-script)?$/.test(verb ?? '') ? rest[0] ?? null : null
+  const separator = words.indexOf('--')
+  const forwarded = separator < 0 ? [] : words.slice(separator + 1)
+  const [verb, ...rest] = (separator < 0 ? words : words.slice(0, separator)).slice(1).filter((word) => !word.startsWith('-'))
+  if (verb === 'test' || verb === 'start') return { name: verb, forwarded }
+  return /^run(?:-script)?$/.test(verb ?? '') && rest[0] ? { name: rest[0], forwarded } : null
 }
 
 function buildWords(command) {
@@ -958,12 +960,15 @@ function buildWords(command) {
   return at >= 0 && rest[at] === 'build' ? ['npx', 'tauri', 'build', ...rest.slice(at + 1)] : null
 }
 
-function scriptBuilds(name, scripts, seen = new Set()) {
+const shellQuote = (word) => `'${word.replace(/'/g, `'\\''`)}'`
+
+function scriptBuilds({ name, forwarded }, scripts, seen = new Set()) {
   if (seen.has(name) || typeof scripts[name] !== 'string') return []
   seen.add(name)
-  const builds = []
+  const builds = [...scriptBuilds({ name: `pre${name}`, forwarded: [] }, scripts, seen)]
+  const text = [scripts[name], ...forwarded.map(shellQuote)].join(' ')
   let read = 0
-  for (const words of shellCommands(scripts[name]).map((command) => shellWords(command))) {
+  for (const words of shellCommands(text).map((command) => shellWords(command))) {
     const build = buildWords(words)
     if (build) {
       builds.push(build)
@@ -972,7 +977,8 @@ function scriptBuilds(name, scripts, seen = new Set()) {
       builds.push(...scriptBuilds(npmScript(words), scripts, seen))
     }
   }
-  if (read !== mentionCount(scripts[name])) throw new Error(`the scan cannot read the tauri build in the package script ${name}`)
+  if (read !== mentionCount(text)) throw new Error(`the scan cannot read the tauri build in the package script ${name}`)
+  builds.push(...scriptBuilds({ name: `post${name}`, forwarded: [] }, scripts, seen))
   return builds
 }
 
@@ -1172,6 +1178,14 @@ test('the workflow scan reads every job and shell or refuses the file', () => {
   }
   assert.equal(unlocked(job('      - run: >\n          npx tauri\n          build --no-bundle\n')), true)
   assert.equal(unlocked(job('      - run: npx tauri\n          build --no-bundle\n')), true)
+  const lifecycle = { prebundle: 'tauri build --no-bundle', bundle: 'node stage.mjs', postbundle: 'tauri build --bundles deb -- --locked' }
+  assert.equal(workflowBuilds(job('      - run: npm run bundle\n'), lifecycle).builds.length, 2)
+  assert.equal(workflowBuilds(job('      - run: npm run bundle\n'), lifecycle).builds.some(({ invocation }) => !lockedBuild(invocation)), true)
+  assert.equal(workflowBuilds(job('      - run: npm run bundle\n'), { postbundle: 'tauri build --no-bundle', bundle: 'node stage.mjs' }).builds.some(({ invocation }) => !lockedBuild(invocation)), true)
+  const forwarding = { bundle: 'tauri build --no-bundle --' }
+  assert.equal(workflowBuilds(job('      - run: npm run bundle -- --locked\n'), forwarding).builds.every(({ invocation }) => lockedBuild(invocation)), true)
+  assert.equal(workflowBuilds(job('      - run: npm run bundle\n'), forwarding).builds.some(({ invocation }) => !lockedBuild(invocation)), true)
+  assert.equal(workflowBuilds(job("      - run: npm run bundle -- '--locked; echo'\n"), forwarding).builds.some(({ invocation }) => !lockedBuild(invocation)), true)
   for (const call of ['CI=1 npm run bundle', 'npm run -s bundle', 'npm run --silent bundle', 'npm --silent run bundle', 'npm run-script bundle', 'npm test']) {
     const withTest = { ...scripts, test: 'npm run bundle' }
     assert.equal(workflowBuilds(job(`      - run: ${call}\n`), withTest).builds.some(({ invocation }) => !lockedBuild(invocation)), true, call)
