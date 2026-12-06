@@ -1,15 +1,14 @@
 import assert from 'node:assert/strict'
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { spawnSync } from 'node:child_process'
 
 import { checkedUpstream, collectSbomAdvisories } from './audit-sbom.mjs'
 import { advisoryLinks, compareVersions, findMissingFixes, fixedVersions, shippedVersion } from './check-webkitgtk-advisories.mjs'
 import { buildInventory, readBuildId } from './create-appimage-sbom.mjs'
 import { isLinkedFile, linkCheckFailure, missingLibraries, ownerLookupFailure, parseOwners, planInstall } from './install-webkit-runtime.mjs'
-import { runtimeCached } from './wait-for-webkit-runtime.mjs'
+import { runtimeCached, waitForRuntime } from './wait-for-webkit-runtime.mjs'
 import { archiveProblems, linkEscapes, publishedRelease, RUNTIME_SIGNER, runtimeAssets } from './fetch-webkit-runtime.mjs'
 import { selectPreviousLinuxRelease } from './previous-linux-release.mjs'
 
@@ -235,26 +234,39 @@ test('the wait ends only on the exact runtime key in a cache this run can restor
   assert.equal(runtimeCached([{ key, ref: 'refs/heads/main' }], key, refs), true)
 })
 
-function waitWithoutRuntime(event) {
-  const bin = mkdtempSync(join(tmpdir(), 'sesame-fake-gh-'))
-  try {
-    writeFileSync(join(bin, 'gh'), '#!/bin/sh\ncase "$*" in *releases/tags*) echo "gh: Not Found (HTTP 404)" >&2; exit 1;; esac\nexit 0\n')
-    chmodSync(join(bin, 'gh'), 0o755)
-    return spawnSync(process.execPath, ['tools/wait-for-webkit-runtime.mjs', 'webkit-runtime-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'], {
-      encoding: 'utf8',
-      timeout: 15_000,
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_REPOSITORY: 'example/desktop', GITHUB_EVENT_NAME: event, GITHUB_REF: 'refs/heads/gh-readonly-queue/main/pr-7-aaaa', SESAME_WEBKIT_WAIT_MINUTES: '30' },
-    })
-  } finally {
-    rmSync(bin, { recursive: true, force: true })
-  }
+const unpublishedWait = (event, extra = {}) => {
+  const calls = { sleeps: 0, cacheLookups: 0 }
+  const run = waitForRuntime({
+    key: 'webkit-runtime-aaaa',
+    event,
+    ref: 'refs/pull/7/merge',
+    deadline: Date.now() + 30 * 60_000,
+    isPublished: async () => false,
+    cachedRuntimes: async () => { calls.cacheLookups += 1; return [] },
+    sleep: async () => { calls.sleeps += 1; if (calls.sleeps > 2) throw new Error('kept waiting') },
+    log: () => {},
+    ...extra,
+  })
+  return { run, calls }
 }
 
-test('a merge queue run stops at once when the runtime is not published', () => {
-  const result = waitWithoutRuntime('merge_group')
-  assert.equal(result.signal, null, 'the wait must not sleep through a merge queue run')
-  assert.equal(result.status, 1)
-  assert.match(result.stderr, /merge queue uses only a published WebKitGTK runtime, and webkit-runtime-a{64} is not published/)
+test('a merge queue run stops at once when the runtime is not published', async () => {
+  const { run, calls } = unpublishedWait('merge_group')
+  await assert.rejects(run, /merge queue uses only a published WebKitGTK runtime, and webkit-runtime-aaaa is not published/)
+  assert.deepEqual(calls, { sleeps: 0, cacheLookups: 0 })
+})
+
+test('a pull request run still waits for its own cached build, and a merge queue run never reads one', async () => {
+  const pull = unpublishedWait('pull_request')
+  await assert.rejects(pull.run, /kept waiting/)
+  assert.equal(pull.calls.cacheLookups, 3)
+  const cached = unpublishedWait('pull_request', { cachedRuntimes: async () => [{ key: 'webkit-runtime-aaaa', ref: 'refs/pull/7/merge' }] })
+  await cached.run
+  const queue = unpublishedWait('merge_group', { cachedRuntimes: async () => [{ key: 'webkit-runtime-aaaa', ref: 'refs/pull/7/merge' }] })
+  await assert.rejects(queue.run, /merge queue uses only a published/)
+  const published = unpublishedWait('merge_group', { isPublished: async () => true })
+  await published.run
+  assert.equal(published.calls.sleeps, 0)
 })
 
 test('the merge queue and pull requests run CI, and the release workflows do not', () => {
