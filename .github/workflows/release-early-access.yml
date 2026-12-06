@@ -227,6 +227,9 @@ jobs:
             throw "SESAME_UPDATE_FRESHNESS_KEY_ID is not a valid key id."
           }
 
+      - name: Refuse a build environment that weakens update transport
+        run: node tools/refuse-insecure-update-build.mjs
+
       - name: Build the immutable unsigned Windows installer
         shell: pwsh
         env:
@@ -238,7 +241,7 @@ jobs:
         run: |
           $config = Join-Path $env:RUNNER_TEMP 'unsigned-windows-updater-off.json'
           Set-Content -LiteralPath $config -Value '{"bundle":{"createUpdaterArtifacts":false}}' -Encoding ascii -NoNewline
-          npx tauri build --bundles nsis --config $config
+          npx tauri build --bundles nsis --config $config -- --locked
 
       - name: Record the installer digest for the signing job
         id: installer
@@ -339,7 +342,6 @@ jobs:
           $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
           $sbom = "release-input/release-evidence/sesame-$version.cdx.json"
           $manifest = (node tools/prepare-release-evidence.mjs $installer $signature $sbom release-handoff).Trim()
-          Copy-Item -LiteralPath tools/verify-sesame-release.ps1 -Destination release-handoff/verify-sesame-release.ps1
           "manifest=$manifest" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - name: Install the pinned Sigstore client
@@ -556,29 +558,13 @@ jobs:
             echo "Every file here was built in public CI from tag $GITHUB_REF_NAME and signed"
             echo "keylessly with Sigstore, binding it to this repository and that commit."
             echo
-            echo "Verify it before running. The script needs every file on this release, so"
-            echo "fetch the whole set into an empty folder rather than picking files by hand:"
+            echo "Verify it before running. Take the verification script and the expected"
+            echo "signer from https://usesesame.app/releases#check-a-download and not from"
+            echo "this page, because anyone who could change this page could change them too."
+            echo "The script needs every file on this release, so fetch the whole set into an"
+            echo "empty folder and run it there as the site shows:"
             echo
-            echo "    gh release create --help >NUL 2>&1 || winget install GitHub.cli"
             echo "    gh release download $GITHUB_REF_NAME --repo $GITHUB_REPOSITORY"
-            echo "    winget install sigstore.cosign"
-            echo
-            echo "Cosign ships as cosign-windows-amd64.exe and may not land on PATH. The script"
-            echo "looks for a command named cosign, so if it cannot find one, put a copy beside"
-            echo "the installer and add it for this window only:"
-            echo
-            echo '    curl.exe -L -o cosign.exe https://github.com/sigstore/cosign/releases/latest/download/cosign-windows-amd64.exe'
-            echo '    $env:Path = "$PWD;$env:Path"'
-            echo
-            echo "Then, in that folder:"
-            echo
-            echo '    Unblock-File .\verify-sesame-release.ps1'
-            echo '    .\verify-sesame-release.ps1 -Installer .\'"$installer"' -EvidenceDirectory .'
-            echo
-            echo "Both parameters are required. A pass ends with the workflow-verified line."
-            echo "Without Cosign the script stops rather than skipping the publisher check; add"
-            echo "-HashOnly to check the hash alone, which proves the file is intact but not"
-            echo "who published it."
             echo
             echo "SHA-256 of $installer"
             echo "    $sha256"

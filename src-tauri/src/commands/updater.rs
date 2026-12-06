@@ -9,7 +9,9 @@ use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::task::Poll;
-use tauri::{process::restart, AppHandle, Emitter, Manager};
+#[cfg(not(windows))]
+use tauri::{process::restart, Manager};
+use tauri::{AppHandle, Emitter};
 #[derive(Clone, serde::Serialize, ts_rs::TS)]
 #[ts(export, optional_fields)]
 #[serde(rename_all = "camelCase")]
@@ -291,11 +293,61 @@ pub async fn download_and_install_desktop_update(app: AppHandle) -> VaultResult<
     // Nothing decrypted may stay alive while the updater replaces the executable.
     crate::desktop_shell::lock_vault_if_unlocked(&app);
     crate::browser_fill::cancel_pending_approvals(&app);
+    install_verified(app, verified, bytes).await
+}
+
+#[cfg(not(windows))]
+async fn install_verified(
+    app: AppHandle,
+    verified: VerifiedDesktopUpdate,
+    bytes: Vec<u8>,
+) -> VaultResult<()> {
     verified
         .update
         .install(&bytes)
         .map_err(|_| "Sesame could not install the verified update.".to_string())?;
     restart(&app.env());
+}
+
+#[cfg(windows)]
+const INSTALLER_HOLD: std::time::Duration = std::time::Duration::from_secs(60);
+
+#[cfg(windows)]
+async fn install_verified(
+    app: AppHandle,
+    verified: VerifiedDesktopUpdate,
+    bytes: Vec<u8>,
+) -> VaultResult<()> {
+    use crate::adapters::platform::update_install::{
+        handoff_result, installer_parameters, refusal_message, stage_installer,
+    };
+
+    verified
+        .update
+        .verify(&bytes)
+        .map_err(|_| "Sesame could not install the verified update.".to_string())?;
+    let artifact = crate::application::updater::ReceiptArtifact {
+        sha256: verified.artifact.sha256.clone(),
+        bytes: verified.artifact.bytes,
+    };
+    let arguments = std::env::args_os()
+        .skip(1)
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    let parameters = installer_parameters(&arguments);
+    let _held = tauri::async_runtime::spawn_blocking(move || {
+        let held = stage_installer(&std::env::temp_dir(), &bytes)?.hold(&artifact)?;
+        let started = held.launch(&parameters)?;
+        handoff_result(started.hand_off(INSTALLER_HOLD))?;
+        Ok::<_, crate::adapters::platform::update_install::InstallerRefusal>(held)
+    })
+    .await
+    .map_err(|_| "Sesame could not start the verified update.".to_string())?
+    .map_err(refusal_message)?;
+    crate::desktop_shell::lock_vault_if_unlocked(&app);
+    crate::browser_fill::cancel_pending_approvals(&app);
+    app.cleanup_before_exit();
+    std::process::exit(0);
 }
 
 #[cfg(test)]
