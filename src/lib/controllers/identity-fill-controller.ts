@@ -6,6 +6,7 @@ import {
   subscribeBrowserIdentityFill,
 } from '../vault'
 import { approvalLoop } from './approval-loop'
+import { keepsWaiting } from './approval-answer'
 import type { FeedbackController } from './feedback-controller'
 import type { ModalController } from './modal-controller'
 
@@ -39,13 +40,15 @@ export function createIdentityFillController({ stores, feedback, onVaultLocked: 
     const request = current.request
     if (!request || current.working) return
     browserIdentityFill.patch({ working: true })
+    let waiting = false
     try {
-      await resolveBrowserIdentityFillRequest(request.approvalId, identityId)
-      if (identityId) feedback.showNotice('Identity approved', `Filled fields on ${request.hostname}.`)
+      const answer = await resolveBrowserIdentityFillRequest(request.approvalId, identityId)
+      waiting = keepsWaiting(feedback, answer, identityId !== null)
+      if (answer === 'sent') feedback.showNotice('Identity approved', `Filled fields on ${request.hostname}.`)
     } catch (error) {
       if (identityId) feedback.setError(error)
     } finally {
-      if (browserIdentityFill.value().request?.approvalId === request.approvalId) browserIdentityFill.patch({ request: null, selectedId: '' })
+      if (!waiting && browserIdentityFill.value().request?.approvalId === request.approvalId) browserIdentityFill.patch({ request: null, selectedId: '' })
       browserIdentityFill.patch({ working: false })
     }
   }

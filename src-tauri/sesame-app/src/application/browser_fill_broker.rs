@@ -88,6 +88,7 @@ impl FocusDelay {
 
 pub const APPROVAL_BUSY: &str = "approvalBusy";
 pub const APPROVAL_NOT_CONFIRMED: &str = "approvalNotConfirmed";
+pub const NATIVE_PROMPTS_PER_APPROVAL: u8 = 3;
 const PROMPT_TEXT_LIMIT: usize = 120;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,9 +140,14 @@ pub struct NativeConfirmation<'a> {
     state: &'a BrowserFillState,
     approval_id: String,
     choice: ConfirmedChoice,
+    last_prompt: bool,
 }
 
 impl NativeConfirmation<'_> {
+    pub fn is_last_prompt(&self) -> bool {
+        self.last_prompt
+    }
+
     pub fn confirm(self) -> bool {
         let Ok(mut inner) = self.state.inner.lock() else {
             return false;
@@ -475,6 +481,7 @@ struct PendingApproval {
     request_event: Option<ApprovalEvent>,
     deadline: Instant,
     sender: SyncSender<ApprovalDecision>,
+    native_prompts: u8,
     _slot: SlotClaim,
 }
 
@@ -718,6 +725,7 @@ impl BrowserFillState {
             request_event: None,
             deadline,
             sender,
+            native_prompts: 0,
             _slot: claim,
         });
         Ok((approval_id, deadline, receiver))
@@ -920,7 +928,10 @@ impl BrowserFillState {
         let selected = selected.as_deref();
         let mut inner = self.inner.lock().map_err(|_| "approvalUnavailable")?;
         let pending = inner.pending.as_ref().ok_or("approvalExpired")?;
-        if pending.approval_id != approval_id || pending.deadline <= Instant::now() {
+        if pending.approval_id != approval_id
+            || pending.deadline <= Instant::now()
+            || pending.native_prompts >= NATIVE_PROMPTS_PER_APPROVAL
+        {
             return Err("approvalExpired");
         }
         if !inner.focus.is_ready() {
@@ -944,6 +955,9 @@ impl BrowserFillState {
         let prompt =
             NativePrompt::for_request_with_username(event, selected, choice.create_username())
                 .ok_or("selectionNotOffered")?;
+        let pending = inner.pending.as_mut().ok_or("approvalExpired")?;
+        pending.native_prompts += 1;
+        let last_prompt = pending.native_prompts >= NATIVE_PROMPTS_PER_APPROVAL;
         inner.confirming = Some(approval_id.to_string());
         inner.confirmed = None;
         Ok((
@@ -951,9 +965,18 @@ impl BrowserFillState {
                 state: self,
                 approval_id: approval_id.to_string(),
                 choice,
+                last_prompt,
             },
             prompt,
         ))
+    }
+
+    pub fn is_open(&self, approval_id: &str) -> bool {
+        self.inner.lock().is_ok_and(|inner| {
+            inner.pending.as_ref().is_some_and(|pending| {
+                pending.approval_id == approval_id && pending.deadline > Instant::now()
+            })
+        })
     }
 
     pub fn is_waiting_for_confirmation(&self, approval_id: &str) -> bool {

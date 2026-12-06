@@ -104,6 +104,8 @@ pub(super) struct FakeEffects<'a> {
     copy_probe: Option<&'a VaultState>,
     sync: Option<(PathBuf, Coordinator)>,
     native_answer: bool,
+    native_queue: Mutex<std::collections::VecDeque<bool>>,
+    during_native: Option<&'a (dyn Fn() + Sync)>,
     native_prompts: Mutex<Vec<crate::application::browser_fill_broker::NativePrompt>>,
     calls: Mutex<Vec<Effect>>,
 }
@@ -123,6 +125,8 @@ impl<'a> FakeEffects<'a> {
             copy_probe: None,
             sync: None,
             native_answer: true,
+            native_queue: Mutex::new(std::collections::VecDeque::new()),
+            during_native: None,
             native_prompts: Mutex::new(Vec::new()),
             calls: Mutex::new(Vec::new()),
         }
@@ -131,6 +135,21 @@ impl<'a> FakeEffects<'a> {
     pub(super) fn refusing_natively(path: PathBuf) -> Self {
         Self {
             native_answer: false,
+            ..Self::new(path)
+        }
+    }
+
+    pub(super) fn acting_during_native(path: PathBuf, action: &'a (dyn Fn() + Sync)) -> Self {
+        Self {
+            native_answer: false,
+            during_native: Some(action),
+            ..Self::new(path)
+        }
+    }
+
+    pub(super) fn answering_natively(path: PathBuf, answers: &[bool]) -> Self {
+        Self {
+            native_queue: Mutex::new(answers.iter().copied().collect()),
             ..Self::new(path)
         }
     }
@@ -409,7 +428,14 @@ impl DesktopEffects for FakeEffects<'_> {
             .lock()
             .expect("native prompts")
             .push(prompt.clone());
-        self.native_answer
+        if let Some(action) = self.during_native {
+            action();
+        }
+        self.native_queue
+            .lock()
+            .expect("native answers")
+            .pop_front()
+            .unwrap_or(self.native_answer)
     }
 
     fn emit_browser_approval_cancelled(
