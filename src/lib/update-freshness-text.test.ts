@@ -78,6 +78,20 @@ describe('the update summary', () => {
     expect(summary.detail).toMatch(/^The update receipt did not verify\. /)
   })
 
+  it('names a signed update the install check refused and offers the releases page, not an install', () => {
+    const status: DesktopUpdateStatus = { available: false, reached: true, supported: true, version: '0.7.1', problem: 'The update information Sesame received is more than 30 days old.', freshness: { state: 'unconfirmed', at } }
+    const summary = summarizeUpdates({ ...base, selfUpdates: true, status })
+    expect(summary).toMatchObject({ title: 'Sesame 0.7.1 is available', footer: 'Update available', attention: true, canInstall: false, releasesLink: true })
+    expect(summary.detail).toContain('more than 30 days old')
+    expect(summary.unlockLine).toBe('Sesame 0.7.1 is available on the releases page.')
+  })
+
+  it('names the version from a build that cannot confirm updates', () => {
+    const status: DesktopUpdateStatus = { available: false, reached: true, supported: false, version: '0.7.1', problem: "This build can't verify updates. Download the new version from the website." }
+    const summary = summarizeUpdates({ ...base, selfUpdates: true, status })
+    expect(summary).toMatchObject({ title: 'Sesame 0.7.1 is available', canInstall: false, releasesLink: true })
+  })
+
   it('shows nothing tried before the first check returns', () => {
     const summary = summarizeUpdates({ ...base, selfUpdates: false, status: null })
     expect(summary.footer).toBe('')

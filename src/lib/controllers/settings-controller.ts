@@ -267,7 +267,7 @@ export function createSettingsController({ stores, feedback, modal, presence, on
       if (updateStatus.reached) state.patch({ updateReachedAt: Date.now() })
       if (!userInitiated) return
       if (updateStatus.problem || !updateStatus.reached) feedback.setErrorMessage(updateStatus.problem ?? 'Sesame could not reach the update information.')
-      else if (!updateStatus.available && updateStatus.freshness?.state === 'confirmed') feedback.showNotice('No update available', 'You are running the latest version of Sesame.')
+      else if (!updateStatus.available && !updateStatus.version && updateStatus.freshness?.state === 'confirmed') feedback.showNotice('No update available', 'You are running the latest version of Sesame.')
     }
     catch (error) { if (userInitiated) feedback.setError(error) }
   }
