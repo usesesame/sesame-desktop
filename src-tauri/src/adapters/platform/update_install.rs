@@ -81,6 +81,33 @@ pub(crate) fn refusal_message(refusal: InstallerRefusal) -> String {
     .to_string()
 }
 
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InstallerState {
+    Starting,
+    Ready,
+    Exited(Option<u32>),
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn wait_for_handoff(
+    limit: std::time::Duration,
+    step: std::time::Duration,
+    mut poll: impl FnMut(std::time::Duration) -> InstallerState,
+) -> InstallerState {
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return InstallerState::Starting;
+        }
+        let state = poll(step.min(left));
+        if state != InstallerState::Starting {
+            return state;
+        }
+    }
+}
+
 #[cfg(windows)]
 pub(crate) use held::stage_installer;
 
@@ -96,7 +123,7 @@ mod held {
 
     use rand::Rng;
     use windows_sys::Win32::Foundation::{
-        CloseHandle, GetLastError, ERROR_SHARING_VIOLATION, HANDLE, WAIT_OBJECT_0,
+        CloseHandle, GetLastError, ERROR_SHARING_VIOLATION, HANDLE, WAIT_FAILED, WAIT_OBJECT_0,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -106,9 +133,11 @@ mod held {
     use windows_sys::Win32::UI::Shell::{
         ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
     };
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WaitForInputIdle, SW_SHOW};
 
-    use super::{launch_refusal, matches_receipt, InstallerRefusal};
+    use super::{
+        launch_refusal, matches_receipt, wait_for_handoff, InstallerRefusal, InstallerState,
+    };
     use crate::application::updater::ReceiptArtifact;
 
     pub(crate) struct StagedInstaller {
@@ -303,6 +332,31 @@ mod held {
     }
 
     impl StartedInstaller {
+        pub(crate) fn hand_off(&self, limit: Duration) -> InstallerState {
+            if self.process.is_null() {
+                return InstallerState::Exited(None);
+            }
+            wait_for_handoff(limit, Duration::from_millis(100), |step| self.poll(step))
+        }
+
+        fn poll(&self, step: Duration) -> InstallerState {
+            if unsafe { WaitForSingleObject(self.process, 0) } == WAIT_OBJECT_0 {
+                let mut code = 0_u32;
+                let exited = unsafe { GetExitCodeProcess(self.process, &mut code) } != 0;
+                return InstallerState::Exited(exited.then_some(code));
+            }
+            let milliseconds = u32::try_from(step.as_millis()).unwrap_or(u32::MAX - 1);
+            match unsafe { WaitForInputIdle(self.process, milliseconds) } {
+                0 => InstallerState::Ready,
+                WAIT_FAILED => {
+                    std::thread::sleep(step);
+                    InstallerState::Starting
+                }
+                _ => InstallerState::Starting,
+            }
+        }
+
+        #[cfg(test)]
         pub(crate) fn wait(&self, limit: Duration) -> Option<u32> {
             if self.process.is_null() {
                 return None;
@@ -333,9 +387,72 @@ mod tests {
 
     use super::{
         installer_parameters, launch_refusal, matches_receipt, quote_installer_argument,
-        refusal_message, InstallerRefusal,
+        refusal_message, wait_for_handoff, InstallerRefusal, InstallerState,
     };
     use crate::application::updater::ReceiptArtifact;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn the_handoff_ends_as_soon_as_the_installer_is_ready() {
+        let mut polls = 0;
+        let state = wait_for_handoff(Duration::from_secs(5), Duration::from_millis(1), |_| {
+            polls += 1;
+            if polls == 3 {
+                InstallerState::Ready
+            } else {
+                InstallerState::Starting
+            }
+        });
+        assert_eq!(state, InstallerState::Ready);
+        assert_eq!(polls, 3);
+    }
+
+    #[test]
+    fn the_handoff_ends_when_the_installer_exits_before_it_is_ready() {
+        let mut polls = 0;
+        let state = wait_for_handoff(Duration::from_secs(5), Duration::from_millis(1), |_| {
+            polls += 1;
+            if polls == 2 {
+                InstallerState::Exited(Some(2))
+            } else {
+                InstallerState::Starting
+            }
+        });
+        assert_eq!(state, InstallerState::Exited(Some(2)));
+        assert_eq!(polls, 2);
+    }
+
+    #[test]
+    fn the_handoff_gives_up_at_its_limit_and_never_waits_past_it() {
+        let limit = Duration::from_millis(80);
+        let step = Duration::from_millis(30);
+        let started = Instant::now();
+        let mut longest = Duration::ZERO;
+        let state = wait_for_handoff(limit, step, |wait| {
+            longest = longest.max(wait);
+            std::thread::sleep(wait);
+            InstallerState::Starting
+        });
+        let elapsed = started.elapsed();
+        assert_eq!(state, InstallerState::Starting);
+        assert!(longest <= step);
+        assert!(elapsed >= limit, "returned after {elapsed:?}");
+        assert!(
+            elapsed < limit + Duration::from_secs(2),
+            "returned after {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn a_handoff_with_no_time_left_does_not_poll() {
+        let mut polls = 0;
+        let state = wait_for_handoff(Duration::ZERO, Duration::from_millis(1), |_| {
+            polls += 1;
+            InstallerState::Ready
+        });
+        assert_eq!(state, InstallerState::Starting);
+        assert_eq!(polls, 0);
+    }
 
     #[test]
     fn installer_arguments_are_quoted_the_way_the_updater_plugin_quotes_them() {
@@ -439,7 +556,7 @@ mod windows_tests {
     };
 
     use super::held::{open_folder, stage_named};
-    use super::{stage_installer, InstallerRefusal};
+    use super::{stage_installer, InstallerRefusal, InstallerState};
     use crate::application::updater::ReceiptArtifact;
 
     const BODY: &[u8] = b"MZ fictional installer body for the held-file tests";
@@ -588,8 +705,18 @@ mod windows_tests {
         fs::write(&genuine, BODY).expect("genuine copy");
         let staged = stage_installer(&root.0, BODY).expect("stage");
         fs::remove_file(staged.path()).expect("remove");
-        std::os::windows::fs::symlink_file(&genuine, staged.path())
-            .expect("the runner must be able to create a symbolic link");
+        if let Err(error) = std::os::windows::fs::symlink_file(&genuine, staged.path()) {
+            const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+            assert!(
+                error.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD)
+                    && std::env::var_os("CI").is_none(),
+                "CI must be able to create a symbolic link: {error}"
+            );
+            eprintln!(
+                "This account cannot create symbolic links, so the link refusal runs only in CI."
+            );
+            return;
+        }
         assert_eq!(
             staged.hold(&receipt_for(BODY)).err(),
             Some(InstallerRefusal::Link)
@@ -655,6 +782,24 @@ mod windows_tests {
         let started = held.launch("/d /c exit 7").expect("launch");
         assert_eq!(started.wait(Duration::from_secs(30)), Some(7));
         assert_locked(held.path(), held.folder_path());
+    }
+
+    #[test]
+    fn the_handoff_returns_when_a_program_exits_before_it_has_a_window() {
+        let root = Root::new();
+        let system = std::env::var_os("SystemRoot").expect("SystemRoot");
+        let program = fs::read(Path::new(&system).join("System32").join("cmd.exe")).expect("cmd");
+        let held = stage_installer(&root.0, &program)
+            .expect("stage")
+            .hold(&receipt_for(&program))
+            .expect("hold");
+        let started = held.launch("/d /c exit 7").expect("launch");
+        let begun = std::time::Instant::now();
+        assert_eq!(
+            started.hand_off(Duration::from_secs(30)),
+            InstallerState::Exited(Some(7))
+        );
+        assert!(begun.elapsed() < Duration::from_secs(20));
     }
 
     #[test]
