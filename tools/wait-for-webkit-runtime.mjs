@@ -25,6 +25,7 @@ const main = async () => {
       process.stdout.write(`The pinned WebKitGTK runtime ${key} is published.\n`)
       return
     }
+    if (process.env.GITHUB_EVENT_NAME === 'merge_group') throw new Error(`The merge queue uses only a published WebKitGTK runtime, and ${key} is not published. Merge a pull request that changes the runtime outside the queue.`)
     if (process.env.GITHUB_EVENT_NAME === 'pull_request' && runtimeCached(await listCaches(repository, key), key, [process.env.GITHUB_REF].filter(Boolean))) {
       process.stdout.write(`This pull request's build of the WebKitGTK runtime ${key} is in its cache.\n`)
       return

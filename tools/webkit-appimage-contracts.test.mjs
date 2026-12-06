@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { spawnSync } from 'node:child_process'
 
 import { checkedUpstream, collectSbomAdvisories } from './audit-sbom.mjs'
 import { advisoryLinks, compareVersions, findMissingFixes, fixedVersions, shippedVersion } from './check-webkitgtk-advisories.mjs'
@@ -232,6 +233,38 @@ test('the wait ends only on the exact runtime key in a cache this run can restor
   assert.equal(runtimeCached([{ key, ref: 'refs/pull/7/merge' }], key, refs), false)
   assert.equal(runtimeCached([{ key, ref: 'refs/pull/401/merge' }], key, refs), true)
   assert.equal(runtimeCached([{ key, ref: 'refs/heads/main' }], key, refs), true)
+})
+
+function waitWithoutRuntime(event) {
+  const bin = mkdtempSync(join(tmpdir(), 'sesame-fake-gh-'))
+  try {
+    writeFileSync(join(bin, 'gh'), '#!/bin/sh\ncase "$*" in *releases/tags*) echo "gh: Not Found (HTTP 404)" >&2; exit 1;; esac\nexit 0\n')
+    chmodSync(join(bin, 'gh'), 0o755)
+    return spawnSync(process.execPath, ['tools/wait-for-webkit-runtime.mjs', 'webkit-runtime-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'], {
+      encoding: 'utf8',
+      timeout: 15_000,
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_REPOSITORY: 'example/desktop', GITHUB_EVENT_NAME: event, GITHUB_REF: 'refs/heads/gh-readonly-queue/main/pr-7-aaaa', SESAME_WEBKIT_WAIT_MINUTES: '30' },
+    })
+  } finally {
+    rmSync(bin, { recursive: true, force: true })
+  }
+}
+
+test('a merge queue run stops at once when the runtime is not published', () => {
+  const result = waitWithoutRuntime('merge_group')
+  assert.equal(result.signal, null, 'the wait must not sleep through a merge queue run')
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /merge queue uses only a published WebKitGTK runtime, and webkit-runtime-a{64} is not published/)
+})
+
+test('the merge queue and pull requests run CI, and the release workflows do not', () => {
+  for (const workflow of ['ci.yml', 'boundary.yml']) {
+    const source = read('.github', 'workflows', workflow)
+    assert.match(source.slice(0, source.indexOf('\njobs:')), /\non:\n  pull_request:\n  merge_group:\n/, workflow)
+  }
+  for (const workflow of ['release-early-access.yml', 'release-linux-early-access.yml', 'webkit-runtime.yml', 'update-freshness.yml']) {
+    assert.doesNotMatch(read('.github', 'workflows', workflow), /merge_group/, workflow)
+  }
 })
 
 test('the installer stops when dpkg cannot say who owns the files it would replace', () => {
