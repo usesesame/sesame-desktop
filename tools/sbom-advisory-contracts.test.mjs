@@ -510,6 +510,28 @@ test('a reviewed entry is counted as used even when its library still fails', as
   assert.deepEqual(report.unused, [])
 })
 
+test('a library rule with ids waits only for the advisories it names', async () => {
+  const rules = libraryRules({ ids: ['UBUNTU-CVE-fictional-1'] })
+  const report = await auditBundled([ubuntuAdvisory(), ubuntuAdvisory({ id: 'UBUNTU-CVE-fictional-2', priority: 'low' })], rules)
+  assert.deepEqual(report.vulnerable.map((entry) => entry.ids), [['UBUNTU-CVE-fictional-1', 'UBUNTU-CVE-fictional-2']])
+  assert.deepEqual(report.waiting.map((entry) => entry.ids), [['UBUNTU-CVE-fictional-1']])
+  const named = await auditBundled([ubuntuAdvisory()], rules)
+  assert.equal(named.vulnerable.length, 0)
+  assert.deepEqual(named.unusedLibraries, [])
+})
+
+test('the gcc-14 rule names the six reviewed libstdc++ advisories and nothing else', () => {
+  const rule = loadUnfixedLibraryRules().libraries.find((entry) => entry.package === 'gcc-14')
+  assert.deepEqual(rule.ids, [
+    'UBUNTU-CVE-2026-102010',
+    'UBUNTU-CVE-2026-114690',
+    'UBUNTU-CVE-2026-114691',
+    'UBUNTU-CVE-2026-115455',
+    'UBUNTU-CVE-2026-115456',
+    'UBUNTU-CVE-2026-125709',
+  ])
+})
+
 test('a library rule needs a release, a reason and an expiry within ninety days', () => {
   const write = (section) => {
     const file = path.join(mkdtempSync(path.join(tmpdir(), 'library-rules-')), 'allowlist.json')
@@ -525,6 +547,9 @@ test('a library rule needs a release, a reason and an expiry within ninety days'
     () => loadUnfixedLibraryRules(write({ release: noble, libraries: [{ ...rule, expires: '2027-06-01' }] })),
     /within 90 days/,
   )
+  for (const ids of [[], 'UBUNTU-CVE-fictional-1', [''], [7]]) {
+    assert.throws(() => loadUnfixedLibraryRules(write({ release: noble, libraries: [{ ...rule, ids }] })), /ids/, JSON.stringify(ids))
+  }
 })
 
 test('the shipped library rules name the Ubuntu release that builds the AppImage', () => {
