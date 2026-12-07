@@ -4,6 +4,7 @@ use sesame_core::snapshot::{
     duplicate_key, entries_by_duplicate_key, entry_contents_match, is_duplicate_key_eligible,
     should_skip_exact_duplicate,
 };
+use sesame_core::types::{CustomFieldEntry, LegacyField};
 use support::login;
 
 #[test]
@@ -81,4 +82,44 @@ fn contents_match_only_when_every_carried_field_agrees() {
     let mut coded = left.clone();
     coded.totp = Some("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ".into());
     assert!(!entry_contents_match(&left, &coded));
+}
+
+#[test]
+fn an_import_differing_only_in_extra_fields_is_not_skipped() {
+    let existing = vec![login("https://example.test", "person", "secret")];
+    let index = entries_by_duplicate_key(&existing);
+
+    let mut custom = login("https://example.test", "person", "secret");
+    custom.custom_fields.push(CustomFieldEntry {
+        label: "pet".into(),
+        value: "cat".into(),
+        kind: "text".into(),
+    });
+    assert!(!should_skip_exact_duplicate(&custom, &index));
+
+    let mut custom_kind = existing[0].clone();
+    custom_kind.custom_fields = custom.custom_fields.clone();
+    custom_kind.custom_fields[0].kind = "secret".into();
+    assert!(!entry_contents_match(&custom_kind, &custom));
+
+    let mut legacy = login("https://example.test", "person", "secret");
+    legacy.legacy_fields.push(LegacyField {
+        label: "pin".into(),
+        value: "fictional-1234".into(),
+        secret: true,
+    });
+    assert!(!should_skip_exact_duplicate(&legacy, &index));
+
+    let mut addressed = login("https://example.test", "person", "secret");
+    addressed.urls.push("https://login.example.test".into());
+    assert!(!should_skip_exact_duplicate(&addressed, &index));
+
+    let mut emailed = login("https://example.test", "person", "secret");
+    emailed.email = "person@example.test".into();
+    assert!(!should_skip_exact_duplicate(&emailed, &index));
+
+    assert!(should_skip_exact_duplicate(
+        &login("https://example.test", "person", "secret"),
+        &index
+    ));
 }

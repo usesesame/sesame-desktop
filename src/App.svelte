@@ -485,6 +485,7 @@
         settingsController.refreshServiceConnection(),
         settingsController.refreshBrowserIntegration(),
         settingsController.refreshWebsiteIconCache(),
+        settingsController.refreshRequirePasswordForSecrets(),
       ])
     }
     if (selection.value().activeView === 'authenticator') {
@@ -730,6 +731,7 @@
         settingsController.refreshServiceConnection(),
         settingsController.refreshBrowserIntegration(),
         settingsController.refreshWebsiteIconCache(),
+        settingsController.refreshRequirePasswordForSecrets(),
       ])
     }
   }

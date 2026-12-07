@@ -729,6 +729,20 @@ describe('strict secret presence setting', () => {
     stop()
   })
 
+  it('reads the stored setting again after a failed read', async () => {
+    const { controller } = harness()
+    vaultApi.getRequirePasswordForSecrets.mockRejectedValueOnce(new Error('unavailable'))
+
+    const stop = controller.start()
+    await vi.waitFor(() => expect(vaultApi.getRequirePasswordForSecrets).toHaveBeenCalledTimes(1))
+    expect(controller.state.value().requirePasswordForSecretsKnown).toBe(false)
+
+    vaultApi.getRequirePasswordForSecrets.mockResolvedValueOnce(true)
+    await controller.refreshRequirePasswordForSecrets()
+    expect(controller.state.value()).toMatchObject({ requirePasswordForSecrets: true, requirePasswordForSecretsKnown: true })
+    stop()
+  })
+
   it('ignores toggles before the stored setting is known', async () => {
     const { controller, presence } = harness()
 

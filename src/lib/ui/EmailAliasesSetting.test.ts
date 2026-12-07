@@ -87,7 +87,7 @@ test('turning aliases off removes the token and says where copies remain', async
   render(EmailAliasesSetting)
   const toggle = await screen.findByRole('switch', { name: 'Email aliases' })
   await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'))
-  expect(document.body.textContent).toContain('Revoke it at addy.io if you turn this off, as older backups keep it.')
+  expect(document.body.textContent).toContain('Older backups and synced devices keep it, so revoke it at addy.io if you turn this off.')
   expect(document.body.textContent).not.toMatch(/forget|delete/i)
 
   await fireEvent.click(toggle)

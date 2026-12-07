@@ -392,6 +392,7 @@ export function describeSyncForChrome(
 
 export function createSyncController() {
   const store = controllerStore({ ...initialState, ...(readCache() ?? {}) })
+  let keyChangeRequest = 0
 
   function fail(error: unknown) {
     const message = typeof error === 'string' ? error : 'Sesame Sync could not complete that.'
@@ -741,13 +742,23 @@ export function createSyncController() {
       }
     },
     async prepareKeyChange(masterPassword: string) {
+      const request = ++keyChangeRequest
       store.patch({ working: true, loadError: '' })
       try {
         const result = await invoke<{ recoveryKit: string }>('sync_prepare_key_change', {
           masterPassword,
         })
+        if (request !== keyChangeRequest) {
+          store.patch({ working: false })
+          await invoke('sync_cancel_key_change').catch(() => undefined)
+          return
+        }
         store.patch({ working: false, preparedRecoveryKit: result.recoveryKit })
       } catch (error) {
+        if (request !== keyChangeRequest) {
+          store.patch({ working: false })
+          return
+        }
         store.patch({
           working: false,
           preparedRecoveryKit: '',
@@ -756,6 +767,7 @@ export function createSyncController() {
       }
     },
     async cancelKeyChange() {
+      keyChangeRequest += 1
       store.patch({ preparedRecoveryKit: '' })
       await invoke('sync_cancel_key_change').catch(() => undefined)
     },

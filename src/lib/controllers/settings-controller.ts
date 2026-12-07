@@ -717,6 +717,7 @@ export function createSettingsController({ stores, feedback, modal, presence, on
       }
     },
     refreshAutostartStatus,
+    refreshRequirePasswordForSecrets,
     async toggleScreenCapture() {
       if (state.value().screenCaptureWorking) return
       const next = !state.value().screenCaptureAllowed

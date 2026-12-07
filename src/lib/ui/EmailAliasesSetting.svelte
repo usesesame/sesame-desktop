@@ -117,7 +117,7 @@
   <article>
     <div class="setting-copy">
       <strong>{status?.service ? serviceNames[status.service] : 'Create aliases from the login editor'}</strong>
-      <p>{#if status?.service}{status.service === 'addy' ? `Uses ${status.domain ?? DEFAULT_ADDY_DOMAIN}. ` : ''}Your API token stays in your vault. Revoke it at {serviceNames[status.service]} if you turn this off, as older backups keep it.{:else}Create forwarding addresses with an API token from addy.io or SimpleLogin.{/if}</p>
+      <p>{#if status?.service}{status.service === 'addy' ? `Uses ${status.domain ?? DEFAULT_ADDY_DOMAIN}. ` : ''}Your API token stays in your vault. Older backups and synced devices keep it, so revoke it at {serviceNames[status.service]} if you turn this off.{:else}Create forwarding addresses with an API token from addy.io or SimpleLogin.{/if}</p>
       {#if enabled && !formOpen}<button type="button" class="text-button replace-token" bind:this={replaceButton} disabled={working} on:click={() => openForm('replace')}>Replace token</button>{/if}
       {#if errorMessage && !formOpen}<p class="form-error" role="alert">{errorMessage}</p>{/if}
       {#if loadFailed && !known}<button type="button" class="text-button replace-token" bind:this={retryButton} aria-disabled={reading ? 'true' : undefined} on:click={load}>Try again</button>{/if}

@@ -287,6 +287,23 @@ describe('changing keys', () => {
     expect(get(sync).preparedRecoveryKit).toBe('')
     expect(get(sync).loadError).toBe('Show and save the new recovery kit first.')
   })
+
+  it('drops a kit that finishes preparing after the person cancelled', async () => {
+    let finishPreparing: (value: { recoveryKit: string }) => void = () => {}
+    answer({
+      sync_prepare_key_change: () => new Promise((resolve) => { finishPreparing = resolve }),
+      sync_cancel_key_change: {},
+    })
+    const sync = createSyncController()
+    const preparing = sync.prepareKeyChange('right')
+    await vi.waitFor(() => expect(core.invoke).toHaveBeenCalledWith('sync_prepare_key_change', { masterPassword: 'right' }))
+    await sync.cancelKeyChange()
+    finishPreparing({ recoveryKit: 'FICTIONAL-KIT' })
+    await preparing
+    expect(get(sync).preparedRecoveryKit).toBe('')
+    expect(get(sync).working).toBe(false)
+    expect(core.invoke.mock.calls.filter(([command]) => command === 'sync_cancel_key_change')).toHaveLength(2)
+  })
 })
 
 describe('what the window shows about Sync', () => {

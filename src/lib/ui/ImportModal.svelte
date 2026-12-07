@@ -129,7 +129,7 @@
       </div>
     {/if}
     {#if showCsvNote}
-      <p class="import-source-note" id="import-source-note">Bitwarden CSV includes logins only. Use Bitwarden JSON to keep custom fields, notes, cards, identities, and SSH keys.</p>
+      <p class="import-source-note" id="import-source-note">Sesame imports only logins from Bitwarden CSV. Use Bitwarden JSON to bring in secure notes, cards, identities, and SSH keys.</p>
       <button type="button" class="text-button import-source-switch" on:click={() => chooseSource('bitwarden-json')}>Use Bitwarden JSON</button>
     {/if}
   </div>
@@ -169,7 +169,7 @@
       {#if importsWholeItems}
         <div class="import-conflict-note"><Icon name="file-key" size={16} /><p><strong>File attachments are not in this export.</strong><span>Save any attached files from your old manager separately before removing it.</span></p></div>
       {/if}
-      <label class="import-option"><input name="skip-exact-duplicates" type="checkbox" checked={$imports.skipExactDuplicates} on:change={(event) => imports.patch({ skipExactDuplicates: event.currentTarget.checked })} /><span><strong>Skip exact duplicates</strong><small>Skips identical logins and still imports conflicts for review.</small></span></label>
+      <label class="import-option"><input name="skip-exact-duplicates" type="checkbox" checked={$imports.skipExactDuplicates} on:change={(event) => imports.patch({ skipExactDuplicates: event.currentTarget.checked })} /><span><strong>Skip exact duplicates</strong><small>Skips a login only when every field matches one you already have.</small></span></label>
       <div class="import-preview-actions"><button type="button" class="secondary-button" on:click={onResetImport} disabled={$imports.importing}>Choose another file</button><button type="button" class="primary-button" on:click={onConfirmImport} disabled={$imports.importing}>{$imports.importing ? 'Adding locally…' : 'Add to vault'}</button></div>
     </section>
   {:else}
