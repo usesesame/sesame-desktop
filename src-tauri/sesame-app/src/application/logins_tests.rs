@@ -488,29 +488,19 @@ fn a_locked_vault_reveals_nothing_even_with_a_current_grant() {
 }
 
 #[test]
-fn unlocking_with_pin_allows_everyday_reveal_without_a_grant_and_records_activity() {
+fn unlocking_without_a_grant_allows_everyday_reveal_and_records_activity() {
     let vault = TestVault::with_login("login-a", "https://northwind.example");
     let presence = ReleasePresence::default();
     let effects = crate::application::tests::FakeEffects::new(vault.path().to_path_buf());
-    crate::application::unlock::set_unlock_pin_in_state(
-        &vault.state,
-        &presence,
-        &effects,
-        crate::vault::SetUnlockPinRequest {
-            pin: "482916".to_string(),
-            master_password: "fictional master password".to_string(),
-        },
-    )
-    .expect("pin set");
     vault.state.lock_for_lifecycle().expect("locked");
     presence.revoke();
 
-    crate::application::unlock::unlock_pin_vault_in_state(
+    crate::application::unlock::unlock_recovery_vault_in_state(
         &vault.state,
         &effects,
-        "482916".to_string(),
+        zeroize::Zeroizing::new(vault.recovery_kit.clone()),
     )
-    .expect("pin unlocked");
+    .expect("recovery kit unlocked");
 
     assert_eq!(
         presence.require(vault.state.session_epoch()),
