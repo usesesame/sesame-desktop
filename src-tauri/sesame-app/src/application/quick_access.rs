@@ -6,7 +6,7 @@ use serde::Serialize;
 use sesame_core::secret_fields::secret_keys;
 use zeroize::Zeroizing;
 
-use crate::application::release::require_release_presence;
+use crate::application::release::require_secret_read_presence_in_session;
 use crate::application::release_record::record;
 use crate::application::DesktopEffects;
 use crate::release::ReleasePresence;
@@ -137,7 +137,7 @@ pub fn quick_access_field_in_state(
         .find(|action| action.field == field.trim())
         .ok_or("Quick access cannot copy that field for this item.")?;
     if action.guarded {
-        require_release_presence(state, presence)?;
+        require_secret_read_presence_in_session(state, session, presence)?;
     }
     quick_access_value(&item, action.field)
         .map(Zeroizing::new)

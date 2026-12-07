@@ -19,6 +19,10 @@
   export let screenCaptureKnown = true
   export let screenCaptureWorking = false
   export let onToggleScreenCapture: () => void = () => {}
+  export let requirePasswordForSecrets = false
+  export let requirePasswordForSecretsKnown = true
+  export let requirePasswordForSecretsWorking = false
+  export let onToggleRequirePasswordForSecrets: () => void = () => {}
   export let clipboardClearSeconds = 30
   export let clipboardClearOptions: number[] = []
   export let onSetClipboardClearSeconds: (seconds: number) => void
@@ -74,6 +78,10 @@
         <button type="button" class="switch" class:active={screenCaptureKnown && screenCaptureAllowed} role="switch" aria-checked={screenCaptureKnown ? screenCaptureAllowed : "mixed"} aria-label="Allow screen capture" disabled={screenCaptureWorking || !screenCaptureKnown} on:click={onToggleScreenCapture}><span></span></button>
       </article>
       {/if}
+      <article>
+        <div class="setting-copy"><strong>Ask for master password before showing or copying</strong><p>Ask again after 2 minutes before showing, copying, or auto-typing saved secrets.</p></div>
+        <button type="button" class="switch" class:active={requirePasswordForSecretsKnown && requirePasswordForSecrets} role="switch" aria-checked={requirePasswordForSecretsKnown ? requirePasswordForSecrets : "mixed"} aria-label="Ask for master password before showing or copying" disabled={requirePasswordForSecretsWorking || !requirePasswordForSecretsKnown} on:click={onToggleRequirePasswordForSecrets}><span></span></button>
+      </article>
       <article>
         <div class="setting-copy"><strong>Clipboard timeout</strong><p>How long a copied password or code stays on the clipboard before Sesame clears it.</p></div>
         <div class="clipboard-clear-options" role="group" aria-label="Clipboard clear delay" use:slidingSelection>{#each clipboardClearOptions as seconds (seconds)}<button type="button" class:active={clipboardClearSeconds === seconds} aria-pressed={clipboardClearSeconds === seconds} aria-label={`${seconds} seconds`} on:click={() => onSetClipboardClearSeconds(seconds)}>{seconds}s</button>{/each}</div>

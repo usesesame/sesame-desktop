@@ -1008,6 +1008,10 @@
         screenCaptureKnown={$settingsState.screenCaptureKnown}
         screenCaptureWorking={$settingsState.screenCaptureWorking}
         onToggleScreenCapture={settingsController.toggleScreenCapture}
+        requirePasswordForSecrets={$settingsState.requirePasswordForSecrets}
+        requirePasswordForSecretsKnown={$settingsState.requirePasswordForSecretsKnown}
+        requirePasswordForSecretsWorking={$settingsState.requirePasswordForSecretsWorking}
+        onToggleRequirePasswordForSecrets={settingsController.toggleRequirePasswordForSecrets}
         quickAccessShortcut={$settings.quickAccessShortcut}
         quickAccessShortcutWorking={$settingsState.quickAccessShortcutWorking}
         onUpdateQuickAccessShortcut={settingsController.updateQuickAccessShortcut}

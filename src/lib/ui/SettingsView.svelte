@@ -56,6 +56,10 @@
   export let screenCaptureKnown = true
   export let screenCaptureWorking = false
   export let onToggleScreenCapture: () => void = () => {}
+  export let requirePasswordForSecrets = false
+  export let requirePasswordForSecretsKnown = true
+  export let requirePasswordForSecretsWorking = false
+  export let onToggleRequirePasswordForSecrets: () => void = () => {}
   export let quickAccessShortcut = 'Ctrl+Alt+S'
   export let quickAccessShortcutWorking = false
   export let onUpdateQuickAccessShortcut: (accelerator: string) => void
@@ -184,6 +188,10 @@
         {screenCaptureKnown}
         {screenCaptureWorking}
         {onToggleScreenCapture}
+        {requirePasswordForSecrets}
+        {requirePasswordForSecretsKnown}
+        {requirePasswordForSecretsWorking}
+        {onToggleRequirePasswordForSecrets}
         {clipboardClearSeconds}
         {clipboardClearOptions}
         {onSetClipboardClearSeconds}

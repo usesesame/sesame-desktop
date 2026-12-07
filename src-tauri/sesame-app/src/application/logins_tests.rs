@@ -418,12 +418,17 @@ fn deleting_a_login_moves_it_to_the_trash_and_advances_the_epoch() {
 }
 
 #[test]
-fn revealing_needs_a_grant() {
+fn revealing_works_without_a_grant_by_default_and_needs_a_grant_in_strict_mode() {
     let vault = TestVault::with_login("login-a", "https://northwind.example");
+    let presence = ReleasePresence::default();
 
-    let error = reveal_login_secret_in_state(&vault.state, &ReleasePresence::default(), "login-a")
-        .expect_err("no grant");
+    let revealed =
+        reveal_login_secret_in_state(&vault.state, &presence, "login-a").expect("default mode");
+    assert_eq!(revealed.as_str(), "fictional-stored-secret");
 
+    presence.set_strict_secret_presence(true);
+    let error = reveal_login_secret_in_state(&vault.state, &presence, "login-a")
+        .expect_err("no grant in strict mode");
     assert_eq!(error, PRESENCE_REQUIRED);
 }
 
@@ -440,9 +445,10 @@ fn revealing_works_with_a_current_grant() {
 }
 
 #[test]
-fn an_expired_stale_or_revoked_grant_reveals_nothing() {
+fn an_expired_stale_or_revoked_grant_reveals_nothing_in_strict_mode() {
     let vault = TestVault::with_login("login-a", "https://northwind.example");
     let presence = ReleasePresence::default();
+    presence.set_strict_secret_presence(true);
 
     presence.grant_until(
         vault.state.session_epoch(),
@@ -479,6 +485,48 @@ fn a_locked_vault_reveals_nothing_even_with_a_current_grant() {
         reveal_login_secret_in_state(&vault.state, &presence, "login-a"),
         Err(LOCKED_READ.to_string())
     );
+}
+
+#[test]
+fn unlocking_with_pin_allows_everyday_reveal_without_a_grant_and_records_activity() {
+    let vault = TestVault::with_login("login-a", "https://northwind.example");
+    let presence = ReleasePresence::default();
+    let effects = crate::application::tests::FakeEffects::new(vault.path().to_path_buf());
+    crate::application::unlock::set_unlock_pin_in_state(
+        &vault.state,
+        &presence,
+        &effects,
+        crate::vault::SetUnlockPinRequest {
+            pin: "482916".to_string(),
+            master_password: "fictional master password".to_string(),
+        },
+    )
+    .expect("pin set");
+    vault.state.lock_for_lifecycle().expect("locked");
+    presence.revoke();
+
+    crate::application::unlock::unlock_pin_vault_in_state(
+        &vault.state,
+        &effects,
+        "482916".to_string(),
+    )
+    .expect("pin unlocked");
+
+    assert_eq!(
+        presence.require(vault.state.session_epoch()),
+        Err(PRESENCE_REQUIRED.to_string())
+    );
+    let revealed =
+        reveal_login_secret_in_state(&vault.state, &presence, "login-a").expect("revealed");
+    assert_eq!(revealed.as_str(), "fictional-stored-secret");
+
+    let page = crate::application::release_record::release_record_page_in_state(
+        &vault.state,
+        crate::application::release_record::ReleaseRecordQuery::default(),
+    )
+    .expect("activity");
+    assert_eq!(page.entries.len(), 1);
+    assert_eq!(page.entries[0].item_id.as_deref(), Some("login-a"));
 }
 
 #[test]

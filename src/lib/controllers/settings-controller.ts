@@ -47,6 +47,7 @@ import {
   getBrowserIntegrationStatus,
 	getDiagnosticStatus,
   getPlatformCapabilities,
+  getRequirePasswordForSecrets,
   getScreenCaptureAllowed,
   getServiceConnectionStatus,
   getVaultStatus,
@@ -68,6 +69,7 @@ import {
   setClipboardClearSeconds as setVaultClipboardClearSeconds,
   setNativeAutoLockMinutes,
   setQuickAccessShortcut,
+  setRequirePasswordForSecrets,
   setScreenCaptureAllowed,
   setTrayEnabled,
   setUnlockPin,
@@ -134,6 +136,9 @@ export function createSettingsController({ stores, feedback, modal, presence, on
     screenCaptureAllowed: false,
     screenCaptureKnown: false,
     screenCaptureWorking: false,
+    requirePasswordForSecrets: false,
+    requirePasswordForSecretsKnown: false,
+    requirePasswordForSecretsWorking: false,
     siteIconsWorking: false,
     siteIconsPresenceRequired: false,
     siteIconsPresencePassword: '',
@@ -234,6 +239,16 @@ export function createSettingsController({ stores, feedback, modal, presence, on
       const stored = await getScreenCaptureAllowed()
       if (screenCaptureToggles === startedAfterToggles) state.patch({ screenCaptureAllowed: stored, screenCaptureKnown: true })
     } catch { /* the window keeps hiding from capture and the switch stays off until a read succeeds */ }
+  }
+
+  let strictPresenceToggles = 0
+
+  async function refreshRequirePasswordForSecrets() {
+    const startedAfterToggles = strictPresenceToggles
+    try {
+      const stored = await getRequirePasswordForSecrets()
+      if (strictPresenceToggles === startedAfterToggles) state.patch({ requirePasswordForSecrets: stored, requirePasswordForSecretsKnown: true })
+    } catch { /* keep the switch unavailable until a read succeeds */ }
   }
 
   async function refreshServiceAccount(connection: ServiceConnectionStatus) {
@@ -541,6 +556,7 @@ export function createSettingsController({ stores, feedback, modal, presence, on
       void refreshBrowserIntegration()
       void refreshAutostartStatus()
       void refreshScreenCaptureSetting()
+      void refreshRequirePasswordForSecrets()
       if (state.value().updateChecksEnabled) {
         startUpdateTimer()
         void checkForUpdate()
@@ -714,6 +730,36 @@ export function createSettingsController({ stores, feedback, modal, presence, on
       } finally {
         state.patch({ screenCaptureWorking: false })
       }
+    },
+    async toggleRequirePasswordForSecrets() {
+      if (state.value().requirePasswordForSecretsWorking) return
+      const turningOff = state.value().requirePasswordForSecrets
+      feedback.clearError()
+      if (!turningOff) {
+        state.patch({ requirePasswordForSecretsWorking: true })
+        try {
+          await setRequirePasswordForSecrets(true)
+          strictPresenceToggles += 1
+          state.patch({ requirePasswordForSecrets: true, requirePasswordForSecretsKnown: true })
+          feedback.showNotice('Extra password check enabled', 'Sesame asks for your master password again after 2 minutes before showing or copying saved secrets.')
+        } catch (error) {
+          feedback.setError(error)
+        } finally {
+          state.patch({ requirePasswordForSecretsWorking: false })
+        }
+        return
+      }
+      presence.askForPassword('turn-off-strict-presence', async (masterPassword) => {
+        state.patch({ requirePasswordForSecretsWorking: true })
+        try {
+          await setRequirePasswordForSecrets(false, masterPassword)
+          strictPresenceToggles += 1
+          state.patch({ requirePasswordForSecrets: false, requirePasswordForSecretsKnown: true })
+          feedback.showNotice('Extra password check turned off', 'Unlocked items can be shown or copied until the vault locks.')
+        } finally {
+          state.patch({ requirePasswordForSecretsWorking: false })
+        }
+      })
     },
     async toggleAutostart() {
       if (state.value().autostartWorking) return

@@ -1,7 +1,7 @@
 use sesame_core::secret_fields::secret_value;
 use zeroize::Zeroizing;
 
-use crate::application::release::require_release_presence;
+use crate::application::release::{require_release_presence, require_secret_read_presence};
 use crate::application::release_record::{record, record_in};
 use crate::application::DesktopEffects;
 use crate::release::ReleasePresence;
@@ -37,8 +37,15 @@ pub fn item_field_in_state(
     kind: &str,
     field: &str,
 ) -> VaultResult<Zeroizing<String>> {
-    require_release_presence(state, presence)?;
+    if kind.trim() == "secure_note" {
+        require_release_presence(state, presence)?;
+    } else {
+        require_secret_read_presence(state, presence)?;
+    }
     let item = record_item(state, id, kind)?;
+    if matches!(&item, TaggedItem::SecureNote(note) if note.locked) {
+        require_release_presence(state, presence)?;
+    }
     field_value(&item, field)
 }
 

@@ -51,6 +51,13 @@ test('the release sentinel and the grant command agree across the seam', () => {
 
   const permissions = read('src-tauri', 'permissions', 'desktop.toml')
   assert.match(permissions, /"grant_presence"/)
+  assert.match(permissions, /"get_require_password_for_secrets"/)
+  assert.match(permissions, /"set_require_password_for_secrets"/)
+
+  const settings = read('src-tauri', 'src', 'adapters', 'platform', 'desktop_settings.rs')
+  assert.match(settings, /pub async fn set_require_password_for_secrets\(/)
+  assert.match(settings, /verify_password_and_commit_in\(/)
+  assert.match(registered, /desktop_settings::load_presence_settings\(/)
 })
 
 test('release verification re-authenticates instead of trusting the session', () => {
@@ -87,9 +94,9 @@ test('the saved password is revealed only through a presence gate', () => {
   const ruleStart = rules.indexOf('pub fn reveal_login_secret_in_state(')
   assert.ok(ruleStart >= 0, 'reveal_login_secret_in_state is missing from the application module')
   const body = rules.slice(ruleStart, rules.indexOf('\npub fn ', ruleStart))
-  assert.match(body, /require_release_presence\(state, presence\)\?/)
+  assert.match(body, /require_secret_read_presence\(state, presence\)\?/)
   assert.ok(
-    body.indexOf('require_release_presence(state, presence)?') < body.indexOf('session.open_item('),
+    body.indexOf('require_secret_read_presence(state, presence)?') < body.indexOf('session.open_item('),
     'reveal_login_secret opens the item before the presence check',
   )
   const vault = read('src', 'lib', 'vault.ts')

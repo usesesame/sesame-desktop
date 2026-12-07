@@ -703,9 +703,10 @@ mod approval_delay_tests {
 }
 
 #[test]
-fn revealing_a_login_secret_still_needs_presence() {
+fn revealing_a_login_secret_still_needs_presence_in_strict_mode() {
     let vault = TestVault::with_login("login-a", "https://northwind.example");
     let presence = ReleasePresence::default();
+    presence.set_strict_secret_presence(true);
 
     assert_eq!(
         reveal_login_secret_in_state(&vault.state, &presence, "login-a"),

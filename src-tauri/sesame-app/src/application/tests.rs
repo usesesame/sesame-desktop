@@ -1112,7 +1112,7 @@ fn after_locking_reveal_needs_presence_and_search_needs_an_unlocked_vault() {
             "password"
         )
         .map(|value| value.to_string()),
-        Err(PRESENCE_REQUIRED.to_string())
+        Err("Unlock your vault first.".to_string())
     );
     assert_eq!(
         search_items_in_state(&vault.state, "northwind"),
@@ -1279,9 +1279,10 @@ fn a_record_view_for_another_kind_reports_that_it_no_longer_exists() {
 }
 
 #[test]
-fn copying_a_field_without_presence_never_reaches_the_clipboard() {
+fn copying_a_field_without_presence_never_reaches_the_clipboard_in_strict_mode() {
     let vault = TestVault::with_login("fictional-login", "https://northwind.example");
     let presence = ReleasePresence::default();
+    presence.set_strict_secret_presence(true);
     let effects = FakeEffects::new(PathBuf::new());
 
     assert_eq!(
@@ -1346,7 +1347,7 @@ fn copying_after_a_lock_fails_and_never_reaches_the_clipboard() {
             "password",
             None,
         ),
-        Err(PRESENCE_REQUIRED.to_string())
+        Err("Unlock your vault first.".to_string())
     );
     assert_eq!(effects.calls().len(), calls_after_lock);
 }

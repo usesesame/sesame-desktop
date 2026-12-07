@@ -257,9 +257,11 @@ fn search_sorts_results_by_title_and_stops_at_the_limit() {
 }
 
 #[test]
-fn copying_without_presence_returns_presence_required_and_never_reaches_the_clipboard() {
+fn copying_without_presence_returns_presence_required_in_strict_mode_and_never_reaches_the_clipboard(
+) {
     let vault = seeded_vault();
     let presence = ReleasePresence::default();
+    presence.set_strict_secret_presence(true);
     let effects = FakeEffects::new(PathBuf::new());
 
     assert_eq!(
@@ -304,9 +306,10 @@ fn copying_passes_the_exact_secret_and_returns_the_effect_epoch() {
 }
 
 #[test]
-fn copying_with_an_expired_stale_or_revoked_grant_never_reaches_the_clipboard() {
+fn copying_with_an_expired_stale_or_revoked_grant_never_reaches_the_clipboard_in_strict_mode() {
     let vault = seeded_vault();
     let presence = ReleasePresence::default();
+    presence.set_strict_secret_presence(true);
     let effects = FakeEffects::new(PathBuf::new());
 
     presence.grant_until(
@@ -358,10 +361,17 @@ fn copying_with_an_expired_stale_or_revoked_grant_never_reaches_the_clipboard() 
 }
 
 #[test]
-fn guarded_fields_need_a_master_password_grant() {
+fn guarded_fields_work_by_default_and_need_a_master_password_grant_in_strict_mode() {
     let vault = seeded_vault();
     let presence = ReleasePresence::default();
 
+    for (id, field) in GUARDED_FIELDS {
+        let released = quick_access_field_in_state(&vault.state, &presence, id, field)
+            .unwrap_or_else(|error| panic!("{id} {field}: {error}"));
+        assert!(!released.is_empty(), "{id} {field}");
+    }
+
+    presence.set_strict_secret_presence(true);
     for (id, field) in GUARDED_FIELDS {
         let error =
             quick_access_field_in_state(&vault.state, &presence, id, field).expect_err("no grant");
@@ -373,6 +383,7 @@ fn guarded_fields_need_a_master_password_grant() {
 fn guarded_fields_are_released_with_a_current_grant() {
     let vault = seeded_vault();
     let presence = ReleasePresence::default();
+    presence.set_strict_secret_presence(true);
     grant(&vault, &presence);
 
     for (id, field) in GUARDED_FIELDS {
@@ -383,9 +394,10 @@ fn guarded_fields_are_released_with_a_current_grant() {
 }
 
 #[test]
-fn an_expired_grant_releases_nothing() {
+fn an_expired_grant_releases_nothing_in_strict_mode() {
     let vault = seeded_vault();
     let presence = ReleasePresence::default();
+    presence.set_strict_secret_presence(true);
     presence.grant_until(
         vault.state.session_epoch(),
         Instant::now() - Duration::from_secs(1),
@@ -399,9 +411,10 @@ fn an_expired_grant_releases_nothing() {
 }
 
 #[test]
-fn a_grant_from_an_earlier_session_epoch_releases_nothing() {
+fn a_grant_from_an_earlier_session_epoch_releases_nothing_in_strict_mode() {
     let vault = seeded_vault();
     let presence = ReleasePresence::default();
+    presence.set_strict_secret_presence(true);
     grant(&vault, &presence);
     vault.state.advance_session_epoch();
 
@@ -413,9 +426,10 @@ fn a_grant_from_an_earlier_session_epoch_releases_nothing() {
 }
 
 #[test]
-fn a_revoked_grant_releases_nothing() {
+fn a_revoked_grant_releases_nothing_in_strict_mode() {
     let vault = seeded_vault();
     let presence = ReleasePresence::default();
+    presence.set_strict_secret_presence(true);
     grant(&vault, &presence);
     presence.revoke();
 
@@ -424,6 +438,48 @@ fn a_revoked_grant_releases_nothing() {
             .expect_err("revoked grant");
         assert_eq!(error, PRESENCE_REQUIRED, "{id} {field}");
     }
+}
+
+#[test]
+fn quick_access_copy_shares_the_burst_guard_and_records_activity_with_strict_mode_off() {
+    let vault = seeded_vault();
+    let presence = ReleasePresence::default();
+    let effects = FakeEffects::new(PathBuf::new());
+
+    for _ in 0..crate::release::SECRET_BURST_SHORT_LIMIT {
+        copy_quick_access_field_in_state(
+            &vault.state,
+            &presence,
+            &effects,
+            "fictional-login",
+            "password",
+            Some(30_000),
+        )
+        .expect("within burst budget");
+    }
+
+    assert_eq!(
+        copy_quick_access_field_in_state(
+            &vault.state,
+            &presence,
+            &effects,
+            "fictional-login",
+            "password",
+            Some(30_000),
+        ),
+        Err(PRESENCE_REQUIRED.to_string())
+    );
+    assert_eq!(
+        effects.calls().len(),
+        crate::release::SECRET_BURST_SHORT_LIMIT
+    );
+
+    let page = crate::application::release_record::release_record_page_in_state(
+        &vault.state,
+        crate::application::release_record::ReleaseRecordQuery::default(),
+    )
+    .expect("activity");
+    assert_eq!(page.entries.len(), crate::release::SECRET_BURST_SHORT_LIMIT);
 }
 
 #[test]

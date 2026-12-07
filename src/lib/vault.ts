@@ -1624,6 +1624,21 @@ export async function setScreenCaptureAllowed(allowed: boolean): Promise<void> {
   await invoke('set_screen_capture_allowed', { allowed })
 }
 
+let previewRequirePasswordForSecrets = false
+
+export async function getRequirePasswordForSecrets(): Promise<boolean> {
+  if (previewMode) return previewRequirePasswordForSecrets
+  return invoke<boolean>('get_require_password_for_secrets')
+}
+
+export async function setRequirePasswordForSecrets(enabled: boolean, masterPassword?: string): Promise<void> {
+  if (previewMode) {
+    previewRequirePasswordForSecrets = enabled
+    return
+  }
+  await invoke('set_require_password_for_secrets', { enabled, masterPassword: masterPassword ?? null })
+}
+
 export async function clearWebsiteIconCache(): Promise<void> {
   if (previewMode) return
   await invoke('clear_website_icon_cache')

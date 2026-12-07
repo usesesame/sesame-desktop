@@ -248,6 +248,8 @@ commands.allow = [
   "set_website_icons_enabled",
   "get_screen_capture_allowed",
   "set_screen_capture_allowed",
+  "get_require_password_for_secrets",
+  "set_require_password_for_secrets",
 ]
 
 [[permission]]

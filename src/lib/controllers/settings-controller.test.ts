@@ -30,6 +30,7 @@ const vaultApi = vi.hoisted(() => ({
   getAutostartEnabled: vi.fn(),
   getBrowserIntegrationStatus: vi.fn(),
   getDiagnosticStatus: vi.fn(),
+  getRequirePasswordForSecrets: vi.fn(),
   getScreenCaptureAllowed: vi.fn(),
   getServiceConnectionStatus: vi.fn(),
   getServiceAccount: vi.fn(),
@@ -49,6 +50,7 @@ const vaultApi = vi.hoisted(() => ({
   setClipboardClearSeconds: vi.fn(),
   setNativeAutoLockMinutes: vi.fn(),
   setQuickAccessShortcut: vi.fn(),
+  setRequirePasswordForSecrets: vi.fn(),
   setScreenCaptureAllowed: vi.fn(),
   setTrayEnabled: vi.fn(),
   getPlatformCapabilities: vi.fn(),
@@ -92,6 +94,7 @@ beforeEach(() => {
   vaultApi.getAutostartEnabled.mockResolvedValue(false)
   vaultApi.getWebsiteIconsEnabled.mockResolvedValue(false)
   vaultApi.getScreenCaptureAllowed.mockResolvedValue(false)
+  vaultApi.getRequirePasswordForSecrets.mockResolvedValue(false)
   vaultApi.onDesktopUpdateProgress.mockResolvedValue(() => {})
   vaultApi.recordDiagnostic.mockResolvedValue(undefined)
   vaultApi.setTrayEnabled.mockResolvedValue(undefined)
@@ -702,6 +705,67 @@ describe('screen capture setting', () => {
     await first
 
     expect(vaultApi.setScreenCaptureAllowed).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('strict secret presence setting', () => {
+  it('starts off and loads the stored setting on start', async () => {
+    const { controller } = harness()
+    expect(controller.state.value().requirePasswordForSecrets).toBe(false)
+
+    vaultApi.getRequirePasswordForSecrets.mockResolvedValue(true)
+    const stop = controller.start()
+    await vi.waitFor(() => expect(controller.state.value()).toMatchObject({ requirePasswordForSecrets: true, requirePasswordForSecretsKnown: true }))
+    stop()
+  })
+
+  it('stays unknown when the stored setting cannot be read', async () => {
+    const { controller } = harness()
+    vaultApi.getRequirePasswordForSecrets.mockRejectedValue(new Error('unavailable'))
+
+    const stop = controller.start()
+    await vi.waitFor(() => expect(vaultApi.getRequirePasswordForSecrets).toHaveBeenCalled())
+    expect(controller.state.value()).toMatchObject({ requirePasswordForSecrets: false, requirePasswordForSecretsKnown: false })
+    stop()
+  })
+
+  it('turns strict mode on without asking for the master password', async () => {
+    const { controller, presence, feedback } = harness()
+    vaultApi.setRequirePasswordForSecrets.mockResolvedValue(undefined)
+
+    await controller.toggleRequirePasswordForSecrets()
+
+    expect(presence.state.value().open).toBe(false)
+    expect(vaultApi.setRequirePasswordForSecrets).toHaveBeenCalledWith(true)
+    expect(controller.state.value()).toMatchObject({ requirePasswordForSecrets: true, requirePasswordForSecretsWorking: false })
+    expect(feedback.state.value().notice?.title).toBe('Extra password check enabled')
+  })
+
+  it('requires the master password to turn strict mode off and keeps it on when cancelled or wrong', async () => {
+    const { controller, presence } = harness()
+    vaultApi.setRequirePasswordForSecrets.mockResolvedValueOnce(undefined)
+    await controller.toggleRequirePasswordForSecrets()
+    expect(controller.state.value().requirePasswordForSecrets).toBe(true)
+
+    await controller.toggleRequirePasswordForSecrets()
+    expect(presence.state.value()).toMatchObject({ open: true, intent: 'turn-off-strict-presence' })
+    expect(vaultApi.setRequirePasswordForSecrets).toHaveBeenCalledTimes(1)
+
+    presence.cancel()
+    expect(controller.state.value().requirePasswordForSecrets).toBe(true)
+
+    await controller.toggleRequirePasswordForSecrets()
+    vaultApi.setRequirePasswordForSecrets.mockRejectedValueOnce(new Error('That master password does not open this vault.'))
+    await typePassword(presence)
+    expect(controller.state.value().requirePasswordForSecrets).toBe(true)
+    expect(presence.state.value().open).toBe(true)
+    expect(presence.state.value().error).toBe('That master password does not open this vault.')
+
+    vaultApi.setRequirePasswordForSecrets.mockResolvedValueOnce(undefined)
+    await typePassword(presence)
+    expect(vaultApi.setRequirePasswordForSecrets).toHaveBeenLastCalledWith(false, PASSWORD)
+    expect(controller.state.value().requirePasswordForSecrets).toBe(false)
+    expect(presence.state.value().open).toBe(false)
   })
 })
 

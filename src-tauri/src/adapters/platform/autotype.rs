@@ -4,7 +4,7 @@
 use tauri::State;
 use zeroize::Zeroizing;
 
-use crate::commands::require_release_presence;
+use crate::commands::require_secret_read_presence;
 use crate::release::ReleasePresence;
 use crate::vault::release_record::{EntryKind, Outcome, ReleaseDraft};
 use crate::vault::{TaggedItem, VaultResult, VaultState};
@@ -72,7 +72,7 @@ fn login_credentials(
     presence: &ReleasePresence,
     id: &str,
 ) -> VaultResult<(Zeroizing<String>, Zeroizing<String>)> {
-    require_release_presence(state, presence)?;
+    require_secret_read_presence(state, presence)?;
     let session = state
         .session
         .lock()
@@ -612,12 +612,18 @@ mod tests {
     }
 
     #[test]
-    fn credentials_need_release_presence() {
+    fn credentials_work_by_default_while_unlocked_and_need_presence_in_strict_mode() {
         let vault = TestVault::with_login("login-a", "https://northwind.example");
+        let presence = ReleasePresence::default();
 
-        let error = login_credentials(&vault.state, &ReleasePresence::default(), "login-a")
-            .expect_err("no presence");
+        let (username, password) =
+            login_credentials(&vault.state, &presence, "login-a").expect("unlock-once default");
+        assert_eq!(username.as_str(), "fictional-user");
+        assert_eq!(password.as_str(), "fictional-stored-secret");
 
+        presence.set_strict_secret_presence(true);
+        let error = login_credentials(&vault.state, &presence, "login-a")
+            .expect_err("no presence in strict mode");
         assert_eq!(error, PRESENCE_REQUIRED);
     }
 
@@ -644,9 +650,10 @@ mod tests {
     }
 
     #[test]
-    fn a_vault_change_after_presence_was_granted_requires_presence_again() {
+    fn a_vault_change_after_presence_was_granted_requires_presence_again_in_strict_mode() {
         let vault = TestVault::with_login("login-a", "https://northwind.example");
         let presence = ReleasePresence::default();
+        presence.set_strict_secret_presence(true);
         {
             let session = vault.state.session.lock().expect("session lock");
             presence
@@ -662,6 +669,15 @@ mod tests {
         let error = login_credentials(&vault.state, &presence, "login-a").expect_err("stale");
 
         assert_eq!(error, PRESENCE_REQUIRED);
+    }
+
+    #[test]
+    fn a_locked_vault_refuses_auto_type_even_with_strict_mode_off() {
+        let vault = TestVault::with_login("login-a", "https://northwind.example");
+        let presence = ReleasePresence::default();
+        vault.state.lock_for_lifecycle().expect("locked");
+
+        assert!(login_credentials(&vault.state, &presence, "login-a").is_err());
     }
 
     #[test]
