@@ -1,6 +1,7 @@
 <script lang="ts">
   import { vaultText } from '../vault-text'
   import { onMount } from 'svelte'
+  import Icon from '../Icon.svelte'
   import SyncEnableModal from './SyncEnableModal.svelte'
   import SyncPairingModal from './SyncPairingModal.svelte'
   import SyncJoinModal from './SyncJoinModal.svelte'
@@ -54,9 +55,31 @@
   let resetPassword = ''
   let showBackups = false
   let troubleshootingOpen = false
+  let autoOpenedForOlderKey = false
 
-  $: if (showBackups || rotating || leaving || (thisDevice && !thisDevice.newerKey)) {
-    troubleshootingOpen = true
+  $: if (thisDevice && !thisDevice.newerKey) {
+    if (!autoOpenedForOlderKey) {
+      troubleshootingOpen = true
+      autoOpenedForOlderKey = true
+    }
+  } else {
+    autoOpenedForOlderKey = false
+  }
+
+  function handleTroubleshootingToggle(event: Event) {
+    const details = event.currentTarget as HTMLDetailsElement
+    troubleshootingOpen = details.open
+    if (!details.open) {
+      if (rotating) {
+        rotating = false
+        rotationPassword = ''
+        void cancelKeyChange()
+      }
+      if (leaving) {
+        leaving = false
+        leavePassword = ''
+      }
+    }
   }
 
   $: coordinatorNote = describeCoordinatorState($syncPanel.coordinator)
@@ -347,8 +370,8 @@
 {/if}
 
 {#if $syncPanel.enrolled || ($syncPanel.state === 'approved' && members.length > 0)}
-  <details class="sync-troubleshooting" bind:open={troubleshootingOpen}>
-    <summary>Troubleshooting and recovery</summary>
+  <details class="sync-troubleshooting" open={troubleshootingOpen} on:toggle={handleTroubleshootingToggle}>
+    <summary><Icon name="chevron-right" size={14} /><span>Troubleshooting and recovery</span></summary>
     <div class="settings-list">
       {#if confirmation || floorCheck}
         <article>
@@ -673,11 +696,31 @@
     border-top: 1px solid var(--border-soft);
   }
   .sync-troubleshooting summary {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-1) 0;
     cursor: pointer;
     color: var(--text-heading);
     font-size: var(--type-3);
     font-weight: var(--weight-medium);
-    list-style-position: outside;
+    list-style: none;
+  }
+  .sync-troubleshooting summary::-webkit-details-marker {
+    display: none;
+  }
+  .sync-troubleshooting summary:focus-visible {
+    border-radius: var(--radius-sm);
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+  .sync-troubleshooting summary :global(svg) {
+    flex: none;
+    color: var(--text-faint);
+    transition: transform var(--t-fast) ease;
+  }
+  .sync-troubleshooting[open] summary :global(svg) {
+    transform: rotate(90deg);
   }
   .sync-troubleshooting[open] summary {
     margin-bottom: var(--space-3);

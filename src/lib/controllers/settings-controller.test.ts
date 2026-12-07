@@ -729,8 +729,37 @@ describe('strict secret presence setting', () => {
     stop()
   })
 
+  it('ignores toggles before the stored setting is known', async () => {
+    const { controller, presence } = harness()
+
+    await controller.toggleRequirePasswordForSecrets()
+
+    expect(vaultApi.setRequirePasswordForSecrets).not.toHaveBeenCalled()
+    expect(presence.state.value().open).toBe(false)
+  })
+
+  it('ignores a slow initial read that settles after a user toggle starts', async () => {
+    const { controller } = harness()
+    let resolveRead!: (value: boolean) => void
+    vaultApi.getRequirePasswordForSecrets.mockReturnValueOnce(new Promise((resolve) => { resolveRead = resolve }))
+    let resolveToggle!: () => void
+    vaultApi.setRequirePasswordForSecrets.mockReturnValueOnce(new Promise<void>((resolve) => { resolveToggle = resolve }))
+
+    const stop = controller.start()
+    controller.state.patch({ requirePasswordForSecretsKnown: true, requirePasswordForSecrets: false })
+    const toggling = controller.toggleRequirePasswordForSecrets()
+    resolveRead(false)
+    await Promise.resolve()
+    resolveToggle()
+    await toggling
+
+    expect(controller.state.value()).toMatchObject({ requirePasswordForSecrets: true, requirePasswordForSecretsKnown: true })
+    stop()
+  })
+
   it('turns strict mode on without asking for the master password', async () => {
     const { controller, presence, feedback } = harness()
+    controller.state.patch({ requirePasswordForSecretsKnown: true })
     vaultApi.setRequirePasswordForSecrets.mockResolvedValue(undefined)
 
     await controller.toggleRequirePasswordForSecrets()
@@ -743,6 +772,7 @@ describe('strict secret presence setting', () => {
 
   it('requires the master password to turn strict mode off and keeps it on when cancelled or wrong', async () => {
     const { controller, presence } = harness()
+    controller.state.patch({ requirePasswordForSecretsKnown: true })
     vaultApi.setRequirePasswordForSecrets.mockResolvedValueOnce(undefined)
     await controller.toggleRequirePasswordForSecrets()
     expect(controller.state.value().requirePasswordForSecrets).toBe(true)

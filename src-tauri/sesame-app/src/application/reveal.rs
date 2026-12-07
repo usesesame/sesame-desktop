@@ -1,7 +1,9 @@
 use sesame_core::secret_fields::secret_value;
 use zeroize::Zeroizing;
 
-use crate::application::release::{require_release_presence, require_secret_read_presence};
+use crate::application::release::{
+    require_release_presence, require_secret_read_presence_in_session,
+};
 use crate::application::release_record::{record, record_in};
 use crate::application::DesktopEffects;
 use crate::release::ReleasePresence;
@@ -21,15 +23,6 @@ fn item_in(session: &UnlockedVault, id: &str, kind: &str) -> VaultResult<TaggedI
     Ok((*item).clone())
 }
 
-fn record_item(state: &VaultState, id: &str, kind: &str) -> VaultResult<TaggedItem> {
-    let session = state
-        .session
-        .lock()
-        .map_err(|_| "Sesame could not read the vault session.".to_string())?;
-    let session = session.as_ref().ok_or("Unlock your vault first.")?;
-    item_in(session, id, kind)
-}
-
 pub fn item_field_in_state(
     state: &VaultState,
     presence: &ReleasePresence,
@@ -37,12 +30,17 @@ pub fn item_field_in_state(
     kind: &str,
     field: &str,
 ) -> VaultResult<Zeroizing<String>> {
+    let session = state
+        .session
+        .lock()
+        .map_err(|_| "Sesame could not read the vault session.".to_string())?;
+    let session = session.as_ref().ok_or("Unlock your vault first.")?;
     if kind.trim() == "secure_note" {
         require_release_presence(state, presence)?;
     } else {
-        require_secret_read_presence(state, presence)?;
+        require_secret_read_presence_in_session(state, session, presence)?;
     }
-    let item = record_item(state, id, kind)?;
+    let item = item_in(session, id, kind)?;
     if matches!(&item, TaggedItem::SecureNote(note) if note.locked) {
         require_release_presence(state, presence)?;
     }

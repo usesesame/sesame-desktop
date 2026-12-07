@@ -3,8 +3,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use zeroize::Zeroize;
-
 use crate::vault::crypto::unwrap_with_password;
 use crate::vault::key_proof::SecretProof;
 use crate::vault::{bytes_match, UnlockedVault, VaultResult, VaultState, WRAP_AAD};
@@ -221,6 +219,7 @@ impl ReleasePresence {
         let mut failures = self.failures.lock().map_err(|_| LOCK_ERROR.to_string())?;
         *failures = 0;
         drop(failures);
+        drop(grant);
         self.clear_burst();
         Ok(())
     }
@@ -285,7 +284,7 @@ impl ReleasePresence {
         };
         let unwrapped = unwrap_with_password(secret, &kdf, &key_wrap, WRAP_AAD);
         during_check();
-        let mut candidate = unwrapped?;
+        let candidate = unwrapped?;
         let session = state.session.lock().map_err(|_| LOCK_ERROR.to_string())?;
         let unchanged = session.as_ref().is_some_and(|session| {
             state.session_epoch() == epoch
@@ -293,14 +292,13 @@ impl ReleasePresence {
                 && same_json(&session.key_wrap, &key_wrap)
         });
         let Some(session) = session.as_ref().filter(|_| unchanged) else {
-            candidate.zeroize();
             return Err(VAULT_CHANGED_DURING_CHECK.into());
         };
-        let matched = match candidate.as_ref() {
+        let matched = match candidate.as_deref() {
             Some(candidate) => session.expose_vault_key(|key| Ok(bytes_match(candidate, key)))?,
             None => false,
         };
-        candidate.zeroize();
+        drop(candidate);
         if !matched {
             self.record_failure()?;
             return Err(WRONG_PASSWORD.into());
@@ -401,10 +399,10 @@ impl ReleasePresence {
 }
 
 fn verify_master_password(session: &UnlockedVault, secret: &str) -> VaultResult<()> {
-    let mut candidate = unwrap_with_password(secret, &session.kdf, &session.key_wrap, WRAP_AAD)?
+    let candidate = unwrap_with_password(secret, &session.kdf, &session.key_wrap, WRAP_AAD)?
         .ok_or("That master password does not open this vault.")?;
     let matched = session.expose_vault_key(|key| Ok(bytes_match(&candidate, key)))?;
-    candidate.zeroize();
+    drop(candidate);
     if matched {
         Ok(())
     } else {

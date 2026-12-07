@@ -587,8 +587,22 @@ test('the record read macro redacts and the gated commands require presence', ()
   const release = read('src-tauri', 'src', 'commands', 'secret_release.rs').split('#[cfg(test)]')[0]
   const reveal = read('src-tauri', 'sesame-app', 'src', 'application', 'reveal.rs').split('#[cfg(test)]')[0]
   const field = reveal.slice(reveal.indexOf('pub fn item_field_in_state('))
-  assert.match(field, /if kind\.trim\(\) == "secure_note" \{\s*require_release_presence\(state, presence\)\?;\s*\} else \{\s*require_secret_read_presence\(state, presence\)\?;\s*\}/)
+  assert.match(field, /if kind\.trim\(\) == "secure_note" \{\s*require_release_presence\(state, presence\)\?;\s*\} else \{\s*require_secret_read_presence_in_session\(state, session, presence\)\?;\s*\}/)
   assert.match(field, /if matches!\(&item, TaggedItem::SecureNote\(note\) if note\.locked\) \{\s*require_release_presence\(state, presence\)\?;\s*\}/)
+  const autotype = read('src-tauri', 'src', 'adapters', 'platform', 'autotype.rs').split('#[cfg(test)]')[0]
+  const autotypeCreds = braceBody(autotype, autotype.indexOf('fn login_credentials('))
+  assert.match(autotypeCreds, /require_secret_read_presence_in_session\(state, session, presence\)\?/)
+  assert.ok(
+    autotypeCreds.indexOf('require_secret_read_presence_in_session(state, session, presence)?') < autotypeCreds.indexOf('session.open_item('),
+    'autotype login_credentials opens the item before the presence check',
+  )
+  const quickAccessCap = JSON.parse(read('src-tauri', 'capabilities', 'quick-access.json'))
+  assert.ok(!quickAccessCap.permissions.includes('desktop-settings'), 'quick-access must not have desktop-settings permission')
+  assert.doesNotMatch(
+    read('src-tauri', 'capabilities', 'quick-access.json'),
+    /get_require_password_for_secrets|set_require_password_for_secrets/,
+    'quick-access must not allow strict presence commands',
+  )
   for (const name of ['release_item_field', 'check_login_breach']) {
     const start = release.indexOf(`fn ${name}(`)
     assert.ok(start >= 0, `${name} is missing`)
@@ -2333,7 +2347,7 @@ test('the command line tool releases hidden values only behind the presence chec
   assert.ok(shared, 'item_field_in_state moved')
   assert.match(
     shared[0],
-    /if kind\.trim\(\) == "secure_note" \{\s*require_release_presence\(state, presence\)\?;\s*\} else \{\s*require_secret_read_presence\(state, presence\)\?;\s*\}\s*let item = record_item\(state, id, kind\)\?;/,
+    /if kind\.trim\(\) == "secure_note" \{\s*require_release_presence\(state, presence\)\?;\s*\} else \{\s*require_secret_read_presence_in_session\(state, session, presence\)\?;\s*\}\s*let item = item_in\(session, id, kind\)\?;/,
     'the desktop release reads the item before the presence check',
   )
   const field = reveal.match(/fn terminal_field\([\s\S]*?\n\}/)

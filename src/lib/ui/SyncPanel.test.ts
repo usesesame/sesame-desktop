@@ -159,3 +159,75 @@ test('a paused join can be stopped with the master password', async () => {
     expect(core.invoke).toHaveBeenCalledWith('sync_disable', { masterPassword: 'fictional master password', force: true }),
   )
 })
+
+test('collapsing the troubleshooting disclosure stays closed across refreshes and clears open password forms', async () => {
+  const olderKeyStatus = {
+    ...status,
+    enrolled: true,
+    state: 'approved',
+    devices: [{ deviceId: 'dev-1', label: 'This laptop', state: 'approved', isThisDevice: true, newerKey: false }],
+  }
+  core.invoke.mockImplementation(async (command: string) => {
+    if (command === 'sync_status') return olderKeyStatus
+    if (command === 'sync_coordinator_status') return idle
+    throw new Error(`unexpected ${command}`)
+  })
+  const { container } = render(SyncPanel)
+  const details = (await waitFor(() => {
+    const el = container.querySelector('details.sync-troubleshooting') as HTMLDetailsElement | null
+    expect(el?.open).toBe(true)
+    return el
+  })) as HTMLDetailsElement
+
+  await fireEvent.click(screen.getByRole('button', { name: 'Turn Sync off' }))
+  const passwordInput = screen.getByLabelText('Master password') as HTMLInputElement
+  await fireEvent.input(passwordInput, { target: { value: 'fictional master password' } })
+  expect(passwordInput.value).toBe('fictional master password')
+
+  details.open = false
+  await fireEvent(details, new Event('toggle'))
+  expect(screen.queryByLabelText('Master password')).toBeNull()
+
+  await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() => expect(core.invoke).toHaveBeenCalledWith('sync_status'))
+  expect(details.open).toBe(false)
+
+  details.open = true
+  await fireEvent(details, new Event('toggle'))
+  await fireEvent.click(screen.getByRole('button', { name: 'Turn Sync off' }))
+  expect((screen.getByLabelText('Master password') as HTMLInputElement).value).toBe('')
+})
+
+test('collapsing the troubleshooting disclosure cancels an open vault-key rotation form', async () => {
+  const newerKeysStatus = {
+    ...status,
+    enrolled: true,
+    state: 'approved',
+    devices: [
+      { deviceId: 'dev-1', label: 'This laptop', state: 'approved', isThisDevice: true, newerKey: true },
+      { deviceId: 'dev-2', label: 'Other laptop', state: 'approved', isThisDevice: false, newerKey: true },
+    ],
+  }
+  core.invoke.mockImplementation(async (command: string) => {
+    if (command === 'sync_status') return newerKeysStatus
+    if (command === 'sync_coordinator_status') return idle
+    if (command === 'sync_cancel_key_change') return null
+    throw new Error(`unexpected ${command}`)
+  })
+  const { container } = render(SyncPanel)
+  const details = (await waitFor(() => {
+    const el = container.querySelector('details.sync-troubleshooting') as HTMLDetailsElement | null
+    expect(el).not.toBeNull()
+    return el
+  })) as HTMLDetailsElement
+
+  details.open = true
+  await fireEvent(details, new Event('toggle'))
+  await fireEvent.click(screen.getByRole('button', { name: 'Change the vault key' }))
+  await fireEvent.input(screen.getByLabelText('Master password'), { target: { value: 'fictional master password' } })
+
+  details.open = false
+  await fireEvent(details, new Event('toggle'))
+  expect(screen.queryByLabelText('Master password')).toBeNull()
+  await waitFor(() => expect(core.invoke).toHaveBeenCalledWith('sync_cancel_key_change'))
+})

@@ -212,7 +212,7 @@ test('a linked first device gets both choices with equal weight and one sentence
   const vault = steps()[1]
   expect(vault.getAttribute('aria-current')).toBe('step')
   expect(text(vault)).toContain('Get a code from your synced device under Settings, Sync, Add a device.')
-  expect(text(vault)).toContain('Joining replaces this vault after saving a local recovery copy and issues a new recovery kit.')
+  expect(text(vault)).toContain('Joining replaces this vault after saving a local recovery copy that cannot restore over Sync, and issues a new recovery kit.')
   expect(screen.queryByRole('button', { name: 'Set up' })).toBeNull()
 
   await fireEvent.click(start)

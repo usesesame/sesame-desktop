@@ -9,16 +9,12 @@ pub fn require_secret_read_presence(
     state: &VaultState,
     presence: &ReleasePresence,
 ) -> VaultResult<()> {
-    {
-        let session = state
-            .session
-            .lock()
-            .map_err(|_| "Sesame could not read the vault session.".to_string())?;
-        if session.is_none() {
-            return Err("Unlock your vault first.".into());
-        }
-    }
-    presence.require_everyday_release(state.session_epoch(), state.lock_generation())
+    let session = state
+        .session
+        .lock()
+        .map_err(|_| "Sesame could not read the vault session.".to_string())?;
+    let session = session.as_ref().ok_or("Unlock your vault first.")?;
+    require_secret_read_presence_in_session(state, session, presence)
 }
 
 pub fn require_secret_read_presence_in_session(
@@ -33,14 +29,12 @@ pub fn check_secret_read_presence(
     state: &VaultState,
     presence: &ReleasePresence,
 ) -> VaultResult<()> {
-    {
-        let session = state
-            .session
-            .lock()
-            .map_err(|_| "Sesame could not read the vault session.".to_string())?;
-        if session.is_none() {
-            return Err("Unlock your vault first.".into());
-        }
+    let session = state
+        .session
+        .lock()
+        .map_err(|_| "Sesame could not read the vault session.".to_string())?;
+    if session.is_none() {
+        return Err("Unlock your vault first.".into());
     }
     presence.check_everyday_release(state.session_epoch(), state.lock_generation())
 }
@@ -244,6 +238,29 @@ mod tests {
 
         vault.reopen();
         assert!(check_secret_read_presence(&vault.state, &presence).is_ok());
+        assert!(reveal_login_secret_in_state(&vault.state, &presence, "login-a").is_ok());
+    }
+
+    #[test]
+    fn lock_generation_change_isolates_burst_state_after_destructive_lock_transitions() {
+        let vault = TestVault::with_login("login-a", "https://northwind.example");
+        let presence = ReleasePresence::default();
+
+        for _ in 0..SECRET_BURST_SHORT_LIMIT {
+            reveal_login_secret_in_state(&vault.state, &presence, "login-a").expect("within burst");
+        }
+        assert_eq!(
+            reveal_login_secret_in_state(&vault.state, &presence, "login-a")
+                .map(|value| value.to_string()),
+            Err(PRESENCE_REQUIRED.to_string())
+        );
+
+        let before = vault.state.lock_generation();
+        vault.state.lock_for_lifecycle().expect("locked");
+        presence.revoke();
+        assert!(vault.state.lock_generation() > before);
+
+        vault.reopen();
         assert!(reveal_login_secret_in_state(&vault.state, &presence, "login-a").is_ok());
     }
 }

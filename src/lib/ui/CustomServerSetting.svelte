@@ -113,7 +113,7 @@
     </div>
   {:else}
     <form class="setting-copy server-form" on:submit|preventDefault={check}>
-      <p>Paste a pairing link or enter your server address and one-time code. Sesame verifies the server before pairing.</p>
+      <p>Paste a pairing link or enter your server address and one-time code. Sesame checks the server details before pairing.</p>
       {#if endedNote}<p class="server-problem">{endedNote}</p>{/if}
       <label for="own-server-input">Pairing link or server address</label>
       <input

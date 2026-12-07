@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
@@ -10,6 +11,7 @@ use crate::vault::{VaultResult, VaultState};
 
 pub const DESKTOP_SETTINGS_FILE: &str = "desktop-settings.json";
 const MAX_SETTINGS_BYTES: u64 = 16 * 1024;
+static SETTINGS_FILE_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
@@ -29,11 +31,7 @@ pub fn settings_path(app: &AppHandle) -> VaultResult<PathBuf> {
 }
 
 pub fn read_settings_at(path: &Path) -> Option<DesktopSettings> {
-    let metadata = fs::metadata(path).ok()?;
-    if metadata.len() > MAX_SETTINGS_BYTES {
-        return None;
-    }
-    let bytes = fs::read(path).ok()?;
+    let bytes = crate::vault::util::read_file_with_limit(path, MAX_SETTINGS_BYTES).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
@@ -54,6 +52,24 @@ fn load_settings_for_update(path: &Path) -> DesktopSettings {
     })
 }
 
+fn update_settings_at(path: &Path, mutate: impl FnOnce(&mut DesktopSettings)) -> VaultResult<()> {
+    update_settings_at_with_hook(path, mutate, || {})
+}
+
+fn update_settings_at_with_hook(
+    path: &Path,
+    mutate: impl FnOnce(&mut DesktopSettings),
+    before_write: impl FnOnce(),
+) -> VaultResult<()> {
+    let _guard = SETTINGS_FILE_LOCK
+        .lock()
+        .map_err(|_| "Sesame could not save the desktop setting.".to_string())?;
+    let mut settings = load_settings_for_update(path);
+    mutate(&mut settings);
+    before_write();
+    write_settings_at(path, &settings)
+}
+
 pub fn website_icons_enabled_at(path: &Path) -> bool {
     read_settings_at(path).is_some_and(|settings| settings.website_icons_enabled)
 }
@@ -63,13 +79,11 @@ pub fn screen_capture_allowed_at(path: &Path) -> bool {
 }
 
 pub fn require_password_for_secrets_at(path: &Path) -> bool {
-    match fs::metadata(path) {
+    match crate::vault::util::read_file_with_limit(path, MAX_SETTINGS_BYTES) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(_) => true,
-        Ok(metadata) if metadata.len() > MAX_SETTINGS_BYTES => true,
-        Ok(_) => fs::read(path)
+        Ok(bytes) => serde_json::from_slice::<DesktopSettings>(&bytes)
             .ok()
-            .and_then(|bytes| serde_json::from_slice::<DesktopSettings>(&bytes).ok())
             .is_none_or(|settings| settings.require_password_for_secrets),
     }
 }
@@ -83,9 +97,9 @@ pub(crate) fn load_presence_settings(app: &AppHandle) {
 }
 
 pub fn set_screen_capture_allowed_at(path: &Path, allowed: bool) -> VaultResult<()> {
-    let mut settings = load_settings_for_update(path);
-    settings.screen_capture_allowed = allowed;
-    write_settings_at(path, &settings)
+    update_settings_at(path, |settings| {
+        settings.screen_capture_allowed = allowed;
+    })
 }
 
 pub fn set_require_password_for_secrets_at(
@@ -96,9 +110,9 @@ pub fn set_require_password_for_secrets_at(
     presence: &ReleasePresence,
 ) -> VaultResult<()> {
     let persist = || {
-        let mut settings = load_settings_for_update(path);
-        settings.require_password_for_secrets = enabled;
-        write_settings_at(path, &settings)
+        update_settings_at(path, |settings| {
+            settings.require_password_for_secrets = enabled;
+        })
     };
     if enabled {
         let session = state
@@ -202,9 +216,9 @@ pub fn set_website_icons_enabled_at(
     if enabled {
         crate::commands::require_release_presence(state, presence)?;
     }
-    let mut settings = load_settings_for_update(path);
-    settings.website_icons_enabled = enabled;
-    write_settings_at(path, &settings)
+    update_settings_at(path, |settings| {
+        settings.website_icons_enabled = enabled;
+    })
 }
 
 #[tauri::command]
@@ -622,6 +636,116 @@ mod tests {
         assert!(website_icons_enabled_at(&path));
         assert!(screen_capture_allowed_at(&path));
         assert!(!require_password_for_secrets_at(&path));
+        let _ = fs::remove_dir_all(path.parent().expect("settings parent"));
+    }
+
+    #[test]
+    fn failed_strict_disable_persistence_keeps_in_memory_strict_mode_enabled() {
+        let dir = std::env::temp_dir().join(format!(
+            "sesame-strict-disable-persist-fail-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("dir");
+        let (state, presence) = unlocked_vault_state();
+        presence.set_strict_secret_presence(true);
+
+        assert!(set_require_password_for_secrets_at(
+            &dir,
+            false,
+            Some("fictional master password"),
+            &state,
+            &presence
+        )
+        .is_err());
+        assert!(presence.strict_secret_presence());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wrong_passwords_when_disabling_strict_mode_share_presence_cooldown() {
+        let path = test_path("strict-disable-cooldown");
+        let (state, presence) = unlocked_vault_state();
+        set_require_password_for_secrets_at(&path, true, None, &state, &presence)
+            .expect("enabled strict mode");
+
+        for _ in 0..3 {
+            let err = set_require_password_for_secrets_at(
+                &path,
+                false,
+                Some("fictional wrong password"),
+                &state,
+                &presence,
+            )
+            .expect_err("wrong password fails");
+            assert!(err.contains("does not open this vault"));
+        }
+
+        let disable_cooldown = set_require_password_for_secrets_at(
+            &path,
+            false,
+            Some("fictional master password"),
+            &state,
+            &presence,
+        )
+        .expect_err("disable must hit cooldown");
+        assert!(disable_cooldown.contains("Too many attempts"));
+
+        let grant_cooldown = presence
+            .grant_with_password_in(&state, "fictional master password")
+            .expect_err("grant_presence must share cooldown");
+        assert!(grant_cooldown.contains("Too many attempts"));
+        assert!(presence.strict_secret_presence());
+        let _ = fs::remove_dir_all(path.parent().expect("settings parent"));
+    }
+
+    #[test]
+    fn truncated_wrong_type_or_directory_settings_fail_closed_to_strict_mode() {
+        let empty = test_path("strict-empty");
+        fs::write(&empty, b"").expect("empty file");
+        assert!(require_password_for_secrets_at(&empty));
+        let _ = fs::remove_dir_all(empty.parent().expect("parent"));
+
+        let wrong_type = test_path("strict-wrong-type");
+        fs::write(&wrong_type, br#"{"requirePasswordForSecrets":"yes"}"#).expect("wrong type");
+        assert!(require_password_for_secrets_at(&wrong_type));
+        let _ = fs::remove_dir_all(wrong_type.parent().expect("parent"));
+
+        let dir =
+            std::env::temp_dir().join(format!("sesame-strict-dir-path-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("dir");
+        assert!(require_password_for_secrets_at(&dir));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_sibling_writes_do_not_clobber_strict_presence_on_disk() {
+        let path = test_path("strict-concurrent-siblings");
+        write_settings_at(&path, &DesktopSettings::default()).expect("seed file");
+
+        let entered = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let entered_worker = std::sync::Arc::clone(&entered);
+        let path_worker = path.clone();
+
+        let worker = std::thread::spawn(move || {
+            update_settings_at_with_hook(
+                &path_worker,
+                |settings| settings.require_password_for_secrets = true,
+                || {
+                    entered_worker.wait();
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                },
+            )
+            .expect("strict update");
+        });
+
+        entered.wait();
+        set_screen_capture_allowed_at(&path, true).expect("sibling screen capture update");
+        worker.join().expect("worker joined");
+
+        assert!(require_password_for_secrets_at(&path));
+        assert!(screen_capture_allowed_at(&path));
         let _ = fs::remove_dir_all(path.parent().expect("settings parent"));
     }
 }

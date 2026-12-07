@@ -31,11 +31,11 @@
     <div id="sync-join-body">
       {#if resuming}
       <p class="modal-lede">
-        Enter your master password to replace this local vault with the synced vault after saving a recovery copy.
+        Enter your master password to replace this local vault with the synced vault. Sesame saves a local recovery copy first, which cannot restore over Sync, and issues a new recovery kit.
       </p>
       {:else}
       <p class="modal-lede">
-        Enter the code from Settings, Sync, Add a device on a synced device. Joining replaces this vault after saving a local recovery copy and issues a new recovery kit. {unlockNote}
+        Enter the code from Settings, Sync, Add a device on a synced device. Joining replaces this vault after saving a local recovery copy that cannot restore over Sync, and issues a new recovery kit. {unlockNote}
       </p>
       <label class="sync-field">
         <span>Code from the other device</span>

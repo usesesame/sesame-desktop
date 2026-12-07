@@ -79,8 +79,8 @@
       </article>
       {/if}
       <article>
-        <div class="setting-copy"><strong>Ask for master password before showing or copying</strong><p>Ask again after 2 minutes before showing, copying, or auto-typing secrets.</p></div>
-        <button type="button" class="switch" class:active={requirePasswordForSecretsKnown && requirePasswordForSecrets} role="switch" aria-checked={requirePasswordForSecretsKnown ? requirePasswordForSecrets : "mixed"} aria-label="Ask for master password before showing or copying" disabled={requirePasswordForSecretsWorking || !requirePasswordForSecretsKnown} on:click={onToggleRequirePasswordForSecrets}><span></span></button>
+        <div class="setting-copy"><strong>Ask for master password before showing or copying</strong><p>Require your master password before showing, copying, or auto-typing secrets.</p></div>
+        <button type="button" class="switch" class:active={requirePasswordForSecretsKnown && requirePasswordForSecrets} role="switch" aria-checked={requirePasswordForSecretsKnown && requirePasswordForSecrets} aria-label="Ask for master password before showing or copying" disabled={requirePasswordForSecretsWorking || !requirePasswordForSecretsKnown} on:click={onToggleRequirePasswordForSecrets}><span></span></button>
       </article>
       <article>
         <div class="setting-copy"><strong>Clipboard timeout</strong><p>Clear copied passwords and codes from the clipboard automatically.</p></div>

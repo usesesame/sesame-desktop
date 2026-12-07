@@ -248,7 +248,9 @@ export function createSettingsController({ stores, feedback, modal, presence, on
     try {
       const stored = await getRequirePasswordForSecrets()
       if (strictPresenceToggles === startedAfterToggles) state.patch({ requirePasswordForSecrets: stored, requirePasswordForSecretsKnown: true })
-    } catch { /* keep the switch unavailable until a read succeeds */ }
+    } catch {
+      return
+    }
   }
 
   async function refreshServiceAccount(connection: ServiceConnectionStatus) {
@@ -732,16 +734,17 @@ export function createSettingsController({ stores, feedback, modal, presence, on
       }
     },
     async toggleRequirePasswordForSecrets() {
-      if (state.value().requirePasswordForSecretsWorking) return
-      const turningOff = state.value().requirePasswordForSecrets
+      const current = state.value()
+      if (!current.requirePasswordForSecretsKnown || current.requirePasswordForSecretsWorking) return
+      const turningOff = current.requirePasswordForSecrets
       feedback.clearError()
       if (!turningOff) {
+        strictPresenceToggles += 1
         state.patch({ requirePasswordForSecretsWorking: true })
         try {
           await setRequirePasswordForSecrets(true)
-          strictPresenceToggles += 1
           state.patch({ requirePasswordForSecrets: true, requirePasswordForSecretsKnown: true })
-          feedback.showNotice('Extra password check enabled', 'Sesame asks for your master password again after 2 minutes before showing or copying saved secrets.')
+          feedback.showNotice('Extra password check enabled', 'Sesame requires a fresh master password check before showing, copying, or auto-typing saved secrets.')
         } catch (error) {
           feedback.setError(error)
         } finally {
@@ -749,11 +752,12 @@ export function createSettingsController({ stores, feedback, modal, presence, on
         }
         return
       }
+      strictPresenceToggles += 1
       presence.askForPassword('turn-off-strict-presence', async (masterPassword) => {
+        strictPresenceToggles += 1
         state.patch({ requirePasswordForSecretsWorking: true })
         try {
           await setRequirePasswordForSecrets(false, masterPassword)
-          strictPresenceToggles += 1
           state.patch({ requirePasswordForSecrets: false, requirePasswordForSecretsKnown: true })
           feedback.showNotice('Extra password check turned off', 'Unlocked items can be shown or copied until the vault locks.')
         } finally {

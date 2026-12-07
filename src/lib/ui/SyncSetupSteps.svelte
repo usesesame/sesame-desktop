@@ -87,7 +87,7 @@
             </div>
           </div>
           <p class="sync-step-note">
-            Get a code from your synced device under Settings, Sync, Add a device. Joining replaces this vault after saving a local recovery copy and issues a new recovery kit.
+            Get a code from your synced device under Settings, Sync, Add a device. Joining replaces this vault after saving a local recovery copy that cannot restore over Sync, and issues a new recovery kit.
           </p>
         {/if}
       </div>

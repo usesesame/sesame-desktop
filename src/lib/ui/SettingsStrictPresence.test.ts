@@ -71,10 +71,10 @@ test('the strict re-prompt switch reflects the on state and disables while worki
   expect(toggle.disabled).toBe(true)
 })
 
-test('the strict re-prompt switch reports mixed and disables until the stored value is read', async () => {
+test('the strict re-prompt switch reports false and disables until the stored value is read', async () => {
   await renderSecurityTab({ requirePasswordForSecretsKnown: false })
 
   const toggle = screen.getByRole('switch', { name: 'Ask for master password before showing or copying' }) as HTMLButtonElement
-  expect(toggle.getAttribute('aria-checked')).toBe('mixed')
+  expect(toggle.getAttribute('aria-checked')).toBe('false')
   expect(toggle.disabled).toBe(true)
 })

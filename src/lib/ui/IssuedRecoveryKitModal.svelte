@@ -26,7 +26,7 @@
   {#if keyChanged}
     <p id="issued-recovery-kit-description">Your old kit no longer opens this vault, and PIN and Windows Hello are off. Store this kit outside Sesame.</p>
   {:else}
-    <p id="issued-recovery-kit-description">Your old kit no longer opens this vault, and PIN and Windows Hello are off. Sync kept the vault key, so use Change vault key in Sync if an old copy may be exposed.</p>
+    <p id="issued-recovery-kit-description">Your old kit no longer opens this vault, and PIN and Windows Hello are off. Store this kit outside Sesame. Sync kept the vault key, so use Change vault key in Sync if an old copy may be exposed.</p>
   {/if}
   {#if !backupsPruned}
     <p class="backup-removal-warning" role="alert">Earlier backups still open with your old recovery kit. Delete them or keep them offline.</p>

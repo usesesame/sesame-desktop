@@ -4,7 +4,7 @@
 use tauri::State;
 use zeroize::Zeroizing;
 
-use crate::commands::require_secret_read_presence;
+use crate::commands::require_secret_read_presence_in_session;
 use crate::release::ReleasePresence;
 use crate::vault::release_record::{EntryKind, Outcome, ReleaseDraft};
 use crate::vault::{TaggedItem, VaultResult, VaultState};
@@ -72,12 +72,12 @@ fn login_credentials(
     presence: &ReleasePresence,
     id: &str,
 ) -> VaultResult<(Zeroizing<String>, Zeroizing<String>)> {
-    require_secret_read_presence(state, presence)?;
     let session = state
         .session
         .lock()
         .map_err(|_| "Sesame could not read the vault session.".to_string())?;
     let session = session.as_ref().ok_or("Unlock your vault first.")?;
+    require_secret_read_presence_in_session(state, session, presence)?;
     let item = session.open_item(id)?;
     let TaggedItem::Login(entry) = &*item else {
         return Err("That saved login no longer exists.".into());
@@ -696,5 +696,44 @@ mod tests {
         }
 
         assert!(login_credentials(&vault.state, &presence, "login-missing").is_err());
+    }
+
+    #[test]
+    fn auto_type_and_breach_field_reads_share_the_everyday_burst_guard() {
+        let vault = TestVault::with_login("login-a", "https://northwind.example");
+        let presence = ReleasePresence::default();
+
+        for i in 0..crate::release::SECRET_BURST_SHORT_LIMIT {
+            if i % 2 == 0 {
+                login_credentials(&vault.state, &presence, "login-a")
+                    .expect("auto-type within burst");
+            } else {
+                crate::application::reveal::item_field_in_state(
+                    &vault.state,
+                    &presence,
+                    "login-a",
+                    "login",
+                    "password",
+                )
+                .expect("breach-check read within burst");
+            }
+        }
+
+        assert_eq!(
+            login_credentials(&vault.state, &presence, "login-a")
+                .map(|(u, p)| (u.to_string(), p.to_string())),
+            Err(PRESENCE_REQUIRED.to_string())
+        );
+        assert_eq!(
+            crate::application::reveal::item_field_in_state(
+                &vault.state,
+                &presence,
+                "login-a",
+                "login",
+                "password",
+            )
+            .map(|value| value.to_string()),
+            Err(PRESENCE_REQUIRED.to_string())
+        );
     }
 }

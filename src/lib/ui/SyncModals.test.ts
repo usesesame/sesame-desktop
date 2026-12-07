@@ -211,7 +211,7 @@ test('before joining it says where the code comes from and what happens to the v
   render(SyncJoinModal, { open: true, onCancel: vi.fn(), onJoin: vi.fn() })
   const lede = (document.querySelector('.modal-lede')?.textContent ?? '').replace(/\s+/g, ' ')
   expect(lede).toContain('Settings, Sync, Add a device')
-  expect(lede).toContain('Joining replaces this vault after saving a local recovery copy and issues a new recovery kit.')
+  expect(lede).toContain('Joining replaces this vault after saving a local recovery copy that cannot restore over Sync, and issues a new recovery kit.')
   expect(lede).not.toMatch(/PIN|Windows Hello/)
 })
 

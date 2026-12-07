@@ -94,9 +94,9 @@ test('the saved password is revealed only through a presence gate', () => {
   const ruleStart = rules.indexOf('pub fn reveal_login_secret_in_state(')
   assert.ok(ruleStart >= 0, 'reveal_login_secret_in_state is missing from the application module')
   const body = rules.slice(ruleStart, rules.indexOf('\npub fn ', ruleStart))
-  assert.match(body, /require_secret_read_presence\(state, presence\)\?/)
+  assert.match(body, /require_secret_read_presence_in_session\(state, session, presence\)\?/)
   assert.ok(
-    body.indexOf('require_secret_read_presence(state, presence)?') < body.indexOf('session.open_item('),
+    body.indexOf('require_secret_read_presence_in_session(state, session, presence)?') < body.indexOf('session.open_item('),
     'reveal_login_secret opens the item before the presence check',
   )
   const vault = read('src', 'lib', 'vault.ts')
