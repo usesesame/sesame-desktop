@@ -40,12 +40,12 @@
     </div>
   {/if}
   <div class="backup-list">
-    <article class="backup-card"><span class="backup-icon"><Icon name="archive" size={25} /></span><div><h3>Export an encrypted backup</h3><p>Choose where to save a copy of your vault.</p></div><button type="button" class="primary-button" disabled={backupBusy} on:click={onExportBackup}>Export backup <Icon name="chevron-right" size={16} /></button></article>
+    <article class="backup-card"><span class="backup-icon"><Icon name="archive" size={25} /></span><div><h3>Export an encrypted backup</h3><p>Save an encrypted copy of your vault to another location.</p></div><button type="button" class="primary-button" disabled={backupBusy} on:click={onExportBackup}>Export backup <Icon name="chevron-right" size={16} /></button></article>
     {#if exportPresenceRequired}
       <article class="backup-card">
         <form class="presence-confirm" novalidate on:submit|preventDefault={onConfirmPresence}>
           <label class="delete-vault-input" for="backup-presence-password">Master password</label>
-          <p class="backup-presence-note">Sesame asks for your master password before it writes a copy of your vault to a file.</p>
+          <p class="backup-presence-note">Confirm your master password before exporting a vault backup.</p>
           <input
             id="backup-presence-password"
             name="backup-presence-password"
@@ -63,11 +63,11 @@
         </form>
       </article>
     {/if}
-    <article class="backup-card"><span class="backup-icon"><Icon name="folder" size={24} /></span><div><h3>Save a snapshot on this computer</h3><p>Copies the encrypted vault into Sesame's own backup folder. It helps after a mistake, not if this disk fails.</p></div><button type="button" class="secondary-button" disabled={backupBusy} on:click={onMakeBackup}>Save snapshot</button></article>
-    <article class="backup-card"><span class="backup-icon"><Icon name="shield" size={24} /></span><div><h3>Run a recovery drill</h3><p>Open a backup without changing your vault, then optionally test the full restore.</p></div><button type="button" class="secondary-button" on:click={onOpenDrill}>Test a backup</button></article>
-    <article class="backup-card"><span class="backup-icon"><Icon name="refresh" size={24} /></span><div><h3>Restore from a backup</h3><p>Checks the file and keeps a safety copy of the current vault before replacing it.</p></div><button type="button" class="secondary-button" on:click={onBeginRestore}>Choose backup</button></article>
+    <article class="backup-card"><span class="backup-icon"><Icon name="folder" size={24} /></span><div><h3>Save a snapshot on this computer</h3><p>Saves an encrypted copy locally, which does not protect against disk failure.</p></div><button type="button" class="secondary-button" disabled={backupBusy} on:click={onMakeBackup}>Save snapshot</button></article>
+    <article class="backup-card"><span class="backup-icon"><Icon name="shield" size={24} /></span><div><h3>Run a recovery drill</h3><p>Test opening a backup file without changing your active vault.</p></div><button type="button" class="secondary-button" on:click={onOpenDrill}>Test a backup</button></article>
+    <article class="backup-card"><span class="backup-icon"><Icon name="refresh" size={24} /></span><div><h3>Restore from a backup</h3><p>Verifies a backup and keeps a local safety copy before replacing your vault.</p></div><button type="button" class="secondary-button" on:click={onBeginRestore}>Choose backup</button></article>
   </div>
-  <div class="backup-reminder"><strong>Before you rely on Sesame:</strong><span>Keep two copies in separate places and complete a recovery drill.</span></div>
+  <div class="backup-reminder"><strong>Before you rely on Sesame:</strong><span>Keep two copies in separate places and test one with a drill.</span></div>
 </section>
 
 <style>

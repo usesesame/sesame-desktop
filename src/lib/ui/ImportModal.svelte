@@ -129,7 +129,7 @@
       </div>
     {/if}
     {#if showCsvNote}
-      <p class="import-source-note" id="import-source-note">Sesame reads only the logins in a Bitwarden CSV file, and it leaves out custom fields. The JSON export keeps those and also brings in secure notes, cards, identities and SSH keys.</p>
+      <p class="import-source-note" id="import-source-note">Bitwarden CSV includes logins only. Use Bitwarden JSON to keep custom fields, notes, cards, identities, and SSH keys.</p>
       <button type="button" class="text-button import-source-switch" on:click={() => chooseSource('bitwarden-json')}>Use Bitwarden JSON</button>
     {/if}
   </div>
@@ -155,25 +155,25 @@
         <div><dt>Passkeys Sesame cannot store yet</dt><dd>{$imports.preview.passkeysNotImported}</dd></div>
       </dl>
       {#if $imports.preview.invalidTotp > 0 || $imports.preview.invalidUrls > 0}
-        <div class="import-conflict-note"><Icon name="alert" size={16} /><p><strong>Some values could not be used.</strong><span>A 2FA secret that produces no code, or an address Sesame cannot open, is left out rather than saved. Everything else is imported.</span></p></div>
+        <div class="import-conflict-note"><Icon name="alert" size={16} /><p><strong>Some values could not be used.</strong><span>Unusable 2FA secrets or web addresses are skipped while everything else imports.</span></p></div>
       {/if}
       {#if $imports.preview.accountConflicts > 0}
-        <div class="import-conflict-note"><Icon name="copy" size={16} /><p><strong>Conflicting account details stay separate.</strong><span>Imported as separate logins for review. Existing logins are never overwritten.</span></p></div>
+        <div class="import-conflict-note"><Icon name="copy" size={16} /><p><strong>Conflicting account details stay separate.</strong><span>Existing logins are never overwritten.</span></p></div>
       {/if}
       {#if $imports.preview.preservedLegacyFields > 0}
-        <div class="import-conflict-note"><Icon name="archive" size={16} /><p><strong>Extra imported fields are retained.</strong><span>A login keeps them as custom fields, hidden unless the export marked them as plain text. Other items keep them in Legacy data. Review them after import.</span></p></div>
+        <div class="import-conflict-note"><Icon name="archive" size={16} /><p><strong>Extra imported fields are retained.</strong><span>Logins keep them as custom fields, and other items keep them in Legacy data.</span></p></div>
       {/if}
       {#if $imports.preview.passkeysNotImported > 0}
-        <div class="import-conflict-note"><Icon name="key" size={16} /><p><strong>Passkeys are left in your old manager.</strong><span>Sesame has no passkey item yet, so {$imports.preview.passkeysNotImported === 1 ? 'one passkey stays' : `these ${$imports.preview.passkeysNotImported} passkeys stay`} where {$imports.preview.passkeysNotImported === 1 ? 'it is' : 'they are'}. Keep that manager until Sesame can store them.</span></p></div>
+        <div class="import-conflict-note"><Icon name="key" size={16} /><p><strong>Passkeys are left in your old manager.</strong><span>{$imports.preview.passkeysNotImported === 1 ? 'One passkey stays' : `${$imports.preview.passkeysNotImported} passkeys stay`} there until Sesame supports passkeys.</span></p></div>
       {/if}
       {#if importsWholeItems}
-        <div class="import-conflict-note"><Icon name="file-key" size={16} /><p><strong>File attachments are not in this export.</strong><span>This export format carries no attached files, so anything attached to an item stays only in your old manager. Save those files separately before you remove it.</span></p></div>
+        <div class="import-conflict-note"><Icon name="file-key" size={16} /><p><strong>File attachments are not in this export.</strong><span>Save any attached files from your old manager separately before removing it.</span></p></div>
       {/if}
-      <label class="import-option"><input name="skip-exact-duplicates" type="checkbox" checked={$imports.skipExactDuplicates} on:change={(event) => imports.patch({ skipExactDuplicates: event.currentTarget.checked })} /><span><strong>Skip exact duplicates</strong><small>Only logins with the same account details are skipped. Conflicts are still imported separately for review.</small></span></label>
+      <label class="import-option"><input name="skip-exact-duplicates" type="checkbox" checked={$imports.skipExactDuplicates} on:change={(event) => imports.patch({ skipExactDuplicates: event.currentTarget.checked })} /><span><strong>Skip exact duplicates</strong><small>Skips identical logins and still imports conflicts for review.</small></span></label>
       <div class="import-preview-actions"><button type="button" class="secondary-button" on:click={onResetImport} disabled={$imports.importing}>Choose another file</button><button type="button" class="primary-button" on:click={onConfirmImport} disabled={$imports.importing}>{$imports.importing ? 'Adding locally…' : 'Add to vault'}</button></div>
     </section>
   {:else}
-    <button type="button" class="file-picker" class:busy={$imports.importing} on:click={onHandleImport} disabled={$imports.importing}><span>{$imports.importing ? 'Reading export…' : 'Choose export file'}</span><small>Sesame reads it on this device. Nothing is uploaded.</small></button>
+    <button type="button" class="file-picker" class:busy={$imports.importing} on:click={onHandleImport} disabled={$imports.importing}><span>{$imports.importing ? 'Reading export…' : 'Choose export file'}</span><small>Reads locally on this device and uploads nothing.</small></button>
   {/if}
-  <p class="tiny-note">Exports are usually readable plaintext. After checking the import and making a Sesame backup, securely remove the export file if you no longer need it.</p>
+  <p class="tiny-note">Exports are unencrypted. Delete the export file once you verify your imported items.</p>
 </ModalShell>

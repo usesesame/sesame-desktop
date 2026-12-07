@@ -56,8 +56,7 @@
         <p class="pairing-note">If the code runs out first, choose Show a new code here.</p>
       {:else if phase === 'password'}
         <p class="modal-lede">
-          Enter your master password to show a pairing code. The new device gets this vault's key,
-          so Sesame also asks you to confirm it by name before it is added.
+          Enter your master password to show a one-time pairing code. You confirm the new device by name before it receives your vault key.
         </p>
         <label class="sync-field">
           <span>Master password</span>
@@ -66,7 +65,7 @@
       {:else if phase === 'starting'}
         <p class="modal-lede" role="status">Getting a code…</p>
       {:else}
-        <p class="modal-lede">{codeShown ? 'Sesame could not confirm that a device was added with that code. Close this window and check the devices list before you show a new code.' : 'Sesame could not start pairing.'}</p>
+        <p class="modal-lede">{codeShown ? 'Sesame could not confirm whether the device joined. Check the devices list before showing a new code.' : 'Sesame could not start pairing.'}</p>
       {/if}
       {#if error}<p class="form-error" role="alert">{error}</p>{/if}
       {#if olderKeyRefused && phase === 'idle'}

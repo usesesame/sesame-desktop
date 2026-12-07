@@ -175,8 +175,8 @@ test('an account whose server has no synced vault is offered only a new one', as
   expect(start.className).toContain('primary-button')
   expect(screen.queryByRole('button', { name: 'Join with a code' })).toBeNull()
   const vault = text(steps()[1])
-  expect(vault).toContain('The server has no synced vault for this account, either because none was set up yet or because it was reset.')
-  expect(vault).toContain('Start one here, and the vault on this device becomes the synced vault.')
+  expect(vault).toContain('No synced vault exists for this account yet.')
+  expect(vault).toContain("Start one here using this device's vault.")
   expect(vault).not.toContain('This is the first device you are syncing.')
   expect(vault).not.toContain('Another device already syncs this vault.')
 })
@@ -211,10 +211,8 @@ test('a linked first device gets both choices with equal weight and one sentence
 
   const vault = steps()[1]
   expect(vault.getAttribute('aria-current')).toBe('step')
-  expect(text(vault)).toContain('On that device, open Settings, choose Sync and then Add a device.')
-  expect(text(vault)).toContain('Joining replaces the vault on this device with the synced vault.')
-  expect(text(vault)).toContain('Sesame first saves a copy of this vault under Recovery copies. That copy opens with your master password and the recovery kit you have now, but Sesame cannot restore it over the synced vault.')
-  expect(text(vault)).toContain('You keep your master password and get a new recovery kit.')
+  expect(text(vault)).toContain('Get a code from your synced device under Settings, Sync, Add a device.')
+  expect(text(vault)).toContain('Joining replaces this vault after saving a local recovery copy and issues a new recovery kit.')
   expect(screen.queryByRole('button', { name: 'Set up' })).toBeNull()
 
   await fireEvent.click(start)
@@ -275,9 +273,10 @@ test('the copy from before joining is listed with what opens it and no restore b
     throw new Error(`unexpected ${command}`)
   })
   show(ACCOUNT)
+  await fireEvent.click(await screen.findByText('Troubleshooting and recovery'))
   await fireEvent.click(await screen.findByRole('button', { name: 'Show' }))
   const before = (await screen.findByText('Vault from before joining')).closest('li') as HTMLElement
-  expect(text(before)).toContain('It opens with the master password and recovery kit this device had before joining. Sesame cannot restore it over the synced vault. It keeps the newest three copies from before joining and removes older ones.')
+  expect(text(before)).toContain('Opens with your pre-join password and recovery kit, cannot restore over the synced vault, and keeps the newest three copies.')
   expect(within(before).queryByRole('button', { name: 'Restore' })).toBeNull()
   expect(text(before)).not.toContain('logins')
   const other = screen.getByText(/This device, version/).closest('li') as HTMLElement

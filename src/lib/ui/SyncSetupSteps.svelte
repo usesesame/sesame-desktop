@@ -65,10 +65,7 @@
             </button>
           </div>
         {:else if vaultStep === 'empty'}
-          <p>
-            The server has no synced vault for this account, either because none was set up yet or
-            because it was reset. Start one here, and the vault on this device becomes the synced vault.
-          </p>
+          <p>No synced vault exists for this account yet. Start one here using this device's vault.</p>
           <div class="sync-step-actions">
             <button type="button" class="primary-button settings-manage" disabled={working} on:click={onStart}>
               Start a new synced vault
@@ -90,11 +87,7 @@
             </div>
           </div>
           <p class="sync-step-note">
-            To get a code for joining, use the device that already syncs. On that device, open Settings,
-            choose Sync and then Add a device. Joining replaces the vault on this device with the synced
-            vault. Sesame first saves a copy of this vault under Recovery copies. That copy opens with your
-            master password and the recovery kit you have now, but Sesame cannot restore it over the synced
-            vault. You keep your master password and get a new recovery kit.
+            Get a code from your synced device under Settings, Sync, Add a device. Joining replaces this vault after saving a local recovery copy and issues a new recovery kit.
           </p>
         {/if}
       </div>

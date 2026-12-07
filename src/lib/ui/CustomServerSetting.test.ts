@@ -52,7 +52,7 @@ test('nothing is paired until the full address and fingerprint are shown and con
   expect(props.onInspect).toHaveBeenCalledWith('https://sesame.example.test/vault/pair#code=abc')
   expect(props.onConnect).not.toHaveBeenCalled()
   expect(screen.getByText('01234567 89abcdef 01234567 89abcdef 01234567 89abcdef 01234567 89abcdef')).toBeTruthy()
-  expect(screen.getByText('The fingerprint matches the one in your pairing link.')).toBeTruthy()
+  expect(screen.getByText('The fingerprint matches your pairing link.')).toBeTruthy()
 
   await fireEvent.click(screen.getByRole('button', { name: 'Pair with this server' }))
   await waitFor(() => expect(props.onConnect).toHaveBeenCalledTimes(1))
@@ -64,7 +64,7 @@ test('a link without a fingerprint warns the person to compare it', async () => 
   await typeInto('Pairing link or server address', 'https://sesame.example.test')
   await typeInto('One-time pairing code', 'abc')
   await fireEvent.click(screen.getByRole('button', { name: 'Check server' }))
-  await waitFor(() => expect(screen.getByText(/did not include a fingerprint/)).toBeTruthy())
+  await waitFor(() => expect(screen.getByText(/link had no fingerprint/i)).toBeTruthy())
 })
 
 test('cancelling returns to the form without pairing', async () => {
@@ -110,7 +110,7 @@ test('a changed server key is reported and offers to remove the link', async () 
   renderSetting({
     connection: { ...DISCONNECTED, state: 'serverKeyChanged', connected: true, online: true, deviceName: 'Linux desktop', serverAddress: 'https://sesame.example.test', serverFingerprint: FINGERPRINT },
   })
-  expect(screen.getByText(/different key than the one this desktop pinned/)).toBeTruthy()
+  expect(screen.getByText(/server key changed from the pinned one/i)).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Remove link' })).toBeTruthy()
 })
 

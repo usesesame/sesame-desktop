@@ -139,7 +139,7 @@ test('a login export with every item accepted adds no accounting list', () => {
 test('the Bitwarden CSV choice explains what CSV leaves out and offers JSON', async () => {
   const user = userEvent.setup()
   const { props } = renderModal({ source: 'bitwarden-csv', preview: null })
-  expect(screen.getByText(/leaves out custom fields/)).toBeTruthy()
+  expect(screen.getByText(/Bitwarden CSV includes logins only/)).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Import from' }).getAttribute('aria-describedby')).toBe('import-source-note')
   await user.click(screen.getByRole('button', { name: 'Use Bitwarden JSON' }))
   expect(props.onChooseSource).toHaveBeenCalledWith('bitwarden-json')
@@ -148,7 +148,7 @@ test('the Bitwarden CSV choice explains what CSV leaves out and offers JSON', as
 test('the Bitwarden JSON choice carries no CSV warning and the chooser lists it first', async () => {
   const user = userEvent.setup()
   renderModal({ source: 'bitwarden-json', preview: null })
-  expect(screen.queryByText(/leaves out custom fields/)).toBeNull()
+  expect(screen.queryByText(/Bitwarden CSV includes logins only/)).toBeNull()
   await user.click(screen.getByRole('button', { name: 'Import from' }))
   const options = screen.getAllByRole('option').map((option) => option.textContent)
   expect(options.slice(0, 2)).toEqual(['Bitwarden JSON (recommended)', 'Bitwarden CSV'])

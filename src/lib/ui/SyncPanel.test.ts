@@ -42,12 +42,15 @@ test('a busy server keeps the active summary and says Sesame will try again', as
   expect(screen.getAllByRole('status')[0].textContent).toMatch(/^Sync is active/)
 })
 
-test('the recovery copy note says when copies are saved and how many are kept', async () => {
+test('the recovery copy note sits inside the collapsed troubleshooting disclosure and says how many are kept', async () => {
   answer({})
   render(SyncPanel)
+  const disclosure = (await screen.findByText('Troubleshooting and recovery')).closest('details') as HTMLDetailsElement
+  expect(disclosure.open).toBe(false)
+  await fireEvent.click(screen.getByText('Troubleshooting and recovery'))
   await waitFor(() => expect(screen.getByText('Recovery copies')).toBeTruthy())
-  expect(screen.getByText(/before Sync replaces it and before you restore a copy/).textContent).toBe(
-    'Sesame saves a copy of this vault on this device before Sync replaces it and before you restore a copy. It keeps up to 12 copies and removes the oldest first.',
+  expect(screen.getByText(/Keeps up to 12 local vault copies/).textContent).toBe(
+    'Keeps up to 12 local vault copies saved before Sync replaces or restores it.',
   )
 })
 
@@ -91,7 +94,7 @@ test('a device with older Sync keys is asked for the master password before the 
   })
   render(SyncPanel)
   await fireEvent.click(await screen.findByRole('button', { name: 'Set Sync up again' }))
-  expect(screen.getByRole('status').textContent).toBe('This device made its Sync keys with an older Sesame, and this version cannot use them.')
+  expect(screen.getByRole('status').textContent).toBe('This device uses older Sync keys this version cannot open.')
   expect(screen.getByText(/This deletes the synced copy on the server/)).toBeTruthy()
   expect(core.invoke.mock.calls.some((call) => call[0] === 'sync_reset_vault')).toBe(false)
   const confirm = screen.getByRole('button', { name: 'Delete the synced copy and start again' }) as HTMLButtonElement
@@ -129,7 +132,7 @@ test('a device with older Sync keys can turn Sync off here without deleting the 
   })
   render(SyncPanel)
   await fireEvent.click(await screen.findByRole('button', { name: 'Turn Sync off here' }))
-  expect(screen.getByText(/Use this when another device has already set Sync up again\./)).toBeTruthy()
+  expect(screen.getByText(/Choose this if another device already reset Sync/)).toBeTruthy()
   expect((screen.getByRole('button', { name: 'Set Sync up again' }) as HTMLButtonElement).disabled).toBe(true)
   await fireEvent.input(screen.getByLabelText('Master password'), { target: { value: 'fictional master password' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Turn Sync off' }))
@@ -148,7 +151,7 @@ test('a paused join can be stopped with the master password', async () => {
   })
   render(SyncPanel)
   await fireEvent.click(await screen.findByRole('button', { name: 'Stop joining' }))
-  expect(screen.getByText(/This device stops joining\./)).toBeTruthy()
+  expect(screen.getByText(/This stops joining\./)).toBeTruthy()
   expect(core.invoke.mock.calls.some((call) => call[0] === 'sync_disable')).toBe(false)
   await fireEvent.input(screen.getByLabelText('Master password'), { target: { value: 'fictional master password' } })
   await fireEvent.click(screen.getAllByRole('button', { name: 'Stop joining' }).at(-1) as HTMLButtonElement)
