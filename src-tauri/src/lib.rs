@@ -223,6 +223,8 @@ macro_rules! sesame_invoke_handler {
             desktop_settings::set_website_icons_enabled,
             desktop_settings::get_screen_capture_allowed,
             desktop_settings::set_screen_capture_allowed,
+            desktop_settings::get_require_password_for_secrets,
+            desktop_settings::set_require_password_for_secrets,
             website_icons::get_website_icon,
             website_icons::clear_website_icon_cache,
             website_icons::get_website_icon_cache_status,
@@ -363,6 +365,7 @@ pub fn run() {
             }
             diagnostics::install_panic_hook(app.handle().clone());
             commands::load_release_record_settings(app.handle());
+            desktop_settings::load_presence_settings(app.handle());
             desktop_shell::setup(app)?;
             desktop_shell::register_startup_shortcut(app);
             match browser_host::install() {

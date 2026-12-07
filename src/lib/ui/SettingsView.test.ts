@@ -145,21 +145,21 @@ test('About Sesame carries a dot only when asked to', () => {
 test('a Linux desktop that reports no screen lock source says the vault will not follow the screen lock', () => {
   renderSettings({ tab: 'security' })
 
-  expect(screen.getByText(/Sesame cannot tell when this desktop locks its screen/)).toBeTruthy()
+  expect(screen.getByText(/Lock the vault yourself before stepping away on this desktop/)).toBeTruthy()
 })
 
 test('a Linux desktop that reports a screen lock source shows no screen lock warning', () => {
   platformCapabilities.set(linux({ screenLockMonitoring: true }))
   renderSettings({ tab: 'security' })
 
-  expect(screen.queryByText(/Sesame cannot tell when this desktop locks its screen/)).toBeNull()
+  expect(screen.queryByText(/Lock the vault yourself before stepping away on this desktop/)).toBeNull()
 })
 
 test('Windows shows no screen lock warning', () => {
   platformCapabilities.set(linux({ os: 'windows', screenLockMonitoring: true }))
   renderSettings({ tab: 'security' })
 
-  expect(screen.queryByText(/Sesame cannot tell when this desktop locks its screen/)).toBeNull()
+  expect(screen.queryByText(/Lock the vault yourself before stepping away on this desktop/)).toBeNull()
 })
 
 const registered = { supported: true, hostAvailable: true, manifestReady: true, chromeRegistered: true, edgeRegistered: true, firefoxRegistered: true, ready: true, servedElsewhere: false, code: 'ready' as const }

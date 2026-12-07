@@ -168,13 +168,20 @@ mod tests {
     ];
 
     #[test]
-    fn revealing_and_copying_a_field_need_a_grant_every_time() {
+    fn revealing_and_copying_a_field_allow_everyday_reads_by_default_and_gate_in_strict_mode() {
         let vault = seeded_vault();
         let presence = ReleasePresence::default();
 
         for (id, kind, field) in SECRET_ITEMS {
+            let value = item_field_in_state(&vault.state, &presence, id, kind, field)
+                .unwrap_or_else(|error| panic!("{id} {field}: {error}"));
+            assert!(!value.is_empty(), "{id} {field}");
+        }
+
+        presence.set_strict_secret_presence(true);
+        for (id, kind, field) in SECRET_ITEMS {
             let error = item_field_in_state(&vault.state, &presence, id, kind, field)
-                .expect_err("no grant");
+                .expect_err("no grant in strict mode");
             assert_eq!(error, PRESENCE_REQUIRED, "{id} {field}");
         }
 
@@ -238,9 +245,10 @@ mod tests {
     }
 
     #[test]
-    fn an_expired_stale_or_revoked_grant_releases_no_field() {
+    fn an_expired_stale_or_revoked_grant_releases_no_field_in_strict_mode() {
         let vault = seeded_vault();
         let presence = ReleasePresence::default();
+        presence.set_strict_secret_presence(true);
 
         presence.grant_until(
             vault.state.session_epoch(),
@@ -296,6 +304,30 @@ mod tests {
         assert!(
             item_field_in_state(&vault.state, &presence, "fictional-card", "card", "number")
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn everyday_reveal_records_in_activity_when_strict_mode_is_off() {
+        let vault = seeded_vault();
+        let presence = ReleasePresence::default();
+        assert!(!presence.strict_secret_presence());
+
+        let revealed =
+            reveal_item_field_in_state(&vault.state, &presence, "fictional-card", "card", "number")
+                .expect("revealed without grant");
+        assert_eq!(revealed.as_str(), format!("{CANARY}-number"));
+
+        let page = crate::application::release_record::release_record_page_in_state(
+            &vault.state,
+            crate::application::release_record::ReleaseRecordQuery::default(),
+        )
+        .expect("activity page");
+        assert_eq!(page.entries.len(), 1);
+        assert_eq!(page.entries[0].item_id.as_deref(), Some("fictional-card"));
+        assert_eq!(
+            page.entries[0].outcome,
+            crate::vault::release_record::Outcome::Released
         );
     }
 

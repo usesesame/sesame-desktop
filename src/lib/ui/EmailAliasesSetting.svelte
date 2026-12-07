@@ -117,7 +117,7 @@
   <article>
     <div class="setting-copy">
       <strong>{status?.service ? serviceNames[status.service] : 'Create aliases from the login editor'}</strong>
-      <p>{#if status?.service}{status.service === 'addy' ? `New aliases use ${status.domain ?? DEFAULT_ADDY_DOMAIN}. ` : ''}Your API token is kept in your vault, and Sesame sends it only to {serviceNames[status.service]} when you ask for an alias. Turning this off removes the token from your vault, but older backups and synced versions keep it, so revoke it at {serviceNames[status.service]} to stop it working.{:else}Sesame asks addy.io or SimpleLogin for a new forwarding address and puts it in the email field. It needs an API token from your account there.{/if}</p>
+      <p>{#if status?.service}{status.service === 'addy' ? `Uses ${status.domain ?? DEFAULT_ADDY_DOMAIN}. ` : ''}Your API token stays in your vault. Older backups and synced devices keep it, so revoke it at {serviceNames[status.service]} if you turn this off.{:else}Create forwarding addresses with an API token from addy.io or SimpleLogin.{/if}</p>
       {#if enabled && !formOpen}<button type="button" class="text-button replace-token" bind:this={replaceButton} disabled={working} on:click={() => openForm('replace')}>Replace token</button>{/if}
       {#if errorMessage && !formOpen}<p class="form-error" role="alert">{errorMessage}</p>{/if}
       {#if loadFailed && !known}<button type="button" class="text-button replace-token" bind:this={retryButton} aria-disabled={reading ? 'true' : undefined} on:click={load}>Try again</button>{/if}
@@ -146,7 +146,7 @@
   {/if}
   {#if status?.service}
     <article>
-      <div class="setting-copy"><strong>Name the site</strong><p>Send the login's website, such as example.com, as the alias description so you can tell your aliases apart. When this is off, {serviceNames[status.service]} only learns that you made an alias.</p></div>
+      <div class="setting-copy"><strong>Name the site</strong><p>Include the login's site domain in each alias description at {serviceNames[status.service]}.</p></div>
       <button type="button" class="switch" class:active={status.nameSite} role="switch" aria-checked={status.nameSite} aria-label="Name the site in alias descriptions" disabled={working} on:click={toggleNameSite}><span></span></button>
     </article>
   {/if}

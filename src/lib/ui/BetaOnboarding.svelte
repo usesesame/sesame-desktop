@@ -14,28 +14,28 @@
   <SetupProgress step={4} />
   <h2 id="beta-onboarding-heading">Your vault is ready</h2>
   <p id="beta-onboarding-description" class="beta-onboarding-intro">
-    Sesame is still being tested. Your vault stays on this device unless you turn on Sync.
+    Your vault stays on this device unless you turn on Sync.
   </p>
 
   <ol class="beta-onboarding-steps">
     <li>
       <div>
         <strong>Bring in your logins</strong>
-        <p>Import an export from your old password manager. Sesame lists what it kept and what it left out, so keep the old one until you have checked.</p>
+        <p>Import an export and verify your items before removing your old manager.</p>
       </div>
       <button type="button" class="text-button" on:click={onImport}>Import</button>
     </li>
     <li>
       <div>
         <strong>Save one login you use</strong>
-        <p>Add it, then copy it or fill it from your browser to see how Sesame works day to day.</p>
+        <p>Add a login, then copy or fill it in your browser.</p>
       </div>
       <button type="button" class="text-button" on:click={onAddLogin}>Add a login</button>
     </li>
     <li>
       <div>
         <strong>Back up and prove it opens</strong>
-        <p>Keep an encrypted backup somewhere other than this computer, then run the restore drill to check it.</p>
+        <p>Save an encrypted backup off this computer and test opening it.</p>
       </div>
       <button type="button" class="text-button" on:click={onOpenBackups}>Open backups</button>
     </li>

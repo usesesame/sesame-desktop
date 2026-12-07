@@ -1,7 +1,7 @@
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-
-use zeroize::Zeroize;
 
 use crate::vault::crypto::unwrap_with_password;
 use crate::vault::key_proof::SecretProof;
@@ -9,6 +9,10 @@ use crate::vault::{bytes_match, UnlockedVault, VaultResult, VaultState, WRAP_AAD
 
 pub const PRESENCE_TTL: Duration = Duration::from_secs(120);
 pub const PRESENCE_REQUIRED: &str = "presenceRequired";
+pub const SECRET_BURST_SHORT_WINDOW: Duration = Duration::from_secs(60);
+pub const SECRET_BURST_SHORT_LIMIT: usize = 15;
+pub const SECRET_BURST_LONG_WINDOW: Duration = Duration::from_secs(15 * 60);
+pub const SECRET_BURST_LONG_LIMIT: usize = 40;
 pub const VAULT_CHANGED_DURING_CHECK: &str =
     "The vault locked or changed while Sesame checked the master password. Try again.";
 const WRONG_PASSWORD: &str = "That master password does not open this vault.";
@@ -22,6 +26,63 @@ pub struct ReleasePresence {
     grant: Mutex<Option<Grant>>,
     failures: Mutex<u32>,
     cooldown_until: Mutex<Option<Instant>>,
+    strict_secret_presence: AtomicBool,
+    burst: Mutex<BurstGuard>,
+}
+
+#[derive(Default)]
+struct BurstGuard {
+    lock_generation: Option<u64>,
+    timestamps: VecDeque<Instant>,
+    tripped: bool,
+}
+
+impl BurstGuard {
+    fn reset_if_new_generation(&mut self, lock_generation: u64) {
+        if self.lock_generation != Some(lock_generation) {
+            self.lock_generation = Some(lock_generation);
+            self.timestamps.clear();
+            self.tripped = false;
+        }
+    }
+
+    fn prune(&mut self, now: Instant) {
+        while let Some(&oldest) = self.timestamps.front() {
+            if now.saturating_duration_since(oldest) > SECRET_BURST_LONG_WINDOW {
+                self.timestamps.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn would_trip(&self, now: Instant) -> bool {
+        if self.tripped {
+            return true;
+        }
+        let short_count = self
+            .timestamps
+            .iter()
+            .filter(|&&at| now.saturating_duration_since(at) <= SECRET_BURST_SHORT_WINDOW)
+            .count();
+        short_count >= SECRET_BURST_SHORT_LIMIT || self.timestamps.len() >= SECRET_BURST_LONG_LIMIT
+    }
+
+    fn record_read_at(&mut self, lock_generation: u64, now: Instant) -> bool {
+        self.reset_if_new_generation(lock_generation);
+        self.prune(now);
+        if self.would_trip(now) {
+            self.tripped = true;
+            return false;
+        }
+        self.timestamps.push_back(now);
+        true
+    }
+
+    fn clear(&mut self) {
+        self.timestamps.clear();
+        self.tripped = false;
+    }
 }
 
 struct Grant {
@@ -31,6 +92,65 @@ struct Grant {
 }
 
 impl ReleasePresence {
+    pub fn strict_secret_presence(&self) -> bool {
+        self.strict_secret_presence.load(Ordering::Acquire)
+    }
+
+    pub fn set_strict_secret_presence(&self, strict: bool) {
+        self.strict_secret_presence.store(strict, Ordering::Release);
+        if strict {
+            self.revoke();
+        }
+    }
+
+    pub fn require_everyday_release(&self, epoch: u64, lock_generation: u64) -> VaultResult<()> {
+        self.require_everyday_release_at(epoch, lock_generation, Instant::now())
+    }
+
+    pub fn require_everyday_release_at(
+        &self,
+        epoch: u64,
+        lock_generation: u64,
+        now: Instant,
+    ) -> VaultResult<()> {
+        if self.strict_secret_presence() {
+            return self.require(epoch);
+        }
+        let allowed = {
+            let mut burst = self.burst.lock().map_err(|_| LOCK_ERROR.to_string())?;
+            burst.record_read_at(lock_generation, now)
+        };
+        if allowed {
+            Ok(())
+        } else {
+            self.drop_grant();
+            Err(PRESENCE_REQUIRED.into())
+        }
+    }
+
+    pub fn check_everyday_release(&self, epoch: u64, lock_generation: u64) -> VaultResult<()> {
+        self.check_everyday_release_at(epoch, lock_generation, Instant::now())
+    }
+
+    pub fn check_everyday_release_at(
+        &self,
+        epoch: u64,
+        lock_generation: u64,
+        now: Instant,
+    ) -> VaultResult<()> {
+        if self.strict_secret_presence() {
+            return self.require(epoch);
+        }
+        let mut burst = self.burst.lock().map_err(|_| LOCK_ERROR.to_string())?;
+        burst.reset_if_new_generation(lock_generation);
+        burst.prune(now);
+        if burst.would_trip(now) {
+            Err(PRESENCE_REQUIRED.into())
+        } else {
+            Ok(())
+        }
+    }
+
     pub fn require(&self, epoch: u64) -> VaultResult<()> {
         let grant = self.grant.lock().map_err(|_| LOCK_ERROR.to_string())?;
         match grant.as_ref() {
@@ -98,6 +218,9 @@ impl ReleasePresence {
         });
         let mut failures = self.failures.lock().map_err(|_| LOCK_ERROR.to_string())?;
         *failures = 0;
+        drop(failures);
+        drop(grant);
+        self.clear_burst();
         Ok(())
     }
 
@@ -119,6 +242,9 @@ impl ReleasePresence {
             });
             let mut failures = self.failures.lock().map_err(|_| LOCK_ERROR.to_string())?;
             *failures = 0;
+            drop(failures);
+            drop(grant);
+            self.clear_burst();
         } else {
             self.record_failure()?;
         }
@@ -129,12 +255,22 @@ impl ReleasePresence {
         self.grant_checked(state, secret, || {})
     }
 
-    fn grant_checked(
+    pub fn verify_password_and_commit_in<T>(
+        &self,
+        state: &VaultState,
+        secret: &str,
+        commit: impl FnOnce() -> VaultResult<T>,
+    ) -> VaultResult<T> {
+        self.verify_and_commit_checked(state, secret, || {}, commit)
+    }
+
+    fn verify_and_commit_checked<T>(
         &self,
         state: &VaultState,
         secret: &str,
         during_check: impl FnOnce(),
-    ) -> VaultResult<()> {
+        commit: impl FnOnce() -> VaultResult<T>,
+    ) -> VaultResult<T> {
         let _checking = self.checking.lock().map_err(|_| LOCK_ERROR.to_string())?;
         self.await_cooldown()?;
         let (epoch, kdf, key_wrap) = {
@@ -148,7 +284,7 @@ impl ReleasePresence {
         };
         let unwrapped = unwrap_with_password(secret, &kdf, &key_wrap, WRAP_AAD);
         during_check();
-        let mut candidate = unwrapped?;
+        let candidate = unwrapped?;
         let session = state.session.lock().map_err(|_| LOCK_ERROR.to_string())?;
         let unchanged = session.as_ref().is_some_and(|session| {
             state.session_epoch() == epoch
@@ -156,28 +292,42 @@ impl ReleasePresence {
                 && same_json(&session.key_wrap, &key_wrap)
         });
         let Some(session) = session.as_ref().filter(|_| unchanged) else {
-            candidate.zeroize();
             return Err(VAULT_CHANGED_DURING_CHECK.into());
         };
-        let matched = match candidate.as_ref() {
+        let matched = match candidate.as_deref() {
             Some(candidate) => session.expose_vault_key(|key| Ok(bytes_match(candidate, key)))?,
             None => false,
         };
-        candidate.zeroize();
+        drop(candidate);
         if !matched {
             self.record_failure()?;
             return Err(WRONG_PASSWORD.into());
         }
-        let mut grant = self.grant.lock().map_err(|_| LOCK_ERROR.to_string())?;
-        let now = Instant::now();
-        *grant = Some(Grant {
-            epoch,
-            expires_at: now + PRESENCE_TTL,
-            password_checked_at: Some(now),
-        });
         let mut failures = self.failures.lock().map_err(|_| LOCK_ERROR.to_string())?;
         *failures = 0;
-        Ok(())
+        drop(failures);
+        commit()
+    }
+
+    fn grant_checked(
+        &self,
+        state: &VaultState,
+        secret: &str,
+        during_check: impl FnOnce(),
+    ) -> VaultResult<()> {
+        self.verify_and_commit_checked(state, secret, during_check, || {
+            let epoch = state.session_epoch();
+            let mut grant = self.grant.lock().map_err(|_| LOCK_ERROR.to_string())?;
+            let now = Instant::now();
+            *grant = Some(Grant {
+                epoch,
+                expires_at: now + PRESENCE_TTL,
+                password_checked_at: Some(now),
+            });
+            drop(grant);
+            self.clear_burst();
+            Ok(())
+        })
     }
 
     pub fn grant_after_unlock(&self, epoch: u64) {
@@ -203,8 +353,19 @@ impl ReleasePresence {
     }
 
     pub fn revoke(&self) {
+        self.drop_grant();
+        self.clear_burst();
+    }
+
+    fn drop_grant(&self) {
         if let Ok(mut grant) = self.grant.lock() {
             *grant = None;
+        }
+    }
+
+    fn clear_burst(&self) {
+        if let Ok(mut burst) = self.burst.lock() {
+            burst.clear();
         }
     }
 
@@ -238,10 +399,10 @@ impl ReleasePresence {
 }
 
 fn verify_master_password(session: &UnlockedVault, secret: &str) -> VaultResult<()> {
-    let mut candidate = unwrap_with_password(secret, &session.kdf, &session.key_wrap, WRAP_AAD)?
+    let candidate = unwrap_with_password(secret, &session.kdf, &session.key_wrap, WRAP_AAD)?
         .ok_or("That master password does not open this vault.")?;
     let matched = session.expose_vault_key(|key| Ok(bytes_match(&candidate, key)))?;
-    candidate.zeroize();
+    drop(candidate);
     if matched {
         Ok(())
     } else {
@@ -463,5 +624,172 @@ mod tests {
             .expect("granted");
         presence.revoke();
         assert_eq!(presence.require(7), Err(PRESENCE_REQUIRED.to_string()));
+    }
+
+    #[test]
+    fn short_burst_limit_trips_even_with_unlock_grant_and_revokes_it() {
+        let presence = ReleasePresence::default();
+        let now = Instant::now();
+        presence.grant_after_unlock(7);
+        assert!(presence.require(7).is_ok());
+
+        for i in 0..SECRET_BURST_SHORT_LIMIT {
+            assert!(
+                presence
+                    .require_everyday_release_at(
+                        7 + i as u64,
+                        1,
+                        now + Duration::from_millis(i as u64)
+                    )
+                    .is_ok(),
+                "read {i} should succeed"
+            );
+        }
+
+        assert_eq!(
+            presence.check_everyday_release_at(99, 1, now + Duration::from_secs(1)),
+            Err(PRESENCE_REQUIRED.to_string())
+        );
+        assert_eq!(
+            presence.require_everyday_release_at(99, 1, now + Duration::from_secs(1)),
+            Err(PRESENCE_REQUIRED.to_string())
+        );
+        assert_eq!(presence.require(7), Err(PRESENCE_REQUIRED.to_string()));
+
+        assert_eq!(
+            presence.require_everyday_release_at(
+                100,
+                1,
+                now + SECRET_BURST_SHORT_WINDOW + Duration::from_secs(30)
+            ),
+            Err(PRESENCE_REQUIRED.to_string())
+        );
+    }
+
+    #[test]
+    fn sustained_window_burst_limit_trips_on_slow_scraping() {
+        let presence = ReleasePresence::default();
+        let base = Instant::now();
+        for i in 0..SECRET_BURST_LONG_LIMIT {
+            let at = base + Duration::from_secs((i as u64) * 20);
+            assert!(
+                presence.require_everyday_release_at(7, 1, at).is_ok(),
+                "sustained read {i} should succeed"
+            );
+        }
+        let at = base + Duration::from_secs((SECRET_BURST_LONG_LIMIT as u64) * 20);
+        assert_eq!(
+            presence.require_everyday_release_at(7, 1, at),
+            Err(PRESENCE_REQUIRED.to_string())
+        );
+    }
+
+    #[test]
+    fn master_password_confirmation_or_new_lock_generation_resets_a_tripped_burst() {
+        let presence = ReleasePresence::default();
+        let opened = session();
+        let now = Instant::now();
+
+        for _ in 0..SECRET_BURST_SHORT_LIMIT {
+            presence
+                .require_everyday_release_at(7, 1, now)
+                .expect("within limit");
+        }
+        assert_eq!(
+            presence.require_everyday_release_at(7, 1, now),
+            Err(PRESENCE_REQUIRED.to_string())
+        );
+
+        presence
+            .grant_with_password(&opened, 7, "fictional master password")
+            .expect("confirmed");
+        for _ in 0..SECRET_BURST_SHORT_LIMIT {
+            presence
+                .require_everyday_release_at(7, 1, now)
+                .expect("fresh budget after password");
+        }
+        assert_eq!(
+            presence.require_everyday_release_at(7, 1, now),
+            Err(PRESENCE_REQUIRED.to_string())
+        );
+
+        assert!(presence.require_everyday_release_at(8, 2, now).is_ok());
+    }
+
+    #[test]
+    fn concurrent_secret_reads_cannot_exceed_the_burst_limit() {
+        let presence = std::sync::Arc::new(ReleasePresence::default());
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(32));
+        let mut handles = Vec::new();
+        for _ in 0..32 {
+            let presence = std::sync::Arc::clone(&presence);
+            let barrier = std::sync::Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                presence.require_everyday_release(7, 1).is_ok()
+            }));
+        }
+        let allowed = handles
+            .into_iter()
+            .filter_map(|handle| handle.join().expect("thread joined").then_some(()))
+            .count();
+        assert_eq!(allowed, SECRET_BURST_SHORT_LIMIT);
+    }
+
+    #[test]
+    fn verify_and_commit_refuses_when_vault_locks_or_reopens_during_check() {
+        let vault = vault();
+        let presence = ReleasePresence::default();
+        let mut committed = false;
+        assert_eq!(
+            presence.verify_and_commit_checked(
+                &vault.state,
+                "fictional master password",
+                || {
+                    vault.state.lock_for_lifecycle().expect("locked");
+                },
+                || {
+                    committed = true;
+                    Ok(())
+                }
+            ),
+            Err(VAULT_CHANGED_DURING_CHECK.to_string())
+        );
+        assert!(!committed);
+
+        vault.reopen();
+        assert_eq!(
+            presence.verify_and_commit_checked(
+                &vault.state,
+                "fictional master password",
+                || {
+                    vault.reopen();
+                },
+                || {
+                    committed = true;
+                    Ok(())
+                }
+            ),
+            Err(VAULT_CHANGED_DURING_CHECK.to_string())
+        );
+        assert!(!committed);
+    }
+
+    #[test]
+    fn enabling_strict_mode_immediately_drops_existing_grants() {
+        let presence = ReleasePresence::default();
+        presence.grant_after_unlock(7);
+        assert!(presence.require(7).is_ok());
+
+        presence.set_strict_secret_presence(true);
+        assert!(presence.strict_secret_presence());
+        assert_eq!(
+            presence.require_everyday_release(7, 1),
+            Err(PRESENCE_REQUIRED.to_string())
+        );
+        assert_eq!(
+            presence.check_everyday_release(7, 1),
+            Err(PRESENCE_REQUIRED.to_string())
+        );
     }
 }

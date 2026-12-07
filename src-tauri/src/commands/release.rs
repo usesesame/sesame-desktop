@@ -1,10 +1,13 @@
 use tauri::State;
 use zeroize::Zeroizing;
 
+use crate::application::release::check_secret_read_presence;
 use crate::release::ReleasePresence;
 use crate::vault::{VaultResult, VaultState};
 
-pub(crate) use crate::application::release::require_release_presence;
+pub(crate) use crate::application::release::{
+    require_release_presence, require_secret_read_presence_in_session,
+};
 
 #[tauri::command(async)]
 pub fn grant_presence(
@@ -21,5 +24,5 @@ pub fn check_release_presence(
     state: State<'_, VaultState>,
     presence: State<'_, ReleasePresence>,
 ) -> VaultResult<()> {
-    require_release_presence(&state, &presence)
+    check_secret_read_presence(&state, &presence)
 }

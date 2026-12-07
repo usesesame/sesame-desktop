@@ -77,19 +77,19 @@ test('Windows Hello is named when the platform has it', () => {
 
 test('someone who already uses Sesame elsewhere learns to set up here and join from Settings', () => {
   renderWelcome()
-  const line = screen.getByText(/Already use Sesame\?/)
-  expect(line.textContent).toBe('Already use Sesame? Set up here, then join your synced vault in Settings, under Sync. Your synced vault replaces this one, and you get a new recovery kit.')
+  const line = screen.getByText(/Already sync Sesame\?/)
+  expect(line.textContent).toBe('Already sync Sesame? Finish setup, then join your synced vault under Settings, Sync to replace this vault.')
   expect(screen.getAllByRole('button').map((button) => button.textContent?.trim())).toEqual(['Start setup', 'Restore from a backup'])
 })
 
 test('the lede counts the steps the screen actually lists', () => {
   renderWelcome()
   expect(screen.getAllByRole('listitem')).toHaveLength(2)
-  expect(document.querySelector('#welcome-description')?.textContent).toContain('Setup has two short steps')
+  expect(document.querySelector('#welcome-description')?.textContent).toContain('Setup takes two short steps')
   cleanup()
   platformCapabilities.set(linux({ pinUnlock: true }))
   renderWelcome()
   expect(screen.getAllByRole('listitem')).toHaveLength(3)
-  expect(document.querySelector('#welcome-description')?.textContent).toContain('Setup has three short steps')
+  expect(document.querySelector('#welcome-description')?.textContent).toContain('Setup takes three short steps')
   expect(document.body.textContent).not.toContain('four short steps')
 })

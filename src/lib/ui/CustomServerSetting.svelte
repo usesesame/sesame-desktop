@@ -22,15 +22,15 @@
   $: canCheck = input.trim().length > 0 && (!needsCode || code.trim().length > 0) && !working
 
   $: problem = connection.state === 'serverKeyChanged'
-    ? 'This server now uses a different key than the one this desktop pinned. Nothing was sent to it. Disconnect, then pair again only if you expect the change.'
+    ? 'This server key changed from the pinned one, so nothing was sent. Disconnect and pair again only if expected.'
     : connection.state === 'serverClockDiffers'
-      ? "This computer's clock and the server's clock differ. Check the date and time on both, then retry."
+      ? "This computer's clock and the server's clock differ. Fix the time on both and retry."
       : connection.state === 'serverIncompatible'
-      ? 'This server and this version of Sesame cannot work together. Update whichever one is older.'
+      ? 'This server and Sesame version cannot work together. Update the older one.'
       : connection.state === 'offline'
         ? 'Sesame could not reach the server.'
         : connection.state === 'needsAttention'
-          ? 'The server did not answer as expected. Retry, or disconnect and pair again.'
+          ? 'The server answered unexpectedly. Retry, or disconnect and pair again.'
           : ''
 
   $: endedNote = connection.state === 'expired'
@@ -98,14 +98,14 @@
         <dd class="server-fingerprint">{groupedFingerprint(inspection.fingerprint)}</dd>
       </dl>
       {#if inspection.fingerprintInLink}
-        <p>The fingerprint matches the one in your pairing link.</p>
+        <p>The fingerprint matches your pairing link.</p>
       {:else}
-        <p class="server-problem">Your link did not include a fingerprint. Compare this one with the fingerprint your server shows before you continue.</p>
+        <p class="server-problem">Your link had no fingerprint. Verify this fingerprint against your server before continuing.</p>
       {/if}
       {#if inspection.plainHttp}
-        <p>This address uses plain http and is on this computer.</p>
+        <p>This address uses plain http on this computer.</p>
       {/if}
-      <p>Sesame sends the one-time code and this device's name to this address. Your vault is not uploaded. Pair only if you run this server or trust the person who does.</p>
+      <p>Pairing sends only the one-time code and device name, not your vault. Pair only with a server you trust.</p>
       <div class="settings-service-actions">
         <button type="button" class="primary-button settings-manage" on:click={pair} disabled={working}>{working ? 'Pairing…' : 'Pair with this server'}</button>
         <button type="button" class="text-button" on:click={reset} disabled={working}>Cancel</button>
@@ -113,7 +113,7 @@
     </div>
   {:else}
     <form class="setting-copy server-form" on:submit|preventDefault={check}>
-      <p>Paste the pairing link from your server's console, or enter its address and a one-time code. Sesame shows you the server before it sends anything but a read of its public settings.</p>
+      <p>Paste a pairing link or enter your server address and one-time code. Sesame checks the server details before pairing.</p>
       {#if endedNote}<p class="server-problem">{endedNote}</p>{/if}
       <label for="own-server-input">Pairing link or server address</label>
       <input

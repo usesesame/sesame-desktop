@@ -617,6 +617,7 @@ fn choosing_never_save_is_recorded_once_as_never_save() {
 fn reveals_copies_and_quick_access_are_recorded_after_presence() {
     let vault = canary_vault();
     let presence = ReleasePresence::default();
+    presence.set_strict_secret_presence(true);
     let effects = FakeEffects::new(vault.path().to_path_buf());
 
     assert!(
@@ -692,6 +693,7 @@ fn a_hidden_legacy_field_on_a_card_needs_the_same_check_as_its_security_code() {
         }];
     });
     let presence = ReleasePresence::default();
+    presence.set_strict_secret_presence(true);
     let effects = FakeEffects::new(vault.path().to_path_buf());
 
     for field in ["legacy:0", "securityCode"] {

@@ -101,7 +101,7 @@ test('finishing an approved join needs the master password and no new code', asy
 
 test('joining shows the wait and the error and cannot be submitted twice', () => {
   render(SyncJoinModal, { open: true, working: true, error: 'The other device did not answer in time.', onCancel: vi.fn(), onJoin: vi.fn() })
-  expect(screen.getByRole('status').textContent).toMatch(/Waiting for the other device/)
+  expect(screen.getByRole('status').textContent).toMatch(/Waiting for approval on the other device/)
   expect(screen.getByRole('alert').textContent).toMatch(/did not answer/)
   expect((screen.getByRole('button', { name: 'Joining…' }) as HTMLButtonElement).disabled).toBe(true)
 })
@@ -210,30 +210,26 @@ test('before joining it says where the code comes from and what happens to the v
   platformCapabilities.set(desktop())
   render(SyncJoinModal, { open: true, onCancel: vi.fn(), onJoin: vi.fn() })
   const lede = (document.querySelector('.modal-lede')?.textContent ?? '').replace(/\s+/g, ' ')
-  expect(lede).toContain('open Settings, choose Sync and then Add a device')
-  expect(lede).toContain('Joining replaces what is in Sesame on this device with the synced vault.')
-  expect(lede).toContain('Sesame first saves a copy of the current vault under Recovery copies. That copy opens with your master password and the recovery kit you have now, but Sesame cannot restore it over the synced vault.')
-  expect(lede).toContain('You keep your master password and get a new recovery kit.')
-  expect(lede).not.toContain('saved first as a recovery copy')
+  expect(lede).toContain('Settings, Sync, Add a device')
+  expect(lede).toContain('Joining replaces this vault after saving a local recovery copy that cannot restore over Sync, and issues a new recovery kit.')
   expect(lede).not.toMatch(/PIN|Windows Hello/)
 })
 
 test('joining names the everyday unlock it turns off where the platform has one', () => {
   platformCapabilities.set(desktop({ pinUnlock: true }))
   render(SyncJoinModal, { open: true, onCancel: vi.fn(), onJoin: vi.fn() })
-  expect(document.body.textContent?.replace(/\s+/g, ' ')).toContain('Joining turns off PIN unlock, so set your PIN again afterwards.')
+  expect(document.body.textContent?.replace(/\s+/g, ' ')).toContain('PIN unlock turns off after joining.')
   cleanup()
   platformCapabilities.set(desktop({ pinUnlock: true, biometricUnlock: true }))
   render(SyncJoinModal, { open: true, onCancel: vi.fn(), onJoin: vi.fn() })
-  expect(document.body.textContent?.replace(/\s+/g, ' ')).toContain('Joining turns off PIN and Windows Hello unlock, so set them up again afterwards.')
+  expect(document.body.textContent?.replace(/\s+/g, ' ')).toContain('PIN and Windows Hello turn off after joining.')
 })
 
 test('while joining it says what the other device must do and how long the code lasts', () => {
   render(SyncJoinModal, { open: true, working: true, onCancel: vi.fn(), onJoin: vi.fn() })
   const wait = screen.getByRole('status').textContent ?? ''
-  expect(wait).toContain('Waiting for the other device.')
-  expect(wait).toContain('Keep Add a device open on that device until this one has joined.')
-  expect(wait).toContain('The code works once and lasts 10 minutes from when the other device showed it.')
+  expect(wait).toContain('Waiting for approval on the other device.')
+  expect(wait).toContain('Codes work once and expire after 10 minutes.')
   expect(wait).not.toMatch(/connection|network|online|internet/i)
 })
 
@@ -264,7 +260,7 @@ test('a code that ran out says Sesame could not confirm a device was added, not 
   const view = render(SyncPairingModal, { open: true, code: 'ABCDEFGHJK', phase: 'waiting', secondsLeft: 3, onClose: vi.fn(), onRetry: vi.fn(), onStart: vi.fn() })
   await view.rerender({ open: true, code: '', phase: 'idle', secondsLeft: 0, error: 'No device entered the code in time.', onClose: vi.fn(), onRetry: vi.fn(), onStart: vi.fn() })
   expect(screen.queryByText('Sesame could not start pairing.')).toBeNull()
-  expect(screen.getByText('Sesame could not confirm that a device was added with that code. Close this window and check the devices list before you show a new code.')).toBeTruthy()
+  expect(screen.getByText('Sesame could not confirm whether the device joined. Check the devices list before showing a new code.')).toBeTruthy()
   expect(screen.queryByText('No device was added with that code.')).toBeNull()
   await view.rerender({ open: true, code: '', phase: 'starting', error: '', onClose: vi.fn(), onRetry: vi.fn() })
   await view.rerender({ open: true, code: '', phase: 'idle', error: 'Sesame could not reach the service.', onClose: vi.fn(), onRetry: vi.fn() })

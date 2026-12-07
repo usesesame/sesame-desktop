@@ -54,5 +54,5 @@ test('the screen makes no promise the app cannot keep', () => {
   renderOnboarding()
 
   expect(screen.queryByText(/audited|secure|safe from/i)).toBeNull()
-  expect(screen.getByText(/keep the old one until you have checked/i)).toBeTruthy()
+  expect(screen.getByText(/verify your items before removing your old manager/i)).toBeTruthy()
 })

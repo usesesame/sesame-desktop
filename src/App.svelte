@@ -485,6 +485,7 @@
         settingsController.refreshServiceConnection(),
         settingsController.refreshBrowserIntegration(),
         settingsController.refreshWebsiteIconCache(),
+        settingsController.refreshRequirePasswordForSecrets(),
       ])
     }
     if (selection.value().activeView === 'authenticator') {
@@ -730,6 +731,7 @@
         settingsController.refreshServiceConnection(),
         settingsController.refreshBrowserIntegration(),
         settingsController.refreshWebsiteIconCache(),
+        settingsController.refreshRequirePasswordForSecrets(),
       ])
     }
   }
@@ -1008,6 +1010,10 @@
         screenCaptureKnown={$settingsState.screenCaptureKnown}
         screenCaptureWorking={$settingsState.screenCaptureWorking}
         onToggleScreenCapture={settingsController.toggleScreenCapture}
+        requirePasswordForSecrets={$settingsState.requirePasswordForSecrets}
+        requirePasswordForSecretsKnown={$settingsState.requirePasswordForSecretsKnown}
+        requirePasswordForSecretsWorking={$settingsState.requirePasswordForSecretsWorking}
+        onToggleRequirePasswordForSecrets={settingsController.toggleRequirePasswordForSecrets}
         quickAccessShortcut={$settings.quickAccessShortcut}
         quickAccessShortcutWorking={$settingsState.quickAccessShortcutWorking}
         onUpdateQuickAccessShortcut={settingsController.updateQuickAccessShortcut}

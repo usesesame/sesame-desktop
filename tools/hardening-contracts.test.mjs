@@ -587,7 +587,22 @@ test('the record read macro redacts and the gated commands require presence', ()
   const release = read('src-tauri', 'src', 'commands', 'secret_release.rs').split('#[cfg(test)]')[0]
   const reveal = read('src-tauri', 'sesame-app', 'src', 'application', 'reveal.rs').split('#[cfg(test)]')[0]
   const field = reveal.slice(reveal.indexOf('pub fn item_field_in_state('))
-  assert.match(field, /require_release_presence\(state, presence\)\?/)
+  assert.match(field, /if kind\.trim\(\) == "secure_note" \{\s*require_release_presence\(state, presence\)\?;\s*\} else \{\s*require_secret_read_presence_in_session\(state, session, presence\)\?;\s*\}/)
+  assert.match(field, /if matches!\(&item, TaggedItem::SecureNote\(note\) if note\.locked\) \{\s*require_release_presence\(state, presence\)\?;\s*\}/)
+  const autotype = read('src-tauri', 'src', 'adapters', 'platform', 'autotype.rs').split('#[cfg(test)]')[0]
+  const autotypeCreds = braceBody(autotype, autotype.indexOf('fn login_credentials('))
+  assert.match(autotypeCreds, /require_secret_read_presence_in_session\(state, session, presence\)\?/)
+  assert.ok(
+    autotypeCreds.indexOf('require_secret_read_presence_in_session(state, session, presence)?') < autotypeCreds.indexOf('session.open_item('),
+    'autotype login_credentials opens the item before the presence check',
+  )
+  const quickAccessCap = JSON.parse(read('src-tauri', 'capabilities', 'quick-access.json'))
+  assert.ok(!quickAccessCap.permissions.includes('desktop-settings'), 'quick-access must not have desktop-settings permission')
+  assert.doesNotMatch(
+    read('src-tauri', 'capabilities', 'quick-access.json'),
+    /get_require_password_for_secrets|set_require_password_for_secrets/,
+    'quick-access must not allow strict presence commands',
+  )
   for (const name of ['release_item_field', 'check_login_breach']) {
     const start = release.indexOf(`fn ${name}(`)
     assert.ok(start >= 0, `${name} is missing`)
@@ -604,7 +619,7 @@ test('the record read macro redacts and the gated commands require presence', ()
   assert.match(braceBody(macro, macro.indexOf('pub fn $delete_fn(')), /delete_record_in_state::<\$Item>\(/, 'the record delete command does not run the application rule')
   const quickCommands = read('src-tauri', 'src', 'commands', 'quick_access.rs').split('#[cfg(test)]')[0]
   const quickRules = read('src-tauri', 'sesame-app', 'src', 'application', 'quick_access.rs').split('#[cfg(test)]')[0]
-  assert.match(braceBody(quickRules, quickRules.indexOf('fn quick_access_field_in_state(')), /if action\.guarded \{\s*require_release_presence\(state, presence\)\?;/)
+  assert.match(braceBody(quickRules, quickRules.indexOf('fn quick_access_field_in_state(')), /if action\.guarded \{\s*require_secret_read_presence_in_session\(state, session, presence\)\?;/)
   const quickCopy = braceBody(quickCommands, quickCommands.indexOf('fn copy_quick_access_field('))
   assert.match(quickCopy, /copy_quick_access_field_in_state\(/, 'copy_quick_access_field does not go through the application rule')
   const quickCopyInState = braceBody(quickRules, quickRules.indexOf('fn copy_quick_access_field_in_state('))
@@ -2330,7 +2345,11 @@ test('the command line tool releases hidden values only behind the presence chec
   const reveal = read('src-tauri', 'sesame-app', 'src', 'application', 'reveal.rs')
   const shared = reveal.match(/fn item_field_in_state\([\s\S]*?\n\}/)
   assert.ok(shared, 'item_field_in_state moved')
-  assert.match(shared[0], /require_release_presence\(state, presence\)\?;\s*let item = record_item\(state, id, kind\)\?;/, 'the desktop release reads the item before the presence check')
+  assert.match(
+    shared[0],
+    /if kind\.trim\(\) == "secure_note" \{\s*require_release_presence\(state, presence\)\?;\s*\} else \{\s*require_secret_read_presence_in_session\(state, session, presence\)\?;\s*\}\s*let item = item_in\(session, id, kind\)\?;/,
+    'the desktop release reads the item before the presence check',
+  )
   const field = reveal.match(/fn terminal_field\([\s\S]*?\n\}/)
   assert.ok(field, 'terminal_field moved')
   assert.match(field[0], /\) -> VaultResult<Zeroizing<String>> \{\s*presence\.require\(epoch\)\?;\s*let item = item_in\(session, id, kind\)\?;/, 'the terminal release reads the item before the presence check')

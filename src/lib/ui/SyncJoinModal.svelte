@@ -18,9 +18,9 @@
     password = ''
   }
   $: unlockNote = $platformCapabilities.biometricUnlock
-    ? 'Joining turns off PIN and Windows Hello unlock, so set them up again afterwards.'
+    ? 'PIN and Windows Hello turn off after joining.'
     : $platformCapabilities.pinUnlock
-      ? 'Joining turns off PIN unlock, so set your PIN again afterwards.'
+      ? 'PIN unlock turns off after joining.'
       : ''
   $: ready = (resuming || code.replace(/[\s-]/g, '').length === 10) && label.trim().length > 0 && password.length > 0
 </script>
@@ -31,17 +31,11 @@
     <div id="sync-join-body">
       {#if resuming}
       <p class="modal-lede">
-        Finish joining with your master password. Sesame replaces this device's vault with the
-        synced vault, saves a recovery copy and gives you a new recovery kit.
+        Enter your master password to replace this local vault with the synced vault. Sesame saves a local recovery copy first, which cannot restore over Sync, and issues a new recovery kit.
       </p>
       {:else}
       <p class="modal-lede">
-        On a device that already syncs this vault, open Settings, choose Sync and then Add a device,
-        and type the code it shows here. Joining replaces what is in Sesame on this device with the
-        synced vault. Sesame first saves a copy of the current vault under Recovery copies. That copy
-        opens with your master password and the recovery kit you have now, but Sesame cannot restore it
-        over the synced vault. You keep your master password and get a new recovery kit.
-        {unlockNote}
+        Enter the code from Settings, Sync, Add a device on a synced device. Joining replaces this vault after saving a local recovery copy that cannot restore over Sync, and issues a new recovery kit. {unlockNote}
       </p>
       <label class="sync-field">
         <span>Code from the other device</span>
@@ -56,7 +50,7 @@
         <span>Master password</span>
         <input name="sync-master-password" type="password" bind:value={password} autocomplete="current-password" disabled={working} />
       </label>
-      {#if working}<p class="sync-wait" role="status">{resuming ? 'Finishing the join. Keep this window open.' : 'Waiting for the other device. Keep Add a device open on that device until this one has joined. The code works once and lasts 10 minutes from when the other device showed it.'}</p>{/if}
+      {#if working}<p class="sync-wait" role="status">{resuming ? 'Finishing the join. Keep this window open.' : 'Waiting for approval on the other device. Codes work once and expire after 10 minutes.'}</p>{/if}
       {#if error}<p class="form-error" role="alert">{error}</p>{/if}
     </div>
     <div class="modal-actions">

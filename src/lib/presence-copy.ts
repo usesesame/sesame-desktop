@@ -1,4 +1,4 @@
-export type PresenceIntent = 'reveal' | 'copy' | 'autotype' | 'enable-icons' | 'request-kit' | 'issue-kit' | 'reveal-field' | 'copy-field' | 'check-password' | 'unlock-note' | 'clear-activity' | 'shorten-activity' | 'set-pin' | 'turn-on-hello' | 'turn-off-hello' | 'link-account' | 'link-server' | 'disconnect-service'
+export type PresenceIntent = 'reveal' | 'copy' | 'autotype' | 'enable-icons' | 'request-kit' | 'issue-kit' | 'reveal-field' | 'copy-field' | 'check-password' | 'unlock-note' | 'clear-activity' | 'shorten-activity' | 'set-pin' | 'turn-on-hello' | 'turn-off-hello' | 'turn-off-strict-presence' | 'link-account' | 'link-server' | 'disconnect-service'
 
 export const presenceCopy: Record<PresenceIntent, { heading: string; description: string; action: string }> = {
   reveal: {
@@ -49,6 +49,11 @@ export const presenceCopy: Record<PresenceIntent, { heading: string; description
   'turn-off-hello': {
     heading: 'Turn off Windows Hello unlock',
     description: 'Sesame asks for your master password before it changes how this vault opens.',
+    action: 'Turn off',
+  },
+  'turn-off-strict-presence': {
+    heading: 'Stop asking before showing or copying',
+    description: 'Enter your master password to turn this off. High-impact actions like exports and recovery kits still ask for it.',
     action: 'Turn off',
   },
   'link-account': {

@@ -19,20 +19,20 @@
     <div class="brand"><img class="sesame-mark" src="/favicon.svg" alt="" width="512" height="512" /><span>Sesame</span></div>
     <h1 bind:this={heading} id="welcome-heading" tabindex="-1">Welcome to Sesame</h1>
     <p id="welcome-description" class="lede">
-      Sesame keeps your passwords in an encrypted vault on this computer. Setup has {stepCount} short steps, and you can change any of it later in Settings.
+      Sesame stores your passwords in an encrypted vault on this computer. Setup takes {stepCount} short steps.
     </p>
 
     <ul class="welcome-steps">
       <li><span class="step-icon"><Icon name="vault" size={17} /></span><span>Create your vault with a master password.</span></li>
-      <li><span class="step-icon"><Icon name="file-key" size={17} /></span><span>Write down a recovery kit that opens the vault if you forget that password.</span></li>
+      <li><span class="step-icon"><Icon name="file-key" size={17} /></span><span>Save a recovery kit in case you forget that password.</span></li>
       {#if $platformCapabilities.pinUnlock || $platformCapabilities.biometricUnlock}<li><span class="step-icon"><Icon name="key" size={17} /></span><span>Pick a {$platformCapabilities.biometricUnlock ? 'PIN or Windows Hello' : 'PIN'} for everyday unlock.</span></li>{/if}
     </ul>
 
     <button type="button" class="start-button" on:click={onStart}>Start setup</button>
     <button type="button" class="restore-button" on:click={onRestoreBackup}>Restore from a backup</button>
     {#if errorMessage}<p class="form-error" role="alert">{errorMessage}</p>{/if}
-    <p class="tiny-note">Already use Sesame? Set up here, then join your synced vault in Settings, under Sync. Your synced vault replaces this one, and you get a new recovery kit.</p>
-    <p class="tiny-note">Already have an encrypted Sesame backup? Restoring it brings back the vault it was taken from. Otherwise your vault, master password, and recovery kit stay on this computer.</p>
+    <p class="tiny-note">Already sync Sesame? Finish setup, then join your synced vault under Settings, Sync to replace this vault.</p>
+    <p class="tiny-note">Your vault, master password, and recovery kit stay on this computer unless you turn on Sync.</p>
   </section>
 </main>
 

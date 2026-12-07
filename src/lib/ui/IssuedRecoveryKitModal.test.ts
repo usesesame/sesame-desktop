@@ -18,15 +18,15 @@ const kit = 'FICTI-ONALN-EWKIT-AAAAA-BBBBB'
 test('a kept backup folder is called out as still opening with the old kit', async () => {
   render(IssuedRecoveryKitModal, { recoveryKit: kit, backupsPruned: false, onDone: vi.fn() })
   await Promise.resolve()
-  expect(screen.getByText(/Backups made before today still open with your old recovery kit\. Delete them or keep them offline\./)).toBeTruthy()
-  expect(screen.getByText(/PIN and Windows Hello are off for now/)).toBeTruthy()
+  expect(screen.getByText(/Earlier backups still open with your old recovery kit\. Delete them or keep them offline\./)).toBeTruthy()
+  expect(screen.getByText(/PIN and Windows Hello are off/)).toBeTruthy()
 })
 
 test('a pruned backup folder says what was removed and that copies elsewhere still open', async () => {
   render(IssuedRecoveryKitModal, { recoveryKit: kit, backupsPruned: true, backupsRemaining: 0, onDone: vi.fn() })
   await Promise.resolve()
-  expect(screen.getByText(/Sesame removed its local backup copies/)).toBeTruthy()
-  expect(screen.getByText(/saved elsewhere still open with your old recovery kit/)).toBeTruthy()
+  expect(screen.getByText(/Local backups in this vault folder were removed/)).toBeTruthy()
+  expect(screen.getByText(/Copies saved elsewhere still open with your old kit/)).toBeTruthy()
 })
 
 test('a partly pruned backup folder warns with the number that remain', async () => {
@@ -38,13 +38,12 @@ test('a partly pruned backup folder warns with the number that remain', async ()
 test('an unchecked prune result is reported as unknown', async () => {
   render(IssuedRecoveryKitModal, { recoveryKit: kit, backupsPruned: true, backupsRemaining: null, onDone: vi.fn() })
   await Promise.resolve()
-  expect(screen.getByRole('alert').textContent).toContain("couldn't confirm it removed")
+  expect(screen.getByRole('alert').textContent).toContain('could not confirm local backup removal')
 })
 
 test('a kit issued while Sync is on says the key was kept and how to change it', async () => {
   render(IssuedRecoveryKitModal, { recoveryKit: kit, backupsPruned: true, backupsRemaining: 0, keyChanged: false, onDone: vi.fn() })
   await Promise.resolve()
-  expect(screen.getByText(/Sync is on, so the vault kept its key, and someone with your old kit and an old copy of the vault could still read new changes\./)).toBeTruthy()
-  expect(screen.getByText(/Use Change vault key in Sync to stop that\./)).toBeTruthy()
-  expect(screen.queryByText(/the vault has a new key/)).toBeNull()
+  expect(screen.getByText(/Sync kept the vault key/)).toBeTruthy()
+  expect(screen.getByText(/use Change vault key in Sync/)).toBeTruthy()
 })

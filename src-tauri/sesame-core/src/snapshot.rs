@@ -541,6 +541,20 @@ pub fn entry_contents_match(left: &VaultEntry, right: &VaultEntry) -> bool {
         && left.recovery_phone == right.recovery_phone
         && left.recovery_not_applicable == right.recovery_not_applicable
         && left.notes == right.notes
+        && left.urls == right.urls
+        && left.email == right.email
+        && left.custom_fields.len() == right.custom_fields.len()
+        && left
+            .custom_fields
+            .iter()
+            .zip(&right.custom_fields)
+            .all(|(a, b)| a.label == b.label && a.value == b.value && a.kind == b.kind)
+        && left.legacy_fields.len() == right.legacy_fields.len()
+        && left
+            .legacy_fields
+            .iter()
+            .zip(&right.legacy_fields)
+            .all(|(a, b)| a.label == b.label && a.value == b.value && a.secret == b.secret)
 }
 
 pub struct PasswordCounts(HashMap<String, usize>);

@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use sesame_core::custom_fields::{keep_field_secrets, login_field_count_allowed, TOO_MANY_FIELDS};
 use zeroize::Zeroizing;
 
-use crate::application::release::require_release_presence;
+use crate::application::release::require_secret_read_presence_in_session;
 use crate::release::ReleasePresence;
 use crate::vault::backup::snapshot_vault_revision;
 use crate::vault::imports::{entry_from_input, resolved_totp};
@@ -132,12 +132,12 @@ pub fn reveal_login_secret_in_state(
     presence: &ReleasePresence,
     id: &str,
 ) -> VaultResult<Zeroizing<String>> {
-    require_release_presence(state, presence)?;
     let session = state
         .session
         .lock()
         .map_err(|_| "Sesame could not read the vault session.".to_string())?;
     let session = session.as_ref().ok_or("Unlock your vault first.")?;
+    require_secret_read_presence_in_session(state, session, presence)?;
     let item = session.open_item(id)?;
     let TaggedItem::Login(entry) = &*item else {
         return Err("That saved login no longer exists.".into());

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { vaultText } from '../vault-text'
   import { onMount } from 'svelte'
+  import Icon from '../Icon.svelte'
   import SyncEnableModal from './SyncEnableModal.svelte'
   import SyncPairingModal from './SyncPairingModal.svelte'
   import SyncJoinModal from './SyncJoinModal.svelte'
@@ -26,12 +27,12 @@
   const statusMessages: Record<string, string> = {
     not_enrolled: 'Start a synced vault or join one with a code',
     no_vault: 'This account has no synced vault yet',
-    pairing: 'This device is waiting to join your synced vault',
-    joining: 'Joining is paused and you can finish it here',
-    approved: 'Sync is active and your vault is encrypted before it reaches the server',
+    pairing: 'Waiting to join your synced vault',
+    joining: 'Joining is paused and can finish here',
+    approved: 'Sync is active and encrypts your vault before upload',
     removed: 'This device was removed from your synced vault',
-    older_keys: 'This device made its Sync keys with an older Sesame, and this version cannot use them',
-    mismatch: 'The Sync records saved on this device do not match its keys',
+    older_keys: 'This device uses older Sync keys this version cannot open',
+    mismatch: 'The local Sync records do not match this device key',
   }
 
   $: summary = statusMessages[$syncPanel.state] ?? 'Sesame could not read the Sync status'
@@ -53,14 +54,41 @@
   let resetting = false
   let resetPassword = ''
   let showBackups = false
+  let troubleshootingOpen = false
+  let autoOpenedForOlderKey = false
+
+  $: if (thisDevice && !thisDevice.newerKey) {
+    if (!autoOpenedForOlderKey) {
+      troubleshootingOpen = true
+      autoOpenedForOlderKey = true
+    }
+  } else {
+    autoOpenedForOlderKey = false
+  }
+
+  function handleTroubleshootingToggle(event: Event) {
+    const details = event.currentTarget as HTMLDetailsElement
+    troubleshootingOpen = details.open
+    if (!details.open) {
+      if (rotating) {
+        rotating = false
+        rotationPassword = ''
+        void cancelKeyChange()
+      }
+      if (leaving) {
+        leaving = false
+        leavePassword = ''
+      }
+    }
+  }
 
   $: coordinatorNote = describeCoordinatorState($syncPanel.coordinator)
   $: stopped = $syncPanel.state === 'approved' && $syncPanel.coordinator.phase === 'halted'
   const FORGET_REASONS: Record<string, string> = {
     removed: 'This device was removed from the vault.',
     mismatch: 'Sesame cannot trust the Sync records saved on this device.',
-    older_keys: 'Use this when another device has already set Sync up again. This device then joins it with a code and nothing is deleted on the server.',
-    joining: 'This device stops joining. Before you join again with a new code, remove this device on a device that already syncs, if it is listed there.',
+    older_keys: 'Choose this if another device already reset Sync, then join with a code.',
+    joining: 'This stops joining. Remove this device on a synced device first if it appears there.',
   }
   $: forgetReason = FORGET_REASONS[$syncPanel.state] ?? ''
   $: needsSettingUp = $syncPanel.state === 'older_keys' || $syncPanel.state === 'mismatch'
@@ -83,9 +111,9 @@
 
   function describeConfirmation(state: string, confirmedAt: number, peers: number, skipped: boolean): string {
     if (state !== 'approved' || peers === 0) return ''
-    if (skipped) return 'Sesame could not check what your other devices last saw, so it could not rule out an old copy of this vault. It checks again on the next sync.'
+    if (skipped) return 'Sesame could not check your other devices and will retry on the next sync.'
     if (confirmedAt === 0) return 'No other device has confirmed this vault yet.'
-    return `Another device last confirmed this vault on ${new Date(confirmedAt * 1000).toLocaleString()}.`
+    return `Last confirmed by another device on ${new Date(confirmedAt * 1000).toLocaleString()}.`
   }
 
   function deviceNote(device: { isThisDevice: boolean; state: string; newerKey: boolean }): string {
@@ -194,7 +222,7 @@
       {#if resetting && $syncPanel.state === 'older_keys'}
         <div class="sync-own-code">
           <strong>Set Sync up again</strong>
-          <p>This deletes the synced copy on the server, and your vault here stays. Then set Sync up here, and on each other device choose Turn Sync off here and join with a code. If another device already did this, cancel and choose Turn Sync off here.</p>
+          <p>This deletes the synced copy on the server and keeps your local vault. If another device already reset Sync, cancel and choose Turn Sync off here.</p>
           <input type="password" bind:value={resetPassword} placeholder="Master password" aria-label="Master password" autocomplete="current-password" />
           <div class="modal-actions">
             <button
@@ -219,7 +247,7 @@
       <article>
         <div class="setting-copy">
           <strong>Stop joining</strong>
-          <p>Use this when joining cannot finish. This device forgets its Sync keys and your local vault stays here.</p>
+          <p>Forget this device's Sync keys and keep your local vault.</p>
         </div>
         <button type="button" class="text-button" disabled={$syncPanel.working} on:click={() => (forgetting = true)}>
           Stop joining
@@ -229,7 +257,7 @@
     {#if forgetting && forgetReason}
       <div class="sync-own-code">
         <strong>{$syncPanel.state === 'joining' ? 'Stop joining on this device' : 'Turn Sync off on this device'}</strong>
-        <p>{forgetReason} Enter your master password to forget its Sync keys here. Your local vault stays here.</p>
+        <p>{forgetReason} Enter your master password to forget local Sync keys and keep your local vault.</p>
         <input type="password" bind:value={forgetPassword} placeholder="Master password" aria-label="Master password" autocomplete="current-password" />
         <div class="modal-actions">
           <button
@@ -252,10 +280,7 @@
     {#if $syncPanel.needsNewKey}
       <div class="sync-own-code">
         <strong>Take the new vault key</strong>
-        <p>
-          A device was removed and the vault key changed. This device needs the new key before it can
-          sync again. Enter your master password to continue and get a new recovery kit.
-        </p>
+        <p>The vault key changed after a device was removed. Enter your master password to adopt it and get a new recovery kit.</p>
         <input type="password" bind:value={keyPassword} placeholder="Master password" aria-label="Master password" autocomplete="current-password" />
         <div class="modal-actions">
           <button type="button" class="primary-button" disabled={!keyPassword || $syncPanel.working} on:click={confirmKey}>
@@ -267,75 +292,17 @@
     {#if $syncPanel.removalRecoveryKit}
       <div class="sync-own-code" role="status">
         <strong>Write down your new recovery kit</strong>
-        <p>Save this kit now, because your vault key changed and your previous kit no longer works.</p>
+        <p>Save this kit now. Your previous kit no longer opens this vault.</p>
         <code>{$syncPanel.removalRecoveryKit}</code>
         <button type="button" class="text-button" on:click={syncPanel.dismissRecoveryKit}>
           I have written it down
         </button>
       </div>
     {/if}
-    {#if confirmation || floorCheck}
-      <article>
-        <div class="setting-copy">
-          <strong>Checks</strong>
-          {#if confirmation}<p>{confirmation}</p>{/if}
-          {#if floorCheck}<p>{floorCheck}</p>{/if}
-        </div>
-      </article>
-    {/if}
-    {#if $syncPanel.enrolled}
-      <article>
-        <div class="setting-copy">
-          <strong>Recovery copies</strong>
-          <p>Sesame saves a copy of this vault on this device before Sync replaces it and before you restore a copy. It keeps up to 12 copies and removes the oldest first.</p>
-        </div>
-        <button
-          type="button"
-          class="text-button"
-          disabled={$syncPanel.working}
-          on:click={() => {
-            showBackups = !showBackups
-            if (showBackups) void syncPanel.loadBackups()
-          }}
-        >
-          {showBackups ? 'Hide' : 'Show'}
-        </button>
-      </article>
-      {#if showBackups}
-        {#if $syncPanel.backups.length === 0}
-          <p class="sync-empty">No recovery copies on this device.</p>
-        {:else}
-          <ul class="sync-devices">
-            {#each $syncPanel.backups as backup (backup.name)}
-              {#if backup.side === 'before-join'}
-                <li class="sync-before-join">
-                  <span class="sync-device-label">Vault from before joining</span>
-                  <p>
-                    It opens with the master password and recovery kit this device had before joining.
-                    Sesame cannot restore it over the synced vault. It keeps the newest three copies from before joining and removes older ones.
-                  </p>
-                </li>
-              {:else}
-                <li>
-                  <span class="sync-device-label">
-                    {backup.side === 'this-device' ? 'This device' : 'Other device'}, version
-                    {backup.revision}
-                  </span>
-                  <span class="sync-device-state">{backup.entryCount} logins</span>
-                  <button type="button" class="text-button" disabled={$syncPanel.working} on:click={() => syncPanel.restoreBackup(backup.name)}>
-                    Restore
-                  </button>
-                </li>
-              {/if}
-            {/each}
-          </ul>
-        {/if}
-      {/if}
-    {/if}
     <article>
       <div class="setting-copy">
         <strong>Not independently reviewed</strong>
-        <p>Sync has not had an independent security review. Keep backups while you try it.</p>
+        <p>Sync has not had an independent security review. Keep backups while you use it.</p>
       </div>
     </article>
   </div>
@@ -362,12 +329,7 @@
         <div class="sync-own-code">
           <strong>Remove this device</strong>
           {#if !$syncPanel.preparedRecoveryKit}
-            <p>
-              Sesame will change your vault key and give the new one to the devices
-              that are staying, so the removed device cannot read future changes.
-              Your current recovery kit stops working when the key changes, so Sesame shows the new
-              kit first. Enter your master password to see it.
-            </p>
+            <p>Sesame rotates the vault key so this device cannot read future changes, and your old recovery kit stops working. Enter your master password to see the new kit first.</p>
             <input type="password" bind:value={removalPassword} placeholder="Master password" aria-label="Master password" autocomplete="current-password" />
             <div class="modal-actions">
               <button
@@ -405,119 +367,166 @@
       {/if}
     </div>
   </section>
+{/if}
 
-  <section class="settings-group" aria-labelledby="settings-group-sync-key">
-    <h3 id="settings-group-sync-key">Vault key</h3>
+{#if $syncPanel.enrolled || ($syncPanel.state === 'approved' && members.length > 0)}
+  <details class="sync-troubleshooting" open={troubleshootingOpen} on:toggle={handleTroubleshootingToggle}>
+    <summary><Icon name="chevron-right" size={14} /><span>Troubleshooting and recovery</span></summary>
     <div class="settings-list">
-      {#if thisDevice && !thisDevice.newerKey}
+      {#if confirmation || floorCheck}
         <article>
           <div class="setting-copy">
-            <strong>This device's key</strong>
-            <p>
-              This device still uses the older key exchange. Upgrading replaces the key that other devices
-              use to send it the vault key, and it needs a Sync server that has been updated.
-            </p>
+            <strong>Checks</strong>
+            {#if confirmation}<p>{confirmation}</p>{/if}
+            {#if floorCheck}<p>{floorCheck}</p>{/if}
           </div>
-          <button type="button" class="text-button" disabled={$syncPanel.working} on:click={syncPanel.upgradeDeviceKey}>
-            Upgrade this device's key
-          </button>
         </article>
       {/if}
-      {#if allNewer && !rotating && !leaving}
+      {#if $syncPanel.enrolled}
         <article>
           <div class="setting-copy">
+            <strong>Recovery copies</strong>
+            <p>Keeps up to 12 local vault copies saved before Sync replaces or restores it.</p>
+          </div>
+          <button
+            type="button"
+            class="text-button"
+            disabled={$syncPanel.working}
+            on:click={() => {
+              showBackups = !showBackups
+              if (showBackups) void syncPanel.loadBackups()
+            }}
+          >
+            {showBackups ? 'Hide' : 'Show'}
+          </button>
+        </article>
+        {#if showBackups}
+          {#if $syncPanel.backups.length === 0}
+            <p class="sync-empty">No recovery copies on this device.</p>
+          {:else}
+            <ul class="sync-devices">
+              {#each $syncPanel.backups as backup (backup.name)}
+                {#if backup.side === 'before-join'}
+                  <li class="sync-before-join">
+                    <span class="sync-device-label">Vault from before joining</span>
+                    <p>Opens with your pre-join password and recovery kit, cannot restore over the synced vault, and keeps the newest three copies.</p>
+                  </li>
+                {:else}
+                  <li>
+                    <span class="sync-device-label">
+                      {backup.side === 'this-device' ? 'This device' : 'Other device'}, version
+                      {backup.revision}
+                    </span>
+                    <span class="sync-device-state">{backup.entryCount} logins</span>
+                    <button type="button" class="text-button" disabled={$syncPanel.working} on:click={() => syncPanel.restoreBackup(backup.name)}>
+                      Restore
+                    </button>
+                  </li>
+                {/if}
+              {/each}
+            </ul>
+          {/if}
+        {/if}
+      {/if}
+      {#if $syncPanel.state === 'approved' && members.length > 0}
+        {#if thisDevice && !thisDevice.newerKey}
+          <article>
+            <div class="setting-copy">
+              <strong>This device's key</strong>
+              <p>Upgrade this device to the newer key exchange on an updated Sync server.</p>
+            </div>
+            <button type="button" class="text-button" disabled={$syncPanel.working} on:click={syncPanel.upgradeDeviceKey}>
+              Upgrade this device's key
+            </button>
+          </article>
+        {/if}
+        {#if allNewer && !rotating && !leaving}
+          <article>
+            <div class="setting-copy">
+              <strong>Change the vault key</strong>
+              <p>Every device has the newer key, so you can rotate the vault key.</p>
+            </div>
+            <button type="button" class="text-button" disabled={$syncPanel.working} on:click={() => (rotating = true)}>
+              Change the vault key
+            </button>
+          </article>
+        {/if}
+        {#if rotating}
+          <div class="sync-own-code">
             <strong>Change the vault key</strong>
-            <p>Every device has the newer key, so the vault key can be changed.</p>
+            {#if !$syncPanel.preparedRecoveryKit}
+              <p>Future changes use a new key, earlier recorded data is not retroactively protected, and your old recovery kit stops working. Enter your master password to see the new kit first.</p>
+              <input type="password" bind:value={rotationPassword} placeholder="Master password" aria-label="Master password" autocomplete="current-password" />
+              <div class="modal-actions">
+                <button
+                  type="button"
+                  class="secondary-button"
+                  disabled={$syncPanel.working}
+                  on:click={() => {
+                    rotating = false
+                    rotationPassword = ''
+                  }}
+                >
+                  Cancel
+                </button>
+                <button type="button" class="primary-button" disabled={!rotationPassword || $syncPanel.working} on:click={() => syncPanel.prepareKeyChange(rotationPassword)}>
+                  Show the new recovery kit
+                </button>
+              </div>
+            {:else}
+              <p>Save this recovery kit now. It replaces your current kit once the vault key changes.</p>
+              <code>{$syncPanel.preparedRecoveryKit}</code>
+              <label class="sync-kit-saved">
+                <input type="checkbox" bind:checked={kitSaved} />
+                I have saved the new recovery kit
+              </label>
+              <div class="modal-actions">
+                <button type="button" class="secondary-button" disabled={$syncPanel.working} on:click={cancelKeyChange}>
+                  Cancel
+                </button>
+                <button type="button" class="primary-button" disabled={!kitSaved || $syncPanel.working} on:click={confirmRotation}>
+                  Change vault key
+                </button>
+              </div>
+            {/if}
           </div>
-          <button type="button" class="text-button" disabled={$syncPanel.working} on:click={() => (rotating = true)}>
-            Change the vault key
-          </button>
-        </article>
-      {/if}
-      {#if rotating}
-        <div class="sync-own-code">
-          <strong>Change the vault key</strong>
-          {#if !$syncPanel.preparedRecoveryKit}
-            <p>
-              Every device now has the newer key. Changing the vault key means new changes are written
-              under a key that was only sent with the newer key exchange. It does not protect anything
-              written before the change, because someone who recorded the earlier transfer and the
-              earlier data can still read both. Your current recovery kit stops working when the key
-              changes, so Sesame shows the new kit first. Enter your master password to see it.
-            </p>
-            <input type="password" bind:value={rotationPassword} placeholder="Master password" aria-label="Master password" autocomplete="current-password" />
+        {/if}
+        {#if !leaving}
+          <article>
+            <div class="setting-copy">
+              <strong>Turn Sync off on this device</strong>
+              <p>Leave the synced vault, rotate the key for remaining devices, and keep your local vault.</p>
+            </div>
+            <button type="button" class="text-button" disabled={$syncPanel.working} on:click={() => (leaving = true)}>
+              Turn Sync off
+            </button>
+          </article>
+        {:else}
+          <div class="sync-own-code">
+            <strong>Turn Sync off on this device</strong>
+            <p>This device leaves the synced vault and remaining devices get a new key. Your local vault stays here.</p>
+            <input type="password" bind:value={leavePassword} placeholder="Master password" aria-label="Master password" autocomplete="current-password" />
             <div class="modal-actions">
               <button
                 type="button"
                 class="secondary-button"
                 disabled={$syncPanel.working}
                 on:click={() => {
-                  rotating = false
-                  rotationPassword = ''
+                  leaving = false
+                  leavePassword = ''
                 }}
               >
                 Cancel
               </button>
-              <button type="button" class="primary-button" disabled={!rotationPassword || $syncPanel.working} on:click={() => syncPanel.prepareKeyChange(rotationPassword)}>
-                Show the new recovery kit
+              <button type="button" class="primary-button" disabled={!leavePassword || $syncPanel.working} on:click={confirmLeave}>
+                Turn Sync off
               </button>
             </div>
-          {:else}
-            <p>Save this recovery kit now. It replaces your current kit once the vault key changes.</p>
-            <code>{$syncPanel.preparedRecoveryKit}</code>
-            <label class="sync-kit-saved">
-              <input type="checkbox" bind:checked={kitSaved} />
-              I have saved the new recovery kit
-            </label>
-            <div class="modal-actions">
-              <button type="button" class="secondary-button" disabled={$syncPanel.working} on:click={cancelKeyChange}>
-                Cancel
-              </button>
-              <button type="button" class="primary-button" disabled={!kitSaved || $syncPanel.working} on:click={confirmRotation}>
-                Change vault key
-              </button>
-            </div>
-          {/if}
-        </div>
-      {/if}
-      {#if !leaving}
-        <article>
-          <div class="setting-copy">
-            <strong>Turn Sync off on this device</strong>
-            <p>This device leaves the vault and the vault key changes for the devices that stay. Your local vault stays here.</p>
           </div>
-          <button type="button" class="text-button" disabled={$syncPanel.working} on:click={() => (leaving = true)}>
-            Turn Sync off
-          </button>
-        </article>
-      {:else}
-        <div class="sync-own-code">
-          <strong>Turn Sync off on this device</strong>
-          <p>
-            This device leaves the vault and the vault key changes for the devices that stay. Your local
-            vault stays here. Enter your master password to confirm.
-          </p>
-          <input type="password" bind:value={leavePassword} placeholder="Master password" aria-label="Master password" autocomplete="current-password" />
-          <div class="modal-actions">
-            <button
-              type="button"
-              class="secondary-button"
-              disabled={$syncPanel.working}
-              on:click={() => {
-                leaving = false
-                leavePassword = ''
-              }}
-            >
-              Cancel
-            </button>
-            <button type="button" class="primary-button" disabled={!leavePassword || $syncPanel.working} on:click={confirmLeave}>
-              Turn Sync off
-            </button>
-          </div>
-        </div>
+        {/if}
       {/if}
     </div>
-  </section>
+  </details>
 {/if}
 
 <SyncEnableModal
@@ -680,5 +689,40 @@
     flex: none;
     color: var(--text-muted);
     font-size: var(--type-2);
+  }
+  .sync-troubleshooting {
+    margin-top: var(--space-5);
+    padding-top: var(--space-3);
+    border-top: 1px solid var(--border-soft);
+  }
+  .sync-troubleshooting summary {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-1) 0;
+    cursor: pointer;
+    color: var(--text-heading);
+    font-size: var(--type-3);
+    font-weight: var(--weight-medium);
+    list-style: none;
+  }
+  .sync-troubleshooting summary::-webkit-details-marker {
+    display: none;
+  }
+  .sync-troubleshooting summary:focus-visible {
+    border-radius: var(--radius-sm);
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+  .sync-troubleshooting summary :global(svg) {
+    flex: none;
+    color: var(--text-faint);
+    transition: transform var(--t-fast) ease;
+  }
+  .sync-troubleshooting[open] summary :global(svg) {
+    transform: rotate(90deg);
+  }
+  .sync-troubleshooting[open] summary {
+    margin-bottom: var(--space-3);
   }
 </style>
