@@ -102,6 +102,7 @@ pub async fn sync_take_new_key(
 ) -> Result<SyncTakeKeyResult, String> {
     let store = SyncStore::new(local_data_dir(&app)?);
     crate::application::sync::require_unlocked(&state, "Unlock Sesame before taking the new key.")?;
+    store.require_no_fork_alarm()?;
     let client = connect(&app).await?;
     let result = crate::application::sync_transfer::take_new_key_in_state(
         &state,

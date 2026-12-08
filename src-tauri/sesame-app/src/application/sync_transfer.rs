@@ -38,8 +38,9 @@ fn persist(
     mut state: SyncState,
     refreshed_entries: Vec<crate::sync::devicelist::DeviceListEntry>,
 ) -> VaultResult<SyncState> {
+    let read = state.clone();
     state.entries = refreshed_entries;
-    store.save_state(&state)?;
+    store.save_state_over(&read, &state)?;
     Ok(state)
 }
 
@@ -164,13 +165,17 @@ pub async fn reconcile_pending_upload_in_state(
         )
         .map_err(SyncFailure::from_proof)?;
         let next = landed_state(&local, &pending, refreshed.update.entries, receipt);
-        store.save_state(&next).map_err(SyncFailure::local)?;
+        store
+            .save_state_over(&local, &next)
+            .map_err(SyncFailure::local)?;
         return Ok(next);
     }
-    let mut next = local;
+    let mut next = local.clone();
     next.pending_upload = None;
     next.entries = refreshed.update.entries;
-    store.save_state(&next).map_err(SyncFailure::local)?;
+    store
+        .save_state_over(&local, &next)
+        .map_err(SyncFailure::local)?;
     Ok(next)
 }
 
@@ -209,7 +214,11 @@ async fn upload_checked(
     let refreshed = refresh_history(client, &local).await?;
     require_activated(&refreshed, &local)?;
     let previous = if refreshed.update.newest_is_under_an_older_key(&local) {
-        if local.head.is_none() || !refreshed.update.newest_is_from_a_device_that_left(&local) {
+        if local.head.is_none()
+            || !refreshed
+                .update
+                .only_devices_that_left_signed_after_the_head(&local)
+        {
             return Err(SyncFailure::from_proof(
                 crate::sync::canonical::ProofError::older_key(
                     "this device holds a newer key, so it waits for a version saved with it",
@@ -404,6 +413,7 @@ pub async fn take_new_key_in_state(
     client: &SyncClient,
     master_password: String,
 ) -> Result<SyncTakeKeyResult, String> {
+    store.require_no_fork_alarm()?;
     let identity = store.this_identity(state)?;
     let local = store
         .load_state()?
@@ -907,6 +917,7 @@ pub async fn rekey_without_in_state(
                     list: after_list,
                     head: refreshed.update.head.clone(),
                     receipt: refreshed.update.receipt.clone(),
+                    signers_after_head: refreshed.update.signers_after_head.clone(),
                 },
                 confirmed_at: refreshed.confirmed_at,
                 peer_checks_skipped: refreshed.peer_checks_skipped,
@@ -1352,10 +1363,24 @@ where
                     if failure.outcome()
                         == Outcome::Halt(crate::sync::coordinator::Halt::WaitingForNewKey) =>
                 {
-                    let published = upload_vault_in_state(state, store, &transfer).await?;
-                    return Ok(Outcome::Uploaded {
-                        revision: published.revision,
-                    });
+                    return match upload_vault_in_state(state, store, &transfer).await {
+                        Ok(published) => Ok(Outcome::Uploaded {
+                            revision: published.revision,
+                        }),
+                        Err(lost)
+                            if matches!(
+                                lost.outcome(),
+                                Outcome::Halt(crate::sync::coordinator::Halt::Conflict { .. })
+                            ) =>
+                        {
+                            let pulled =
+                                download_vault_in_state(state, store, &transfer, effects).await?;
+                            Ok(Outcome::Downloaded {
+                                revision: pulled.revision,
+                            })
+                        }
+                        Err(failure) => Err(failure),
+                    };
                 }
                 other => other?,
             };

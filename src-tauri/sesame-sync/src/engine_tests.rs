@@ -1133,7 +1133,7 @@ fn a_device_with_no_head_takes_no_newest_header_under_an_older_key() {
 }
 
 #[test]
-fn a_header_this_device_signed_under_the_old_key_is_still_taken_after_it_took_the_new_key() {
+fn a_header_this_device_signed_under_the_old_key_waits_and_may_be_written_over_by_this_device() {
     let mut world = world();
     let head = header_by(&world, &world.desktop, None, 1);
     let own = header_by(&world, &world.laptop, Some(&head), 2);
@@ -1143,10 +1143,42 @@ fn a_header_this_device_signed_under_the_old_key_is_still_taken_after_it_took_th
     state.head = Some(head.clone());
     state.activated_epoch = 2;
 
-    let update = verify_server_view(&state, &instance_key(&world), &view(&headers, 2))
-        .expect("a removed device cannot sign as this device");
+    let waiting = verify_server_view(&state, &instance_key(&world), &view(&headers, 2))
+        .expect_err("an older key header is not taken");
+    let history = verify_server_history(&state, &instance_key(&world), &view(&headers, 2))
+        .expect("the history verifies");
 
-    assert_eq!(update.head, Some(own));
+    assert_eq!(waiting.kind, ProofKind::OlderKey);
+    assert_eq!(history.head, Some(own));
+    assert_eq!(
+        history.signers_after_head,
+        vec![world.laptop.device_id.clone()]
+    );
+    assert!(history.only_devices_that_left_signed_after_the_head(&state));
+}
+
+#[test]
+fn a_member_header_after_the_head_keeps_an_older_key_version_from_being_written_over() {
+    let mut world = world();
+    let head = header_by(&world, &world.laptop, None, 1);
+    let member = header_by(&world, &world.desktop, Some(&head), 2);
+    remove_the_desktop(&mut world);
+    let mut state = state_for(&world, &world.laptop);
+    state.head = Some(head.clone());
+    state.activated_epoch = 2;
+    let from_the_member = vec![served(&world, &head), served(&world, &member)];
+    let mut kept = state_for(&world, &world.laptop);
+    kept.head = Some(head.clone());
+    kept.activated_epoch = 2;
+    kept.entries.truncate(kept.entries.len() - 1);
+
+    let left = verify_server_history(&state, &instance_key(&world), &view(&from_the_member, 2))
+        .expect("the history verifies");
+    let stays = verify_server_history(&kept, &instance_key(&world), &view(&from_the_member, 2))
+        .expect("the history verifies");
+
+    assert!(left.only_devices_that_left_signed_after_the_head(&state));
+    assert!(!stays.only_devices_that_left_signed_after_the_head(&kept));
 }
 
 #[test]

@@ -81,7 +81,7 @@ test('a stored fork and a locked vault stop the Sync commands before they connec
     const connect = text.indexOf('connect(')
     assert.ok(at !== -1 && connect !== -1 && at < connect, `${name} must call ${gate} before it connects`)
   }
-  for (const name of ['upload_vault', 'download_vault', 'sync_conflict_details', 'sync_resolve_conflict', 'sync_remove_device', 'sync_rotate_vault_key', 'sync_upgrade_device_key']) {
+  for (const name of ['upload_vault', 'download_vault', 'sync_conflict_details', 'sync_resolve_conflict', 'sync_remove_device', 'sync_rotate_vault_key', 'sync_upgrade_device_key', 'sync_take_new_key']) {
     before(transfer, name, 'require_no_fork_alarm()')
   }
   before(read('src-tauri', 'src', 'commands', 'sync_pairing.rs'), 'approve', 'require_no_fork_alarm()')
@@ -98,6 +98,10 @@ test('a stored fork and a locked vault stop the Sync commands before they connec
   assert.ok(again.indexOf('clear_fork_alarm_in_state(') < again.indexOf('coordinator.clear_fork()'), 'the coordinator must stay halted until the stored alarm is gone')
   const application = read('src-tauri', 'sesame-app', 'src', 'application', 'sync.rs')
   assert.match(application, /if view\.alarm\.is_none\(\) \{\n\s*view\.alarm = store\.fork_alarm\(\);/, 'the status view no longer shows a stored fork')
+  assert.match(application, /store\.save_state_over\(&local, &next\)\?;/, 'the status view must not write a copy of the Sync state read before a newer save')
+  const appTransfer = read('src-tauri', 'sesame-app', 'src', 'application', 'sync_transfer.rs')
+  assert.match(appTransfer.match(/\nfn persist\([\s\S]*?\n}\n/)?.[0] ?? '', /store\.save_state_over\(&read, &state\)\?;/, 'persisting the device list must not write a copy of the Sync state read before a newer save')
+  assert.equal((body(appTransfer, 'reconcile_pending_upload_in_state').match(/save_state_over\(&local, &next\)/g) ?? []).length, 2, 'settling a pending upload must not write a copy of the Sync state read before a newer save')
 })
 
 test('the Sync client never hands key material to the webview', () => {
@@ -604,7 +608,7 @@ test('an upload or download connects again so the version floor and server pin a
   assert.ok(start >= 0, 'run_one_transfer_in_state is missing')
   const body = source.slice(start, source.indexOf('\n}\n', start))
   const transfers = [...body.matchAll(/(upload|download)_vault_in_state\(state, store, (&?\w+)/g)]
-  assert.equal(transfers.length, 3)
+  assert.equal(transfers.length, 4)
   for (const [, kind, client] of transfers) {
     assert.equal(client, '&transfer', `the ${kind} reuses an earlier connection`)
     const call = body.indexOf(`${kind}_vault_in_state(`)

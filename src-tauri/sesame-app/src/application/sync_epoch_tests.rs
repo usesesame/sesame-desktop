@@ -649,6 +649,68 @@
     }
 
     #[test]
+    fn a_version_a_member_wrote_before_the_removal_is_never_written_over_and_reaches_the_survivor() {
+        use crate::sync::coordinator::Outcome;
+
+        let fixture = after_removal_with(|devices| {
+            devices.laptop.seed(|payload| {
+                payload.vault_name = "Fictional edit before the removal".into();
+            });
+            assert_eq!(devices.run(true), Ok(Outcome::Uploaded { revision: 2 }));
+        });
+        fixture
+            .take_key_on_survivor()
+            .expect("the survivor takes the key");
+        let forged =
+            fixture.forge_header_from_the_removed_device("Fictional vault the removed device wrote");
+
+        let waiting = fixture.devices.run(false).expect_err("a member's version sits between");
+        let published = fixture.devices.run(true);
+        let downloaded = fixture.devices.run(false);
+
+        assert!(waits_for_the_new_key(&waiting), "{waiting:?}");
+        assert_eq!(
+            published,
+            Ok(Outcome::Uploaded {
+                revision: i64::try_from(forged.revision + 1).expect("revision")
+            })
+        );
+        assert_eq!(
+            downloaded,
+            Ok(Outcome::Downloaded {
+                revision: i64::try_from(forged.revision + 1).expect("revision")
+            })
+        );
+        assert_eq!(
+            vault_name_of(&fixture.devices.desktop),
+            "Fictional edit before the removal"
+        );
+    }
+
+    #[test]
+    fn a_survivor_that_loses_the_race_to_publish_over_is_not_shown_a_conflict() {
+        let fixture = after_removal();
+        fixture
+            .take_key_on_survivor()
+            .expect("the survivor takes the key");
+        fixture.forge_header_from_the_removed_device("Fictional vault the removed device wrote");
+        fixture.world().conflict_next_upload = true;
+
+        let lost = fixture.devices.run(false).expect_err("another device published first");
+
+        assert!(
+            !matches!(
+                lost.outcome(),
+                crate::sync::coordinator::Outcome::Halt(
+                    crate::sync::coordinator::Halt::Conflict { .. }
+                )
+            ),
+            "{lost:?}"
+        );
+        assert!(waits_for_the_new_key(&lost), "{lost:?}");
+    }
+
+    #[test]
     fn a_survivor_that_never_synced_a_version_waits_instead_of_publishing_over_one() {
         let fixture = after_removal();
         fixture

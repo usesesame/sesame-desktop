@@ -909,9 +909,9 @@ fn two_devices_keep_syncing_through_a_removal_and_a_key_change_on_the_real_servi
         .expect_err("the laptop never applied the tablet's last version");
     assert_eq!(stuck.kind, super::canonical::ProofKind::OlderKey);
     let laptop_view = history_view(&laptop_state, &laptop_client, &instance);
-    assert!(laptop_view.newest_is_from_a_device_that_left(&laptop_state));
+    assert!(laptop_view.only_devices_that_left_signed_after_the_head(&laptop_state));
     let update = history_view(&phone_state, &phone_client, &instance);
-    assert!(update.newest_is_from_a_device_that_left(&phone_state));
+    assert!(update.only_devices_that_left_signed_after_the_head(&phone_state));
     assert_eq!(update.head.as_ref(), Some(&second));
 
     let plan = plan_header(&phone.device_id, &update.list, Some(&second)).expect("plan");

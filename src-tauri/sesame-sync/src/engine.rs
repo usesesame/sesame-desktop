@@ -66,6 +66,7 @@ pub struct VerifiedUpdate {
     pub list: DeviceList,
     pub head: Option<Header>,
     pub receipt: Option<StoredReceipt>,
+    pub signers_after_head: Vec<String>,
 }
 
 pub fn floor_for(entries: &[DeviceListEntry], device_id: &str) -> u64 {
@@ -101,17 +102,18 @@ fn check_receipt(served: &ServedHeader, instance_key: &str) -> ProofResult<Store
 impl VerifiedUpdate {
     pub fn newest_is_under_an_older_key(&self, state: &SyncState) -> bool {
         self.head != state.head
-            && self.head.as_ref().is_some_and(|newest| {
-                newest.vault_epoch < state.activated_epoch && newest.device_id != state.device_id
-            })
+            && self
+                .head
+                .as_ref()
+                .is_some_and(|newest| newest.vault_epoch < state.activated_epoch)
     }
 
-    pub fn newest_is_from_a_device_that_left(&self, state: &SyncState) -> bool {
+    pub fn only_devices_that_left_signed_after_the_head(&self, state: &SyncState) -> bool {
         self.newest_is_under_an_older_key(state)
-            && self.head.as_ref().is_some_and(|newest| {
-                self.list
-                    .member_at(&newest.device_id, self.list.head())
-                    .is_none()
+            && !self.signers_after_head.is_empty()
+            && self.signers_after_head.iter().all(|signer| {
+                *signer == state.device_id
+                    || self.list.member_at(signer, self.list.head()).is_none()
             })
     }
 }
@@ -145,6 +147,7 @@ pub fn verify_server_history(
     let floor = own_floor.max(state.floor);
     let mut receipt = state.receipt.clone();
     let mut head = state.head.clone();
+    let mut signers_after_head = Vec::new();
     let in_view = view
         .headers
         .iter()
@@ -199,6 +202,10 @@ pub fn verify_server_history(
         for served in headers {
             receipt = Some(check_receipt(served, instance_key)?);
         }
+        signers_after_head = plain
+            .iter()
+            .map(|header| header.device_id.clone())
+            .collect();
         if let Some(last) = headers.last() {
             if last.header.revision != view.latest_revision {
                 return Err(ProofError::history(
@@ -220,6 +227,7 @@ pub fn verify_server_history(
             ));
         }
         receipt = Some(check_receipt(newest, instance_key)?);
+        signers_after_head = vec![newest.header.device_id.clone()];
         head = Some(newest.header.clone());
     } else if view.latest_revision != 0 {
         return Err(ProofError::history(
@@ -231,6 +239,7 @@ pub fn verify_server_history(
         list,
         head,
         receipt,
+        signers_after_head,
     })
 }
 

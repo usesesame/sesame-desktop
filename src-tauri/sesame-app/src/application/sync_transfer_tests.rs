@@ -772,6 +772,7 @@ fn a_take_new_key_resumes_from_an_interrupted_journal() {
             list: with_rotation.clone(),
             head: None,
             receipt: None,
+            signers_after_head: Vec::new(),
         },
         confirmed_at: None,
         peer_checks_skipped: false,
@@ -1860,6 +1861,7 @@ mod save_after_disable_tests {
                 list,
                 head: None,
                 receipt: None,
+                signers_after_head: Vec::new(),
             },
             confirmed_at: None,
             peer_checks_skipped: false,
@@ -1938,6 +1940,7 @@ mod adoption_and_publish_tests {
         drop_activation_answer: bool,
         drop_rekey_unapplied: bool,
         fail_next_upload: bool,
+        conflict_next_upload: bool,
         refuse_checkpoints: bool,
         refuse_activation: bool,
         reported_activated: Option<u64>,
@@ -1961,6 +1964,7 @@ mod adoption_and_publish_tests {
                 drop_activation_answer: false,
                 drop_rekey_unapplied: false,
                 fail_next_upload: false,
+                conflict_next_upload: false,
                 refuse_checkpoints: false,
                 refuse_activation: false,
                 reported_activated: None,
@@ -2093,6 +2097,10 @@ mod adoption_and_publish_tests {
                     Reply::json(200, &json!({}))
                 }
                 ("POST", "/v1/sync/snapshots") => {
+                    if world.conflict_next_upload {
+                        world.conflict_next_upload = false;
+                        return Reply::json(409, &json!({"error":{"code":"sync_conflict"}}));
+                    }
                     if world.fail_next_upload {
                         world.fail_next_upload = false;
                         return Reply::json(500, &json!({"error":{"code":"sync_failed"}}));

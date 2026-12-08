@@ -160,6 +160,14 @@
             forked.store(),
             &forked.client(),
         ));
+        let took_key = block_on(take_new_key_in_state(
+            state,
+            forked.store(),
+            &effects,
+            &forked.client(),
+            PASSWORD.into(),
+        ))
+        .map(|_| ());
 
         for failure in [uploaded.err(), downloaded.err()] {
             assert!(
@@ -173,6 +181,7 @@
             removed.err(),
             rotated.err(),
             upgraded.err(),
+            took_key.err(),
         ] {
             assert_eq!(
                 message.as_deref(),
