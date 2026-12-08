@@ -590,6 +590,17 @@ pub fn peer_history_outcome(
     }
 }
 
+pub fn headers_through_head(
+    served: impl IntoIterator<Item = Header>,
+    head: Option<&Header>,
+) -> Vec<Header> {
+    let head_revision = head.map_or(0, |head| head.revision);
+    served
+        .into_iter()
+        .filter(|header| header.revision <= head_revision)
+        .collect()
+}
+
 async fn history_for_peers(
     client: &SyncClient,
     update: &VerifiedUpdate,
@@ -603,7 +614,10 @@ async fn history_for_peers(
     let Ok(served) = client.headers(oldest.saturating_sub(1)).await else {
         return Ok(peer_history_outcome(None, update.head.as_ref()));
     };
-    let plain: Vec<Header> = served.into_iter().map(|item| item.header).collect();
+    let plain = headers_through_head(
+        served.into_iter().map(|item| item.header),
+        update.head.as_ref(),
+    );
     verify_header_chain(&update.list, None, &plain).map_err(SyncFailure::from_proof)?;
     Ok(peer_history_outcome(Some(plain), update.head.as_ref()))
 }
@@ -1105,10 +1119,11 @@ pub const CHECK_AGAIN_LOCKED: &str = "Unlock Sesame before checking Sync again."
 pub fn clear_fork_alarm_in_state(
     state: &VaultState,
     store: &SyncStore,
+    coordinator: &crate::sync::coordinator::Coordinator,
     master_password: &str,
 ) -> Result<(), String> {
     require_master_password_in_state(state, master_password, CHECK_AGAIN_LOCKED)?;
-    store.forget_fork_alarm()
+    coordinator.clear_fork_after(|| store.forget_fork_alarm())
 }
 
 pub fn forget_sync_in_state(
@@ -1173,7 +1188,9 @@ pub async fn upgrade_device_key_in_state(
     let local = store
         .load_state()?
         .ok_or("Set up Sesame Sync on this device first.")?;
-    let refreshed = refresh_history(client, &local).await?;
+    let refreshed = refresh_history(client, &local)
+        .await
+        .inspect_err(|failure| store.note_fork(failure))?;
     require_activated(&refreshed, &local)?;
     let list = &refreshed.update.list;
     let member = list

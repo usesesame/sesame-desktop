@@ -249,7 +249,22 @@ describe('the Sync preview controller', () => {
     expect(get(sync).removalRecoveryKit).toBe('FICTIONAL-KIT')
     await sync.dismissRecoveryKit()
     expect(get(sync).removalRecoveryKit).toBe('')
-    expect(core.invoke).toHaveBeenCalledWith('sync_confirm_new_kit')
+    expect(core.invoke).not.toHaveBeenCalledWith('sync_confirm_new_kit', expect.anything())
+  })
+
+  it('confirms the kit it showed and keeps it on screen until the confirmation is saved', async () => {
+    answer({ sync_take_new_key: { recoveryKit: 'FICTIONAL-KIT', kitGeneration: 3 }, sync_confirm_new_kit: new Error('Fictional IPC failure'), sync_status: status(), sync_coordinator_status: idle })
+    const sync = createSyncController()
+    await sync.takeNewKey('fictional password')
+    expect(get(sync).removalRecoveryKit).toBe('FICTIONAL-KIT')
+    await sync.dismissRecoveryKit()
+    expect(core.invoke).toHaveBeenCalledWith('sync_confirm_new_kit', { generation: 3 })
+    expect(get(sync).removalRecoveryKit).toBe('FICTIONAL-KIT')
+    expect(get(sync).kitConfirmError).toBe('Sesame could not save that. Try again.')
+    answer({ sync_confirm_new_kit: null, sync_status: status(), sync_coordinator_status: idle })
+    await sync.dismissRecoveryKit()
+    expect(get(sync).removalRecoveryKit).toBe('')
+    expect(get(sync).kitConfirmError).toBe('')
   })
 })
 

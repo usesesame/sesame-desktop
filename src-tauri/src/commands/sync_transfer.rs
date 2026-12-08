@@ -117,8 +117,8 @@ pub async fn sync_take_new_key(
 }
 
 #[tauri::command]
-pub fn sync_confirm_new_kit(state: tauri::State<'_, VaultState>) {
-    state.confirm_new_kit();
+pub fn sync_confirm_new_kit(state: tauri::State<'_, VaultState>, generation: u64) {
+    state.confirm_new_kit(generation);
 }
 
 #[tauri::command]
@@ -304,9 +304,12 @@ pub async fn sync_check_fork_again(
 ) -> Result<(), String> {
     let master_password = zeroize::Zeroizing::new(master_password);
     let store = SyncStore::new(local_data_dir(&app)?);
-    crate::application::sync::clear_fork_alarm_in_state(&state, &store, &master_password)?;
-    coordinator.clear_fork();
-    Ok(())
+    crate::application::sync::clear_fork_alarm_in_state(
+        &state,
+        &store,
+        &coordinator,
+        &master_password,
+    )
 }
 
 #[tauri::command]

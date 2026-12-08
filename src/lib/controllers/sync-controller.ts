@@ -38,6 +38,8 @@ export interface SyncControllerState {
   coordinator: SyncCoordinatorView
   backups: SyncBackupView[]
   removalRecoveryKit: string
+  kitGeneration: number
+  kitConfirmError: string
   preparedRecoveryKit: string
   conflictThisDevice: SyncConflictSide
   conflictOtherDevice: SyncConflictSide
@@ -148,6 +150,8 @@ const initialState: SyncControllerState = {
   },
   backups: [],
   removalRecoveryKit: '',
+  kitGeneration: 0,
+  kitConfirmError: '',
   preparedRecoveryKit: '',
   conflictDetailsLoaded: false,
   conflictDetailsError: '',
@@ -656,6 +660,8 @@ export function createSyncController() {
           joinOpen: false,
           firstUploadPending: false,
           removalRecoveryKit: result.recoveryKit,
+          kitGeneration: 0,
+          kitConfirmError: '',
           lastTransfer: 'This device joined the synced vault.',
         })
         notifyVaultApplied()
@@ -717,12 +723,14 @@ export function createSyncController() {
     async takeNewKey(masterPassword: string) {
       store.patch({ working: true, error: '' })
       try {
-        const result = await invoke<{ recoveryKit: string }>('sync_take_new_key', {
+        const result = await invoke<{ recoveryKit: string; kitGeneration: number }>('sync_take_new_key', {
           masterPassword,
         })
         store.patch({
           working: false,
           removalRecoveryKit: result.recoveryKit,
+          kitGeneration: result.kitGeneration,
+          kitConfirmError: '',
           lastTransfer: 'This device has the new vault key.',
         })
         await refresh()
@@ -843,8 +851,16 @@ export function createSyncController() {
     },
     /// Clears the recovery kit from memory once it has been written down.
     async dismissRecoveryKit() {
-      store.patch({ removalRecoveryKit: '' })
-      await invoke('sync_confirm_new_kit').catch(() => undefined)
+      const generation = store.value().kitGeneration
+      if (generation > 0) {
+        try {
+          await invoke('sync_confirm_new_kit', { generation })
+        } catch {
+          store.patch({ kitConfirmError: 'Sesame could not save that. Try again.' })
+          return
+        }
+      }
+      store.patch({ removalRecoveryKit: '', kitGeneration: 0, kitConfirmError: '' })
     },
     loadLocal,
     async autoSync() {

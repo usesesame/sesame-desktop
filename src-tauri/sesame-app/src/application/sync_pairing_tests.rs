@@ -1425,6 +1425,29 @@ fn a_code_shown_before_a_lock_cannot_approve_after_the_next_unlock() {
 }
 
 #[test]
+fn a_fork_recorded_while_the_dialog_is_open_stops_the_key_from_being_delivered() {
+    let _pairing = pairing_state_guard();
+    let approver = Approver::new();
+    let NewcomerServer { server, newcomer } = newcomer_server(&approver, "Fictional tablet");
+    let store = approver.store();
+
+    let result = approve_with(&approver, &server, |_| {
+        store.note_fork(&crate::sync::failure::SyncFailure::Fork(
+            "Fictional disagreement about revision 2".into(),
+        ));
+        std::future::ready(true)
+    });
+
+    assert_eq!(
+        refusal(result),
+        "sync_fork:Fictional disagreement about revision 2"
+    );
+    assert!(!delivered_a_key(&server));
+    assert!(cancelled_on_the_service(&server, &newcomer));
+    assert_eq!(paired_entries(&approver.vault), 0);
+}
+
+#[test]
 fn a_declined_dialog_seals_nothing_and_cancels_the_pairing() {
     let _pairing = pairing_state_guard();
     let approver = Approver::new();

@@ -55,10 +55,15 @@
             coordinator.status().phase
         }
 
-        fn check_again(&self, password: &str) -> Result<(), String> {
+        fn check_again(
+            &self,
+            coordinator: &crate::sync::coordinator::Coordinator,
+            password: &str,
+        ) -> Result<(), String> {
             crate::application::sync::clear_fork_alarm_in_state(
                 &self.devices.desktop.state,
                 self.store(),
+                coordinator,
                 password,
             )
         }
@@ -91,6 +96,77 @@
             "{direct:?}"
         );
         assert_eq!(forked.requests(), requests);
+    }
+
+    #[test]
+    fn a_fork_first_seen_by_a_key_action_or_the_conflict_details_is_stored() {
+        let forked = Forked::new();
+        let state = &forked.devices.desktop.state;
+        let effects = FakeEffects::new(PathBuf::new());
+        let prepared = crate::sync::key_change::PreparedKeyChange::default();
+        let mut refusals = Vec::new();
+        let other_take = state.begin_new_kit();
+
+        refusals.push(block_on(take_new_key_in_state(
+            state,
+            forked.store(),
+            &effects,
+            &forked.client(),
+            PASSWORD.into(),
+        ))
+        .map(|_| ()));
+        assert!(
+            state.new_kit_on_screen(),
+            "a failed take ended the wait of a take still under way"
+        );
+        state.withdraw_new_kit(other_take);
+        assert!(!state.new_kit_on_screen(), "a failed take left its own wait");
+        assert!(forked.store().fork_alarm().is_some(), "{}", refusals.len());
+        forked.store().forget_fork_alarm().expect("cleared");
+        refusals.push(block_on(
+            crate::application::sync::upgrade_device_key_in_state(
+                state,
+                forked.store(),
+                &forked.client(),
+            ),
+        ));
+        assert!(forked.store().fork_alarm().is_some(), "{}", refusals.len());
+        forked.store().forget_fork_alarm().expect("cleared");
+        refusals.push(
+            block_on(crate::application::sync_transfer::sync_conflict_details_in_state(
+                state,
+                forked.store(),
+                &forked.client(),
+            ))
+            .map(|_| ()),
+        );
+        assert!(forked.store().fork_alarm().is_some(), "{}", refusals.len());
+        forked.store().forget_fork_alarm().expect("cleared");
+        refusals.push(block_on(
+            crate::application::sync_transfer::rekey_without_in_state(
+                state,
+                forked.store(),
+                &effects,
+                &forked.client(),
+                crate::application::sync_transfer::RekeyRequest {
+                    prepared: &prepared,
+                    subject: None,
+                    master_password: PASSWORD,
+                    adopt_locally: false,
+                    shown_kit: None,
+                },
+            ),
+        ));
+
+        assert!(forked.store().fork_alarm().is_some());
+        assert_eq!(refusals.len(), 4);
+        for refusal in refusals {
+            let message = refusal.expect_err("the fork stops the action");
+            assert!(
+                message.starts_with(crate::sync::failure::FORK_PREFIX),
+                "{message}"
+            );
+        }
     }
 
     #[test]
@@ -217,10 +293,11 @@
         assert_eq!(forked.scheduled_run(&coordinator), halted_on_a_fork());
 
         assert_eq!(
-            forked.check_again(WRONG_PASSWORD).err().as_deref(),
+            forked.check_again(&coordinator, WRONG_PASSWORD).err().as_deref(),
             Some(crate::application::sync::WRONG_MASTER_PASSWORD)
         );
         assert!(forked.store().fork_alarm().is_some());
+        assert_eq!(coordinator.status().phase, halted_on_a_fork());
         let session = forked
             .devices
             .desktop
@@ -230,7 +307,7 @@
             .expect("session lock")
             .take();
         assert_eq!(
-            forked.check_again(PASSWORD).err().as_deref(),
+            forked.check_again(&coordinator, PASSWORD).err().as_deref(),
             Some(crate::application::sync::CHECK_AGAIN_LOCKED)
         );
         *forked
@@ -242,15 +319,13 @@
             .expect("session lock") = session;
         assert!(forked.store().fork_alarm().is_some());
 
-        forked.check_again(PASSWORD).expect("the alarm is cleared");
-        coordinator.clear_fork();
+        forked.check_again(&coordinator, PASSWORD).expect("the alarm is cleared");
         assert_eq!(forked.store().fork_alarm(), None);
         assert_eq!(forked.scheduled_run(&coordinator), halted_on_a_fork());
         assert!(forked.store().fork_alarm().is_some());
 
         forked.heal();
-        forked.check_again(PASSWORD).expect("the alarm is cleared");
-        coordinator.clear_fork();
+        forked.check_again(&coordinator, PASSWORD).expect("the alarm is cleared");
         assert_eq!(
             forked.scheduled_run(&coordinator),
             crate::sync::coordinator::Phase::Idle
@@ -316,8 +391,7 @@
         let coordinator = crate::sync::coordinator::Coordinator::new();
         assert_eq!(forked.scheduled_run(&coordinator), halted_on_a_fork());
 
-        forked.check_again(PASSWORD).expect("the alarm is cleared");
-        coordinator.clear_fork();
+        forked.check_again(&coordinator, PASSWORD).expect("the alarm is cleared");
         assert_eq!(forked.store().fork_alarm(), None);
         assert_eq!(
             forked.scheduled_run(&coordinator),

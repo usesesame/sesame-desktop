@@ -645,6 +645,29 @@ fn a_device_list_that_breaks_the_chain_still_raises_the_fork_alarm() {
 }
 
 #[test]
+fn peer_history_stops_at_the_verified_head_so_a_later_honest_version_is_not_a_fork() {
+    let at = |revision: u64| Header {
+        version: 3,
+        vault_id: "fictional-vault".into(),
+        device_id: "fictional-device".into(),
+        revision,
+        vault_epoch: 1,
+        device_list_index: 1,
+        device_list_digest: String::new(),
+        previous_digest: String::new(),
+        ciphertext_digest: String::new(),
+        ciphertext_length: 0,
+        nonce: String::new(),
+        signature: String::new(),
+    };
+
+    let kept = crate::application::sync::headers_through_head([at(1), at(2), at(3)], Some(&at(2)));
+
+    assert_eq!(kept, vec![at(1), at(2)]);
+    assert!(crate::application::sync::headers_through_head([at(1)], None).is_empty());
+}
+
+#[test]
 fn a_checkpoint_that_does_not_verify_is_reported_and_never_the_fork_alarm() {
     let fixture = status_fixture();
     let list = DeviceList::verify(&fixture.state.entries).expect("list");

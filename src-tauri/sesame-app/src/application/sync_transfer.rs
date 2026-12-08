@@ -62,12 +62,16 @@ pub async fn upload_on_in_state(
     let plan = plan_header(&identity.device_id, &list, previous.as_ref())
         .map_err(SyncFailure::from_proof)?;
     let aad = plan.aad();
+    state.pause_for_test("uploadSealing");
     let (blob, entry_count, plaintext_digest, vault_bytes) = {
         let session = state
             .session
             .lock()
             .map_err(|_| "Sesame could not read the unlocked vault.".to_string())
             .map_err(SyncFailure::local)?;
+        if state.new_kit_on_screen() {
+            return Err(SyncFailure::local(NEW_KIT_ON_SCREEN));
+        }
         let unlocked = session.as_ref().ok_or_else(SyncFailure::locked)?;
         let payload = unlocked.open_payload().map_err(SyncFailure::local)?;
         let entries = payload.entries.len();
@@ -413,6 +417,7 @@ async fn download_checked(
 #[serde(rename_all = "camelCase")]
 pub struct SyncTakeKeyResult {
     pub recovery_kit: String,
+    pub kit_generation: u64,
 }
 
 pub async fn take_new_key_in_state(
@@ -422,13 +427,19 @@ pub async fn take_new_key_in_state(
     client: &SyncClient,
     master_password: String,
 ) -> Result<SyncTakeKeyResult, String> {
-    let shown_before = state.new_kit_on_screen();
-    state.show_new_kit();
+    let generation = state.begin_new_kit();
     let taken = take_new_key_checked(state, store, effects, client, master_password).await;
-    if taken.is_err() && !shown_before {
-        state.confirm_new_kit();
+    match taken {
+        Ok(mut taken) => {
+            state.show_new_kit(generation);
+            taken.kit_generation = generation;
+            Ok(taken)
+        }
+        Err(error) => {
+            state.withdraw_new_kit(generation);
+            Err(error)
+        }
     }
-    taken
 }
 
 async fn take_new_key_checked(
@@ -443,7 +454,9 @@ async fn take_new_key_checked(
     let local = store
         .load_state()?
         .ok_or("Set up Sesame Sync on this device first.")?;
-    let refreshed = refresh_history(client, &local).await?;
+    let refreshed = refresh_history(client, &local)
+        .await
+        .inspect_err(|failure| store.note_fork(failure))?;
     if refreshed.server.device_state != "approved" {
         return Err("This device is not approved to sync.".into());
     }
@@ -557,7 +570,10 @@ async fn take_new_key_checked(
     kept.apply(&mut next);
     store.save_state(&next)?;
     rekey_journal::forget(&store.journal_path())?;
-    Ok(SyncTakeKeyResult { recovery_kit })
+    Ok(SyncTakeKeyResult {
+        recovery_kit,
+        kit_generation: 0,
+    })
 }
 
 pub const KEY_CHANGE_NOT_DONE: &str = "The vault key change did not go through, so nothing changed. Remove the device again if you still want to.";
@@ -699,7 +715,10 @@ pub async fn adopt_journal_key_in_state(
     kept.apply(&mut next);
     store.save_state(&next)?;
     rekey_journal::forget(&store.journal_path())?;
-    Ok(SyncTakeKeyResult { recovery_kit })
+    Ok(SyncTakeKeyResult {
+        recovery_kit,
+        kit_generation: 0,
+    })
 }
 
 pub fn survivor_packages(
@@ -788,7 +807,9 @@ pub async fn rekey_without_in_state(
     let local = store
         .load_state()?
         .ok_or("Set up Sesame Sync on this device first.")?;
-    let refreshed = refresh_history(client, &local).await?;
+    let refreshed = refresh_history(client, &local)
+        .await
+        .inspect_err(|failure| store.note_fork(failure))?;
     require_activated(&refreshed, &local)?;
     let list = &refreshed.update.list;
     if let Some(subject) = subject {
@@ -926,7 +947,10 @@ pub async fn rekey_without_in_state(
     if adopt_locally {
         store.save_state(&next)?;
         let _ = rekey_journal::forget(&journal_path);
-        if clean {
+        if clean
+            && refreshed.update.head.as_ref().map(Header::digest)
+                == local.head.as_ref().map(Header::digest)
+        {
             let mut after_entries = refreshed.update.entries.clone();
             after_entries.push(entry.clone());
             let mut after_list = refreshed.update.list.clone();
@@ -1039,7 +1063,9 @@ pub async fn sync_conflict_details_in_state(
     let local = store
         .load_state()?
         .ok_or("Set up Sesame Sync on this device first.")?;
-    let remote = fetch_remote(client, &local).await?;
+    let remote = fetch_remote(client, &local)
+        .await
+        .inspect_err(|failure| store.note_fork(failure))?;
     require_activated(&remote.refreshed, &local)?;
     let session = state
         .session
@@ -1260,9 +1286,7 @@ pub fn classify_transfer_failure(failure: &SyncFailure) -> crate::sync::coordina
 }
 
 pub fn hold_stored_fork(store: &SyncStore, coordinator: &crate::sync::coordinator::Coordinator) {
-    if store.fork_alarm().is_some() {
-        coordinator.hold_fork();
-    }
+    coordinator.hold_fork_when(|| store.fork_alarm().is_some());
 }
 
 pub fn finish_run_in_state(

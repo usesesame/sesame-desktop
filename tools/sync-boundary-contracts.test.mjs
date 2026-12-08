@@ -10,6 +10,11 @@ import test from 'node:test'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const read = (...parts) => readFileSync(join(root, ...parts), 'utf8')
+const fn = (source, name) => {
+  const found = source.match(new RegExp(`\\n(?:pub(?:\\(crate\\))? )?(?:async )?fn ${name}[<(][\\s\\S]*?\\n}\\n`))
+  assert.ok(found, `${name} is no longer a single function this test can read`)
+  return found[0]
+}
 
 test('the shared Sync fixtures name a server commit and match their recorded hashes', () => {
   const directory = ['src-tauri', 'contracts', 'sync', 'v3']
@@ -95,8 +100,11 @@ test('a stored fork and a locked vault stop the Sync commands before they connec
   assert.match(body(transfer, 'sync_coordinator_status'), /hold_stored_fork\(/, 'the coordinator status must show a stored fork after a restart')
   const again = body(transfer, 'sync_check_fork_again')
   assert.match(again, /clear_fork_alarm_in_state\(/, 'checking again must run the application rule that asks for the master password')
-  assert.ok(again.indexOf('clear_fork_alarm_in_state(') < again.indexOf('coordinator.clear_fork()'), 'the coordinator must stay halted until the stored alarm is gone')
+  assert.match(again, /clear_fork_alarm_in_state\(\s*&state,\s*&store,\s*&coordinator,/, 'checking again must clear the halt through the coordinator that removes the stored alarm')
+  assert.doesNotMatch(again, /coordinator\.clear_fork\(\)/, 'clearing the halt apart from the stored alarm lets a status read halt Sync again with no alarm')
   const application = read('src-tauri', 'sesame-app', 'src', 'application', 'sync.rs')
+  assert.match(fn(application, 'clear_fork_alarm_in_state'), /require_master_password_in_state\([\s\S]*?coordinator\.clear_fork_after\(\|\| store\.forget_fork_alarm\(\)\)/, 'the stored alarm must be removed under the coordinator lock after the master password is checked')
+  assert.match(fn(read('src-tauri', 'sesame-app', 'src', 'application', 'sync_transfer.rs'), 'hold_stored_fork'), /coordinator\.hold_fork_when\(\|\| store\.fork_alarm\(\)\.is_some\(\)\)/, 'the stored alarm must be read under the coordinator lock')
   assert.match(application, /if view\.alarm\.is_none\(\) \{\n\s*view\.alarm = store\.fork_alarm\(\);/, 'the status view no longer shows a stored fork')
   assert.match(application, /store\.save_state_over\(&local, &next\)\?;/, 'the status view must not write a copy of the Sync state read before a newer save')
   const appTransfer = read('src-tauri', 'sesame-app', 'src', 'application', 'sync_transfer.rs')
@@ -598,11 +606,6 @@ test('only applying, checkpointing and choosing an upload base wait for a versio
   const application = read('src-tauri', 'sesame-app', 'src', 'application', 'sync.rs')
   const transfer = read('src-tauri', 'sesame-app', 'src', 'application', 'sync_transfer.rs')
   const pairing = read('src-tauri', 'sesame-app', 'src', 'application', 'sync_pairing.rs')
-  const fn = (source, name) => {
-    const found = source.match(new RegExp(`\\n(?:pub(?:\\(crate\\))? )?(?:async )?fn ${name}[<(][\\s\\S]*?\\n}\\n`))
-    assert.ok(found, `${name} is no longer a single function this test can read`)
-    return found[0]
-  }
   for (const [source, name] of [[transfer, 'take_new_key_checked'], [transfer, 'rekey_without_in_state'], [application, 'upgrade_device_key_in_state'], [pairing, 'approve_in_state'], [application, 'sync_status_in_state']]) {
     const text = fn(source, name)
     assert.match(text, /refresh_history\(client, &local\)/, `${name} must work while Sync waits for a version under the new key`)
@@ -623,12 +626,37 @@ test('only applying, checkpointing and choosing an upload base wait for a versio
   assert.doesNotMatch(fn(transfer, 'upload_on_in_state'), /store\.save_state\(/, 'an upload must not bring back a Sync state that was turned off')
   assert.match(fn(transfer, 'download_checked'), /save_state_while_on\(&next\)/, 'a download must not bring back a Sync state that was turned off')
   assert.doesNotMatch(fn(transfer, 'download_checked'), /store\.save_state\(/, 'a download must not bring back a Sync state that was turned off')
-  assert.match(fn(transfer, 'take_new_key_in_state'), /state\.show_new_kit\(\);\s*let taken = take_new_key_checked/, 'the kit wait must start before the new key is saved')
-  assert.match(read('src-tauri', 'src', 'adapters', 'platform', 'desktop_shell.rs'), /fn ensure_main_window[\s\S]*?state\.confirm_new_kit\(\);[\s\S]*?Some\(window\)\n}/, 'a rebuilt main window has lost the kit, so the wait must end with it')
+  assert.match(fn(transfer, 'take_new_key_in_state'), /let generation = state\.begin_new_kit\(\);\s*let taken = take_new_key_checked/, 'the kit wait must start before the new key is saved')
+  assert.match(fn(transfer, 'take_new_key_in_state'), /Err\(error\) => \{\s*state\.withdraw_new_kit\(generation\);/, 'a failed take must end only its own wait')
+  assert.match(read('src-tauri', 'src', 'adapters', 'platform', 'desktop_shell.rs'), /fn ensure_main_window[\s\S]*?\.on_page_load\(\|window, payload\| \{\s*if payload\.event\(\) == PageLoadEvent::Started \{[\s\S]*?state\.forget_new_kits\(\);/, 'a loaded or reloaded main window has lost the kit, so the wait must end with it')
+  const sealing = fn(transfer, 'upload_on_in_state')
+  const locked = sealing.indexOf('.session\n            .lock()')
+  assert.ok(locked !== -1 && sealing.indexOf('new_kit_on_screen()', locked) !== -1 && sealing.indexOf('new_kit_on_screen()', locked) < sealing.indexOf('open_payload()', locked), 'the kit wait must be checked again under the session lock before the vault is encrypted')
   const commands = read('src-tauri', 'src', 'commands', 'sync_transfer.rs')
-  assert.match(commands, /pub fn sync_confirm_new_kit\(state: tauri::State<'_, VaultState>\) \{\s*state\.confirm_new_kit\(\);\s*}/)
+  assert.match(commands, /pub fn sync_confirm_new_kit\(state: tauri::State<'_, VaultState>, generation: u64\) \{\s*state\.confirm_new_kit\(generation\);\s*}/)
   assert.match(read('src-tauri', 'permissions', 'desktop.toml'), /"sync_confirm_new_kit"/)
-  assert.match(read('src', 'lib', 'controllers', 'sync-controller.ts'), /invoke\('sync_confirm_new_kit'\)/)
+  assert.match(read('src', 'lib', 'controllers', 'sync-controller.ts'), /invoke\('sync_confirm_new_kit', \{ generation \}\)/)
+})
+
+test('a fork found by a management action or the conflict details is stored before the error returns', () => {
+  const transfer = read('src-tauri', 'sesame-app', 'src', 'application', 'sync_transfer.rs')
+  const application = read('src-tauri', 'sesame-app', 'src', 'application', 'sync.rs')
+  const pairing = read('src-tauri', 'sesame-app', 'src', 'application', 'sync_pairing.rs')
+  for (const [source, name, call] of [
+    [pairing, 'approve_in_state', 'refresh_history'],
+    [transfer, 'take_new_key_checked', 'refresh_history'],
+    [transfer, 'rekey_without_in_state', 'refresh_history'],
+    [transfer, 'sync_conflict_details_in_state', 'fetch_remote'],
+    [application, 'upgrade_device_key_in_state', 'refresh_history'],
+  ]) {
+    assert.match(fn(source, name), new RegExp(`${call}\\(client, &local\\)\\s*\\.await\\s*\\.inspect_err\\(\\|failure\\| store\\.note_fork\\(failure\\)\\)\\?;`), `${name} returns a fork without storing it`)
+  }
+  const approve = fn(pairing, 'approve_in_state')
+  const prompt = approve.indexOf('confirm(NativePrompt::for_device_pairing')
+  const recheck = approve.indexOf('store.require_no_fork_alarm()', prompt)
+  assert.ok(prompt !== -1 && recheck !== -1 && recheck < approve.indexOf('deliver_key_package('), 'an approval must check the fork alarm again after the dialog and before it delivers the key')
+  assert.match(fn(application, 'history_for_peers'), /let plain = headers_through_head\([\s\S]*?verify_header_chain\(&update\.list, None, &plain\)/, 'peer history must stop at the verified head before it is checked')
+  assert.match(fn(application, 'headers_through_head'), /\.filter\(\|header\| header\.revision <= head_revision\)/)
 })
 
 test('Sync does not post a checkpoint while a vault key change is unfinished', () => {
@@ -646,10 +674,16 @@ test('an upload or download connects again so the version floor and server pin a
   const body = source.slice(start, source.indexOf('\n}\n', start))
   const transfers = [...body.matchAll(/(download_vault_in_state|upload_or_take_the_winner)\(state, store, (&?\w+)/g)]
   assert.equal(transfers.length, 3)
-  for (const [, kind, client] of transfers) {
-    assert.equal(client, '&transfer', `the ${kind} reuses an earlier connection`)
-    const call = body.indexOf(`${kind}(`)
-    assert.ok(body.lastIndexOf('let transfer = reconnect().await?;', call) >= 0, `the ${kind} does not reconnect first`)
+  assert.equal([...body.matchAll(/let transfer =/g)].length, 2, 'the run binds the transfer connection somewhere other than its two branches')
+  const split = body.indexOf('if server.current_revision > local.head_revision()')
+  const branches = [body.slice(body.indexOf('if has_local_changes ||'), split), body.slice(split)]
+  for (const branch of branches) {
+    const bound = branch.indexOf('let transfer = reconnect().await?;')
+    assert.ok(bound >= 0, 'a transfer branch does not reconnect')
+    for (const [call, kind, client] of branch.matchAll(/(download_vault_in_state|upload_or_take_the_winner)\(state, store, (&?\w+)/g)) {
+      assert.equal(client, '&transfer', `the ${kind} reuses an earlier connection`)
+      assert.ok(bound < branch.indexOf(call), `the ${kind} does not reconnect first in its own branch`)
+    }
   }
   assert.doesNotMatch(body, /upload_vault_in_state\(/, 'the run uploads without the lost race rule')
   const winner = source.slice(source.indexOf('async fn upload_or_take_the_winner('), source.indexOf('\n}\n', source.indexOf('async fn upload_or_take_the_winner(')))

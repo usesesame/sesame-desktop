@@ -323,7 +323,9 @@ where
         .load_state()?
         .ok_or("Set up Sesame Sync on this device first.")?;
 
-    let refreshed = refresh_history(client, &local).await?;
+    let refreshed = refresh_history(client, &local)
+        .await
+        .inspect_err(|failure| store.note_fork(failure))?;
     if refreshed.server.device_state != "approved" || !local.holds_key_for(&refreshed.update.list) {
         return Err(
             "This device must take the current vault key before it can add another device.".into(),
@@ -490,6 +492,10 @@ where
         ciphertext: URL_SAFE_NO_PAD.encode(&package_bytes),
         signature: String::new(),
     });
+    if let Err(fork) = store.require_no_fork_alarm() {
+        let _ = client.cancel_pairing(identity, &newcomer.device_id).await;
+        return Err(fork.into());
+    }
     deliver_key_package(vault, client, identity, &entry, &package).await?;
     let mut next = state;
     next.entries.push(entry);

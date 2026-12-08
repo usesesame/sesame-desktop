@@ -239,6 +239,9 @@
           <strong>Check again</strong>
           <p>Sesame clears this alarm and checks your devices again. If they still disagree, Sync pauses again.</p>
           <input type="password" bind:value={checkPassword} placeholder="Master password" aria-label="Master password" autocomplete="current-password" />
+          {#if $syncPanel.error}
+            <p class="sync-alarm" role="alert">{$syncPanel.error}</p>
+          {/if}
           <div class="modal-actions">
             <button
               type="button"
@@ -332,6 +335,9 @@
         <strong>Write down your new recovery kit</strong>
         <p>Save this kit now. Your previous kit no longer opens this vault.</p>
         <code>{$syncPanel.removalRecoveryKit}</code>
+        {#if $syncPanel.kitConfirmError}
+          <p class="sync-alarm" role="alert">{$syncPanel.kitConfirmError}</p>
+        {/if}
         <button type="button" class="text-button" on:click={syncPanel.dismissRecoveryKit}>
           I have written it down
         </button>
@@ -662,6 +668,9 @@
     color: var(--text-muted);
     font-size: var(--type-2);
     line-height: 1.5;
+  }
+  .sync-own-code .sync-alarm {
+    color: var(--danger);
   }
   .sync-own-code code {
     justify-self: start;

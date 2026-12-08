@@ -210,10 +210,14 @@ impl Coordinator {
     }
 
     pub fn hold_fork(&self) {
+        self.hold_fork_when(|| true);
+    }
+
+    pub fn hold_fork_when(&self, stored: impl FnOnce() -> bool) {
         let Ok(mut state) = self.inner.lock() else {
             return;
         };
-        if state.status.phase != Phase::Halted(Halt::Fork) {
+        if stored() && state.status.phase != Phase::Halted(Halt::Fork) {
             state.status.phase = Phase::Halted(Halt::Fork);
             state.status.pending = false;
             state.follow_up = false;
@@ -221,14 +225,20 @@ impl Coordinator {
     }
 
     pub fn clear_fork(&self) {
+        let _ = self.clear_fork_after(|| Ok::<(), ()>(()));
+    }
+
+    pub fn clear_fork_after<E>(&self, forget: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
         let Ok(mut state) = self.inner.lock() else {
-            return;
+            return forget();
         };
+        forget()?;
         if state.status.phase == Phase::Halted(Halt::Fork) {
             state.status.phase = Phase::Idle;
             state.status.consecutive_failures = 0;
             state.status.pending = false;
         }
+        Ok(())
     }
 
     /// Taking the new vault key is the only thing that ends a wait for it, and it ends no other stop.
@@ -526,6 +536,46 @@ mod tests {
             coordinator.status().phase,
             Phase::Halted(Halt::Conflict { server_revision: 2 })
         );
+    }
+
+    #[test]
+    fn a_stored_alarm_read_before_check_again_cannot_halt_sync_after_the_alarm_is_gone() {
+        let coordinator = Coordinator::new();
+        let (inside, reading) = std::sync::mpsc::channel();
+        let holder = {
+            let coordinator = coordinator.clone();
+            std::thread::spawn(move || {
+                coordinator.hold_fork_when(|| {
+                    inside.send(()).expect("signal");
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    true
+                });
+            })
+        };
+        reading.recv().expect("the status read the stored alarm");
+        let forgotten = std::sync::atomic::AtomicBool::new(false);
+        coordinator
+            .clear_fork_after(|| {
+                forgotten.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok::<(), ()>(())
+            })
+            .expect("cleared");
+        holder.join().expect("holder");
+        assert!(forgotten.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(coordinator.status().phase, Phase::Idle);
+    }
+
+    #[test]
+    fn sync_stays_halted_when_the_stored_alarm_cannot_be_removed() {
+        let coordinator = Coordinator::new();
+        coordinator.hold_fork_when(|| false);
+        assert_eq!(coordinator.status().phase, Phase::Idle);
+        coordinator.hold_fork_when(|| true);
+        assert_eq!(
+            coordinator.clear_fork_after(|| Err("Fictional disk error")),
+            Err("Fictional disk error")
+        );
+        assert_eq!(coordinator.status().phase, Phase::Halted(Halt::Fork));
     }
 
     #[test]
