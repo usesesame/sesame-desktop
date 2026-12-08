@@ -754,12 +754,39 @@ fn verified_view(
     client: &SyncClient,
     instance: &str,
 ) -> Result<super::engine::VerifiedUpdate, super::canonical::ProofError> {
+    checked_view(state, client, instance, verify_server_view)
+}
+
+fn history_view(
+    state: &SyncState,
+    client: &SyncClient,
+    instance: &str,
+) -> super::engine::VerifiedUpdate {
+    checked_view(
+        state,
+        client,
+        instance,
+        super::engine::verify_server_history,
+    )
+    .expect("the history verifies")
+}
+
+fn checked_view(
+    state: &SyncState,
+    client: &SyncClient,
+    instance: &str,
+    check: fn(
+        &SyncState,
+        &str,
+        &ServerView<'_>,
+    ) -> Result<super::engine::VerifiedUpdate, super::canonical::ProofError>,
+) -> Result<super::engine::VerifiedUpdate, super::canonical::ProofError> {
     let served = run(client.state()).expect("state");
     let known = state.entries.len() as u64;
     let entries = run(client.device_list(known)).expect("entries");
     let after = state.head.as_ref().map_or(0, |head| head.revision - 1);
     let headers = run(client.headers(after)).expect("headers");
-    verify_server_view(
+    check(
         state,
         instance,
         &ServerView {
@@ -822,7 +849,7 @@ fn two_devices_keep_syncing_through_a_removal_and_a_key_change_on_the_real_servi
     assert_eq!(update.head.as_ref(), Some(&second));
     let mut laptop_state = phone_state.clone();
     laptop_state.device_id = laptop.device_id.clone();
-    laptop_state.head = Some(second.clone());
+    laptop_state.head = Some(first.clone());
 
     let removal = remove_entry(&laptop, &list, &tablet.device_id).expect("removal");
     let sealed = super::keys::seal_for_recipient(
@@ -876,32 +903,38 @@ fn two_devices_keep_syncing_through_a_removal_and_a_key_change_on_the_real_servi
     phone_state.activated_epoch = delivered.vault_epoch;
     assert!(phone_state.holds_key_for(&update.list));
     let waiting = verified_view(&phone_state, &phone_client, &instance)
-        .expect_err("the newest version is still from before the removal");
+        .expect_err("the newest version is from the removed tablet");
     assert_eq!(waiting.kind, super::canonical::ProofKind::OlderKey);
+    let stuck = verified_view(&laptop_state, &laptop_client, &instance)
+        .expect_err("the laptop never applied the tablet's last version");
+    assert_eq!(stuck.kind, super::canonical::ProofKind::OlderKey);
+    let laptop_view = history_view(&laptop_state, &laptop_client, &instance);
+    assert!(laptop_view.newest_is_from_a_device_that_left(&laptop_state));
+    let update = history_view(&phone_state, &phone_client, &instance);
+    assert!(update.newest_is_from_a_device_that_left(&phone_state));
+    assert_eq!(update.head.as_ref(), Some(&second));
 
-    let laptop_view = verified_view(&laptop_state, &laptop_client, &instance)
-        .expect("the laptop has nothing new");
-    assert_eq!(laptop_view.head.as_ref(), Some(&second));
-    let plan = plan_header(&laptop.device_id, &list, Some(&second)).expect("plan");
+    let plan = plan_header(&phone.device_id, &update.list, Some(&second)).expect("plan");
     let third_ciphertext = vec![8u8; 128];
-    let third = build_header(&laptop, &plan, &[4u8; 24], &third_ciphertext);
+    let third = build_header(&phone, &plan, &[4u8; 24], &third_ciphertext);
     assert_eq!(third.vault_epoch, 2);
-    run(laptop_client.upload(&laptop, &third, &third_ciphertext))
-        .expect("the laptop uploads under the new key");
-    laptop_state.head = Some(third.clone());
-
-    let update = verified_view(&phone_state, &phone_client, &instance)
-        .expect("a version under the new key after one from before the removal verifies");
-    assert_eq!(update.head.as_ref(), Some(&third));
-    phone_state.head = update.head.clone();
-    let plan = plan_header(&phone.device_id, &update.list, Some(&third)).expect("plan");
-    let fourth_ciphertext = vec![9u8; 128];
-    let fourth = build_header(&phone, &plan, &[5u8; 24], &fourth_ciphertext);
-    run(phone_client.upload(&phone, &fourth, &fourth_ciphertext))
-        .expect("the phone uploads under the new key");
+    run(phone_client.upload(&phone, &third, &third_ciphertext))
+        .expect("the phone publishes over the tablet's version under the new key");
+    phone_state.entries = update.entries.clone();
+    phone_state.head = Some(third.clone());
 
     let update = verified_view(&laptop_state, &laptop_client, &instance)
-        .expect("the laptop verifies the phone's version");
+        .expect("the laptop verifies the version published over the tablet's");
+    assert_eq!(update.head.as_ref(), Some(&third));
+    laptop_state.head = update.head.clone();
+    let plan = plan_header(&laptop.device_id, &list, Some(&third)).expect("plan");
+    let fourth_ciphertext = vec![9u8; 128];
+    let fourth = build_header(&laptop, &plan, &[5u8; 24], &fourth_ciphertext);
+    run(laptop_client.upload(&laptop, &fourth, &fourth_ciphertext))
+        .expect("the laptop uploads under the new key");
+
+    let update = verified_view(&phone_state, &phone_client, &instance)
+        .expect("the phone verifies the laptop's version");
     assert_eq!(update.head.as_ref(), Some(&fourth));
     let removed = run(tablet_client.state()).expect("state");
     assert_ne!(removed.device_state, "approved");

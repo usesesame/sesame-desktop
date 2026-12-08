@@ -5,9 +5,9 @@ use zeroize::Zeroize;
 
 use crate::application::sync::{
     confirm_master_password, local_payload_bytes, master_password_proof, prepare_recovery, present,
-    present_proof, refresh, release_claim_after_failure, require_activated, require_sync_size,
-    signed_revision, transfer_result, unix_now, vault_has_local_changes, vault_id_of, Refreshed,
-    SyncFailure, SyncStore, SyncTransferResult, SEAL_OVERHEAD_BYTES,
+    present_proof, refresh, refresh_history, release_claim_after_failure, require_activated,
+    require_sync_size, signed_revision, transfer_result, unix_now, vault_has_local_changes,
+    vault_id_of, Refreshed, SyncFailure, SyncStore, SyncTransferResult, SEAL_OVERHEAD_BYTES,
 };
 use crate::application::sync_adopt::{
     adopt_prepared, digest_after_commit, AdoptionWraps, KeptThroughAdoption,
@@ -137,7 +137,7 @@ pub async fn reconcile_pending_upload_in_state(
     let Some(pending) = local.pending_upload.clone() else {
         return Ok(local);
     };
-    let refreshed = refresh(client, &local).await?;
+    let refreshed = refresh_history(client, &local).await?;
     let head_digest = refreshed.update.head.as_ref().map(Header::digest);
     let outcome = pending_outcome(
         &pending,
@@ -206,19 +206,30 @@ async fn upload_checked(
         .ok_or("Set up Sesame Sync on this device first.")
         .map_err(SyncFailure::local)?;
     let local = reconcile_pending_upload_in_state(store, client, local).await?;
-    let refreshed = refresh(client, &local).await?;
+    let refreshed = refresh_history(client, &local).await?;
     require_activated(&refreshed, &local)?;
-    match crate::sync::state::decide_upload(
-        local.head_revision(),
-        refreshed.server.current_revision,
-    ) {
-        crate::sync::state::UploadDecision::Offer { .. } => {}
-        crate::sync::state::UploadDecision::Conflict { server_revision } => {
-            persist(store, local, refreshed.update.entries).map_err(SyncFailure::local)?;
-            return Err(SyncFailure::conflict(server_revision));
+    let previous = if refreshed.update.newest_is_under_an_older_key(&local) {
+        if local.head.is_none() || !refreshed.update.newest_is_from_a_device_that_left(&local) {
+            return Err(SyncFailure::from_proof(
+                crate::sync::canonical::ProofError::older_key(
+                    "this device holds a newer key, so it waits for a version saved with it",
+                ),
+            ));
         }
-    }
-    let previous = local.head.clone();
+        refreshed.update.head.clone()
+    } else {
+        match crate::sync::state::decide_upload(
+            local.head_revision(),
+            refreshed.server.current_revision,
+        ) {
+            crate::sync::state::UploadDecision::Offer { .. } => {}
+            crate::sync::state::UploadDecision::Conflict { server_revision } => {
+                persist(store, local, refreshed.update.entries).map_err(SyncFailure::local)?;
+                return Err(SyncFailure::conflict(server_revision));
+            }
+        }
+        local.head.clone()
+    };
     upload_on_in_state(state, store, previous, &local, client, refreshed).await
 }
 
@@ -1336,7 +1347,18 @@ where
         }
         if server.current_revision > local.head_revision() {
             let transfer = reconnect().await?;
-            let result = download_vault_in_state(state, store, &transfer, effects).await?;
+            let result = match download_vault_in_state(state, store, &transfer, effects).await {
+                Err(failure)
+                    if failure.outcome()
+                        == Outcome::Halt(crate::sync::coordinator::Halt::WaitingForNewKey) =>
+                {
+                    let published = upload_vault_in_state(state, store, &transfer).await?;
+                    return Ok(Outcome::Uploaded {
+                        revision: published.revision,
+                    });
+                }
+                other => other?,
+            };
             return Ok(Outcome::Downloaded {
                 revision: result.revision,
             });

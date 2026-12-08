@@ -568,17 +568,18 @@
     }
 
     #[test]
-    fn a_survivor_on_the_new_key_waits_instead_of_taking_a_version_the_removed_device_signed() {
+    fn a_survivor_on_the_new_key_publishes_over_a_version_the_removed_device_signed_without_opening_it(
+    ) {
+        use crate::sync::coordinator::Outcome;
+
         let fixture = after_removal();
         fixture
             .take_key_on_survivor()
             .expect("the survivor takes the key");
-        fixture.forge_header_from_the_removed_device("Fictional vault the removed device wrote");
+        let survivor_name = vault_name_of(&fixture.devices.desktop);
+        let forged =
+            fixture.forge_header_from_the_removed_device("Fictional vault the removed device wrote");
         let bytes = std::fs::read(fixture.devices.desktop.path()).expect("vault bytes");
-        let before = fixture.survivor_state();
-        let checkpoints = posted_checkpoints(&fixture.devices).len();
-
-        let failure = fixture.devices.run(false).expect_err("the survivor waits");
         let view = block_on(crate::application::sync::sync_status_in_state(
             &fixture.devices.desktop.state,
             &fixture.devices.desktop_store,
@@ -588,18 +589,91 @@
         ))
         .expect("status");
 
-        assert!(waits_for_the_new_key(&failure), "{failure:?}");
-        assert_eq!(
-            std::fs::read(fixture.devices.desktop.path()).expect("vault bytes"),
-            bytes
-        );
-        assert_eq!(fixture.survivor_state(), before);
-        assert_eq!(posted_checkpoints(&fixture.devices).len(), checkpoints);
+        let published = fixture.devices.run(false);
+        let downloaded = fixture.devices.run(true);
+
         assert_eq!(view.alarm, None);
         assert_eq!(
             view.refresh_error.as_deref(),
             Some(crate::application::sync::OLDER_KEY_HEAD)
         );
+        assert_eq!(
+            published,
+            Ok(Outcome::Uploaded {
+                revision: i64::try_from(forged.revision + 1).expect("revision")
+            })
+        );
+        assert_eq!(
+            std::fs::read(fixture.devices.desktop.path()).expect("vault bytes"),
+            bytes
+        );
+        let head = fixture.survivor_state().head.expect("published head");
+        assert_eq!(head.previous_digest, forged.digest());
+        assert_eq!(head.vault_epoch, 2);
+        assert_eq!(head.device_id, fixture.survivor_state().device_id);
+        assert_eq!(
+            downloaded,
+            Ok(Outcome::Downloaded {
+                revision: i64::try_from(forged.revision + 1).expect("revision")
+            })
+        );
+        assert_eq!(vault_name_of(&fixture.devices.laptop), survivor_name);
+        assert_ne!(survivor_name, "Fictional vault the removed device wrote");
+    }
+
+    #[test]
+    fn a_publish_over_a_version_from_a_removed_device_that_failed_is_sent_again_on_the_next_run() {
+        use crate::sync::coordinator::Outcome;
+
+        let fixture = after_removal();
+        fixture
+            .take_key_on_survivor()
+            .expect("the survivor takes the key");
+        let forged =
+            fixture.forge_header_from_the_removed_device("Fictional vault the removed device wrote");
+        fixture.world().fail_next_upload = true;
+
+        let failed = fixture.devices.run(false);
+        let staged = fixture.survivor_state().pending_upload.is_some();
+        let retried = fixture.devices.run(false);
+
+        assert!(failed.is_err(), "{failed:?}");
+        assert!(staged);
+        assert_eq!(
+            retried,
+            Ok(Outcome::Uploaded {
+                revision: i64::try_from(forged.revision + 1).expect("revision")
+            })
+        );
+        assert_eq!(fixture.survivor_state().pending_upload, None);
+    }
+
+    #[test]
+    fn a_survivor_that_never_synced_a_version_waits_instead_of_publishing_over_one() {
+        let fixture = after_removal();
+        fixture
+            .take_key_on_survivor()
+            .expect("the survivor takes the key");
+        fixture.forge_header_from_the_removed_device("Fictional vault the removed device wrote");
+        let mut state = fixture.survivor_state();
+        state.head = None;
+        state.receipt = None;
+        fixture
+            .devices
+            .desktop_store
+            .save_state(&state)
+            .expect("saved");
+        let uploads = fixture.devices.uploads();
+
+        let failure = block_on(upload_vault_in_state(
+            &fixture.devices.desktop.state,
+            &fixture.devices.desktop_store,
+            &fixture.client(false),
+        ))
+        .expect_err("nothing to build on");
+
+        assert!(waits_for_the_new_key(&failure), "{failure:?}");
+        assert_eq!(fixture.devices.uploads(), uploads);
     }
 
     #[test]

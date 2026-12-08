@@ -98,7 +98,39 @@ fn check_receipt(served: &ServedHeader, instance_key: &str) -> ProofResult<Store
     })
 }
 
+impl VerifiedUpdate {
+    pub fn newest_is_under_an_older_key(&self, state: &SyncState) -> bool {
+        self.head != state.head
+            && self.head.as_ref().is_some_and(|newest| {
+                newest.vault_epoch < state.activated_epoch && newest.device_id != state.device_id
+            })
+    }
+
+    pub fn newest_is_from_a_device_that_left(&self, state: &SyncState) -> bool {
+        self.newest_is_under_an_older_key(state)
+            && self.head.as_ref().is_some_and(|newest| {
+                self.list
+                    .member_at(&newest.device_id, self.list.head())
+                    .is_none()
+            })
+    }
+}
+
 pub fn verify_server_view(
+    state: &SyncState,
+    instance_key: &str,
+    view: &ServerView<'_>,
+) -> ProofResult<VerifiedUpdate> {
+    let update = verify_server_history(state, instance_key, view)?;
+    if update.newest_is_under_an_older_key(state) {
+        return Err(ProofError::older_key(
+            "this device holds a newer key, so it waits for a version saved with it",
+        ));
+    }
+    Ok(update)
+}
+
+pub fn verify_server_history(
     state: &SyncState,
     instance_key: &str,
     view: &ServerView<'_>,
@@ -194,16 +226,6 @@ pub fn verify_server_view(
             "the service named a revision and sent no header for it",
         ));
     }
-    if head != state.head
-        && head.as_ref().is_some_and(|newest| {
-            newest.vault_epoch < state.activated_epoch && newest.device_id != state.device_id
-        })
-    {
-        return Err(ProofError::older_key(
-            "this device holds a newer key, so it waits for a version saved with it",
-        ));
-    }
-
     Ok(VerifiedUpdate {
         entries,
         list,

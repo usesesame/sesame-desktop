@@ -605,6 +605,24 @@ async fn history_for_peers(
 }
 
 pub async fn refresh(client: &SyncClient, state: &SyncState) -> Result<Refreshed, SyncFailure> {
+    refresh_using(client, state, verify_server_view).await
+}
+
+pub async fn refresh_history(
+    client: &SyncClient,
+    state: &SyncState,
+) -> Result<Refreshed, SyncFailure> {
+    refresh_using(client, state, crate::sync::engine::verify_server_history).await
+}
+
+type ViewCheck =
+    fn(&SyncState, &str, &ServerView<'_>) -> crate::sync::canonical::ProofResult<VerifiedUpdate>;
+
+async fn refresh_using(
+    client: &SyncClient,
+    state: &SyncState,
+    verify: ViewCheck,
+) -> Result<Refreshed, SyncFailure> {
     let peer_checkpoints = client.checkpoints().await.ok();
     let mut peer_checks_skipped = peer_checkpoints.is_none();
     let server = client.state().await?;
@@ -626,7 +644,7 @@ pub async fn refresh(client: &SyncClient, state: &SyncState) -> Result<Refreshed
     } else {
         client.headers(after).await?
     };
-    let update = verify_server_view(
+    let update = verify(
         state,
         client.instance_key(),
         &ServerView {

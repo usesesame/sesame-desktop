@@ -352,10 +352,11 @@ test('a device list and every header are verified from the stored chain, never f
   assert.match(transfer, /refresh\(/, 'the transfer rules no longer reach the shared refresh')
   assert.match(pairing, /refresh\(/, 'the approval rule no longer reaches the shared refresh')
   assert.match(commands, /_in_state\(/, 'the commands no longer hand Sync policy to the application module')
-  const body = refresh.match(/async fn refresh\([\s\S]*?\n}\n/)
-  assert.ok(body, 'refresh is no longer a single function this test can read')
-  assert.match(body[0], /verify_server_view\(/, 'refresh must verify the service view through the engine')
-  assert.match(body[0], /client\.instance_key\(\)/, 'receipts must be checked against the pinned instance key')
+  const body = refresh.match(/async fn refresh_using\([\s\S]*?\n}\n/)
+  assert.ok(body, 'refresh_using is no longer a single function this test can read')
+  assert.match(refresh, /pub async fn refresh\([^{]*\{\s*refresh_using\(client, state, verify_server_view\)\.await\s*}/, 'refresh must verify the service view through the engine')
+  assert.match(refresh, /pub async fn refresh_history\([^{]*\{\s*refresh_using\(client, state, crate::sync::engine::verify_server_history\)\.await\s*}/, 'the history refresh must verify the service view through the engine')
+  assert.match(body[0], /verify\(\s*state,\s*client\.instance_key\(\)/, 'receipts must be checked against the pinned instance key')
   for (const file of ['sync_transfer.rs', 'sync_pairing.rs', 'sync.rs']) {
     const source = read('src-tauri', 'src', 'commands', file)
     assert.doesNotMatch(source, /\.devices\(\)[\s\S]{0,200}state\s*==\s*"approved"[\s\S]{0,80}signing/, `${file} trusts the service listing for an approval`)
@@ -364,6 +365,7 @@ test('a device list and every header are verified from the stored chain, never f
   for (const rule of ['verify_header_chain', 'verify_header(', 'check_receipt', 'floor_for']) {
     assert.ok(engine.includes(rule), `the engine no longer calls ${rule}`)
   }
+  assert.match(engine, /pub fn verify_server_view\([\s\S]*?let update = verify_server_history\(state, instance_key, view\)\?;\s*if update\.newest_is_under_an_older_key\(state\)/, 'the full view check must add the older key rule to the history check')
 })
 
 test('an upload is numbered from the local head and its header is planned before it is encrypted', () => {
@@ -602,7 +604,7 @@ test('an upload or download connects again so the version floor and server pin a
   assert.ok(start >= 0, 'run_one_transfer_in_state is missing')
   const body = source.slice(start, source.indexOf('\n}\n', start))
   const transfers = [...body.matchAll(/(upload|download)_vault_in_state\(state, store, (&?\w+)/g)]
-  assert.equal(transfers.length, 2)
+  assert.equal(transfers.length, 3)
   for (const [, kind, client] of transfers) {
     assert.equal(client, '&transfer', `the ${kind} reuses an earlier connection`)
     const call = body.indexOf(`${kind}_vault_in_state(`)
