@@ -442,6 +442,9 @@ pub(crate) fn ensure_main_window(app: &AppHandle) -> Option<WebviewWindow> {
         let _ = window.destroy();
         return None;
     }
+    if let Some(state) = app.try_state::<VaultState>() {
+        state.confirm_new_kit();
+    }
     Some(window)
 }
 

@@ -84,6 +84,10 @@ impl SyncStore {
     }
 
     pub fn save_checkpoint_state(&self, state: &SyncState) -> VaultResult<()> {
+        self.save_state_while_on(state)
+    }
+
+    pub fn save_state_while_on(&self, state: &SyncState) -> VaultResult<()> {
         if !self.identity_present() {
             return Err("Sesame Sync is off on this device.".to_string());
         }

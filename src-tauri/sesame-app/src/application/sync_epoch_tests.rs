@@ -1209,3 +1209,55 @@
         );
         assert_eq!(fixture.devices.uploads(), uploads);
     }
+
+    #[test]
+    fn the_new_kit_wait_starts_before_the_new_key_is_saved() {
+        let fixture = after_removal();
+        let seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let noted = std::sync::Arc::clone(&seen);
+        *fixture.devices.desktop.state.test_pause.lock().expect("pause") =
+            Some(std::sync::Arc::new(move |state: &crate::vault::VaultState, point: &str| {
+                if point == "adoptionSealed" {
+                    noted.store(state.new_kit_on_screen(), std::sync::atomic::Ordering::SeqCst);
+                }
+            }));
+
+        fixture
+            .take_key_leaving_the_kit_on_screen()
+            .expect("the survivor takes the key");
+
+        assert!(seen.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(fixture.devices.desktop.state.new_kit_on_screen());
+    }
+
+    #[test]
+    fn a_survivor_waiting_for_a_version_under_the_new_key_keeps_waiting_while_the_kit_is_on_screen() {
+        use crate::sync::coordinator::Outcome;
+
+        let fixture = after_removal_with(|devices| {
+            devices.laptop.seed(|payload| {
+                payload.vault_name = "Fictional edit before the removal".into();
+            });
+            assert_eq!(devices.run(true), Ok(Outcome::Uploaded { revision: 2 }));
+        });
+        fixture
+            .take_key_leaving_the_kit_on_screen()
+            .expect("the survivor takes the key");
+
+        let waiting = fixture.devices.run(false).expect_err("the newest is under the old key");
+
+        assert!(waits_for_the_new_key(&waiting), "{waiting:?}");
+    }
+
+    #[test]
+    fn a_sync_save_after_the_identity_is_gone_leaves_no_state_behind() {
+        let fixture = after_removal();
+        let state = fixture.survivor_state();
+        std::fs::remove_file(fixture.devices.desktop_store.state_path()).expect("state removed");
+        std::fs::remove_file(fixture.devices.desktop_store.identity_path()).expect("turned off");
+
+        let saved = fixture.devices.desktop_store.save_state_while_on(&state);
+
+        assert!(saved.is_err());
+        assert_eq!(fixture.devices.desktop_store.load_state().expect("state"), None);
+    }

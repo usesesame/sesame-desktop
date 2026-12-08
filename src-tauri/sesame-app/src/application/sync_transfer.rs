@@ -92,7 +92,9 @@ pub async fn upload_on_in_state(
         header: header.clone(),
         payload_digest: plaintext_digest.clone(),
     });
-    store.save_state(&staged).map_err(SyncFailure::local)?;
+    store
+        .save_state_while_on(&staged)
+        .map_err(SyncFailure::local)?;
     let accepted = client
         .upload(&identity, &header, &ciphertext)
         .await
@@ -118,7 +120,9 @@ pub async fn upload_on_in_state(
     next.head = Some(header.clone());
     next.payload_digest = plaintext_digest;
     next.receipt = Some(receipt);
-    store.save_state(&next).map_err(SyncFailure::local)?;
+    store
+        .save_state_while_on(&next)
+        .map_err(SyncFailure::local)?;
     Ok(transfer_result(
         header.revision,
         header.vault_epoch,
@@ -395,7 +399,9 @@ async fn download_checked(
     next.head = Some(remote.header.clone());
     next.payload_digest = applied_digest;
     next.receipt = remote.refreshed.update.receipt;
-    store.save_state(&next).map_err(SyncFailure::local)?;
+    store
+        .save_state_while_on(&next)
+        .map_err(SyncFailure::local)?;
     Ok(transfer_result(
         remote.header.revision,
         remote.header.vault_epoch,
@@ -416,9 +422,11 @@ pub async fn take_new_key_in_state(
     client: &SyncClient,
     master_password: String,
 ) -> Result<SyncTakeKeyResult, String> {
+    let shown_before = state.new_kit_on_screen();
+    state.show_new_kit();
     let taken = take_new_key_checked(state, store, effects, client, master_password).await;
-    if taken.is_ok() {
-        state.show_new_kit();
+    if taken.is_err() && !shown_before {
+        state.confirm_new_kit();
     }
     taken
 }
@@ -1384,6 +1392,9 @@ where
                     if failure.outcome()
                         == Outcome::Halt(crate::sync::coordinator::Halt::WaitingForNewKey) =>
                 {
+                    if state.new_kit_on_screen() {
+                        return Err(failure);
+                    }
                     return upload_or_take_the_winner(state, store, &transfer, effects, false)
                         .await;
                 }
