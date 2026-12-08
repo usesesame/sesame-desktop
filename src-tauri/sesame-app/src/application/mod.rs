@@ -102,6 +102,12 @@ pub mod sync_transfer_tests;
 pub mod tests;
 
 #[cfg(test)]
+pub mod trash_purge_tests;
+
+#[cfg(test)]
+pub mod erase_gate_tests;
+
+#[cfg(test)]
 pub mod unlock_concurrency_tests;
 
 #[cfg(test)]

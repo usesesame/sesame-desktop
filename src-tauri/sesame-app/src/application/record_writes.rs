@@ -320,6 +320,7 @@ pub fn add_document_attachment_in_state(
 
 pub fn remove_document_attachment_in_state(
     state: &VaultState,
+    presence: &ReleasePresence,
     document_id: &str,
     attachment_id: &str,
 ) -> VaultResult<SavedRecord> {
@@ -330,6 +331,7 @@ pub fn remove_document_attachment_in_state(
     let session = session
         .as_mut()
         .ok_or("Unlock your vault before removing an attachment.")?;
+    presence.require(state.session_epoch())?;
     let payload = session.open_payload()?;
     let mut next_payload = payload.clone();
     let index = next_payload

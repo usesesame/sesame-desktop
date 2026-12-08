@@ -20,7 +20,7 @@ import {
 import { controllerStore } from './controller-store'
 import type { FeedbackController } from './feedback-controller'
 import type { ModalController } from './modal-controller'
-import type { PresenceController } from './presence-controller'
+import { BUSY_AFTER_CHECK, type PresenceController } from './presence-controller'
 import { undoDeleteAction } from './undo-delete'
 import { isolatedVaultText } from '../vault-text'
 
@@ -37,6 +37,7 @@ interface CleanupControllerOptions {
 }
 
 const SCAN_ASKED_AGAIN = 'The vault changed before the check could start. Try again.'
+const MERGE_ASKED_AGAIN = 'The vault changed before Sesame could merge. Try again.'
 
 export function createCleanupController(options: CleanupControllerOptions) {
   const { stores, feedback, modal } = options
@@ -212,6 +213,43 @@ export function createCleanupController(options: CleanupControllerOptions) {
     }
   }
 
+  let mergeSession = 0
+
+  async function merge(request: { keepId: string; removeIds: string[]; choices: MergeChoices }, retried: boolean) {
+    const session = mergeSession
+    if (state.value().cleanupWorking) {
+      if (retried) feedback.setError(new Error(BUSY_AFTER_CHECK))
+      return
+    }
+    state.patch({ cleanupWorking: true })
+    feedback.clearError()
+    try {
+      const result = await mergeDuplicateLogins(request.keepId, request.removeIds, request.choices)
+      vault.patch({ snapshot: result.snapshot })
+      modal.close('merge')
+      state.patch({ mergeCandidate: null, mergeKeepId: '', mergeComparison: null, mergeChoices: {} })
+      if (vault.value().loginCard && request.removeIds.includes(vault.value().loginCard!.id)) {
+        totp.stop()
+        await options.selectEntry(result.id)
+      }
+      await loadDuplicateGroups()
+      const undo = result.revisionBackupName ? ` You can undo this by restoring ${result.revisionBackupName}.` : ''
+      feedback.showNotice('Duplicates merged', `Sesame kept the values you chose.${undo}`)
+    } catch (error) {
+      if (session !== mergeSession) return
+      if (options.presence.required(error) && !retried) {
+        modal.close('merge')
+        options.presence.ask('merge-duplicates', () => {
+          if (session === mergeSession) return merge(request, true)
+        })
+        return
+      }
+      feedback.setError(options.presence.required(error) ? new Error(MERGE_ASKED_AGAIN) : error)
+    } finally {
+      state.patch({ cleanupWorking: false })
+    }
+  }
+
   return {
     state,
     loadDuplicateGroups,
@@ -278,28 +316,10 @@ export function createCleanupController(options: CleanupControllerOptions) {
       await deleteTargets(entry, [entry])
     },
     async confirmMerge() {
-      const current = state.value()
-      if (!current.mergeCandidate || !current.mergeKeepId) return
-      state.patch({ cleanupWorking: true })
-      feedback.clearError()
-      try {
-        const removeIds = current.mergeCandidate.entries.map((entry) => entry.id).filter((id) => id !== current.mergeKeepId)
-        const result = await mergeDuplicateLogins(current.mergeKeepId, removeIds, current.mergeChoices)
-        vault.patch({ snapshot: result.snapshot })
-        modal.close('merge')
-        state.patch({ mergeCandidate: null, mergeKeepId: '', mergeComparison: null, mergeChoices: {} })
-        if (vault.value().loginCard && removeIds.includes(vault.value().loginCard!.id)) {
-          totp.stop()
-          await options.selectEntry(result.id)
-        }
-        await loadDuplicateGroups()
-        const undo = result.revisionBackupName ? ` You can undo this by restoring ${result.revisionBackupName}.` : ''
-        feedback.showNotice('Duplicates merged', `Sesame kept the values you chose.${undo}`)
-      } catch (error) {
-        feedback.setError(error)
-      } finally {
-        state.patch({ cleanupWorking: false })
-      }
+      const { mergeCandidate, mergeKeepId, mergeChoices } = state.value()
+      if (!mergeCandidate || !mergeKeepId) return
+      const removeIds = mergeCandidate.entries.map((entry) => entry.id).filter((id) => id !== mergeKeepId)
+      await merge({ keepId: mergeKeepId, removeIds, choices: mergeChoices }, false)
     },
     clearSecurityFilter() { selection.patch({ securityFilter: null }) },
     async showSecurityFilter(filter: Exclude<SecurityFilter, null>) {
@@ -414,6 +434,7 @@ export function createCleanupController(options: CleanupControllerOptions) {
     clearSecrets() {
       duplicateLoadGeneration += 1
       scanSession += 1
+      mergeSession += 1
       modal.closeAll()
       state.set({
         duplicateReviewOpen: false, duplicateGroups: [], duplicateGroupId: undefined, duplicateSelectedIds: [],

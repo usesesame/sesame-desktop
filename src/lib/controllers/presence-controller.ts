@@ -2,7 +2,9 @@ import { grantPresence, PRESENCE_REQUIRED } from '../vault'
 import { controllerStore } from './controller-store'
 import { messageFor } from './feedback-controller'
 
-export type PresenceIntent = 'reveal-field' | 'copy-field' | 'check-password' | 'unlock-note' | 'clear-activity' | 'shorten-activity' | 'set-pin' | 'turn-on-hello' | 'turn-off-hello' | 'turn-off-strict-presence' | 'link-account' | 'link-server' | 'disconnect-service' | 'scan-passwords'
+export type PresenceIntent = 'reveal-field' | 'copy-field' | 'check-password' | 'unlock-note' | 'clear-activity' | 'shorten-activity' | 'set-pin' | 'turn-on-hello' | 'turn-off-hello' | 'turn-off-strict-presence' | 'link-account' | 'link-server' | 'disconnect-service' | 'scan-passwords' | 'delete-for-good' | 'merge-duplicates' | 'remove-attachment' | 'restore-recovery-copy' | 'resolve-conflict'
+
+export const BUSY_AFTER_CHECK = 'Sesame was busy with something else. Try again.'
 
 export function createPresenceController() {
   const state = controllerStore({

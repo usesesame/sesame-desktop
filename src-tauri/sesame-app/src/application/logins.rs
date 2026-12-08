@@ -422,6 +422,7 @@ pub fn terminal_totp_in_session(
 
 pub fn merge_duplicate_logins_in_state(
     state: &VaultState,
+    presence: &ReleasePresence,
     request: MergeDuplicateLoginsRequest,
 ) -> VaultResult<MergeDuplicateLoginsResult> {
     let keep_id = request.keep_id.trim().to_string();
@@ -443,6 +444,7 @@ pub fn merge_duplicate_logins_in_state(
     let session = session
         .as_mut()
         .ok_or("Unlock your vault before merging logins.")?;
+    presence.require(state.session_epoch())?;
     let payload = session.open_payload()?;
     let next_payload = merged_duplicate_payload(&payload, &keep_id, &remove_ids, &request.choices)?;
     let revision_backup_name = snapshot_vault_revision(&session.path, "merge")?;

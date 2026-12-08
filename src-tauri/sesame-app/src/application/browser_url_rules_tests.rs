@@ -4,7 +4,7 @@ use crate::browser_protocol::{
     BrowserRequest, BrowserResponse, LOOKALIKE_PROTOCOL_VERSION, PROTOCOL_VERSION,
     SITE_MATCH_PROTOCOL_VERSION, TOTP_PROTOCOL_VERSION,
 };
-use crate::test_support::{login_input, TestVault};
+use crate::test_support::{granted_presence, login_input, TestVault};
 use crate::vault::{MatchRule, MergeChoices, MergeDuplicateLoginsRequest, VaultEntry};
 
 use super::browser_fill::{
@@ -979,6 +979,7 @@ fn a_merge_keeps_the_kept_rule_unless_another_one_is_chosen() {
 
     merge_duplicate_logins_in_state(
         &vault.state,
+        &granted_presence(&vault),
         MergeDuplicateLoginsRequest {
             keep_id: "login-a".to_string(),
             remove_ids: vec!["login-b".to_string()],
@@ -1003,6 +1004,7 @@ fn an_unchosen_merge_keeps_the_rule_of_the_login_that_stays() {
 
     merge_duplicate_logins_in_state(
         &vault.state,
+        &granted_presence(&vault),
         MergeDuplicateLoginsRequest {
             keep_id: "login-a".to_string(),
             remove_ids: vec!["login-b".to_string()],

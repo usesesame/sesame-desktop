@@ -4,19 +4,23 @@ import { deleteTrashedItem, emptyTrash, previewTrashedItem, recordDiagnostic, re
 import { controllerStore } from './controller-store'
 import type { FeedbackController } from './feedback-controller'
 import type { ModalController } from './modal-controller'
+import { BUSY_AFTER_CHECK, type PresenceController } from './presence-controller'
 
 interface TrashControllerOptions {
   stores: AppStores
   feedback: FeedbackController
   modals: ModalController
+  presence: PresenceController
 }
+
+const PURGE_ASKED_AGAIN = 'The vault changed before Sesame could delete. Try again.'
 
 export type PurgeTarget =
   | { scope: 'one'; id: string; deletedAt: number; name: string }
   | { scope: 'all'; entries: TrashSummary[] }
 
 /// Restore is never blind: a non-secret preview for that one id comes first.
-export function createTrashController({ stores, feedback, modals }: TrashControllerOptions) {
+export function createTrashController({ stores, feedback, modals, presence }: TrashControllerOptions) {
   const { vault } = stores
   const state = controllerStore({
     restoringId: null as string | null,
@@ -30,6 +34,41 @@ export function createTrashController({ stores, feedback, modals }: TrashControl
   function closePurge() {
     state.patch({ purgeTarget: null })
     modals.close('purge-trash')
+  }
+
+  async function purge(target: PurgeTarget, retried: boolean) {
+    if (state.value().purging) {
+      if (retried) feedback.setError(new Error(BUSY_AFTER_CHECK))
+      return
+    }
+    state.patch({ purging: true })
+    feedback.clearError()
+    try {
+      const snapshot = target.scope === 'one'
+        ? await deleteTrashedItem(target.id, target.deletedAt)
+        : await emptyTrash(target.entries)
+      vault.patch({ snapshot })
+      if (target.scope === 'all' || state.value().previewId === target.id) state.patch({ previewId: null, preview: null })
+      closePurge()
+      if (target.scope === 'one') feedback.showNotice('Deleted for good', 'It can no longer be restored.')
+      else if (snapshot.trash.length > 0) feedback.showNotice('Deleted for good', 'Items deleted since you opened this are still in Trash.')
+      else if (target.entries.length === 1) feedback.showNotice('Trash emptied', 'It can no longer be restored.')
+      else feedback.showNotice('Trash emptied', 'They can no longer be restored.')
+    } catch (error) {
+      if (presence.required(error) && !retried) {
+        closePurge()
+        presence.ask('delete-for-good', () => purge(target, true))
+        return
+      }
+      if (presence.required(error)) {
+        feedback.setError(new Error(PURGE_ASKED_AGAIN))
+        return
+      }
+      void recordDiagnostic('vault_save', 'failed')
+      feedback.setError(error)
+    } finally {
+      state.patch({ purging: false })
+    }
   }
 
   return {
@@ -81,27 +120,9 @@ export function createTrashController({ stores, feedback, modals }: TrashControl
       closePurge()
     },
     async confirmPurge() {
-      const { purgeTarget, purging, previewId } = state.value()
-      if (purging || !purgeTarget) return
-      state.patch({ purging: true })
-      feedback.clearError()
-      try {
-        const snapshot = purgeTarget.scope === 'one'
-          ? await deleteTrashedItem(purgeTarget.id, purgeTarget.deletedAt)
-          : await emptyTrash(purgeTarget.entries)
-        vault.patch({ snapshot })
-        if (purgeTarget.scope === 'all' || previewId === purgeTarget.id) state.patch({ previewId: null, preview: null })
-        closePurge()
-        if (purgeTarget.scope === 'one') feedback.showNotice('Deleted for good', 'It can no longer be restored.')
-        else if (snapshot.trash.length > 0) feedback.showNotice('Deleted for good', 'Items deleted since you opened this are still in Trash.')
-        else if (purgeTarget.entries.length === 1) feedback.showNotice('Trash emptied', 'It can no longer be restored.')
-        else feedback.showNotice('Trash emptied', 'They can no longer be restored.')
-      } catch (error) {
-        void recordDiagnostic('vault_save', 'failed')
-        feedback.setError(error)
-      } finally {
-        state.patch({ purging: false })
-      }
+      const { purgeTarget } = state.value()
+      if (!purgeTarget) return
+      await purge(purgeTarget, false)
     },
     clearSecrets() {
       state.set({ restoringId: null, previewingId: null, previewId: null, preview: null, purgeTarget: null, purging: false })

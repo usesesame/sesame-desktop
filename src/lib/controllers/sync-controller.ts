@@ -1,6 +1,8 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { SyncConflictSide } from '../types'
+import { PRESENCE_REQUIRED } from '../vault'
 import { controllerStore } from './controller-store'
+import { BUSY_AFTER_CHECK, type PresenceController } from './presence-controller'
 
 export type SyncActivity = 'idle' | 'pending' | 'syncing' | 'synced' | 'waiting' | 'offline' | 'failing' | 'attention'
 
@@ -396,9 +398,83 @@ export function describeSyncForChrome(
   }
 }
 
+const RESTORE_ASKED_AGAIN = 'The vault changed before Sesame could restore that copy. Try again.'
+const RESOLVE_ASKED_AGAIN = 'The vault changed before Sesame could resolve the difference. Try again.'
+
+function refusedForPresence(error: unknown) {
+  return error === PRESENCE_REQUIRED || (error instanceof Error && error.message === PRESENCE_REQUIRED)
+}
+
 export function createSyncController() {
   const store = controllerStore({ ...initialState, ...(readCache() ?? {}) })
   let keyChangeRequest = 0
+  let presence: PresenceController | null = null
+
+  async function restoreBackup(name: string, retried: boolean) {
+    if (store.value().working) {
+      if (retried) store.patch({ loadError: BUSY_AFTER_CHECK })
+      return
+    }
+    store.patch({ working: true, loadError: '' })
+    try {
+      await invoke('sync_restore_conflict_backup', { name })
+      store.patch({
+        working: false,
+        lastTransfer: 'Recovery copy restored. Set Sesame Sync up again to keep syncing.',
+      })
+      await refresh()
+    } catch (error) {
+      if (refusedForPresence(error) && presence && !retried) {
+        store.patch({ working: false })
+        presence.ask('restore-recovery-copy', () => restoreBackup(name, true))
+        return
+      }
+      store.patch({
+        working: false,
+        loadError: refusedForPresence(error)
+          ? RESTORE_ASKED_AGAIN
+          : syncErrorText(error, 'Sesame could not restore that copy.'),
+      })
+    }
+  }
+
+  async function resolveConflict(choice: 'this' | 'other', retried: boolean) {
+    const current = store.value()
+    if (!current.conflictDetailsLoaded || (retried && !current.conflictOpen)) return
+    if (current.working) {
+      if (retried) store.patch({ error: BUSY_AFTER_CHECK })
+      return
+    }
+    store.patch({ working: true, error: '' })
+    try {
+      const result = await invoke<{ recoveryCopies: string[]; removedOldCopies?: number }>('sync_resolve_conflict', {
+        keep: choice,
+      })
+      const removed = result.removedOldCopies ?? 0
+      const base =
+        result.recoveryCopies.length === 2
+          ? 'Resolved. A recovery copy of each vault is saved on this device.'
+          : 'Resolved.'
+      store.patch({
+        working: false,
+        conflictOpen: false,
+        lastTransfer: removed > 0 ? `${base} Sesame removed ${removed} older recovery ${removed === 1 ? 'copy' : 'copies'} to stay within its limit.` : base,
+      })
+      if (choice === 'other') notifyVaultApplied()
+      await refresh()
+    } catch (error) {
+      if (refusedForPresence(error) && presence && !retried) {
+        store.patch({ working: false })
+        presence.ask('resolve-conflict', () => resolveConflict(choice, true))
+        return
+      }
+      if (refusedForPresence(error)) {
+        store.patch({ working: false, error: RESOLVE_ASKED_AGAIN })
+        return
+      }
+      fail(error)
+    }
+  }
 
   function fail(error: unknown) {
     const message = typeof error === 'string' ? error : 'Sesame Sync could not complete that.'
@@ -993,22 +1069,11 @@ export function createSyncController() {
         store.patch({ backups: [] })
       }
     },
+    attachPresence(next: PresenceController) {
+      presence = next
+    },
     async restoreBackup(name: string) {
-      store.patch({ working: true, loadError: '' })
-      try {
-        await invoke('sync_restore_conflict_backup', { name })
-        store.patch({
-          working: false,
-          lastTransfer: 'Recovery copy restored. Set Sesame Sync up again to keep syncing.',
-        })
-        await refresh()
-      } catch (error) {
-        store.patch({
-          working: false,
-          loadError:
-            syncErrorText(error, 'Sesame could not restore that copy.'),
-        })
-      }
+      await restoreBackup(name, false)
     },
     async resetVault(masterPassword: string) {
       store.patch({ working: true, loadError: '' })
@@ -1028,29 +1093,7 @@ export function createSyncController() {
       store.patch({ conflictOpen: false, error: '', conflictDetailsError: '' })
     },
     async resolveConflict(choice: 'this' | 'other') {
-      if (!store.value().conflictDetailsLoaded) {
-        return
-      }
-      store.patch({ working: true, error: '' })
-      try {
-        const result = await invoke<{ recoveryCopies: string[]; removedOldCopies?: number }>('sync_resolve_conflict', {
-          keep: choice,
-        })
-        const removed = result.removedOldCopies ?? 0
-        const base =
-          result.recoveryCopies.length === 2
-            ? 'Resolved. A recovery copy of each vault is saved on this device.'
-            : 'Resolved.'
-        store.patch({
-          working: false,
-          conflictOpen: false,
-          lastTransfer: removed > 0 ? `${base} Sesame removed ${removed} older recovery ${removed === 1 ? 'copy' : 'copies'} to stay within its limit.` : base,
-        })
-        if (choice === 'other') notifyVaultApplied()
-        await refresh()
-      } catch (error) {
-        fail(error)
-      }
+      await resolveConflict(choice, false)
     },
     async push() {
       await upload(false)

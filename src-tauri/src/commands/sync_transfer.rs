@@ -255,6 +255,7 @@ pub async fn sync_conflict_details(
 pub async fn sync_resolve_conflict(
     app: AppHandle,
     state: tauri::State<'_, VaultState>,
+    presence: tauri::State<'_, crate::release::ReleasePresence>,
     coordinator: tauri::State<'_, crate::sync::coordinator::Coordinator>,
     keep: String,
 ) -> Result<SyncResolutionResult, String> {
@@ -269,6 +270,7 @@ pub async fn sync_resolve_conflict(
     let client = connect(&app).await?;
     let resolved = crate::application::sync_transfer::resolve_conflict_in_state(
         &state,
+        &presence,
         &store,
         &DesktopHostEffects::new(&app),
         &client,

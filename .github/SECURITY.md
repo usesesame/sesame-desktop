@@ -194,6 +194,9 @@ good-faith report that turns out to be out of scope is not held against you.
     a note's lock
   - shortening or clearing the Activity list
   - turning on website icons
+  - emptying the trash, and deleting a trashed item for good
+  - merging duplicate logins, and removing a document attachment
+  - restoring a Sync recovery copy, and keeping one version in a Sync conflict
   - a hidden value the `sesame` command asks for
 - Some actions ask you to type the master password each time, whatever the
   setting and any check before them:

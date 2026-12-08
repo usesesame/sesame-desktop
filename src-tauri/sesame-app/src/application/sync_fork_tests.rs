@@ -195,6 +195,7 @@
         ));
         let resolved = block_on(resolve_conflict_in_state(
             state,
+            &crate::test_support::granted_presence(&forked.devices.desktop),
             forked.store(),
             &effects,
             &forked.client(),

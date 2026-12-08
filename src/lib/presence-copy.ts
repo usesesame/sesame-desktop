@@ -1,4 +1,4 @@
-export type PresenceIntent = 'reveal' | 'copy' | 'autotype' | 'enable-icons' | 'request-kit' | 'issue-kit' | 'reveal-field' | 'copy-field' | 'check-password' | 'unlock-note' | 'clear-activity' | 'shorten-activity' | 'set-pin' | 'turn-on-hello' | 'turn-off-hello' | 'turn-off-strict-presence' | 'link-account' | 'link-server' | 'disconnect-service' | 'scan-passwords'
+export type PresenceIntent = 'reveal' | 'copy' | 'autotype' | 'enable-icons' | 'request-kit' | 'issue-kit' | 'reveal-field' | 'copy-field' | 'check-password' | 'unlock-note' | 'clear-activity' | 'shorten-activity' | 'set-pin' | 'turn-on-hello' | 'turn-off-hello' | 'turn-off-strict-presence' | 'link-account' | 'link-server' | 'disconnect-service' | 'scan-passwords' | 'delete-for-good' | 'merge-duplicates' | 'remove-attachment' | 'restore-recovery-copy' | 'resolve-conflict'
 
 export const presenceCopy: Record<PresenceIntent, { heading: string; description: string; action: string }> = {
   reveal: {
@@ -70,6 +70,31 @@ export const presenceCopy: Record<PresenceIntent, { heading: string; description
     heading: 'Disconnect this desktop',
     description: 'Sesame asks for your master password before it removes the account connection from this device. Sync stops here until you connect again.',
     action: 'Disconnect',
+  },
+  'delete-for-good': {
+    heading: 'Delete for good',
+    description: 'Enter your master password. Items deleted for good cannot be restored.',
+    action: 'Delete for good',
+  },
+  'merge-duplicates': {
+    heading: 'Merge these logins',
+    description: 'Enter your master password. Merging removes the other logins from your vault.',
+    action: 'Merge',
+  },
+  'remove-attachment': {
+    heading: 'Remove this attachment',
+    description: 'Enter your master password. A removed attachment cannot be restored.',
+    action: 'Remove',
+  },
+  'resolve-conflict': {
+    heading: 'Keep the selected version',
+    description: 'Enter your master password. The version you keep becomes your vault on every device, and Sesame saves a recovery copy of each here.',
+    action: 'Keep version',
+  },
+  'restore-recovery-copy': {
+    heading: 'Restore this recovery copy',
+    description: 'Enter your master password. The copy replaces your vault, and Sesame keeps the current vault as a new copy.',
+    action: 'Restore',
   },
   'check-password': {
     heading: 'Check this password',

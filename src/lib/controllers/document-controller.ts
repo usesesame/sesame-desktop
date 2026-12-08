@@ -2,6 +2,7 @@ import { keptSecretKeys } from '../kept-secrets'
 import type { Attachment, DocumentMetadata, DocumentMetadataInput, SecretView } from '../types'
 import { addDocumentAttachment, deleteDocument, getDocument, removeDocumentAttachment, saveDocument, saveDocumentAttachment } from '../vault'
 import { controllerStore } from './controller-store'
+import { BUSY_AFTER_CHECK, type PresenceController } from './presence-controller'
 import { createRecordController, type RecordControllerOptions } from './record-controller'
 
 function emptyDocumentDraft(): DocumentMetadataInput {
@@ -49,8 +50,10 @@ async function fileToBase64(file: File): Promise<string> {
 /// Attachments live outside RecordConfig's shape: they need their own store and
 /// a fetch that runs as a side effect of the base controller's own get, so a
 /// single load populates both the draft and the attachment list.
-export function createDocumentController(options: RecordControllerOptions) {
-  const { stores, feedback, modal } = options
+const REMOVE_ASKED_AGAIN = 'The vault changed before Sesame could remove the attachment. Try again.'
+
+export function createDocumentController(options: RecordControllerOptions & { presence: PresenceController }) {
+  const { stores, feedback, modal, presence } = options
   const attachmentState = controllerStore({
     documentAttachments: [] as Attachment[],
     uploadingAttachment: false,
@@ -86,6 +89,30 @@ export function createDocumentController(options: RecordControllerOptions) {
       deletedNotice: (title) => ({ title: 'Document deleted', body: `${title} is in Trash for 30 days.` }),
     },
   })
+
+  async function removeAttachment(documentId: string, attachmentId: string, retried: boolean) {
+    if (base.state.value().draft.id !== documentId) return
+    if (attachmentState.value().removingAttachmentId) {
+      if (retried) attachmentState.patch({ attachmentError: BUSY_AFTER_CHECK })
+      return
+    }
+    attachmentState.patch({ removingAttachmentId: attachmentId, attachmentError: '' })
+    try {
+      const result = await removeDocumentAttachment(documentId, attachmentId)
+      stores.vault.patch({ snapshot: result.snapshot })
+      await fetchDocument(documentId)
+    } catch (error) {
+      if (base.state.value().draft.id !== documentId) return
+      if (presence.required(error) && !retried) {
+        presence.ask('remove-attachment', () => removeAttachment(documentId, attachmentId, true))
+        return
+      }
+      const message = presence.required(error) ? REMOVE_ASKED_AGAIN : error instanceof Error ? error.message : 'That attachment could not be removed.'
+      attachmentState.patch({ attachmentError: message })
+    } finally {
+      if (base.state.value().draft.id === documentId) attachmentState.patch({ removingAttachmentId: null })
+    }
+  }
 
   return {
     ...base,
@@ -138,19 +165,7 @@ export function createDocumentController(options: RecordControllerOptions) {
     },
     async removeAttachment(attachmentId: string) {
       const documentId = base.state.value().draft.id
-      if (!documentId) return
-      attachmentState.patch({ removingAttachmentId: attachmentId, attachmentError: '' })
-      try {
-        const result = await removeDocumentAttachment(documentId, attachmentId)
-        stores.vault.patch({ snapshot: result.snapshot })
-        await fetchDocument(documentId)
-      } catch (error) {
-        if (base.state.value().draft.id === documentId) {
-          attachmentState.patch({ attachmentError: error instanceof Error ? error.message : 'That attachment could not be removed.' })
-        }
-      } finally {
-        if (base.state.value().draft.id === documentId) attachmentState.patch({ removingAttachmentId: null })
-      }
+      if (documentId) await removeAttachment(documentId, attachmentId, false)
     },
     clearSecrets() {
       base.clearSecrets()
