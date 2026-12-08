@@ -842,8 +842,9 @@ export function createSyncController() {
       }
     },
     /// Clears the recovery kit from memory once it has been written down.
-    dismissRecoveryKit() {
+    async dismissRecoveryKit() {
       store.patch({ removalRecoveryKit: '' })
+      await invoke('sync_confirm_new_kit').catch(() => undefined)
     },
     loadLocal,
     async autoSync() {

@@ -1941,6 +1941,7 @@ mod adoption_and_publish_tests {
         drop_rekey_unapplied: bool,
         fail_next_upload: bool,
         conflict_next_upload: bool,
+        winner_next_upload: Option<(Value, String)>,
         refuse_checkpoints: bool,
         refuse_activation: bool,
         reported_activated: Option<u64>,
@@ -1965,6 +1966,7 @@ mod adoption_and_publish_tests {
                 drop_rekey_unapplied: false,
                 fail_next_upload: false,
                 conflict_next_upload: false,
+                winner_next_upload: None,
                 refuse_checkpoints: false,
                 refuse_activation: false,
                 reported_activated: None,
@@ -2099,6 +2101,14 @@ mod adoption_and_publish_tests {
                 ("POST", "/v1/sync/snapshots") => {
                     if world.conflict_next_upload {
                         world.conflict_next_upload = false;
+                        return Reply::json(409, &json!({"error":{"code":"sync_conflict"}}));
+                    }
+                    if let Some((document, ciphertext)) = world.winner_next_upload.take() {
+                        let winner: Header =
+                            serde_json::from_value(document.clone()).expect("winner header");
+                        world.revision = winner.revision;
+                        world.headers.push(document.clone());
+                        world.snapshot = Some((document, ciphertext));
                         return Reply::json(409, &json!({"error":{"code":"sync_conflict"}}));
                     }
                     if world.fail_next_upload {

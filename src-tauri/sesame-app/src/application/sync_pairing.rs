@@ -10,8 +10,8 @@ use zeroize::Zeroize;
 
 use crate::application::browser_fill_broker::NativePrompt;
 use crate::application::sync::{
-    confirm_master_password, master_password_proof, present, present_proof, refresh, vault_id_of,
-    SyncStore,
+    confirm_master_password, master_password_proof, present, present_proof, refresh_history,
+    vault_id_of, SyncStore,
 };
 use crate::sync::client::{PairingRecord, SyncClient, SyncError};
 use crate::sync::devicelist::DeviceListEntry;
@@ -323,7 +323,7 @@ where
         .load_state()?
         .ok_or("Set up Sesame Sync on this device first.")?;
 
-    let refreshed = refresh(client, &local).await?;
+    let refreshed = refresh_history(client, &local).await?;
     if refreshed.server.device_state != "approved" || !local.holds_key_for(&refreshed.update.list) {
         return Err(
             "This device must take the current vault key before it can add another device.".into(),

@@ -77,7 +77,7 @@ impl SyncStore {
     }
 
     pub fn save_state_over(&self, read: &SyncState, next: &SyncState) -> VaultResult<()> {
-        if self.load_state()?.is_some_and(|stored| stored != *read) {
+        if self.load_state()?.as_ref() != Some(read) {
             return Ok(());
         }
         self.save_state(next)
@@ -899,8 +899,11 @@ pub async fn sync_status_in_state(
     view.vault_epoch = server.vault_epoch;
     view.revision = server.current_revision;
     view.floor_confirmed_at = store.floor_confirmed_at();
-    let (list, state) = match refresh(client, &local).await {
+    let (list, state) = match refresh_history(client, &local).await {
         Ok(refreshed) => {
+            if refreshed.update.newest_is_under_an_older_key(&local) {
+                view.refresh_error = Some(OLDER_KEY_HEAD.to_string());
+            }
             view.confirmed_at = refreshed.confirmed_at;
             view.peer_checks_skipped = refreshed.peer_checks_skipped;
             view.invalid_checkpoints = refreshed.invalid_checkpoints;
@@ -1166,7 +1169,7 @@ pub async fn upgrade_device_key_in_state(
     let local = store
         .load_state()?
         .ok_or("Set up Sesame Sync on this device first.")?;
-    let refreshed = refresh(client, &local).await?;
+    let refreshed = refresh_history(client, &local).await?;
     require_activated(&refreshed, &local)?;
     let list = &refreshed.update.list;
     let member = list

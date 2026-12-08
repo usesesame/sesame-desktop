@@ -117,6 +117,11 @@ pub async fn sync_take_new_key(
 }
 
 #[tauri::command]
+pub fn sync_confirm_new_kit(state: tauri::State<'_, VaultState>) {
+    state.confirm_new_kit();
+}
+
+#[tauri::command]
 pub async fn sync_prepare_key_change(
     app: AppHandle,
     state: tauri::State<'_, VaultState>,

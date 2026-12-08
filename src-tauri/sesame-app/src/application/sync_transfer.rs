@@ -210,6 +210,9 @@ async fn upload_checked(
         .map_err(SyncFailure::local)?
         .ok_or("Set up Sesame Sync on this device first.")
         .map_err(SyncFailure::local)?;
+    if state.new_kit_on_screen() {
+        return Err(SyncFailure::local(NEW_KIT_ON_SCREEN));
+    }
     let local = reconcile_pending_upload_in_state(store, client, local).await?;
     let refreshed = refresh_history(client, &local).await?;
     require_activated(&refreshed, &local)?;
@@ -413,12 +416,26 @@ pub async fn take_new_key_in_state(
     client: &SyncClient,
     master_password: String,
 ) -> Result<SyncTakeKeyResult, String> {
+    let taken = take_new_key_checked(state, store, effects, client, master_password).await;
+    if taken.is_ok() {
+        state.show_new_kit();
+    }
+    taken
+}
+
+async fn take_new_key_checked(
+    state: &VaultState,
+    store: &SyncStore,
+    effects: &dyn DesktopEffects,
+    client: &SyncClient,
+    master_password: String,
+) -> Result<SyncTakeKeyResult, String> {
     store.require_no_fork_alarm()?;
     let identity = store.this_identity(state)?;
     let local = store
         .load_state()?
         .ok_or("Set up Sesame Sync on this device first.")?;
-    let refreshed = refresh(client, &local).await?;
+    let refreshed = refresh_history(client, &local).await?;
     if refreshed.server.device_state != "approved" {
         return Err("This device is not approved to sync.".into());
     }
@@ -763,7 +780,7 @@ pub async fn rekey_without_in_state(
     let local = store
         .load_state()?
         .ok_or("Set up Sesame Sync on this device first.")?;
-    let refreshed = refresh(client, &local).await?;
+    let refreshed = refresh_history(client, &local).await?;
     require_activated(&refreshed, &local)?;
     let list = &refreshed.update.list;
     if let Some(subject) = subject {
@@ -938,7 +955,7 @@ pub fn must_publish_after_key_change(
     }
     match local.head.as_ref() {
         None => server.current_revision == 0,
-        Some(head) => head.vault_epoch < server.vault_epoch,
+        Some(head) => head.vault_epoch < local.activated_epoch,
     }
 }
 
@@ -1089,6 +1106,9 @@ async fn resolve_checked(
     keep: String,
 ) -> Result<SyncResolutionResult, String> {
     let keep_this = conflict_choice(&keep)?;
+    if keep_this && state.new_kit_on_screen() {
+        return Err(NEW_KIT_ON_SCREEN.into());
+    }
     store.require_no_pending_key_change()?;
     crate::application::sync::require_unlocked(state, "Unlock Sesame before syncing.")?;
     store.require_pinned_list(state)?;
@@ -1350,11 +1370,12 @@ where
             (changed, settled.unwrap_or(local))
         };
         if has_local_changes || must_publish_after_key_change(&local, &server) {
+            if state.new_kit_on_screen() {
+                return Ok(Outcome::AlreadyCurrent);
+            }
             let transfer = reconnect().await?;
-            let result = upload_vault_in_state(state, store, &transfer).await?;
-            return Ok(Outcome::Uploaded {
-                revision: result.revision,
-            });
+            return upload_or_take_the_winner(state, store, &transfer, effects, has_local_changes)
+                .await;
         }
         if server.current_revision > local.head_revision() {
             let transfer = reconnect().await?;
@@ -1363,24 +1384,8 @@ where
                     if failure.outcome()
                         == Outcome::Halt(crate::sync::coordinator::Halt::WaitingForNewKey) =>
                 {
-                    return match upload_vault_in_state(state, store, &transfer).await {
-                        Ok(published) => Ok(Outcome::Uploaded {
-                            revision: published.revision,
-                        }),
-                        Err(lost)
-                            if matches!(
-                                lost.outcome(),
-                                Outcome::Halt(crate::sync::coordinator::Halt::Conflict { .. })
-                            ) =>
-                        {
-                            let pulled =
-                                download_vault_in_state(state, store, &transfer, effects).await?;
-                            Ok(Outcome::Downloaded {
-                                revision: pulled.revision,
-                            })
-                        }
-                        Err(failure) => Err(failure),
-                    };
+                    return upload_or_take_the_winner(state, store, &transfer, effects, false)
+                        .await;
                 }
                 other => other?,
             };
@@ -1389,6 +1394,7 @@ where
             });
         }
         let refreshed = refresh(client, &local).await?;
+        require_activated(&refreshed, &local)?;
         record_checkpoint_if_due_in_state(state, store, client, &local, &refreshed).await;
         Ok(Outcome::AlreadyCurrent)
     }
@@ -1399,6 +1405,35 @@ where
         }
     }
     outcome
+}
+
+pub const NEW_KIT_ON_SCREEN: &str =
+    "Write down the new recovery kit before Sesame uploads with the new key.";
+
+async fn upload_or_take_the_winner(
+    state: &VaultState,
+    store: &SyncStore,
+    transfer: &SyncClient,
+    effects: &dyn DesktopEffects,
+    has_local_changes: bool,
+) -> Result<crate::sync::coordinator::Outcome, SyncFailure> {
+    use crate::sync::coordinator::{Halt, Outcome};
+
+    match upload_vault_in_state(state, store, transfer).await {
+        Ok(published) => Ok(Outcome::Uploaded {
+            revision: published.revision,
+        }),
+        Err(lost)
+            if !has_local_changes
+                && matches!(lost.outcome(), Outcome::Halt(Halt::Conflict { .. })) =>
+        {
+            let pulled = download_vault_in_state(state, store, transfer, effects).await?;
+            Ok(Outcome::Downloaded {
+                revision: pulled.revision,
+            })
+        }
+        Err(failure) => Err(failure),
+    }
 }
 
 pub(crate) async fn leave_evidence_after_fork_in_state(

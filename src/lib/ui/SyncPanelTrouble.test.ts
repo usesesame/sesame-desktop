@@ -99,7 +99,7 @@ test('a transfer line is hidden while Sync is failing or stopped', async () => {
   answer({ sync_status: status, sync_coordinator_status: { ...idle, lastSuccessRevision: 1 } })
   showPanel()
   await waitFor(() => expect(core.invoke).toHaveBeenCalledWith('sync_status'))
-  syncController.dismissRecoveryKit()
+  await syncController.dismissRecoveryKit()
   answer({ sync_create_vault: status, sync_status: status, sync_coordinator_status: { ...idle, lastSuccessRevision: 1 }, sync_upload_vault: { revision: 1, vaultEpoch: 1, entryCount: 0 } })
   await syncController.enable('Fictional desktop')
   await waitFor(() => expect(panelText()).toContain('Uploaded at revision 1, 0 logins.'))

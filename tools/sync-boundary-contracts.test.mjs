@@ -56,7 +56,7 @@ test('Sync commands are registered once and permitted by the main window only', 
   const shared = lib.match(/macro_rules! sesame_invoke_handler \{[\s\S]*?\n\}/)
   assert.ok(shared, 'the shared invoke handler list is no longer a single macro this test can read')
   const registered = [...shared[0].matchAll(/commands::sync[a-z_]*::(sync_[a-z_]+)/g)].map((match) => match[1])
-  assert.equal(registered.length, 25, 'the registered Sync command list changed')
+  assert.equal(registered.length, 26, 'the registered Sync command list changed')
   assert.equal(new Set(registered).size, registered.length, 'a Sync command is registered twice')
   assert.doesNotMatch(lib.replace(shared[0], ''), /commands::sync/, 'a Sync command is registered outside the shared list')
   const permissions = read('src-tauri', 'permissions', 'desktop.toml')
@@ -354,7 +354,7 @@ test('a device list and every header are verified from the stored chain, never f
   const transfer = read('src-tauri', 'sesame-app', 'src', 'application', 'sync_transfer.rs')
   const pairing = read('src-tauri', 'sesame-app', 'src', 'application', 'sync_pairing.rs')
   assert.match(transfer, /refresh\(/, 'the transfer rules no longer reach the shared refresh')
-  assert.match(pairing, /refresh\(/, 'the approval rule no longer reaches the shared refresh')
+  assert.match(pairing, /refresh_history\(/, 'the approval rule no longer reaches the shared refresh')
   assert.match(commands, /_in_state\(/, 'the commands no longer hand Sync policy to the application module')
   const body = refresh.match(/async fn refresh_using\([\s\S]*?\n}\n/)
   assert.ok(body, 'refresh_using is no longer a single function this test can read')
@@ -594,6 +594,38 @@ test('a fork or a disagreement stops Sync and is shown, never applied', () => {
   assert.match(host, /Your devices disagree/)
 })
 
+test('only applying, checkpointing and choosing an upload base wait for a version under the held key', () => {
+  const application = read('src-tauri', 'sesame-app', 'src', 'application', 'sync.rs')
+  const transfer = read('src-tauri', 'sesame-app', 'src', 'application', 'sync_transfer.rs')
+  const pairing = read('src-tauri', 'sesame-app', 'src', 'application', 'sync_pairing.rs')
+  const fn = (source, name) => {
+    const found = source.match(new RegExp(`\\n(?:pub(?:\\(crate\\))? )?(?:async )?fn ${name}[<(][\\s\\S]*?\\n}\\n`))
+    assert.ok(found, `${name} is no longer a single function this test can read`)
+    return found[0]
+  }
+  for (const [source, name] of [[transfer, 'take_new_key_checked'], [transfer, 'rekey_without_in_state'], [application, 'upgrade_device_key_in_state'], [pairing, 'approve_in_state'], [application, 'sync_status_in_state']]) {
+    const text = fn(source, name)
+    assert.match(text, /refresh_history\(client, &local\)/, `${name} must work while Sync waits for a version under the new key`)
+    assert.doesNotMatch(text, /[^_]refresh\(client/, `${name} must not stop while Sync waits for a version under the new key`)
+  }
+  assert.match(fn(application, 'sync_status_in_state'), /newest_is_under_an_older_key\(&local\)[\s\S]{0,120}OLDER_KEY_HEAD/, 'the status view must still say Sync waits for the new key')
+  assert.match(fn(transfer, 'fetch_remote'), /refresh\(client, local\)/, 'a download must not apply a version under an older key')
+  const run = fn(transfer, 'run_one_transfer_in_state')
+  assert.match(run, /refresh\(client, &local\)\.await\?;\s*require_activated\(&refreshed, &local\)\?;\s*record_checkpoint_if_due_in_state/, 'an idle run must hold the key and wait for a version under it before it signs a checkpoint')
+  const publish = fn(transfer, 'must_publish_after_key_change')
+  assert.match(publish, /head\.vault_epoch < local\.activated_epoch/, 'publishing again after a key change must follow the stored epoch')
+  assert.doesNotMatch(publish, /server\.vault_epoch/, 'publishing again after a key change must not follow the unsigned state answer')
+  const upload = fn(transfer, 'upload_checked')
+  assert.ok(upload.indexOf('new_kit_on_screen()') !== -1 && upload.indexOf('new_kit_on_screen()') < upload.indexOf('upload_on_in_state('), 'nothing may upload under the new key while its recovery kit is on screen')
+  assert.match(fn(transfer, 'take_new_key_in_state'), /if taken\.is_ok\(\) \{\s*state\.show_new_kit\(\);/, 'taking the new key must hold uploads until the new kit is written down')
+  assert.match(fn(transfer, 'upload_or_take_the_winner'), /!has_local_changes\s*&& matches!\(lost\.outcome\(\), Outcome::Halt\(Halt::Conflict/, 'only a run with no local edits may take the winner of a lost race')
+  assert.match(application, /if self\.load_state\(\)\?\.as_ref\(\) != Some\(read\) \{\s*return Ok\(\(\)\);/, 'a save must not bring back a Sync state that was turned off')
+  const commands = read('src-tauri', 'src', 'commands', 'sync_transfer.rs')
+  assert.match(commands, /pub fn sync_confirm_new_kit\(state: tauri::State<'_, VaultState>\) \{\s*state\.confirm_new_kit\(\);\s*}/)
+  assert.match(read('src-tauri', 'permissions', 'desktop.toml'), /"sync_confirm_new_kit"/)
+  assert.match(read('src', 'lib', 'controllers', 'sync-controller.ts'), /invoke\('sync_confirm_new_kit'\)/)
+})
+
 test('Sync does not post a checkpoint while a vault key change is unfinished', () => {
   const transfer = read('src-tauri', 'sesame-app', 'src', 'application', 'sync_transfer.rs')
   const checkpoint = transfer.match(/pub async fn record_checkpoint_if_due_in_state\([\s\S]*?\n}\n/)
@@ -607,13 +639,17 @@ test('an upload or download connects again so the version floor and server pin a
   const start = source.indexOf('pub async fn run_one_transfer_in_state')
   assert.ok(start >= 0, 'run_one_transfer_in_state is missing')
   const body = source.slice(start, source.indexOf('\n}\n', start))
-  const transfers = [...body.matchAll(/(upload|download)_vault_in_state\(state, store, (&?\w+)/g)]
-  assert.equal(transfers.length, 4)
+  const transfers = [...body.matchAll(/(download_vault_in_state|upload_or_take_the_winner)\(state, store, (&?\w+)/g)]
+  assert.equal(transfers.length, 3)
   for (const [, kind, client] of transfers) {
     assert.equal(client, '&transfer', `the ${kind} reuses an earlier connection`)
-    const call = body.indexOf(`${kind}_vault_in_state(`)
+    const call = body.indexOf(`${kind}(`)
     assert.ok(body.lastIndexOf('let transfer = reconnect().await?;', call) >= 0, `the ${kind} does not reconnect first`)
   }
+  assert.doesNotMatch(body, /upload_vault_in_state\(/, 'the run uploads without the lost race rule')
+  const winner = source.slice(source.indexOf('async fn upload_or_take_the_winner('), source.indexOf('\n}\n', source.indexOf('async fn upload_or_take_the_winner(')))
+  assert.match(winner, /upload_vault_in_state\(state, store, transfer\)/)
+  assert.match(winner, /download_vault_in_state\(state, store, transfer, effects\)/)
   assert.match(read('src-tauri', 'src', 'commands', 'sync_transfer.rs'), /\|\| connect\(app\),/)
 })
 

@@ -38,6 +38,12 @@
         }
 
         fn take_key_on_survivor(&self) -> Result<(), String> {
+            self.take_key_leaving_the_kit_on_screen()?;
+            self.devices.desktop.state.confirm_new_kit();
+            Ok(())
+        }
+
+        fn take_key_leaving_the_kit_on_screen(&self) -> Result<(), String> {
             block_on(take_new_key_in_state(
                 &self.devices.desktop.state,
                 &self.devices.desktop_store,
@@ -49,6 +55,27 @@
         }
 
         fn forge_header_from_the_removed_device(&self, name: &str) -> Header {
+            self.forge_header_from(&self.removed, self.removal_index, name)
+        }
+
+        fn hold_back_as_the_next_winner(&self, upload: impl FnOnce()) -> Header {
+            let (snapshot, revision, served) = {
+                let world = self.world();
+                (world.snapshot.clone(), world.revision, world.headers.len())
+            };
+            upload();
+            let mut world = self.world();
+            assert_eq!(world.headers.len(), served + 1);
+            let landed = world.snapshot.clone().expect("the winner's snapshot");
+            world.headers.pop();
+            world.snapshot = snapshot;
+            world.revision = revision;
+            let winner: Header = serde_json::from_value(landed.0.clone()).expect("winner");
+            world.winner_next_upload = Some(landed);
+            winner
+        }
+
+        fn forge_header_from(&self, signer: &DeviceIdentity, before_index: u64, name: &str) -> Header {
             let payload = {
                 let session = self.devices.desktop.state.session.lock().expect("session");
                 let mut payload = session
@@ -64,7 +91,7 @@
             let before_removal: Vec<DeviceListEntry> = world
                 .entries
                 .iter()
-                .filter(|entry| entry.index < self.removal_index)
+                .filter(|entry| entry.index < before_index)
                 .cloned()
                 .collect();
             let list = DeviceList::verify(&before_removal).expect("list before the removal");
@@ -72,7 +99,7 @@
                 world.headers.last().expect("an earlier header").clone(),
             )
             .expect("previous header");
-            let plan = plan_header(&self.removed.device_id, &list, Some(&previous))
+            let plan = plan_header(&signer.device_id, &list, Some(&previous))
                 .expect("plan at an index before the removal");
             let padded = crate::vault::crypto::serialize_payload(&payload).expect("padded");
             let blob = crate::vault::crypto::encrypt_bytes(&self.old_key, &padded, &plan.aad())
@@ -81,7 +108,7 @@
             let ciphertext = URL_SAFE_NO_PAD
                 .decode(&blob.ciphertext)
                 .expect("ciphertext");
-            let header = build_header(&self.removed, &plan, &nonce, &ciphertext);
+            let header = build_header(signer, &plan, &nonce, &ciphertext);
             let (document, _) = served_header(&header, &world.instance);
             world.revision = header.revision;
             world.headers.push(document.clone());
@@ -95,13 +122,27 @@
         subject: &str,
         new_key: [u8; 32],
     ) -> Result<(), String> {
+        remove_with(devices, true, subject, new_key)
+    }
+
+    fn remove_with(
+        devices: &TwoDevices,
+        on_laptop: bool,
+        subject: &str,
+        new_key: [u8; 32],
+    ) -> Result<(), String> {
+        let (vault, store, token) = if on_laptop {
+            (&devices.laptop, &devices.laptop_store, ACTING_TOKEN)
+        } else {
+            (&devices.desktop, &devices.desktop_store, RECIPIENT_TOKEN)
+        };
         let prepared = crate::sync::key_change::PreparedKeyChange::default();
         let (_, recovery) = prepare_recovery(&new_key).expect("prepared");
         prepared.stage(&new_key, recovery, std::time::Instant::now());
-        let client = SyncClient::for_tests(&devices.server.base(), ACTING_TOKEN, &devices.instance);
+        let client = SyncClient::for_tests(&devices.server.base(), token, &devices.instance);
         block_on(crate::application::sync_transfer::rekey_without_in_state(
-            &devices.laptop.state,
-            &devices.laptop_store,
+            &vault.state,
+            store,
             &FakeEffects::new(PathBuf::new()),
             &client,
             crate::application::sync_transfer::RekeyRequest {
@@ -115,8 +156,17 @@
     }
 
     fn after_removal_with(before: impl FnOnce(&TwoDevices)) -> AfterRemoval {
+        after_removal_among(&[], before)
+    }
+
+    fn after_removal_among(
+        members: &[&DeviceIdentity],
+        before: impl FnOnce(&TwoDevices),
+    ) -> AfterRemoval {
         let removed = DeviceIdentity::generate().expect("removed identity");
-        let devices = synced_devices_with(&[&removed]);
+        let mut others = vec![&removed];
+        others.extend_from_slice(members);
+        let devices = synced_devices_with(&others);
         before(&devices);
         let old_key = vault_key(&devices.laptop);
         let new_key = [6u8; 32];
@@ -903,4 +953,259 @@
         );
         assert_eq!(devices.world.lock().expect("world").epoch, 1);
         assert_eq!(vault_key(&devices.laptop), old_key);
+    }
+
+    #[test]
+    fn a_survivor_waiting_on_a_lost_member_removes_it_and_then_publishes_over_its_version() {
+        use crate::sync::coordinator::Outcome;
+
+        let lost = DeviceIdentity::generate().expect("lost identity");
+        let fixture = after_removal_among(&[&lost], |_| {});
+        fixture
+            .take_key_on_survivor()
+            .expect("the survivor takes the key");
+        let forged = fixture.forge_header_from(&lost, fixture.removal_index, "Fictional vault the lost device wrote");
+        let waiting = fixture.devices.run(false).expect_err("a member wrote the newest version");
+        let view = block_on(crate::application::sync::sync_status_in_state(
+            &fixture.devices.desktop.state,
+            &fixture.devices.desktop_store,
+            fixture.devices.desktop_store.load_join_state().expect("state"),
+            true,
+            &fixture.client(false),
+        ))
+        .expect("status while waiting");
+        let survivor_name = vault_name_of(&fixture.devices.desktop);
+
+        fixture.world().fail_next_upload = true;
+        let removed = remove_with(&fixture.devices, false, &lost.device_id, [8u8; 32]);
+        let published = fixture.devices.run(false);
+
+        assert!(waits_for_the_new_key(&waiting), "{waiting:?}");
+        assert_eq!(view.alarm, None);
+        assert_eq!(
+            view.refresh_error.as_deref(),
+            Some(crate::application::sync::OLDER_KEY_HEAD)
+        );
+        assert_eq!(removed, Ok(()));
+        assert_eq!(fixture.survivor_state().activated_epoch, 3);
+        assert!(matches!(published, Ok(Outcome::Uploaded { .. })), "{published:?}");
+        let head = fixture.survivor_state().head.expect("published head");
+        assert_eq!(head.previous_digest, forged.digest());
+        assert_eq!(head.vault_epoch, 3);
+        assert_eq!(vault_name_of(&fixture.devices.desktop), survivor_name);
+        assert_ne!(survivor_name, "Fictional vault the lost device wrote");
+    }
+
+    #[test]
+    fn a_survivor_waiting_on_a_member_takes_a_later_key_and_then_publishes_over_its_version() {
+        use crate::sync::coordinator::Outcome;
+
+        let lost = DeviceIdentity::generate().expect("lost identity");
+        let fixture = after_removal_among(&[&lost], |_| {});
+        fixture
+            .take_key_on_survivor()
+            .expect("the survivor takes the key");
+        let forged = fixture.forge_header_from(&lost, fixture.removal_index, "Fictional vault the lost device wrote");
+        let waiting = fixture.devices.run(false).expect_err("a member wrote the newest version");
+        fixture.world().fail_next_upload = true;
+        remove_with_the_laptop(&fixture.devices, &lost.device_id, [8u8; 32])
+            .expect("the laptop removes the lost device");
+        let view = block_on(crate::application::sync::sync_status_in_state(
+            &fixture.devices.desktop.state,
+            &fixture.devices.desktop_store,
+            fixture.devices.desktop_store.load_join_state().expect("state"),
+            true,
+            &fixture.client(false),
+        ))
+        .expect("status while waiting");
+
+        let taken = fixture.take_key_on_survivor();
+        let published = fixture.devices.run(false);
+
+        assert!(waits_for_the_new_key(&waiting), "{waiting:?}");
+        assert!(view.needs_new_key);
+        assert_eq!(view.vault_epoch, 3);
+        assert_eq!(taken, Ok(()));
+        assert_eq!(fixture.survivor_state().activated_epoch, 3);
+        assert!(matches!(published, Ok(Outcome::Uploaded { .. })), "{published:?}");
+        let head = fixture.survivor_state().head.expect("published head");
+        assert_eq!(head.previous_digest, forged.digest());
+        assert_eq!(head.vault_epoch, 3);
+    }
+
+    #[test]
+    fn a_survivor_whose_head_is_under_the_old_key_publishes_again_when_the_server_reports_the_old_epoch(
+    ) {
+        use crate::sync::coordinator::Outcome;
+
+        let fixture = after_removal();
+        fixture
+            .take_key_on_survivor()
+            .expect("the survivor takes the key");
+        let before = fixture.survivor_state().head.expect("a head");
+        fixture.world().reported_epoch = Some(before.vault_epoch);
+
+        let published = fixture.devices.run(false);
+
+        assert_eq!(before.vault_epoch, 1);
+        assert_eq!(
+            published,
+            Ok(Outcome::Uploaded {
+                revision: i64::try_from(before.revision + 1).expect("revision")
+            })
+        );
+        let head = fixture.survivor_state().head.expect("published head");
+        assert_eq!(head.vault_epoch, 2);
+        assert_eq!(head.previous_digest, before.digest());
+    }
+
+    #[test]
+    fn a_survivor_uploads_nothing_under_the_new_key_until_the_new_kit_is_written_down() {
+        use crate::sync::coordinator::Outcome;
+
+        let fixture = after_removal();
+        fixture
+            .take_key_leaving_the_kit_on_screen()
+            .expect("the survivor takes the key");
+        let uploads = fixture.devices.uploads();
+
+        let run = fixture.devices.run(false);
+        let manual = block_on(upload_vault_in_state(
+            &fixture.devices.desktop.state,
+            &fixture.devices.desktop_store,
+            &fixture.client(false),
+        ));
+        let uploads_while_shown = fixture.devices.uploads();
+        fixture.devices.desktop.state.confirm_new_kit();
+        let published = fixture.devices.run(false);
+
+        assert_eq!(run, Ok(Outcome::AlreadyCurrent));
+        assert_eq!(
+            String::from(manual.expect_err("the kit is still on screen")),
+            crate::application::sync_transfer::NEW_KIT_ON_SCREEN
+        );
+        assert_eq!(uploads_while_shown, uploads);
+        assert!(matches!(published, Ok(Outcome::Uploaded { .. })), "{published:?}");
+        assert_eq!(fixture.survivor_state().head.expect("head").vault_epoch, 2);
+    }
+
+    #[test]
+    fn a_survivor_that_loses_the_race_to_publish_again_downloads_the_winner() {
+        use crate::sync::coordinator::Outcome;
+
+        let fixture = after_removal();
+        let winner = fixture.hold_back_as_the_next_winner(|| {
+            assert!(matches!(fixture.devices.run(true), Ok(Outcome::Uploaded { .. })));
+        });
+        fixture
+            .take_key_on_survivor()
+            .expect("the survivor takes the key");
+
+        let lost = fixture.devices.run(false);
+
+        assert_eq!(
+            lost,
+            Ok(Outcome::Downloaded {
+                revision: i64::try_from(winner.revision).expect("revision")
+            })
+        );
+        assert_eq!(
+            fixture.survivor_state().head.expect("head").digest(),
+            winner.digest()
+        );
+    }
+
+    #[test]
+    fn a_survivor_that_loses_the_race_to_publish_over_downloads_the_winner() {
+        use crate::sync::coordinator::Outcome;
+
+        let fixture = after_removal();
+        fixture
+            .take_key_on_survivor()
+            .expect("the survivor takes the key");
+        fixture.forge_header_from_the_removed_device("Fictional vault the removed device wrote");
+        let winner = fixture.hold_back_as_the_next_winner(|| {
+            assert!(matches!(fixture.devices.run(true), Ok(Outcome::Uploaded { .. })));
+        });
+
+        let lost = fixture.devices.run(false);
+
+        assert_eq!(
+            lost,
+            Ok(Outcome::Downloaded {
+                revision: i64::try_from(winner.revision).expect("revision")
+            })
+        );
+        assert_eq!(
+            fixture.survivor_state().head.expect("head").digest(),
+            winner.digest()
+        );
+    }
+
+    #[test]
+    fn a_save_after_sync_was_turned_off_leaves_no_state_behind() {
+        let fixture = after_removal();
+        let read = fixture.survivor_state();
+        let mut next = read.clone();
+        next.payload_digest = "fictional-later-digest".into();
+        std::fs::remove_file(fixture.devices.desktop_store.state_path()).expect("turned off");
+
+        fixture
+            .devices
+            .desktop_store
+            .save_state_over(&read, &next)
+            .expect("nothing to write over");
+
+        assert_eq!(fixture.devices.desktop_store.load_state().expect("state"), None);
+    }
+
+    #[test]
+    fn an_edit_that_loses_a_race_is_still_shown_as_a_conflict() {
+        let fixture = after_removal();
+        fixture
+            .take_key_on_survivor()
+            .expect("the survivor takes the key");
+        fixture.devices.desktop.seed(|payload| {
+            payload.vault_name = "Fictional edit on the survivor".into();
+        });
+        fixture.world().conflict_next_upload = true;
+
+        let lost = fixture.devices.run(false).expect_err("another device uploaded first");
+
+        assert!(
+            matches!(
+                lost.outcome(),
+                crate::sync::coordinator::Outcome::Halt(
+                    crate::sync::coordinator::Halt::Conflict { .. }
+                )
+            ),
+            "{lost:?}"
+        );
+        assert_eq!(
+            vault_name_of(&fixture.devices.desktop),
+            "Fictional edit on the survivor"
+        );
+    }
+
+    #[test]
+    fn keeping_this_device_in_a_conflict_waits_until_the_new_kit_is_written_down() {
+        let fixture = after_removal();
+        fixture
+            .take_key_leaving_the_kit_on_screen()
+            .expect("the survivor takes the key");
+        let uploads = fixture.devices.uploads();
+
+        let resolved = block_on(resolve_conflict_in_state(
+            &fixture.devices.desktop.state,
+            &fixture.devices.desktop_store,
+            &FakeEffects::new(PathBuf::new()),
+            &fixture.client(false),
+            "this".into(),
+        ));
+
+        assert_eq!(
+            resolved.err().as_deref(),
+            Some(crate::application::sync_transfer::NEW_KIT_ON_SCREEN)
+        );
+        assert_eq!(fixture.devices.uploads(), uploads);
     }

@@ -145,6 +145,7 @@ pub struct VaultState {
     auto_lock_minutes: AtomicU64,
     session_epoch: AtomicU64,
     lock_generation: AtomicU64,
+    new_kit_on_screen: AtomicBool,
     pub release_record: release_record::RecordState,
     #[cfg(any(test, feature = "test-util"))]
     pub test_pause: Mutex<Option<TestPause>>,
@@ -168,6 +169,7 @@ impl Default for VaultState {
             auto_lock_minutes: AtomicU64::new(5),
             session_epoch: AtomicU64::new(1),
             lock_generation: AtomicU64::new(0),
+            new_kit_on_screen: AtomicBool::new(false),
             release_record: release_record::RecordState::default(),
             #[cfg(any(test, feature = "test-util"))]
             test_pause: Mutex::new(None),
@@ -183,6 +185,18 @@ impl VaultState {
 
     pub fn advance_session_epoch(&self) -> u64 {
         self.session_epoch.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    pub fn show_new_kit(&self) {
+        self.new_kit_on_screen.store(true, Ordering::Release);
+    }
+
+    pub fn confirm_new_kit(&self) {
+        self.new_kit_on_screen.store(false, Ordering::Release);
+    }
+
+    pub fn new_kit_on_screen(&self) -> bool {
+        self.new_kit_on_screen.load(Ordering::Acquire)
     }
 
     pub fn lock_generation(&self) -> u64 {

@@ -247,8 +247,9 @@ describe('the Sync preview controller', () => {
     const sync = createSyncController()
     await sync.join('K7Q2MHX9PD', 'Phone', 'fictional password')
     expect(get(sync).removalRecoveryKit).toBe('FICTIONAL-KIT')
-    sync.dismissRecoveryKit()
+    await sync.dismissRecoveryKit()
     expect(get(sync).removalRecoveryKit).toBe('')
+    expect(core.invoke).toHaveBeenCalledWith('sync_confirm_new_kit')
   })
 })
 

@@ -296,6 +296,7 @@ commands.allow = [
   "sync_upload_vault",
   "sync_download_vault",
   "sync_take_new_key",
+  "sync_confirm_new_kit",
   "sync_check_fork_again",
   "sync_conflict_details",
   "sync_resolve_conflict",
