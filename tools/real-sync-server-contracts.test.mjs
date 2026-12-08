@@ -155,8 +155,8 @@ test('every test the real server runs exists as an ignored test and none of them
 
 test('the fixed tokens stay as defaults and appear only where the environment is read', () => {
   assert.match(e2e, /fn device_token\(device: &str, fixed: &str\) -> String \{\s*std::env::var\(format!\("SESAME_SYNC_E2E_TOKEN_\{device\}"\)\)\.unwrap_or_else\(\|_\| fixed\.to_string\(\)\)/)
-  assert.equal(e2e.match(/"token-[abc]"/g)?.length, 9)
-  assert.equal(e2e.match(/device_token\("[ABC]", "token-[abc]"\)/g)?.length, 9)
+  assert.equal(e2e.match(/"token-[abc]"/g)?.length, 12)
+  assert.equal(e2e.match(/device_token\("[ABC]", "token-[abc]"\)/g)?.length, 12)
 })
 
 test('the runner counts a test as passed only when exactly one test ran and passed', () => {

@@ -145,6 +145,7 @@ pub struct VaultState {
     auto_lock_minutes: AtomicU64,
     session_epoch: AtomicU64,
     lock_generation: AtomicU64,
+    new_kits: Mutex<NewKitHolds>,
     pub release_record: release_record::RecordState,
     #[cfg(any(test, feature = "test-util"))]
     pub test_pause: Mutex<Option<TestPause>>,
@@ -152,6 +153,13 @@ pub struct VaultState {
 
 #[cfg(any(test, feature = "test-util"))]
 pub type TestPause = std::sync::Arc<dyn Fn(&VaultState, &str) + Send + Sync>;
+
+#[derive(Default)]
+struct NewKitHolds {
+    issued: u64,
+    in_flight: std::collections::BTreeSet<u64>,
+    shown: std::collections::BTreeSet<u64>,
+}
 
 impl Default for VaultState {
     fn default() -> Self {
@@ -168,6 +176,7 @@ impl Default for VaultState {
             auto_lock_minutes: AtomicU64::new(5),
             session_epoch: AtomicU64::new(1),
             lock_generation: AtomicU64::new(0),
+            new_kits: Mutex::new(NewKitHolds::default()),
             release_record: release_record::RecordState::default(),
             #[cfg(any(test, feature = "test-util"))]
             test_pause: Mutex::new(None),
@@ -183,6 +192,49 @@ impl VaultState {
 
     pub fn advance_session_epoch(&self) -> u64 {
         self.session_epoch.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    fn new_kits(&self) -> std::sync::MutexGuard<'_, NewKitHolds> {
+        self.new_kits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn begin_new_kit(&self) -> Option<u64> {
+        let mut kits = self.new_kits();
+        if !kits.in_flight.is_empty() {
+            return None;
+        }
+        kits.issued += 1;
+        let generation = kits.issued;
+        kits.in_flight.insert(generation);
+        Some(generation)
+    }
+
+    pub fn show_new_kit(&self, generation: u64) {
+        let mut kits = self.new_kits();
+        if kits.in_flight.remove(&generation) {
+            kits.shown.insert(generation);
+        }
+    }
+
+    pub fn withdraw_new_kit(&self, generation: u64) {
+        self.new_kits().in_flight.remove(&generation);
+    }
+
+    pub fn confirm_new_kit(&self, generation: u64) {
+        self.new_kits().shown.retain(|shown| *shown > generation);
+    }
+
+    pub fn forget_new_kits(&self) {
+        let mut kits = self.new_kits();
+        kits.in_flight.clear();
+        kits.shown.clear();
+    }
+
+    pub fn new_kit_on_screen(&self) -> bool {
+        let kits = self.new_kits();
+        !kits.in_flight.is_empty() || !kits.shown.is_empty()
     }
 
     pub fn lock_generation(&self) -> u64 {

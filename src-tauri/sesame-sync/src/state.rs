@@ -196,6 +196,10 @@ impl SyncState {
         Ok(())
     }
 
+    pub fn holds_key_for(&self, list: &DeviceList) -> bool {
+        self.activated_epoch == list.epoch()
+    }
+
     pub fn list(&self) -> Result<DeviceList, crate::canonical::ProofError> {
         DeviceList::verify(&self.entries)
     }

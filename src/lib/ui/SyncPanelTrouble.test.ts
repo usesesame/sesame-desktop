@@ -99,7 +99,7 @@ test('a transfer line is hidden while Sync is failing or stopped', async () => {
   answer({ sync_status: status, sync_coordinator_status: { ...idle, lastSuccessRevision: 1 } })
   showPanel()
   await waitFor(() => expect(core.invoke).toHaveBeenCalledWith('sync_status'))
-  syncController.dismissRecoveryKit()
+  await syncController.dismissRecoveryKit()
   answer({ sync_create_vault: status, sync_status: status, sync_coordinator_status: { ...idle, lastSuccessRevision: 1 }, sync_upload_vault: { revision: 1, vaultEpoch: 1, entryCount: 0 } })
   await syncController.enable('Fictional desktop')
   await waitFor(() => expect(panelText()).toContain('Uploaded at revision 1, 0 logins.'))
@@ -124,4 +124,27 @@ test('the not on the server yet sentence stays after a Refresh until an upload s
   answer({ sync_now: { ...idle, lastSuccessRevision: 1 }, sync_status: status, sync_coordinator_status: { ...idle, lastSuccessRevision: 1 } })
   await syncController.syncNow()
   await waitFor(() => expect(panelText()).not.toContain('this vault is not on the server yet'))
+})
+
+test('a refused Check again says why under the password field', async () => {
+  const forked = { ...status, alarm: 'Fictional disagreement about revision 2.' }
+  answer({ sync_status: forked, sync_coordinator_status: { ...idle, phase: 'halted', halt: 'fork' }, sync_check_fork_again: new Error('That master password is not correct.') })
+  showPanel()
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Check again' })).toBeTruthy())
+  await fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+  await fireEvent.input(screen.getByLabelText('Master password'), { target: { value: 'fictional wrong password' } })
+  const buttons = screen.getAllByRole('button', { name: 'Check again' })
+  await fireEvent.click(buttons[buttons.length - 1])
+  await waitFor(() => expect(screen.getAllByRole('alert').map((node) => node.textContent)).toContain('That master password is not correct.'))
+})
+
+test('a kit stays on screen with an error when its confirmation is not saved', async () => {
+  answer({ sync_status: status, sync_coordinator_status: idle, sync_take_new_key: { recoveryKit: 'FICTIONAL-KIT', kitGeneration: 2 }, sync_confirm_new_kit: new Error('Fictional IPC failure') })
+  showPanel()
+  await syncController.takeNewKey('fictional password')
+  await waitFor(() => expect(panelText()).toContain('FICTIONAL-KIT'))
+  await fireEvent.click(screen.getByRole('button', { name: 'I have written it down' }))
+  await waitFor(() => expect(screen.getAllByRole('alert').map((node) => node.textContent)).toContain('Sesame could not save that. Try again.'))
+  expect(panelText()).toContain('FICTIONAL-KIT')
+  expect(core.invoke).toHaveBeenCalledWith('sync_confirm_new_kit', { generation: 2 })
 })

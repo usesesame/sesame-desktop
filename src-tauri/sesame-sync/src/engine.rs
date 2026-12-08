@@ -66,6 +66,7 @@ pub struct VerifiedUpdate {
     pub list: DeviceList,
     pub head: Option<Header>,
     pub receipt: Option<StoredReceipt>,
+    pub signers_after_head: Vec<String>,
 }
 
 pub fn floor_for(entries: &[DeviceListEntry], device_id: &str) -> u64 {
@@ -98,7 +99,40 @@ fn check_receipt(served: &ServedHeader, instance_key: &str) -> ProofResult<Store
     })
 }
 
+impl VerifiedUpdate {
+    pub fn newest_is_under_an_older_key(&self, state: &SyncState) -> bool {
+        self.head != state.head
+            && self
+                .head
+                .as_ref()
+                .is_some_and(|newest| newest.vault_epoch < state.activated_epoch)
+    }
+
+    pub fn only_devices_that_left_signed_after_the_head(&self, state: &SyncState) -> bool {
+        self.newest_is_under_an_older_key(state)
+            && !self.signers_after_head.is_empty()
+            && self.signers_after_head.iter().all(|signer| {
+                *signer == state.device_id
+                    || self.list.member_at(signer, self.list.head()).is_none()
+            })
+    }
+}
+
 pub fn verify_server_view(
+    state: &SyncState,
+    instance_key: &str,
+    view: &ServerView<'_>,
+) -> ProofResult<VerifiedUpdate> {
+    let update = verify_server_history(state, instance_key, view)?;
+    if update.newest_is_under_an_older_key(state) {
+        return Err(ProofError::older_key(
+            "this device holds a newer key, so it waits for a version saved with it",
+        ));
+    }
+    Ok(update)
+}
+
+pub fn verify_server_history(
     state: &SyncState,
     instance_key: &str,
     view: &ServerView<'_>,
@@ -113,6 +147,13 @@ pub fn verify_server_view(
     let floor = own_floor.max(state.floor);
     let mut receipt = state.receipt.clone();
     let mut head = state.head.clone();
+    let mut signers_after_head = Vec::new();
+    let in_view = view
+        .headers
+        .iter()
+        .take_while(|served| served.header.revision <= view.latest_revision)
+        .count();
+    let served_headers = &view.headers[..in_view];
 
     if let Some(current) = state.head.as_ref() {
         if view.latest_revision < current.revision {
@@ -120,7 +161,7 @@ pub fn verify_server_view(
                 "the service offered an older revision than this device already applied",
             ));
         }
-        let mut headers = view.headers;
+        let mut headers = served_headers;
         if let Some(first) = headers.first() {
             if first.header.revision == current.revision {
                 if first.header.digest() != current.digest() {
@@ -161,6 +202,10 @@ pub fn verify_server_view(
         for served in headers {
             receipt = Some(check_receipt(served, instance_key)?);
         }
+        signers_after_head = plain
+            .iter()
+            .map(|header| header.device_id.clone())
+            .collect();
         if let Some(last) = headers.last() {
             if last.header.revision != view.latest_revision {
                 return Err(ProofError::history(
@@ -169,7 +214,7 @@ pub fn verify_server_view(
             }
             head = Some(last.header.clone());
         }
-    } else if let Some(newest) = view.headers.last() {
+    } else if let Some(newest) = served_headers.last() {
         verify_header(&list, None, &newest.header)?;
         if newest.header.revision < floor {
             return Err(ProofError::history(
@@ -182,18 +227,19 @@ pub fn verify_server_view(
             ));
         }
         receipt = Some(check_receipt(newest, instance_key)?);
+        signers_after_head = vec![newest.header.device_id.clone()];
         head = Some(newest.header.clone());
     } else if view.latest_revision != 0 {
         return Err(ProofError::history(
             "the service named a revision and sent no header for it",
         ));
     }
-
     Ok(VerifiedUpdate {
         entries,
         list,
         head,
         receipt,
+        signers_after_head,
     })
 }
 

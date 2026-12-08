@@ -12,6 +12,7 @@ use sesame_sync::wire::{
 pub const NEWER_VAULT: &str = "This device can't read the vault another device saved. It may have been saved with a newer version of Sesame, so update Sesame here, then choose Sync now. Your vault on this device was not changed.";
 pub const LOCAL_TROUBLE: &str = "Sesame could not finish syncing on this device.";
 pub const LOCKED: &str = "Unlock Sesame before syncing.";
+pub const FORK_PREFIX: &str = "sync_fork:";
 pub const NOT_APPROVED: &str = "This device is not approved to sync.";
 pub const NOT_ACTIVATED: &str =
     "This device has not taken the new vault key yet. Open Sync and take it.";
@@ -85,6 +86,10 @@ impl SyncFailure {
             ProofKind::HistoryNotKept => Self::stopped(
                 Halt::HistoryNotKept,
                 crate::application::sync::HISTORY_NOT_KEPT,
+            ),
+            ProofKind::OlderKey => Self::stopped(
+                Halt::WaitingForNewKey,
+                crate::application::sync::OLDER_KEY_HEAD,
             ),
             ProofKind::DeviceList | ProofKind::History => Self::Fork(error.to_string()),
         }
@@ -283,7 +288,7 @@ impl From<SyncFailure> for String {
             SyncFailure::Stopped { message, .. }
             | SyncFailure::Retry { message, .. }
             | SyncFailure::Local(message) => message,
-            SyncFailure::Fork(message) => format!("sync_fork:{message}"),
+            SyncFailure::Fork(message) => format!("{FORK_PREFIX}{message}"),
         }
     }
 }
@@ -309,6 +314,7 @@ pub fn halt_reason(halt: &Halt) -> Option<String> {
         Halt::ServerOutdated { hosted: false } => SERVER_OUTDATED_CUSTOM.to_string(),
         Halt::NotLinked => crate::network::account_service::NOT_LINKED.to_string(),
         Halt::PaymentDue => sesame_sync::wire::PAYMENT_DUE.to_string(),
+        Halt::WaitingForNewKey => crate::application::sync::OLDER_KEY_HEAD.to_string(),
         Halt::Revoked
         | Halt::NotEntitled
         | Halt::Incompatible

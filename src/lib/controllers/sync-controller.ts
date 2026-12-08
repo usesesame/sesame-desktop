@@ -38,6 +38,8 @@ export interface SyncControllerState {
   coordinator: SyncCoordinatorView
   backups: SyncBackupView[]
   removalRecoveryKit: string
+  kitGeneration: number
+  kitConfirmError: string
   preparedRecoveryKit: string
   conflictThisDevice: SyncConflictSide
   conflictOtherDevice: SyncConflictSide
@@ -148,6 +150,8 @@ const initialState: SyncControllerState = {
   },
   backups: [],
   removalRecoveryKit: '',
+  kitGeneration: 0,
+  kitConfirmError: '',
   preparedRecoveryKit: '',
   conflictDetailsLoaded: false,
   conflictDetailsError: '',
@@ -174,6 +178,7 @@ const RECHECKABLE_HALTS = new Set([
   'newer_vault',
   'server_outdated',
   'not_linked',
+  'waiting_for_new_key',
 ])
 
 export function isRecheckableHalt(halt: string): boolean {
@@ -337,6 +342,7 @@ const STOP_LABELS: Record<string, string> = {
   server_key_changed: 'Server key changed',
   server_outdated: 'Sync server needs an update',
   not_linked: 'Desktop is not linked',
+  waiting_for_new_key: 'Waiting for the new key',
 }
 
 export interface SyncChromeStatus {
@@ -654,6 +660,8 @@ export function createSyncController() {
           joinOpen: false,
           firstUploadPending: false,
           removalRecoveryKit: result.recoveryKit,
+          kitGeneration: 0,
+          kitConfirmError: '',
           lastTransfer: 'This device joined the synced vault.',
         })
         notifyVaultApplied()
@@ -715,18 +723,39 @@ export function createSyncController() {
     async takeNewKey(masterPassword: string) {
       store.patch({ working: true, error: '' })
       try {
-        const result = await invoke<{ recoveryKit: string }>('sync_take_new_key', {
+        const result = await invoke<{ recoveryKit: string; kitGeneration: number }>('sync_take_new_key', {
           masterPassword,
         })
         store.patch({
           working: false,
           removalRecoveryKit: result.recoveryKit,
+          kitGeneration: result.kitGeneration,
+          kitConfirmError: '',
           lastTransfer: 'This device has the new vault key.',
         })
         await refresh()
       } catch (error) {
         fail(error)
       }
+    },
+    async checkForkAgain(masterPassword: string) {
+      store.patch({ working: true, error: '' })
+      try {
+        await invoke('sync_check_fork_again', { masterPassword })
+      } catch (error) {
+        fail(error)
+        return false
+      }
+      try {
+        store.patch({ alarm: '' })
+        const status = await invoke<SyncCoordinatorView>('sync_now', { recheck: true })
+        store.patch(noteRun(status))
+        noteCoordinator(status)
+        await refresh()
+      } catch (error) {
+        fail(error)
+      }
+      return true
     },
     async leave(masterPassword: string, force: boolean) {
       store.patch({ working: true, loadError: '' })
@@ -821,8 +850,20 @@ export function createSyncController() {
       }
     },
     /// Clears the recovery kit from memory once it has been written down.
-    dismissRecoveryKit() {
-      store.patch({ removalRecoveryKit: '' })
+    async dismissRecoveryKit() {
+      const generation = store.value().kitGeneration
+      if (generation > 0) {
+        try {
+          await invoke('sync_confirm_new_kit', { generation })
+        } catch {
+          if (store.value().kitGeneration === generation) {
+            store.patch({ kitConfirmError: 'Sesame could not save that. Try again.' })
+          }
+          return
+        }
+        if (store.value().kitGeneration !== generation) return
+      }
+      store.patch({ removalRecoveryKit: '', kitGeneration: 0, kitConfirmError: '' })
     },
     loadLocal,
     async autoSync() {

@@ -645,6 +645,29 @@ fn a_device_list_that_breaks_the_chain_still_raises_the_fork_alarm() {
 }
 
 #[test]
+fn peer_history_stops_at_the_verified_head_so_a_later_honest_version_is_not_a_fork() {
+    let at = |revision: u64| Header {
+        version: 3,
+        vault_id: "fictional-vault".into(),
+        device_id: "fictional-device".into(),
+        revision,
+        vault_epoch: 1,
+        device_list_index: 1,
+        device_list_digest: String::new(),
+        previous_digest: String::new(),
+        ciphertext_digest: String::new(),
+        ciphertext_length: 0,
+        nonce: String::new(),
+        signature: String::new(),
+    };
+
+    let kept = crate::application::sync::headers_through_head([at(1), at(2), at(3)], Some(&at(2)));
+
+    assert_eq!(kept, vec![at(1), at(2)]);
+    assert!(crate::application::sync::headers_through_head([at(1)], None).is_empty());
+}
+
+#[test]
 fn a_checkpoint_that_does_not_verify_is_reported_and_never_the_fork_alarm() {
     let fixture = status_fixture();
     let list = DeviceList::verify(&fixture.state.entries).expect("list");
@@ -772,6 +795,7 @@ fn a_take_new_key_resumes_from_an_interrupted_journal() {
             list: with_rotation.clone(),
             head: None,
             receipt: None,
+            signers_after_head: Vec::new(),
         },
         confirmed_at: None,
         peer_checks_skipped: false,
@@ -1860,6 +1884,7 @@ mod save_after_disable_tests {
                 list,
                 head: None,
                 receipt: None,
+                signers_after_head: Vec::new(),
             },
             confirmed_at: None,
             peer_checks_skipped: false,
@@ -1936,8 +1961,14 @@ mod adoption_and_publish_tests {
         tokens: HashMap<String, String>,
         activated: HashMap<String, u64>,
         drop_activation_answer: bool,
+        drop_rekey_unapplied: bool,
         fail_next_upload: bool,
+        conflict_next_upload: bool,
+        winner_next_upload: Option<(Value, String)>,
         refuse_checkpoints: bool,
+        refuse_activation: bool,
+        reported_activated: Option<u64>,
+        reported_epoch: Option<u64>,
         instance: SigningKey,
     }
 
@@ -1955,8 +1986,14 @@ mod adoption_and_publish_tests {
                 tokens: HashMap::new(),
                 activated: HashMap::new(),
                 drop_activation_answer: false,
+                drop_rekey_unapplied: false,
                 fail_next_upload: false,
+                conflict_next_upload: false,
+                winner_next_upload: None,
                 refuse_checkpoints: false,
+                refuse_activation: false,
+                reported_activated: None,
+                reported_epoch: None,
                 instance: SigningKey::from_bytes(&[7u8; 32]),
             }
         }
@@ -2014,10 +2051,10 @@ mod adoption_and_publish_tests {
                     200,
                     &json!({
                         "vaultId": world.vault_id,
-                        "vaultEpoch": world.epoch,
+                        "vaultEpoch": world.reported_epoch.unwrap_or(world.epoch),
                         "currentRevision": world.revision,
                         "deviceState": world.device_state,
-                        "activatedEpoch": activated,
+                        "activatedEpoch": world.reported_activated.unwrap_or(activated),
                     }),
                 ),
                 ("GET", path) if path.starts_with("/v1/sync/device-list") => {
@@ -2048,6 +2085,9 @@ mod adoption_and_publish_tests {
                         .expect("key package for this device");
                     Reply::json(200, &json!({ "package": package }))
                 }
+                ("POST", "/v1/sync/activate") if world.refuse_activation => {
+                    Reply::json(503, &json!({"error":{"code":"sync_unavailable"}}))
+                }
                 ("POST", "/v1/sync/activate") => {
                     let epoch = world.epoch;
                     world.activated.insert(device, epoch);
@@ -2057,7 +2097,12 @@ mod adoption_and_publish_tests {
                         Reply::json(200, &json!({}))
                     }
                 }
-                ("POST", "/v1/sync/devices/rotate") => {
+                ("POST", "/v1/sync/devices/rotate" | "/v1/sync/devices/remove")
+                    if world.drop_rekey_unapplied =>
+                {
+                    Reply::disconnect()
+                }
+                ("POST", "/v1/sync/devices/rotate" | "/v1/sync/devices/remove") => {
                     let body: Value = serde_json::from_slice(&request.body).expect("rotate body");
                     let entry: DeviceListEntry =
                         serde_json::from_value(body["entry"].clone()).expect("rotation");
@@ -2077,6 +2122,18 @@ mod adoption_and_publish_tests {
                     Reply::json(200, &json!({}))
                 }
                 ("POST", "/v1/sync/snapshots") => {
+                    if world.conflict_next_upload {
+                        world.conflict_next_upload = false;
+                        return Reply::json(409, &json!({"error":{"code":"sync_conflict"}}));
+                    }
+                    if let Some((document, ciphertext)) = world.winner_next_upload.take() {
+                        let winner: Header =
+                            serde_json::from_value(document.clone()).expect("winner header");
+                        world.revision = winner.revision;
+                        world.headers.push(document.clone());
+                        world.snapshot = Some((document, ciphertext));
+                        return Reply::json(409, &json!({"error":{"code":"sync_conflict"}}));
+                    }
                     if world.fail_next_upload {
                         world.fail_next_upload = false;
                         return Reply::json(500, &json!({"error":{"code":"sync_failed"}}));
@@ -3018,6 +3075,10 @@ mod adoption_and_publish_tests {
     }
 
     fn two_synced_devices() -> TwoDevices {
+        synced_devices_with(&[])
+    }
+
+    fn synced_devices_with(others: &[&DeviceIdentity]) -> TwoDevices {
         use crate::sync::coordinator::Outcome;
 
         let laptop = TestVault::with_login("fictional-login", "https://northwind.example");
@@ -3054,7 +3115,11 @@ mod adoption_and_publish_tests {
         desktop_identity
             .save(&desktop_store.identity_path())
             .expect("saved identity");
-        let entries = labels(&vault_id, &[&laptop_identity, &desktop_identity]);
+        let members: Vec<&DeviceIdentity> = [&laptop_identity, &desktop_identity]
+            .into_iter()
+            .chain(others.iter().copied())
+            .collect();
+        let entries = labels(&vault_id, &members);
         let mut laptop_state = SyncState::new(&vault_id, &laptop_identity.device_id);
         laptop_state.entries = entries.clone();
         laptop_state.activated_epoch = 1;
@@ -4205,6 +4270,8 @@ mod adoption_and_publish_tests {
     }
 
     include!("sync_format_upgrade_tests.rs");
+    include!("sync_epoch_tests.rs");
+    include!("sync_fork_tests.rs");
 }
 
 #[cfg(test)]

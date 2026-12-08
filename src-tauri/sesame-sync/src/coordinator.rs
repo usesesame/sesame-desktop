@@ -13,6 +13,7 @@ pub enum Halt {
     SetUpAgain,
     Conflict { server_revision: i64 },
     NeedsNewKey,
+    WaitingForNewKey,
     Locked,
     TooLarge { vault_bytes: u64, limit_bytes: u64 },
     LinkEnded,
@@ -43,6 +44,7 @@ impl Halt {
                 | Self::NewerVault
                 | Self::ServerOutdated { .. }
                 | Self::NotLinked
+                | Self::WaitingForNewKey
         )
     }
 }
@@ -200,11 +202,43 @@ impl Coordinator {
         let Ok(mut state) = self.inner.lock() else {
             return;
         };
-        if matches!(state.status.phase, Phase::Halted(_)) {
+        if matches!(&state.status.phase, Phase::Halted(halt) if *halt != Halt::Fork) {
             state.status.phase = Phase::Idle;
             state.status.consecutive_failures = 0;
             state.status.pending = false;
         }
+    }
+
+    pub fn hold_fork(&self) {
+        self.hold_fork_when(|| true);
+    }
+
+    pub fn hold_fork_when(&self, stored: impl FnOnce() -> bool) {
+        let Ok(mut state) = self.inner.lock() else {
+            return;
+        };
+        if stored() && state.status.phase != Phase::Halted(Halt::Fork) {
+            state.status.phase = Phase::Halted(Halt::Fork);
+            state.status.pending = false;
+            state.follow_up = false;
+        }
+    }
+
+    pub fn clear_fork(&self) {
+        let _ = self.clear_fork_after(|| Ok::<(), ()>(()));
+    }
+
+    pub fn clear_fork_after<E>(&self, forget: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
+        let Ok(mut state) = self.inner.lock() else {
+            return forget();
+        };
+        forget()?;
+        if state.status.phase == Phase::Halted(Halt::Fork) {
+            state.status.phase = Phase::Idle;
+            state.status.consecutive_failures = 0;
+            state.status.pending = false;
+        }
+        Ok(())
     }
 
     /// Taking the new vault key is the only thing that ends a wait for it, and it ends no other stop.
@@ -275,6 +309,11 @@ impl Coordinator {
         state.wait_until = None;
         if matches!(outcome, Outcome::Downloaded { .. }) {
             state.status.downloads_applied = state.status.downloads_applied.saturating_add(1);
+        }
+        if state.status.phase == Phase::Halted(Halt::Fork) {
+            state.status.pending = false;
+            state.follow_up = false;
+            return false;
         }
         match outcome {
             Outcome::Uploaded { revision } | Outcome::Downloaded { revision } => {
@@ -447,13 +486,12 @@ mod tests {
     }
 
     #[test]
-    fn resuming_clears_any_halt_and_does_nothing_otherwise() {
+    fn resuming_clears_every_halt_but_a_fork_and_does_nothing_otherwise() {
         for halt in [
             Halt::Revoked,
             Halt::NotEntitled,
             Halt::Incompatible,
             Halt::FloorDamaged,
-            Halt::Fork,
             Halt::Conflict { server_revision: 3 },
         ] {
             let coordinator = Coordinator::new();
@@ -466,9 +504,100 @@ mod tests {
 
         let coordinator = Coordinator::new();
         assert!(coordinator.begin());
+        coordinator.finish(Outcome::Halt(Halt::Fork));
+        coordinator.resume();
+        assert_eq!(coordinator.status().phase, Phase::Halted(Halt::Fork));
+        assert!(!coordinator.begin());
+
+        let coordinator = Coordinator::new();
+        assert!(coordinator.begin());
         coordinator.finish(Outcome::Transient(Trouble::Unreachable));
         coordinator.resume();
         assert_eq!(coordinator.status().phase, Phase::Retrying { attempt: 1 });
+    }
+
+    #[test]
+    fn a_held_fork_stops_a_new_coordinator_until_it_is_cleared_on_purpose() {
+        let coordinator = Coordinator::new();
+        coordinator.hold_fork();
+        assert_eq!(coordinator.status().phase, Phase::Halted(Halt::Fork));
+        assert!(!coordinator.begin());
+        coordinator.resume();
+        coordinator.recheck_stop();
+        coordinator.retry_after_user_action();
+        coordinator.key_taken();
+        assert!(!coordinator.begin());
+        coordinator.clear_fork();
+        assert_eq!(coordinator.status().phase, Phase::Idle);
+        assert!(coordinator.begin());
+        coordinator.finish(Outcome::Halt(Halt::Conflict { server_revision: 2 }));
+        coordinator.clear_fork();
+        assert_eq!(
+            coordinator.status().phase,
+            Phase::Halted(Halt::Conflict { server_revision: 2 })
+        );
+    }
+
+    #[test]
+    fn a_stored_alarm_read_before_check_again_cannot_halt_sync_after_the_alarm_is_gone() {
+        let coordinator = Coordinator::new();
+        let (inside, reading) = std::sync::mpsc::channel();
+        let holder = {
+            let coordinator = coordinator.clone();
+            std::thread::spawn(move || {
+                coordinator.hold_fork_when(|| {
+                    inside.send(()).expect("signal");
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    true
+                });
+            })
+        };
+        reading.recv().expect("the status read the stored alarm");
+        let forgotten = std::sync::atomic::AtomicBool::new(false);
+        coordinator
+            .clear_fork_after(|| {
+                forgotten.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok::<(), ()>(())
+            })
+            .expect("cleared");
+        holder.join().expect("holder");
+        assert!(forgotten.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(coordinator.status().phase, Phase::Idle);
+    }
+
+    #[test]
+    fn sync_stays_halted_when_the_stored_alarm_cannot_be_removed() {
+        let coordinator = Coordinator::new();
+        coordinator.hold_fork_when(|| false);
+        assert_eq!(coordinator.status().phase, Phase::Idle);
+        coordinator.hold_fork_when(|| true);
+        assert_eq!(
+            coordinator.clear_fork_after(|| Err("Fictional disk error")),
+            Err("Fictional disk error")
+        );
+        assert_eq!(coordinator.status().phase, Phase::Halted(Halt::Fork));
+    }
+
+    #[test]
+    fn a_fork_held_while_a_run_is_going_outlasts_the_run_however_it_ends() {
+        for outcome in [
+            Outcome::AlreadyCurrent,
+            Outcome::Uploaded { revision: 3 },
+            Outcome::Downloaded { revision: 3 },
+            Outcome::Halt(Halt::Locked),
+            Outcome::Halt(Halt::Conflict { server_revision: 3 }),
+        ] {
+            let coordinator = Coordinator::new();
+            assert!(coordinator.begin());
+            coordinator.hold_fork();
+            assert!(!coordinator.finish(outcome.clone()), "{outcome:?}");
+            assert_eq!(
+                coordinator.status().phase,
+                Phase::Halted(Halt::Fork),
+                "{outcome:?}"
+            );
+            assert!(!coordinator.begin(), "{outcome:?}");
+        }
     }
 
     #[test]
@@ -743,5 +872,21 @@ mod tests {
         assert!(coordinator.begin());
         coordinator.finish(Outcome::AlreadyCurrent);
         assert_eq!(coordinator.status().trouble, None);
+    }
+
+    #[test]
+    fn waiting_for_a_version_under_the_new_key_is_rechecked_and_never_gives_up() {
+        let coordinator = Coordinator::new();
+        for _ in 0..MAX_ATTEMPTS + 1 {
+            assert!(coordinator.begin());
+            coordinator.finish(Outcome::Halt(Halt::WaitingForNewKey));
+            assert_eq!(
+                coordinator.status().phase,
+                Phase::Halted(Halt::WaitingForNewKey)
+            );
+            assert_eq!(coordinator.status().consecutive_failures, 0);
+            coordinator.recheck_stop();
+        }
+        assert_eq!(coordinator.status().phase, Phase::Idle);
     }
 }

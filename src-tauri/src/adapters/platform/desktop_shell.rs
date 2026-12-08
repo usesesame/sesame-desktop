@@ -7,7 +7,7 @@ use std::time::Duration;
 use tauri::{
     menu::{MenuBuilder, MenuItemBuilder},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    webview::NewWindowResponse,
+    webview::{NewWindowResponse, PageLoadEvent},
     App, AppHandle, LogicalSize, Manager, PhysicalSize, State, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, Window, WindowEvent,
 };
@@ -436,6 +436,13 @@ pub(crate) fn ensure_main_window(app: &AppHandle) -> Option<WebviewWindow> {
         .general_autofill_enabled(false)
         .on_download(|_, _| false)
         .on_new_window(|_, _| NewWindowResponse::Deny)
+        .on_page_load(|window, payload| {
+            if payload.event() == PageLoadEvent::Started {
+                if let Some(state) = window.try_state::<VaultState>() {
+                    state.forget_new_kits();
+                }
+            }
+        })
         .build()
         .ok()?;
     if secure_window(&window).is_err() {

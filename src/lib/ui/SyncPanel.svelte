@@ -47,6 +47,8 @@
   let kitSaved = false
   let rotationPassword = ''
   let keyPassword = ''
+  let checkingAgain = false
+  let checkPassword = ''
   let leaving = false
   let leavePassword = ''
   let forgetting = false
@@ -146,6 +148,12 @@
     keyPassword = ''
   }
 
+  async function confirmCheckAgain() {
+    const cleared = await syncPanel.checkForkAgain(checkPassword)
+    checkPassword = ''
+    if (cleared) checkingAgain = false
+  }
+
   async function confirmLeave() {
     await syncPanel.leave(leavePassword, false)
     leavePassword = ''
@@ -195,11 +203,18 @@
           {/if}
         </div>
         <div class="sync-actions">
-          {#if $syncPanel.state === 'approved'}
-            <button type="button" class="secondary-button settings-manage" disabled={$syncPanel.working || $syncPanel.needsNewKey} on:click={syncPanel.syncNow}>
-              {$syncPanel.working ? 'Syncing…' : 'Sync now'}
+          {#if $syncPanel.alarm}
+            <button type="button" class="secondary-button settings-manage" disabled={$syncPanel.working || checkingAgain} on:click={() => (checkingAgain = true)}>
+              Check again
             </button>
-            <button type="button" class="secondary-button settings-manage" disabled={$syncPanel.working || $syncPanel.needsNewKey} on:click={syncPanel.openPairing}>
+          {/if}
+          {#if $syncPanel.state === 'approved'}
+            {#if !$syncPanel.alarm}
+              <button type="button" class="secondary-button settings-manage" disabled={$syncPanel.working || $syncPanel.needsNewKey} on:click={syncPanel.syncNow}>
+                {$syncPanel.working ? 'Syncing…' : 'Sync now'}
+              </button>
+            {/if}
+            <button type="button" class="secondary-button settings-manage" disabled={$syncPanel.working || $syncPanel.needsNewKey || Boolean($syncPanel.alarm)} on:click={syncPanel.openPairing}>
               Add a device
             </button>
           {:else if $syncPanel.state === 'older_keys'}
@@ -219,6 +234,32 @@
           </button>
         </div>
       </article>
+      {#if checkingAgain && $syncPanel.alarm}
+        <div class="sync-own-code">
+          <strong>Check again</strong>
+          <p>Sesame clears this alarm and checks your devices again. If they still disagree, Sync pauses again.</p>
+          <input type="password" bind:value={checkPassword} placeholder="Master password" aria-label="Master password" autocomplete="current-password" />
+          {#if $syncPanel.error}
+            <p class="sync-alarm" role="alert">{$syncPanel.error}</p>
+          {/if}
+          <div class="modal-actions">
+            <button
+              type="button"
+              class="secondary-button"
+              disabled={$syncPanel.working}
+              on:click={() => {
+                checkingAgain = false
+                checkPassword = ''
+              }}
+            >
+              Cancel
+            </button>
+            <button type="button" class="primary-button" disabled={!checkPassword || $syncPanel.working} on:click={confirmCheckAgain}>
+              Check again
+            </button>
+          </div>
+        </div>
+      {/if}
       {#if resetting && $syncPanel.state === 'older_keys'}
         <div class="sync-own-code">
           <strong>Set Sync up again</strong>
@@ -294,6 +335,9 @@
         <strong>Write down your new recovery kit</strong>
         <p>Save this kit now. Your previous kit no longer opens this vault.</p>
         <code>{$syncPanel.removalRecoveryKit}</code>
+        {#if $syncPanel.kitConfirmError}
+          <p class="sync-alarm" role="alert">{$syncPanel.kitConfirmError}</p>
+        {/if}
         <button type="button" class="text-button" on:click={syncPanel.dismissRecoveryKit}>
           I have written it down
         </button>
@@ -319,7 +363,7 @@
             <p>{deviceNote(device)}</p>
           </div>
           {#if !device.isThisDevice}
-            <button type="button" class="text-button" disabled={$syncPanel.working} on:click={() => (removing = device.deviceId)}>
+            <button type="button" class="text-button" disabled={$syncPanel.working || Boolean($syncPanel.alarm)} on:click={() => (removing = device.deviceId)}>
               Remove
             </button>
           {/if}
@@ -435,7 +479,7 @@
               <strong>This device's key</strong>
               <p>Upgrade this device to the newer key exchange on an updated Sync server.</p>
             </div>
-            <button type="button" class="text-button" disabled={$syncPanel.working} on:click={syncPanel.upgradeDeviceKey}>
+            <button type="button" class="text-button" disabled={$syncPanel.working || Boolean($syncPanel.alarm)} on:click={syncPanel.upgradeDeviceKey}>
               Upgrade this device's key
             </button>
           </article>
@@ -446,7 +490,7 @@
               <strong>Change the vault key</strong>
               <p>Every device has the newer key, so you can rotate the vault key.</p>
             </div>
-            <button type="button" class="text-button" disabled={$syncPanel.working} on:click={() => (rotating = true)}>
+            <button type="button" class="text-button" disabled={$syncPanel.working || Boolean($syncPanel.alarm)} on:click={() => (rotating = true)}>
               Change the vault key
             </button>
           </article>
@@ -624,6 +668,9 @@
     color: var(--text-muted);
     font-size: var(--type-2);
     line-height: 1.5;
+  }
+  .sync-own-code .sync-alarm {
+    color: var(--danger);
   }
   .sync-own-code code {
     justify-self: start;

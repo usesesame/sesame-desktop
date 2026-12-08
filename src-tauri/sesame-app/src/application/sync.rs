@@ -76,7 +76,18 @@ impl SyncStore {
         crate::sync::state::write_protected(&self.state_path(), state)
     }
 
+    pub fn save_state_over(&self, read: &SyncState, next: &SyncState) -> VaultResult<()> {
+        if self.load_state()?.as_ref() != Some(read) {
+            return Ok(());
+        }
+        self.save_state(next)
+    }
+
     pub fn save_checkpoint_state(&self, state: &SyncState) -> VaultResult<()> {
+        self.save_state_while_on(state)
+    }
+
+    pub fn save_state_while_on(&self, state: &SyncState) -> VaultResult<()> {
         if !self.identity_present() {
             return Err("Sesame Sync is off on this device.".to_string());
         }
@@ -257,7 +268,33 @@ impl SyncStore {
         Ok(())
     }
 
+    pub fn fork_alarm_path(&self) -> PathBuf {
+        crate::sync::fork_alarm::fork_alarm_path(&self.data_dir)
+    }
+
+    pub fn fork_alarm(&self) -> Option<String> {
+        crate::sync::fork_alarm::stored(&self.fork_alarm_path())
+    }
+
+    pub fn require_no_fork_alarm(&self) -> Result<(), SyncFailure> {
+        match self.fork_alarm() {
+            Some(message) => Err(SyncFailure::Fork(message)),
+            None => Ok(()),
+        }
+    }
+
+    pub fn note_fork(&self, failure: &SyncFailure) {
+        if let SyncFailure::Fork(message) = failure {
+            let _ = crate::sync::fork_alarm::record(&self.fork_alarm_path(), message);
+        }
+    }
+
+    pub fn forget_fork_alarm(&self) -> VaultResult<()> {
+        crate::sync::fork_alarm::forget(&self.fork_alarm_path())
+    }
+
     pub fn forget_everything(&self) -> VaultResult<()> {
+        self.forget_fork_alarm()?;
         crate::sync::rekey_journal::forget(&self.journal_path())?;
         self.forget_upgrade()?;
         crate::sync::state::forget_protected(&self.state_path())?;
@@ -268,6 +305,7 @@ impl SyncStore {
 pub const UNLOCK_FOR_SYNC: &str = "Unlock Sesame before using Sync.";
 pub const UNLOCK_FOR_ACCOUNT_LINK: &str = "Unlock Sesame before changing the account connection.";
 pub const HISTORY_NOT_KEPT: &str = "This device was away too long to catch up. Turn Sync off here, remove this device from another one, and join again with a code.";
+pub const OLDER_KEY_HEAD: &str = "The newest synced version was saved with the old vault key. Sesame will catch up when a device with the new key syncs.";
 pub const SEAL_OVERHEAD_BYTES: u64 = 16;
 
 pub fn sync_size_of(vault: &UnlockedVault) -> Result<u64, String> {
@@ -295,6 +333,7 @@ pub fn present_proof(error: ProofError) -> String {
     match error.kind {
         ProofKind::Invalid => error.to_string(),
         ProofKind::HistoryNotKept => HISTORY_NOT_KEPT.to_string(),
+        ProofKind::OlderKey => OLDER_KEY_HEAD.to_string(),
         ProofKind::DeviceList | ProofKind::History => format!("sync_fork:{error}"),
     }
 }
@@ -313,11 +352,11 @@ pub fn unix_now() -> u64 {
         .map_or(0, |elapsed| elapsed.as_secs())
 }
 
-pub fn require_activated(refreshed: &Refreshed) -> Result<(), SyncFailure> {
+pub fn require_activated(refreshed: &Refreshed, local: &SyncState) -> Result<(), SyncFailure> {
     if refreshed.server.device_state != "approved" {
         return Err(SyncFailure::not_approved());
     }
-    if refreshed.server.activated_epoch != refreshed.server.vault_epoch {
+    if !local.holds_key_for(&refreshed.update.list) {
         return Err(SyncFailure::not_activated());
     }
     Ok(())
@@ -551,6 +590,17 @@ pub fn peer_history_outcome(
     }
 }
 
+pub fn headers_through_head(
+    served: impl IntoIterator<Item = Header>,
+    head: Option<&Header>,
+) -> Vec<Header> {
+    let head_revision = head.map_or(0, |head| head.revision);
+    served
+        .into_iter()
+        .filter(|header| header.revision <= head_revision)
+        .collect()
+}
+
 async fn history_for_peers(
     client: &SyncClient,
     update: &VerifiedUpdate,
@@ -564,12 +614,33 @@ async fn history_for_peers(
     let Ok(served) = client.headers(oldest.saturating_sub(1)).await else {
         return Ok(peer_history_outcome(None, update.head.as_ref()));
     };
-    let plain: Vec<Header> = served.into_iter().map(|item| item.header).collect();
+    let plain = headers_through_head(
+        served.into_iter().map(|item| item.header),
+        update.head.as_ref(),
+    );
     verify_header_chain(&update.list, None, &plain).map_err(SyncFailure::from_proof)?;
     Ok(peer_history_outcome(Some(plain), update.head.as_ref()))
 }
 
 pub async fn refresh(client: &SyncClient, state: &SyncState) -> Result<Refreshed, SyncFailure> {
+    refresh_using(client, state, verify_server_view).await
+}
+
+pub async fn refresh_history(
+    client: &SyncClient,
+    state: &SyncState,
+) -> Result<Refreshed, SyncFailure> {
+    refresh_using(client, state, crate::sync::engine::verify_server_history).await
+}
+
+type ViewCheck =
+    fn(&SyncState, &str, &ServerView<'_>) -> crate::sync::canonical::ProofResult<VerifiedUpdate>;
+
+async fn refresh_using(
+    client: &SyncClient,
+    state: &SyncState,
+    verify: ViewCheck,
+) -> Result<Refreshed, SyncFailure> {
     let peer_checkpoints = client.checkpoints().await.ok();
     let mut peer_checks_skipped = peer_checkpoints.is_none();
     let server = client.state().await?;
@@ -591,7 +662,7 @@ pub async fn refresh(client: &SyncClient, state: &SyncState) -> Result<Refreshed
     } else {
         client.headers(after).await?
     };
-    let update = verify_server_view(
+    let update = verify(
         state,
         client.instance_key(),
         &ServerView {
@@ -793,11 +864,10 @@ pub fn local_status_in_state(
 
 pub fn needs_new_key(
     device_state: &str,
-    activated_epoch: u64,
-    vault_epoch: u64,
+    holds_current_key: bool,
     pending_key_change: bool,
 ) -> bool {
-    device_state == "approved" && (activated_epoch < vault_epoch || pending_key_change)
+    device_state == "approved" && (!holds_current_key || pending_key_change)
 }
 
 pub fn device_is_removed(current_member: bool, server_state: &str) -> bool {
@@ -847,21 +917,33 @@ pub async fn sync_status_in_state(
     view.vault_epoch = server.vault_epoch;
     view.revision = server.current_revision;
     view.floor_confirmed_at = store.floor_confirmed_at();
-    let (list, state) = match refresh(client, &local).await {
+    let (list, state) = match refresh_history(client, &local).await {
         Ok(refreshed) => {
+            if refreshed.update.newest_is_under_an_older_key(&local) {
+                view.refresh_error = Some(OLDER_KEY_HEAD.to_string());
+            }
             view.confirmed_at = refreshed.confirmed_at;
             view.peer_checks_skipped = refreshed.peer_checks_skipped;
             view.invalid_checkpoints = refreshed.invalid_checkpoints;
             let mut next = local.clone();
             next.entries = refreshed.update.entries.clone();
             if next.entries != local.entries {
-                store.save_state(&next)?;
+                store.save_state_over(&local, &next)?;
             }
             (refreshed.update.list, next)
         }
         Err(SyncFailure::Fork(message)) => {
             let list = local.list().map_err(present_proof)?;
+            store.note_fork(&SyncFailure::Fork(message.clone()));
             view.alarm = Some(message);
+            (list, local.clone())
+        }
+        Err(SyncFailure::Stopped {
+            halt: crate::sync::coordinator::Halt::WaitingForNewKey,
+            message,
+        }) => {
+            let list = local.list().map_err(present_proof)?;
+            view.refresh_error = Some(message);
             (list, local.clone())
         }
         Err(other) => return Err(other.into()),
@@ -892,10 +974,12 @@ pub async fn sync_status_in_state(
     }
     view.needs_new_key = needs_new_key(
         &server.device_state,
-        server.activated_epoch,
-        server.vault_epoch,
+        state.holds_key_for(&list),
         store.pending_key_change(),
     );
+    if view.alarm.is_none() {
+        view.alarm = store.fork_alarm();
+    }
     Ok(view)
 }
 
@@ -1030,6 +1114,18 @@ pub fn require_master_password_in_state(
     confirm_master_password(session.as_ref().ok_or(locked)?, &proof)
 }
 
+pub const CHECK_AGAIN_LOCKED: &str = "Unlock Sesame before checking Sync again.";
+
+pub fn clear_fork_alarm_in_state(
+    state: &VaultState,
+    store: &SyncStore,
+    coordinator: &crate::sync::coordinator::Coordinator,
+    master_password: &str,
+) -> Result<(), String> {
+    require_master_password_in_state(state, master_password, CHECK_AGAIN_LOCKED)?;
+    coordinator.clear_fork_after(|| store.forget_fork_alarm())
+}
+
 pub fn forget_sync_in_state(
     state: &VaultState,
     store: &SyncStore,
@@ -1086,13 +1182,16 @@ pub async fn upgrade_device_key_in_state(
     store: &SyncStore,
     client: &SyncClient,
 ) -> Result<(), String> {
+    store.require_no_fork_alarm()?;
     store.require_no_pending_key_change()?;
     let identity = store.this_identity(state)?;
     let local = store
         .load_state()?
         .ok_or("Set up Sesame Sync on this device first.")?;
-    let refreshed = refresh(client, &local).await?;
-    require_activated(&refreshed)?;
+    let refreshed = refresh_history(client, &local)
+        .await
+        .inspect_err(|failure| store.note_fork(failure))?;
+    require_activated(&refreshed, &local)?;
     let list = &refreshed.update.list;
     let member = list
         .member(&identity.device_id)
@@ -1227,6 +1326,7 @@ pub fn coordinator_view(status: &crate::sync::coordinator::Status) -> SyncCoordi
             ("halted", "conflict", *server_revision)
         }
         Phase::Halted(Halt::NeedsNewKey) => ("halted", "needs_new_key", 0),
+        Phase::Halted(Halt::WaitingForNewKey) => ("halted", "waiting_for_new_key", 0),
         Phase::Halted(Halt::SyncOff { .. }) => ("halted", "sync_off", 0),
         Phase::Halted(Halt::AccountSuspended { .. }) => ("halted", "account_suspended", 0),
         Phase::Halted(Halt::StorageFull) => ("halted", "storage_full", 0),

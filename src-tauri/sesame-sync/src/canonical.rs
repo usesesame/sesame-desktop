@@ -92,6 +92,7 @@ pub enum ProofKind {
     DeviceList,
     History,
     HistoryNotKept,
+    OlderKey,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,6 +129,13 @@ impl ProofError {
             detail,
         }
     }
+
+    pub fn older_key(detail: &'static str) -> Self {
+        Self {
+            kind: ProofKind::OlderKey,
+            detail,
+        }
+    }
 }
 
 impl std::fmt::Display for ProofError {
@@ -137,6 +145,7 @@ impl std::fmt::Display for ProofError {
             ProofKind::DeviceList => "Your devices disagree about the device list",
             ProofKind::History => "Your devices disagree about history",
             ProofKind::HistoryNotKept => "Sesame could not check the history this device missed",
+            ProofKind::OlderKey => "The newest synced version was saved with an older vault key",
         };
         write!(formatter, "{lead}: {}.", self.detail)
     }

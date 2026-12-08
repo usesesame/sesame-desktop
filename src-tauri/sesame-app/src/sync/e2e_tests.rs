@@ -748,3 +748,195 @@ fn devices_with_the_older_key_replace_it_and_the_vault_key_rotates_through_the_r
     assert_eq!((state.vault_epoch, state.activated_epoch), (2, 2));
     run(laptop_client.reset(&laptop, 2)).expect("reset");
 }
+
+fn verified_view(
+    state: &SyncState,
+    client: &SyncClient,
+    instance: &str,
+) -> Result<super::engine::VerifiedUpdate, super::canonical::ProofError> {
+    checked_view(state, client, instance, verify_server_view)
+}
+
+fn history_view(
+    state: &SyncState,
+    client: &SyncClient,
+    instance: &str,
+) -> super::engine::VerifiedUpdate {
+    checked_view(
+        state,
+        client,
+        instance,
+        super::engine::verify_server_history,
+    )
+    .expect("the history verifies")
+}
+
+fn checked_view(
+    state: &SyncState,
+    client: &SyncClient,
+    instance: &str,
+    check: fn(
+        &SyncState,
+        &str,
+        &ServerView<'_>,
+    ) -> Result<super::engine::VerifiedUpdate, super::canonical::ProofError>,
+) -> Result<super::engine::VerifiedUpdate, super::canonical::ProofError> {
+    let served = run(client.state()).expect("state");
+    let known = state.entries.len() as u64;
+    let entries = run(client.device_list(known)).expect("entries");
+    let after = state.head.as_ref().map_or(0, |head| head.revision - 1);
+    let headers = run(client.headers(after)).expect("headers");
+    check(
+        state,
+        instance,
+        &ServerView {
+            entries_after: &entries,
+            headers: &headers,
+            latest_revision: served.current_revision,
+        },
+    )
+}
+
+#[test]
+#[ignore = "needs the Go server named by SESAME_SYNC_E2E_URL and SESAME_SYNC_E2E_KEY, with device tokens in SESAME_SYNC_E2E_TOKEN_A, SESAME_SYNC_E2E_TOKEN_B and SESAME_SYNC_E2E_TOKEN_C when it checks them"]
+fn two_devices_keep_syncing_through_a_removal_and_a_key_change_on_the_real_service() {
+    let url = std::env::var("SESAME_SYNC_E2E_URL").expect("url");
+    let instance = std::env::var("SESAME_SYNC_E2E_KEY").expect("key");
+    let laptop = DeviceIdentity::generate().expect("identity");
+    let phone = DeviceIdentity::generate().expect("identity");
+    let tablet = DeviceIdentity::generate().expect("identity");
+    let laptop_client = SyncClient::for_tests(&url, &device_token("A", "token-a"), &instance);
+    let phone_client = SyncClient::for_tests(&url, &device_token("B", "token-b"), &instance);
+    let tablet_client = SyncClient::for_tests(&url, &device_token("C", "token-c"), &instance);
+    let old_key = [9u8; 32];
+    let new_key = [4u8; 32];
+
+    let create = create_entry(
+        &laptop,
+        VAULT,
+        &seal_label(&old_key, VAULT, &laptop.device_id, "Laptop").expect("label"),
+    );
+    run(laptop_client.create_vault(&laptop, &create)).expect("create vault");
+    let mut list = DeviceList::verify(std::slice::from_ref(&create)).expect("list");
+    let plan = plan_header(&laptop.device_id, &list, None).expect("plan");
+    let first_ciphertext = vec![5u8; 128];
+    let first = build_header(&laptop, &plan, &[1u8; 24], &first_ciphertext);
+    run(laptop_client.upload(&laptop, &first, &first_ciphertext)).expect("upload");
+    let member = |identity, client| Member { identity, client };
+    for newcomer in [
+        member(&phone, &phone_client),
+        member(&tablet, &tablet_client),
+    ] {
+        list = admit(
+            &member(&laptop, &laptop_client),
+            &newcomer,
+            &list,
+            1,
+            &old_key,
+        );
+    }
+
+    let plan = plan_header(&tablet.device_id, &list, Some(&first)).expect("plan");
+    let second_ciphertext = vec![6u8; 128];
+    let second = build_header(&tablet, &plan, &[2u8; 24], &second_ciphertext);
+    run(tablet_client.upload(&tablet, &second, &second_ciphertext)).expect("tablet uploads");
+
+    let mut phone_state = SyncState::new(VAULT, &phone.device_id);
+    phone_state.entries = run(phone_client.device_list(0)).expect("entries");
+    phone_state.activated_epoch = 1;
+    phone_state.head = Some(first.clone());
+    let update = verified_view(&phone_state, &phone_client, &instance).expect("phone verifies");
+    assert_eq!(update.head.as_ref(), Some(&second));
+    let mut laptop_state = phone_state.clone();
+    laptop_state.device_id = laptop.device_id.clone();
+    laptop_state.head = Some(first.clone());
+
+    let removal = remove_entry(&laptop, &list, &tablet.device_id).expect("removal");
+    let sealed = super::keys::seal_for_recipient(
+        &new_key,
+        &phone.package_public_key(),
+        VAULT,
+        removal.epoch_after,
+    )
+    .expect("seal");
+    let package = laptop.sign_key_package(KeyPackageV3 {
+        vault_id: VAULT.to_string(),
+        sender_device_id: laptop.device_id.clone(),
+        recipient_device_id: phone.device_id.clone(),
+        vault_epoch: removal.epoch_after,
+        entry_digest: removal.digest(),
+        ciphertext: URL_SAFE_NO_PAD.encode(&sealed),
+        signature: String::new(),
+    });
+    run(laptop_client.remove(&laptop, &removal, std::slice::from_ref(&package)))
+        .expect("the laptop removes the tablet");
+    list.extend(&removal).expect("extend");
+    laptop_state.entries.push(removal.clone());
+    laptop_state.activated_epoch = removal.epoch_after;
+
+    let served = run(phone_client.state()).expect("state");
+    assert_eq!((served.vault_epoch, served.activated_epoch), (2, 1));
+    let update = verified_view(&phone_state, &phone_client, &instance)
+        .expect("the phone on the old key verifies the list");
+    assert_eq!(update.list.epoch(), 2);
+    assert!(!phone_state.holds_key_for(&update.list));
+    phone_state.entries = update.entries.clone();
+    let plan = plan_header(&phone.device_id, &update.list, Some(&second)).expect("plan");
+    let stale = build_header(&phone, &plan, &[3u8; 24], &[7u8; 128]);
+    assert!(matches!(
+        run(phone_client.upload(&phone, &stale, &[7u8; 128])),
+        Err(super::client::SyncError::NotActivated)
+    ));
+
+    let delivered = run(phone_client.key_package()).expect("key package");
+    let opened = phone
+        .open_key_package(
+            &URL_SAFE_NO_PAD
+                .decode(&delivered.ciphertext)
+                .expect("bytes"),
+            VAULT,
+            delivered.vault_epoch,
+        )
+        .expect("the phone opens the new key");
+    assert_eq!(opened, new_key);
+    run(phone_client.activate(&phone, &delivered.digest())).expect("activate");
+    phone_state.activated_epoch = delivered.vault_epoch;
+    assert!(phone_state.holds_key_for(&update.list));
+    let waiting = verified_view(&phone_state, &phone_client, &instance)
+        .expect_err("the newest version is from the removed tablet");
+    assert_eq!(waiting.kind, super::canonical::ProofKind::OlderKey);
+    let stuck = verified_view(&laptop_state, &laptop_client, &instance)
+        .expect_err("the laptop never applied the tablet's last version");
+    assert_eq!(stuck.kind, super::canonical::ProofKind::OlderKey);
+    let laptop_view = history_view(&laptop_state, &laptop_client, &instance);
+    assert!(laptop_view.only_devices_that_left_signed_after_the_head(&laptop_state));
+    let update = history_view(&phone_state, &phone_client, &instance);
+    assert!(update.only_devices_that_left_signed_after_the_head(&phone_state));
+    assert_eq!(update.head.as_ref(), Some(&second));
+
+    let plan = plan_header(&phone.device_id, &update.list, Some(&second)).expect("plan");
+    let third_ciphertext = vec![8u8; 128];
+    let third = build_header(&phone, &plan, &[4u8; 24], &third_ciphertext);
+    assert_eq!(third.vault_epoch, 2);
+    run(phone_client.upload(&phone, &third, &third_ciphertext))
+        .expect("the phone publishes over the tablet's version under the new key");
+    phone_state.entries = update.entries.clone();
+    phone_state.head = Some(third.clone());
+
+    let update = verified_view(&laptop_state, &laptop_client, &instance)
+        .expect("the laptop verifies the version published over the tablet's");
+    assert_eq!(update.head.as_ref(), Some(&third));
+    laptop_state.head = update.head.clone();
+    let plan = plan_header(&laptop.device_id, &list, Some(&third)).expect("plan");
+    let fourth_ciphertext = vec![9u8; 128];
+    let fourth = build_header(&laptop, &plan, &[5u8; 24], &fourth_ciphertext);
+    run(laptop_client.upload(&laptop, &fourth, &fourth_ciphertext))
+        .expect("the laptop uploads under the new key");
+
+    let update = verified_view(&phone_state, &phone_client, &instance)
+        .expect("the phone verifies the laptop's version");
+    assert_eq!(update.head.as_ref(), Some(&fourth));
+    let removed = run(tablet_client.state()).expect("state");
+    assert_ne!(removed.device_state, "approved");
+    run(laptop_client.reset(&laptop, 2)).expect("reset");
+}

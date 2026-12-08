@@ -514,6 +514,9 @@ async fn adopt_join_journal(
         },
     )
     .map_err(present_proof)?;
+    if update.list.epoch() > journal.epoch_after {
+        return Err(JOIN_OVERTAKEN.into());
+    }
     let head = update.head.clone().ok_or("The service sent no snapshot.")?;
     let snapshot = client.snapshot().await.map_err(present)?;
     if snapshot.header.digest() != head.digest() {

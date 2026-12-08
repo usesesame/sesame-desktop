@@ -12,7 +12,9 @@ use crate::application::tests::FakeEffects;
 use crate::network::test_server::{Recorded, Reply, TestServer};
 use crate::sync::client::SyncClient;
 use crate::sync::devicelist::{DeviceList, DeviceListEntry};
-use crate::sync::engine::{add_entry, build_header, create_entry, plan_header, NewDevice};
+use crate::sync::engine::{
+    add_entry, build_header, create_entry, plan_header, remove_entry, NewDevice,
+};
 use crate::sync::identity::DeviceIdentity;
 use crate::sync::pairing::ApproverIdentity;
 use crate::sync::rekey_journal::{Journal, Purpose};
@@ -36,6 +38,7 @@ struct Served {
     refuse_next_activation: bool,
     key_changed_elsewhere: bool,
     snapshot_fetches: usize,
+    later_entries: Vec<DeviceListEntry>,
 }
 
 struct JoinWorld {
@@ -50,6 +53,8 @@ struct JoinWorld {
     served: Arc<Mutex<Served>>,
     server: TestServer,
     instance: String,
+    approver: DeviceIdentity,
+    entries: Vec<DeviceListEntry>,
 }
 
 impl Drop for JoinWorld {
@@ -185,6 +190,7 @@ fn join_world() -> JoinWorld {
     let served_package_digest = package.digest();
     let snapshot_ciphertext = blob.ciphertext.clone();
     let handler_vault = vault_id.clone();
+    let world_entries = entries.clone();
     let server = TestServer::start(move |request: &Recorded| {
         let mut served = handler_served.lock().expect("served");
         match (request.method.as_str(), request.path.as_str()) {
@@ -230,7 +236,11 @@ fn join_world() -> JoinWorld {
                     .nth(1)
                     .and_then(|value| value.parse().ok())
                     .unwrap_or(0);
-                let tail: Vec<&DeviceListEntry> = entries.iter().skip(after).collect();
+                let tail: Vec<&DeviceListEntry> = entries
+                    .iter()
+                    .chain(served.later_entries.iter())
+                    .skip(after)
+                    .collect();
                 Reply::json(200, &json!({ "entries": tail }))
             }
             ("GET", path) if path.starts_with("/v1/sync/headers") => {
@@ -262,6 +272,8 @@ fn join_world() -> JoinWorld {
         served,
         server,
         instance: URL_SAFE_NO_PAD.encode(instance_key.verifying_key().as_bytes()),
+        approver,
+        entries: world_entries,
     }
 }
 
@@ -582,4 +594,33 @@ fn a_join_journal_left_after_the_join_finished_is_forgotten_and_blocks_nothing()
             .expect("sealed");
     }
     assert!(!world.store.pending_key_change());
+}
+
+#[test]
+fn a_join_whose_key_is_older_than_the_verified_list_adopts_nothing_whatever_the_server_says() {
+    let world = join_world();
+    world.served().refuse_next_activation = true;
+    assert!(world.join().is_err());
+    let list = DeviceList::verify(&world.entries).expect("list");
+    let removal = remove_entry(&world.approver, &list, &world.approver.device_id).expect("removal");
+    world.served().later_entries.push(removal);
+    let before = std::fs::read(world.joiner.path()).expect("vault bytes");
+
+    let joined = world.join();
+
+    assert_eq!(
+        joined.err().as_deref(),
+        Some(crate::application::sync_join::JOIN_OVERTAKEN)
+    );
+    assert_eq!(world.served().activations, 1);
+    assert_eq!(
+        std::fs::read(world.joiner.path()).expect("vault bytes"),
+        before
+    );
+    let pending = world
+        .store
+        .load_join_state()
+        .expect("state")
+        .expect("pending join");
+    assert_eq!(pending.activated_epoch, 0);
 }

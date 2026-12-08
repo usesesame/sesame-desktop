@@ -135,6 +135,28 @@ describe('the Sync preview controller', () => {
     expect(get(sync).error).toBe('')
   })
 
+  it('checks again only after the master password clears the stored alarm', async () => {
+    const fork = { ...idle, phase: 'halted', halt: 'fork' }
+    answer({ sync_upload_vault: new Error('sync_fork:Fictional disagreement.') })
+    const sync = createSyncController()
+    await sync.push()
+    answer({ sync_check_fork_again: new Error('That master password is not correct.'), sync_status: status({ alarm: 'Fictional disagreement.' }) })
+    expect(await sync.checkForkAgain('fictional wrong password')).toBe(false)
+    expect(get(sync).alarm).toBe('Fictional disagreement.')
+    expect(core.invoke).not.toHaveBeenCalledWith('sync_now', { recheck: true })
+
+    answer({ sync_check_fork_again: null, sync_now: fork, sync_status: status({ alarm: 'Fictional disagreement.' }), sync_coordinator_status: fork })
+    expect(await sync.checkForkAgain('fictional master password')).toBe(true)
+    expect(core.invoke).toHaveBeenCalledWith('sync_check_fork_again', { masterPassword: 'fictional master password' })
+    expect(core.invoke).toHaveBeenCalledWith('sync_now', { recheck: true })
+    expect(get(sync).alarm).toBe('Fictional disagreement.')
+
+    answer({ sync_check_fork_again: null, sync_now: idle, sync_status: status(), sync_coordinator_status: idle })
+    await sync.checkForkAgain('fictional master password')
+    expect(get(sync).alarm).toBe('')
+    expect(get(sync).coordinator.phase).toBe('idle')
+  })
+
   it('opens the conflict screen when an upload loses', async () => {
     answer({ sync_upload_vault: new Error('sync_conflict:7'), sync_conflict_details: { thisDevice: { deviceLabel: 'This device', revision: 5, changedAt: '', entryCount: 2 }, otherDevice: { deviceLabel: 'Laptop', revision: 7, changedAt: '', entryCount: 3 } } })
     const sync = createSyncController()
@@ -225,8 +247,41 @@ describe('the Sync preview controller', () => {
     const sync = createSyncController()
     await sync.join('K7Q2MHX9PD', 'Phone', 'fictional password')
     expect(get(sync).removalRecoveryKit).toBe('FICTIONAL-KIT')
-    sync.dismissRecoveryKit()
+    await sync.dismissRecoveryKit()
     expect(get(sync).removalRecoveryKit).toBe('')
+    expect(core.invoke).not.toHaveBeenCalledWith('sync_confirm_new_kit', expect.anything())
+  })
+
+  it('confirms the kit it showed and keeps it on screen until the confirmation is saved', async () => {
+    answer({ sync_take_new_key: { recoveryKit: 'FICTIONAL-KIT', kitGeneration: 3 }, sync_confirm_new_kit: new Error('Fictional IPC failure'), sync_status: status(), sync_coordinator_status: idle })
+    const sync = createSyncController()
+    await sync.takeNewKey('fictional password')
+    expect(get(sync).removalRecoveryKit).toBe('FICTIONAL-KIT')
+    await sync.dismissRecoveryKit()
+    expect(core.invoke).toHaveBeenCalledWith('sync_confirm_new_kit', { generation: 3 })
+    expect(get(sync).removalRecoveryKit).toBe('FICTIONAL-KIT')
+    expect(get(sync).kitConfirmError).toBe('Sesame could not save that. Try again.')
+    answer({ sync_confirm_new_kit: null, sync_status: status(), sync_coordinator_status: idle })
+    await sync.dismissRecoveryKit()
+    expect(get(sync).removalRecoveryKit).toBe('')
+    expect(get(sync).kitConfirmError).toBe('')
+  })
+
+  it('leaves a newer kit on screen when an older confirmation answers after it appears', async () => {
+    let answerConfirm: () => void = () => undefined
+    const confirming = new Promise<null>((resolve) => {
+      answerConfirm = () => resolve(null)
+    })
+    answer({ sync_take_new_key: { recoveryKit: 'FICTIONAL-KIT-ONE', kitGeneration: 1 }, sync_confirm_new_kit: () => confirming, sync_status: status(), sync_coordinator_status: idle })
+    const sync = createSyncController()
+    await sync.takeNewKey('fictional password')
+    const dismissing = sync.dismissRecoveryKit()
+    answer({ sync_take_new_key: { recoveryKit: 'FICTIONAL-KIT-TWO', kitGeneration: 2 }, sync_confirm_new_kit: () => confirming, sync_status: status(), sync_coordinator_status: idle })
+    await sync.takeNewKey('fictional password')
+    answerConfirm()
+    await dismissing
+    expect(get(sync).removalRecoveryKit).toBe('FICTIONAL-KIT-TWO')
+    expect(get(sync).kitGeneration).toBe(2)
   })
 })
 

@@ -25,7 +25,7 @@ use crate::network::test_server::{Recorded, Reply, TestServer};
 use crate::sync::client::{PairingRecord, SyncClient};
 use crate::sync::devicelist::DeviceList;
 use crate::sync::engine::{
-    add_entry, build_header, create_entry, plan_header, seal_label, NewDevice,
+    add_entry, build_header, create_entry, plan_header, remove_entry, seal_label, NewDevice,
 };
 use crate::sync::header::Header;
 use crate::sync::identity::{DeviceIdentity, IdentityFiles};
@@ -1425,6 +1425,29 @@ fn a_code_shown_before_a_lock_cannot_approve_after_the_next_unlock() {
 }
 
 #[test]
+fn a_fork_recorded_while_the_dialog_is_open_stops_the_key_from_being_delivered() {
+    let _pairing = pairing_state_guard();
+    let approver = Approver::new();
+    let NewcomerServer { server, newcomer } = newcomer_server(&approver, "Fictional tablet");
+    let store = approver.store();
+
+    let result = approve_with(&approver, &server, |_| {
+        store.note_fork(&crate::sync::failure::SyncFailure::Fork(
+            "Fictional disagreement about revision 2".into(),
+        ));
+        std::future::ready(true)
+    });
+
+    assert_eq!(
+        refusal(result),
+        "sync_fork:Fictional disagreement about revision 2"
+    );
+    assert!(!delivered_a_key(&server));
+    assert!(cancelled_on_the_service(&server, &newcomer));
+    assert_eq!(paired_entries(&approver.vault), 0);
+}
+
+#[test]
 fn a_declined_dialog_seals_nothing_and_cancels_the_pairing() {
     let _pairing = pairing_state_guard();
     let approver = Approver::new();
@@ -1717,4 +1740,83 @@ fn joining_while_a_payment_is_due_names_the_payment_and_not_downloads() {
     assert_eq!(error, sesame_sync::wire::PAYMENT_DUE_JOIN);
     assert!(!error.contains("download"));
     assert!(error.contains("Sync plan page"));
+}
+
+#[test]
+fn a_device_on_the_old_key_approves_nothing_when_the_server_says_it_holds_the_current_key() {
+    let _pairing = pairing_state_guard();
+    let mut approver = Approver::new();
+    let removed = DeviceIdentity::generate().expect("removed device");
+    let mut list = DeviceList::verify(&approver.state.entries).expect("list");
+    let added = add_entry(
+        &approver.identity,
+        &list,
+        &NewDevice {
+            device_id: &removed.device_id,
+            signing_key: &URL_SAFE_NO_PAD.encode(removed.signing_public_key()),
+            package_key: &URL_SAFE_NO_PAD.encode(removed.package_public_key()),
+        },
+        &seal_label(
+            &[9u8; 32],
+            &approver.state.vault_id,
+            &removed.device_id,
+            "Fictional tablet",
+        )
+        .expect("label"),
+        0,
+    )
+    .expect("add");
+    list.extend(&added).expect("extend");
+    let removal = remove_entry(&approver.identity, &list, &removed.device_id).expect("removal");
+    approver.state.entries.extend([added, removal]);
+    approver.state.activated_epoch = 1;
+    approver
+        .store()
+        .save_state(&approver.state)
+        .expect("saved state");
+    let NewcomerServer { server, .. } = newcomer_server(&approver, "Fictional phone");
+
+    let refused = refusal(approve_with(&approver, &server, |_| {
+        std::future::ready(true)
+    }));
+
+    assert_eq!(
+        refused,
+        "This device must take the current vault key before it can add another device."
+    );
+    assert!(!delivered_a_key(&server));
+    assert_eq!(paired_entries(&approver.vault), 0);
+}
+
+#[test]
+fn an_approval_is_refused_before_any_request_while_the_fork_alarm_stands() {
+    let _pairing = pairing_state_guard();
+    let approver = Approver::new();
+    let store = approver.store();
+    store.note_fork(&crate::sync::failure::SyncFailure::Fork(
+        "Fictional disagreement about revision 2".into(),
+    ));
+    let server = approver.server(Vec::new());
+    let client = approver.client(&server);
+    reset_cancellation();
+
+    assert_eq!(
+        refusal(block_on(approve_in_state(
+            &approver.vault.state,
+            &store,
+            &client,
+            &approver.identity,
+            ApproveRequest {
+                code: "ABCDEFGHJK",
+                session: approver.session(),
+                attempt: current_attempt(),
+                started: Instant::now(),
+                allow_classical: false,
+            },
+            no_wait,
+            approve_without_asking,
+        ))),
+        "sync_fork:Fictional disagreement about revision 2"
+    );
+    assert!(server.requests().is_empty());
 }
