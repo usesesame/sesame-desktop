@@ -50,6 +50,9 @@ pub async fn upload_on_in_state(
     client: &SyncClient,
     refreshed: Refreshed,
 ) -> Result<SyncTransferResult, SyncFailure> {
+    if !base.holds_key_for(&refreshed.update.list) {
+        return Err(SyncFailure::not_activated());
+    }
     let identity = store
         .this_identity(state)
         .map_err(SyncFailure::from_device_keys)?;
@@ -190,7 +193,7 @@ pub async fn upload_vault_in_state(
         .map_err(SyncFailure::local)?;
     let local = reconcile_pending_upload_in_state(store, client, local).await?;
     let refreshed = refresh(client, &local).await?;
-    require_activated(&refreshed)?;
+    require_activated(&refreshed, &local)?;
     match crate::sync::state::decide_upload(
         local.head_revision(),
         refreshed.server.current_revision,
@@ -305,7 +308,7 @@ pub async fn download_vault_in_state(
         .ok_or("Set up Sesame Sync on this device first.")
         .map_err(SyncFailure::local)?;
     let remote = fetch_remote(client, &local).await?;
-    require_activated(&remote.refreshed)?;
+    require_activated(&remote.refreshed, &local)?;
     let current_revision = local.head_revision();
     if remote.header.revision <= current_revision && local.head.is_some() {
         persist(store, local, remote.refreshed.update.entries).map_err(SyncFailure::local)?;
@@ -372,7 +375,7 @@ pub async fn take_new_key_in_state(
     }
     let list = &refreshed.update.list;
     let epoch = list.epoch();
-    match reconcile_key_change(state, store, list, refreshed.server.activated_epoch)? {
+    match reconcile_key_change(state, store, list, local.activated_epoch)? {
         KeyChange::Adopt(mut journal) => {
             if journal.purpose == Purpose::Adoption
                 && refreshed.server.activated_epoch < journal.epoch_after
@@ -396,7 +399,7 @@ pub async fn take_new_key_in_state(
         KeyChange::NotDone => return Err(KEY_CHANGE_NOT_DONE.into()),
         KeyChange::Proceed => {}
     }
-    if refreshed.server.activated_epoch >= epoch {
+    if local.activated_epoch >= epoch {
         return Err("This device already has the current vault key.".into());
     }
     let package = client.key_package().await.map_err(present)?;
@@ -709,7 +712,7 @@ pub async fn rekey_without_in_state(
         .load_state()?
         .ok_or("Set up Sesame Sync on this device first.")?;
     let refreshed = refresh(client, &local).await?;
-    require_activated(&refreshed)?;
+    require_activated(&refreshed, &local)?;
     let list = &refreshed.update.list;
     if let Some(subject) = subject {
         if list
@@ -1021,7 +1024,7 @@ pub async fn resolve_conflict_in_state(
         .load_state()?
         .ok_or("Set up Sesame Sync on this device first.")?;
     let remote = fetch_remote(client, &local).await?;
-    require_activated(&remote.refreshed)?;
+    require_activated(&remote.refreshed, &local)?;
     let data_dir = store.backup_dir();
 
     let (
@@ -1180,6 +1183,7 @@ pub async fn record_checkpoint_if_due_in_state(
 ) {
     if refreshed.server.device_state != "approved"
         || refreshed.server.activated_epoch != refreshed.server.vault_epoch
+        || !local.holds_key_for(&refreshed.update.list)
         || store.require_no_pending_key_change().is_err()
     {
         return;
@@ -1301,6 +1305,9 @@ pub(crate) async fn leave_evidence_after_fork_in_state(
     let Ok(list) = verified.list() else {
         return;
     };
+    if !verified.holds_key_for(&list) || server.vault_epoch != list.epoch() {
+        return;
+    }
     let Ok(identity) = store.this_identity(state) else {
         return;
     };

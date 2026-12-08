@@ -188,6 +188,15 @@ pub fn verify_server_view(
             "the service named a revision and sent no header for it",
         ));
     }
+    if head != state.head
+        && head
+            .as_ref()
+            .is_some_and(|newest| newest.vault_epoch < state.activated_epoch)
+    {
+        return Err(ProofError::older_key(
+            "this device holds a newer key, so it waits for a version saved with it",
+        ));
+    }
 
     Ok(VerifiedUpdate {
         entries,

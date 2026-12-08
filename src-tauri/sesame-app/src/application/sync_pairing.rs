@@ -323,9 +323,7 @@ where
         .ok_or("Set up Sesame Sync on this device first.")?;
 
     let refreshed = refresh(client, &local).await?;
-    if refreshed.server.device_state != "approved"
-        || refreshed.server.activated_epoch != refreshed.server.vault_epoch
-    {
+    if refreshed.server.device_state != "approved" || !local.holds_key_for(&refreshed.update.list) {
         return Err(
             "This device must take the current vault key before it can add another device.".into(),
         );

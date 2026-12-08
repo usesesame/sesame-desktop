@@ -1936,8 +1936,12 @@ mod adoption_and_publish_tests {
         tokens: HashMap<String, String>,
         activated: HashMap<String, u64>,
         drop_activation_answer: bool,
+        drop_rekey_unapplied: bool,
         fail_next_upload: bool,
         refuse_checkpoints: bool,
+        refuse_activation: bool,
+        reported_activated: Option<u64>,
+        reported_epoch: Option<u64>,
         instance: SigningKey,
     }
 
@@ -1955,8 +1959,12 @@ mod adoption_and_publish_tests {
                 tokens: HashMap::new(),
                 activated: HashMap::new(),
                 drop_activation_answer: false,
+                drop_rekey_unapplied: false,
                 fail_next_upload: false,
                 refuse_checkpoints: false,
+                refuse_activation: false,
+                reported_activated: None,
+                reported_epoch: None,
                 instance: SigningKey::from_bytes(&[7u8; 32]),
             }
         }
@@ -2014,10 +2022,10 @@ mod adoption_and_publish_tests {
                     200,
                     &json!({
                         "vaultId": world.vault_id,
-                        "vaultEpoch": world.epoch,
+                        "vaultEpoch": world.reported_epoch.unwrap_or(world.epoch),
                         "currentRevision": world.revision,
                         "deviceState": world.device_state,
-                        "activatedEpoch": activated,
+                        "activatedEpoch": world.reported_activated.unwrap_or(activated),
                     }),
                 ),
                 ("GET", path) if path.starts_with("/v1/sync/device-list") => {
@@ -2048,6 +2056,9 @@ mod adoption_and_publish_tests {
                         .expect("key package for this device");
                     Reply::json(200, &json!({ "package": package }))
                 }
+                ("POST", "/v1/sync/activate") if world.refuse_activation => {
+                    Reply::json(503, &json!({"error":{"code":"sync_unavailable"}}))
+                }
                 ("POST", "/v1/sync/activate") => {
                     let epoch = world.epoch;
                     world.activated.insert(device, epoch);
@@ -2057,7 +2068,12 @@ mod adoption_and_publish_tests {
                         Reply::json(200, &json!({}))
                     }
                 }
-                ("POST", "/v1/sync/devices/rotate") => {
+                ("POST", "/v1/sync/devices/rotate" | "/v1/sync/devices/remove")
+                    if world.drop_rekey_unapplied =>
+                {
+                    Reply::disconnect()
+                }
+                ("POST", "/v1/sync/devices/rotate" | "/v1/sync/devices/remove") => {
                     let body: Value = serde_json::from_slice(&request.body).expect("rotate body");
                     let entry: DeviceListEntry =
                         serde_json::from_value(body["entry"].clone()).expect("rotation");
@@ -3018,6 +3034,10 @@ mod adoption_and_publish_tests {
     }
 
     fn two_synced_devices() -> TwoDevices {
+        synced_devices_with(&[])
+    }
+
+    fn synced_devices_with(others: &[&DeviceIdentity]) -> TwoDevices {
         use crate::sync::coordinator::Outcome;
 
         let laptop = TestVault::with_login("fictional-login", "https://northwind.example");
@@ -3054,7 +3074,11 @@ mod adoption_and_publish_tests {
         desktop_identity
             .save(&desktop_store.identity_path())
             .expect("saved identity");
-        let entries = labels(&vault_id, &[&laptop_identity, &desktop_identity]);
+        let members: Vec<&DeviceIdentity> = [&laptop_identity, &desktop_identity]
+            .into_iter()
+            .chain(others.iter().copied())
+            .collect();
+        let entries = labels(&vault_id, &members);
         let mut laptop_state = SyncState::new(&vault_id, &laptop_identity.device_id);
         laptop_state.entries = entries.clone();
         laptop_state.activated_epoch = 1;
@@ -4205,6 +4229,7 @@ mod adoption_and_publish_tests {
     }
 
     include!("sync_format_upgrade_tests.rs");
+    include!("sync_epoch_tests.rs");
 }
 
 #[cfg(test)]

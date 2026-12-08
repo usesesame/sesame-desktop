@@ -152,10 +152,10 @@ fn a_pending_join_is_accepted_for_joining_but_never_for_syncing() {
 
 #[test]
 fn the_removed_and_needs_new_key_rules_match_the_reported_device_state() {
-    assert!(!needs_new_key("approved", 2, 2, false));
-    assert!(needs_new_key("approved", 1, 2, false));
-    assert!(needs_new_key("approved", 2, 2, true));
-    assert!(!needs_new_key("removed", 1, 2, true));
+    assert!(!needs_new_key("approved", true, false));
+    assert!(needs_new_key("approved", false, false));
+    assert!(needs_new_key("approved", true, true));
+    assert!(!needs_new_key("removed", false, true));
 
     assert!(device_is_removed(false, "approved"));
     assert!(device_is_removed(true, "removed"));

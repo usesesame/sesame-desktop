@@ -13,6 +13,7 @@ pub enum Halt {
     SetUpAgain,
     Conflict { server_revision: i64 },
     NeedsNewKey,
+    WaitingForNewKey,
     Locked,
     TooLarge { vault_bytes: u64, limit_bytes: u64 },
     LinkEnded,
@@ -43,6 +44,7 @@ impl Halt {
                 | Self::NewerVault
                 | Self::ServerOutdated { .. }
                 | Self::NotLinked
+                | Self::WaitingForNewKey
         )
     }
 }
@@ -743,5 +745,21 @@ mod tests {
         assert!(coordinator.begin());
         coordinator.finish(Outcome::AlreadyCurrent);
         assert_eq!(coordinator.status().trouble, None);
+    }
+
+    #[test]
+    fn waiting_for_a_version_under_the_new_key_is_rechecked_and_never_gives_up() {
+        let coordinator = Coordinator::new();
+        for _ in 0..MAX_ATTEMPTS + 1 {
+            assert!(coordinator.begin());
+            coordinator.finish(Outcome::Halt(Halt::WaitingForNewKey));
+            assert_eq!(
+                coordinator.status().phase,
+                Phase::Halted(Halt::WaitingForNewKey)
+            );
+            assert_eq!(coordinator.status().consecutive_failures, 0);
+            coordinator.recheck_stop();
+        }
+        assert_eq!(coordinator.status().phase, Phase::Idle);
     }
 }

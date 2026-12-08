@@ -174,6 +174,7 @@ const RECHECKABLE_HALTS = new Set([
   'newer_vault',
   'server_outdated',
   'not_linked',
+  'waiting_for_new_key',
 ])
 
 export function isRecheckableHalt(halt: string): boolean {
@@ -337,6 +338,7 @@ const STOP_LABELS: Record<string, string> = {
   server_key_changed: 'Server key changed',
   server_outdated: 'Sync server needs an update',
   not_linked: 'Desktop is not linked',
+  waiting_for_new_key: 'Waiting for the new key',
 }
 
 export interface SyncChromeStatus {

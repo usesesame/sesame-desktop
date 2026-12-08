@@ -86,6 +86,10 @@ impl SyncFailure {
                 Halt::HistoryNotKept,
                 crate::application::sync::HISTORY_NOT_KEPT,
             ),
+            ProofKind::OlderKey => Self::stopped(
+                Halt::WaitingForNewKey,
+                crate::application::sync::OLDER_KEY_HEAD,
+            ),
             ProofKind::DeviceList | ProofKind::History => Self::Fork(error.to_string()),
         }
     }
@@ -309,6 +313,7 @@ pub fn halt_reason(halt: &Halt) -> Option<String> {
         Halt::ServerOutdated { hosted: false } => SERVER_OUTDATED_CUSTOM.to_string(),
         Halt::NotLinked => crate::network::account_service::NOT_LINKED.to_string(),
         Halt::PaymentDue => sesame_sync::wire::PAYMENT_DUE.to_string(),
+        Halt::WaitingForNewKey => crate::application::sync::OLDER_KEY_HEAD.to_string(),
         Halt::Revoked
         | Halt::NotEntitled
         | Halt::Incompatible

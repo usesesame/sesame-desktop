@@ -1033,3 +1033,98 @@ fn rfc3339(unix_seconds: i64) -> String {
         .format(&time::format_description::well_known::Rfc3339)
         .expect("time")
 }
+
+fn header_at(
+    list: &DeviceList,
+    signer: &DeviceIdentity,
+    previous: Option<&Header>,
+    seed: u8,
+) -> Header {
+    let plan = plan_header(&signer.device_id, list, previous).expect("plan");
+    build_header(signer, &plan, &[seed; 24], &[seed; 64])
+}
+
+fn remove_the_desktop(world: &mut World) -> DeviceList {
+    let before_removal = world.list.clone();
+    let removal =
+        remove_entry(&world.laptop, &world.list, &world.desktop.device_id).expect("remove");
+    world.list.extend(&removal).expect("extend");
+    world.entries.push(removal);
+    before_removal
+}
+
+#[test]
+fn a_header_the_removed_device_signs_at_an_index_before_its_removal_is_never_taken_on_the_new_key()
+{
+    let mut world = world();
+    let head = header_by(&world, &world.laptop, None, 1);
+    let before_removal = remove_the_desktop(&mut world);
+    let forged = header_at(&before_removal, &world.desktop, Some(&head), 2);
+    assert_eq!(forged.device_list_index, 2);
+    assert_eq!(forged.vault_epoch, 1);
+    let headers = vec![served(&world, &head), served(&world, &forged)];
+    let mut state = state_for(&world, &world.laptop);
+    state.head = Some(head.clone());
+    state.activated_epoch = 2;
+
+    let refused = verify_server_view(&state, &instance_key(&world), &view(&headers, 2))
+        .expect_err("a device on the new key does not take it");
+
+    assert_eq!(refused.kind, ProofKind::OlderKey);
+    state.activated_epoch = 1;
+    let shown = verify_server_view(&state, &instance_key(&world), &view(&headers, 2))
+        .expect("a survivor still on the old key cannot tell it apart and must take the key first");
+    assert_eq!(shown.head, Some(forged));
+    assert_eq!(shown.list.epoch(), 2);
+}
+
+#[test]
+fn a_header_written_before_a_removal_still_verifies_when_a_header_under_the_new_key_follows() {
+    let mut world = world();
+    let head = header_by(&world, &world.laptop, None, 1);
+    let written_before = header_by(&world, &world.desktop, Some(&head), 2);
+    let before_removal = remove_the_desktop(&mut world);
+    assert_eq!(before_removal.head(), 2);
+    let after = header_by(&world, &world.laptop, Some(&written_before), 3);
+    assert_eq!(after.vault_epoch, 2);
+    let mut state = state_for(&world, &world.laptop);
+    state.head = Some(head.clone());
+    state.activated_epoch = 2;
+
+    let followed = vec![
+        served(&world, &head),
+        served(&world, &written_before),
+        served(&world, &after),
+    ];
+    let update = verify_server_view(&state, &instance_key(&world), &view(&followed, 3))
+        .expect("the older header in the middle verifies");
+    assert_eq!(update.head, Some(after));
+
+    let newest_only = vec![served(&world, &head), served(&world, &written_before)];
+    let waiting = verify_server_view(&state, &instance_key(&world), &view(&newest_only, 2))
+        .expect_err("the newest is under the old key");
+    assert_eq!(waiting.kind, ProofKind::OlderKey);
+
+    state.head = Some(written_before.clone());
+    let own = vec![served(&world, &written_before)];
+    let current = verify_server_view(&state, &instance_key(&world), &view(&own, 2))
+        .expect("its own head under the old key is not a new header");
+    assert_eq!(current.head, Some(written_before));
+}
+
+#[test]
+fn a_device_with_no_head_takes_no_newest_header_under_an_older_key() {
+    let mut world = world();
+    let before = header_by(&world, &world.laptop, None, 1);
+    remove_the_desktop(&mut world);
+    let headers = vec![served(&world, &before)];
+    let mut state = state_for(&world, &world.laptop);
+    state.activated_epoch = 2;
+
+    let refused = verify_server_view(&state, &instance_key(&world), &view(&headers, 1))
+        .expect_err("the only header is under the old key");
+
+    assert_eq!(refused.kind, ProofKind::OlderKey);
+    state.activated_epoch = 0;
+    assert!(verify_server_view(&state, &instance_key(&world), &view(&headers, 1)).is_ok());
+}

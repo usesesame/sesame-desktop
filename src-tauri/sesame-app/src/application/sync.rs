@@ -268,6 +268,7 @@ impl SyncStore {
 pub const UNLOCK_FOR_SYNC: &str = "Unlock Sesame before using Sync.";
 pub const UNLOCK_FOR_ACCOUNT_LINK: &str = "Unlock Sesame before changing the account connection.";
 pub const HISTORY_NOT_KEPT: &str = "This device was away too long to catch up. Turn Sync off here, remove this device from another one, and join again with a code.";
+pub const OLDER_KEY_HEAD: &str = "The newest synced version was saved with the old vault key. Sesame will catch up when a device with the new key syncs.";
 pub const SEAL_OVERHEAD_BYTES: u64 = 16;
 
 pub fn sync_size_of(vault: &UnlockedVault) -> Result<u64, String> {
@@ -295,6 +296,7 @@ pub fn present_proof(error: ProofError) -> String {
     match error.kind {
         ProofKind::Invalid => error.to_string(),
         ProofKind::HistoryNotKept => HISTORY_NOT_KEPT.to_string(),
+        ProofKind::OlderKey => OLDER_KEY_HEAD.to_string(),
         ProofKind::DeviceList | ProofKind::History => format!("sync_fork:{error}"),
     }
 }
@@ -313,11 +315,11 @@ pub fn unix_now() -> u64 {
         .map_or(0, |elapsed| elapsed.as_secs())
 }
 
-pub fn require_activated(refreshed: &Refreshed) -> Result<(), SyncFailure> {
+pub fn require_activated(refreshed: &Refreshed, local: &SyncState) -> Result<(), SyncFailure> {
     if refreshed.server.device_state != "approved" {
         return Err(SyncFailure::not_approved());
     }
-    if refreshed.server.activated_epoch != refreshed.server.vault_epoch {
+    if !local.holds_key_for(&refreshed.update.list) {
         return Err(SyncFailure::not_activated());
     }
     Ok(())
@@ -793,11 +795,10 @@ pub fn local_status_in_state(
 
 pub fn needs_new_key(
     device_state: &str,
-    activated_epoch: u64,
-    vault_epoch: u64,
+    holds_current_key: bool,
     pending_key_change: bool,
 ) -> bool {
-    device_state == "approved" && (activated_epoch < vault_epoch || pending_key_change)
+    device_state == "approved" && (!holds_current_key || pending_key_change)
 }
 
 pub fn device_is_removed(current_member: bool, server_state: &str) -> bool {
@@ -864,6 +865,14 @@ pub async fn sync_status_in_state(
             view.alarm = Some(message);
             (list, local.clone())
         }
+        Err(SyncFailure::Stopped {
+            halt: crate::sync::coordinator::Halt::WaitingForNewKey,
+            message,
+        }) => {
+            let list = local.list().map_err(present_proof)?;
+            view.refresh_error = Some(message);
+            (list, local.clone())
+        }
         Err(other) => return Err(other.into()),
     };
     let remembered = state.remembered_names();
@@ -892,8 +901,7 @@ pub async fn sync_status_in_state(
     }
     view.needs_new_key = needs_new_key(
         &server.device_state,
-        server.activated_epoch,
-        server.vault_epoch,
+        state.holds_key_for(&list),
         store.pending_key_change(),
     );
     Ok(view)
@@ -1092,7 +1100,7 @@ pub async fn upgrade_device_key_in_state(
         .load_state()?
         .ok_or("Set up Sesame Sync on this device first.")?;
     let refreshed = refresh(client, &local).await?;
-    require_activated(&refreshed)?;
+    require_activated(&refreshed, &local)?;
     let list = &refreshed.update.list;
     let member = list
         .member(&identity.device_id)
@@ -1227,6 +1235,7 @@ pub fn coordinator_view(status: &crate::sync::coordinator::Status) -> SyncCoordi
             ("halted", "conflict", *server_revision)
         }
         Phase::Halted(Halt::NeedsNewKey) => ("halted", "needs_new_key", 0),
+        Phase::Halted(Halt::WaitingForNewKey) => ("halted", "waiting_for_new_key", 0),
         Phase::Halted(Halt::SyncOff { .. }) => ("halted", "sync_off", 0),
         Phase::Halted(Halt::AccountSuspended { .. }) => ("halted", "account_suspended", 0),
         Phase::Halted(Halt::StorageFull) => ("halted", "storage_full", 0),
