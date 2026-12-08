@@ -1206,6 +1206,71 @@ fn a_redacted_view_names_the_secrets_and_carries_none() {
 }
 
 #[test]
+fn the_list_search_and_preview_views_carry_no_covered_secret() {
+    let vault = record_view_vault();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs();
+    vault.seed(|payload| {
+        let login = &mut payload.entries[0];
+        login.password = format!("{CANARY}-login");
+        login.totp = Some(format!("{CANARY}-totp"));
+        login.backup_codes = vec![format!("{CANARY}-backup")];
+        login.custom_fields = vec![crate::vault::CustomFieldEntry {
+            label: "Hidden".to_string(),
+            value: format!("{CANARY}-custom"),
+            kind: "secret".to_string(),
+        }];
+        let mut twin = login.clone();
+        twin.id = "fictional-twin".to_string();
+        payload.entries.push(twin.clone());
+        twin.id = "fictional-trashed".to_string();
+        payload.trash.push(crate::vault::TrashedItem {
+            item: TaggedItem::Login(twin.clone()),
+            deleted_at: now,
+        });
+        payload.history.push(crate::vault::HistoryEntry {
+            id: "fictional-version".to_string(),
+            item: TaggedItem::Login(twin),
+            captured_at: now,
+            operation: Default::default(),
+        });
+    });
+    let state = &vault.state;
+    let views = [
+        serde_json::to_string(&vault_snapshot_in_state(state).expect("snapshot")),
+        serde_json::to_string(&login_card_in_state(state, "fictional-login").expect("card")),
+        serde_json::to_string(&login_summary_in_state(state, "fictional-login").expect("summary")),
+        serde_json::to_string(
+            &super::logins::duplicate_groups_in_state(state).expect("duplicate groups"),
+        ),
+        serde_json::to_string(
+            &super::history::preview_trashed_item_in_state(state, "fictional-trashed")
+                .expect("trash preview"),
+        ),
+        serde_json::to_string(
+            &super::history::preview_history_version_in_state(state, "fictional-version")
+                .expect("history preview"),
+        ),
+        serde_json::to_string(
+            &super::quick_access::search_quick_access_items_in_state(state, "Northwind")
+                .expect("quick access search"),
+        ),
+    ];
+    for view in views {
+        let json = view.expect("serialized view");
+        assert!(
+            !json.contains(CANARY),
+            "a view carries a covered secret: {json}"
+        );
+    }
+    assert!(search_items_in_state(state, CANARY)
+        .expect("search")
+        .is_empty());
+}
+
+#[test]
 fn the_snapshot_and_login_views_need_an_unlocked_vault() {
     let state = VaultState::default();
 

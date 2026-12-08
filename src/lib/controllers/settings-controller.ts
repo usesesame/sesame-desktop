@@ -745,7 +745,7 @@ export function createSettingsController({ stores, feedback, modal, presence, on
         try {
           await setRequirePasswordForSecrets(true)
           state.patch({ requirePasswordForSecrets: true, requirePasswordForSecretsKnown: true })
-          feedback.showNotice('Extra password check enabled', 'Sesame requires a fresh master password check before showing, copying, or auto-typing saved secrets.')
+          feedback.showNotice('Extra password check enabled', 'Showing, copying or auto-typing a password or hidden field now needs your master password from the last two minutes.')
         } catch (error) {
           feedback.setError(error)
         } finally {
@@ -760,7 +760,7 @@ export function createSettingsController({ stores, feedback, modal, presence, on
         try {
           await setRequirePasswordForSecrets(false, masterPassword)
           state.patch({ requirePasswordForSecrets: false, requirePasswordForSecretsKnown: true })
-          feedback.showNotice('Extra password check turned off', 'Unlocked items can be shown or copied until the vault locks.')
+          feedback.showNotice('Extra password check turned off', 'Sesame asks again after many reads in a short time.')
         } finally {
           state.patch({ requirePasswordForSecretsWorking: false })
         }

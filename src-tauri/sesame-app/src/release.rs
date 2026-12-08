@@ -354,7 +354,6 @@ impl ReleasePresence {
 
     pub fn revoke(&self) {
         self.drop_grant();
-        self.clear_burst();
     }
 
     fn drop_grant(&self) {
@@ -714,6 +713,98 @@ mod tests {
         );
 
         assert!(presence.require_everyday_release_at(8, 2, now).is_ok());
+    }
+
+    #[test]
+    fn the_window_prompt_and_a_proof_reset_a_tripped_burst_too() {
+        let vault = vault();
+        let epoch = vault.state.session_epoch();
+        let now = Instant::now();
+        let trip = |presence: &ReleasePresence| {
+            for _ in 0..SECRET_BURST_SHORT_LIMIT {
+                let _ = presence.require_everyday_release_at(epoch, 1, now);
+            }
+            assert_eq!(
+                presence.require_everyday_release_at(epoch, 1, now),
+                Err(PRESENCE_REQUIRED.to_string())
+            );
+        };
+
+        let prompted = ReleasePresence::default();
+        trip(&prompted);
+        prompted
+            .grant_with_password_in(&vault.state, "fictional master password")
+            .expect("confirmed in the window");
+        assert!(prompted.require_everyday_release_at(epoch, 1, now).is_ok());
+
+        let proved = ReleasePresence::default();
+        trip(&proved);
+        let settings = {
+            let session = vault.state.session.lock().expect("session lock");
+            crate::vault::key_proof::KeySettings::of(session.as_ref().expect("session"))
+        };
+        let proof =
+            SecretProof::master_password(&settings, "fictional master password").expect("derived");
+        proved
+            .grant_with_proof(&vault.state, &proof, "locked")
+            .expect("confirmed with a proof");
+        assert!(proved.require_everyday_release_at(epoch, 1, now).is_ok());
+    }
+
+    #[test]
+    fn ending_a_grant_keeps_the_read_count() {
+        let presence = ReleasePresence::default();
+        let now = Instant::now();
+        for _ in 0..SECRET_BURST_SHORT_LIMIT {
+            presence
+                .require_everyday_release_at(7, 1, now)
+                .expect("within limit");
+        }
+        presence.revoke();
+        assert_eq!(
+            presence.require_everyday_release_at(7, 1, now),
+            Err(PRESENCE_REQUIRED.to_string())
+        );
+    }
+
+    #[test]
+    fn a_tripped_burst_stays_tripped_after_every_read_ages_out() {
+        let presence = ReleasePresence::default();
+        let now = Instant::now();
+        for _ in 0..SECRET_BURST_SHORT_LIMIT {
+            presence
+                .require_everyday_release_at(7, 1, now)
+                .expect("within limit");
+        }
+        assert_eq!(
+            presence.require_everyday_release_at(7, 1, now),
+            Err(PRESENCE_REQUIRED.to_string())
+        );
+        for later in [
+            SECRET_BURST_LONG_WINDOW + Duration::from_secs(1),
+            Duration::from_secs(24 * 60 * 60),
+        ] {
+            assert_eq!(
+                presence.check_everyday_release_at(7, 1, now + later),
+                Err(PRESENCE_REQUIRED.to_string())
+            );
+            assert_eq!(
+                presence.require_everyday_release_at(7, 1, now + later),
+                Err(PRESENCE_REQUIRED.to_string())
+            );
+        }
+    }
+
+    #[test]
+    fn a_grant_ends_when_it_was_set_to_however_often_it_is_used() {
+        let presence = ReleasePresence::default();
+        presence.grant_until(7, Instant::now() + Duration::from_millis(400));
+        for _ in 0..3 {
+            assert!(presence.require(7).is_ok());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(presence.require(7), Err(PRESENCE_REQUIRED.to_string()));
     }
 
     #[test]

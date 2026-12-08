@@ -112,8 +112,19 @@ good-faith report that turns out to be out of scope is not held against you.
 - PIN unlock is a convenience for this device, not a second factor. A program
   running as you can open the device key, and with the vault file it can test
   PINs offline. Each extra PIN digit makes that search ten times longer.
-- A lost recovery kit cannot be recovered. A new one can only be issued with
-  the master password after a 72-hour wait.
+- A lost recovery kit cannot be recovered. Settings issues a new one with the
+  master password after a 72-hour wait. These make a new kit at once instead:
+  - changing the master password
+  - Change vault key, removing a device, joining a synced vault and taking a
+    new vault key from another device in Sync, which ask for the master
+    password
+  - recovery setup while a new vault has not finished it, which the next line
+    describes
+- While a new vault has not finished recovery setup and holds no items, anyone
+  at the unlocked window can have Sesame make a new recovery kit and show it
+  without a master password check. The new kit replaces the earlier one, which
+  stops working. Setup shows the kit at that point anyway, and Sesame refuses
+  once the vault holds anything or setup has finished.
 - Sesame asks GitHub for the signed freshness statement when it starts, once
   a day, and once an hour after a check that could not reach it, and Windows
   also asks for the update manifest. GitHub sees the
@@ -126,6 +137,13 @@ good-faith report that turns out to be out of scope is not held against you.
 - Sync is off until a person turns it on in Settings. The screen says that no
   independent review has happened. A service that refuses to answer, and a
   vault with a single device, are outside what Sync claims to prevent.
+- Sesame Sync accepts a vault of up to 10 MiB once it is encrypted. A larger
+  vault stops syncing and the Sync panel says why. Sync tries again when the
+  vault changes, when Sesame starts and every 30 minutes. Deleted items and
+  earlier versions of items count toward the size until they leave the trash
+  or the history. Entries older than 30 days leave only the next time Sesame
+  changes the trash or keeps an earlier version, so they can keep counting
+  until then. A Sync server can also refuse a vault when its storage is full.
 - A vault that 0.6.0 has opened is format 11 and does not open in 0.5.3 or
   earlier. Sync on Windows stops a device that is below the minimum version
   it reads from the newest release. A Linux build has no update manifest, so
@@ -151,18 +169,74 @@ good-faith report that turns out to be out of scope is not held against you.
   computer. Malware running as you, or as an administrator, can read the
   app's memory, drive its window, record your keystrokes, or capture the
   screen while a secret is shown.
-- Showing or copying a saved secret asks for your master password, and one
-  check covers the next two minutes. Unlocking with your master password
-  counts as that check, so someone who takes over an unlocked window in those
-  two minutes can read what the check protects. That covers login passwords,
-  backup codes, card numbers and security codes, Wi-Fi passwords, SSH keys and
-  passphrases, licence keys, document numbers, secret custom fields and the
-  text of any secure note you lock. They stay in Sesame's native code until
+- By default, after you unlock, Sesame shows, copies and auto-types a saved
+  secret without asking again. It counts those reads, and after 15 in one
+  minute or 40 in 15 minutes it asks for your master password before the next
+  one. Entering it starts the count again, and so does the next unlock. The
+  count limits how fast secrets can be read, not how many. Someone at an
+  unlocked window who reads more slowly than that is never asked before the
+  vault locks. They can also approve browser fills, which neither the count nor
+  the setting covers. The setting "Ask for master password before showing or
+  copying" makes those reads need a master password check from the last two
+  minutes instead, and turning it off needs the master password.
+- A master password check covers the next two minutes, and almost any change
+  to the vault ends it early, such as saving or deleting an item or the
+  last-used time Sesame saves when you copy from an item. Unlocking with your
+  master password counts as a check, so someone who takes over the window in
+  those two minutes gets what the check protects. Unlocking with a PIN,
+  Windows Hello or the recovery kit does not count. These actions need the
+  check whether or not the setting is on:
+  - exporting a backup, CSV or JSON file, and saving the recovery kit
+  - restoring a backup over an open vault
+  - requesting a new recovery kit, and getting it after the wait
+  - reading a locked note or a secret custom field of any note, and removing
+    a note's lock
+  - shortening or clearing the Activity list
+  - turning on website icons
+  - a hidden value the `sesame` command asks for
+- Some actions ask you to type the master password each time, whatever the
+  setting and any check before them:
+  - deleting the vault from this device
+  - turning PIN unlock or Windows Hello on or off
+  - getting a new recovery kit after the wait
+  - turning off the setting above
+  - linking or disconnecting a Sesame account or your own server
+  - the Sync actions that add a device, join, reset, leave or forget a vault,
+    change or take the vault key, remove a device or clear a fork warning
+
+  Changing the master password asks each time for the recovery kit instead, or
+  for the current master password when the vault has no kit. Removing the PIN
+  asks for the recovery kit as well as the master password.
+- The secrets the setting covers in the Sesame window, quick access and
+  auto-type are login passwords, backup codes, card numbers and security
+  codes, Wi-Fi passwords, SSH keys and passphrases, licence keys, document
+  numbers and secret custom fields. They stay in Sesame's native code until
   you ask, and copying happens there too. Login one-time codes, login notes
-  and secure notes you have not locked show without the check, because the
-  window has to display them, and a one-time code expires within a minute or
-  so. Locked notes are left out of search, and a vault that holds a locked
-  note does not open in a Sesame version that predates the lock.
+  and the text of secure notes you have not locked show without the check
+  because the window has to display them. A one-time code also expires within
+  a minute or so. Document attachments are not covered either, and saving one
+  to a file needs no check. Locked notes are left out of search, and a vault
+  that holds a locked note does not open in a Sesame version that predates the
+  lock.
+- Sesame keeps up to 20 earlier versions of each item for 30 days, and each
+  save adds one. Saving an item more than 20 times removes its oldest versions
+  without a master password check, so someone at an unlocked window can clear
+  an item's history that way.
+- The import preview counts the rows in a file that match a saved login
+  exactly, password included. Someone at an unlocked window who can choose a
+  file they wrote can put a guessed password in it and learn from that count
+  whether the guess is right, without a master password check. This works only
+  for a login with no 2FA secret, backup codes or secret custom fields, because
+  the match compares those too.
+- Saving a login shows whether its password matches another saved login,
+  because the window marks reused passwords. Someone at an unlocked window can
+  save a login with a guessed password and see whether another login turns
+  reused, without a master password check.
+- Merging duplicate logins compares any two logins and shows whether their
+  passwords, 2FA secrets, backup codes or custom fields differ. Someone at an
+  unlocked window can save a login with a guessed value and compare it with
+  another login to learn whether the guess is right, without a master password
+  check.
 - Any program running as you can start the browser helper with the
   extension's origin and ask for a fill, because the helper takes that origin
   from whoever starts it and cannot check it. The approval prompt in the
@@ -255,6 +329,12 @@ good-faith report that turns out to be out of scope is not held against you.
   Use Change vault key in Sync to give every device a new key.
 - Anyone who can write to the vault folder can put back an older vault file.
   Sesame warns about it only where the revision record described above exists.
+- The vault id and revision are inside the vault's encrypted and authenticated
+  payload, so nobody can change them without the vault key. The data the
+  encryption authenticates outside the payload names only the file format and
+  whether setup finished. An older copy of the same vault still opens, as the
+  line above says. Only the revision record on this device can tell that the
+  copy is older.
 - A master password or recovery kit that someone else learns opens any copy
   of your vault file. Keep the recovery kit offline.
 - The 72-hour wait for a new recovery kit uses HTTPS time from usesesame.app
@@ -274,6 +354,11 @@ good-faith report that turns out to be out of scope is not held against you.
   Where the system permits a same-user process to attach to that web process,
   that process can read displayed secrets. This waits on the renderer
   isolation work.
+- You type the master password and PIN into the Sesame window, which the web
+  engine draws. A program that can read that web process can read them as you
+  type, as it can read a secret the window shows. Entering them in a native
+  prompt would help only together with showing secrets outside the web engine,
+  and Sesame has neither.
 - On Linux, Sesame asks the kernel to keep the vault key out of swap and crash
   dumps. When the kernel refuses, for example under a low memory lock limit,
   the key stays in ordinary memory that Sesame wipes on lock, and the
@@ -298,3 +383,10 @@ good-faith report that turns out to be out of scope is not held against you.
   decodes each one in Rust with dimension and memory limits. It re-encodes the
   icon as a fresh PNG and caches only that output, so the web engine never
   parses an image a website chose.
+- Windows installers and updates carry no Authenticode signature, so Windows
+  SmartScreen can warn before the first run. The proof that a download came
+  from this repository's release workflow is its Sigstore signature, and the
+  releases page at usesesame.app/releases explains how to check it. The
+  updater also checks each update's own signature before it installs it.
+- Sesame has one maintainer, who is the single code owner of every path in
+  this repository. No second person approves a change before it merges.

@@ -45,6 +45,9 @@ test('the boundary carries every tool the standalone gate executes', () => {
     assert.ok(inBoundary(relative), `${relative} is executed by the standalone gate but is not in desktop-boundary.json`)
   }
 
+  for (const file of ['tools/rust-source-scan.mjs', 'tools/rust-source-scan-contracts.test.mjs', 'tools/desktop-commands.json']) {
+    assert.ok(inBoundary(file), `${file} is part of the policy contract but is not in desktop-boundary.json`)
+  }
   const suites = boundary.files.filter((file) => file.startsWith('tools/') && file.endsWith('.test.mjs'))
   for (const suite of suites) {
     for (const match of read(suite).matchAll(/['"`](tools\/[A-Za-z0-9._/-]+\.mjs)['"`]/g)) {
@@ -52,6 +55,10 @@ test('the boundary carries every tool the standalone gate executes', () => {
     }
     for (const match of read(suite).matchAll(/['"]tools['"],\s*['"]([^'"]+)['"]/g)) {
       assert.ok(inBoundary(`tools/${match[1]}`), `${suite} reads tools/${match[1]} but it is not in desktop-boundary.json`)
+    }
+    for (const match of read(suite).matchAll(/from\s+['"](\.\.?\/[^'"]+\.mjs)['"]/g)) {
+      const imported = relative(root, resolve(root, 'tools', match[1])).replaceAll('\\', '/')
+      assert.ok(inBoundary(imported), `${suite} imports ${imported} but it is not in desktop-boundary.json`)
     }
   }
 })
@@ -85,6 +92,8 @@ test('the desktop repository owns a closed standalone command surface', () => {
   assert.match(pkg.scripts['desktop:ci:web'], /desktop:build/)
   assert.match(pkg.scripts['desktop:ci'], /desktop:lint:rust/)
   assert.match(pkg.scripts['desktop:ci'], /desktop:test:rust/)
+  assert.equal(pkg.scripts['desktop:test:rust:release'], 'cargo test --manifest-path src-tauri/Cargo.toml --locked --release -p sesame-app --features test-support --lib -- release presence', 'the master password checks no longer run in a release build')
+  assert.match(pkg.scripts['desktop:ci'], /npm run desktop:test:rust && npm run desktop:test:rust:release && /)
   assert.equal(pkg.scripts['desktop:test:rust:sync'], undefined)
   assert.match(pkg.scripts['desktop:lint:rust'], /cargo fmt --manifest-path src-tauri\/Cargo\.toml --all --check/)
   assert.match(pkg.scripts['desktop:lint:rust'], /cargo clippy --manifest-path src-tauri\/Cargo\.toml --all-targets --locked/)
@@ -324,6 +333,7 @@ test('native CI waits for quick checks and runs every Rust test in one Windows j
   assert.doesNotMatch(workflow, /desktop:test:rust:sync|windows-rust-test-sync/)
   const linux = linuxJobs.map((name) => workflowJob(workflow, name)).join('\n')
   assert.match(linux, /cargo test --manifest-path src-tauri\/Cargo\.toml --locked\n/)
+  assert.match(workflowJob(workflow, 'linux-rust'), /run: npm run desktop:test:rust:release\n/)
   assert.match(linux, /linux-installed-package-gate\.mjs/)
   assert.match(workflowJob(workflow, 'linux-bundles'), /run: npm run desktop:test:glib\n/)
   const config = JSON.parse(read('src-tauri', 'tauri.conf.json'))
@@ -359,7 +369,7 @@ test('the supply chain job generates and audits the locked SBOM on every run', (
 
 test('the standalone boundary runs every part of the owned command in its own job', () => {
   const workflow = read('.github', 'workflows', 'boundary.yml')
-  const owned = ['desktop:ci:web', 'desktop:lint:rust', 'desktop:test:rust', 'desktop:test:glib']
+  const owned = ['desktop:ci:web', 'desktop:lint:rust', 'desktop:test:rust', 'desktop:test:rust:release', 'desktop:test:glib']
   const matrix = workflow.slice(workflow.indexOf('matrix:'), workflow.indexOf('steps:'))
   for (const name of owned) assert.ok(matrix.includes(name), `the boundary matrix does not run ${name}`)
   assert.doesNotMatch(matrix, /desktop:test:rust:sync/)

@@ -1270,6 +1270,41 @@ mod tests {
     }
 
     #[test]
+    fn recovery_setup_restarts_only_while_the_vault_is_unfinished_and_empty() {
+        let directory = test_path("resume-setup");
+        fs::create_dir_all(&directory).expect("test directory");
+        let path = directory.join("vault.sesame");
+        let (opened, _) =
+            create_vault("fictional master password", "Fictional vault").expect("created vault");
+
+        let mut finished = UnlockedVault::from_opened(path.clone(), &opened).expect("session");
+        finished.setup_complete = true;
+        assert_eq!(
+            resume_recovery_setup_for_session(&mut finished)
+                .err()
+                .as_deref(),
+            Some("This vault has already finished recovery setup.")
+        );
+
+        let mut holding = UnlockedVault::from_opened(path.clone(), &opened).expect("session");
+        let mut payload = holding.open_payload().expect("payload").clone();
+        let mut entry = VaultEntry::default();
+        entry.id = "fictional-login".to_string();
+        payload.entries.push(entry);
+        commit_payload_change(&mut holding, payload).expect("saved an item");
+        assert_eq!(
+            resume_recovery_setup_for_session(&mut holding)
+                .err()
+                .as_deref(),
+            Some("This unfinished vault contains data and cannot restart setup safely.")
+        );
+
+        let mut empty = UnlockedVault::from_opened(path, &opened).expect("session");
+        assert!(resume_recovery_setup_for_session(&mut empty).is_ok());
+        fs::remove_dir_all(directory).expect("removed test directory");
+    }
+
+    #[test]
     fn persisted_session_stays_compatible_with_the_current_vault_format() {
         let directory = test_path("record-format");
         let path = directory.join("vault.sesame");
