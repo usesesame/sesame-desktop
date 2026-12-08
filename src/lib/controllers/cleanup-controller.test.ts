@@ -4,9 +4,14 @@ import { createAppStores } from '../stores/app-stores'
 import { createCleanupController } from './cleanup-controller'
 import { createFeedbackController } from './feedback-controller'
 import { createModalController } from './modal-controller'
+import { createPresenceController } from './presence-controller'
 
 const vaultApi = vi.hoisted(() => ({
   cancelLoginBreachScan: vi.fn(),
+  startLoginBreachScan: vi.fn(),
+  getLoginBreachScanStatus: vi.fn(),
+  onBreachScanProgress: vi.fn(),
+  onBreachScanFinished: vi.fn(),
   deleteLogin: vi.fn(),
   exportVaultCsv: vi.fn(),
   exportVaultJson: vi.fn(),
@@ -20,17 +25,19 @@ function harness() {
   const stores = createAppStores()
   const feedback = createFeedbackController()
   const modal = createModalController({ stores, feedback })
+  const presence = createPresenceController()
   const controller = createCleanupController({
     stores,
     feedback,
     modal,
+    presence,
     selectEntry: vi.fn(),
     editEntry: vi.fn(),
     clearLoginSelection: vi.fn(),
     refreshDiagnostics: vi.fn(),
     onVaultDeleted: vi.fn(),
   })
-  return { controller, feedback, stores }
+  return { controller, feedback, presence, stores }
 }
 
 beforeEach(() => {
@@ -127,5 +134,145 @@ describe('a batch delete that fails partway', () => {
     await controller.confirmDelete()
     expect(get(controller.state).deleteCandidate?.id).toBe('login-b')
     expect(get(controller.state).deleteBatch.map((target) => target.id)).toEqual(['login-b', 'login-c'])
+  })
+})
+
+describe('asking for the master password before the vault breach check', () => {
+  const report = { phase: 'running', checked: 0, total: 4, results: [] }
+
+  it('opens the prompt when the vault refuses and starts the check once after a correct password', async () => {
+    const { controller, presence } = harness()
+    vaultApi.startLoginBreachScan.mockRejectedValueOnce(new Error('presenceRequired')).mockResolvedValueOnce(report)
+    vaultApi.grantPresence.mockResolvedValue(undefined)
+    await controller.startBreachScan()
+    expect(presence.state.value()).toMatchObject({ open: true, intent: 'scan-passwords' })
+    expect(controller.state.value()).toMatchObject({ breachScan: null, breachScanError: '' })
+    presence.state.patch({ secret: 'fictional master password' })
+    await presence.confirm()
+    expect(vaultApi.startLoginBreachScan).toHaveBeenCalledTimes(2)
+    expect(controller.state.value().breachScan).toEqual(report)
+  })
+
+  it('keeps the last finished report while the prompt is open', async () => {
+    const { controller, presence } = harness()
+    const finished = { phase: 'finished', checked: 4, total: 4, results: [] }
+    controller.state.patch({ breachScan: finished as never })
+    vaultApi.startLoginBreachScan.mockRejectedValue(new Error('presenceRequired'))
+    await controller.startBreachScan()
+    expect(presence.state.value().open).toBe(true)
+    expect(controller.state.value().breachScan).toEqual(finished)
+  })
+
+  it('starts nothing after a wrong password', async () => {
+    const { controller, presence } = harness()
+    vaultApi.startLoginBreachScan.mockRejectedValue(new Error('presenceRequired'))
+    vaultApi.grantPresence.mockRejectedValue(new Error('That master password does not open this vault.'))
+    await controller.startBreachScan()
+    presence.state.patch({ secret: 'fictional wrong password' })
+    await presence.confirm()
+    expect(vaultApi.startLoginBreachScan).toHaveBeenCalledTimes(1)
+  })
+
+  it('starts nothing after the person cancels the prompt', async () => {
+    const { controller, presence } = harness()
+    vaultApi.startLoginBreachScan.mockRejectedValueOnce(new Error('presenceRequired')).mockResolvedValue(report)
+    vaultApi.grantPresence.mockResolvedValue(undefined)
+    await controller.startBreachScan()
+    presence.cancel()
+    presence.state.patch({ secret: 'fictional master password' })
+    await presence.confirm()
+    expect(vaultApi.grantPresence).not.toHaveBeenCalled()
+    expect(vaultApi.startLoginBreachScan).toHaveBeenCalledTimes(1)
+  })
+
+  it('starts nothing when the vault locks while the prompt is open', async () => {
+    const { controller, presence } = harness()
+    vaultApi.startLoginBreachScan.mockRejectedValueOnce(new Error('presenceRequired')).mockResolvedValue(report)
+    vaultApi.grantPresence.mockResolvedValue(undefined)
+    await controller.startBreachScan()
+    controller.clearSecrets()
+    presence.state.patch({ secret: 'fictional master password' })
+    await presence.confirm()
+    expect(vaultApi.startLoginBreachScan).toHaveBeenCalledTimes(1)
+    expect(controller.state.value().breachScan).toBeNull()
+  })
+
+  it('drops a started report that arrives after the vault locked', async () => {
+    const { controller } = harness()
+    let answer: (value: unknown) => void = () => {}
+    vaultApi.startLoginBreachScan.mockImplementation(() => new Promise((resolve) => { answer = resolve }))
+    const pending = controller.startBreachScan()
+    controller.clearSecrets()
+    answer(report)
+    await pending
+    expect(controller.state.value().breachScan).toBeNull()
+  })
+
+  it('drops a status refresh that arrives after the vault locked', async () => {
+    const { controller } = harness()
+    const finished = { phase: 'finished', checked: 4, total: 4, results: [{ id: 'fictional-login', verdict: 'breached' }] }
+    let answer: (value: unknown) => void = () => {}
+    vaultApi.getLoginBreachScanStatus.mockImplementation(() => new Promise((resolve) => { answer = resolve }))
+    vaultApi.onBreachScanProgress.mockResolvedValue(() => {})
+    vaultApi.onBreachScanFinished.mockResolvedValue(() => {})
+    const stop = controller.start()
+    controller.clearSecrets()
+    answer(finished)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    stop()
+    expect(controller.state.value().breachScan).toBeNull()
+  })
+
+  it('replaces the shown report when the vault behind it was replaced', async () => {
+    const { controller } = harness()
+    const finished = { phase: 'finished', checked: 4, total: 4, results: [{ id: 'fictional-login', verdict: 'safe' }] }
+    const idle = { phase: 'idle', checked: 0, total: 0, results: [] }
+    let stopped: () => void = () => {}
+    vaultApi.onBreachScanProgress.mockResolvedValue(() => {})
+    vaultApi.onBreachScanFinished.mockImplementation(async (handler: () => void) => { stopped = handler; return () => {} })
+    vaultApi.getLoginBreachScanStatus.mockResolvedValueOnce(finished).mockResolvedValueOnce(idle)
+    const stop = controller.start()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(controller.state.value().breachScan).toEqual(finished)
+    stopped()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    stop()
+    expect(controller.state.value().breachScan).toEqual(idle)
+  })
+
+  it('shows an error instead of asking again when the retry is refused too', async () => {
+    const { controller, presence } = harness()
+    vaultApi.startLoginBreachScan.mockRejectedValue(new Error('presenceRequired'))
+    vaultApi.grantPresence.mockResolvedValue(undefined)
+    await controller.startBreachScan()
+    presence.state.patch({ secret: 'fictional master password' })
+    await presence.confirm()
+    expect(vaultApi.startLoginBreachScan).toHaveBeenCalledTimes(2)
+    expect(presence.state.value().open).toBe(false)
+    expect(controller.state.value().breachScanError).toBe('The vault changed before the check could start. Try again.')
+  })
+
+  it('keeps the last finished report when the retry is refused too', async () => {
+    const { controller, presence } = harness()
+    const finished = { phase: 'finished', checked: 4, total: 4, results: [] }
+    controller.state.patch({ breachScan: finished as never })
+    vaultApi.startLoginBreachScan.mockRejectedValue(new Error('presenceRequired'))
+    vaultApi.grantPresence.mockResolvedValue(undefined)
+    await controller.startBreachScan()
+    presence.state.patch({ secret: 'fictional master password' })
+    await presence.confirm()
+    expect(controller.state.value().breachScan).toEqual(finished)
+  })
+
+  it('does not open the prompt when the vault locked before the refusal arrived', async () => {
+    const { controller, presence } = harness()
+    let refuse: (error: Error) => void = () => {}
+    vaultApi.startLoginBreachScan.mockImplementation(() => new Promise((_, reject) => { refuse = reject }))
+    const pending = controller.startBreachScan()
+    controller.clearSecrets()
+    refuse(new Error('presenceRequired'))
+    await pending
+    expect(presence.state.value().open).toBe(false)
+    expect(controller.state.value()).toMatchObject({ breachScan: null, breachScanError: '' })
   })
 })

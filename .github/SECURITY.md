@@ -172,12 +172,13 @@ good-faith report that turns out to be out of scope is not held against you.
 - By default, after you unlock, Sesame shows, copies and auto-types a saved
   secret without asking again. It counts those reads, and after 15 in one
   minute or 40 in 15 minutes it asks for your master password before the next
-  one. Entering it starts the count again, and so does the next unlock. The
+  one. Entering it starts the count again, and so does the next unlock.
+  Checking the whole vault for breached passwords counts as one read. The
   count limits how fast secrets can be read, not how many. Someone at an
   unlocked window who reads more slowly than that is never asked before the
-  vault locks. They can also approve browser fills, which neither the count nor
-  the setting covers. The setting "Ask for master password before showing or
-  copying" makes those reads need a master password check from the last two
+  vault locks. They can also approve browser fills, which neither the count
+  nor the setting covers. The setting "Ask for master password before showing
+  or copying" makes those reads need a master password check from the last two
   minutes instead, and turning it off needs the master password.
 - A master password check covers the next two minutes, and almost any change
   to the vault ends it early, such as saving or deleting an item or the

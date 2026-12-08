@@ -46,6 +46,9 @@ pub mod updater;
 pub mod backups_tests;
 
 #[cfg(test)]
+pub mod breach_scan_gate_tests;
+
+#[cfg(test)]
 pub mod broker_tests;
 
 #[cfg(test)]

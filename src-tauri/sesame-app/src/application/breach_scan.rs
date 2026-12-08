@@ -9,8 +9,10 @@ use serde::Serialize;
 use sha1::{Digest, Sha1};
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::application::release::require_secret_read_presence_in_session;
 use crate::application::DesktopEffects;
-use crate::vault::{VaultResult, VaultState};
+use crate::release::ReleasePresence;
+use crate::vault::{UnlockedVault, VaultResult, VaultState};
 
 pub const BREACH_SCAN_PROGRESS_EVENT: &str = "breach-scan-progress";
 pub const BREACH_SCAN_FINISHED_EVENT: &str = "breach-scan-finished";
@@ -144,11 +146,14 @@ struct BreachScanShared {
 }
 
 impl BreachScanShared {
-    /// Starts a scan at the current epoch unless one is already running.
+    /// Starts a scan at the current epoch unless one is already running, and stops the run it replaces.
     fn begin(&self, epoch: u64, total: usize) -> Option<(u64, Arc<AtomicBool>)> {
         let mut data = self.data.lock().ok()?;
         if data.phase == BreachScanPhase::Running && data.epoch == epoch {
             return None;
+        }
+        if let Some(replaced) = data.cancel.take() {
+            replaced.store(true, Ordering::SeqCst);
         }
         let cancel = Arc::new(AtomicBool::new(false));
         data.generation = data.generation.wrapping_add(1);
@@ -161,13 +166,22 @@ impl BreachScanShared {
         Some((data.generation, cancel))
     }
 
-    fn set_progress(&self, generation: u64, checked: usize) {
+    fn running_at(&self, epoch: u64) -> bool {
+        self.data
+            .lock()
+            .map(|data| data.phase == BreachScanPhase::Running && data.epoch == epoch)
+            .unwrap_or(false)
+    }
+
+    fn set_progress(&self, generation: u64, checked: usize) -> bool {
         let Ok(mut data) = self.data.lock() else {
-            return;
+            return false;
         };
-        if data.generation == generation && data.phase == BreachScanPhase::Running {
+        let current = data.generation == generation && data.phase == BreachScanPhase::Running;
+        if current {
             data.checked = checked;
         }
+        current
     }
 
     fn finish(&self, generation: u64, current_epoch: u64, outcome: ScanOutcome) {
@@ -233,12 +247,12 @@ pub struct BreachScanState {
 }
 
 impl BreachScanState {
-    pub fn begin(&self, epoch: u64, total: usize) -> Option<(u64, Arc<AtomicBool>)> {
+    pub(crate) fn begin(&self, epoch: u64, total: usize) -> Option<(u64, Arc<AtomicBool>)> {
         self.shared.begin(epoch, total)
     }
 
-    fn set_progress(&self, generation: u64, checked: usize) {
-        self.shared.set_progress(generation, checked);
+    fn set_progress(&self, generation: u64, checked: usize) -> bool {
+        self.shared.set_progress(generation, checked)
     }
 
     pub fn finish(&self, generation: u64, current_epoch: u64, outcome: ScanOutcome) {
@@ -255,14 +269,28 @@ impl BreachScanState {
     }
 }
 
-pub fn scan_targets(vault: &VaultState) -> VaultResult<Vec<LoginRange>> {
+const LOCKED_SCAN: &str = "Unlock your vault before checking saved passwords for breaches.";
+
+#[cfg(test)]
+pub(crate) fn scan_targets(
+    vault: &VaultState,
+    presence: &ReleasePresence,
+) -> VaultResult<(u64, Vec<LoginRange>)> {
     let session = vault
         .session
         .lock()
         .map_err(|_| "Sesame could not read the vault session.".to_string())?;
-    let session = session
-        .as_ref()
-        .ok_or("Unlock your vault before checking saved passwords for breaches.")?;
+    let session = session.as_ref().ok_or(LOCKED_SCAN)?;
+    let epoch = vault.session_epoch();
+    Ok((epoch, targets_in_session(vault, session, presence)?))
+}
+
+fn targets_in_session(
+    vault: &VaultState,
+    session: &UnlockedVault,
+    presence: &ReleasePresence,
+) -> VaultResult<Vec<LoginRange>> {
+    require_secret_read_presence_in_session(vault, session, presence)?;
     let payload = session.open_payload()?;
     let mut logins = Vec::new();
     for entry in &payload.entries {
@@ -294,12 +322,24 @@ pub struct BreachScanRun {
 
 pub fn start_breach_scan_in_state(
     vault: &VaultState,
+    presence: &ReleasePresence,
     scan: &BreachScanState,
 ) -> VaultResult<BreachScanStart> {
+    let guard = vault
+        .session
+        .lock()
+        .map_err(|_| "Sesame could not read the vault session.".to_string())?;
+    let session = guard.as_ref().ok_or(LOCKED_SCAN)?;
     let epoch = vault.session_epoch();
-    let logins = scan_targets(vault)?;
+    if scan.shared.running_at(epoch) {
+        return Ok(BreachScanStart { epoch, run: None });
+    }
+    let logins = targets_in_session(vault, session, presence)?;
     let total = logins.len();
-    let Some((generation, cancel)) = scan.begin(epoch, total) else {
+    let begun = scan.begin(epoch, total);
+    vault.pause_for_test("breachScanBegun");
+    drop(guard);
+    let Some((generation, cancel)) = begun else {
         return Ok(BreachScanStart { epoch, run: None });
     };
     if total == 0 {
@@ -330,8 +370,9 @@ pub fn report_breach_scan_progress(
     total: usize,
     effects: &dyn DesktopEffects,
 ) {
-    scan.set_progress(generation, checked);
-    effects.emit_breach_scan_progress(checked, total);
+    if scan.set_progress(generation, checked) {
+        effects.emit_breach_scan_progress(checked, total);
+    }
 }
 
 pub fn complete_breach_scan(
@@ -357,6 +398,11 @@ pub fn unknown_scan_outcome(logins: &[LoginRange]) -> ScanOutcome {
             })
             .collect(),
     }
+}
+
+pub(crate) fn stop_breach_scan(effects: &dyn DesktopEffects) {
+    effects.cancel_breach_scan();
+    effects.emit_breach_scan_finished();
 }
 
 pub fn breach_scan_status_in_state(vault: &VaultState, scan: &BreachScanState) -> BreachScanReport {

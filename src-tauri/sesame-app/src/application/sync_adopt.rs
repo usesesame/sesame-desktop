@@ -61,6 +61,7 @@ pub fn finish_adoption_in_state(
         crate::application::release_record::open_release_record(state, vault);
         effects.report_key_page_fallback(vault);
         state.advance_session_epoch();
+        crate::application::breach_scan::stop_breach_scan(effects);
         recovery_kit
     };
     state.cache_pin_unlock(false);

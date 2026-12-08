@@ -292,6 +292,7 @@ test('the security policy states the secret read limits that release.rs enforces
   assert.ok(reads.includes('Sesame shows, copies and auto-types a saved secret without asking again'))
   assert.ok(reads.includes(`after ${count('SECRET_BURST_SHORT_LIMIT')} in one minute or ${count('SECRET_BURST_LONG_LIMIT')} in ${longMinutes} minutes it asks for your master password before the next one`))
   assert.ok(reads.includes('Entering it starts the count again, and so does the next unlock'))
+  assert.ok(reads.includes('Checking the whole vault for breached passwords counts as one read'))
   assert.ok(reads.includes('The count limits how fast secrets can be read, not how many'))
   assert.ok(reads.includes('is never asked before the vault locks'))
   assert.ok(reads.includes('They can also approve browser fills, which neither the count nor the setting covers'))
@@ -374,6 +375,7 @@ test('the security policy states the secret read limits that release.rs enforces
   ]
   assert.deepEqual([...functionsCalling(readNeedles)].filter((caller) => !readHelpers.includes(caller)).sort(), [
     'src/adapters/platform/autotype.rs::login_credentials',
+    'sesame-app/src/application/breach_scan.rs::targets_in_session',
     'sesame-app/src/application/logins.rs::reveal_login_secret_in_state',
     'sesame-app/src/application/quick_access.rs::quick_access_field_in_state',
     'sesame-app/src/application/reveal.rs::item_field_in_state',
@@ -735,6 +737,9 @@ test('the security policy names every action that always needs the master passwo
     'sesame-app/src/application/backups.rs::restore_backup_in_state require_release_presence( bound Ok( restored )',
     'sesame-app/src/application/backups.rs::restore_backup_in_state require_release_presence( bound match restored {',
     'sesame-app/src/application/backups.rs::restore_backup_in_state require_release_presence( inside let restored = (|secret: Zeroizing<String>| -> VaultResult<RestoreBackupResult> | let current = | if active && session.is_none() | if current.is_some() | let (installed, restored_revision, replaced_revision) = state.apply_lifecycle_replacement(|session| | let (restored_revision, replaced_revision) = match (current, session) | Some(vault)) if vault.opened_in_lock_generation() == generation => | None) if !destination.exists() => | _ => | if installed.pin_unlock_available | else | Ok(RestoreBackupResult',
+    'sesame-app/src/application/breach_scan.rs::start_breach_scan_in_state return Ok(BreachScanStart { epoch, run: None',
+    'sesame-app/src/application/breach_scan.rs::start_breach_scan_in_state targets_in_session( top',
+    'sesame-app/src/application/breach_scan.rs::targets_in_session require_secret_read_presence_in_session( top',
     'sesame-app/src/application/cli_requests.rs::answer presence.require( result .is_err',
     'sesame-app/src/application/cli_requests.rs::answer presence.require( top',
     'sesame-app/src/application/cli_requests.rs::release release_hidden( inside match command | CliCommand::List => | CliCommand::Get |  => | let fields = with_session(context.vault, epoch, |session| | let wire: Vec<CliField> = fields .iter() .filter(|field| field.present) .map(|field| CliField | name: field.name.clone(), hidden: field.hidden, value: if field.hidden | else | let reply = CliReply::item( request_id, CliItemSummary | if !reply.fits_one_frame() | CliCommand::Get |  => | let picked = with_session(context.vault, epoch, |session| | if field.hidden | let released = TerminalRelease | if *copy | if !reply.fits_one_frame() | match picked | Picked::Frames(frames) => | Picked::Hidden(key) => | CliCommand::Totp |  => | with_session(context.vault, epoch, |session| | if *copy | record_terminal_release_in( context.vault, session, TerminalRelease | record_terminal_release_in( context.vault, session, TerminalRelease',
@@ -961,6 +966,7 @@ test('the security policy names every action that always needs the master passwo
     'src/commands/backups.rs::export_vault_json export_vault_json_in_state( result let result',
     'src/commands/backups.rs::export_vault_json export_vault_json_in_state( top',
     'src/commands/backups.rs::restore_backup restore_backup_in_state( inside off_window_thread(app, move |app|',
+    'src/commands/breach_scan.rs::start_login_breach_scan start_breach_scan_in_state( top',
     'src/commands/lifecycle.rs::change_master_password change_master_password_before_a_key_change_in_state( inside off_window_thread(app, move |app| | if let Some(shown_kit) = staged_kit',
     'src/commands/lifecycle.rs::change_master_password change_master_password_in_state( inside off_window_thread(app, move |app| | if let Some(shown_kit) = staged_kit',
     'src/commands/lifecycle.rs::complete_recovery_setup complete_recovery_setup_in_state( inside off_window_thread(app, move |app|',

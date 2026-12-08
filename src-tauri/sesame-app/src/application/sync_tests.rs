@@ -916,7 +916,14 @@ fn a_verified_recovery_copy_is_written_back_and_invalidates_the_sync_digest() {
     drop(session);
     assert_eq!(vault.state.session_epoch(), epoch + 1);
     assert_eq!(saved_state(&store).payload_digest, "");
-    assert_eq!(effects.calls(), vec![Effect::CancelPendingApprovals]);
+    assert_eq!(
+        effects.calls(),
+        vec![
+            Effect::CancelBreachScan,
+            Effect::EmitBreachScanFinished,
+            Effect::CancelPendingApprovals
+        ]
+    );
     let listed = list_conflict_backups_in_state(&vault.state, &store).expect("listed");
     assert_eq!(listed.len(), 2, "the previous vault is kept as a copy");
 }
