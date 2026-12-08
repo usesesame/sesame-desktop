@@ -179,6 +179,7 @@
     stores: appStores,
     feedback: feedbackController,
     modal: modalController,
+    presence: presenceController,
     refreshDiagnostics: settingsController.refreshDiagnosticStatus,
     selectEntry: loginController.selectEntry,
   })
@@ -295,6 +296,7 @@
     stores: appStores,
     feedback: feedbackController,
     modal: modalController,
+    presence: presenceController,
   })
   const identityState = identityController.state
 
@@ -302,6 +304,7 @@
     stores: appStores,
     feedback: feedbackController,
     modal: modalController,
+    presence: presenceController,
   })
   const secureNoteState = secureNoteController.state
 
@@ -309,6 +312,7 @@
     stores: appStores,
     feedback: feedbackController,
     modal: modalController,
+    presence: presenceController,
   })
   const cardState = cardController.state
 
@@ -316,6 +320,7 @@
     stores: appStores,
     feedback: feedbackController,
     modal: modalController,
+    presence: presenceController,
   })
   const wifiNetworkState = wifiNetworkController.state
 
@@ -323,6 +328,7 @@
     stores: appStores,
     feedback: feedbackController,
     modal: modalController,
+    presence: presenceController,
   })
   const sshKeyState = sshKeyController.state
 
@@ -330,6 +336,7 @@
     stores: appStores,
     feedback: feedbackController,
     modal: modalController,
+    presence: presenceController,
   })
   const softwareLicenseState = softwareLicenseController.state
 
@@ -346,6 +353,7 @@
     stores: appStores,
     feedback: feedbackController,
     modal: modalController,
+    presence: presenceController,
   })
   const customRecordState = customRecordController.state
 

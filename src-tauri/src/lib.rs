@@ -10,6 +10,8 @@ mod diagnostics;
 #[cfg(any(windows, test))]
 mod machine_path;
 #[cfg(test)]
+mod record_secret_save_tests;
+#[cfg(test)]
 mod record_writes_tests;
 mod rollback_guard;
 mod terminal;

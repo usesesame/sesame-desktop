@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroize;
 
 use crate::imports::ParsedImport;
+use crate::secret_fields::SecretSlots;
 use crate::types::{Card, Identity, SecureNote, SshKey, VaultEntry};
 use crate::util::random_id;
 use crate::VaultResult;
@@ -42,6 +43,39 @@ impl PendingImport {
     fn expired_at(&self, now: Instant) -> bool {
         // Valid strictly before the boundary: exact-boundary expiry is deterministic in tests.
         now.saturating_duration_since(self.created) >= PENDING_IMPORT_TIMEOUT
+    }
+
+    pub fn holds_secrets(&mut self) -> bool {
+        let mut found = false;
+        {
+            let mut note = |_: &str, value: &mut String| found |= !value.trim().is_empty();
+            self.entries
+                .iter_mut()
+                .for_each(|item| item.visit_secrets(&mut note));
+            self.secure_notes
+                .iter_mut()
+                .for_each(|item| item.visit_secrets(&mut note));
+            self.cards
+                .iter_mut()
+                .for_each(|item| item.visit_secrets(&mut note));
+            self.identities
+                .iter_mut()
+                .for_each(|item| item.visit_secrets(&mut note));
+            self.ssh_keys
+                .iter_mut()
+                .for_each(|item| item.visit_secrets(&mut note));
+        }
+        found
+            || self.entries.iter().any(|entry| {
+                entry
+                    .totp
+                    .as_deref()
+                    .is_some_and(|totp| !totp.trim().is_empty())
+                    || entry
+                        .backup_codes
+                        .iter()
+                        .any(|code| !code.trim().is_empty())
+            })
     }
 
     /// Moves everything out so the drop guard has nothing left to wipe.
@@ -110,4 +144,90 @@ fn take_matching_at(
         );
     }
     Ok(pending)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{CustomFieldEntry, LegacyField};
+
+    fn holds(fill: impl FnOnce(&mut ParsedImport)) -> bool {
+        let mut parsed = ParsedImport::default();
+        fill(&mut parsed);
+        PendingImport::new(parsed).holds_secrets()
+    }
+
+    fn legacy_secret() -> Vec<LegacyField> {
+        vec![LegacyField {
+            label: "Fictional legacy".to_string(),
+            value: "fictional-hidden".to_string(),
+            secret: true,
+        }]
+    }
+
+    #[test]
+    fn every_secret_slot_of_an_imported_item_counts() {
+        assert!(!holds(|_| {}));
+        assert!(holds(|parsed| {
+            let mut entry = VaultEntry::default();
+            entry.password = "fictional-secret".into();
+            parsed.entries.push(entry);
+        }));
+        assert!(holds(|parsed| {
+            let mut entry = VaultEntry::default();
+            entry.totp = Some("JBSWY3DPEHPK3PXP".into());
+            parsed.entries.push(entry);
+        }));
+        assert!(holds(|parsed| {
+            let mut entry = VaultEntry::default();
+            entry.backup_codes = vec!["fictional-code".into()];
+            parsed.entries.push(entry);
+        }));
+        assert!(holds(|parsed| {
+            let mut entry = VaultEntry::default();
+            entry.custom_fields = vec![CustomFieldEntry {
+                label: "Fictional".into(),
+                value: "fictional-hidden".into(),
+                kind: "secret".into(),
+            }];
+            parsed.entries.push(entry);
+        }));
+        assert!(holds(|parsed| {
+            let mut card = Card::default();
+            card.number = "4000000000000002".into();
+            parsed.cards.push(card);
+        }));
+        assert!(holds(|parsed| {
+            let mut key = SshKey::default();
+            key.private_key = "fictional-key".into();
+            parsed.ssh_keys.push(key);
+        }));
+        assert!(holds(|parsed| {
+            let mut identity = Identity::default();
+            identity.legacy_fields = legacy_secret();
+            parsed.identities.push(identity);
+        }));
+        assert!(holds(|parsed| {
+            let mut note = SecureNote::default();
+            note.legacy_fields = legacy_secret();
+            parsed.secure_notes.push(note);
+        }));
+    }
+
+    #[test]
+    fn visible_fields_alone_do_not_count() {
+        assert!(!holds(|parsed| {
+            let mut entry = VaultEntry::default();
+            entry.title = "Fictional login".into();
+            entry.username = "fictional-user".into();
+            entry.notes = Some("fictional notes".into());
+            parsed.entries.push(entry);
+            let mut note = SecureNote::default();
+            note.content = "fictional unlocked note".into();
+            parsed.secure_notes.push(note);
+            let mut card = Card::default();
+            card.cardholder_name = "Fictional Person".into();
+            parsed.cards.push(card);
+        }));
+    }
 }

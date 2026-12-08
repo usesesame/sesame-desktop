@@ -158,6 +158,7 @@ pub fn cancel_import_in_state(state: &VaultState) -> VaultResult<()> {
 
 pub fn commit_import_in_state(
     state: &VaultState,
+    presence: &crate::release::ReleasePresence,
     import_id: &str,
     skip_exact_duplicates: bool,
 ) -> VaultResult<ImportResult> {
@@ -174,6 +175,12 @@ pub fn commit_import_in_state(
             .pending_import
             .lock()
             .map_err(|_| "Sesame could not read this import.".to_string())?;
+        let holds_secrets = slot
+            .as_mut()
+            .is_some_and(|pending| pending.id == import_id.trim() && pending.holds_secrets());
+        if holds_secrets {
+            presence.require(state.session_epoch())?;
+        }
         take_matching(&mut slot, import_id.trim())?.into_parts()
     };
     let revision_backup_name = snapshot_vault_revision(&session.path, "import")?;

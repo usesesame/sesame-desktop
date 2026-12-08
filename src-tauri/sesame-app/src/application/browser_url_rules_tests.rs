@@ -496,7 +496,12 @@ fn an_edit_that_changes_the_rule_makes_an_open_fill_approval_stale() {
     let (request, approval, decision) = approved_site_fill(&vault);
     let mut input = login_input(Some("login-a"), "https://northwind.test", "");
     input.match_rule = Some(MatchRule::Exact);
-    save_login_in_state(&vault.state, input).expect("saved edit");
+    save_login_in_state(
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+        input,
+    )
+    .expect("saved edit");
 
     let answer = complete_fill_in_state(
         &vault.state,
@@ -897,6 +902,7 @@ fn an_edit_keeps_the_rule_unless_it_names_one() {
 
     save_login_in_state(
         &vault.state,
+        &crate::release::ReleasePresence::default(),
         login_input(Some("login-a"), "https://northwind.test", ""),
     )
     .expect("saved edit");
@@ -904,13 +910,23 @@ fn an_edit_keeps_the_rule_unless_it_names_one() {
 
     let mut input = login_input(Some("login-a"), "https://northwind.test", "");
     input.match_rule = Some(MatchRule::Never);
-    let result = save_login_in_state(&vault.state, input).expect("saved edit");
+    let result = save_login_in_state(
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+        input,
+    )
+    .expect("saved edit");
     assert_eq!(vault.stored_login("login-a").match_rule, MatchRule::Never);
     assert!(!result.snapshot.entries.is_empty());
 
     let mut new_login = login_input(None, "https://other.test", "fictional-new-secret");
     new_login.match_rule = Some(MatchRule::Site);
-    let created = save_login_in_state(&vault.state, new_login).expect("created");
+    let created = save_login_in_state(
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+        new_login,
+    )
+    .expect("created");
     assert_eq!(vault.stored_login(&created.id).match_rule, MatchRule::Site);
 }
 
@@ -919,7 +935,12 @@ fn history_restore_and_trash_keep_the_rule() {
     let vault = vault_with(MatchRule::Site, "https://northwind.test");
     let mut input = login_input(Some("login-a"), "https://northwind.test", "");
     input.match_rule = Some(MatchRule::Never);
-    save_login_in_state(&vault.state, input).expect("saved edit");
+    save_login_in_state(
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+        input,
+    )
+    .expect("saved edit");
 
     let history_id = {
         let session = vault.state.session.lock().expect("session");

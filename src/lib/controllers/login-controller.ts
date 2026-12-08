@@ -30,7 +30,7 @@ import { uniqueTags, vaultItems } from '../vault-items'
 import { controllerStore } from './controller-store'
 import { messageFor, type FeedbackController } from './feedback-controller'
 import type { ModalController } from './modal-controller'
-import type { PresenceController } from './presence-controller'
+import { BUSY_AFTER_CHECK, type PresenceController } from './presence-controller'
 import { isolatedVaultText } from '../vault-text'
 
 const AUTO_TYPE_COUNTDOWN_SECONDS = 3
@@ -41,6 +41,8 @@ export type PasswordIntent = 'reveal' | 'copy' | 'autotype'
   function copyFieldLabel(field: 'username' | 'email' | 'password'): string {
   return field === 'username' ? 'Username' : field === 'email' ? 'Email' : 'Password'
 }
+
+const SAVE_ASKED_AGAIN = 'The vault changed before Sesame could save. Try again.'
 
 function emptyLoginDraft(password = ''): LoginInput {
   return {
@@ -366,6 +368,36 @@ export function createLoginController({ stores, feedback, modal, presence, refre
     }
   }
 
+  async function saveDraft(draft: LoginInput, input: LoginInput, retried: boolean) {
+    if (state.value().savingLogin) {
+      if (retried) feedback.setError(new Error(BUSY_AFTER_CHECK))
+      return
+    }
+    state.patch({ savingLogin: true })
+    feedback.clearError()
+    try {
+      const result = await saveLogin(input)
+      const folderBefore = draft.id ? vault.value().snapshot?.entries.find((entry) => entry.id === draft.id)?.folderId : undefined
+      vault.patch({ snapshot: result.snapshot })
+      const savedEntry = result.snapshot.entries.find((entry) => entry.id === result.id)
+      if (!draft.id || savedEntry?.folderId !== folderBefore) {
+        selection.patch({ collectionFilter: savedEntry?.folderId ?? null, securityFilter: null, searchQuery: '' })
+      }
+      modal.close('login-editor')
+      state.patch({ loginDraft: emptyLoginDraft() })
+      await selectEntry(result.id)
+      feedback.showNotice(draft.id ? 'Login updated' : 'Login saved', `${isolatedVaultText(draft.title.trim())} is stored in your vault.`)
+    } catch (error) {
+      if (presence.required(error) && !retried) {
+        presence.ask('save-secret', () => saveDraft(draft, input, true))
+        return
+      }
+      feedback.setError(presence.required(error) ? new Error(SAVE_ASKED_AGAIN) : error)
+    } finally {
+      state.patch({ savingLogin: false })
+    }
+  }
+
   function closeEditor() {
     modal.close('login-editor')
     state.patch({ loginDraft: emptyLoginDraft(), editorHasTotp: false, editorBackupCodeCount: 0 })
@@ -636,26 +668,9 @@ export function createLoginController({ stores, feedback, modal, presence, refre
       }
     },
     async submit(totpEntered: boolean) {
+      if (state.value().savingLogin) return
       const draft = state.value().loginDraft
-      state.patch({ savingLogin: true })
-      feedback.clearError()
-      try {
-        const result = await saveLogin({ ...loginInputFrom(draft), totp: totpEntered ? draft.totp : undefined, backupCodes: draft.backupCodes.flatMap((value) => value.split(/[\n,]/)).map((value) => value.trim()).filter(Boolean) })
-        const folderBefore = draft.id ? vault.value().snapshot?.entries.find((entry) => entry.id === draft.id)?.folderId : undefined
-        vault.patch({ snapshot: result.snapshot })
-        const savedEntry = result.snapshot.entries.find((entry) => entry.id === result.id)
-        if (!draft.id || savedEntry?.folderId !== folderBefore) {
-          selection.patch({ collectionFilter: savedEntry?.folderId ?? null, securityFilter: null, searchQuery: '' })
-        }
-        modal.close('login-editor')
-        state.patch({ loginDraft: emptyLoginDraft() })
-        await selectEntry(result.id)
-        feedback.showNotice(draft.id ? 'Login updated' : 'Login saved', `${isolatedVaultText(draft.title.trim())} is stored in your vault.`)
-      } catch (error) {
-        feedback.setError(error)
-      } finally {
-        state.patch({ savingLogin: false })
-      }
+      await saveDraft(draft, { ...loginInputFrom(draft), totp: totpEntered ? draft.totp : undefined, backupCodes: draft.backupCodes.flatMap((value) => value.split(/[\n,]/)).map((value) => value.trim()).filter(Boolean) }, false)
     },
     openEntryMenu(position: { x: number; y: number }, id: string) {
       state.patch({ entryMenu: { id, ...position } })

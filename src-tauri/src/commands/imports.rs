@@ -4,6 +4,7 @@ use crate::application::file_choices::FileSelectionState;
 use crate::application::imports::{
     cancel_import_in_state, commit_import_in_state, preview_import_in_state,
 };
+use crate::release::ReleasePresence;
 use crate::vault::{ImportPreviewResult, ImportResult, VaultResult, VaultState};
 
 #[tauri::command]
@@ -33,6 +34,7 @@ pub fn commit_import(
     import_id: String,
     skip_exact_duplicates: bool,
     state: State<'_, VaultState>,
+    presence: State<'_, ReleasePresence>,
 ) -> VaultResult<ImportResult> {
-    commit_import_in_state(&state, &import_id, skip_exact_duplicates)
+    commit_import_in_state(&state, &presence, &import_id, skip_exact_duplicates)
 }

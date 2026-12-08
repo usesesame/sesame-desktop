@@ -173,7 +173,8 @@ good-faith report that turns out to be out of scope is not held against you.
   secret without asking again. It counts those reads, and after 15 in one
   minute or 40 in 15 minutes it asks for your master password before the next
   one. Entering it starts the count again, and so does the next unlock.
-  Checking the whole vault for breached passwords counts as one read. The
+  Checking the whole vault for breached passwords counts as one read. Saving a
+  password, a 2FA secret or another covered secret counts as one read too. The
   count limits how fast secrets can be read, not how many. Someone at an
   unlocked window who reads more slowly than that is never asked before the
   vault locks. They can also approve browser fills, which neither the count
@@ -197,6 +198,7 @@ good-faith report that turns out to be out of scope is not held against you.
   - emptying the trash, and deleting a trashed item for good
   - merging duplicate logins, and removing a document attachment
   - restoring a Sync recovery copy, and keeping one version in a Sync conflict
+  - importing a file that holds passwords, 2FA secrets or other secrets
   - a hidden value the `sesame` command asks for
 - Some actions ask you to type the master password each time, whatever the
   setting and any check before them:
@@ -235,12 +237,13 @@ good-faith report that turns out to be out of scope is not held against you.
 - Saving a login shows whether its password matches another saved login,
   because the window marks reused passwords. Someone at an unlocked window can
   save a login with a guessed password and see whether another login turns
-  reused, without a master password check.
+  reused. Each such save counts as one read, so this is limited by the same
+  count as showing a password.
 - Merging duplicate logins compares any two logins and shows whether their
   passwords, 2FA secrets, backup codes or custom fields differ. Someone at an
   unlocked window can save a login with a guessed value and compare it with
-  another login to learn whether the guess is right, without a master password
-  check.
+  another login to learn whether the guess is right. Each such save counts as
+  one read, so this is limited by the same count as showing a password.
 - Any program running as you can start the browser helper with the
   extension's origin and ask for a fill, because the helper takes that origin
   from whoever starts it and cannot check it. The approval prompt in the

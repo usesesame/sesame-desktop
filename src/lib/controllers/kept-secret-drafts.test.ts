@@ -5,6 +5,7 @@ import { createCardController } from './card-controller'
 import { createCustomRecordController } from './custom-record-controller'
 import { createFeedbackController } from './feedback-controller'
 import { createModalController } from './modal-controller'
+import { createPresenceController } from './presence-controller'
 import { createSecureNoteController } from './secure-note-controller'
 import { createSshKeyController } from './ssh-key-controller'
 
@@ -22,6 +23,8 @@ const vaultApi = vi.hoisted(() => ({
   getSshKey: vi.fn(),
   saveSshKey: vi.fn(),
   recordDiagnostic: vi.fn(),
+  grantPresence: vi.fn(),
+  PRESENCE_REQUIRED: 'presenceRequired',
 }))
 
 vi.mock('../vault', () => ({ ...vaultApi }))
@@ -50,7 +53,7 @@ function stores(): AppStores {
 function options() {
   const appStores = stores()
   const feedback = createFeedbackController()
-  return { stores: appStores, feedback, modal: createModalController({ stores: appStores, feedback }) }
+  return { stores: appStores, feedback, modal: createModalController({ stores: appStores, feedback }), presence: createPresenceController() }
 }
 
 const saved = { id: 'fictional-id', snapshot: {} }

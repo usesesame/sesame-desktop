@@ -768,6 +768,7 @@ fn a_save_in_the_window_ends_an_allowance() {
 
     super::logins::save_login_in_state(
         &harness.vault.state,
+        &crate::release::ReleasePresence::default(),
         crate::test_support::login_input(None, "https://contoso.example", "fictional-other"),
     )
     .expect("saved in the window");
@@ -1697,6 +1698,7 @@ fn a_vault_change_after_the_approval_releases_nothing_from_the_newer_vault() {
 
     super::logins::save_login_in_state(
         &harness.vault.state,
+        &crate::release::ReleasePresence::default(),
         crate::test_support::login_input(None, "https://contoso.example", "fictional-other"),
     )
     .expect("saved in the window");

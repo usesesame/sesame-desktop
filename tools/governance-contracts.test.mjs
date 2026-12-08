@@ -293,6 +293,7 @@ test('the security policy states the secret read limits that release.rs enforces
   assert.ok(reads.includes(`after ${count('SECRET_BURST_SHORT_LIMIT')} in one minute or ${count('SECRET_BURST_LONG_LIMIT')} in ${longMinutes} minutes it asks for your master password before the next one`))
   assert.ok(reads.includes('Entering it starts the count again, and so does the next unlock'))
   assert.ok(reads.includes('Checking the whole vault for breached passwords counts as one read'))
+  assert.ok(reads.includes('Saving a password, a 2FA secret or another covered secret counts as one read too'))
   assert.ok(reads.includes('The count limits how fast secrets can be read, not how many'))
   assert.ok(reads.includes('is never asked before the vault locks'))
   assert.ok(reads.includes('They can also approve browser fills, which neither the count nor the setting covers'))
@@ -377,7 +378,9 @@ test('the security policy states the secret read limits that release.rs enforces
     'src/adapters/platform/autotype.rs::login_credentials',
     'sesame-app/src/application/breach_scan.rs::targets_in_session',
     'sesame-app/src/application/logins.rs::reveal_login_secret_in_state',
+    'sesame-app/src/application/logins.rs::save_login_in_state',
     'sesame-app/src/application/quick_access.rs::quick_access_field_in_state',
+    'sesame-app/src/application/record_writes.rs::save_record_in_state',
     'sesame-app/src/application/reveal.rs::item_field_in_state',
     'src/commands/release.rs::check_release_presence',
   ].sort(), 'a path gained or lost the secret read count, so the read lines in SECURITY.md need the same change')
@@ -496,7 +499,7 @@ test('the security policy records each limit the project accepts', () => {
   for (const field of ['field("password", "Password", true', 'field("totp", "2FA secret", true', 'field("backupCodes", "Backup codes", true', 'custom_fields_comparison(group)']) {
     assert.ok(comparison.includes(field), `the merge comparison no longer compares ${field}, so check the merge line in SECURITY.md`)
   }
-  assert.ok(body.includes('Merging duplicate logins compares any two logins and shows whether their passwords, 2FA secrets, backup codes or custom fields differ. Someone at an unlocked window can save a login with a guessed value and compare it with another login to learn whether the guess is right, without a master password check.'))
+  assert.ok(body.includes('Merging duplicate logins compares any two logins and shows whether their passwords, 2FA secrets, backup codes or custom fields differ. Someone at an unlocked window can save a login with a guessed value and compare it with another login to learn whether the guess is right. Each such save counts as one read, so this is limited by the same count as showing a password.'))
 
   const owners = new Set(read('.github', 'CODEOWNERS').split('\n')
     .filter((line) => line.trim() && !line.trim().startsWith('#'))
@@ -586,7 +589,7 @@ test('the security policy records each limit the project accepts', () => {
   assert.match(imports, /match existing_import_relation\(entry, &existing_by_key\) \{\s*ExistingImportRelation::ExactDuplicate => exact_duplicates \+= 1,/, 'the import preview no longer counts exact matches')
   assert.match(body, /The import preview counts the rows in a file that match a saved login exactly, password included/)
   assert.match(read('src-tauri', 'sesame-core', 'src', 'snapshot.rs'), /let reused = !entry\.password\.is_empty\(\)/, 'the window no longer learns which passwords are reused, so the save line is out of date')
-  assert.ok(policyBullet('Saving a login shows whether its password matches').includes('Someone at an unlocked window can save a login with a guessed password and see whether another login turns reused, without a master password check'))
+  assert.ok(policyBullet('Saving a login shows whether its password matches').includes('Someone at an unlocked window can save a login with a guessed password and see whether another login turns reused. Each such save counts as one read, so this is limited by the same count as showing a password'))
 })
 
 test('every command the window can call is listed with whether it reaches a check', () => {
@@ -661,6 +664,7 @@ test('the security policy names every action that always needs the master passwo
     'sesame-app/src/application/record_writes.rs::remove_document_attachment_in_state': 'removing a document attachment',
     'sesame-app/src/application/sync_recovery.rs::restore_conflict_backup_in_state': 'restoring a Sync recovery copy',
     'sesame-app/src/application/sync_transfer.rs::resolve_checked': 'keeping one version in a Sync conflict',
+    'sesame-app/src/application/imports.rs::commit_import_in_state': 'importing a file that holds passwords, 2FA secrets or other secrets',
     'sesame-app/src/application/reveal.rs::terminal_field': 'a hidden value the `sesame` command asks for',
     'sesame-app/src/application/cli_requests.rs::answer': 'a hidden value the `sesame` command asks for',
     'sesame-app/src/application/cli_requests.rs::release_hidden': 'a hidden value the `sesame` command asks for',
@@ -673,6 +677,7 @@ test('the security policy names every action that always needs the master passwo
   const presenceReceivers = [
     'sesame-app/src/application/cli_requests.rs:context.presence',
     'sesame-app/src/application/history.rs:presence',
+    'sesame-app/src/application/imports.rs:presence',
     'sesame-app/src/application/logins.rs:presence',
     'sesame-app/src/application/record_writes.rs:presence',
     'sesame-app/src/application/recovery_replacement.rs:presence',
@@ -698,6 +703,7 @@ test('the security policy names every action that always needs the master passwo
   assert.deepEqual(receivers, {
     'sesame-app/src/application/cli_requests.rs:context.presence': 2,
     'sesame-app/src/application/history.rs:presence': 2,
+    'sesame-app/src/application/imports.rs:presence': 1,
     'sesame-app/src/application/logins.rs:presence': 1,
     'sesame-app/src/application/record_writes.rs:presence': 1,
     'sesame-app/src/application/recovery_replacement.rs:presence': 1,
@@ -767,12 +773,16 @@ test('the security policy names every action that always needs the master passwo
     'sesame-app/src/application/cli_requests.rs::release_hidden terminal_item_field_in_state( top',
     'sesame-app/src/application/history.rs::delete_trashed_item_in_state presence.require( top',
     'sesame-app/src/application/history.rs::empty_trash_in_state presence.require( top',
+    'sesame-app/src/application/imports.rs::commit_import_in_state presence.require( inside let (imported, secure_notes, cards, identities, ssh_keys) = | if holds_secrets',
     'sesame-app/src/application/lifecycle.rs::unlock_vault_in_state unwrap_key_with_password( inside let (snapshot, epoch) = unlock_with_derived_key(state, effects, &turn, |file|',
     'sesame-app/src/application/logins.rs::merge_duplicate_logins_in_state presence.require( top',
     'sesame-app/src/application/logins.rs::reveal_login_secret_in_state require_secret_read_presence_in_session( top',
+    'sesame-app/src/application/logins.rs::save_login_in_state require_secret_read_presence_in_session( inside if supplies_secret',
     'sesame-app/src/application/quick_access.rs::copy_quick_access_field_in_state quick_access_field_in_state( top',
     'sesame-app/src/application/quick_access.rs::quick_access_field_in_state require_secret_read_presence_in_session( inside if action.guarded',
     'sesame-app/src/application/record_writes.rs::remove_document_attachment_in_state presence.require( top',
+    'sesame-app/src/application/record_writes.rs::save_record_in_state require_secret_read_presence_in_session( inside if let Some(mut previous) = previous | if let Some(extra_carry) = extra_carry | if supplies_a_secret(&mut item)',
+    'sesame-app/src/application/record_writes.rs::save_record_in_state require_secret_read_presence_in_session( inside if previous.is_none() && supplies_a_secret(&mut item)',
     'sesame-app/src/application/record_writes.rs::set_secure_note_lock_in_state require_release_presence( inside if !locked',
     'sesame-app/src/application/recovery_replacement.rs::begin_recovery_replacement_completion_in_state require_release_presence( top',
     'sesame-app/src/application/recovery_replacement.rs::begin_recovery_replacement_request_in_state presence.require( top',
@@ -994,6 +1004,7 @@ test('the security policy names every action that always needs the master passwo
     'src/commands/backups.rs::restore_backup restore_backup_in_state( inside off_window_thread(app, move |app|',
     'src/commands/breach_scan.rs::start_login_breach_scan start_breach_scan_in_state( top',
     'src/commands/documents.rs::remove_document_attachment remove_document_attachment_in_state( top',
+    'src/commands/imports.rs::commit_import commit_import_in_state( top',
     'src/commands/lifecycle.rs::change_master_password change_master_password_before_a_key_change_in_state( inside off_window_thread(app, move |app| | if let Some(shown_kit) = staged_kit',
     'src/commands/lifecycle.rs::change_master_password change_master_password_in_state( inside off_window_thread(app, move |app| | if let Some(shown_kit) = staged_kit',
     'src/commands/lifecycle.rs::complete_recovery_setup complete_recovery_setup_in_state( inside off_window_thread(app, move |app|',
@@ -1005,6 +1016,7 @@ test('the security policy names every action that always needs the master passwo
     'src/commands/logins.rs::merge_duplicate_logins merge_duplicate_logins_in_state( top',
     'src/commands/logins.rs::reveal_login_secret reveal_login_secret_in_state( result .map',
     'src/commands/logins.rs::reveal_login_secret reveal_login_secret_in_state( top',
+    'src/commands/logins.rs::save_login save_login_in_state( top',
     'src/commands/quick_access.rs::copy_quick_access_field copy_quick_access_field_in_state( result .map',
     'src/commands/quick_access.rs::copy_quick_access_field copy_quick_access_field_in_state( top',
     'src/commands/recovery_replacement.rs::complete_recovery_replacement begin_recovery_replacement_completion_in_state( top',

@@ -120,8 +120,8 @@ fn field_label(key: &str) -> String {
 /// Names the fields that differ, so a version can be told apart without opening
 /// it. Compares serialized values, so a field added later is covered by default
 /// rather than silently missing from the list. Values never leave Rust.
-fn changed_fields(previous: &TaggedItem, successor: &TaggedItem) -> Vec<String> {
-    let (previous, successor) = (item_value(previous), item_value(successor));
+fn changed_fields(previous_item: &TaggedItem, successor_item: &TaggedItem) -> Vec<String> {
+    let (previous, successor) = (item_value(previous_item), item_value(successor_item));
     let (Some(previous), Some(successor)) = (previous.as_object(), successor.as_object()) else {
         return Vec::new();
     };
@@ -138,6 +138,14 @@ fn changed_fields(previous: &TaggedItem, successor: &TaggedItem) -> Vec<String> 
             if !changed.contains(&label) {
                 changed.push(label);
             }
+        }
+    }
+    if let (TaggedItem::SecureNote(previous), TaggedItem::SecureNote(successor)) =
+        (previous_item, successor_item)
+    {
+        let content = field_label("content");
+        if previous.locked != successor.locked && !changed.contains(&content) {
+            changed.push(content);
         }
     }
     changed

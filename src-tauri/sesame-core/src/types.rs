@@ -2154,6 +2154,12 @@ impl VaultPayload {
             || self.custom_records.iter().any(|item| item.id == id)
     }
 
+    pub fn holds_item_id(&self, id: &str) -> bool {
+        self.has_active_item(id)
+            || self.trash.iter().any(|entry| entry.item.id() == id)
+            || self.history.iter().any(|entry| entry.item.id() == id)
+    }
+
     pub fn insert_active_item(&mut self, item: &mut TaggedItem) -> Result<(), String> {
         if self.has_active_item(item.id()) {
             return Err("A saved item with that id already exists.".into());
@@ -2297,6 +2303,7 @@ impl TaggedItem {
                 restore!(restored, current, Identity)
             }
             (TaggedItem::SecureNote(restored), TaggedItem::SecureNote(current)) => {
+                restored.locked |= current.locked;
                 restore!(restored, current, SecureNote)
             }
             (TaggedItem::Card(restored), TaggedItem::Card(current)) => {

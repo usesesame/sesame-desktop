@@ -116,7 +116,12 @@ fn saving_and_deleting_on_a_locked_vault_write_nothing() {
     lock(&vault);
 
     assert_eq!(
-        save_card_in_state(card_input(None, "Fictional card", "", &[]), &vault.state).err(),
+        save_card_in_state(
+            card_input(None, "Fictional card", "", &[]),
+            &vault.state,
+            &crate::release::ReleasePresence::default()
+        )
+        .err(),
         Some("Unlock your vault before saving a card.".to_string())
     );
     assert_eq!(
@@ -142,11 +147,21 @@ fn an_invalid_record_leaves_the_vault_file_byte_identical() {
     let epoch = vault.state.session_epoch();
 
     assert_eq!(
-        save_card_in_state(card_input(None, "", "fictional-number", &[]), &vault.state).err(),
+        save_card_in_state(
+            card_input(None, "", "fictional-number", &[]),
+            &vault.state,
+            &crate::release::ReleasePresence::default()
+        )
+        .err(),
         Some("Give this card a name so you can find it again.".to_string())
     );
     assert_eq!(
-        save_document_in_state(document_input(None, ""), &vault.state).err(),
+        save_document_in_state(
+            document_input(None, ""),
+            &vault.state,
+            &crate::release::ReleasePresence::default()
+        )
+        .err(),
         Some("Give this document a name so you can find it again.".to_string())
     );
     let untitled_note = SecureNoteInput {
@@ -158,7 +173,12 @@ fn an_invalid_record_leaves_the_vault_file_byte_identical() {
         kept_secrets: Vec::new(),
     };
     assert_eq!(
-        save_secure_note_in_state(untitled_note, &vault.state).err(),
+        save_secure_note_in_state(
+            untitled_note,
+            &vault.state,
+            &crate::release::ReleasePresence::default()
+        )
+        .err(),
         Some("Give this note a title so you can find it again.".to_string())
     );
 
@@ -177,6 +197,7 @@ fn a_save_carries_metadata_history_and_secrets() {
     let card_id = save_card_in_state(
         card_input(None, "Fictional card", "fictional-number-canary", &[]),
         &vault.state,
+        &crate::release::ReleasePresence::default(),
     )
     .expect("saved card")
     .id;
@@ -196,6 +217,7 @@ fn a_save_carries_metadata_history_and_secrets() {
     let saved = save_card_in_state(
         card_input(Some(&card_id), "Fictional renamed card", "", &["number"]),
         &vault.state,
+        &crate::release::ReleasePresence::default(),
     )
     .expect("saved card");
 
@@ -228,16 +250,20 @@ fn a_save_carries_metadata_history_and_secrets() {
 #[test]
 fn a_document_save_keeps_its_attachments() {
     let vault = vault();
-    let document_id =
-        save_document_in_state(document_input(None, "Fictional document"), &vault.state)
-            .expect("saved document")
-            .id;
+    let document_id = save_document_in_state(
+        document_input(None, "Fictional document"),
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+    )
+    .expect("saved document")
+    .id;
     let attachment_id = add_attachment(&vault, &document_id, "fictional.txt");
     let epoch = vault.state.session_epoch();
 
     save_document_in_state(
         document_input(Some(&document_id), "Fictional renamed document"),
         &vault.state,
+        &crate::release::ReleasePresence::default(),
     )
     .expect("saved document");
 
@@ -271,10 +297,13 @@ fn document_of(item: &TaggedItem) -> Option<&crate::vault::DocumentMetadata> {
 #[test]
 fn a_document_view_names_its_attachments_and_carries_no_bytes() {
     let vault = vault();
-    let document_id =
-        save_document_in_state(document_input(None, "Fictional document"), &vault.state)
-            .expect("saved document")
-            .id;
+    let document_id = save_document_in_state(
+        document_input(None, "Fictional document"),
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+    )
+    .expect("saved document")
+    .id;
     let attachment_id = add_attachment(&vault, &document_id, "fictional.txt");
 
     let view = record_view_in_state(&vault.state, &document_id, "document", document_of)
@@ -290,6 +319,7 @@ fn a_document_view_names_its_attachments_and_carries_no_bytes() {
     save_document_in_state(
         document_input(Some(&document_id), "Fictional renamed document"),
         &vault.state,
+        &crate::release::ReleasePresence::default(),
     )
     .expect("saved document");
     let stored_payload = payload(&vault);
@@ -304,10 +334,13 @@ fn a_document_view_names_its_attachments_and_carries_no_bytes() {
 #[test]
 fn an_attachment_above_the_size_limit_is_refused_without_writing() {
     let vault = vault();
-    let document_id =
-        save_document_in_state(document_input(None, "Fictional document"), &vault.state)
-            .expect("saved document")
-            .id;
+    let document_id = save_document_in_state(
+        document_input(None, "Fictional document"),
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+    )
+    .expect("saved document")
+    .id;
     let before = bytes(&vault);
     let epoch = vault.state.session_epoch();
     let data = URL_SAFE_NO_PAD.encode(vec![b'x'; MAX_ATTACHMENT_BYTES + 1]);
@@ -338,10 +371,13 @@ fn an_attachment_above_the_size_limit_is_refused_without_writing() {
 #[test]
 fn the_attachment_cap_and_removal_rules_hold() {
     let vault = vault();
-    let document_id =
-        save_document_in_state(document_input(None, "Fictional document"), &vault.state)
-            .expect("saved document")
-            .id;
+    let document_id = save_document_in_state(
+        document_input(None, "Fictional document"),
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+    )
+    .expect("saved document")
+    .id;
     let first = add_attachment(&vault, &document_id, "fictional-1.txt");
     for index in 2..=MAX_ATTACHMENTS_PER_DOCUMENT {
         add_attachment(&vault, &document_id, &format!("fictional-{index}.txt"));
@@ -409,9 +445,13 @@ fn the_attachment_cap_and_removal_rules_hold() {
 #[test]
 fn deleting_a_record_moves_it_to_trash_and_advances_the_epoch() {
     let vault = vault();
-    let card_id = save_card_in_state(card_input(None, "Fictional card", "", &[]), &vault.state)
-        .expect("saved card")
-        .id;
+    let card_id = save_card_in_state(
+        card_input(None, "Fictional card", "", &[]),
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+    )
+    .expect("saved card")
+    .id;
     let epoch = vault.state.session_epoch();
 
     let deleted = delete_record_in_state::<Card>(
@@ -434,9 +474,13 @@ fn deleting_a_record_moves_it_to_trash_and_advances_the_epoch() {
 #[test]
 fn deleting_a_missing_or_different_record_writes_nothing() {
     let vault = vault();
-    let card_id = save_card_in_state(card_input(None, "Fictional card", "", &[]), &vault.state)
-        .expect("saved card")
-        .id;
+    let card_id = save_card_in_state(
+        card_input(None, "Fictional card", "", &[]),
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+    )
+    .expect("saved card")
+    .id;
     let before = bytes(&vault);
     let epoch = vault.state.session_epoch();
 
@@ -485,12 +529,17 @@ fn deleting_a_missing_or_different_record_writes_nothing() {
 #[test]
 fn previewing_or_restoring_a_missing_history_version_writes_nothing() {
     let vault = vault();
-    let card_id = save_card_in_state(card_input(None, "Fictional card", "", &[]), &vault.state)
-        .expect("saved card")
-        .id;
+    let card_id = save_card_in_state(
+        card_input(None, "Fictional card", "", &[]),
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+    )
+    .expect("saved card")
+    .id;
     save_card_in_state(
         card_input(Some(&card_id), "Fictional renamed card", "", &[]),
         &vault.state,
+        &crate::release::ReleasePresence::default(),
     )
     .expect("saved card");
     let history_id = payload(&vault).history[0].id.clone();
@@ -555,9 +604,13 @@ fn previewing_or_restoring_a_missing_history_version_needs_an_unlocked_vault() {
 #[test]
 fn previewing_or_restoring_a_missing_trashed_item_writes_nothing() {
     let vault = vault();
-    let card_id = save_card_in_state(card_input(None, "Fictional card", "", &[]), &vault.state)
-        .expect("saved card")
-        .id;
+    let card_id = save_card_in_state(
+        card_input(None, "Fictional card", "", &[]),
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+    )
+    .expect("saved card")
+    .id;
     delete_record_in_state::<Card>(
         &vault.state,
         &card_id,
@@ -620,9 +673,13 @@ fn restoring_a_trashed_item_needs_an_unlocked_vault() {
 fn a_locked_note_cannot_be_previewed_or_unlocked_without_presence() {
     let vault = vault();
     let presence = ReleasePresence::default();
-    let note_id = save_secure_note_in_state(note_input(None, CANARY, true, &[]), &vault.state)
-        .expect("saved note")
-        .id;
+    let note_id = save_secure_note_in_state(
+        note_input(None, CANARY, true, &[]),
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+    )
+    .expect("saved note")
+    .id;
 
     let view = record_view_in_state(&vault.state, &note_id, "note", note_of).expect("note view");
     assert!(view.record.content.is_empty());
@@ -671,13 +728,18 @@ fn a_locked_note_cannot_be_previewed_or_unlocked_without_presence() {
 #[test]
 fn a_note_save_cannot_turn_the_lock_off() {
     let vault = vault();
-    let note_id = save_secure_note_in_state(note_input(None, CANARY, true, &[]), &vault.state)
-        .expect("saved note")
-        .id;
+    let note_id = save_secure_note_in_state(
+        note_input(None, CANARY, true, &[]),
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+    )
+    .expect("saved note")
+    .id;
 
     save_secure_note_in_state(
         note_input(Some(&note_id), "", false, &["content"]),
         &vault.state,
+        &crate::release::ReleasePresence::default(),
     )
     .expect("saved note");
 
@@ -701,12 +763,17 @@ fn previous_copy(vault: &TestVault) -> std::path::PathBuf {
 }
 
 fn trashed_card(vault: &TestVault, title: &str) -> (String, u64) {
-    let card_id = save_card_in_state(card_input(None, title, "", &[]), &vault.state)
-        .expect("saved card")
-        .id;
+    let card_id = save_card_in_state(
+        card_input(None, title, "", &[]),
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+    )
+    .expect("saved card")
+    .id;
     save_card_in_state(
         card_input(Some(&card_id), &format!("{title} renamed"), "", &[]),
         &vault.state,
+        &crate::release::ReleasePresence::default(),
     )
     .expect("edited card");
     delete_record_in_state::<Card>(
@@ -811,12 +878,14 @@ fn emptying_the_trash_keeps_the_history_of_saved_items() {
     let kept = save_card_in_state(
         card_input(None, "Fictional card kept", "", &[]),
         &vault.state,
+        &crate::release::ReleasePresence::default(),
     )
     .expect("saved card")
     .id;
     save_card_in_state(
         card_input(Some(&kept), "Fictional card kept renamed", "", &[]),
         &vault.state,
+        &crate::release::ReleasePresence::default(),
     )
     .expect("edited card");
     let epoch = vault.state.session_epoch();

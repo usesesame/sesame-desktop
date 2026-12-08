@@ -1,7 +1,9 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use sesame_core::secret_fields::{KeptSecrets, SecretSlots};
 
-use crate::application::release::require_release_presence;
+use crate::application::release::{
+    require_release_presence, require_secret_read_presence_in_session,
+};
 use crate::release::ReleasePresence;
 use crate::vault::history::capture_history;
 use crate::vault::storage::commit_payload_change;
@@ -160,9 +162,20 @@ pub fn normalised_tags(tags: Vec<String>) -> Vec<String> {
         .collect()
 }
 
+const ID_IN_USE: &str = "A saved item with that id already exists.";
+
+fn supplies_a_secret<T: SecretSlots>(item: &mut T) -> bool {
+    let mut supplied = false;
+    item.visit_secrets(&mut |slot, value| {
+        supplied |= !slot.starts_with("legacy:") && !value.is_empty();
+    });
+    supplied
+}
+
 pub fn save_record_in_state<I, T>(
     input: I,
     state: &VaultState,
+    presence: &ReleasePresence,
     save_unlock_msg: &str,
     from_input: fn(I) -> VaultResult<T>,
     extra_carry: Option<fn(&mut T, &T)>,
@@ -181,7 +194,14 @@ where
     let session = session.as_mut().ok_or(save_unlock_msg)?;
     let payload = session.open_payload()?;
     let mut next_payload = payload.clone();
-    if let Some(mut previous) = next_payload.take_active_item(&item_id) {
+    let previous = next_payload.take_active_item(&item_id);
+    if previous.is_none() && next_payload.holds_item_id(&item_id) {
+        return Err(ID_IN_USE.into());
+    }
+    if previous.is_none() && supplies_a_secret(&mut item) {
+        require_secret_read_presence_in_session(state, session, presence)?;
+    }
+    if let Some(mut previous) = previous {
         let existing = T::from_tagged(&mut previous)
             .ok_or("That item id belongs to a different kind of saved item.")?;
         item.set_created_at(existing.created_at());
@@ -191,6 +211,9 @@ where
         item.set_last_used_at(existing.last_used_at());
         if let Some(extra_carry) = extra_carry {
             extra_carry(&mut item, existing);
+        }
+        if supplies_a_secret(&mut item) {
+            require_secret_read_presence_in_session(state, session, presence)?;
         }
         SecretSlots::keep_secrets(&mut item, &*existing, &kept);
         capture_history(&mut next_payload, std::mem::take(existing).into_tagged());
@@ -362,9 +385,6 @@ pub fn set_secure_note_lock_in_state(
     state: &VaultState,
     presence: &ReleasePresence,
 ) -> VaultResult<SavedRecord> {
-    if !locked {
-        require_release_presence(state, presence)?;
-    }
     let id = id.trim();
     let mut session = state
         .session
@@ -373,6 +393,9 @@ pub fn set_secure_note_lock_in_state(
     let session = session
         .as_mut()
         .ok_or("Unlock your vault before changing a note lock.")?;
+    if !locked {
+        require_release_presence(state, presence)?;
+    }
     let payload = session.open_payload()?;
     let mut next_payload = payload.clone();
     let mut tagged = next_payload
