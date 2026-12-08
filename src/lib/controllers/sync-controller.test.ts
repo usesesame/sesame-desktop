@@ -266,6 +266,23 @@ describe('the Sync preview controller', () => {
     expect(get(sync).removalRecoveryKit).toBe('')
     expect(get(sync).kitConfirmError).toBe('')
   })
+
+  it('leaves a newer kit on screen when an older confirmation answers after it appears', async () => {
+    let answerConfirm: () => void = () => undefined
+    const confirming = new Promise<null>((resolve) => {
+      answerConfirm = () => resolve(null)
+    })
+    answer({ sync_take_new_key: { recoveryKit: 'FICTIONAL-KIT-ONE', kitGeneration: 1 }, sync_confirm_new_kit: () => confirming, sync_status: status(), sync_coordinator_status: idle })
+    const sync = createSyncController()
+    await sync.takeNewKey('fictional password')
+    const dismissing = sync.dismissRecoveryKit()
+    answer({ sync_take_new_key: { recoveryKit: 'FICTIONAL-KIT-TWO', kitGeneration: 2 }, sync_confirm_new_kit: () => confirming, sync_status: status(), sync_coordinator_status: idle })
+    await sync.takeNewKey('fictional password')
+    answerConfirm()
+    await dismissing
+    expect(get(sync).removalRecoveryKit).toBe('FICTIONAL-KIT-TWO')
+    expect(get(sync).kitGeneration).toBe(2)
+  })
 })
 
 describe('changing keys', () => {

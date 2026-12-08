@@ -200,12 +200,15 @@ impl VaultState {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    pub fn begin_new_kit(&self) -> u64 {
+    pub fn begin_new_kit(&self) -> Option<u64> {
         let mut kits = self.new_kits();
+        if !kits.in_flight.is_empty() {
+            return None;
+        }
         kits.issued += 1;
         let generation = kits.issued;
         kits.in_flight.insert(generation);
-        generation
+        Some(generation)
     }
 
     pub fn show_new_kit(&self, generation: u64) {

@@ -626,7 +626,7 @@ test('only applying, checkpointing and choosing an upload base wait for a versio
   assert.doesNotMatch(fn(transfer, 'upload_on_in_state'), /store\.save_state\(/, 'an upload must not bring back a Sync state that was turned off')
   assert.match(fn(transfer, 'download_checked'), /save_state_while_on\(&next\)/, 'a download must not bring back a Sync state that was turned off')
   assert.doesNotMatch(fn(transfer, 'download_checked'), /store\.save_state\(/, 'a download must not bring back a Sync state that was turned off')
-  assert.match(fn(transfer, 'take_new_key_in_state'), /let generation = state\.begin_new_kit\(\);\s*let taken = take_new_key_checked/, 'the kit wait must start before the new key is saved')
+  assert.match(fn(transfer, 'take_new_key_in_state'), /let generation = state\s*\.begin_new_kit\(\)\s*\.ok_or_else\(\|\| TAKE_UNDER_WAY\.to_string\(\)\)\?;\s*let taken = take_new_key_checked/, 'the kit wait must start before the new key is saved')
   assert.match(fn(transfer, 'take_new_key_in_state'), /Err\(error\) => \{\s*state\.withdraw_new_kit\(generation\);/, 'a failed take must end only its own wait')
   assert.match(read('src-tauri', 'src', 'adapters', 'platform', 'desktop_shell.rs'), /fn ensure_main_window[\s\S]*?\.on_page_load\(\|window, payload\| \{\s*if payload\.event\(\) == PageLoadEvent::Started \{[\s\S]*?state\.forget_new_kits\(\);/, 'a loaded or reloaded main window has lost the kit, so the wait must end with it')
   const sealing = fn(transfer, 'upload_on_in_state')

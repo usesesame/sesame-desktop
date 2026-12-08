@@ -105,7 +105,8 @@
         let effects = FakeEffects::new(PathBuf::new());
         let prepared = crate::sync::key_change::PreparedKeyChange::default();
         let mut refusals = Vec::new();
-        let other_take = state.begin_new_kit();
+        let earlier_kit = state.begin_new_kit().expect("earlier take");
+        state.show_new_kit(earlier_kit);
 
         refusals.push(block_on(take_new_key_in_state(
             state,
@@ -117,9 +118,9 @@
         .map(|_| ()));
         assert!(
             state.new_kit_on_screen(),
-            "a failed take ended the wait of a take still under way"
+            "a failed take ended the wait for a kit still on screen"
         );
-        state.withdraw_new_kit(other_take);
+        state.confirm_new_kit(earlier_kit);
         assert!(!state.new_kit_on_screen(), "a failed take left its own wait");
         assert!(forked.store().fork_alarm().is_some(), "{}", refusals.len());
         forked.store().forget_fork_alarm().expect("cleared");

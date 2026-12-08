@@ -856,9 +856,12 @@ export function createSyncController() {
         try {
           await invoke('sync_confirm_new_kit', { generation })
         } catch {
-          store.patch({ kitConfirmError: 'Sesame could not save that. Try again.' })
+          if (store.value().kitGeneration === generation) {
+            store.patch({ kitConfirmError: 'Sesame could not save that. Try again.' })
+          }
           return
         }
+        if (store.value().kitGeneration !== generation) return
       }
       store.patch({ removalRecoveryKit: '', kitGeneration: 0, kitConfirmError: '' })
     },

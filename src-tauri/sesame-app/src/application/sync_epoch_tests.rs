@@ -1201,7 +1201,7 @@
         *fixture.devices.desktop.state.test_pause.lock().expect("pause") =
             Some(std::sync::Arc::new(|state: &crate::vault::VaultState, point: &str| {
                 if point == "uploadSealing" {
-                    state.begin_new_kit();
+                    let _ = state.begin_new_kit();
                 }
             }));
 
@@ -1219,19 +1219,38 @@
     }
 
     #[test]
+    fn a_second_key_take_is_refused_while_one_is_under_way() {
+        let fixture = after_removal();
+        let under_way = fixture
+            .devices
+            .desktop
+            .state
+            .begin_new_kit()
+            .expect("first take");
+        let activated = fixture.survivor_state().activated_epoch;
+
+        let refused = fixture.take_key_leaving_the_kit_on_screen();
+
+        assert_eq!(
+            refused,
+            Err(crate::application::sync_transfer::TAKE_UNDER_WAY.to_string())
+        );
+        assert_eq!(fixture.survivor_state().activated_epoch, activated);
+        fixture.devices.desktop.state.withdraw_new_kit(under_way);
+        assert!(!fixture.devices.desktop.state.new_kit_on_screen());
+    }
+
+    #[test]
     fn each_kit_wait_ends_only_with_its_own_kit() {
         let state = crate::vault::VaultState::default();
-        let first = state.begin_new_kit();
-        let second = state.begin_new_kit();
-        state.show_new_kit(second);
+        let first = state.begin_new_kit().expect("first take");
+        assert_eq!(state.begin_new_kit(), None, "a second take began while one was under way");
         state.withdraw_new_kit(first);
-        assert!(state.new_kit_on_screen(), "a failed take ended a wait it did not start");
-        state.confirm_new_kit(second);
         assert!(!state.new_kit_on_screen());
 
-        let shown = state.begin_new_kit();
+        let shown = state.begin_new_kit().expect("take");
         state.show_new_kit(shown);
-        let next = state.begin_new_kit();
+        let next = state.begin_new_kit().expect("a take while a kit is on screen");
         state.confirm_new_kit(shown);
         assert!(state.new_kit_on_screen(), "confirming an older kit ended the wait for a newer one");
         state.show_new_kit(next);
@@ -1240,14 +1259,15 @@
         state.confirm_new_kit(next);
         assert!(!state.new_kit_on_screen());
 
-        let lost = state.begin_new_kit();
+        let lost = state.begin_new_kit().expect("take");
         state.withdraw_new_kit(lost);
         assert!(!state.new_kit_on_screen());
 
-        let reloaded = state.begin_new_kit();
+        let reloaded = state.begin_new_kit().expect("take");
         state.forget_new_kits();
         state.show_new_kit(reloaded);
         assert!(!state.new_kit_on_screen(), "a kit the reloaded window never got still holds Sync");
+        assert!(state.begin_new_kit().is_some());
     }
 
     #[test]

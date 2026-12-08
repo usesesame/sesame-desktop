@@ -427,7 +427,9 @@ pub async fn take_new_key_in_state(
     client: &SyncClient,
     master_password: String,
 ) -> Result<SyncTakeKeyResult, String> {
-    let generation = state.begin_new_kit();
+    let generation = state
+        .begin_new_kit()
+        .ok_or_else(|| TAKE_UNDER_WAY.to_string())?;
     let taken = take_new_key_checked(state, store, effects, client, master_password).await;
     match taken {
         Ok(mut taken) => {
@@ -1441,6 +1443,8 @@ where
     }
     outcome
 }
+
+pub const TAKE_UNDER_WAY: &str = "Sesame is already taking the new key.";
 
 pub const NEW_KIT_ON_SCREEN: &str =
     "Write down the new recovery kit before Sesame uploads with the new key.";
