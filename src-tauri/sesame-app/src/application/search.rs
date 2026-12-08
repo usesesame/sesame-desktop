@@ -226,12 +226,7 @@ fn searchable_field_tiers(item: &TaggedItem) -> &'static [FieldTier] {
         TaggedItem::SoftwareLicense(_) => {
             &[FieldTier::Handle, FieldTier::Detail, FieldTier::Detail]
         }
-        TaggedItem::Document(_) => &[
-            FieldTier::Detail,
-            FieldTier::Handle,
-            FieldTier::Detail,
-            FieldTier::Detail,
-        ],
+        TaggedItem::Document(_) => &[FieldTier::Detail, FieldTier::Detail, FieldTier::Detail],
         TaggedItem::CustomRecord(_) => &[FieldTier::Detail, FieldTier::Detail],
     }
 }
@@ -332,8 +327,8 @@ fn folder_name<'a>(folders: &'a [Folder], id: Option<&str>) -> &'a str {
 }
 
 /// Everything a search may read. Passwords, keys, licence keys, security
-/// codes, and card numbers are absent on purpose: a match on one of those
-/// would confirm its value to whoever typed the guess.
+/// codes, card numbers and document numbers are absent on purpose: a match on
+/// one of those would confirm its value to whoever typed the guess.
 fn searchable_fields(item: &TaggedItem) -> Vec<&str> {
     match item {
         TaggedItem::Login(entry) => vec![
@@ -367,7 +362,6 @@ fn searchable_fields(item: &TaggedItem) -> Vec<&str> {
         ],
         TaggedItem::Document(document) => vec![
             document.document_type.as_str(),
-            document.document_number.as_str(),
             document.issuing_authority.as_str(),
             document.notes.as_str(),
         ],
@@ -651,47 +645,261 @@ mod tests {
         }
     }
 
-    #[test]
-    fn search_never_matches_secret_material() {
-        for (item, canary) in [
-            (
-                one_of_each_kind().remove(0),
-                "fictional-login-canary".to_string(),
-            ),
-            (
-                one_of_each_kind().remove(3),
-                "fictional-card-number-canary".to_string(),
-            ),
-            (
-                one_of_each_kind().remove(3),
-                "fictional-card-code-canary".to_string(),
-            ),
-            (
-                one_of_each_kind().remove(4),
-                "fictional-wifi-canary".to_string(),
-            ),
-            (
-                one_of_each_kind().remove(5),
-                "fictional-ssh-canary".to_string(),
-            ),
-            (
-                one_of_each_kind().remove(5),
-                "fictional-ssh-passphrase-canary".to_string(),
-            ),
-            (
-                one_of_each_kind().remove(6),
-                "fictional-licence-canary".to_string(),
-            ),
-            (
-                one_of_each_kind().remove(8),
-                "fictional-field-canary".to_string(),
-            ),
+    fn legacy_secret() -> Vec<crate::vault::LegacyField> {
+        vec![crate::vault::LegacyField {
+            label: "Fictional legacy".to_string(),
+            value: String::new(),
+            secret: true,
+        }]
+    }
+
+    fn secret_custom_field() -> Vec<crate::vault::CustomFieldEntry> {
+        vec![crate::vault::CustomFieldEntry {
+            label: "Fictional secret field".to_string(),
+            value: String::new(),
+            kind: "secret".to_string(),
+        }]
+    }
+
+    fn every_secret_slot_of_each_kind() -> Vec<TaggedItem> {
+        one_of_each_kind()
+            .into_iter()
+            .map(|mut item| {
+                match &mut item {
+                    TaggedItem::Login(entry) => {
+                        entry.legacy_fields = legacy_secret();
+                        entry.custom_fields = secret_custom_field();
+                    }
+                    TaggedItem::Identity(identity) => identity.legacy_fields = legacy_secret(),
+                    TaggedItem::SecureNote(note) => {
+                        note.locked = true;
+                        note.legacy_fields = legacy_secret();
+                    }
+                    TaggedItem::Card(card) => card.legacy_fields = legacy_secret(),
+                    TaggedItem::CustomRecord(record) => record.fields.extend(secret_custom_field()),
+                    TaggedItem::WifiNetwork(_)
+                    | TaggedItem::SshKey(_)
+                    | TaggedItem::SoftwareLicense(_)
+                    | TaggedItem::Document(_) => {}
+                }
+                item
+            })
+            .collect()
+    }
+
+    fn canary(seed: usize) -> String {
+        let letters: Vec<char> = "bfghjkmpqvwxz".chars().collect();
+        let digits: Vec<char> = "234679".chars().collect();
+        let mut state = seed as u64 * 2_654_435_761 + 97;
+        let mut next = |from: &[char]| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            from[(state >> 33) as usize % from.len()]
+        };
+        let mut value: String = [seed / letters.len() % letters.len(), seed % letters.len()]
+            .into_iter()
+            .map(|index| letters[index])
+            .collect();
+        for position in 0..10 {
+            value.push(next(if position % 2 == 0 { &digits } else { &letters }));
+        }
+        value
+    }
+
+    fn expected_slots(item: &TaggedItem) -> &'static [&'static str] {
+        match item {
+            TaggedItem::Login(_) => &["password", "legacy:0", "field:0", "totp", "backupCodes"],
+            TaggedItem::Identity(_) => &["legacy:0"],
+            TaggedItem::SecureNote(_) => &["content", "legacy:0"],
+            TaggedItem::Card(_) => &["number", "securityCode", "legacy:0"],
+            TaggedItem::WifiNetwork(_) => &["password"],
+            TaggedItem::SshKey(_) => &["privateKey", "passphrase"],
+            TaggedItem::SoftwareLicense(_) => &["licenseKey"],
+            TaggedItem::Document(_) => &["documentNumber"],
+            TaggedItem::CustomRecord(_) => &["field:1"],
+        }
+    }
+
+    fn kind_position(item: &TaggedItem) -> usize {
+        match item {
+            TaggedItem::Login(_) => 0,
+            TaggedItem::Identity(_) => 1,
+            TaggedItem::SecureNote(_) => 2,
+            TaggedItem::Card(_) => 3,
+            TaggedItem::WifiNetwork(_) => 4,
+            TaggedItem::SshKey(_) => 5,
+            TaggedItem::SoftwareLicense(_) => 6,
+            TaggedItem::Document(_) => 7,
+            TaggedItem::CustomRecord(_) => 8,
+        }
+    }
+
+    fn guesses(canary: &str) -> Vec<String> {
+        let characters: Vec<char> = canary.chars().collect();
+        let digits: String = canary.chars().filter(char::is_ascii_digit).collect();
+        let letters: String = canary.chars().filter(char::is_ascii_alphabetic).collect();
+        let mut guesses = vec![
+            canary.to_string(),
+            canary.to_uppercase(),
+            digits.clone(),
+            letters.clone(),
+        ];
+        for part in [
+            &characters,
+            &digits.chars().collect(),
+            &letters.chars().collect(),
         ] {
+            for window in part.windows(3) {
+                guesses.push(window.iter().collect());
+            }
+        }
+        for index in 0..characters.len() {
+            let mut typo = characters.clone();
+            typo[index] = if typo[index] == 'y' { 'c' } else { 'y' };
+            guesses.push(typo.into_iter().collect());
+        }
+        guesses
+    }
+
+    fn filled_with_canaries(
+        item: &TaggedItem,
+        seed: &mut usize,
+    ) -> (TaggedItem, Vec<(String, String)>) {
+        use sesame_core::secret_fields::SecretSlots;
+        let mut filled = item.clone();
+        let mut slots = Vec::new();
+        filled.visit_secrets(&mut |slot, value| {
+            let value_canary = canary(*seed);
+            *seed += 1;
+            *value = value_canary.clone();
+            slots.push((slot.to_string(), value_canary));
+        });
+        if let TaggedItem::Login(entry) = &mut filled {
+            for slot in ["totp", "backupCodes"] {
+                let value_canary = canary(*seed);
+                *seed += 1;
+                if slot == "totp" {
+                    entry.totp = Some(value_canary.clone());
+                } else {
+                    entry.backup_codes = vec![value_canary.clone()];
+                }
+                slots.push((slot.to_string(), value_canary));
+            }
+        }
+        (filled, slots)
+    }
+
+    #[test]
+    fn search_never_matches_any_secret_slot_of_any_kind() {
+        let mut seed = 0;
+        let mut kinds_with_slots = 0;
+        let mut all_canaries = Vec::new();
+        for item in every_secret_slot_of_each_kind() {
+            let (filled, slots) = filled_with_canaries(&item, &mut seed);
+            let names: Vec<&str> = slots.iter().map(|(slot, _)| slot.as_str()).collect();
+            assert_eq!(names, expected_slots(&filled), "{} slots", filled.kind());
+            kinds_with_slots += 1;
+            all_canaries.extend(slots.iter().map(|(_, value)| value.clone()));
+            for (slot, value) in slots {
+                for guess in guesses(&value) {
+                    assert!(
+                        !item_matches_search(&[], &filled, &guess),
+                        "search on {} slot {slot} matched {guess}",
+                        filled.kind()
+                    );
+                    assert!(
+                        !crate::application::quick_access::quick_access_matches(
+                            &filled,
+                            &guess.to_lowercase()
+                        ),
+                        "quick access on {} slot {slot} matched {guess}",
+                        filled.kind()
+                    );
+                }
+            }
+        }
+        assert_eq!(kinds_with_slots, one_of_each_kind().len());
+        let mut covered: Vec<usize> = one_of_each_kind().iter().map(kind_position).collect();
+        covered.sort_unstable();
+        assert_eq!(
+            covered,
+            (0..9).collect::<Vec<_>>(),
+            "a record kind is missing from the test"
+        );
+        let distinct: std::collections::HashSet<&String> = all_canaries.iter().collect();
+        assert_eq!(
+            distinct.len(),
+            all_canaries.len(),
+            "two slots share a canary"
+        );
+        assert!(all_canaries
+            .iter()
+            .all(|value| value.chars().any(|c| c.is_ascii_digit())
+                && value.chars().any(|c| c.is_ascii_alphabetic())));
+    }
+
+    #[test]
+    fn search_never_matches_a_custom_field_value() {
+        let mut item = one_of_each_kind().remove(8);
+        let value = canary(9_999);
+        let TaggedItem::CustomRecord(record) = &mut item else {
+            panic!("the ninth kind is a custom record");
+        };
+        assert_eq!(record.fields[0].kind, "text");
+        record.fields[0].value = value.clone();
+        for guess in guesses(&value) {
+            assert!(!item_matches_search(&[], &item, &guess), "{guess}");
+        }
+    }
+
+    #[test]
+    fn documents_are_still_found_by_type_authority_and_notes() {
+        use crate::vault::DocumentMetadata;
+        let mut document = DocumentMetadata::default();
+        document.id = "document".to_string();
+        document.title = "Fictional travel papers".to_string();
+        document.document_type = "Passport".to_string();
+        document.document_number = "X7Q42K9".to_string();
+        document.issuing_authority = "Fictional Ministry".to_string();
+        document.notes = "renew before autumn".to_string();
+        let item = TaggedItem::Document(document);
+        for query in ["passport", "ministry", "autumn", "travel"] {
+            assert!(item_matches_search(&[], &item, query), "{query}");
+        }
+        for query in ["x7q42k9", "x7q", "42k", "x7q42k8"] {
+            assert!(!item_matches_search(&[], &item, query), "{query}");
+        }
+    }
+
+    #[test]
+    fn the_document_number_probe_recovers_nothing() {
+        use crate::vault::DocumentMetadata;
+        let (mut opened, _) =
+            create_vault("fictional master password", "Fictional vault").expect("created vault");
+        let mut document = DocumentMetadata::default();
+        document.id = "passport".to_string();
+        document.title = "Passport".to_string();
+        document.document_type = "Passport".to_string();
+        document.document_number = "X7Q42K9".to_string();
+        opened.payload.documents.push(document);
+        let path = std::env::temp_dir().join(format!("sesame-search-probe-{}", random_id()));
+        let session = UnlockedVault::from_opened(path, &opened).expect("unlocked vault");
+        let hits = |query: &str| {
+            search_index(&session, &session.snapshot(), query)
+                .expect("search")
+                .contains(&"passport".to_string())
+        };
+        let visible = "passport passport";
+        for character in "abcdefghijklmnopqrstuvwxyz0123456789".chars() {
+            let guess = character.to_string();
             assert!(
-                !item_matches_search(&[], &item, &canary),
-                "{} revealed {canary}",
-                item.kind()
+                !hits(&guess) || visible.contains(&guess),
+                "search confirmed {guess}"
             );
+        }
+        for guess in ["x7q42k9", "7q4", "42k9", "x7q42k8"] {
+            assert!(!hits(guess), "search confirmed {guess}");
         }
     }
 

@@ -299,7 +299,7 @@
     "save_software_license": ["backup_codes", "content", "custom_fields", "document_number", "legacy_fields", "license_key", "number", "passphrase", "password", "private_key", "security_code"],
     "save_ssh_key": ["backup_codes", "content", "custom_fields", "document_number", "legacy_fields", "license_key", "number", "passphrase", "password", "private_key", "security_code"],
     "save_wifi_network": ["backup_codes", "content", "custom_fields", "document_number", "legacy_fields", "license_key", "number", "passphrase", "password", "private_key", "security_code"],
-    "search_items": ["content", "document_number"],
+    "search_items": ["content"],
     "search_quick_access_items": ["license_key", "number", "password", "private_key", "security_code"],
     "send_diagnostics_report": ["backup_codes", "content", "custom_fields", "document_number", "legacy_fields", "license_key", "number", "passphrase", "password", "private_key", "security_code"],
     "set_item_favourite": ["backup_codes", "content", "custom_fields", "document_number", "legacy_fields", "license_key", "number", "passphrase", "password", "private_key", "security_code"],
