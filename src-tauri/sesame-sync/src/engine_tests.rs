@@ -1118,7 +1118,7 @@ fn a_header_written_before_a_removal_still_verifies_when_a_header_under_the_new_
 #[test]
 fn a_device_with_no_head_takes_no_newest_header_under_an_older_key() {
     let mut world = world();
-    let before = header_by(&world, &world.laptop, None, 1);
+    let before = header_by(&world, &world.desktop, None, 1);
     remove_the_desktop(&mut world);
     let headers = vec![served(&world, &before)];
     let mut state = state_for(&world, &world.laptop);
@@ -1130,6 +1130,23 @@ fn a_device_with_no_head_takes_no_newest_header_under_an_older_key() {
     assert_eq!(refused.kind, ProofKind::OlderKey);
     state.activated_epoch = 0;
     assert!(verify_server_view(&state, &instance_key(&world), &view(&headers, 1)).is_ok());
+}
+
+#[test]
+fn a_header_this_device_signed_under_the_old_key_is_still_taken_after_it_took_the_new_key() {
+    let mut world = world();
+    let head = header_by(&world, &world.desktop, None, 1);
+    let own = header_by(&world, &world.laptop, Some(&head), 2);
+    remove_the_desktop(&mut world);
+    let headers = vec![served(&world, &head), served(&world, &own)];
+    let mut state = state_for(&world, &world.laptop);
+    state.head = Some(head.clone());
+    state.activated_epoch = 2;
+
+    let update = verify_server_view(&state, &instance_key(&world), &view(&headers, 2))
+        .expect("a removed device cannot sign as this device");
+
+    assert_eq!(update.head, Some(own));
 }
 
 #[test]

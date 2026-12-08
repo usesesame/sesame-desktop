@@ -225,6 +225,14 @@
             ));
             assert!(resolved.is_err(), "{keep}");
         }
+        let details = block_on(
+            crate::application::sync_transfer::sync_conflict_details_in_state(
+                &fixture.devices.desktop.state,
+                &fixture.devices.desktop_store,
+                &fixture.client(false),
+            ),
+        );
+        assert!(details.is_err());
 
         assert_ne!(
             vault_name_of(&fixture.devices.desktop),
@@ -686,6 +694,48 @@
 
         assert_eq!(after_stale, checkpoints);
         assert_eq!(posted_checkpoints(&fixture.devices).len(), checkpoints + 1);
+    }
+
+    #[test]
+    fn a_copy_of_the_sync_state_read_before_a_newer_save_is_never_written_over_it() {
+        let fixture = after_removal();
+        let stale = fixture.survivor_state();
+        fixture
+            .take_key_on_survivor()
+            .expect("the survivor takes the key");
+        let mut older = stale.clone();
+        older.entries.truncate(1);
+        fixture
+            .devices
+            .desktop_store
+            .save_state_over(&stale, &older)
+            .expect("saved");
+        assert_eq!(fixture.survivor_state().activated_epoch, 2);
+
+        let read = fixture.survivor_state();
+        let mut newer = read.clone();
+        newer.payload_digest = "fictional-newer-digest".into();
+        fixture
+            .devices
+            .desktop_store
+            .save_state(&newer)
+            .expect("saved");
+        let client = fixture.client(false);
+        let refreshed =
+            block_on(crate::application::sync::refresh(&client, &read)).expect("refreshed");
+        let checkpoints = posted_checkpoints(&fixture.devices).len();
+        block_on(
+            crate::application::sync_transfer::record_checkpoint_if_due_in_state(
+                &fixture.devices.desktop.state,
+                &fixture.devices.desktop_store,
+                &client,
+                &read,
+                &refreshed,
+            ),
+        );
+
+        assert_eq!(posted_checkpoints(&fixture.devices).len(), checkpoints + 1);
+        assert_eq!(fixture.survivor_state(), newer);
     }
 
     #[test]

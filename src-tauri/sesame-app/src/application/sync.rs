@@ -76,6 +76,13 @@ impl SyncStore {
         crate::sync::state::write_protected(&self.state_path(), state)
     }
 
+    pub fn save_state_over(&self, read: &SyncState, next: &SyncState) -> VaultResult<()> {
+        if self.load_state()?.is_some_and(|stored| stored != *read) {
+            return Ok(());
+        }
+        self.save_state(next)
+    }
+
     pub fn save_checkpoint_state(&self, state: &SyncState) -> VaultResult<()> {
         if !self.identity_present() {
             return Err("Sesame Sync is off on this device.".to_string());
@@ -882,7 +889,7 @@ pub async fn sync_status_in_state(
             let mut next = local.clone();
             next.entries = refreshed.update.entries.clone();
             if next.entries != local.entries {
-                store.save_state(&next)?;
+                store.save_state_over(&local, &next)?;
             }
             (refreshed.update.list, next)
         }
@@ -1135,6 +1142,7 @@ pub async fn upgrade_device_key_in_state(
     store: &SyncStore,
     client: &SyncClient,
 ) -> Result<(), String> {
+    store.require_no_fork_alarm()?;
     store.require_no_pending_key_change()?;
     let identity = store.this_identity(state)?;
     let local = store

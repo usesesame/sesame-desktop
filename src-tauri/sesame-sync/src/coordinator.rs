@@ -300,6 +300,11 @@ impl Coordinator {
         if matches!(outcome, Outcome::Downloaded { .. }) {
             state.status.downloads_applied = state.status.downloads_applied.saturating_add(1);
         }
+        if state.status.phase == Phase::Halted(Halt::Fork) {
+            state.status.pending = false;
+            state.follow_up = false;
+            return false;
+        }
         match outcome {
             Outcome::Uploaded { revision } | Outcome::Downloaded { revision } => {
                 state.status.last_success_revision = Some(revision);
@@ -521,6 +526,28 @@ mod tests {
             coordinator.status().phase,
             Phase::Halted(Halt::Conflict { server_revision: 2 })
         );
+    }
+
+    #[test]
+    fn a_fork_held_while_a_run_is_going_outlasts_the_run_however_it_ends() {
+        for outcome in [
+            Outcome::AlreadyCurrent,
+            Outcome::Uploaded { revision: 3 },
+            Outcome::Downloaded { revision: 3 },
+            Outcome::Halt(Halt::Locked),
+            Outcome::Halt(Halt::Conflict { server_revision: 3 }),
+        ] {
+            let coordinator = Coordinator::new();
+            assert!(coordinator.begin());
+            coordinator.hold_fork();
+            assert!(!coordinator.finish(outcome.clone()), "{outcome:?}");
+            assert_eq!(
+                coordinator.status().phase,
+                Phase::Halted(Halt::Fork),
+                "{outcome:?}"
+            );
+            assert!(!coordinator.begin(), "{outcome:?}");
+        }
     }
 
     #[test]

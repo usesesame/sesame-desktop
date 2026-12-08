@@ -149,9 +149,9 @@
   }
 
   async function confirmCheckAgain() {
-    await syncPanel.checkForkAgain(checkPassword)
+    const cleared = await syncPanel.checkForkAgain(checkPassword)
     checkPassword = ''
-    checkingAgain = false
+    if (cleared) checkingAgain = false
   }
 
   async function confirmLeave() {
@@ -357,7 +357,7 @@
             <p>{deviceNote(device)}</p>
           </div>
           {#if !device.isThisDevice}
-            <button type="button" class="text-button" disabled={$syncPanel.working} on:click={() => (removing = device.deviceId)}>
+            <button type="button" class="text-button" disabled={$syncPanel.working || Boolean($syncPanel.alarm)} on:click={() => (removing = device.deviceId)}>
               Remove
             </button>
           {/if}
@@ -473,7 +473,7 @@
               <strong>This device's key</strong>
               <p>Upgrade this device to the newer key exchange on an updated Sync server.</p>
             </div>
-            <button type="button" class="text-button" disabled={$syncPanel.working} on:click={syncPanel.upgradeDeviceKey}>
+            <button type="button" class="text-button" disabled={$syncPanel.working || Boolean($syncPanel.alarm)} on:click={syncPanel.upgradeDeviceKey}>
               Upgrade this device's key
             </button>
           </article>
@@ -484,7 +484,7 @@
               <strong>Change the vault key</strong>
               <p>Every device has the newer key, so you can rotate the vault key.</p>
             </div>
-            <button type="button" class="text-button" disabled={$syncPanel.working} on:click={() => (rotating = true)}>
+            <button type="button" class="text-button" disabled={$syncPanel.working || Boolean($syncPanel.alarm)} on:click={() => (rotating = true)}>
               Change the vault key
             </button>
           </article>

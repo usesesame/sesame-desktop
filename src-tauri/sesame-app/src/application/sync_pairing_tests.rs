@@ -1764,3 +1764,36 @@ fn a_device_on_the_old_key_approves_nothing_when_the_server_says_it_holds_the_cu
     assert!(!delivered_a_key(&server));
     assert_eq!(paired_entries(&approver.vault), 0);
 }
+
+#[test]
+fn an_approval_is_refused_before_any_request_while_the_fork_alarm_stands() {
+    let _pairing = pairing_state_guard();
+    let approver = Approver::new();
+    let store = approver.store();
+    store.note_fork(&crate::sync::failure::SyncFailure::Fork(
+        "Fictional disagreement about revision 2".into(),
+    ));
+    let server = approver.server(Vec::new());
+    let client = approver.client(&server);
+    reset_cancellation();
+
+    assert_eq!(
+        refusal(block_on(approve_in_state(
+            &approver.vault.state,
+            &store,
+            &client,
+            &approver.identity,
+            ApproveRequest {
+                code: "ABCDEFGHJK",
+                session: approver.session(),
+                attempt: current_attempt(),
+                started: Instant::now(),
+                allow_classical: false,
+            },
+            no_wait,
+            approve_without_asking,
+        ))),
+        "sync_fork:Fictional disagreement about revision 2"
+    );
+    assert!(server.requests().is_empty());
+}

@@ -130,6 +130,36 @@
                 &forked.client(),
             ),
         );
+        let prepared = crate::sync::key_change::PreparedKeyChange::default();
+        let rekeyed = |subject: Option<&str>| {
+            block_on(crate::application::sync_transfer::rekey_without_in_state(
+                state,
+                forked.store(),
+                &effects,
+                &forked.client(),
+                crate::application::sync_transfer::RekeyRequest {
+                    prepared: &prepared,
+                    subject,
+                    master_password: PASSWORD,
+                    adopt_locally: true,
+                    shown_kit: None,
+                },
+            ))
+        };
+        let laptop_id = forked
+            .devices
+            .laptop_store
+            .load_state()
+            .expect("laptop state")
+            .expect("laptop synced")
+            .device_id;
+        let removed = rekeyed(Some(&laptop_id));
+        let rotated = rekeyed(None);
+        let upgraded = block_on(crate::application::sync::upgrade_device_key_in_state(
+            state,
+            forked.store(),
+            &forked.client(),
+        ));
 
         for failure in [uploaded.err(), downloaded.err()] {
             assert!(
@@ -137,7 +167,13 @@
                 "{failure:?}"
             );
         }
-        for message in [resolved.err(), details.err()] {
+        for message in [
+            resolved.err(),
+            details.err(),
+            removed.err(),
+            rotated.err(),
+            upgraded.err(),
+        ] {
             assert_eq!(
                 message.as_deref(),
                 Some("sync_fork:Fictional disagreement about revision 2")

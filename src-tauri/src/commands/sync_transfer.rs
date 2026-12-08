@@ -149,6 +149,7 @@ pub async fn sync_remove_device(
     let store = SyncStore::new(local_data_dir(&app)?);
     let identity = store.this_identity(&state)?;
     crate::application::sync::refuse_self_removal(&device_id, &identity.device_id)?;
+    store.require_no_fork_alarm()?;
     let client = connect(&app).await?;
     crate::application::sync_transfer::rekey_without_in_state(
         &state,
@@ -180,6 +181,7 @@ pub async fn sync_rotate_vault_key(
         &state,
         "Unlock Sesame before changing the vault key.",
     )?;
+    store.require_no_fork_alarm()?;
     let client = connect(&app).await?;
     crate::application::sync_transfer::rekey_without_in_state(
         &state,
@@ -206,8 +208,9 @@ pub async fn sync_upgrade_device_key(
         &state,
         "Unlock Sesame before upgrading this device's key.",
     )?;
-    let client = connect(&app).await?;
     let store = SyncStore::new(local_data_dir(&app)?);
+    store.require_no_fork_alarm()?;
+    let client = connect(&app).await?;
     crate::application::sync::upgrade_device_key_in_state(&state, &store, &client).await
 }
 

@@ -65,6 +65,7 @@ async fn approve(
     let started = Instant::now();
     let store = SyncStore::new(local_data_dir(app)?);
     let identity = store.this_identity(vault)?;
+    store.require_no_fork_alarm()?;
     let client = connect(app).await?;
     crate::application::sync_pairing::approve_in_state(
         vault,

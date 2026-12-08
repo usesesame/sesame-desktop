@@ -195,9 +195,9 @@ pub fn verify_server_view(
         ));
     }
     if head != state.head
-        && head
-            .as_ref()
-            .is_some_and(|newest| newest.vault_epoch < state.activated_epoch)
+        && head.as_ref().is_some_and(|newest| {
+            newest.vault_epoch < state.activated_epoch && newest.device_id != state.device_id
+        })
     {
         return Err(ProofError::older_key(
             "this device holds a newer key, so it waits for a version saved with it",

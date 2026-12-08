@@ -734,6 +734,9 @@ pub async fn rekey_without_in_state(
         adopt_locally,
         shown_kit,
     } = request;
+    if adopt_locally {
+        store.require_no_fork_alarm()?;
+    }
     let identity = store.this_identity(state)?;
     store.require_no_pending_key_change()?;
     let local = store
@@ -990,6 +993,7 @@ pub async fn sync_conflict_details_in_state(
         .load_state()?
         .ok_or("Set up Sesame Sync on this device first.")?;
     let remote = fetch_remote(client, &local).await?;
+    require_activated(&remote.refreshed, &local)?;
     let session = state
         .session
         .lock()
@@ -1278,7 +1282,12 @@ pub async fn record_checkpoint_if_due_in_state(
         header_revision: checkpoint.header_revision,
         at: now,
     });
-    let _ = store.save_checkpoint_state(&next);
+    if store
+        .load_state()
+        .is_ok_and(|stored| stored.as_ref() == Some(&local))
+    {
+        let _ = store.save_checkpoint_state(&next);
+    }
 }
 
 pub async fn run_one_transfer_in_state<Reconnect, Connecting>(

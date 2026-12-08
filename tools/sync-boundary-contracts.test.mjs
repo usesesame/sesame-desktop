@@ -81,9 +81,10 @@ test('a stored fork and a locked vault stop the Sync commands before they connec
     const connect = text.indexOf('connect(')
     assert.ok(at !== -1 && connect !== -1 && at < connect, `${name} must call ${gate} before it connects`)
   }
-  for (const name of ['upload_vault', 'download_vault', 'sync_conflict_details', 'sync_resolve_conflict']) {
+  for (const name of ['upload_vault', 'download_vault', 'sync_conflict_details', 'sync_resolve_conflict', 'sync_remove_device', 'sync_rotate_vault_key', 'sync_upgrade_device_key']) {
     before(transfer, name, 'require_no_fork_alarm()')
   }
+  before(read('src-tauri', 'src', 'commands', 'sync_pairing.rs'), 'approve', 'require_no_fork_alarm()')
   before(transfer, 'sync_conflict_details', 'require_unlocked(')
   before(commands, 'sync_status', 'require_unlocked(')
   const offer = body(commands, 'sync_server_offers_sync')

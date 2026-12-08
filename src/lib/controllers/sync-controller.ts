@@ -734,6 +734,11 @@ export function createSyncController() {
       store.patch({ working: true, error: '' })
       try {
         await invoke('sync_check_fork_again', { masterPassword })
+      } catch (error) {
+        fail(error)
+        return false
+      }
+      try {
         store.patch({ alarm: '' })
         const status = await invoke<SyncCoordinatorView>('sync_now', { recheck: true })
         store.patch(noteRun(status))
@@ -742,6 +747,7 @@ export function createSyncController() {
       } catch (error) {
         fail(error)
       }
+      return true
     },
     async leave(masterPassword: string, force: boolean) {
       store.patch({ working: true, loadError: '' })

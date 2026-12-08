@@ -317,6 +317,7 @@ where
     if unlocked_session_of(vault)? != session {
         return Err(RELOCKED_SINCE_CODE.into());
     }
+    store.require_no_fork_alarm()?;
     store.require_no_pending_key_change()?;
     let local = store
         .load_state()?
