@@ -12,6 +12,7 @@ use sesame_sync::wire::{
 pub const NEWER_VAULT: &str = "This device can't read the vault another device saved. It may have been saved with a newer version of Sesame, so update Sesame here, then choose Sync now. Your vault on this device was not changed.";
 pub const LOCAL_TROUBLE: &str = "Sesame could not finish syncing on this device.";
 pub const LOCKED: &str = "Unlock Sesame before syncing.";
+pub const FORK_PREFIX: &str = "sync_fork:";
 pub const NOT_APPROVED: &str = "This device is not approved to sync.";
 pub const NOT_ACTIVATED: &str =
     "This device has not taken the new vault key yet. Open Sync and take it.";
@@ -287,7 +288,7 @@ impl From<SyncFailure> for String {
             SyncFailure::Stopped { message, .. }
             | SyncFailure::Retry { message, .. }
             | SyncFailure::Local(message) => message,
-            SyncFailure::Fork(message) => format!("sync_fork:{message}"),
+            SyncFailure::Fork(message) => format!("{FORK_PREFIX}{message}"),
         }
     }
 }

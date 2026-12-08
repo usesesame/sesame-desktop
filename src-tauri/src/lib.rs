@@ -241,6 +241,7 @@ macro_rules! sesame_invoke_handler {
             commands::sync_transfer::sync_upload_vault,
             commands::sync_transfer::sync_download_vault,
             commands::sync_transfer::sync_take_new_key,
+            commands::sync_transfer::sync_check_fork_again,
             commands::sync_transfer::sync_conflict_details,
             commands::sync_transfer::sync_resolve_conflict,
             commands::sync_transfer::sync_list_conflict_backups,

@@ -4230,6 +4230,7 @@ mod adoption_and_publish_tests {
 
     include!("sync_format_upgrade_tests.rs");
     include!("sync_epoch_tests.rs");
+    include!("sync_fork_tests.rs");
 }
 
 #[cfg(test)]

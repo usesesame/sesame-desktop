@@ -19,6 +19,7 @@ use crate::sync::devicelist::DeviceList;
 use crate::sync::engine::{
     build_header, open_label, plan_header, remove_entry, rotate_entry, verify_accepted,
 };
+use crate::sync::failure::FORK_PREFIX;
 use crate::sync::header::Header;
 use crate::sync::key_change::PreparedKeyChange;
 use crate::sync::rekey_journal::{self, Journal, Outcome, Purpose};
@@ -178,6 +179,19 @@ pub async fn upload_vault_in_state(
     store: &SyncStore,
     client: &SyncClient,
 ) -> Result<SyncTransferResult, SyncFailure> {
+    store.require_no_fork_alarm()?;
+    let result = upload_checked(state, store, client).await;
+    if let Err(failure) = &result {
+        store.note_fork(failure);
+    }
+    result
+}
+
+async fn upload_checked(
+    state: &VaultState,
+    store: &SyncStore,
+    client: &SyncClient,
+) -> Result<SyncTransferResult, SyncFailure> {
     store
         .require_no_pending_key_change()
         .map_err(SyncFailure::local)?;
@@ -289,6 +303,20 @@ fn save_copy_before_replacing(
 }
 
 pub async fn download_vault_in_state(
+    state: &VaultState,
+    store: &SyncStore,
+    client: &SyncClient,
+    effects: &dyn DesktopEffects,
+) -> Result<SyncTransferResult, SyncFailure> {
+    store.require_no_fork_alarm()?;
+    let result = download_checked(state, store, client, effects).await;
+    if let Err(failure) = &result {
+        store.note_fork(failure);
+    }
+    result
+}
+
+async fn download_checked(
     state: &VaultState,
     store: &SyncStore,
     client: &SyncClient,
@@ -957,6 +985,7 @@ pub async fn sync_conflict_details_in_state(
     store: &SyncStore,
     client: &SyncClient,
 ) -> Result<SyncConflictView, String> {
+    store.require_no_fork_alarm()?;
     let local = store
         .load_state()?
         .ok_or("Set up Sesame Sync on this device first.")?;
@@ -1010,6 +1039,23 @@ pub fn conflict_choice(keep: &str) -> Result<bool, String> {
 }
 
 pub async fn resolve_conflict_in_state(
+    state: &VaultState,
+    store: &SyncStore,
+    effects: &dyn DesktopEffects,
+    client: &SyncClient,
+    keep: String,
+) -> Result<SyncResolutionResult, String> {
+    store.require_no_fork_alarm()?;
+    let result = resolve_checked(state, store, effects, client, keep).await;
+    if let Err(message) = &result {
+        if let Some(fork) = message.strip_prefix(FORK_PREFIX) {
+            store.note_fork(&SyncFailure::Fork(fork.to_string()));
+        }
+    }
+    result
+}
+
+async fn resolve_checked(
     state: &VaultState,
     store: &SyncStore,
     effects: &dyn DesktopEffects,
@@ -1159,12 +1205,21 @@ pub fn classify_transfer_failure(failure: &SyncFailure) -> crate::sync::coordina
     failure.outcome()
 }
 
+pub fn hold_stored_fork(store: &SyncStore, coordinator: &crate::sync::coordinator::Coordinator) {
+    if store.fork_alarm().is_some() {
+        coordinator.hold_fork();
+    }
+}
+
 pub fn finish_run_in_state(
     state: &VaultState,
     store: Option<&SyncStore>,
     coordinator: &crate::sync::coordinator::Coordinator,
     result: Result<crate::sync::coordinator::Outcome, SyncFailure>,
 ) -> bool {
+    if let (Err(failure), Some(store)) = (&result, store) {
+        store.note_fork(failure);
+    }
     match (result, store) {
         (Ok(outcome), _) => coordinator.finish(outcome),
         (Err(failure), None) => coordinator.finish(classify_transfer_failure(&failure)),
@@ -1240,6 +1295,7 @@ where
 {
     use crate::sync::coordinator::Outcome;
 
+    store.require_no_fork_alarm()?;
     crate::application::sync::require_unlocked(state, crate::sync::failure::LOCKED)
         .map_err(|_| SyncFailure::locked())?;
     store

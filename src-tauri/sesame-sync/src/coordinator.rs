@@ -202,7 +202,29 @@ impl Coordinator {
         let Ok(mut state) = self.inner.lock() else {
             return;
         };
-        if matches!(state.status.phase, Phase::Halted(_)) {
+        if matches!(&state.status.phase, Phase::Halted(halt) if *halt != Halt::Fork) {
+            state.status.phase = Phase::Idle;
+            state.status.consecutive_failures = 0;
+            state.status.pending = false;
+        }
+    }
+
+    pub fn hold_fork(&self) {
+        let Ok(mut state) = self.inner.lock() else {
+            return;
+        };
+        if state.status.phase != Phase::Halted(Halt::Fork) {
+            state.status.phase = Phase::Halted(Halt::Fork);
+            state.status.pending = false;
+            state.follow_up = false;
+        }
+    }
+
+    pub fn clear_fork(&self) {
+        let Ok(mut state) = self.inner.lock() else {
+            return;
+        };
+        if state.status.phase == Phase::Halted(Halt::Fork) {
             state.status.phase = Phase::Idle;
             state.status.consecutive_failures = 0;
             state.status.pending = false;
@@ -449,13 +471,12 @@ mod tests {
     }
 
     #[test]
-    fn resuming_clears_any_halt_and_does_nothing_otherwise() {
+    fn resuming_clears_every_halt_but_a_fork_and_does_nothing_otherwise() {
         for halt in [
             Halt::Revoked,
             Halt::NotEntitled,
             Halt::Incompatible,
             Halt::FloorDamaged,
-            Halt::Fork,
             Halt::Conflict { server_revision: 3 },
         ] {
             let coordinator = Coordinator::new();
@@ -468,9 +489,38 @@ mod tests {
 
         let coordinator = Coordinator::new();
         assert!(coordinator.begin());
+        coordinator.finish(Outcome::Halt(Halt::Fork));
+        coordinator.resume();
+        assert_eq!(coordinator.status().phase, Phase::Halted(Halt::Fork));
+        assert!(!coordinator.begin());
+
+        let coordinator = Coordinator::new();
+        assert!(coordinator.begin());
         coordinator.finish(Outcome::Transient(Trouble::Unreachable));
         coordinator.resume();
         assert_eq!(coordinator.status().phase, Phase::Retrying { attempt: 1 });
+    }
+
+    #[test]
+    fn a_held_fork_stops_a_new_coordinator_until_it_is_cleared_on_purpose() {
+        let coordinator = Coordinator::new();
+        coordinator.hold_fork();
+        assert_eq!(coordinator.status().phase, Phase::Halted(Halt::Fork));
+        assert!(!coordinator.begin());
+        coordinator.resume();
+        coordinator.recheck_stop();
+        coordinator.retry_after_user_action();
+        coordinator.key_taken();
+        assert!(!coordinator.begin());
+        coordinator.clear_fork();
+        assert_eq!(coordinator.status().phase, Phase::Idle);
+        assert!(coordinator.begin());
+        coordinator.finish(Outcome::Halt(Halt::Conflict { server_revision: 2 }));
+        coordinator.clear_fork();
+        assert_eq!(
+            coordinator.status().phase,
+            Phase::Halted(Halt::Conflict { server_revision: 2 })
+        );
     }
 
     #[test]

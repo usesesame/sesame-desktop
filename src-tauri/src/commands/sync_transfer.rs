@@ -37,6 +37,7 @@ async fn upload_vault(
     state: tauri::State<'_, VaultState>,
 ) -> Result<SyncTransferResult, String> {
     let store = SyncStore::new(local_data_dir(&app)?);
+    store.require_no_fork_alarm()?;
     store.require_no_pending_key_change()?;
     crate::application::sync::require_unlocked(&state, "Unlock Sesame before syncing.")?;
     let client = connect(&app).await?;
@@ -64,6 +65,7 @@ async fn download_vault(
     state: tauri::State<'_, VaultState>,
 ) -> Result<SyncTransferResult, String> {
     let store = SyncStore::new(local_data_dir(&app)?);
+    store.require_no_fork_alarm()?;
     store.require_no_pending_key_change()?;
     crate::application::sync::require_unlocked(&state, "Unlock Sesame before syncing.")?;
     let client = connect(&app).await?;
@@ -234,6 +236,8 @@ pub async fn sync_conflict_details(
     state: tauri::State<'_, VaultState>,
 ) -> Result<SyncConflictView, String> {
     let store = SyncStore::new(local_data_dir(&app)?);
+    store.require_no_fork_alarm()?;
+    crate::application::sync::require_unlocked(&state, "Unlock Sesame before syncing.")?;
     let client = connect(&app).await?;
     crate::application::sync_transfer::sync_conflict_details_in_state(&state, &store, &client).await
 }
@@ -250,6 +254,7 @@ pub async fn sync_resolve_conflict(
         .ok_or_else(|| ALREADY_SYNCING.to_string())?;
     crate::application::sync_transfer::conflict_choice(&keep)?;
     let store = SyncStore::new(local_data_dir(&app)?);
+    store.require_no_fork_alarm()?;
     store.require_no_pending_key_change()?;
     crate::application::sync::require_unlocked(&state, "Unlock Sesame before syncing.")?;
     let client = connect(&app).await?;
@@ -267,11 +272,32 @@ pub async fn sync_resolve_conflict(
 
 #[tauri::command]
 pub async fn sync_coordinator_status(
+    app: AppHandle,
     coordinator: tauri::State<'_, crate::sync::coordinator::Coordinator>,
 ) -> Result<SyncCoordinatorView, String> {
+    if let Ok(data_dir) = local_data_dir(&app) {
+        crate::application::sync_transfer::hold_stored_fork(
+            &SyncStore::new(data_dir),
+            &coordinator,
+        );
+    }
     Ok(crate::application::sync::coordinator_view(
         &coordinator.status(),
     ))
+}
+
+#[tauri::command]
+pub async fn sync_check_fork_again(
+    app: AppHandle,
+    state: tauri::State<'_, VaultState>,
+    coordinator: tauri::State<'_, crate::sync::coordinator::Coordinator>,
+    master_password: String,
+) -> Result<(), String> {
+    let master_password = zeroize::Zeroizing::new(master_password);
+    let store = SyncStore::new(local_data_dir(&app)?);
+    crate::application::sync::clear_fork_alarm_in_state(&state, &store, &master_password)?;
+    coordinator.clear_fork();
+    Ok(())
 }
 
 #[tauri::command]
@@ -292,18 +318,21 @@ pub async fn sync_now(
             coordinator.vault_resized(vault_bytes);
         }
     }
+    let store = local_data_dir(&app).ok().map(SyncStore::new);
+    if let Some(store) = store.as_ref() {
+        crate::application::sync_transfer::hold_stored_fork(store, &coordinator);
+    }
     if !coordinator.begin() {
-        return sync_coordinator_status(coordinator).await;
+        return sync_coordinator_status(app, coordinator).await;
     }
     let result = run_one_transfer(&app, &state).await;
-    let store = local_data_dir(&app).ok().map(SyncStore::new);
     crate::application::sync_transfer::finish_run_in_state(
         &state,
         store.as_ref(),
         &coordinator,
         result,
     );
-    sync_coordinator_status(coordinator).await
+    sync_coordinator_status(app, coordinator).await
 }
 
 async fn run_one_transfer(

@@ -44,13 +44,22 @@ pub async fn sync_status(
     if !crate::application::sync::sync_status_needs_service(local.is_some(), identity_present) {
         return Ok(crate::application::sync::never_enrolled_status());
     }
+    crate::application::sync::require_unlocked(&vault, crate::application::sync::UNLOCK_FOR_SYNC)?;
     let client = connect(&app).await?;
     crate::application::sync::sync_status_in_state(&vault, &store, local, identity_present, &client)
         .await
 }
 
 #[tauri::command]
-pub async fn sync_server_offers_sync(app: AppHandle) -> Result<Option<bool>, String> {
+pub async fn sync_server_offers_sync(
+    app: AppHandle,
+    vault: tauri::State<'_, VaultState>,
+) -> Result<Option<bool>, String> {
+    if crate::application::sync::require_unlocked(&vault, crate::application::sync::UNLOCK_FOR_SYNC)
+        .is_err()
+    {
+        return Ok(None);
+    }
     let connection = crate::adapters::network::account_service::read_service_connection(&app).ok();
     Ok(server_offer(connection.as_ref()).await)
 }
@@ -93,6 +102,7 @@ pub async fn sync_disable(
         crate::application::sync::forget_sync_in_state(&vault, &store, &master_password)?;
     }
     coordinator.resume();
+    coordinator.clear_fork();
     Ok(())
 }
 

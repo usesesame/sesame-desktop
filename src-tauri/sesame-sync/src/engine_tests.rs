@@ -254,7 +254,10 @@ fn a_gap_is_only_a_missing_range_and_anything_else_is_still_a_fork() {
     assert_eq!(error.kind, ProofKind::History, "the next header must link");
 
     let beyond = vec![served(&world, &third)];
-    for latest in [1, 2, 4] {
+    let unchanged = verify_server_view(&state, &key, &view(&beyond, 1))
+        .expect("a header past the latest revision is left for the next run");
+    assert_eq!(unchanged.head.as_ref(), Some(&first));
+    for latest in [2, 4] {
         let error = verify_server_view(&state, &key, &view(&beyond, latest)).unwrap_err();
         assert_eq!(
             error.kind,
@@ -1127,4 +1130,28 @@ fn a_device_with_no_head_takes_no_newest_header_under_an_older_key() {
     assert_eq!(refused.kind, ProofKind::OlderKey);
     state.activated_epoch = 0;
     assert!(verify_server_view(&state, &instance_key(&world), &view(&headers, 1)).is_ok());
+}
+
+#[test]
+fn a_header_that_lands_after_the_state_answer_is_left_for_the_next_run() {
+    let world = world();
+    let first = header_by(&world, &world.laptop, None, 1);
+    let second = header_by(&world, &world.laptop, Some(&first), 2);
+    let third = header_by(&world, &world.laptop, Some(&second), 3);
+    let served_headers = vec![
+        served(&world, &first),
+        served(&world, &second),
+        served(&world, &third),
+    ];
+    let mut behind = state_for(&world, &world.desktop);
+    behind.head = Some(first.clone());
+    let fresh = state_for(&world, &world.laptop);
+
+    for state in [&behind, &fresh] {
+        let update = verify_server_view(state, &instance_key(&world), &view(&served_headers, 2))
+            .expect("an upload that landed late is not a fork");
+        assert_eq!(update.head.as_ref(), Some(&second));
+    }
+    let gap = vec![served(&world, &first), served(&world, &third)];
+    assert!(verify_server_view(&behind, &instance_key(&world), &view(&gap, 2)).is_err());
 }

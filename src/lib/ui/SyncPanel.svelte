@@ -47,6 +47,8 @@
   let kitSaved = false
   let rotationPassword = ''
   let keyPassword = ''
+  let checkingAgain = false
+  let checkPassword = ''
   let leaving = false
   let leavePassword = ''
   let forgetting = false
@@ -146,6 +148,12 @@
     keyPassword = ''
   }
 
+  async function confirmCheckAgain() {
+    await syncPanel.checkForkAgain(checkPassword)
+    checkPassword = ''
+    checkingAgain = false
+  }
+
   async function confirmLeave() {
     await syncPanel.leave(leavePassword, false)
     leavePassword = ''
@@ -195,11 +203,18 @@
           {/if}
         </div>
         <div class="sync-actions">
-          {#if $syncPanel.state === 'approved'}
-            <button type="button" class="secondary-button settings-manage" disabled={$syncPanel.working || $syncPanel.needsNewKey} on:click={syncPanel.syncNow}>
-              {$syncPanel.working ? 'Syncing…' : 'Sync now'}
+          {#if $syncPanel.alarm}
+            <button type="button" class="secondary-button settings-manage" disabled={$syncPanel.working || checkingAgain} on:click={() => (checkingAgain = true)}>
+              Check again
             </button>
-            <button type="button" class="secondary-button settings-manage" disabled={$syncPanel.working || $syncPanel.needsNewKey} on:click={syncPanel.openPairing}>
+          {/if}
+          {#if $syncPanel.state === 'approved'}
+            {#if !$syncPanel.alarm}
+              <button type="button" class="secondary-button settings-manage" disabled={$syncPanel.working || $syncPanel.needsNewKey} on:click={syncPanel.syncNow}>
+                {$syncPanel.working ? 'Syncing…' : 'Sync now'}
+              </button>
+            {/if}
+            <button type="button" class="secondary-button settings-manage" disabled={$syncPanel.working || $syncPanel.needsNewKey || Boolean($syncPanel.alarm)} on:click={syncPanel.openPairing}>
               Add a device
             </button>
           {:else if $syncPanel.state === 'older_keys'}
@@ -219,6 +234,29 @@
           </button>
         </div>
       </article>
+      {#if checkingAgain && $syncPanel.alarm}
+        <div class="sync-own-code">
+          <strong>Check again</strong>
+          <p>Sesame clears this alarm and checks your devices again. If they still disagree, Sync pauses again.</p>
+          <input type="password" bind:value={checkPassword} placeholder="Master password" aria-label="Master password" autocomplete="current-password" />
+          <div class="modal-actions">
+            <button
+              type="button"
+              class="secondary-button"
+              disabled={$syncPanel.working}
+              on:click={() => {
+                checkingAgain = false
+                checkPassword = ''
+              }}
+            >
+              Cancel
+            </button>
+            <button type="button" class="primary-button" disabled={!checkPassword || $syncPanel.working} on:click={confirmCheckAgain}>
+              Check again
+            </button>
+          </div>
+        </div>
+      {/if}
       {#if resetting && $syncPanel.state === 'older_keys'}
         <div class="sync-own-code">
           <strong>Set Sync up again</strong>

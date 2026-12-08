@@ -56,7 +56,7 @@ test('Sync commands are registered once and permitted by the main window only', 
   const shared = lib.match(/macro_rules! sesame_invoke_handler \{[\s\S]*?\n\}/)
   assert.ok(shared, 'the shared invoke handler list is no longer a single macro this test can read')
   const registered = [...shared[0].matchAll(/commands::sync[a-z_]*::(sync_[a-z_]+)/g)].map((match) => match[1])
-  assert.equal(registered.length, 24, 'the registered Sync command list changed')
+  assert.equal(registered.length, 25, 'the registered Sync command list changed')
   assert.equal(new Set(registered).size, registered.length, 'a Sync command is registered twice')
   assert.doesNotMatch(lib.replace(shared[0], ''), /commands::sync/, 'a Sync command is registered outside the shared list')
   const permissions = read('src-tauri', 'permissions', 'desktop.toml')
@@ -65,6 +65,38 @@ test('Sync commands are registered once and permitted by the main window only', 
   assert.deepEqual([...block.matchAll(/"(sync_[a-z_]+)"/g)].map((match) => match[1]).sort(), [...registered].sort())
   const main = JSON.parse(read('src-tauri', 'capabilities', 'default.json'))
   assert.ok(main.permissions.includes('sync'), 'the main window no longer holds the sync permission')
+})
+
+test('a stored fork and a locked vault stop the Sync commands before they connect', () => {
+  const commands = read('src-tauri', 'src', 'commands', 'sync.rs')
+  const transfer = read('src-tauri', 'src', 'commands', 'sync_transfer.rs')
+  const body = (source, name) => {
+    const found = source.match(new RegExp(`(?:pub )?async fn ${name}\\([\\s\\S]*?\\n\\}\\n`))
+    assert.ok(found, `${name} is no longer a single function this test can read`)
+    return found[0]
+  }
+  const before = (source, name, gate) => {
+    const text = body(source, name)
+    const at = text.indexOf(gate)
+    const connect = text.indexOf('connect(')
+    assert.ok(at !== -1 && connect !== -1 && at < connect, `${name} must call ${gate} before it connects`)
+  }
+  for (const name of ['upload_vault', 'download_vault', 'sync_conflict_details', 'sync_resolve_conflict']) {
+    before(transfer, name, 'require_no_fork_alarm()')
+  }
+  before(transfer, 'sync_conflict_details', 'require_unlocked(')
+  before(commands, 'sync_status', 'require_unlocked(')
+  const offer = body(commands, 'sync_server_offers_sync')
+  assert.ok(offer.indexOf('require_unlocked(') < offer.indexOf('server_offer('), 'sync_server_offers_sync must ask nothing while locked')
+  assert.ok(offer.includes('require_unlocked('), 'sync_server_offers_sync no longer checks the lock')
+  const now = body(transfer, 'sync_now')
+  assert.ok(now.indexOf('hold_stored_fork(') !== -1 && now.indexOf('hold_stored_fork(') < now.indexOf('coordinator.begin()'), 'sync_now must restore a stored fork before it starts a run')
+  assert.match(body(transfer, 'sync_coordinator_status'), /hold_stored_fork\(/, 'the coordinator status must show a stored fork after a restart')
+  const again = body(transfer, 'sync_check_fork_again')
+  assert.match(again, /clear_fork_alarm_in_state\(/, 'checking again must run the application rule that asks for the master password')
+  assert.ok(again.indexOf('clear_fork_alarm_in_state(') < again.indexOf('coordinator.clear_fork()'), 'the coordinator must stay halted until the stored alarm is gone')
+  const application = read('src-tauri', 'sesame-app', 'src', 'application', 'sync.rs')
+  assert.match(application, /if view\.alarm\.is_none\(\) \{\n\s*view\.alarm = store\.fork_alarm\(\);/, 'the status view no longer shows a stored fork')
 })
 
 test('the Sync client never hands key material to the webview', () => {

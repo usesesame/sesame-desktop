@@ -257,7 +257,33 @@ impl SyncStore {
         Ok(())
     }
 
+    pub fn fork_alarm_path(&self) -> PathBuf {
+        crate::sync::fork_alarm::fork_alarm_path(&self.data_dir)
+    }
+
+    pub fn fork_alarm(&self) -> Option<String> {
+        crate::sync::fork_alarm::stored(&self.fork_alarm_path())
+    }
+
+    pub fn require_no_fork_alarm(&self) -> Result<(), SyncFailure> {
+        match self.fork_alarm() {
+            Some(message) => Err(SyncFailure::Fork(message)),
+            None => Ok(()),
+        }
+    }
+
+    pub fn note_fork(&self, failure: &SyncFailure) {
+        if let SyncFailure::Fork(message) = failure {
+            let _ = crate::sync::fork_alarm::record(&self.fork_alarm_path(), message);
+        }
+    }
+
+    pub fn forget_fork_alarm(&self) -> VaultResult<()> {
+        crate::sync::fork_alarm::forget(&self.fork_alarm_path())
+    }
+
     pub fn forget_everything(&self) -> VaultResult<()> {
+        self.forget_fork_alarm()?;
         crate::sync::rekey_journal::forget(&self.journal_path())?;
         self.forget_upgrade()?;
         crate::sync::state::forget_protected(&self.state_path())?;
@@ -862,6 +888,7 @@ pub async fn sync_status_in_state(
         }
         Err(SyncFailure::Fork(message)) => {
             let list = local.list().map_err(present_proof)?;
+            store.note_fork(&SyncFailure::Fork(message.clone()));
             view.alarm = Some(message);
             (list, local.clone())
         }
@@ -904,6 +931,9 @@ pub async fn sync_status_in_state(
         state.holds_key_for(&list),
         store.pending_key_change(),
     );
+    if view.alarm.is_none() {
+        view.alarm = store.fork_alarm();
+    }
     Ok(view)
 }
 
@@ -1036,6 +1066,17 @@ pub fn require_master_password_in_state(
         .lock()
         .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
     confirm_master_password(session.as_ref().ok_or(locked)?, &proof)
+}
+
+pub const CHECK_AGAIN_LOCKED: &str = "Unlock Sesame before checking Sync again.";
+
+pub fn clear_fork_alarm_in_state(
+    state: &VaultState,
+    store: &SyncStore,
+    master_password: &str,
+) -> Result<(), String> {
+    require_master_password_in_state(state, master_password, CHECK_AGAIN_LOCKED)?;
+    store.forget_fork_alarm()
 }
 
 pub fn forget_sync_in_state(

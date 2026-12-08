@@ -113,6 +113,12 @@ pub fn verify_server_view(
     let floor = own_floor.max(state.floor);
     let mut receipt = state.receipt.clone();
     let mut head = state.head.clone();
+    let in_view = view
+        .headers
+        .iter()
+        .take_while(|served| served.header.revision <= view.latest_revision)
+        .count();
+    let served_headers = &view.headers[..in_view];
 
     if let Some(current) = state.head.as_ref() {
         if view.latest_revision < current.revision {
@@ -120,7 +126,7 @@ pub fn verify_server_view(
                 "the service offered an older revision than this device already applied",
             ));
         }
-        let mut headers = view.headers;
+        let mut headers = served_headers;
         if let Some(first) = headers.first() {
             if first.header.revision == current.revision {
                 if first.header.digest() != current.digest() {
@@ -169,7 +175,7 @@ pub fn verify_server_view(
             }
             head = Some(last.header.clone());
         }
-    } else if let Some(newest) = view.headers.last() {
+    } else if let Some(newest) = served_headers.last() {
         verify_header(&list, None, &newest.header)?;
         if newest.header.revision < floor {
             return Err(ProofError::history(

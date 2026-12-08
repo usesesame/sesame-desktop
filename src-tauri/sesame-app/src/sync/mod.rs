@@ -5,6 +5,7 @@ pub mod failure;
 #[cfg(test)]
 mod failure_tests;
 pub mod floor;
+pub mod fork_alarm;
 pub mod identity;
 pub mod rekey_journal;
 pub mod state;
