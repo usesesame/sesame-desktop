@@ -140,12 +140,14 @@ const testItemEnd = (code, start, where) => {
   throw new Error(`a #[cfg(test)] item in ${where} never closes`)
 }
 
+const testAttribute = /#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]/
+
 export const withoutTestItems = (lexed, where = 'source') => {
   let code = lexed
-  for (let at = code.indexOf('#[cfg(test)]'); at >= 0; at = code.indexOf('#[cfg(test)]', at)) {
-    const start = attributeEnd(code, at + '#[cfg(test)]'.length, where)
+  for (let found = testAttribute.exec(code); found; found = testAttribute.exec(code)) {
+    const start = attributeEnd(code, found.index + found[0].length, where)
     const end = testItemEnd(code, start, where)
-    code = code.slice(0, at) + blank(code.slice(at, end)) + code.slice(end)
+    code = code.slice(0, found.index) + blank(code.slice(found.index, end)) + code.slice(end)
   }
   return code
 }
@@ -324,9 +326,28 @@ export const rustScan = (crateRoot) => {
     return found
   }
 
+  const repositoryNames = () => {
+    const names = new Set(['Self', 'self', 'crate', 'super'])
+    for (const file of files) {
+      for (const segment of file.name.replace(/\.rs$/, '').split('/')) names.add(segment.replace(/-/g, '_'))
+      for (const match of file.code.matchAll(/(?<![A-Za-z0-9_])(?:struct|enum|trait|type|union|mod)\s+([A-Za-z_]\w*)/g)) names.add(match[1])
+      for (const owner of file.owners) names.add(owner.name)
+      for (const match of file.code.matchAll(/(?<![A-Za-z0-9_])as\s+([A-Za-z_]\w*)/g)) names.add(match[1])
+    }
+    return names
+  }
+
+  const outsideRepository = (code, at, names) => {
+    const qualifier = /((?:[A-Za-z_]\w*\s*(?:<[^()]*?>\s*)?::\s*)+)$/.exec(code.slice(Math.max(0, at - 300), at))
+    if (!qualifier) return false
+    const segments = [...qualifier[1].matchAll(/[A-Za-z_]\w*/g)].map((match) => match[0])
+    return !segments.some((segment) => names.has(segment))
+  }
+
   const callGraph = () => {
     const graph = new Map()
     const byName = new Map()
+    const names = repositoryNames()
     for (const file of files) {
       for (const fn of file.functions) {
         const key = `${file.name}::${fn.label}`
@@ -339,6 +360,7 @@ export const rustScan = (crateRoot) => {
           if (/\.\s*$/.test(file.code.slice(Math.max(0, at - 20), at))) continue
           if (inner.some((other) => other.start <= at && at < other.end)) continue
           if (isDefinition(file.code, at)) continue
+          if (outsideRepository(file.code, at, names)) continue
           callees.add(match[1])
         }
         graph.set(key, callees)
@@ -412,8 +434,8 @@ export const rustScan = (crateRoot) => {
       start = headerStart(code, open, body)
     }
     let finish = closeOf(code, open)
-    for (let next = /^\s*else\b[^{;]*\{/.exec(code.slice(finish + 1)); finish > 0 && next; next = /^\s*else\b[^{;]*\{/.exec(code.slice(finish + 1))) {
-      finish = closeOf(code, finish + next[0].length)
+    for (let next = /^\s*else\b[^{;]*\{/.exec(code.slice(finish)); finish > 0 && next; next = /^\s*else\b[^{;]*\{/.exec(code.slice(finish))) {
+      finish = closeOf(code, finish + next[0].length - 1)
     }
     const span = code.slice(start, Math.min(finish + 1, end))
     const parts = []
@@ -578,7 +600,7 @@ export const rustScan = (crateRoot) => {
   const fieldReads = (roots, fields, depth = Infinity) => {
     const { graph, byName } = callGraph()
     const own = new Map()
-    const pattern = new RegExp(`(?:\\.\\s*|[{,]\\s*(?:ref\\s+)?(?:mut\\s+)?)(${fields.map(escape).join('|')})(?![A-Za-z0-9_(])(?!\\s*::)`, 'g')
+    const pattern = new RegExp(`(?:\\.\\s*|[{,]\\s*(?:ref\\s+)?(?:mut\\s+)?)(${fields.map(escape).join('|')})(?![A-Za-z0-9_])(?!\\s*(?:::|\\())`, 'g')
     for (const file of files) {
       for (const fn of file.functions) {
         const inner = file.functions.filter((other) => other !== fn && other.start > fn.start && other.end <= fn.end)

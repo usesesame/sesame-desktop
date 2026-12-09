@@ -95,8 +95,50 @@ test('every receiver of a checked method is reported, including unusual ones', (
 })
 
 test('a C string literal does not turn the rest of the file inside out', () => {
-  const source = 'fn quiet() {\n    let name = c"}";\n    let raw = cr#"gate_check("#;\n    gate_check();\n}\n'
-  assert.deepEqual(scanned({ 'src/lib.rs': source }, (scan) => [...scan.functionsCalling(['gate_check('])]), ['src/lib.rs::quiet'])
+  const source = 'fn quiet() {\n    let name = c"}";\n    let raw = cr##"x" gate_check( } "# "##;\n}\nfn loud() {\n    gate_check();\n}\n'
+  assert.deepEqual(scanned({ 'src/lib.rs': source }, (scan) => [...scan.functionsCalling(['gate_check('])]), ['src/lib.rs::loud'])
+})
+
+test('a test attribute is removed whatever its spacing', () => {
+  const source = [
+    '#[cfg( test )]',
+    'mod spaced_tests { fn inside() { gate_check(); } }',
+    '# [ cfg (test) ]',
+    'fn helper_for_tests() { gate_check(); }',
+    'fn shipped() { gate_check(); }',
+  ].join('\n')
+  assert.deepEqual(scanned({ 'src/lib.rs': source }, (scan) => [...scan.functionsCalling(['gate_check('])]), ['src/lib.rs::shipped'])
+})
+
+test('an else written against its closing brace is part of the same statement', () => {
+  const tight = 'fn chain(kind: &str) -> R {\n    if kind == "note" {\n        gate_check()?;\n    }else {\n        gate_check()?;\n    }\n    Ok(())\n}\n'
+  const spaced = tight.replace('}else {', '} else {')
+  const profile = (source) => scanned({ 'src/lib.rs': source }, (scan) => scan.guardProfile(['gate_check(']))
+  assert.deepEqual(profile(tight), profile(spaced))
+  assert.deepEqual(profile(spaced), [
+    'src/lib.rs::chain gate_check( inside if kind == | else',
+    'src/lib.rs::chain gate_check( inside if kind == | else',
+  ])
+})
+
+test('a method call with a space before its parenthesis is not a field read', () => {
+  const source = 'fn spaced(entry: &Entry) -> u8 { entry.password ().len() }\nfn cloned(entry: &Entry) -> String { entry.password.clone() }\n'
+  const found = scanned({ 'src/lib.rs': source }, (scan) => Object.fromEntries(scan.fieldReads(new Map([['spaced', ['src/lib.rs::spaced']], ['cloned', ['src/lib.rs::cloned']]]), ['password'])))
+  assert.deepEqual(found, { spaced: [], cloned: ['password'] })
+})
+
+test('a call through a path outside the repository does not reach a function that shares its name', () => {
+  const source = [
+    'struct Vault;',
+    'impl Vault { fn parse(entry: &Entry) -> String { entry.password.clone() } }',
+    'fn page(link: &str) { let _ = url::Url::parse(link); }',
+    'fn typed(entry: &Entry) { let _ = Vault::parse(entry); }',
+    'fn own(entry: &Entry) { let _ = crate::parse_tools::parse(entry); }',
+    'fn bare(entry: &Entry) { let _ = parse(entry); }',
+  ].join('\n')
+  const roots = new Map(['page', 'typed', 'own', 'bare'].map((name) => [name, [`src/lib.rs::${name}`]]))
+  const found = scanned({ 'src/lib.rs': source }, (scan) => Object.fromEntries(scan.fieldReads(roots, ['password'])))
+  assert.deepEqual(found, { page: [], typed: ['password'], own: ['password'], bare: ['password'] })
 })
 
 test('a test item ends where its own body ends, whatever its header holds', () => {

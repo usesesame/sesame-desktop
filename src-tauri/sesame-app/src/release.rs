@@ -798,12 +798,19 @@ mod tests {
     #[test]
     fn a_grant_ends_when_it_was_set_to_however_often_it_is_used() {
         let presence = ReleasePresence::default();
-        presence.grant_until(7, Instant::now() + Duration::from_millis(400));
+        let expires_at = Instant::now() + Duration::from_secs(60);
+        presence.grant_until(7, expires_at);
         for _ in 0..3 {
             assert!(presence.require(7).is_ok());
-            std::thread::sleep(Duration::from_millis(50));
         }
-        std::thread::sleep(Duration::from_millis(400));
+        let kept = presence
+            .grant
+            .lock()
+            .expect("grant lock")
+            .as_ref()
+            .map(|grant| grant.expires_at);
+        assert_eq!(kept, Some(expires_at));
+        presence.grant_until(7, Instant::now());
         assert_eq!(presence.require(7), Err(PRESENCE_REQUIRED.to_string()));
     }
 
