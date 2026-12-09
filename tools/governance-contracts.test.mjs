@@ -3,9 +3,25 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { lexRust, rustScan, withoutTestItems } from './rust-source-scan.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const read = (...parts) => readFileSync(join(root, ...parts), 'utf8')
+
+const { fieldReads, functionsCalling, hiddenCode, importsAs, receiversOf, referencesWithoutCall, renamedImports, guardProfile, reaching, testFilesWithoutDeclaration } = rustScan(join(root, 'src-tauri'))
+const policyBullet = (start) => {
+  const raw = read('.github', 'SECURITY.md')
+  const at = raw.indexOf(`\n- ${start}`)
+  assert.ok(at >= 0, `the security policy has no bullet that starts: ${start}`)
+  const rest = raw.slice(at + 3)
+  const end = rest.search(/\n- /)
+  return (end < 0 ? rest : rest.slice(0, end)).replace(/\s+/g, ' ')
+}
+const alwaysNeedles = ['require_release_presence(', 'presence.require(', '.require_password_since(']
+const readNeedles = ['require_secret_read_presence(', 'require_secret_read_presence_in_session(', 'check_secret_read_presence(', 'require_everyday_release(', 'require_everyday_release_at(', 'check_everyday_release(', 'check_everyday_release_at(']
+const gateNeedles = [...alwaysNeedles, ...readNeedles]
+const passwordNeedles = ['master_password_proof(', 'require_master_password_in_state(', 'verify_master_password_now_in_state(', 'prove_master_password(', 'prove_rotation_credentials(', 'prove_pin_revocation(', 'verify_password_and_commit_in(', 'SecretProof::master_password(', 'SecretProof::recovery_kit(', 'unwrap_key_with_password(', 'verify_master_password(', 'grant_with_password_in(', 'grant_with_proof(']
+const strictNeedles = ['self.require(']
 
 const workflows = readdirSync(join(root, '.github', 'workflows'))
   .filter((name) => /\.(ya?ml)$/.test(name))
@@ -255,6 +271,821 @@ test('the security policy records the limits of the command line tool', () => {
   assert.match(tests, /fn a_save_in_the_window_ends_an_allowance\(\)/)
   assert.match(tests, /fn a_favourite_change_in_the_window_ends_an_allowance\(\)/)
   assert.match(body, /Anything the `sesame` command prints in a terminal can be read by other programs running as you/)
+})
+
+test('the security policy states the secret read limits that release.rs enforces', () => {
+  const release = read('src-tauri', 'sesame-app', 'src', 'release.rs')
+  const seconds = (name) => {
+    const match = release.match(new RegExp(`pub const ${name}: Duration = Duration::from_secs\\(([0-9* ]+)\\);`))
+    assert.ok(match, `${name} is not a plain number of seconds in release.rs`)
+    return match[1].split('*').reduce((product, factor) => product * Number(factor.trim()), 1)
+  }
+  const count = (name) => {
+    const match = release.match(new RegExp(`pub const ${name}: usize = (\\d+);`))
+    assert.ok(match, `${name} is not a plain count in release.rs`)
+    return Number(match[1])
+  }
+  const words = { 1: 'one', 2: 'two' }
+  assert.equal(seconds('SECRET_BURST_SHORT_WINDOW'), 60)
+  const longMinutes = seconds('SECRET_BURST_LONG_WINDOW') / 60
+  const reads = policyBullet('By default, after you unlock')
+  assert.ok(reads.includes('Sesame shows, copies and auto-types a saved secret without asking again'))
+  assert.ok(reads.includes(`after ${count('SECRET_BURST_SHORT_LIMIT')} in one minute or ${count('SECRET_BURST_LONG_LIMIT')} in ${longMinutes} minutes it asks for your master password before the next one`))
+  assert.ok(reads.includes('Entering it starts the count again, and so does the next unlock'))
+  assert.ok(reads.includes('The count limits how fast secrets can be read, not how many'))
+  assert.ok(reads.includes('is never asked before the vault locks'))
+  assert.ok(reads.includes('They can also approve browser fills, which neither the count nor the setting covers'))
+  assert.match(release, /fn master_password_confirmation_or_new_lock_generation_resets_a_tripped_burst\(\)/, 'a master password check or a new unlock no longer resets the count')
+  assert.match(release, /fn the_window_prompt_and_a_proof_reset_a_tripped_burst_too\(\)/, 'the window prompt or a proof no longer resets the count')
+  const grantMinutes = words[seconds('PRESENCE_TTL') / 60]
+  assert.ok(grantMinutes, 'PRESENCE_TTL is no longer a whole number of minutes the policy can name')
+  const grant = policyBullet('A master password check covers the next')
+  assert.ok(grant.includes(`A master password check covers the next ${grantMinutes} minutes, and almost any change to the vault ends it early`))
+  assert.ok(grant.includes(`someone who takes over the window in those ${grantMinutes} minutes gets what the check protects`))
+  assert.ok(grant.includes('Unlocking with a PIN, Windows Hello or the recovery kit does not count'))
+  assert.doesNotMatch(read('.github', 'SECURITY.md'), /Showing or copying a saved secret asks for your master password/)
+
+  assert.deepEqual([...functionsCalling(['grant_after_unlock('])], ['sesame-app/src/application/lifecycle.rs::unlock_vault_in_state'], 'an unlock other than the master password now counts as a check')
+  assert.deepEqual([...functionsCalling(['grant_with_proof(', 'grant_with_password(', 'grant_with_password_in(', 'grant_until(', 'grant_after_unlock('])].sort(), [
+    'sesame-app/src/application/lifecycle.rs::unlock_vault_in_state',
+    'sesame-app/src/application/recovery_replacement.rs::complete_recovery_replacement_in_state',
+    'sesame-app/src/test_support.rs::grant',
+    'src/commands/release.rs::grant_presence',
+  ], 'a new path grants the check, so the line on what counts as a check needs the same review')
+  assert.deepEqual([...functionsCalling(['Grant {'])].sort(), [
+    'sesame-app/src/release.rs::grant_after_unlock',
+    'sesame-app/src/release.rs::grant_checked',
+    'sesame-app/src/release.rs::grant_until',
+    'sesame-app/src/release.rs::grant_with_password',
+    'sesame-app/src/release.rs::grant_with_proof',
+    'sesame-app/src/release.rs::none',
+  ], 'a new place builds a grant, so the line on what counts as a check needs the same review')
+  assert.deepEqual([...functionsCalling(['.clear_burst('])].sort(), [
+    'sesame-app/src/release.rs::grant_checked',
+    'sesame-app/src/release.rs::grant_with_password',
+    'sesame-app/src/release.rs::grant_with_proof',
+  ], 'the read count is reset somewhere other than a master password entry')
+  assert.match(release, /fn ending_a_grant_keeps_the_read_count\(\)/, 'nothing shows that ending a grant keeps the read count')
+  assert.match(release, /fn a_tripped_burst_stays_tripped_after_every_read_ages_out\(\)/, 'nothing shows that a tripped read count does not wear off by itself')
+  const inRelease = (needle) => [...functionsCalling([needle])].filter((key) => key.startsWith('sesame-app/src/release.rs::')).sort()
+  assert.deepEqual(inRelease('self.burst'), [
+    'sesame-app/src/release.rs::check_everyday_release_at',
+    'sesame-app/src/release.rs::clear_burst',
+    'sesame-app/src/release.rs::require_everyday_release_at',
+  ], 'the read count is read or changed from a new place, so check that only a master password entry or an unlock resets it')
+  assert.deepEqual(inRelease('.tripped'), [
+    'sesame-app/src/release.rs::clear',
+    'sesame-app/src/release.rs::record_read_at',
+    'sesame-app/src/release.rs::reset_if_new_generation',
+    'sesame-app/src/release.rs::would_trip',
+  ], 'a new place reads or sets whether the read count is tripped')
+  assert.deepEqual(inRelease('.timestamps'), [
+    'sesame-app/src/release.rs::clear',
+    'sesame-app/src/release.rs::prune',
+    'sesame-app/src/release.rs::record_read_at',
+    'sesame-app/src/release.rs::reset_if_new_generation',
+    'sesame-app/src/release.rs::would_trip',
+  ], 'a new place reads or changes the recorded reads')
+  assert.deepEqual(inRelease('self.strict_secret_presence.'), [
+    'sesame-app/src/release.rs::set_strict_secret_presence',
+    'sesame-app/src/release.rs::strict_secret_presence',
+  ], 'strict mode is read or written outside its getter and setter, so check that turning it off still needs the master password')
+  assert.match(release, /fn a_grant_ends_when_it_was_set_to_however_often_it_is_used\(\)/, 'nothing shows that using a grant does not extend it')
+  assert.doesNotMatch(withoutTestItems(lexRust(release)), /\bexpires_at\s*=(?!=)|\.expires_at\s*\+=/, 'a grant expiry is changed after the grant is made')
+  assert.deepEqual([...functionsCalling(['.set_strict_secret_presence('])].sort(), [
+    'src/adapters/platform/desktop_settings.rs::load_presence_settings',
+    'src/adapters/platform/desktop_settings.rs::set_require_password_for_secrets_at',
+  ], 'strict mode is switched from a new place, so check that turning it off still needs the master password')
+  const grants = [...withoutTestItems(lexRust(release)).matchAll(/\bGrant \{([^}]*)\}/g)].map(([, fields]) => fields.replace(/\s+/g, ' ').trim())
+  assert.deepEqual(grants, [
+    'epoch: u64, expires_at: Instant, password_checked_at: Option<Instant>,',
+    'epoch, expires_at: now + PRESENCE_TTL, password_checked_at: Some(now),',
+    'epoch, expires_at: now + PRESENCE_TTL, password_checked_at: Some(now),',
+    'epoch, expires_at: now + PRESENCE_TTL, password_checked_at: Some(now),',
+    'epoch, expires_at: Instant::now() + PRESENCE_TTL, password_checked_at: None,',
+    'epoch, expires_at, password_checked_at: Some(Instant::now()),',
+  ], `a grant now lasts other than ${grantMinutes} minutes or records the password differently`)
+  const readHelpers = [
+    'sesame-app/src/application/release.rs::check_secret_read_presence',
+    'sesame-app/src/application/release.rs::require_secret_read_presence',
+    'sesame-app/src/application/release.rs::require_secret_read_presence_in_session',
+    'sesame-app/src/release.rs::check_everyday_release',
+    'sesame-app/src/release.rs::require_everyday_release',
+  ]
+  assert.deepEqual([...functionsCalling(readNeedles)].filter((caller) => !readHelpers.includes(caller)).sort(), [
+    'src/adapters/platform/autotype.rs::login_credentials',
+    'sesame-app/src/application/logins.rs::reveal_login_secret_in_state',
+    'sesame-app/src/application/quick_access.rs::quick_access_field_in_state',
+    'sesame-app/src/application/reveal.rs::item_field_in_state',
+    'src/commands/release.rs::check_release_presence',
+  ].sort(), 'a path gained or lost the secret read count, so the read lines in SECURITY.md need the same change')
+  const fills = functionsCalling(gateNeedles)
+  for (const file of ['sesame-app/src/application/browser_fill.rs', 'sesame-app/src/application/browser_replies.rs', 'sesame-app/src/application/pending_changes.rs', 'src/browser_fill.rs']) {
+    assert.ok(![...fills].some((caller) => caller.startsWith(`${file}::`)), `${file} now takes a presence check, so the browser fill line is out of date`)
+  }
+})
+
+test('the strict mode setting promises only what strict mode gates', () => {
+  const reads = policyBullet('By default, after you unlock')
+  const covered = policyBullet('The secrets the setting covers')
+  const settings = read('src', 'lib', 'ui', 'SecuritySettings.svelte')
+  const row = settings.match(/<strong>(Ask for master password[^<]*)<\/strong><p>([^<]*)<\/p>/)
+  assert.ok(row, 'the strict mode row is missing from the Security settings')
+  const [, label, description] = row
+  assert.ok(settings.includes(`aria-label="${label}"`), 'the strict mode switch is named differently from its row')
+  assert.ok(reads.includes(`The setting "${label}" makes those reads need a master password check from the last two minutes instead, and turning it off needs the master password`))
+  const setter = read('src-tauri', 'src', 'adapters', 'platform', 'desktop_settings.rs')
+  assert.match(setter, /\.ok_or_else\(\|\| "Enter your master password to turn this off\."\.to_string\(\)\)\?;\s*presence\.verify_password_and_commit_in\(state, secret, \|\| \{\s*persist\(\)\?;\s*presence\.set_strict_secret_presence\(false\);/, 'turning strict mode off no longer needs the master password')
+  const notices = read('src', 'lib', 'controllers', 'settings-controller.ts')
+  assert.doesNotMatch(notices, /saved secrets|until the vault locks/, 'a strict mode notice promises more or less than strict mode does')
+  assert.ok(notices.includes(`feedback.showNotice('Extra password check enabled', 'Showing, copying or auto-typing a password or hidden field now needs your master password from the last two minutes.')`), 'the strict mode notice changed, so check it against SECURITY.md')
+  assert.ok(notices.includes(`feedback.showNotice('Extra password check turned off', 'Sesame asks again after many reads in a short time.')`), 'the strict mode off notice changed, so check it against SECURITY.md')
+  assert.doesNotMatch(description, /secrets/i, 'the strict mode description covers every secret, one-time codes included')
+  assert.match(description, /One-time codes still show/)
+  assert.ok(covered.includes('Login one-time codes, login notes and the text of secure notes you have not locked show without the check'))
+  assert.ok(covered.includes('Document attachments are not covered either, and saving one to a file needs no check'))
+  assert.deepEqual([...functionsCalling(['attachment_for_save('])], ['src/commands/documents.rs::save_document_attachment'], 'an attachment is saved through a new path')
+  assert.ok(covered.includes("They stay in Sesame's native code until"))
+  const handoffs = Object.fromEntries(['secret_value(', 'field_value(', 'redact(', 'redacted_view('].map((needle) => [needle, [...functionsCalling([needle])].sort()]))
+  assert.deepEqual(handoffs, {
+    'secret_value(': ['sesame-app/src/application/reveal.rs::field_value', 'sesame-core/src/secret_fields.rs::SecretSlots::keep_secrets'],
+    'field_value(': ['sesame-app/src/application/reveal.rs::item_field_in_state', 'sesame-app/src/application/reveal.rs::terminal_field'],
+    'redact(': ['sesame-app/src/application/cli_requests.rs::described_fields', 'sesame-app/src/application/records.rs::redacted_view'],
+    'redacted_view(': ['sesame-app/src/application/records.rs::record_view_in_state'],
+  }, 'a covered secret reaches the window or the terminal through a new path, or a record view stopped hiding them')
+  assert.ok(![...functionsCalling(gateNeedles)].some((caller) => caller.startsWith('src/commands/documents.rs::') || caller.startsWith('sesame-app/src/application/document_attachments.rs::')), 'saving an attachment now takes a check')
+  const logins = read('src-tauri', 'sesame-app', 'src', 'application', 'logins.rs')
+  for (const name of ['totp_codes_in_state', 'refresh_totp_in_state', 'copy_totp_code_in_state']) {
+    assert.match(logins, new RegExp(`pub fn ${name}\\(`), `${name} is gone, so the policy line about one-time codes needs a new source`)
+  }
+  const gates = functionsCalling(gateNeedles)
+  for (const name of ['totp_codes_in_state', 'refresh_totp_in_state', 'copy_totp_code_in_state']) {
+    assert.ok(!gates.has(`sesame-app/src/application/logins.rs::${name}`), 'one-time codes now need a check')
+  }
+})
+
+test('the security policy names the secrets the read count covers', () => {
+  const covered = policyBullet('The secrets the setting covers')
+  const always = policyBullet('A master password check covers the next')
+  const slots = read('src-tauri', 'sesame-core', 'src', 'secret_fields.rs')
+  const visited = {}
+  for (const [, kind, block] of slots.matchAll(/^impl SecretSlots for (\w+) \{\n([\s\S]*?)^\}$/gm)) {
+    if (kind === 'TaggedItem') continue
+    const visits = block.match(/fn visit_secrets[\s\S]*?\n {4}\}/)
+    assert.ok(visits, `${kind} has no visit_secrets`)
+    visited[kind] = [...visits[0].matchAll(/visit\("([A-Za-z]+)"|visit_(custom_fields|legacy)\(/g)].map(([, slot, helper]) => slot ?? helper).sort()
+  }
+  const named = {
+    VaultEntry: { password: 'login passwords', custom_fields: 'secret custom fields', legacy: 'secret custom fields' },
+    Identity: { legacy: 'secret custom fields' },
+    SecureNote: { content: 'reading a locked note', legacy: 'secret custom field of any note' },
+    Card: { number: 'card numbers', securityCode: 'security codes', legacy: 'secret custom fields' },
+    WifiNetwork: { password: 'Wi-Fi passwords' },
+    SshKey: { privateKey: 'SSH keys', passphrase: 'passphrases' },
+    SoftwareLicense: { licenseKey: 'licence keys' },
+    DocumentMetadata: { documentNumber: 'document numbers' },
+    CustomRecord: { custom_fields: 'secret custom fields' },
+  }
+  assert.deepEqual(Object.keys(visited).sort(), Object.keys(named).sort(), 'a record kind gained or lost its secret slots, so the covered list in SECURITY.md needs the same change')
+  for (const [kind, slotsOfKind] of Object.entries(visited)) {
+    assert.deepEqual(slotsOfKind, Object.keys(named[kind]).sort(), `${kind} now hides different fields, so the covered list in SECURITY.md needs the same change`)
+    for (const [slot, phrase] of Object.entries(named[kind])) {
+      const bullet = kind === 'SecureNote' ? always : covered
+      assert.ok(bullet.includes(phrase), `the policy does not name ${kind}.${slot} as: ${phrase}`)
+    }
+  }
+  const reveal = read('src-tauri', 'sesame-app', 'src', 'application', 'reveal.rs')
+  assert.match(reveal, /TaggedItem::Login\(entry\) if field == BACKUP_CODES/, 'backup codes are no longer read through the gated field path')
+  assert.ok(covered.includes('login passwords, backup codes, card numbers'))
+  assert.match(reveal, /if kind\.trim\(\) == "secure_note" \{\s*require_release_presence\(state, presence\)\?;/, 'a note field no longer always needs the check')
+})
+
+test('the security policy records each limit the project accepts', () => {
+  const body = read('.github', 'SECURITY.md').replace(/\s+/g, ' ')
+  assert.match(body, /with the vault file it can test PINs offline/)
+  assert.match(body, /Restoring a backup onto a device with no vault needs only that backup's own master password or recovery kit/)
+  assert.match(body, /You type the master password and PIN into the Sesame window/)
+
+  const core = read('src-tauri', 'sesame-core', 'src', 'lib.rs')
+  assert.match(core, /^pub const PAYLOAD_AAD: &\[u8\] = b"sesame:vault-payload:format:\d+:setup:complete";$/m, 'the payload AAD now binds more than the format and setup state')
+  assert.match(core, /^pub const PENDING_SETUP_PAYLOAD_AAD: &\[u8\] = b"sesame:vault-payload:format:\d+:setup:pending";$/m, 'the pending setup payload AAD now binds more than the format and setup state')
+  assert.match(body, /names only the file format and whether setup finished/)
+
+  const sync = read('src-tauri', 'sesame-sync', 'src', 'canonical.rs')
+  const cap = sync.match(/^pub const MAX_CIPHERTEXT_BYTES: u64 = (\d+) \* 1024 \* 1024;$/m)
+  assert.ok(cap, 'the Sync size cap is not a whole number of MiB')
+  assert.ok(body.includes(`Sesame Sync accepts a vault of up to ${cap[1]} MiB once it is encrypted`))
+  const syncWindow = read('src', 'lib', 'controllers', 'sync-controller.ts')
+  assert.match(syncWindow, /^const BACKOFF_MAX_MS = 30 \* 60 \* 1000$/m)
+  assert.match(syncWindow, /^const RECHECK_MS = BACKOFF_MAX_MS$/m)
+  assert.match(syncWindow, /const RECHECKABLE_HALTS = new Set\(\[[^\]]*'too_large'/)
+  assert.match(syncWindow, /const sizeMayHaveChanged = vaultChangedSinceRun && current\.coordinator\.halt === 'too_large'/)
+  assert.ok(body.includes('Sync tries again when the vault changes, when Sesame starts and every 30 minutes'))
+  assert.match(syncWindow, /startBackground\(\) \{\s*const backgroundGeneration = \+\+generation\s*recheckOnStart = true/, 'Sync no longer tries again when Sesame starts')
+  assert.match(syncWindow, /const recheck = \(recheckOnStart && !stoppedHere\) \|\| recheckDue/, 'the start recheck no longer runs')
+  const historyRules = read('src-tauri', 'sesame-core', 'src', 'history.rs')
+  assert.match(historyRules, /^pub const HISTORY_RETENTION_SECONDS: u64 = 30 \* 24 \* 60 \* 60;$/m)
+  assert.ok(body.includes('Deleted items and earlier versions of items count toward the size until they leave the trash or the history. Entries older than 30 days leave only the next time Sesame changes the trash or keeps an earlier version, so they can keep counting until then.'))
+  assert.deepEqual([...functionsCalling(['prune_expired_trash('])].sort(), ['sesame-core/src/trash.rs::delete_trashed_item', 'sesame-core/src/trash.rs::restore_item', 'sesame-core/src/trash.rs::trash_item'], 'expired trash is now dropped somewhere else, so check the Sync size line in SECURITY.md')
+  assert.deepEqual([...functionsCalling(['prune_expired_history('])].sort(), ['sesame-core/src/history.rs::capture_history_for_operation'], 'expired history is now dropped somewhere else, so check the Sync size line in SECURITY.md')
+  assert.match(read('src-tauri', 'sesame-core', 'src', 'trash.rs'), /^pub const TRASH_RETENTION_SECONDS: u64 = 30 \* 24 \* 60 \* 60;$/m)
+
+  const comparison = read('src-tauri', 'sesame-core', 'src', 'snapshot.rs')
+  for (const field of ['field("password", "Password", true', 'field("totp", "2FA secret", true', 'field("backupCodes", "Backup codes", true', 'custom_fields_comparison(group)']) {
+    assert.ok(comparison.includes(field), `the merge comparison no longer compares ${field}, so check the merge line in SECURITY.md`)
+  }
+  assert.ok(body.includes('Merging duplicate logins compares any two logins and shows whether their passwords, 2FA secrets, backup codes or custom fields differ. Someone at an unlocked window can save a login with a guessed value and compare it with another login to learn whether the guess is right, without a master password check.'))
+
+  const owners = new Set(read('.github', 'CODEOWNERS').split('\n')
+    .filter((line) => line.trim() && !line.trim().startsWith('#'))
+    .flatMap((line) => line.trim().split(/\s+/).slice(1)))
+  assert.equal(owners.size, 1, 'CODEOWNERS names more than one owner, so the single owner line is out of date')
+  assert.match(read('.github', 'CODEOWNERS'), /^\* @\S+$/m, 'CODEOWNERS no longer has a rule for every path')
+  assert.match(body, /Sesame has one maintainer, who is the single code owner of every path in this repository/)
+
+  const signingPlaces = [
+    ...readdirSync(join(root, '.github', 'workflows')).map((name) => read('.github', 'workflows', name)),
+    ...readdirSync(join(root, 'src-tauri')).filter((name) => /^tauri.*\.json$/.test(name)).map((name) => read('src-tauri', name)),
+  ].join('\n')
+  assert.doesNotMatch(signingPlaces, /signtool|AzureSignTool|Set-AuthenticodeSignature|trusted-signing|artifact-signing|jsign|osslsigncode|signpath|signCommand|certificateThumbprint|timestampUrl|digestAlgorithm/i, 'Windows builds are now signed with Authenticode, so the unsigned Windows line is out of date')
+  assert.match(body, /Windows installers and updates carry no Authenticode signature/)
+  assert.match(body, /usesesame\.app\/releases explains how to check it/)
+
+  assert.match(read('src-tauri', 'sesame-core', 'src', 'storage.rs'), /fn recovery_setup_restarts_only_while_the_vault_is_unfinished_and_empty\(\)/)
+  const kit = policyBullet('A lost recovery kit cannot be recovered')
+  const storage = read('src-tauri', 'sesame-core', 'src', 'storage.rs')
+  const delay = storage.match(/^pub const RECOVERY_REPLACEMENT_DELAY_SECS: u64 = (\d+) \* 60 \* 60;$/m)
+  assert.ok(delay, 'the recovery kit wait is no longer a whole number of hours')
+  const settingsKit = `Settings issues a new one with the master password after a ${delay[1]}-hour wait`
+  const passwordKit = 'changing the master password'
+  const setupKit = 'recovery setup while a new vault has not finished it'
+  const syncKit = (action) => ({ action, asks: 'in Sync, which ask for the master password' })
+  const kitMakers = {
+    'sesame-app/src/application/recovery_replacement.rs::complete_recovery_replacement_in_state': settingsKit,
+    'sesame-core/src/storage.rs::replace_recovery_kit_for_session': settingsKit,
+    'sesame-core/src/storage.rs::rotate_master_password_for_session': passwordKit,
+    'sesame-app/src/application/unlock.rs::change_master_password_with': passwordKit,
+    'sesame-app/src/application/sync.rs::prepare_key_change_in_state': syncKit('Change vault key'),
+    'sesame-app/src/application/sync_transfer.rs::adopt_journal_key_in_state': syncKit('Change vault key'),
+    'sesame-app/src/application/sync_transfer.rs::rekey_without_in_state': syncKit('removing a device'),
+    'sesame-app/src/application/sync_join.rs::complete_join': syncKit('joining a synced vault'),
+    'sesame-app/src/application/sync_adopt.rs::finish_adoption_in_state': syncKit('joining a synced vault'),
+    'sesame-app/src/application/sync_transfer.rs::take_new_key_checked': syncKit('taking a new vault key from another device'),
+    'sesame-core/src/storage.rs::resume_recovery_setup_for_session': setupKit,
+    'sesame-app/src/application/unlock.rs::resume_recovery_setup_in_state': setupKit,
+  }
+  const kitHelpers = [
+    'sesame-app/src/application/sync.rs::prepare_recovery',
+    'sesame-app/src/application/sync_adopt.rs::seal',
+    'sesame-app/src/application/sync_adopt.rs::adopt_with',
+    'sesame-core/src/key_proof.rs::NewKeyWraps::derive',
+    'sesame-core/src/key_proof.rs::generate',
+  ]
+  const firstKit = ['sesame-core/src/api.rs::create_vault']
+  const madeKits = [...functionsCalling(['generate_recovery_kit(', 'prepare_recovery(', 'NewRecoveryKit::generate(', 'NewKeyWraps::derive(', 'AdoptionWraps::seal(', 'adopt_with(', 'replace_recovery_kit_for_session(', 'rotate_master_password_for_session(', 'resume_recovery_setup_for_session('])]
+    .filter((caller) => !kitHelpers.includes(caller) && !firstKit.includes(caller))
+    .sort()
+  assert.deepEqual(madeKits, Object.keys(kitMakers).sort(), 'a path gained or lost a new recovery kit, so the recovery kit line in SECURITY.md needs the same change')
+  const syncLine = kit.slice(kit.indexOf('- Change vault key'))
+  for (const phrase of new Set(Object.values(kitMakers))) {
+    if (typeof phrase === 'string') assert.ok(kit.includes(phrase), `the recovery kit line does not name: ${phrase}`)
+    else assert.ok(syncLine.includes(phrase.action) && syncLine.includes(phrase.asks), `the Sync kit line does not name: ${phrase.action}`)
+  }
+  assert.match(storage, /recovery_kit\.ok_or\("Enter your recovery kit to change the master password\."\)\?;/, 'changing the master password no longer asks for the current kit')
+  const proofs = functionsCalling(['master_password_proof('])
+  for (const caller of ['sesame-app/src/application/sync.rs::prepare_key_change_in_state', 'sesame-app/src/application/sync_transfer.rs::take_new_key_checked', 'sesame-app/src/application/sync_transfer.rs::rekey_without_in_state', 'sesame-app/src/application/sync_transfer.rs::adopt_journal_key_in_state', 'sesame-app/src/application/sync_adopt.rs::finish_adoption_in_state']) {
+    assert.ok(proofs.has(caller), `${caller} no longer asks for the master password`)
+  }
+  assert.ok(functionsCalling(['verify_master_password_now_in_state(']).has('sesame-app/src/application/sync_join.rs::join_preflight_in_state'), 'joining no longer asks for the master password')
+  const setup = policyBullet('While a new vault has not finished recovery setup')
+  assert.ok(setup.includes('The new kit replaces the earlier one, which stops working'))
+  assert.match(body, /While a new vault has not finished recovery setup and holds no items/)
+  assert.match(read('src-tauri', 'sesame-app', 'src', 'application', 'unlock.rs'), /pub fn resume_recovery_setup_in_state\(state: &VaultState\)/, 'resuming recovery setup now takes a presence check, so the recovery setup line is out of date')
+  assert.ok(!functionsCalling(gateNeedles).has('sesame-app/src/application/unlock.rs::resume_recovery_setup_in_state'), 'resuming recovery setup now needs a check')
+
+  const history = read('src-tauri', 'sesame-core', 'src', 'history.rs')
+  const versions = history.match(/^pub const MAX_VERSIONS_PER_ITEM: usize = (\d+);$/m)
+  const retention = history.match(/^pub const HISTORY_RETENTION_SECONDS: u64 = (\d+) \* 24 \* 60 \* 60;$/m)
+  assert.ok(versions && retention, 'the history limits are no longer plain constants')
+  assert.ok(body.includes(`Sesame keeps up to ${versions[1]} earlier versions of each item for ${retention[1]} days`))
+  assert.ok(body.includes(`Saving an item more than ${versions[1]} times removes its oldest versions`))
+
+  const relation = read('src-tauri', 'sesame-core', 'src', 'snapshot.rs')
+  const contentsMatch = relation.match(/^pub fn entry_contents_match\([\s\S]*?^\}$/m)
+  assert.ok(contentsMatch, 'entry_contents_match is gone, so the import line needs a new source')
+  assert.match(contentsMatch[0], /&& left\.password == right\.password/, 'the import preview no longer compares passwords, so the import line is out of date')
+  for (const field of ['totp', 'backup_codes', 'custom_fields']) {
+    assert.ok(contentsMatch[0].includes(`left.${field}`), `the import match no longer compares ${field}, so the import line is out of date`)
+  }
+  assert.ok(policyBullet('The import preview counts').includes('The row must also match that login\'s 2FA secret, backup codes and secret custom fields, so this works only for a login without them or when those values are known'))
+  const relationFn = relation.match(/^pub fn existing_import_relation\([\s\S]*?^\}$/m)
+  assert.ok(relationFn && relationFn[0].includes('entry_contents_match(entry, imported)'), 'the import relation no longer uses an exact match')
+  const imports = read('src-tauri', 'sesame-app', 'src', 'application', 'imports.rs')
+  assert.match(imports, /match existing_import_relation\(entry, &existing_by_key\) \{\s*ExistingImportRelation::ExactDuplicate => exact_duplicates \+= 1,/, 'the import preview no longer counts exact matches')
+  assert.match(body, /The import preview counts the rows in a file that match a saved login exactly, password included/)
+  assert.match(read('src-tauri', 'sesame-core', 'src', 'snapshot.rs'), /let reused = !entry\.password\.is_empty\(\)/, 'the window no longer learns which passwords are reused, so the save line is out of date')
+  assert.ok(policyBullet('Saving a login shows whether its password matches').includes('Someone at an unlocked window can save a login with a guessed password and see whether another login turns reused, without a master password check'))
+})
+
+test('every command the window can call is listed with whether it reaches a check', () => {
+  const lib = withoutTestItems(lexRust(read('src-tauri', 'src', 'lib.rs')))
+  assert.match(lib, /macro_rules! sesame_handler \{\s*\(\) => \{\s*sesame_invoke_handler!\[\]\s*\};\s*\}/, 'the shipped handler now adds commands of its own')
+  const start = lib.indexOf('generate_handler![')
+  assert.ok(start >= 0, 'the command list moved')
+  const registered = lib.slice(start + 'generate_handler!['.length, lib.indexOf(']', start))
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => /^[A-Za-z_][\w:]*$/.test(entry))
+    .map((entry) => entry.split('::').at(-1))
+  assert.equal(new Set(registered).size, registered.length, 'a command is registered twice')
+  const recordRoles = { get_fn: 'record_view_in_state', save_fn: 'save_record_in_state', delete_fn: 'delete_record_in_state' }
+  const recordMacro = read('src-tauri', 'src', 'commands', 'record_commands.rs')
+  for (const callee of Object.values(recordRoles)) assert.ok(recordMacro.includes(`crate::application::${callee === 'record_view_in_state' ? 'records' : 'record_writes'}::${callee}`), `the record command macro no longer calls ${callee}`)
+  const recordCommands = new Map()
+  const commandsDir = join(root, 'src-tauri', 'src', 'commands')
+  for (const name of readdirSync(commandsDir).filter((file) => file.endsWith('.rs'))) {
+    for (const [, block] of lexRust(readFileSync(join(commandsDir, name), 'utf8')).matchAll(/impl_record_commands!\s*\{([\s\S]*?)\n\}/g)) {
+      for (const [role, callee] of Object.entries(recordRoles)) {
+        const value = new RegExp(`${role}:\\s*([A-Za-z_]\\w*)`).exec(block)
+        if (value) recordCommands.set(value[1], callee)
+      }
+    }
+  }
+  const { reached, byName } = reaching([...functionsCalling([...gateNeedles, ...passwordNeedles])])
+  const asks = (command) => {
+    const keys = (byName.get(command) ?? []).filter((key) => key.startsWith('src/'))
+    if (keys.length) return keys.every((key) => reached.has(key))
+    const callee = recordCommands.get(command)
+    assert.ok(callee, `${command} is registered but the scan cannot find it`)
+    const targets = byName.get(callee) ?? []
+    return targets.length > 0 && targets.every((key) => reached.has(key))
+  }
+  const inventory = JSON.parse(read('tools', 'desktop-commands.json'))
+  const found = { asks: registered.filter(asks).sort(), noCheck: registered.filter((command) => !asks(command)).sort() }
+  assert.deepEqual(found.asks, [...inventory.asks].sort(), 'a command gained or lost a check, so update tools/desktop-commands.json and the lists in SECURITY.md')
+  assert.deepEqual(found.noCheck, [...inventory.noCheck].sort(), 'a command was added or removed, or no longer reaches a check, so decide whether it hands out a covered secret, then update tools/desktop-commands.json')
+  const secretFields = ['password', 'content', 'number', 'security_code', 'private_key', 'passphrase', 'license_key', 'document_number', 'custom_fields', 'legacy_fields', 'backup_codes']
+  const roots = new Map(found.noCheck.map((command) => {
+    const keys = (byName.get(command) ?? []).filter((key) => key.startsWith('src/'))
+    return [command, keys.length ? keys : byName.get(recordCommands.get(command)) ?? []]
+  }))
+  const reads = Object.fromEntries([...fieldReads(roots, secretFields)].filter(([, fields]) => fields.length > 0).sort(([a], [b]) => a.localeCompare(b)))
+  assert.deepEqual(reads, inventory.readsSecretFields, 'a command that needs no check now reads a secret field, or no longer reads one, so make sure it does not hand that secret to the window, then update readsSecretFields in tools/desktop-commands.json')
+  assert.ok(policyBullet('The secrets the setting covers').includes("They stay in Sesame's native code until"))
+  for (const [file, name] of [[['src-tauri', 'sesame-app', 'src', 'application', 'tests.rs'], 'a_redacted_view_names_the_secrets_and_carries_none'], [['src-tauri', 'sesame-app', 'src', 'application', 'tests.rs'], 'a_record_view_redacts_each_kinds_secret_slots'], [['src-tauri', 'sesame-app', 'src', 'application', 'tests.rs'], 'the_list_search_and_preview_views_carry_no_covered_secret'], [['src-tauri', 'sesame-core', 'src', 'secret_fields.rs'], 'every_item_kind_redacts_to_a_form_without_the_canary']]) {
+    assert.match(read(...file), new RegExp(`fn ${name}\\(\\)`), `${name} is gone, so nothing shows that the views carry no covered secret`)
+  }
+})
+
+test('the security policy names every action that always needs the master password check', () => {
+  const grant = policyBullet('A master password check covers the next')
+  const exports = 'exporting a backup, CSV or JSON file'
+  const listed = {
+    'sesame-app/src/application/backups.rs::export_backup_in_state': exports,
+    'sesame-app/src/application/backups.rs::export_vault_csv_in_state': exports,
+    'sesame-app/src/application/backups.rs::export_vault_json_in_state': exports,
+    'sesame-app/src/application/backups.rs::export_recovery_kit_in_state': 'saving the recovery kit',
+    'sesame-app/src/application/backups.rs::restore_backup_in_state': 'restoring a backup over an open vault',
+    'sesame-app/src/application/recovery_replacement.rs::begin_recovery_replacement_request_in_state': 'requesting a new recovery kit',
+    'sesame-app/src/application/recovery_replacement.rs::begin_recovery_replacement_completion_in_state': 'getting it after the wait',
+    'sesame-app/src/application/reveal.rs::item_field_in_state': 'reading a locked note or a secret custom field of any note',
+    'sesame-app/src/application/record_writes.rs::set_secure_note_lock_in_state': "removing a note's lock",
+    'sesame-app/src/application/release_record.rs::set_release_record_retention_in_state': 'shortening or clearing the Activity list',
+    'sesame-app/src/application/release_record.rs::clear_release_record_in_state': 'shortening or clearing the Activity list',
+    'src/adapters/platform/desktop_settings.rs::set_website_icons_enabled_at': 'turning on website icons',
+    'sesame-app/src/application/reveal.rs::terminal_field': 'a hidden value the `sesame` command asks for',
+    'sesame-app/src/application/cli_requests.rs::answer': 'a hidden value the `sesame` command asks for',
+    'sesame-app/src/application/cli_requests.rs::release_hidden': 'a hidden value the `sesame` command asks for',
+    'src/commands/terminal.rs::resolve_terminal_request': 'a hidden value the `sesame` command asks for',
+  }
+  const gated = [...functionsCalling(alwaysNeedles)]
+    .filter((caller) => caller !== 'sesame-app/src/application/release.rs::require_release_presence')
+    .sort()
+  assert.deepEqual(gated, Object.keys(listed).sort(), 'an action gained or lost the master password check, so the list in SECURITY.md needs the same change')
+  const presenceReceivers = [
+    'sesame-app/src/application/cli_requests.rs:context.presence',
+    'sesame-app/src/application/recovery_replacement.rs:presence',
+    'sesame-app/src/application/release.rs:presence',
+    'sesame-app/src/application/reveal.rs:presence',
+    'sesame-app/src/release.rs:self',
+    'src/commands/terminal.rs:presence',
+  ]
+  const proofReceivers = [
+    'sesame-app/src/application/recovery_replacement.rs:proof',
+    'sesame-app/src/application/sync.rs:<unknown>',
+    'sesame-app/src/application/sync.rs:proof',
+    'sesame-core/src/storage.rs:current',
+    'sesame-core/src/storage.rs:proof',
+    'sesame-core/src/storage.rs:recovery_kit',
+    'sesame-core/src/storage.rs:self.master_password',
+    'sesame-core/src/storage.rs:self.recovery_kit',
+  ]
+  const receivers = Object.fromEntries([...receiversOf(['require', 'require_password_since', 'require_everyday_release', 'require_everyday_release_at', 'check_everyday_release', 'check_everyday_release_at']).entries()].sort())
+  assert.deepEqual(Object.keys(receivers), [...presenceReceivers, ...proofReceivers].sort(), 'a check is called through a receiver the scan does not know, so add it to the presence or proof list and check that the gate lists still cover it')
+  assert.deepEqual(receivers, {
+    'sesame-app/src/application/cli_requests.rs:context.presence': 2,
+    'sesame-app/src/application/recovery_replacement.rs:presence': 1,
+    'sesame-app/src/application/recovery_replacement.rs:proof': 1,
+    'sesame-app/src/application/release.rs:presence': 3,
+    'sesame-app/src/application/reveal.rs:presence': 1,
+    'sesame-app/src/application/sync.rs:<unknown>': 1,
+    'sesame-app/src/application/sync.rs:proof': 1,
+    'sesame-app/src/release.rs:self': 4,
+    'sesame-core/src/storage.rs:current': 1,
+    'sesame-core/src/storage.rs:proof': 3,
+    'sesame-core/src/storage.rs:recovery_kit': 1,
+    'sesame-core/src/storage.rs:self.master_password': 1,
+    'sesame-core/src/storage.rs:self.recovery_kit': 1,
+    'src/commands/terminal.rs:presence': 1,
+  }, 'a check gained or lost a call through a known receiver, so check that the gate lists still cover the new call')
+  assert.deepEqual([...functionsCalling(['self.require(', 'self.require_password_since('])].sort(), [
+    'sesame-app/src/release.rs::check_everyday_release_at',
+    'sesame-app/src/release.rs::require_everyday_release_at',
+  ], 'a new presence method checks the grant, so its callers need a place in the gate lists')
+  assert.deepEqual(guardProfile([...gateNeedles, ...passwordNeedles, ...strictNeedles]), [
+    'check_everyday_release defined sesame-app/src/release.rs::check_everyday_release',
+    'check_everyday_release_at defined sesame-app/src/release.rs::check_everyday_release_at',
+    'check_secret_read_presence defined sesame-app/src/application/release.rs::check_secret_read_presence',
+    'grant_with_password_in defined sesame-app/src/release.rs::grant_with_password_in',
+    'grant_with_proof defined sesame-app/src/release.rs::grant_with_proof',
+    'master_password defined sesame-core/src/key_proof.rs::master_password',
+    'master_password defined sesame-core/src/storage.rs::master_password',
+    'master_password_proof defined sesame-app/src/application/sync.rs::master_password_proof',
+    'prove_master_password defined sesame-app/src/application/unlock.rs::prove_master_password',
+    'prove_pin_revocation defined sesame-core/src/storage.rs::prove_pin_revocation',
+    'prove_rotation_credentials defined sesame-core/src/storage.rs::prove_rotation_credentials',
+    'recovery_kit defined sesame-core/src/key_proof.rs::recovery_kit',
+    'recovery_kit defined sesame-core/src/storage.rs::recovery_kit',
+    'recovery_kit defined sesame-sync/src/rekey_journal.rs::recovery_kit',
+    'require defined sesame-app/src/release.rs::require',
+    'require defined sesame-core/src/key_proof.rs::require',
+    'require_everyday_release defined sesame-app/src/release.rs::require_everyday_release',
+    'require_everyday_release_at defined sesame-app/src/release.rs::require_everyday_release_at',
+    'require_master_password_in_state defined sesame-app/src/application/sync.rs::require_master_password_in_state',
+    'require_password_since defined sesame-app/src/release.rs::require_password_since',
+    'require_release_presence defined sesame-app/src/application/release.rs::require_release_presence',
+    'require_secret_read_presence defined sesame-app/src/application/release.rs::require_secret_read_presence',
+    'require_secret_read_presence_in_session defined sesame-app/src/application/release.rs::require_secret_read_presence_in_session',
+    'sesame-app/src/application/backups.rs::delete_local_vault_in_state unwrap_key_with_password( top',
+    'sesame-app/src/application/backups.rs::export_backup_in_state require_release_presence( top',
+    'sesame-app/src/application/backups.rs::export_recovery_kit_in_state require_release_presence( top',
+    'sesame-app/src/application/backups.rs::export_vault_csv_in_state require_release_presence( top',
+    'sesame-app/src/application/backups.rs::export_vault_json_in_state require_release_presence( top',
+    'sesame-app/src/application/backups.rs::restore_backup_in_state require_release_presence( bound Ok( restored )',
+    'sesame-app/src/application/backups.rs::restore_backup_in_state require_release_presence( bound Ok( restored )',
+    'sesame-app/src/application/backups.rs::restore_backup_in_state require_release_presence( bound match restored {',
+    'sesame-app/src/application/backups.rs::restore_backup_in_state require_release_presence( inside let restored = (|secret: Zeroizing<String>| -> VaultResult<RestoreBackupResult> | let current = | if active && session.is_none() | if current.is_some() | let (installed, restored_revision, replaced_revision) = state.apply_lifecycle_replacement(|session| | let (restored_revision, replaced_revision) = match (current, session) | Some(vault)) if vault.opened_in_lock_generation() == generation => | None) if !destination.exists() => | _ => | if installed.pin_unlock_available | else | Ok(RestoreBackupResult',
+    'sesame-app/src/application/cli_requests.rs::answer presence.require( result .is_err',
+    'sesame-app/src/application/cli_requests.rs::answer presence.require( top',
+    'sesame-app/src/application/cli_requests.rs::release release_hidden( inside match command | CliCommand::List => | CliCommand::Get |  => | let fields = with_session(context.vault, epoch, |session| | let wire: Vec<CliField> = fields .iter() .filter(|field| field.present) .map(|field| CliField | name: field.name.clone(), hidden: field.hidden, value: if field.hidden | else | let reply = CliReply::item( request_id, CliItemSummary | if !reply.fits_one_frame() | CliCommand::Get |  => | let picked = with_session(context.vault, epoch, |session| | if field.hidden | let released = TerminalRelease | if *copy | if !reply.fits_one_frame() | match picked | Picked::Frames(frames) => | Picked::Hidden(key) => | CliCommand::Totp |  => | with_session(context.vault, epoch, |session| | if *copy | record_terminal_release_in( context.vault, session, TerminalRelease | record_terminal_release_in( context.vault, session, TerminalRelease',
+    'sesame-app/src/application/cli_requests.rs::release return Ok(Picked::Frames(vec![CliReply::copied( request_id, Some(seconds), )]))',
+    'sesame-app/src/application/cli_requests.rs::release return Ok(Picked::Hidden(field.key.clone()))',
+    'sesame-app/src/application/cli_requests.rs::release_hidden .require_password_since( inside if let Some(since) = freshness.password_since',
+    'sesame-app/src/application/cli_requests.rs::release_hidden return Ok(vec![CliReply::copied(request_id, Some(seconds))])',
+    'sesame-app/src/application/cli_requests.rs::release_hidden terminal_copy_item_field_in_state( inside if copy',
+    'sesame-app/src/application/cli_requests.rs::release_hidden terminal_item_field_in_state( top',
+    'sesame-app/src/application/lifecycle.rs::unlock_vault_in_state unwrap_key_with_password( inside let (snapshot, epoch) = unlock_with_derived_key(state, effects, &turn, |file|',
+    'sesame-app/src/application/logins.rs::reveal_login_secret_in_state require_secret_read_presence_in_session( top',
+    'sesame-app/src/application/quick_access.rs::copy_quick_access_field_in_state quick_access_field_in_state( top',
+    'sesame-app/src/application/quick_access.rs::quick_access_field_in_state require_secret_read_presence_in_session( inside if action.guarded',
+    'sesame-app/src/application/record_writes.rs::set_secure_note_lock_in_state require_release_presence( inside if !locked',
+    'sesame-app/src/application/recovery_replacement.rs::begin_recovery_replacement_completion_in_state require_release_presence( top',
+    'sesame-app/src/application/recovery_replacement.rs::begin_recovery_replacement_request_in_state presence.require( top',
+    'sesame-app/src/application/recovery_replacement.rs::complete_recovery_replacement_in_state SecretProof::master_password( top',
+    'sesame-app/src/application/recovery_replacement.rs::complete_recovery_replacement_in_state grant_with_proof( top',
+    'sesame-app/src/application/release.rs::check_secret_read_presence check_everyday_release( top',
+    'sesame-app/src/application/release.rs::require_release_presence presence.require( top',
+    'sesame-app/src/application/release.rs::require_secret_read_presence require_secret_read_presence_in_session( top',
+    'sesame-app/src/application/release.rs::require_secret_read_presence_in_session require_everyday_release( top',
+    'sesame-app/src/application/release_record.rs::clear_release_record_in_state require_release_presence( top',
+    'sesame-app/src/application/release_record.rs::set_release_record_retention_in_state require_release_presence( inside if shorter',
+    'sesame-app/src/application/reveal.rs::copy_item_field_in_state item_field_in_state( top',
+    'sesame-app/src/application/reveal.rs::item_field_in_state require_release_presence( inside if kind.trim() == | else',
+    'sesame-app/src/application/reveal.rs::item_field_in_state require_release_presence( inside if matches!(&item, TaggedItem::SecureNote(note) if note.locked)',
+    'sesame-app/src/application/reveal.rs::item_field_in_state require_secret_read_presence_in_session( inside if kind.trim() == | else',
+    'sesame-app/src/application/reveal.rs::reveal_item_field_in_state item_field_in_state( top',
+    'sesame-app/src/application/reveal.rs::terminal_copy_item_field_in_state terminal_field( inside with_session_at(state, wanted.epoch, |session| | record_terminal_release_in( state, session, TerminalRelease',
+    'sesame-app/src/application/reveal.rs::terminal_field presence.require( top',
+    'sesame-app/src/application/reveal.rs::terminal_item_field_in_state terminal_field( inside with_session_at(state, wanted.epoch, |session| | if !fits(&value) | record_terminal_release_in( state, session, TerminalRelease',
+    'sesame-app/src/application/sync.rs::clear_fork_alarm_in_state require_master_password_in_state( top',
+    'sesame-app/src/application/sync.rs::forget_sync_in_state require_master_password_in_state( top',
+    'sesame-app/src/application/sync.rs::master_password_proof SecretProof::master_password( top',
+    'sesame-app/src/application/sync.rs::prepare_key_change_in_state master_password_proof( top',
+    'sesame-app/src/application/sync.rs::require_master_password_in_state master_password_proof( top',
+    'sesame-app/src/application/sync.rs::reset_vault_in_state require_master_password_in_state( top',
+    'sesame-app/src/application/sync.rs::verify_master_password SecretProof::master_password( top',
+    'sesame-app/src/application/sync_adopt.rs::finish_adoption_in_state master_password_proof( top',
+    'sesame-app/src/application/sync_join.rs::adopt_join_journal finish_adoption_in_state( inside , pending, |state| store.save_state(state), ||',
+    'sesame-app/src/application/sync_join.rs::adopt_join_journal return Ok(SyncAdoptResult { entry_count: adopted.entry_count, revision: adopted.revision, recovery_kit,',
+    'sesame-app/src/application/sync_join.rs::complete_join adopt_join_journal( top',
+    'sesame-app/src/application/sync_join.rs::join break answer',
+    'sesame-app/src/application/sync_join.rs::join complete_join( top',
+    'sesame-app/src/application/sync_join.rs::join continue',
+    'sesame-app/src/application/sync_join.rs::join_preflight_in_state verify_master_password_now_in_state( top',
+    'sesame-app/src/application/sync_join.rs::join_with_code_in_state adopt_join_journal( inside if let Some(pending) = pending | if pending.device_id != identity.device_id | if let Some(journal) = join_journal_for(state, store, &pending)? | return complete_join( state, store, effects, client, &identity, PreparedJoin',
+    'sesame-app/src/application/sync_join.rs::join_with_code_in_state complete_join( inside if let Some(pending) = pending | if pending.device_id != identity.device_id | if let Some(journal) = join_journal_for(state, store, &pending)? | return complete_join( state, store, effects, client, &identity, PreparedJoin',
+    'sesame-app/src/application/sync_join.rs::join_with_code_in_state join( bound if outcome .is_err',
+    'sesame-app/src/application/sync_join.rs::join_with_code_in_state join( bound outcome }',
+    'sesame-app/src/application/sync_join.rs::join_with_code_in_state join( result let outcome',
+    'sesame-app/src/application/sync_join.rs::join_with_code_in_state join( top',
+    'sesame-app/src/application/sync_pairing.rs::pairing_code_in_state master_password_proof( top',
+    'sesame-app/src/application/sync_pairing.rs::verify_master_password_now_in_state master_password_proof( top',
+    'sesame-app/src/application/sync_transfer.rs::adopt_journal_key_in_state master_password_proof( top',
+    'sesame-app/src/application/sync_transfer.rs::leave_vault_in_state rekey_without_in_state( top',
+    'sesame-app/src/application/sync_transfer.rs::rekey_without_in_state master_password_proof( top',
+    'sesame-app/src/application/sync_transfer.rs::take_new_key_checked adopt_journal_key_in_state( inside match reconcile_key_change(state, store, list, local.activated_epoch)? | KeyChange::Adopt(mut journal) => | if journal.purpose == Purpose::Adoption && refreshed.server.activated_epoch < journal.epoch_after | let digest = journal.package_digest.as_deref().ok_or_else(|| | KeyChange::NotDone => | KeyChange::Proceed =>',
+    'sesame-app/src/application/sync_transfer.rs::take_new_key_checked master_password_proof( top',
+    'sesame-app/src/application/sync_transfer.rs::take_new_key_in_state take_new_key_checked( bound Ok( taken )',
+    'sesame-app/src/application/sync_transfer.rs::take_new_key_in_state take_new_key_checked( bound Ok(mut taken )',
+    'sesame-app/src/application/sync_transfer.rs::take_new_key_in_state take_new_key_checked( bound match taken {',
+    'sesame-app/src/application/sync_transfer.rs::take_new_key_in_state take_new_key_checked( bound taken .kit_generation',
+    'sesame-app/src/application/sync_transfer.rs::take_new_key_in_state take_new_key_checked( result let taken',
+    'sesame-app/src/application/sync_transfer.rs::take_new_key_in_state take_new_key_checked( top',
+    'sesame-app/src/application/unlock.rs::change_master_password_before_a_key_change_in_state change_master_password_with( top',
+    'sesame-app/src/application/unlock.rs::change_master_password_in_state change_master_password_with( top',
+    'sesame-app/src/application/unlock.rs::change_master_password_with prove_rotation_credentials( top',
+    'sesame-app/src/application/unlock.rs::complete_recovery_setup_in_state SecretProof::recovery_kit( top',
+    'sesame-app/src/application/unlock.rs::disable_windows_hello_in_state prove_master_password( top',
+    'sesame-app/src/application/unlock.rs::enable_windows_hello_in_state prove_master_password( top',
+    'sesame-app/src/application/unlock.rs::prove_master_password SecretProof::master_password( top',
+    'sesame-app/src/application/unlock.rs::remove_unlock_pin_in_state prove_pin_revocation( bound drop_unlock_pin_with(session, & proofs )',
+    'sesame-app/src/application/unlock.rs::remove_unlock_pin_in_state prove_pin_revocation( bound let backups_remaining = revoke_unlock_pin_with(session, & proofs ,',
+    'sesame-app/src/application/unlock.rs::remove_unlock_pin_in_state prove_pin_revocation( inside let proofs = | if !password_opens || !kit_opens | return Err(if password_opens | else',
+    'sesame-app/src/application/unlock.rs::set_unlock_pin_in_state prove_master_password( top',
+    'sesame-app/src/network/test_server.rs::drop condition #[cfg(any(test, feature = "test-support"))]',
+    'sesame-app/src/network/test_server.rs::new condition #[cfg(any(test, feature = "test-support"))]',
+    'sesame-app/src/release.rs::check_everyday_release check_everyday_release_at( top',
+    'sesame-app/src/release.rs::check_everyday_release_at self.require( inside if self.strict_secret_presence()',
+    'sesame-app/src/release.rs::grant_with_password verify_master_password( bound if verified .is_ok',
+    'sesame-app/src/release.rs::grant_with_password verify_master_password( bound verified }',
+    'sesame-app/src/release.rs::grant_with_password verify_master_password( result let verified',
+    'sesame-app/src/release.rs::grant_with_password verify_master_password( top',
+    'sesame-app/src/release.rs::require_everyday_release require_everyday_release_at( top',
+    'sesame-app/src/release.rs::require_everyday_release_at self.require( inside if self.strict_secret_presence()',
+    'sesame-app/src/sync/protection.rs::protect condition #[cfg(any(test, feature = "test-support"))]',
+    'sesame-app/src/sync/protection.rs::protect condition #[cfg(not(any(test, feature = "test-support")))]',
+    'sesame-app/src/test_support.rs::drop condition #[cfg(any(test, feature = "test-support"))]',
+    'sesame-core/src/lib.rs::default condition #[cfg(any(test, feature = "test-util"))]',
+    'sesame-core/src/platform/fs.rs::crate::create_private_dir condition #[cfg(not(unix))]',
+    'sesame-core/src/platform/fs.rs::crate::create_private_dir condition #[cfg(unix)]',
+    'sesame-core/src/platform/fs.rs::crate::open_private_file condition #[cfg(not(unix))]',
+    'sesame-core/src/platform/fs.rs::crate::open_private_file condition #[cfg(unix)]',
+    'sesame-core/src/platform/fs.rs::crate::replace_file condition #[cfg(not(any(unix, windows)))]',
+    'sesame-core/src/platform/fs.rs::crate::replace_file condition #[cfg(unix)]',
+    'sesame-core/src/platform/fs.rs::crate::replace_file condition #[cfg(windows)]',
+    'sesame-core/src/platform/fs.rs::open_private_append condition #[cfg(target_os = "linux")]',
+    'sesame-core/src/platform/fs.rs::open_private_append condition #[cfg(unix)]',
+    'sesame-core/src/platform/fs.rs::open_private_append condition #[cfg(unix)]',
+    'sesame-core/src/platform/linux.rs::create_linux_device_key condition #[cfg(target_os = "linux")]',
+    'sesame-core/src/platform/linux.rs::device_key_lookup_settled condition #[cfg(target_os = "linux")]',
+    'sesame-core/src/platform/linux.rs::linux_device_key condition #[cfg(target_os = "linux")]',
+    'sesame-core/src/platform/linux.rs::lookup_linux_device_key condition #[cfg(target_os = "linux")]',
+    'sesame-core/src/platform/linux.rs::lookup_linux_device_key_within condition #[cfg(target_os = "linux")]',
+    'sesame-core/src/platform/linux.rs::lookup_linux_device_key_within_using condition #[cfg(target_os = "linux")]',
+    'sesame-core/src/platform/linux.rs::protect_for_device condition #[cfg(target_os = "linux")]',
+    'sesame-core/src/platform/linux.rs::protect_with_linux_key condition #[cfg(target_os = "linux")]',
+    'sesame-core/src/platform/linux.rs::read_linux_device_key condition #[cfg(target_os = "linux")]',
+    'sesame-core/src/platform/linux.rs::run_linux_device_key_lookup condition #[cfg(target_os = "linux")]',
+    'sesame-core/src/platform/linux.rs::secret_tool_path condition #[cfg(target_os = "linux")]',
+    'sesame-core/src/platform/linux.rs::trusted_binary_in condition #[cfg(target_os = "linux")]',
+    'sesame-core/src/platform/linux.rs::unprotect_for_device condition #[cfg(target_os = "linux")]',
+    'sesame-core/src/platform/linux.rs::unprotect_with_linux_key condition #[cfg(target_os = "linux")]',
+    'sesame-core/src/platform/linux.rs::wait_with_timeout condition #[cfg(target_os = "linux")]',
+    'sesame-core/src/platform/mod.rs condition #[cfg(target_os = "linux")] on pub use linux::{ device_protection_available, ensure_device_protection, protect_for_device, unprotect_for_device, };',
+    'sesame-core/src/platform/mod.rs condition #[cfg(windows)] on pub use windows::{ device_protection_available, ensure_device_protection, protect_for_device, unprotect_for_device, };',
+    'sesame-core/src/platform/mod.rs::protect_for_device condition #[cfg(not(any(windows, target_os = "linux")))]',
+    'sesame-core/src/platform/mod.rs::unprotect_for_device condition #[cfg(not(any(windows, target_os = "linux")))]',
+    'sesame-core/src/platform/windows.rs::protect_for_device condition #[cfg(windows)]',
+    'sesame-core/src/platform/windows.rs::unprotect_for_device condition #[cfg(windows)]',
+    'sesame-core/src/storage.rs::complete_recovery_setup_for_session SecretProof::recovery_kit( top',
+    'sesame-core/src/storage.rs::prove_pin_revocation SecretProof::master_password( inside Ok(PinRevocationProofs',
+    'sesame-core/src/storage.rs::prove_pin_revocation SecretProof::recovery_kit( inside Ok(PinRevocationProofs',
+    'sesame-core/src/storage.rs::prove_rotation_credentials SecretProof::master_password( inside if settings.has_recovery() | Ok(RotationProofs | else | Ok(RotationProofs',
+    'sesame-core/src/storage.rs::prove_rotation_credentials SecretProof::master_password( inside if settings.has_recovery() | Ok(RotationProofs | else | Ok(RotationProofs',
+    'sesame-core/src/storage.rs::prove_rotation_credentials SecretProof::master_password( result )',
+    'sesame-core/src/storage.rs::prove_rotation_credentials SecretProof::recovery_kit( inside if settings.has_recovery() | Ok(RotationProofs | else | Ok(RotationProofs',
+    'sesame-core/src/storage.rs::replace_recovery_kit_for_session SecretProof::master_password( top',
+    'sesame-core/src/storage.rs::rotate_master_password_for_session prove_rotation_credentials( top',
+    'sesame-core/src/vault_key.rs::Exposure::drop condition #[cfg(windows)]',
+    'sesame-core/src/vault_key.rs::StoredKey::drop condition #[cfg(target_os = "linux")]',
+    'sesame-core/src/vault_key.rs::StoredKey::drop condition #[cfg(windows)]',
+    'sesame-core/src/vault_key.rs::StoredKey::new condition #[cfg(not(any(windows, target_os = "linux")))]',
+    'sesame-core/src/vault_key.rs::StoredKey::new condition #[cfg(target_os = "linux")]',
+    'sesame-core/src/vault_key.rs::StoredKey::new condition #[cfg(windows)]',
+    'sesame-core/src/vault_key.rs::protect condition #[cfg(windows)]',
+    'sesame-core/src/vault_key.rs::release condition #[cfg(target_os = "linux")]',
+    'sesame-core/src/windows_hello.rs::KeyHandle::drop condition #[cfg(windows)]',
+    'sesame-core/src/windows_hello.rs::ProviderHandle::drop condition #[cfg(windows)]',
+    'sesame-core/src/windows_hello.rs::wide condition #[cfg(windows)]',
+    'sesame-sync/src/fuzz_entry.rs::device_list condition #[cfg(any(test, fuzzing, feature = "fuzz-entry"))]',
+    'sesame-sync/src/rekey_journal.rs condition #[cfg(any(test, feature = "test-util"))] on use zeroize::Zeroize;',
+    'sesame-sync/src/rekey_journal.rs::from_legacy condition #[cfg(any(test, feature = "test-util"))]',
+    'src/adapters/network/account_api.rs::disconnect_service require_master_password_in_state( top',
+    'src/adapters/network/account_api.rs::link_custom_server require_master_password_in_state( top',
+    'src/adapters/network/account_api.rs::link_desktop_service require_master_password_in_state( top',
+    'src/adapters/platform/autotype.rs::auto_type login_credentials( top',
+    'src/adapters/platform/autotype.rs::login_credentials require_secret_read_presence_in_session( top',
+    'src/adapters/platform/browser_host/appimage.rs::prepare_directory condition #[cfg(target_os = "linux")]',
+    'src/adapters/platform/browser_host/appimage.rs::replace_file condition #[cfg(target_os = "linux")]',
+    'src/adapters/platform/browser_host/appimage.rs::running_from_appimage condition #[cfg(target_os = "linux")]',
+    'src/adapters/platform/browser_host/appimage.rs::stage_directory condition #[cfg(target_os = "linux")]',
+    'src/adapters/platform/browser_host/appimage.rs::stage_failed condition #[cfg(target_os = "linux")]',
+    'src/adapters/platform/browser_host/appimage.rs::staged_host condition #[cfg(target_os = "linux")]',
+    'src/adapters/platform/browser_host/linux.rs::commit condition #[cfg(target_os = "linux")]',
+    'src/adapters/platform/browser_host/linux.rs::plan condition #[cfg(target_os = "linux")]',
+    'src/adapters/platform/browser_host/linux.rs::unsupported_error condition #[cfg(target_os = "linux")]',
+    'src/adapters/platform/browser_host/mod.rs condition #[cfg(not(any(windows, target_os = "linux")))] on use unsupported::{ commit, erase, launch_desktop_app, matches, plan, registry_keys, unsupported_error, verification_failed_code, };',
+    'src/adapters/platform/browser_host/mod.rs condition #[cfg(target_os = "linux")] on use linux::{ commit, erase, launch_desktop_app, matches, plan, registry_keys, unsupported_error, verification_failed_code, };',
+    'src/adapters/platform/browser_host/mod.rs condition #[cfg(windows)] on use windows::{ commit, erase, launch_desktop_app, matches, plan, registry_keys, unsupported_error, verification_failed_code, };',
+    'src/adapters/platform/browser_host/unsupported.rs::commit condition #[cfg(not(any(windows, target_os = "linux")))]',
+    'src/adapters/platform/browser_host/unsupported.rs::plan condition #[cfg(not(any(windows, target_os = "linux")))]',
+    'src/adapters/platform/browser_host/unsupported.rs::unsupported_error condition #[cfg(not(any(windows, target_os = "linux")))]',
+    'src/adapters/platform/browser_host/windows.rs::commit condition #[cfg(windows)]',
+    'src/adapters/platform/browser_host/windows.rs::local_data_dir condition #[cfg(windows)]',
+    'src/adapters/platform/browser_host/windows.rs::plan condition #[cfg(windows)]',
+    'src/adapters/platform/browser_host/windows.rs::unsupported_error condition #[cfg(windows)]',
+    'src/adapters/platform/browser_host/windows.rs::wide condition #[cfg(windows)]',
+    'src/adapters/platform/browser_host/windows.rs::write_registry_default condition #[cfg(windows)]',
+    'src/adapters/platform/browser_pipe/mod.rs condition #[cfg(not(any(windows, target_os = "linux")))] on use zeroize::Zeroizing;',
+    'src/adapters/platform/browser_pipe/unix.rs::drop condition #[cfg(target_os = "linux")]',
+    'src/adapters/platform/browser_pipe/windows.rs::LocalAllocation::drop condition #[cfg(windows)]',
+    'src/adapters/platform/browser_pipe/windows.rs::OpenConnection::drop condition #[cfg(windows)]',
+    'src/adapters/platform/browser_pipe/windows.rs::OwnedHandle::drop condition #[cfg(windows)]',
+    'src/adapters/platform/browser_pipe/windows.rs::new condition #[cfg(windows)]',
+    'src/adapters/platform/browser_pipe/windows.rs::wide condition #[cfg(windows)]',
+    'src/adapters/platform/clipboard.rs::crate::read_clipboard_text condition #[cfg(any(windows, target_os = "linux"))]',
+    'src/adapters/platform/clipboard.rs::crate::read_clipboard_text condition #[cfg(not(any(windows, target_os = "linux")))]',
+    'src/adapters/platform/desktop_settings.rs::set_require_password_for_secrets set_require_password_for_secrets_at( inside crate::commands::off_window_thread(app, move |app|',
+    'src/adapters/platform/desktop_settings.rs::set_require_password_for_secrets_at return Ok(())',
+    'src/adapters/platform/desktop_settings.rs::set_require_password_for_secrets_at verify_password_and_commit_in( top',
+    'src/adapters/platform/desktop_settings.rs::set_website_icons_enabled set_website_icons_enabled_at( top',
+    'src/adapters/platform/desktop_settings.rs::set_website_icons_enabled_at require_release_presence( inside if enabled',
+    'src/adapters/platform/native_confirm.rs::connect condition #[cfg(target_os = "linux")]',
+    'src/adapters/platform/native_confirm.rs::gtk_dialog::open condition #[cfg(target_os = "linux")]',
+    'src/adapters/platform/native_confirm.rs::tests::open condition #[cfg(all(test, target_os = "linux"))]',
+    'src/adapters/platform/native_confirm.rs::wide condition #[cfg(windows)]',
+    'src/adapters/platform/session_guard.rs::connect condition #[cfg(target_os = "linux")]',
+    'src/adapters/platform/system_path.rs::drop condition #[cfg(windows)]',
+    'src/adapters/platform/system_path.rs::wide condition #[cfg(windows)]',
+    'src/adapters/platform/terminal_origin.rs::drop condition #[cfg(any(target_os = "linux", windows))]',
+    'src/adapters/platform/terminal_origin.rs::drop condition #[cfg(windows)]',
+    'src/adapters/platform/update_install.rs::HeldInstaller::drop condition #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]',
+    'src/adapters/platform/update_install.rs::HeldInstaller::drop condition #[cfg(any(windows, test))]',
+    'src/adapters/platform/update_install.rs::HeldInstaller::drop condition #[cfg(windows)]',
+    'src/adapters/platform/update_install.rs::Root::drop condition #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]',
+    'src/adapters/platform/update_install.rs::Root::drop condition #[cfg(all(test, windows))]',
+    'src/adapters/platform/update_install.rs::Root::drop condition #[cfg(any(windows, test))]',
+    'src/adapters/platform/update_install.rs::StagedInstaller::drop condition #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]',
+    'src/adapters/platform/update_install.rs::StagedInstaller::drop condition #[cfg(any(windows, test))]',
+    'src/adapters/platform/update_install.rs::StagedInstaller::drop condition #[cfg(windows)]',
+    'src/adapters/platform/update_install.rs::StartedInstaller::drop condition #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]',
+    'src/adapters/platform/update_install.rs::StartedInstaller::drop condition #[cfg(any(windows, test))]',
+    'src/adapters/platform/update_install.rs::StartedInstaller::drop condition #[cfg(windows)]',
+    'src/adapters/platform/update_install.rs::new condition #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]',
+    'src/adapters/platform/update_install.rs::new condition #[cfg(all(test, windows))]',
+    'src/adapters/platform/update_install.rs::new condition #[cfg(any(windows, test))]',
+    'src/adapters/platform/update_install.rs::wide condition #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]',
+    'src/adapters/platform/update_install.rs::wide condition #[cfg(any(windows, test))]',
+    'src/adapters/platform/update_install.rs::wide condition #[cfg(windows)]',
+    'src/commands/backups.rs::delete_local_vault delete_local_vault_in_state( inside off_window_thread(app, move |app|',
+    'src/commands/backups.rs::export_backup export_backup_in_state( bound result }',
+    'src/commands/backups.rs::export_backup export_backup_in_state( result let result',
+    'src/commands/backups.rs::export_backup export_backup_in_state( top',
+    'src/commands/backups.rs::export_recovery_kit export_recovery_kit_in_state( bound result }',
+    'src/commands/backups.rs::export_recovery_kit export_recovery_kit_in_state( result let result',
+    'src/commands/backups.rs::export_recovery_kit export_recovery_kit_in_state( top',
+    'src/commands/backups.rs::export_vault_csv export_vault_csv_in_state( bound result }',
+    'src/commands/backups.rs::export_vault_csv export_vault_csv_in_state( result let result',
+    'src/commands/backups.rs::export_vault_csv export_vault_csv_in_state( top',
+    'src/commands/backups.rs::export_vault_json export_vault_json_in_state( bound result }',
+    'src/commands/backups.rs::export_vault_json export_vault_json_in_state( result let result',
+    'src/commands/backups.rs::export_vault_json export_vault_json_in_state( top',
+    'src/commands/backups.rs::restore_backup restore_backup_in_state( inside off_window_thread(app, move |app|',
+    'src/commands/lifecycle.rs::change_master_password change_master_password_before_a_key_change_in_state( inside off_window_thread(app, move |app| | if let Some(shown_kit) = staged_kit',
+    'src/commands/lifecycle.rs::change_master_password change_master_password_in_state( inside off_window_thread(app, move |app| | if let Some(shown_kit) = staged_kit',
+    'src/commands/lifecycle.rs::complete_recovery_setup complete_recovery_setup_in_state( inside off_window_thread(app, move |app|',
+    'src/commands/lifecycle.rs::disable_windows_hello disable_windows_hello_in_state( inside off_window_thread(app, move |app|',
+    'src/commands/lifecycle.rs::enable_windows_hello enable_windows_hello_in_state( inside off_window_thread(app, move |app|',
+    'src/commands/lifecycle.rs::remove_unlock_pin remove_unlock_pin_in_state( inside off_window_thread(app, move |app|',
+    'src/commands/lifecycle.rs::set_unlock_pin set_unlock_pin_in_state( inside off_window_thread(app, move |app|',
+    'src/commands/lifecycle.rs::unlock_vault unlock_vault_in_state( inside off_window_thread(app, move |app|',
+    'src/commands/logins.rs::reveal_login_secret reveal_login_secret_in_state( result .map',
+    'src/commands/logins.rs::reveal_login_secret reveal_login_secret_in_state( top',
+    'src/commands/quick_access.rs::copy_quick_access_field copy_quick_access_field_in_state( result .map',
+    'src/commands/quick_access.rs::copy_quick_access_field copy_quick_access_field_in_state( top',
+    'src/commands/recovery_replacement.rs::complete_recovery_replacement begin_recovery_replacement_completion_in_state( top',
+    'src/commands/recovery_replacement.rs::complete_recovery_replacement complete_recovery_replacement_in_state( top',
+    'src/commands/recovery_replacement.rs::request_recovery_replacement begin_recovery_replacement_request_in_state( top',
+    'src/commands/release.rs::check_release_presence check_secret_read_presence( top',
+    'src/commands/release.rs::grant_presence grant_with_password_in( top',
+    'src/commands/release_record.rs::clear_release_record clear_release_record_in_state( top',
+    'src/commands/release_record.rs::set_release_record_retention set_release_record_retention_in_state( top',
+    'src/commands/secret_release.rs::check_login_breach item_field_in_state( top',
+    'src/commands/secret_release.rs::copy_item_field copy_item_field_in_state( bound copied }',
+    'src/commands/secret_release.rs::copy_item_field copy_item_field_in_state( result let copied',
+    'src/commands/secret_release.rs::copy_item_field copy_item_field_in_state( top',
+    'src/commands/secret_release.rs::release_item_field reveal_item_field_in_state( result .map',
+    'src/commands/secret_release.rs::release_item_field reveal_item_field_in_state( top',
+    'src/commands/secure_notes.rs::set_secure_note_lock set_secure_note_lock_in_state( top',
+    'src/commands/sync.rs::sync_disable forget_sync_in_state( inside if crate::application::sync::disable_needs_leave(local.is_some(), force.unwrap_or(false)) | else',
+    'src/commands/sync.rs::sync_disable leave_vault( inside if crate::application::sync::disable_needs_leave(local.is_some(), force.unwrap_or(false)) | else',
+    'src/commands/sync.rs::sync_reset_vault reset_vault_in_state( top',
+    'src/commands/sync_pairing.rs::sync_join_with_code join_preflight_in_state( top',
+    'src/commands/sync_pairing.rs::sync_join_with_code join_with_code_in_state( top',
+    'src/commands/sync_pairing.rs::sync_pairing_code pairing_code_in_state( top',
+    'src/commands/sync_transfer.rs::leave_vault leave_vault_in_state( top',
+    'src/commands/sync_transfer.rs::sync_check_fork_again clear_fork_alarm_in_state( top',
+    'src/commands/sync_transfer.rs::sync_prepare_key_change prepare_key_change_in_state( top',
+    'src/commands/sync_transfer.rs::sync_remove_device rekey_without_in_state( top',
+    'src/commands/sync_transfer.rs::sync_rotate_vault_key rekey_without_in_state( top',
+    'src/commands/sync_transfer.rs::sync_take_new_key take_new_key_in_state( top',
+    'src/commands/terminal.rs::resolve_terminal_request presence.require( inside off_window_thread(app, move |app|',
+    'src/commands/terminal.rs::resolve_terminal_request presence.require( result .is_ok',
+    'src/terminal.rs::status condition cfg!(any(target_os = "linux", windows))',
+    'src/terminal.rs::stopped condition #[cfg(any(target_os = "linux", windows))]',
+    'unwrap_key_with_password defined sesame-core/src/api.rs::unwrap_key_with_password',
+    'verify_master_password defined sesame-app/src/application/sync.rs::verify_master_password',
+    'verify_master_password defined sesame-app/src/release.rs::verify_master_password',
+    'verify_master_password_now_in_state defined sesame-app/src/application/sync_pairing.rs::verify_master_password_now_in_state',
+    'verify_password_and_commit_in defined sesame-app/src/release.rs::verify_password_and_commit_in',
+  ], 'a check or a function that reaches one now runs on fewer paths, sits under a compile condition or a macro, has another definition, has its result used differently, or has something return before it, so check that SECURITY.md still holds for every path')
+  assert.deepEqual(testFilesWithoutDeclaration(), [], 'a file the scan skips as a test file is not declared under #[cfg(test)], so production code may be hidden from the scan')
+  assert.deepEqual(hiddenCode(), ['src/commands/sync_transfer.rs include!("sync_transfer_recovery.rs");'], 'production code sits in a folder the scan skips, or is pulled in by #[path] or include!, so the scan may not see it')
+  const checkNames = ['require_release_presence', 'require_secret_read_presence', 'require_secret_read_presence_in_session', 'check_secret_read_presence', 'require_everyday_release', 'check_everyday_release', 'grant_with_proof', 'grant_with_password', 'grant_with_password_in', 'grant_until', 'grant_after_unlock', 'generate_recovery_kit', 'prepare_recovery', 'adopt_with', 'master_password_proof', 'require_master_password_in_state', 'verify_master_password', 'verify_master_password_now_in_state', 'prove_master_password', 'prove_rotation_credentials', 'prove_pin_revocation', 'unwrap_key_with_password', 'ReleasePresence', 'SecretProof', 'NewRecoveryKit', 'NewKeyWraps', 'AdoptionWraps']
+  assert.deepEqual([...renamedImports(checkNames)], [], 'a check, grant or kit maker is imported under another name, so the scan cannot see its callers')
+  assert.deepEqual([...importsAs([...checkNames, 'Ok', 'Err'])], [], 'something is imported under the name of a check, grant or kit maker, or of Ok or Err, so a call by that name may not be what it looks like')
+  assert.deepEqual([...referencesWithoutCall([...gateNeedles, 'grant_with_proof(', 'grant_with_password(', 'grant_with_password_in(', 'grant_until(', 'grant_after_unlock(', 'require_everyday_release_at(', 'check_everyday_release_at('].map((needle) => needle.replace(/^.*[.:]|\($/g, '')))], [], 'a check is passed around as a value, so the scan cannot see who calls it')
+  const always = grant.slice(grant.indexOf('These actions need the check whether or not the setting is on:'))
+  assert.ok(always.startsWith('These actions need the check'), 'the always-ask list is missing its lead line')
+  for (const phrase of new Set(Object.values(listed))) assert.ok(always.includes(phrase), `the always-ask list does not name: ${phrase}`)
+
+  const body = (file, name) => {
+    const text = read(...file)
+    const match = text.match(new RegExp(`fn ${name}\\([\\s\\S]*?\\n\\}`))
+    assert.ok(match, `${name} is gone`)
+    return match[0]
+  }
+  const app = ['src-tauri', 'sesame-app', 'src', 'application']
+  assert.match(body([...app, 'record_writes.rs'], 'set_secure_note_lock_in_state'), /if !locked \{\s*require_release_presence\(state, presence\)\?;\s*\}/, 'the check on a note lock no longer applies only to removing it')
+  assert.match(body([...app, 'release_record.rs'], 'set_release_record_retention_in_state'), /let shorter = days < vault\.release_record\.retention_days\(\);\s*if shorter \{\s*require_release_presence\(vault, presence\)\?;/, 'the Activity list check no longer applies only to shortening it')
+  assert.match(body(['src-tauri', 'src', 'adapters', 'platform', 'desktop_settings.rs'], 'set_website_icons_enabled_at'), /if enabled \{\s*crate::commands::require_release_presence\(state, presence\)\?;/, 'the website icons check no longer applies only to turning them on')
+  assert.match(read(...app, 'backups.rs'), /if current\.is_some\(\) \{\s*require_release_presence\(state, presence\)\?;\s*\}/, 'the restore check no longer applies only over an open vault')
+})
+
+test('the security policy names every action that asks for the master password each time', () => {
+  const each = policyBullet('Some actions ask you to type the master password each time')
+  const sync = 'the Sync actions that add a device, join, reset, leave or forget a vault, change or take the vault key, remove a device or clear a fork warning'
+  const listed = {
+    'sesame-app/src/application/backups.rs::delete_local_vault_in_state': 'deleting the vault from this device',
+    'sesame-app/src/application/unlock.rs::change_master_password_with': 'Changing the master password asks each time for the recovery kit instead, and Settings needs the kit to save the change. For a vault with no kit, Sesame takes the current master password',
+    'sesame-app/src/application/unlock.rs::set_unlock_pin_in_state': 'turning PIN unlock or Windows Hello on or off',
+    'sesame-app/src/application/unlock.rs::remove_unlock_pin_in_state': 'turning PIN unlock or Windows Hello on or off',
+    'sesame-app/src/application/unlock.rs::enable_windows_hello_in_state': 'turning PIN unlock or Windows Hello on or off',
+    'sesame-app/src/application/unlock.rs::disable_windows_hello_in_state': 'turning PIN unlock or Windows Hello on or off',
+    'sesame-app/src/application/recovery_replacement.rs::complete_recovery_replacement_in_state': 'getting a new recovery kit after the wait',
+    'src/adapters/platform/desktop_settings.rs::set_require_password_for_secrets_at': 'turning off the setting above',
+    'src/adapters/network/account_api.rs::link_desktop_service': 'linking or disconnecting a Sesame account or your own server',
+    'src/adapters/network/account_api.rs::link_custom_server': 'linking or disconnecting a Sesame account or your own server',
+    'src/adapters/network/account_api.rs::disconnect_service': 'linking or disconnecting a Sesame account or your own server',
+    'sesame-app/src/application/sync_pairing.rs::pairing_code_in_state': sync,
+    'sesame-app/src/application/sync_join.rs::join_preflight_in_state': sync,
+    'sesame-app/src/application/sync_adopt.rs::finish_adoption_in_state': sync,
+    'sesame-app/src/application/sync.rs::reset_vault_in_state': sync,
+    'sesame-app/src/application/sync.rs::forget_sync_in_state': sync,
+    'sesame-app/src/application/sync.rs::prepare_key_change_in_state': sync,
+    'sesame-app/src/application/sync_transfer.rs::adopt_journal_key_in_state': sync,
+    'sesame-app/src/application/sync_transfer.rs::take_new_key_checked': sync,
+    'sesame-app/src/application/sync_transfer.rs::rekey_without_in_state': sync,
+    'sesame-app/src/application/sync.rs::clear_fork_alarm_in_state': sync,
+  }
+  const helpers = [
+    'sesame-core/src/storage.rs::prove_pin_revocation',
+    'sesame-core/src/storage.rs::prove_rotation_credentials',
+    'sesame-core/src/storage.rs::replace_recovery_kit_for_session',
+    'sesame-core/src/storage.rs::rotate_master_password_for_session',
+    'sesame-app/src/application/sync.rs::master_password_proof',
+    'sesame-app/src/application/sync.rs::require_master_password_in_state',
+    'sesame-app/src/application/sync.rs::verify_master_password',
+    'sesame-app/src/application/sync_pairing.rs::verify_master_password_now_in_state',
+    'sesame-app/src/application/unlock.rs::prove_master_password',
+    'sesame-app/src/application/lifecycle.rs::unlock_vault_in_state',
+    'sesame-app/src/release.rs::grant_with_password',
+    'src/commands/lifecycle.rs::unlock_vault',
+  ]
+  const asking = [...functionsCalling(['master_password_proof(', 'require_master_password_in_state(', 'verify_master_password_now_in_state(', 'prove_master_password(', 'prove_rotation_credentials(', 'prove_pin_revocation(', 'verify_password_and_commit_in(', 'SecretProof::master_password(', 'replace_recovery_kit_for_session(', 'rotate_master_password_for_session(', 'unwrap_key_with_password(', 'verify_master_password(', 'unlock_vault_in_state('])]
+    .filter((caller) => !helpers.includes(caller))
+    .sort()
+  assert.deepEqual(asking, Object.keys(listed).sort(), 'an action gained or lost a typed master password, so the list in SECURITY.md needs the same change')
+  for (const phrase of new Set(Object.values(listed))) assert.ok(each.includes(phrase), `the each-time line does not name: ${phrase}`)
+  assert.ok(each.includes('whatever the setting and any check before them'))
+  const rotation = read('src-tauri', 'sesame-core', 'src', 'storage.rs').match(/pub fn prove_rotation_credentials\([\s\S]*?\n\}/)
+  assert.ok(rotation, 'prove_rotation_credentials is gone, so the master password change line needs a new source')
+  assert.match(rotation[0], /if settings\.has_recovery\(\) \{\s*let recovery_kit =\s*recovery_kit\.ok_or\("Enter your recovery kit to change the master password\."\)\?;\s*let current = current_password\s*\.map\(\|password\| SecretProof::master_password\(settings, password\)\)\s*\.transpose\(\)\?;/, 'a master password change with a kit now asks for the current password too, or no longer asks for the kit')
+  const revocation = read('src-tauri', 'sesame-core', 'src', 'storage.rs').match(/pub fn prove_pin_revocation\([\s\S]*?\n\}/)
+  assert.ok(revocation, 'prove_pin_revocation is gone, so the PIN removal line needs a new source')
+  assert.match(revocation[0], /master_password: SecretProof::master_password\(settings, master_password\)\?,\s*recovery_kit: SecretProof::recovery_kit\(settings, recovery_kit\)\?,/, 'removing the PIN no longer asks for both the master password and the recovery kit')
+  assert.ok(each.includes('Removing the PIN asks for the recovery kit as well as the master password'))
+  assert.match(rotation[0], /\} else \{\s*let current_password =\s*current_password\.ok_or\("Enter your current master password to change it\."\)\?;/, 'a master password change without a kit no longer asks for the current password')
 })
 
 const releaseWorkflows = ['release-early-access.yml', 'release-linux-early-access.yml']

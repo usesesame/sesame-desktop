@@ -79,7 +79,7 @@
       </article>
       {/if}
       <article>
-        <div class="setting-copy"><strong>Ask for master password before showing or copying</strong><p>Require your master password before showing, copying, or auto-typing secrets.</p></div>
+        <div class="setting-copy"><strong>Ask for master password before showing or copying</strong><p>Showing, copying or auto-typing a password or hidden field needs your master password from the last two minutes. One-time codes still show.</p></div>
         <button type="button" class="switch" class:active={requirePasswordForSecretsKnown && requirePasswordForSecrets} role="switch" aria-checked={requirePasswordForSecretsKnown && requirePasswordForSecrets} aria-label="Ask for master password before showing or copying" disabled={requirePasswordForSecretsWorking || !requirePasswordForSecretsKnown} on:click={onToggleRequirePasswordForSecrets}><span></span></button>
       </article>
       <article>
