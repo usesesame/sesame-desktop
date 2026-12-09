@@ -205,9 +205,10 @@ good-faith report that turns out to be out of scope is not held against you.
   - the Sync actions that add a device, join, reset, leave or forget a vault,
     change or take the vault key, remove a device or clear a fork warning
 
-  Changing the master password asks each time for the recovery kit instead, or
-  for the current master password when the vault has no kit. Removing the PIN
-  asks for the recovery kit as well as the master password.
+  Changing the master password asks each time for the recovery kit instead,
+  and Settings offers it only when the vault has one. Without a kit, Sesame
+  still asks for the current master password. Removing the PIN asks for the
+  recovery kit as well as the master password.
 - The secrets the setting covers in the Sesame window, quick access and
   auto-type are login passwords, backup codes, card numbers and security
   codes, Wi-Fi passwords, SSH keys and passphrases, licence keys, document
@@ -220,15 +221,15 @@ good-faith report that turns out to be out of scope is not held against you.
   that holds a locked note does not open in a Sesame version that predates the
   lock.
 - Sesame keeps up to 20 earlier versions of each item for 30 days, and each
-  save adds one. Saving an item more than 20 times removes its oldest versions
-  without a master password check, so someone at an unlocked window can clear
-  an item's history that way.
+  save of an existing item adds one. Saving an item more than 20 times removes
+  its oldest versions without a master password check, so someone at an
+  unlocked window can clear an item's history that way.
 - The import preview counts the rows in a file that match a saved login
   exactly, password included. Someone at an unlocked window who can choose a
   file they wrote can put a guessed password in it and learn from that count
-  whether the guess is right, without a master password check. This works only
-  for a login with no 2FA secret, backup codes or secret custom fields, because
-  the match compares those too.
+  whether the guess is right, without a master password check. The row must
+  also match that login's 2FA secret, backup codes and secret custom fields, so
+  this works only for a login without them or when those values are known.
 - Saving a login shows whether its password matches another saved login,
   because the window marks reused passwords. Someone at an unlocked window can
   save a login with a guessed password and see whether another login turns
@@ -358,8 +359,8 @@ good-faith report that turns out to be out of scope is not held against you.
 - You type the master password and PIN into the Sesame window, which the web
   engine draws. A program that can read that web process can read them as you
   type, as it can read a secret the window shows. Entering them in a native
-  prompt would help only together with showing secrets outside the web engine,
-  and Sesame has neither.
+  prompt would keep them out of the web process. The secrets the window shows
+  would still be readable there, and Sesame has no such prompt.
 - On Linux, Sesame asks the kernel to keep the vault key out of swap and crash
   dumps. When the kernel refuses, for example under a low memory lock limit,
   the key stays in ordinary memory that Sesame wipes on lock, and the

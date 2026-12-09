@@ -579,7 +579,7 @@ test('the security policy records each limit the project accepts', () => {
   for (const field of ['totp', 'backup_codes', 'custom_fields']) {
     assert.ok(contentsMatch[0].includes(`left.${field}`), `the import match no longer compares ${field}, so the import line is out of date`)
   }
-  assert.ok(policyBullet('The import preview counts').includes('This works only for a login with no 2FA secret, backup codes or secret custom fields, because the match compares those too'))
+  assert.ok(policyBullet('The import preview counts').includes('The row must also match that login\'s 2FA secret, backup codes and secret custom fields, so this works only for a login without them or when those values are known'))
   const relationFn = relation.match(/^pub fn existing_import_relation\([\s\S]*?^\}$/m)
   assert.ok(relationFn && relationFn[0].includes('entry_contents_match(entry, imported)'), 'the import relation no longer uses an exact match')
   const imports = read('src-tauri', 'sesame-app', 'src', 'application', 'imports.rs')
@@ -1043,7 +1043,7 @@ test('the security policy names every action that asks for the master password e
   const sync = 'the Sync actions that add a device, join, reset, leave or forget a vault, change or take the vault key, remove a device or clear a fork warning'
   const listed = {
     'sesame-app/src/application/backups.rs::delete_local_vault_in_state': 'deleting the vault from this device',
-    'sesame-app/src/application/unlock.rs::change_master_password_with': 'Changing the master password asks each time for the recovery kit instead, or for the current master password when the vault has no kit',
+    'sesame-app/src/application/unlock.rs::change_master_password_with': 'Changing the master password asks each time for the recovery kit instead, and Settings offers it only when the vault has one. Without a kit, Sesame still asks for the current master password',
     'sesame-app/src/application/unlock.rs::set_unlock_pin_in_state': 'turning PIN unlock or Windows Hello on or off',
     'sesame-app/src/application/unlock.rs::remove_unlock_pin_in_state': 'turning PIN unlock or Windows Hello on or off',
     'sesame-app/src/application/unlock.rs::enable_windows_hello_in_state': 'turning PIN unlock or Windows Hello on or off',
