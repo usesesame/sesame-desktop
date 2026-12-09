@@ -205,8 +205,8 @@ good-faith report that turns out to be out of scope is not held against you.
     change or take the vault key, remove a device or clear a fork warning
 
   Changing the master password asks each time for the recovery kit instead,
-  and Settings offers it only when the vault has one. Without a kit, Sesame
-  still asks for the current master password. Removing the PIN asks for the
+  and Settings needs the kit to save the change. For a vault with no kit,
+  Sesame takes the current master password. Removing the PIN asks for the
   recovery kit as well as the master password.
 - The secrets the setting covers in the Sesame window, quick access and
   auto-type are login passwords, backup codes, card numbers and security
