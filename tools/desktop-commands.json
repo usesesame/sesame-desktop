@@ -289,7 +289,7 @@
     "save_software_license": ["backup_codes", "content", "custom_fields", "legacy_fields", "password"],
     "save_ssh_key": ["backup_codes", "content", "custom_fields", "legacy_fields", "password"],
     "save_wifi_network": ["backup_codes", "content", "custom_fields", "legacy_fields", "password"],
-    "search_items": ["content", "document_number"],
+    "search_items": ["content"],
     "search_quick_access_items": ["license_key", "number", "password", "private_key", "security_code"],
     "send_diagnostics_report": ["content", "custom_fields", "legacy_fields", "password"],
     "set_item_favourite": ["backup_codes", "content", "custom_fields", "legacy_fields", "password"],
