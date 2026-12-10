@@ -110,6 +110,24 @@ test('a test attribute is removed whatever its spacing', () => {
   assert.deepEqual(scanned({ 'src/lib.rs': source }, (scan) => [...scan.functionsCalling(['gate_check('])]), ['src/lib.rs::shipped'])
 })
 
+test('the attributes before a test attribute go with the test item', () => {
+  const source = '#[cfg(unix)]\n#[cfg( test )]\nfn probe() { gate_check(); }\nfn shipped() { gate_check(); }\n'
+  const found = scanned({ 'src/lib.rs': source }, (scan) => scan.guardProfile(['gate_check(']))
+  assert.deepEqual(found, ['src/lib.rs::shipped gate_check( result ;', 'src/lib.rs::shipped gate_check( top'])
+})
+
+test('a module with a raw identifier keeps the calls made through it', () => {
+  const source = 'mod r#helpers { pub fn inspect(entry: &Entry) -> String { entry.password.clone() } }\nfn command(entry: &Entry) { let _ = r#helpers::inspect(entry); }\n'
+  const found = scanned({ 'src/lib.rs': source }, (scan) => Object.fromEntries(scan.fieldReads(new Map([['command', ['src/lib.rs::command']]]), ['password'])))
+  assert.deepEqual(found, { command: ['password'] })
+})
+
+test('the guard profile leaves out a call through a path outside the repository', () => {
+  const source = 'fn checked() { gate_check(); }\nfn command() { checked(); other::checked(); }\n'
+  const found = scanned({ 'src/lib.rs': source }, (scan) => scan.guardProfile(['gate_check(']).filter((line) => line.startsWith('src/lib.rs::command')))
+  assert.deepEqual(found, ['src/lib.rs::command checked( result ;', 'src/lib.rs::command checked( top'])
+})
+
 test('an else written against its closing brace is part of the same statement', () => {
   const tight = 'fn chain(kind: &str) -> R {\n    if kind == "note" {\n        gate_check()?;\n    }else {\n        gate_check()?;\n    }\n    Ok(())\n}\n'
   const spaced = tight.replace('}else {', '} else {')

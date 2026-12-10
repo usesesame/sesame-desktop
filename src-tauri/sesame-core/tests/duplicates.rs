@@ -102,6 +102,10 @@ fn an_import_differing_only_in_extra_fields_is_not_skipped() {
     custom_kind.custom_fields[0].kind = "secret".into();
     assert!(!entry_contents_match(&custom_kind, &custom));
 
+    let mut custom_value = custom.clone();
+    custom_value.custom_fields[0].value = "dog".into();
+    assert!(!entry_contents_match(&custom_value, &custom));
+
     let mut legacy = login("https://example.test", "person", "secret");
     legacy.legacy_fields.push(LegacyField {
         label: "pin".into(),
