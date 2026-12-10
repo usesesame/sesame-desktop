@@ -706,3 +706,11 @@ test('the fake device protection used by tests never reaches a normal build', ()
   assert.match(shared, /#\[cfg\(test\)\]\nmod test_support;/, 'the fake protector must stay a test-only module')
   assert.doesNotMatch(shared, /test-support/, 'the shared crate must not grow a fake protection feature')
 })
+
+test('a resolution with nothing to resolve reaches the window as one shared code', () => {
+  const backend = read('src-tauri', 'sesame-app', 'src', 'application', 'sync_transfer.rs')
+  const controller = read('src', 'lib', 'controllers', 'sync-controller.ts')
+  const code = backend.match(/pub const NO_CONFLICT: &str =\s*"([a-z_]+:)/)
+  assert.ok(code, 'NO_CONFLICT no longer starts with a code')
+  assert.match(controller, new RegExp(`const NO_CONFLICT_PREFIX = '${code[1]}'`))
+})

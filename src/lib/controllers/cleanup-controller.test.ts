@@ -1,6 +1,7 @@
 import { get } from 'svelte/store'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createAppStores } from '../stores/app-stores'
+import type { CleanupEntry, DuplicateGroup } from '../types'
 import { createCleanupController } from './cleanup-controller'
 import { createFeedbackController } from './feedback-controller'
 import { createModalController } from './modal-controller'
@@ -15,7 +16,9 @@ const vaultApi = vi.hoisted(() => ({
   deleteLogin: vi.fn(),
   exportVaultCsv: vi.fn(),
   exportVaultJson: vi.fn(),
+  getDuplicateGroups: vi.fn(),
   grantPresence: vi.fn(),
+  mergeDuplicateLogins: vi.fn(),
   recordDiagnostic: vi.fn(),
 }))
 
@@ -37,7 +40,7 @@ function harness() {
     refreshDiagnostics: vi.fn(),
     onVaultDeleted: vi.fn(),
   })
-  return { controller, feedback, presence, stores }
+  return { controller, feedback, modal, presence, stores }
 }
 
 beforeEach(() => {
@@ -274,5 +277,105 @@ describe('asking for the master password before the vault breach check', () => {
     await pending
     expect(presence.state.value().open).toBe(false)
     expect(controller.state.value()).toMatchObject({ breachScan: null, breachScanError: '' })
+  })
+})
+
+describe('asking for the master password before merging duplicates', () => {
+  const merged = { id: 'login-a', snapshot: {}, revisionBackupName: null }
+
+  function readyToMerge(controller: ReturnType<typeof harness>['controller']) {
+    const entries = [{ id: 'login-a' }, { id: 'login-b' }] as CleanupEntry[]
+    controller.state.patch({ mergeCandidate: { group: { id: 'group-a' } as DuplicateGroup, entries }, mergeKeepId: 'login-a' })
+  }
+
+  it('opens the prompt when the vault refuses and merges once after a correct password', async () => {
+    const { controller, feedback, presence } = harness()
+    readyToMerge(controller)
+    vaultApi.mergeDuplicateLogins.mockRejectedValueOnce(new Error('presenceRequired')).mockResolvedValueOnce(merged)
+    vaultApi.getDuplicateGroups.mockResolvedValue([])
+    vaultApi.grantPresence.mockResolvedValue(undefined)
+    await controller.confirmMerge()
+    expect(presence.state.value()).toMatchObject({ open: true, intent: 'merge-duplicates' })
+    expect(feedback.state.value().errorMessage).toBe('')
+    presence.state.patch({ secret: 'fictional master password' })
+    await presence.confirm()
+    expect(vaultApi.mergeDuplicateLogins).toHaveBeenCalledTimes(2)
+    expect(vaultApi.mergeDuplicateLogins).toHaveBeenLastCalledWith('login-a', ['login-b'], {})
+    expect(feedback.state.value().notice?.title).toBe('Duplicates merged')
+    expect(controller.state.value().mergeCandidate).toBeNull()
+  })
+
+  it('closes the merge dialog so the prompt is not hidden behind it, and merges the same choice after the password', async () => {
+    const { controller, modal, presence } = harness()
+    readyToMerge(controller)
+    modal.open({ kind: 'merge' })
+    vaultApi.mergeDuplicateLogins.mockRejectedValueOnce(new Error('presenceRequired')).mockResolvedValueOnce(merged)
+    vaultApi.getDuplicateGroups.mockResolvedValue([])
+    vaultApi.grantPresence.mockResolvedValue(undefined)
+    await controller.confirmMerge()
+    expect(modal.state.value().active).toBeNull()
+    expect(presence.state.value().open).toBe(true)
+    controller.state.patch({ mergeKeepId: 'login-b' })
+    presence.state.patch({ secret: 'fictional master password' })
+    await presence.confirm()
+    expect(vaultApi.mergeDuplicateLogins).toHaveBeenLastCalledWith('login-a', ['login-b'], {})
+  })
+
+  it('merges nothing when the person cancels the prompt', async () => {
+    const { controller, presence } = harness()
+    readyToMerge(controller)
+    vaultApi.mergeDuplicateLogins.mockRejectedValueOnce(new Error('presenceRequired'))
+    await controller.confirmMerge()
+    presence.cancel()
+    expect(vaultApi.mergeDuplicateLogins).toHaveBeenCalledTimes(1)
+    expect(vaultApi.grantPresence).not.toHaveBeenCalled()
+    expect(controller.state.value().mergeKeepId).toBe('login-a')
+  })
+
+  it('merges nothing after a wrong password', async () => {
+    const { controller, presence } = harness()
+    readyToMerge(controller)
+    vaultApi.mergeDuplicateLogins.mockRejectedValueOnce(new Error('presenceRequired'))
+    vaultApi.grantPresence.mockRejectedValueOnce(new Error('That master password is not right.'))
+    await controller.confirmMerge()
+    presence.state.patch({ secret: 'fictional wrong password' })
+    await presence.confirm()
+    expect(vaultApi.mergeDuplicateLogins).toHaveBeenCalledTimes(1)
+    expect(presence.state.value().open).toBe(true)
+  })
+
+  it('shows an error instead of a second prompt when the retry is refused too', async () => {
+    const { controller, feedback, presence } = harness()
+    readyToMerge(controller)
+    vaultApi.mergeDuplicateLogins.mockRejectedValue(new Error('presenceRequired'))
+    vaultApi.grantPresence.mockResolvedValue(undefined)
+    await controller.confirmMerge()
+    presence.state.patch({ secret: 'fictional master password' })
+    await presence.confirm()
+    expect(vaultApi.mergeDuplicateLogins).toHaveBeenCalledTimes(2)
+    expect(presence.state.value().open).toBe(false)
+    expect(feedback.state.value().errorMessage).toBe('The vault changed before Sesame could merge. Try again.')
+    expect(vaultApi.recordDiagnostic).not.toHaveBeenCalled()
+  })
+
+  it('does not merge after the vault locked while the prompt was open', async () => {
+    const { controller, presence } = harness()
+    readyToMerge(controller)
+    vaultApi.mergeDuplicateLogins.mockRejectedValueOnce(new Error('presenceRequired'))
+    vaultApi.grantPresence.mockResolvedValue(undefined)
+    await controller.confirmMerge()
+    controller.clearSecrets()
+    presence.state.patch({ secret: 'fictional master password' })
+    await presence.confirm()
+    expect(vaultApi.mergeDuplicateLogins).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends one merge when confirm is pressed twice', async () => {
+    const { controller } = harness()
+    readyToMerge(controller)
+    vaultApi.mergeDuplicateLogins.mockResolvedValue(merged)
+    vaultApi.getDuplicateGroups.mockResolvedValue([])
+    await Promise.all([controller.confirmMerge(), controller.confirmMerge()])
+    expect(vaultApi.mergeDuplicateLogins).toHaveBeenCalledTimes(1)
   })
 })

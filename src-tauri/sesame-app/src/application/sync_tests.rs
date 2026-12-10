@@ -19,13 +19,14 @@ use crate::application::sync_recovery::{
 };
 use crate::application::tests::{Effect, FakeEffects};
 use crate::network::test_server::{Reply, TestServer};
+use crate::release::{ReleasePresence, PRESENCE_REQUIRED};
 use crate::sync::client::SyncClient;
 use crate::sync::conflict_backup::{self, Side};
 use crate::sync::identity::{DeviceIdentity, IdentityFiles};
 use crate::sync::key_change::PreparedKeyChange;
 use crate::sync::pairing::ApproverIdentity;
 use crate::sync::state::SyncState;
-use crate::test_support::{block_on, pairing_state_guard, TestVault};
+use crate::test_support::{block_on, grant, granted_presence, pairing_state_guard, TestVault};
 use crate::vault::{random_id, ServiceConnectionFile, SERVICE_CONNECTION_FORMAT_VERSION};
 
 const PASSWORD: &str = "fictional master password";
@@ -840,6 +841,7 @@ fn a_locked_vault_cannot_list_or_restore_recovery_copies() {
     assert_eq!(
         restore_conflict_backup_in_state(
             &vault.state,
+            &ReleasePresence::default(),
             &store,
             &effects,
             "1700000000-this-device-1-x.sesame"
@@ -873,9 +875,15 @@ fn an_unsafe_recovery_copy_name_is_refused_before_any_file_is_read() {
         "missing.txt",
     ] {
         assert_eq!(
-            restore_conflict_backup_in_state(&vault.state, &store, &effects, name)
-                .map(|_| ())
-                .expect_err(name),
+            restore_conflict_backup_in_state(
+                &vault.state,
+                &ReleasePresence::default(),
+                &store,
+                &effects,
+                name
+            )
+            .map(|_| ())
+            .expect_err(name),
             "That recovery copy could not be found.",
             "{name}"
         );
@@ -896,8 +904,14 @@ fn a_verified_recovery_copy_is_written_back_and_invalidates_the_sync_digest() {
     let epoch = vault.state.session_epoch();
     let effects = FakeEffects::new(PathBuf::new());
 
-    let result =
-        restore_conflict_backup_in_state(&vault.state, &store, &effects, &name).expect("restored");
+    let result = restore_conflict_backup_in_state(
+        &vault.state,
+        &granted_presence(&vault),
+        &store,
+        &effects,
+        &name,
+    )
+    .expect("restored");
 
     assert_eq!(result.revision, 42);
     assert_eq!(result.vault_epoch, 0);
@@ -928,6 +942,103 @@ fn a_verified_recovery_copy_is_written_back_and_invalidates_the_sync_digest() {
     assert_eq!(listed.len(), 2, "the previous vault is kept as a copy");
 }
 
+fn recovery_copy_names(store: &SyncStore) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(store.backup_dir())
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok())
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+#[test]
+fn restoring_a_recovery_copy_checks_under_the_session_lock_and_a_lock_while_it_waits_writes_nothing(
+) {
+    for lock in [false, true] {
+        let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+        let scratch = Scratch::new();
+        let store = scratch.store();
+        let mut synced = SyncState::new(VAULT, DEVICE);
+        synced.payload_digest = "fictional-digest".into();
+        store.save_state(&synced).expect("saved state");
+        let name = write_backup(&vault, &store, 42);
+        let effects = FakeEffects::new(PathBuf::new());
+        let presence = granted_presence(&vault);
+        let bytes = std::fs::read(vault.path()).expect("vault bytes");
+        let copies = recovery_copy_names(&store);
+
+        let result =
+            super::erase_gate_tests::run_while_another_holds_the_session(&vault, lock, || {
+                restore_conflict_backup_in_state(&vault.state, &presence, &store, &effects, &name)
+                    .map(|_| ())
+            });
+
+        if lock {
+            assert!(result.is_err());
+            assert_ne!(result, Err(PRESENCE_REQUIRED.to_string()));
+        } else {
+            assert_eq!(result, Err(PRESENCE_REQUIRED.to_string()));
+        }
+        assert_eq!(std::fs::read(vault.path()).expect("vault bytes"), bytes);
+        assert_eq!(recovery_copy_names(&store), copies);
+    }
+}
+
+#[test]
+fn restoring_a_recovery_copy_needs_a_current_master_password_check() {
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let mut synced = SyncState::new(VAULT, DEVICE);
+    synced.payload_digest = "fictional-digest".into();
+    store.save_state(&synced).expect("saved state");
+    let name = write_backup(&vault, &store, 42);
+    let effects = FakeEffects::new(PathBuf::new());
+    let strict = ReleasePresence::default();
+    strict.set_strict_secret_presence(true);
+    let stale = ReleasePresence::default();
+    grant(&vault, &stale);
+    vault.state.lock_for_lifecycle().expect("locked");
+    vault.reopen();
+    let expired = ReleasePresence::default();
+    expired.grant_until(
+        vault.state.session_epoch(),
+        std::time::Instant::now() - std::time::Duration::from_secs(1),
+    );
+
+    for presence in [ReleasePresence::default(), strict, stale, expired] {
+        let bytes = std::fs::read(vault.path()).expect("vault bytes");
+        let copies = recovery_copy_names(&store);
+        let epoch = vault.state.session_epoch();
+        assert_eq!(
+            restore_conflict_backup_in_state(&vault.state, &presence, &store, &effects, &name)
+                .map(|_| ())
+                .err(),
+            Some(PRESENCE_REQUIRED.to_string())
+        );
+        assert_eq!(std::fs::read(vault.path()).expect("vault bytes"), bytes);
+        assert_eq!(recovery_copy_names(&store), copies);
+        assert_eq!(saved_state(&store).payload_digest, "fictional-digest");
+        assert_eq!(vault.state.session_epoch(), epoch);
+    }
+    assert!(effects.calls().is_empty());
+
+    let presence = granted_presence(&vault);
+    restore_conflict_backup_in_state(&vault.state, &presence, &store, &effects, &name)
+        .expect("restored once");
+    assert_eq!(
+        restore_conflict_backup_in_state(&vault.state, &presence, &store, &effects, &name)
+            .map(|_| ())
+            .err(),
+        Some(PRESENCE_REQUIRED.to_string()),
+        "the restore advanced the epoch, so the next one asks again"
+    );
+}
+
 #[test]
 fn a_damaged_recovery_copy_leaves_the_vault_and_the_sync_state_untouched() {
     let vault = TestVault::with_login("fictional-login", "https://northwind.example");
@@ -956,6 +1067,7 @@ fn a_damaged_recovery_copy_leaves_the_vault_and_the_sync_state_untouched() {
 
     assert!(restore_conflict_backup_in_state(
         &vault.state,
+        &granted_presence(&vault),
         &store,
         &effects,
         "1700000000-this-device-7-damaged.sesame"

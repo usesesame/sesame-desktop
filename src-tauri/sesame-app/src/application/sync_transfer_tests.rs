@@ -930,6 +930,7 @@ fn a_conflict_kind_that_is_not_a_side_writes_nothing() {
     assert_eq!(
         block_on(resolve_conflict_in_state(
             &vault.state,
+            &crate::test_support::granted_presence(&vault),
             &store,
             &effects,
             &client,
@@ -3469,9 +3470,11 @@ mod adoption_and_publish_tests {
             payload.vault_name = "Fictional edit on the desktop".into();
         });
         let effects = FakeEffects::new(PathBuf::new());
+        let presence = crate::test_support::granted_presence(&devices.desktop);
 
         block_on(resolve_conflict_in_state(
             &devices.desktop.state,
+            &presence,
             &devices.desktop_store,
             &effects,
             &desktop_client(&devices),
@@ -4335,6 +4338,281 @@ mod adoption_and_publish_tests {
     include!("sync_format_upgrade_tests.rs");
     include!("sync_epoch_tests.rs");
     include!("sync_fork_tests.rs");
+
+    fn resolve_on_desktop(
+        devices: &TwoDevices,
+        presence: &crate::release::ReleasePresence,
+        keep: &str,
+    ) -> Result<crate::application::sync_transfer::SyncResolutionResult, String> {
+        let client =
+            SyncClient::for_tests(&devices.server.base(), RECIPIENT_TOKEN, &devices.instance);
+        block_on(resolve_conflict_in_state(
+            &devices.desktop.state,
+            presence,
+            &devices.desktop_store,
+            &FakeEffects::new(PathBuf::new()),
+            &client,
+            keep.into(),
+        ))
+    }
+
+    fn in_conflict() -> TwoDevices {
+        let devices = two_synced_devices();
+        laptop_empties_the_vault(&devices);
+        devices.desktop.seed(|payload| {
+            payload.vault_name = "Fictional edit on the desktop".into();
+        });
+        devices
+    }
+
+    fn vault_bytes(vault: &TestVault) -> Vec<u8> {
+        std::fs::read(vault.path()).expect("vault bytes")
+    }
+
+    #[test]
+    fn resolving_a_conflict_needs_a_current_master_password_check() {
+        for keep in ["this", "other"] {
+            let devices = in_conflict();
+            let copies = recovery_copies(&devices.desktop_store);
+            let before = vault_bytes(&devices.desktop);
+            let uploads = devices.uploads();
+
+            assert_eq!(
+                resolve_on_desktop(&devices, &crate::release::ReleasePresence::default(), keep)
+                    .err()
+                    .as_deref(),
+                Some(crate::release::PRESENCE_REQUIRED),
+                "{keep}"
+            );
+
+            assert_eq!(recovery_copies(&devices.desktop_store), copies, "{keep}");
+            assert_eq!(vault_bytes(&devices.desktop), before, "{keep}");
+            assert_eq!(devices.uploads(), uploads, "{keep}");
+
+            let presence = crate::test_support::granted_presence(&devices.desktop);
+            resolve_on_desktop(&devices, &presence, keep).expect("resolved after the check");
+        }
+    }
+
+    #[test]
+    fn a_resolved_conflict_cannot_be_resolved_again_to_push_out_recovery_copies() {
+        for keep in ["this", "other"] {
+            let devices = in_conflict();
+            let presence = crate::test_support::granted_presence(&devices.desktop);
+            resolve_on_desktop(&devices, &presence, keep).expect("resolved");
+            let copies = recovery_copies(&devices.desktop_store);
+            let before = vault_bytes(&devices.desktop);
+
+            for _ in 0..3 {
+                let presence = crate::test_support::granted_presence(&devices.desktop);
+                assert_eq!(
+                    resolve_on_desktop(&devices, &presence, keep)
+                        .err()
+                        .as_deref(),
+                    Some(crate::application::sync_transfer::NO_CONFLICT),
+                    "{keep}"
+                );
+            }
+
+            assert_eq!(recovery_copies(&devices.desktop_store), copies, "{keep}");
+            assert_eq!(vault_bytes(&devices.desktop), before, "{keep}");
+        }
+    }
+
+    #[test]
+    fn a_resolution_without_a_conflict_writes_nothing_and_asks_for_nothing() {
+        let behind = two_synced_devices();
+        laptop_empties_the_vault(&behind);
+        let ahead = two_synced_devices();
+        ahead.desktop.seed(|payload| {
+            payload.vault_name = "Fictional edit that is not uploaded".into();
+        });
+        for (name, devices) in [("behind", &behind), ("ahead", &ahead)] {
+            let copies = recovery_copies(&devices.desktop_store);
+            let before = vault_bytes(&devices.desktop);
+            for presence in [
+                crate::release::ReleasePresence::default(),
+                crate::test_support::granted_presence(&devices.desktop),
+            ] {
+                assert_eq!(
+                    resolve_on_desktop(devices, &presence, "other")
+                        .err()
+                        .as_deref(),
+                    Some(crate::application::sync_transfer::NO_CONFLICT),
+                    "{name}"
+                );
+            }
+            assert_eq!(recovery_copies(&devices.desktop_store), copies, "{name}");
+            assert_eq!(vault_bytes(&devices.desktop), before, "{name}");
+        }
+    }
+
+    #[test]
+    fn one_check_covers_one_resolution() {
+        let devices = in_conflict();
+        let presence = crate::test_support::granted_presence(&devices.desktop);
+        resolve_on_desktop(&devices, &presence, "this").expect("resolved");
+        devices.run(true).expect("the laptop takes the resolution");
+        devices.laptop.seed(|payload| {
+            payload.vault_name = "Fictional second edit on the laptop".into();
+        });
+        devices.run(true).expect("the laptop uploads again");
+        devices.desktop.seed(|payload| {
+            payload.vault_name = "Fictional second edit on the desktop".into();
+        });
+        let copies = recovery_copies(&devices.desktop_store);
+
+        assert_eq!(
+            resolve_on_desktop(&devices, &presence, "other")
+                .err()
+                .as_deref(),
+            Some(crate::release::PRESENCE_REQUIRED)
+        );
+        assert_eq!(recovery_copies(&devices.desktop_store), copies);
+    }
+
+    #[test]
+    fn the_resolution_check_runs_under_the_session_lock() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        for lock in [false, true] {
+            let devices = in_conflict();
+            let presence = crate::test_support::granted_presence(&devices.desktop);
+            let copies = recovery_copies(&devices.desktop_store);
+            let before = vault_bytes(&devices.desktop);
+            let fetched = std::sync::Arc::new(AtomicBool::new(false));
+            let held = std::sync::Arc::new(AtomicBool::new(false));
+            let (hook_fetched, hook_held) = (fetched.clone(), held.clone());
+            *devices.desktop.state.test_pause.lock().expect("pause") =
+                Some(std::sync::Arc::new(move |_state, point| {
+                    if point != "resolveFetched" {
+                        return;
+                    }
+                    hook_fetched.store(true, Ordering::SeqCst);
+                    while !hook_held.load(Ordering::SeqCst) {
+                        std::thread::yield_now();
+                    }
+                }));
+
+            let state = &devices.desktop.state;
+            let result = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    while !fetched.load(Ordering::SeqCst) {
+                        std::thread::yield_now();
+                    }
+                    let mut guard = state.session.lock().expect("session lock");
+                    held.store(true, Ordering::SeqCst);
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    if lock {
+                        *guard = None;
+                    } else {
+                        state.advance_session_epoch();
+                    }
+                });
+                resolve_on_desktop(&devices, &presence, "other")
+            });
+
+            let expected = if lock {
+                "Unlock Sesame before syncing."
+            } else {
+                crate::release::PRESENCE_REQUIRED
+            };
+            assert_eq!(result.err().as_deref(), Some(expected));
+            assert_eq!(recovery_copies(&devices.desktop_store), copies);
+            assert_eq!(vault_bytes(&devices.desktop), before);
+        }
+    }
+
+    #[test]
+    fn a_lock_and_unlock_after_the_backups_stops_the_resolution() {
+        for keep in ["this", "other"] {
+            let devices = in_conflict();
+            let presence = crate::test_support::granted_presence(&devices.desktop);
+            let before = vault_bytes(&devices.desktop);
+            let server_before = devices.desktop_store.load_state().expect("state");
+            *devices.desktop.state.test_pause.lock().expect("pause") =
+                Some(std::sync::Arc::new(|state, point| {
+                    if point != "resolveBackedUp" {
+                        return;
+                    }
+                    let unlocked = state.session.lock().expect("session lock").take();
+                    state.lock_for_lifecycle().expect("locked");
+                    state.install_session(
+                        &mut state.session.lock().expect("session lock"),
+                        unlocked.expect("unlocked vault"),
+                    );
+                }));
+
+            let result = resolve_on_desktop(&devices, &presence, keep);
+
+            assert_eq!(
+                result.err().as_deref(),
+                Some(crate::application::sync_transfer::RELOCKED_DURING_RESOLVE),
+                "{keep}"
+            );
+            assert_eq!(vault_bytes(&devices.desktop), before, "{keep}");
+            assert_eq!(
+                format!("{:?}", devices.desktop_store.load_state().expect("state")),
+                format!("{server_before:?}"),
+                "{keep}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_resolution_stops_a_running_breach_scan() {
+        for keep in ["this", "other"] {
+            let devices = in_conflict();
+            let presence = crate::test_support::granted_presence(&devices.desktop);
+            let effects = FakeEffects::new(PathBuf::new());
+            let client =
+                SyncClient::for_tests(&devices.server.base(), RECIPIENT_TOKEN, &devices.instance);
+            block_on(resolve_conflict_in_state(
+                &devices.desktop.state,
+                &presence,
+                &devices.desktop_store,
+                &effects,
+                &client,
+                keep.into(),
+            ))
+            .expect("resolved");
+            assert!(
+                effects
+                    .calls()
+                    .contains(&crate::application::tests::Effect::CancelBreachScan),
+                "{keep}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_finished_or_needless_resolution_lets_sync_carry_on() {
+        use crate::application::sync_transfer::{resolution_settles_the_halt, NO_CONFLICT};
+        use crate::sync::coordinator::{Coordinator, Halt, Outcome};
+        let devices = in_conflict();
+        let presence = crate::test_support::granted_presence(&devices.desktop);
+        let resolved = resolve_on_desktop(&devices, &presence, "this");
+        assert!(resolution_settles_the_halt(&resolved));
+        assert!(resolution_settles_the_halt(&Err(NO_CONFLICT.into())));
+        for refused in [
+            crate::release::PRESENCE_REQUIRED,
+            crate::application::sync_transfer::RELOCKED_DURING_RESOLVE,
+            "Unlock Sesame before syncing.",
+        ] {
+            assert!(
+                !resolution_settles_the_halt(&Err(refused.into())),
+                "{refused}"
+            );
+        }
+
+        let coordinator = Coordinator::new();
+        assert!(coordinator.begin());
+        coordinator.finish(Outcome::Halt(Halt::Conflict { server_revision: 7 }));
+        assert!(!coordinator.begin());
+        if resolution_settles_the_halt(&Err(NO_CONFLICT.into())) {
+            coordinator.resume();
+        }
+        assert!(coordinator.begin());
+    }
 }
 
 #[cfg(test)]

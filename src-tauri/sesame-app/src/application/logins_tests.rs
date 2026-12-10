@@ -11,7 +11,7 @@ use super::logins::{
     totp_codes_in_state, MAX_COMPARED_LOGINS,
 };
 use crate::release::{ReleasePresence, PRESENCE_REQUIRED};
-use crate::test_support::{login_input, TestVault};
+use crate::test_support::{granted_presence, login_input, TestVault};
 use crate::vault::storage::{commit_payload_change, payload_with_saved_login};
 use crate::vault::{
     CustomFieldEntry, MergeChoices, MergeDuplicateLoginsRequest, TaggedItem, VaultEntry, VaultFile,
@@ -1038,9 +1038,12 @@ fn merging_duplicates_commits_the_survivor_and_keeps_a_revision_backup() {
     let vault = vault_with_duplicates();
     let epoch = vault.state.session_epoch();
 
-    let result =
-        merge_duplicate_logins_in_state(&vault.state, merge_request("login-a", &["login-b"]))
-            .expect("merged logins");
+    let result = merge_duplicate_logins_in_state(
+        &vault.state,
+        &granted_presence(&vault),
+        merge_request("login-a", &["login-b"]),
+    )
+    .expect("merged logins");
 
     assert_eq!(result.id, "login-a");
     assert_eq!(result.snapshot.entries.len(), 1);
@@ -1062,10 +1065,13 @@ fn merging_a_duplicate_that_changed_meanwhile_fails_without_writing() {
     let before = bytes(&vault);
     let epoch = vault.state.session_epoch();
 
-    let error =
-        merge_duplicate_logins_in_state(&vault.state, merge_request("login-a", &["login-b"]))
-            .err()
-            .expect("changed duplicate");
+    let error = merge_duplicate_logins_in_state(
+        &vault.state,
+        &granted_presence(&vault),
+        merge_request("login-a", &["login-b"]),
+    )
+    .err()
+    .expect("changed duplicate");
 
     assert_eq!(
         error,
@@ -1085,10 +1091,13 @@ fn merging_a_duplicate_that_was_removed_meanwhile_fails_without_writing() {
     let before = bytes(&vault);
     let epoch = vault.state.session_epoch();
 
-    let error =
-        merge_duplicate_logins_in_state(&vault.state, merge_request("login-a", &["login-b"]))
-            .err()
-            .expect("removed duplicate");
+    let error = merge_duplicate_logins_in_state(
+        &vault.state,
+        &granted_presence(&vault),
+        merge_request("login-a", &["login-b"]),
+    )
+    .err()
+    .expect("removed duplicate");
 
     assert_eq!(error, "One of the duplicate logins no longer exists.");
     assert_eq!(bytes(&vault), before);
@@ -1103,11 +1112,21 @@ fn a_merge_request_is_validated_before_the_vault_is_locked_or_touched() {
     lock(&vault);
 
     assert_eq!(
-        merge_duplicate_logins_in_state(&vault.state, merge_request("   ", &["login-b"])).err(),
+        merge_duplicate_logins_in_state(
+            &vault.state,
+            &ReleasePresence::default(),
+            merge_request("   ", &["login-b"])
+        )
+        .err(),
         Some("Choose the login you want to keep.".to_string())
     );
     assert_eq!(
-        merge_duplicate_logins_in_state(&vault.state, merge_request("login-a", &[])).err(),
+        merge_duplicate_logins_in_state(
+            &vault.state,
+            &ReleasePresence::default(),
+            merge_request("login-a", &[])
+        )
+        .err(),
         Some("Choose at least one duplicate to merge.".to_string())
     );
     assert_eq!(bytes(&vault), before);
@@ -1120,10 +1139,13 @@ fn merging_on_a_locked_vault_fails_and_writes_nothing() {
     let epoch = vault.state.session_epoch();
     lock(&vault);
 
-    let error =
-        merge_duplicate_logins_in_state(&vault.state, merge_request("login-a", &["login-b"]))
-            .err()
-            .expect("locked vault");
+    let error = merge_duplicate_logins_in_state(
+        &vault.state,
+        &ReleasePresence::default(),
+        merge_request("login-a", &["login-b"]),
+    )
+    .err()
+    .expect("locked vault");
 
     assert_eq!(error, LOCKED_MERGE);
     assert_eq!(bytes(&vault), before);
@@ -1405,8 +1427,12 @@ fn merging_keeps_the_custom_fields_of_every_merged_login() {
         payload.entries[1].custom_fields = custom_fields();
     });
 
-    merge_duplicate_logins_in_state(&vault.state, merge_request("login-a", &["login-b"]))
-        .expect("merged");
+    merge_duplicate_logins_in_state(
+        &vault.state,
+        &granted_presence(&vault),
+        merge_request("login-a", &["login-b"]),
+    )
+    .expect("merged");
 
     let merged = vault.stored_login("login-a");
     assert_eq!(merged.custom_fields.len(), 2);
@@ -1423,7 +1449,8 @@ fn a_merge_can_take_the_custom_fields_of_one_login() {
     let mut request = merge_request("login-a", &["login-b"]);
     request.choices.custom_fields = Some("login-b".to_string());
 
-    merge_duplicate_logins_in_state(&vault.state, request).expect("merged");
+    merge_duplicate_logins_in_state(&vault.state, &granted_presence(&vault), request)
+        .expect("merged");
 
     let merged = vault.stored_login("login-a");
     assert_eq!(merged.custom_fields.len(), 2);

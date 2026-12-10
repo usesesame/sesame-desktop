@@ -284,8 +284,9 @@ pub fn delete_login(id: String, state: State<'_, VaultState>) -> VaultResult<Del
 pub fn merge_duplicate_logins(
     request: MergeDuplicateLoginsRequest,
     state: State<'_, VaultState>,
+    presence: State<'_, ReleasePresence>,
 ) -> VaultResult<MergeDuplicateLoginsResult> {
-    merge_duplicate_logins_in_state(&state, request)
+    merge_duplicate_logins_in_state(&state, &presence, request)
 }
 
 #[tauri::command]

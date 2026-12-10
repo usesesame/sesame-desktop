@@ -1,3 +1,4 @@
+use crate::release::ReleasePresence;
 use crate::vault::history::restore_version;
 use crate::vault::storage::{commit_payload_change, commit_payload_change_without_previous};
 use crate::vault::trash::{delete_trashed_item, empty_trash, restore_item};
@@ -84,6 +85,7 @@ pub fn restore_trashed_item_in_state(
 
 pub fn delete_trashed_item_in_state(
     state: &VaultState,
+    presence: &ReleasePresence,
     id: &str,
     deleted_at: u64,
 ) -> VaultResult<VaultSnapshot> {
@@ -98,6 +100,7 @@ pub fn delete_trashed_item_in_state(
     let session = session
         .as_mut()
         .ok_or("Unlock your vault before deleting an item for good.")?;
+    presence.require(state.session_epoch())?;
     let payload = session.open_payload()?;
     let next_payload = delete_trashed_item(&payload, id, deleted_at)?;
     commit_payload_change_without_previous(session, next_payload)?;
@@ -107,6 +110,7 @@ pub fn delete_trashed_item_in_state(
 
 pub fn empty_trash_in_state(
     state: &VaultState,
+    presence: &ReleasePresence,
     shown: &[(String, u64)],
 ) -> VaultResult<VaultSnapshot> {
     let mut session = state
@@ -116,6 +120,7 @@ pub fn empty_trash_in_state(
     let session = session
         .as_mut()
         .ok_or("Unlock your vault before emptying the trash.")?;
+    presence.require(state.session_epoch())?;
     let payload = session.open_payload()?;
     if let Some(next_payload) = empty_trash(&payload, shown) {
         commit_payload_change_without_previous(session, next_payload)?;

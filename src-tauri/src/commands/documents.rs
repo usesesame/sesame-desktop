@@ -161,9 +161,11 @@ pub fn remove_document_attachment(
     document_id: String,
     attachment_id: String,
     state: State<'_, VaultState>,
+    presence: State<'_, crate::release::ReleasePresence>,
 ) -> VaultResult<SaveDocumentMetadataResult> {
     let saved = crate::application::record_writes::remove_document_attachment_in_state(
         &state,
+        &presence,
         &document_id,
         &attachment_id,
     )?;

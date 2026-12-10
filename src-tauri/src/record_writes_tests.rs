@@ -17,7 +17,7 @@ use crate::application::record_writes::{
     add_document_attachment_in_state, delete_record_in_state, remove_document_attachment_in_state,
     set_secure_note_lock_in_state, MAX_ATTACHMENTS_PER_DOCUMENT, MAX_ATTACHMENT_BYTES,
 };
-use sesame_app::test_support::grant;
+use sesame_app::test_support::{grant, granted_presence};
 
 const CANARY: &str = "fictional-note-body-canary";
 
@@ -364,7 +364,13 @@ fn the_attachment_cap_and_removal_rules_hold() {
     assert_eq!(bytes(&vault), before);
     assert_eq!(vault.state.session_epoch(), epoch);
 
-    remove_document_attachment_in_state(&vault.state, &document_id, &first).expect("removed");
+    remove_document_attachment_in_state(
+        &vault.state,
+        &granted_presence(&vault),
+        &document_id,
+        &first,
+    )
+    .expect("removed");
     assert_eq!(
         payload(&vault)
             .documents
@@ -377,7 +383,13 @@ fn the_attachment_cap_and_removal_rules_hold() {
     );
     let after_remove = bytes(&vault);
     assert_eq!(
-        remove_document_attachment_in_state(&vault.state, &document_id, &first).err(),
+        remove_document_attachment_in_state(
+            &vault.state,
+            &granted_presence(&vault),
+            &document_id,
+            &first
+        )
+        .err(),
         Some("That attachment no longer exists.".to_string())
     );
     assert_eq!(bytes(&vault), after_remove);
@@ -725,10 +737,13 @@ fn deleting_forever_writes_once_and_takes_the_history_with_it() {
         .any(|entry| entry.item.id() == first));
     let before = bytes(&vault);
     let epoch = vault.state.session_epoch();
+    let presence = ReleasePresence::default();
+    grant(&vault, &presence);
 
     assert!(previous_copy(&vault).exists());
-    let snapshot = delete_trashed_item_in_state(&vault.state, &format!(" {first} "), first_at)
-        .expect("deleted forever");
+    let snapshot =
+        delete_trashed_item_in_state(&vault.state, &presence, &format!(" {first} "), first_at)
+            .expect("deleted forever");
     assert!(!previous_copy(&vault).exists());
 
     assert_ne!(bytes(&vault), before);
@@ -751,32 +766,37 @@ fn deleting_forever_writes_once_and_takes_the_history_with_it() {
 #[test]
 fn a_refused_delete_forever_or_an_empty_trash_writes_nothing() {
     let vault = vault();
+    let presence = ReleasePresence::default();
+    grant(&vault, &presence);
     let before = bytes(&vault);
     let epoch = vault.state.session_epoch();
-    empty_trash_in_state(&vault.state, &[]).expect("nothing to empty");
+    empty_trash_in_state(&vault.state, &presence, &[]).expect("nothing to empty");
     assert_eq!(bytes(&vault), before);
     assert_eq!(vault.state.session_epoch(), epoch);
 
     let (card_id, deleted_at) = trashed_card(&vault, "Fictional card");
+    grant(&vault, &presence);
     let before = bytes(&vault);
     let epoch = vault.state.session_epoch();
     let missing = Some("That deleted item is no longer in trash.".to_string());
     assert_eq!(
-        delete_trashed_item_in_state(&vault.state, "fictional-missing", deleted_at).err(),
+        delete_trashed_item_in_state(&vault.state, &presence, "fictional-missing", deleted_at)
+            .err(),
         missing
     );
     assert_eq!(
-        delete_trashed_item_in_state(&vault.state, &card_id, deleted_at + 1).err(),
+        delete_trashed_item_in_state(&vault.state, &presence, &card_id, deleted_at + 1).err(),
         missing
     );
     assert_eq!(
-        delete_trashed_item_in_state(&vault.state, "  ", deleted_at).err(),
+        delete_trashed_item_in_state(&vault.state, &presence, "  ", deleted_at).err(),
         Some("Choose a deleted item to delete.".to_string())
     );
     restore_trashed_item_in_state(&vault.state, &card_id).expect("restored first");
+    grant(&vault, &presence);
     let before_restore = bytes(&vault);
     assert_eq!(
-        delete_trashed_item_in_state(&vault.state, &card_id, deleted_at).err(),
+        delete_trashed_item_in_state(&vault.state, &presence, &card_id, deleted_at).err(),
         missing
     );
     assert_eq!(bytes(&vault), before_restore);
@@ -800,9 +820,12 @@ fn emptying_the_trash_keeps_the_history_of_saved_items() {
     )
     .expect("edited card");
     let epoch = vault.state.session_epoch();
+    let presence = ReleasePresence::default();
+    grant(&vault, &presence);
 
     assert!(previous_copy(&vault).exists());
-    let snapshot = empty_trash_in_state(&vault.state, &shown_trash(&vault)).expect("emptied");
+    let snapshot =
+        empty_trash_in_state(&vault.state, &presence, &shown_trash(&vault)).expect("emptied");
     assert!(!previous_copy(&vault).exists());
 
     assert!(snapshot.trash.is_empty());
@@ -818,16 +841,18 @@ fn emptying_the_trash_keeps_the_history_of_saved_items() {
 fn deleting_forever_or_emptying_the_trash_needs_an_unlocked_vault() {
     let vault = vault();
     let (card_id, deleted_at) = trashed_card(&vault, "Fictional card");
+    let presence = ReleasePresence::default();
+    grant(&vault, &presence);
     lock(&vault);
     let before = bytes(&vault);
     let epoch = vault.state.session_epoch();
 
     assert_eq!(
-        delete_trashed_item_in_state(&vault.state, &card_id, deleted_at).err(),
+        delete_trashed_item_in_state(&vault.state, &presence, &card_id, deleted_at).err(),
         Some("Unlock your vault before deleting an item for good.".to_string())
     );
     assert_eq!(
-        empty_trash_in_state(&vault.state, &[(card_id.clone(), deleted_at)]).err(),
+        empty_trash_in_state(&vault.state, &presence, &[(card_id.clone(), deleted_at)]).err(),
         Some("Unlock your vault before emptying the trash.".to_string())
     );
     assert_eq!(bytes(&vault), before);

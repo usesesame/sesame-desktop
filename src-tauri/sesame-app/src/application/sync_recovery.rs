@@ -60,6 +60,7 @@ pub fn list_conflict_backups_in_state(
 
 pub fn restore_conflict_backup_in_state(
     state: &VaultState,
+    presence: &crate::release::ReleasePresence,
     store: &SyncStore,
     effects: &dyn DesktopEffects,
     name: &str,
@@ -81,6 +82,7 @@ pub fn restore_conflict_backup_in_state(
     let vault = session
         .as_mut()
         .ok_or("Unlock Sesame before restoring a recovery copy.")?;
+    presence.require(state.session_epoch())?;
     let contents =
         vault.expose_vault_key(|key| crate::sync::conflict_backup::read_verified(&path, key))?;
     let payload = contents.payload.payload().clone();

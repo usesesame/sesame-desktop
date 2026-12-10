@@ -2,11 +2,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createAppStores } from '../stores/app-stores'
 import { createFeedbackController } from './feedback-controller'
 import { createModalController } from './modal-controller'
+import { createPresenceController } from './presence-controller'
 import { createTrashController } from './trash-controller'
 
 const vaultApi = vi.hoisted(() => ({
   deleteTrashedItem: vi.fn(),
   emptyTrash: vi.fn(),
+  grantPresence: vi.fn(),
+  PRESENCE_REQUIRED: 'presenceRequired',
   previewTrashedItem: vi.fn(),
   recordDiagnostic: vi.fn(),
   restoreTrashedItem: vi.fn(),
@@ -20,8 +23,9 @@ function harness() {
   const stores = createAppStores()
   const feedback = createFeedbackController()
   const modals = createModalController({ stores, feedback })
-  const controller = createTrashController({ stores, feedback, modals })
-  return { controller, feedback, modals, stores }
+  const presence = createPresenceController()
+  const controller = createTrashController({ stores, feedback, modals, presence })
+  return { controller, feedback, modals, presence, stores }
 }
 
 beforeEach(() => {
@@ -126,5 +130,123 @@ describe('deleting from Trash for good', () => {
     controller.openPurgeOne(item)
     controller.clearSecrets()
     expect(controller.state.value()).toMatchObject({ preview: null, purgeTarget: null })
+  })
+})
+
+describe('asking for the master password before deleting for good', () => {
+  const refused = () => Promise.reject(new Error('presenceRequired'))
+
+  it('says so when another purge is still running once the password is accepted', async () => {
+    const { controller, feedback, presence } = harness()
+    vaultApi.deleteTrashedItem.mockImplementationOnce(refused)
+    vaultApi.grantPresence.mockResolvedValue(undefined)
+    controller.openPurgeOne(item)
+    await controller.confirmPurge()
+    controller.state.patch({ purging: true })
+    presence.state.patch({ secret: 'fictional master password' })
+    await presence.confirm()
+    expect(vaultApi.deleteTrashedItem).toHaveBeenCalledTimes(1)
+    expect(feedback.state.value().errorMessage).toBe('Sesame was busy with something else. Try again.')
+    feedback.destroy()
+  })
+
+  it('opens the prompt when the vault refuses and purges once after a correct password', async () => {
+    const { controller, feedback, modals, presence, stores } = harness()
+    vaultApi.deleteTrashedItem.mockImplementationOnce(refused).mockResolvedValueOnce({ trash: [] })
+    vaultApi.grantPresence.mockResolvedValue(undefined)
+    controller.openPurgeOne(item)
+    await controller.confirmPurge()
+    expect(modals.state.value().active).toBeNull()
+    expect(presence.state.value()).toMatchObject({ open: true, intent: 'delete-for-good' })
+    expect(feedback.state.value().errorMessage).toBe('')
+    expect(vaultApi.deleteTrashedItem).toHaveBeenCalledTimes(1)
+
+    presence.state.patch({ secret: 'fictional master password' })
+    await presence.confirm()
+    expect(vaultApi.grantPresence).toHaveBeenCalledWith('fictional master password')
+    expect(vaultApi.deleteTrashedItem).toHaveBeenCalledTimes(2)
+    expect(vaultApi.deleteTrashedItem).toHaveBeenLastCalledWith(item.id, item.deletedAt)
+    expect(stores.vault.value().snapshot).toEqual({ trash: [] })
+    expect(presence.state.value().open).toBe(false)
+    expect(feedback.state.value().notice?.title).toBe('Deleted for good')
+  })
+
+  it('retries emptying with the same shown entries', async () => {
+    const { controller, presence } = harness()
+    const shown = [item, { ...item, id: 'fictional-trash-second', deletedAt: item.deletedAt + 5 }]
+    vaultApi.emptyTrash.mockImplementationOnce(refused).mockResolvedValueOnce({ trash: [] })
+    vaultApi.grantPresence.mockResolvedValue(undefined)
+    controller.openPurgeAll(shown)
+    await controller.confirmPurge()
+    presence.state.patch({ secret: 'fictional master password' })
+    await presence.confirm()
+    expect(vaultApi.emptyTrash).toHaveBeenCalledTimes(2)
+    expect(vaultApi.emptyTrash).toHaveBeenNthCalledWith(1, shown)
+    expect(vaultApi.emptyTrash).toHaveBeenNthCalledWith(2, shown)
+  })
+
+  it('purges nothing after a wrong password', async () => {
+    const { controller, presence } = harness()
+    vaultApi.deleteTrashedItem.mockImplementation(refused)
+    vaultApi.grantPresence.mockRejectedValue(new Error('That master password does not open this vault.'))
+    controller.openPurgeOne(item)
+    await controller.confirmPurge()
+    presence.state.patch({ secret: 'fictional wrong password' })
+    await presence.confirm()
+    expect(vaultApi.deleteTrashedItem).toHaveBeenCalledTimes(1)
+    expect(presence.state.value()).toMatchObject({ open: true, error: 'That master password does not open this vault.' })
+  })
+
+  it('purges nothing when the prompt is cancelled or the vault locks', async () => {
+    const { controller, presence } = harness()
+    vaultApi.deleteTrashedItem.mockImplementation(refused)
+    controller.openPurgeOne(item)
+    await controller.confirmPurge()
+    presence.cancel()
+    presence.state.patch({ secret: 'fictional master password' })
+    await presence.confirm()
+    expect(vaultApi.grantPresence).not.toHaveBeenCalled()
+    expect(vaultApi.deleteTrashedItem).toHaveBeenCalledTimes(1)
+
+    controller.openPurgeOne(item)
+    await controller.confirmPurge()
+    presence.clearSecrets()
+    controller.clearSecrets()
+    presence.state.patch({ secret: 'fictional master password' })
+    await presence.confirm()
+    expect(vaultApi.grantPresence).not.toHaveBeenCalled()
+    expect(vaultApi.deleteTrashedItem).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows an error instead of asking again when the retry is refused too', async () => {
+    const { controller, feedback, presence } = harness()
+    vaultApi.deleteTrashedItem.mockImplementation(refused)
+    vaultApi.grantPresence.mockResolvedValue(undefined)
+    controller.openPurgeOne(item)
+    await controller.confirmPurge()
+    presence.state.patch({ secret: 'fictional master password' })
+    await presence.confirm()
+    expect(vaultApi.deleteTrashedItem).toHaveBeenCalledTimes(2)
+    expect(presence.state.value().open).toBe(false)
+    expect(feedback.state.value().errorMessage).toBe('The vault changed before Sesame could delete. Try again.')
+    expect(vaultApi.recordDiagnostic).not.toHaveBeenCalled()
+    expect(controller.state.value().purging).toBe(false)
+  })
+
+  it('sends one retry when the purge is confirmed again while it runs', async () => {
+    const { controller, presence } = harness()
+    let finish: (value: unknown) => void = () => {}
+    vaultApi.deleteTrashedItem.mockImplementationOnce(refused).mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+    vaultApi.grantPresence.mockResolvedValue(undefined)
+    controller.openPurgeOne(item)
+    await controller.confirmPurge()
+    presence.state.patch({ secret: 'fictional master password' })
+    const retry = presence.confirm()
+    await vi.waitFor(() => expect(controller.state.value().purging).toBe(true))
+    controller.openPurgeOne(item)
+    await controller.confirmPurge()
+    finish({ trash: [] })
+    await retry
+    expect(vaultApi.deleteTrashedItem).toHaveBeenCalledTimes(2)
   })
 })

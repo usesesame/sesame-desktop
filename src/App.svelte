@@ -120,6 +120,7 @@
     if (next.show && $platformCapabilities.webEngine) feedbackController.showRefusal(WEB_ENGINE_NOTICE_TITLE, webEngineMessage($platformCapabilities.webEngine))
   }
   const presenceController = createPresenceController()
+  syncController.attachPresence(presenceController)
   const presenceState = presenceController.state
   let approvalHeld = (_kind: ApprovalKind) => true
 
@@ -336,6 +337,7 @@
     stores: appStores,
     feedback: feedbackController,
     modal: modalController,
+    presence: presenceController,
   })
   const documentState = documentController.state
   const documentAttachmentState = documentController.attachmentState
@@ -351,6 +353,7 @@
     stores: appStores,
     feedback: feedbackController,
     modals: modalController,
+    presence: presenceController,
   })
 
   const historyController = createHistoryController({

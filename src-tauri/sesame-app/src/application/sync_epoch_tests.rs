@@ -268,6 +268,7 @@
         for keep in ["this", "other"] {
             let resolved = block_on(resolve_conflict_in_state(
                 &fixture.devices.desktop.state,
+                &crate::test_support::granted_presence(&fixture.devices.desktop),
                 &fixture.devices.desktop_store,
                 &FakeEffects::new(PathBuf::new()),
                 &fixture.client(false),
@@ -1280,6 +1281,7 @@
 
         let resolved = block_on(resolve_conflict_in_state(
             &fixture.devices.desktop.state,
+            &crate::test_support::granted_presence(&fixture.devices.desktop),
             &fixture.devices.desktop_store,
             &FakeEffects::new(PathBuf::new()),
             &fixture.client(false),

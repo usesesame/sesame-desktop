@@ -148,6 +148,12 @@ pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
         .block_on(future)
 }
 
+pub fn granted_presence(vault: &TestVault) -> crate::release::ReleasePresence {
+    let presence = crate::release::ReleasePresence::default();
+    grant(vault, &presence);
+    presence
+}
+
 pub fn grant(vault: &TestVault, presence: &crate::release::ReleasePresence) {
     let session = vault.state.session.lock().expect("session lock");
     presence

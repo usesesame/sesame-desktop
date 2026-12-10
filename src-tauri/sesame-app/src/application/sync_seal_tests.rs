@@ -452,6 +452,7 @@ fn a_locked_vault_reaches_no_sync_server_and_leaves_the_device_files_alone() {
             block_on(
                 crate::application::sync_transfer::resolve_conflict_in_state(
                     &vault.state,
+                    &crate::release::ReleasePresence::default(),
                     &store,
                     &effects,
                     &client(),
