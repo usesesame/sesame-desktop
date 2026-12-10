@@ -48,7 +48,7 @@ impl PendingImport {
     pub fn holds_secrets(&mut self) -> bool {
         let mut found = false;
         {
-            let mut note = |_: &str, value: &mut String| found |= !value.trim().is_empty();
+            let mut note = |_: &str, value: &mut String| found |= !value.is_empty();
             self.entries
                 .iter_mut()
                 .for_each(|item| item.visit_secrets(&mut note));
@@ -67,14 +67,8 @@ impl PendingImport {
         }
         found
             || self.entries.iter().any(|entry| {
-                entry
-                    .totp
-                    .as_deref()
-                    .is_some_and(|totp| !totp.trim().is_empty())
-                    || entry
-                        .backup_codes
-                        .iter()
-                        .any(|code| !code.trim().is_empty())
+                entry.totp.as_deref().is_some_and(|totp| !totp.is_empty())
+                    || entry.backup_codes.iter().any(|code| !code.is_empty())
             })
     }
 
@@ -163,6 +157,30 @@ mod tests {
             value: "fictional-hidden".to_string(),
             secret: true,
         }]
+    }
+
+    #[test]
+    fn a_secret_of_only_spaces_still_counts() {
+        assert!(holds(|parsed| {
+            let mut entry = VaultEntry::default();
+            entry.password = "   ".into();
+            parsed.entries.push(entry);
+        }));
+        assert!(holds(|parsed| {
+            let mut entry = VaultEntry::default();
+            entry.totp = Some(" ".into());
+            parsed.entries.push(entry);
+        }));
+        assert!(holds(|parsed| {
+            let mut entry = VaultEntry::default();
+            entry.backup_codes = vec!["  ".into()];
+            parsed.entries.push(entry);
+        }));
+        assert!(!holds(|parsed| {
+            let mut entry = VaultEntry::default();
+            entry.backup_codes = vec![String::new()];
+            parsed.entries.push(entry);
+        }));
     }
 
     #[test]
