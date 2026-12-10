@@ -774,6 +774,25 @@ describe('asking for the master password before a save that sets a secret', () =
     expect(feedback.state.value().notice?.title).toBe('Login saved')
   })
 
+  it('opens no prompt for a refusal that arrives after the vault locked', async () => {
+    const { controller, presence } = harness()
+    let refuse: () => void = () => {}
+    vaultApi.saveLogin.mockImplementationOnce(() => new Promise((_, reject) => { refuse = () => reject(new Error('presenceRequired')) }))
+    vaultApi.grantPresence.mockResolvedValue(undefined)
+    typedDraft(controller)
+    const saving = controller.submit(false)
+    await vi.waitFor(() => expect(vaultApi.saveLogin).toHaveBeenCalledTimes(1))
+    presence.clearSecrets()
+    controller.clearSecrets()
+    refuse()
+    await saving
+    expect(presence.state.value().open).toBe(false)
+    presence.state.patch({ secret: 'fictional master password' })
+    await presence.confirm()
+    expect(vaultApi.grantPresence).not.toHaveBeenCalled()
+    expect(vaultApi.saveLogin).toHaveBeenCalledTimes(1)
+  })
+
   it('saves nothing after a wrong password or a cancel', async () => {
     const { controller, presence } = harness()
     vaultApi.saveLogin.mockRejectedValue(new Error('presenceRequired'))

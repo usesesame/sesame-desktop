@@ -100,6 +100,7 @@ export function createImportController({ stores, feedback, modal, presence, refr
     }
     imports.patch({ importing: true })
     feedback.clearError()
+    const since = presence.session()
     try {
       const result = await commitImport(importId, skipExactDuplicates)
       vault.patch({ snapshot: result.snapshot })
@@ -128,7 +129,7 @@ export function createImportController({ stores, feedback, modal, presence, refr
       if (presence.required(error) && !retried) {
         presence.ask('commit-import', () => {
           if (session === importSession) return commit(importId, skipExactDuplicates, true)
-        })
+        }, since)
         return
       }
       void recordDiagnostic('import_commit', 'failed')

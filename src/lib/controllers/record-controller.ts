@@ -74,6 +74,7 @@ export function createRecordController<TItem extends RecordLike, TInput extends 
     }
     state.patch({ saving: true })
     feedback.clearError()
+    const since = presence.session()
     try {
       const result = await config.api.save(draft)
       vault.patch({ snapshot: result.snapshot })
@@ -82,7 +83,7 @@ export function createRecordController<TItem extends RecordLike, TInput extends 
       feedback.showNotice(notice.title, notice.body)
     } catch (error) {
       if (presence.required(error) && !retried) {
-        presence.ask('save-secret', () => saveDraft(draft, true))
+        presence.ask('save-secret', () => saveDraft(draft, true), since)
         return
       }
       feedback.setError(presence.required(error) ? new Error(SAVE_ASKED_AGAIN) : error)

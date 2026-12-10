@@ -43,6 +43,7 @@ export function createTrashController({ stores, feedback, modals, presence }: Tr
     }
     state.patch({ purging: true })
     feedback.clearError()
+    const since = presence.session()
     try {
       const snapshot = target.scope === 'one'
         ? await deleteTrashedItem(target.id, target.deletedAt)
@@ -57,7 +58,7 @@ export function createTrashController({ stores, feedback, modals, presence }: Tr
     } catch (error) {
       if (presence.required(error) && !retried) {
         closePurge()
-        presence.ask('delete-for-good', () => purge(target, true))
+        presence.ask('delete-for-good', () => purge(target, true), since)
         return
       }
       if (presence.required(error)) {

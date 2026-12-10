@@ -194,6 +194,7 @@ export function createCleanupController(options: CleanupControllerOptions) {
     const previous = state.value().breachScan
     const session = scanSession
     state.patch({ breachScanError: '', breachScan: { phase: 'running', checked: 0, total: 0, results: [] } })
+    const since = options.presence.session()
     try {
       const report = await startLoginBreachScan()
       if (!breachScanDisposed && session === scanSession) state.patch({ breachScan: report })
@@ -203,7 +204,7 @@ export function createCleanupController(options: CleanupControllerOptions) {
         state.patch({ breachScan: previous })
         options.presence.ask('scan-passwords', () => {
           if (session === scanSession) return startScan(true)
-        })
+        }, since)
         return
       }
       state.patch({
@@ -223,6 +224,7 @@ export function createCleanupController(options: CleanupControllerOptions) {
     }
     state.patch({ cleanupWorking: true })
     feedback.clearError()
+    const since = options.presence.session()
     try {
       const result = await mergeDuplicateLogins(request.keepId, request.removeIds, request.choices)
       vault.patch({ snapshot: result.snapshot })
@@ -241,7 +243,7 @@ export function createCleanupController(options: CleanupControllerOptions) {
         modal.close('merge')
         options.presence.ask('merge-duplicates', () => {
           if (session === mergeSession) return merge(request, true)
-        })
+        }, since)
         return
       }
       feedback.setError(options.presence.required(error) ? new Error(MERGE_ASKED_AGAIN) : error)

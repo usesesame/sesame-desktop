@@ -17,6 +17,7 @@ export function createPresenceController() {
   let retry: (() => Promise<void> | void) | null = null
   let submit: ((secret: string) => Promise<void>) | null = null
   let prompt = 0
+  let sessions = 0
 
   function close() {
     prompt += 1
@@ -30,7 +31,11 @@ export function createPresenceController() {
     required(error: unknown): boolean {
       return error instanceof Error && error.message === PRESENCE_REQUIRED
     },
-    ask(intent: PresenceIntent, run: () => Promise<void> | void) {
+    session(): number {
+      return sessions
+    },
+    ask(intent: PresenceIntent, run: () => Promise<void> | void, since: number) {
+      if (since !== sessions) return
       prompt += 1
       retry = run
       submit = null
@@ -71,7 +76,10 @@ export function createPresenceController() {
       await run()
     },
     cancel: close,
-    clearSecrets: close,
+    clearSecrets() {
+      sessions += 1
+      close()
+    },
   }
 }
 

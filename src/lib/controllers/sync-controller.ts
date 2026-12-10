@@ -418,6 +418,7 @@ export function createSyncController() {
       return
     }
     store.patch({ working: true, loadError: '' })
+    const since = presence?.session() ?? -1
     try {
       await invoke('sync_restore_conflict_backup', { name })
       store.patch({
@@ -428,7 +429,7 @@ export function createSyncController() {
     } catch (error) {
       if (refusedForPresence(error) && presence && !retried) {
         store.patch({ working: false })
-        presence.ask('restore-recovery-copy', () => restoreBackup(name, true))
+        presence.ask('restore-recovery-copy', () => restoreBackup(name, true), since)
         return
       }
       store.patch({
@@ -448,6 +449,7 @@ export function createSyncController() {
       return
     }
     store.patch({ working: true, error: '' })
+    const since = presence?.session() ?? -1
     try {
       const result = await invoke<{ recoveryCopies: string[]; removedOldCopies?: number }>('sync_resolve_conflict', {
         keep: choice,
@@ -467,7 +469,7 @@ export function createSyncController() {
     } catch (error) {
       if (refusedForPresence(error) && presence && !retried) {
         store.patch({ working: false })
-        presence.ask('resolve-conflict', () => resolveConflict(choice, true))
+        presence.ask('resolve-conflict', () => resolveConflict(choice, true), since)
         return
       }
       if (refusedForPresence(error)) {

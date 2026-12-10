@@ -142,6 +142,30 @@ describe('createRecordController', () => {
     expect(modal.state.value().active).toBeNull()
   })
 
+  it('opens no prompt for a refusal that arrives after the vault locked', async () => {
+    let refuse: () => void = () => {}
+    const attempts: FakeInput[] = []
+    const { controller, presence } = harness({
+      save: (input) => {
+        attempts.push(input)
+        return new Promise((_, reject) => { refuse = () => reject(new Error('presenceRequired')) })
+      },
+    })
+    vaultApi.grantPresence.mockResolvedValue(undefined)
+    controller.openNew()
+    controller.setDraft({ title: 'Fictional card' })
+    const saving = controller.save()
+    presence.clearSecrets()
+    controller.clearSecrets()
+    refuse()
+    await saving
+    expect(presence.state.value().open).toBe(false)
+    presence.state.patch({ secret: 'fictional master password' })
+    await presence.confirm()
+    expect(vaultApi.grantPresence).not.toHaveBeenCalled()
+    expect(attempts).toEqual([{ title: 'Fictional card' }])
+  })
+
   it('saves nothing when the prompt is cancelled, the password is wrong or the vault locks', async () => {
     const attempts: FakeInput[] = []
     const { controller, presence } = harness({

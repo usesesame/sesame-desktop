@@ -128,6 +128,7 @@ export function createLoginController({ stores, feedback, modal, presence, refre
     if (!card) return
     const requestToken = selectionRequestToken
     const stillShown = () => requestToken === selectionRequestToken && selection.value().activeItemId === card.id && vault.value().loginCard?.id === card.id
+    const since = presence.session()
     try {
       const value = await releaseItemField('login', card.id, key)
       if (!stillShown() || !vault.value().status.unlocked) return
@@ -137,7 +138,7 @@ export function createLoginController({ stores, feedback, modal, presence, refre
       fieldHideTimers.set(key, setTimeout(() => hideField(key), PASSWORD_REVEAL_TIMEOUT_MS))
     } catch (error) {
       if (!stillShown()) return
-      if (presence.required(error)) presence.ask('reveal-field', () => { if (stillShown()) void revealField(key) })
+      if (presence.required(error)) presence.ask('reveal-field', () => { if (stillShown()) void revealField(key) }, since)
       else feedback.setError(error)
     }
   }
@@ -239,11 +240,12 @@ export function createLoginController({ stores, feedback, modal, presence, refre
   }
 
   async function copyLoginSecret(id: string, field: string, label: string): Promise<void> {
+    const since = presence.session()
     try {
       await copyItemField('login', id, field)
     } catch (error) {
       if (presence.required(error)) {
-        presence.ask('copy-field', () => copyLoginSecret(id, field, label))
+        presence.ask('copy-field', () => copyLoginSecret(id, field, label), since)
         return
       }
       void recordDiagnostic('clipboard', 'failed')
@@ -257,6 +259,7 @@ export function createLoginController({ stores, feedback, modal, presence, refre
 
   async function checkBreach(entryId: string): Promise<void> {
     state.patch({ breachCheckWorking: true, breachCheckError: '' })
+    const since = presence.session()
     try {
       const result = await checkLoginBreach(entryId)
       if (vault.value().loginCard?.id !== entryId || state.value().breachCheckEntryId !== entryId) return
@@ -265,7 +268,7 @@ export function createLoginController({ stores, feedback, modal, presence, refre
       if (vault.value().loginCard?.id !== entryId) return
       if (presence.required(error)) {
         state.patch({ breachCheckWorking: false })
-        presence.ask('check-password', () => checkBreach(entryId))
+        presence.ask('check-password', () => checkBreach(entryId), since)
         return
       }
       state.patch({ breachCheckError: error instanceof Error ? error.message : 'Sesame could not reach the breach-check service. Try again.' })
@@ -375,6 +378,7 @@ export function createLoginController({ stores, feedback, modal, presence, refre
     }
     state.patch({ savingLogin: true })
     feedback.clearError()
+    const since = presence.session()
     try {
       const result = await saveLogin(input)
       const folderBefore = draft.id ? vault.value().snapshot?.entries.find((entry) => entry.id === draft.id)?.folderId : undefined
@@ -389,7 +393,7 @@ export function createLoginController({ stores, feedback, modal, presence, refre
       feedback.showNotice(draft.id ? 'Login updated' : 'Login saved', `${isolatedVaultText(draft.title.trim())} is stored in your vault.`)
     } catch (error) {
       if (presence.required(error) && !retried) {
-        presence.ask('save-secret', () => saveDraft(draft, input, true))
+        presence.ask('save-secret', () => saveDraft(draft, input, true), since)
         return
       }
       feedback.setError(presence.required(error) ? new Error(SAVE_ASKED_AGAIN) : error)
