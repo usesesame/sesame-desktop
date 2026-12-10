@@ -1119,7 +1119,16 @@ pub fn conflict_choice(keep: &str) -> Result<bool, String> {
 }
 
 pub const NO_CONFLICT: &str =
-    "There is no difference to resolve. Sesame Sync will carry on by itself.";
+    "sync_no_conflict:There is no difference to resolve. Sesame Sync will carry on by itself.";
+pub const RELOCKED_DURING_RESOLVE: &str =
+    "The vault locked before Sesame finished resolving the difference. Try again.";
+
+pub fn resolution_settles_the_halt(result: &Result<SyncResolutionResult, String>) -> bool {
+    match result {
+        Ok(_) => true,
+        Err(message) => message == NO_CONFLICT,
+    }
+}
 
 pub async fn resolve_conflict_in_state(
     state: &VaultState,
@@ -1163,6 +1172,7 @@ async fn resolve_checked(
     let data_dir = store.backup_dir();
 
     let (
+        opened_in,
         local_plaintext,
         remote_authenticated,
         local_entries,
@@ -1208,6 +1218,7 @@ async fn resolve_checked(
         let removed_old_copies =
             crate::application::sync_recovery::prune_and_report(effects, &directory, &written);
         state.advance_session_epoch();
+        crate::application::breach_scan::stop_breach_scan(effects);
         let names: Vec<String> = written
             .into_iter()
             .map(|path| {
@@ -1217,6 +1228,7 @@ async fn resolve_checked(
             })
             .collect();
         (
+            unlocked.opened_in_lock_generation(),
             local_bytes,
             decrypted,
             local_count,
@@ -1226,6 +1238,7 @@ async fn resolve_checked(
         )
     };
     let captured = payload_digest(&local_plaintext);
+    state.pause_for_test("resolveBackedUp");
 
     if keep_this {
         let upload_base = {
@@ -1239,6 +1252,9 @@ async fn resolve_checked(
                 .lock()
                 .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
             let unlocked = session.as_ref().ok_or("Unlock Sesame before syncing.")?;
+            if unlocked.opened_in_lock_generation() != opened_in {
+                return Err(RELOCKED_DURING_RESOLVE.into());
+            }
             confirm_unchanged(unlocked, &captured)?;
         }
         let result = upload_on_in_state(
@@ -1265,6 +1281,9 @@ async fn resolve_checked(
             .lock()
             .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
         let unlocked = session.as_mut().ok_or("Unlock Sesame before syncing.")?;
+        if unlocked.opened_in_lock_generation() != opened_in {
+            return Err(RELOCKED_DURING_RESOLVE.into());
+        }
         confirm_unchanged(unlocked, &captured)?;
         let (digest, _) = apply_remote_payload(unlocked, remote_authenticated.payload().clone())?;
         state.advance_session_epoch();

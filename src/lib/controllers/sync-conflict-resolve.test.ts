@@ -93,6 +93,27 @@ describe('asking for the master password before resolving a Sync conflict', () =
     expect(resolveCalls()).toHaveLength(1)
   })
 
+  it('closes the conflict and refreshes when there is nothing left to resolve', async () => {
+    const { sync } = await inConflict(0)
+    const fallback = core.invoke.getMockImplementation()
+    core.invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === 'sync_resolve_conflict') {
+        throw 'sync_no_conflict:There is no difference to resolve. Sesame Sync will carry on by itself.'
+      }
+      return fallback?.(command, args)
+    })
+    const statusCalls = () => core.invoke.mock.calls.filter(([command]) => command === 'sync_status').length
+    const before = statusCalls()
+    await sync.resolveConflict('this')
+    expect(get(sync)).toMatchObject({
+      working: false,
+      error: '',
+      conflictOpen: false,
+      lastTransfer: 'There is no difference to resolve. Sesame Sync will carry on by itself.',
+    })
+    expect(statusCalls()).toBe(before + 1)
+  })
+
   it('sends one request when a choice is pressed twice', async () => {
     const { sync } = await inConflict(0)
     await Promise.all([sync.resolveConflict('this'), sync.resolveConflict('this')])

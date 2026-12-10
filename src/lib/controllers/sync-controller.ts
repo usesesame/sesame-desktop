@@ -217,6 +217,7 @@ const ENTITLEMENT_PREFIX = 'sync_not_entitled:'
 const BUSY_PREFIX = 'sync_busy:'
 const NO_ANSWER_PREFIX = 'sync_no_answer:'
 const TOO_LARGE_PREFIX = 'sync_too_large:'
+const NO_CONFLICT_PREFIX = 'sync_no_conflict:'
 const MEBIBYTE = 1024 * 1024
 
 const TRASH_NOTE = 'Deleted items stay in the trash for 30 days and still count toward the vault\'s size.'
@@ -242,6 +243,7 @@ export function syncErrorText(error: unknown, fallback: string): string {
   const message = typeof error === 'string' ? error : fallback
   if (message.startsWith(ENTITLEMENT_PREFIX)) return message.slice(ENTITLEMENT_PREFIX.length)
   if (message.startsWith(NO_ANSWER_PREFIX)) return message.slice(NO_ANSWER_PREFIX.length)
+  if (message.startsWith(NO_CONFLICT_PREFIX)) return message.slice(NO_CONFLICT_PREFIX.length)
   if (message.startsWith(BUSY_PREFIX)) {
     const text = message.slice(BUSY_PREFIX.length).split(':').slice(1).join(':')
     return text || 'Sesame Sync is busy right now. Try again in a few seconds.'
@@ -470,6 +472,11 @@ export function createSyncController() {
       }
       if (refusedForPresence(error)) {
         store.patch({ working: false, error: RESOLVE_ASKED_AGAIN })
+        return
+      }
+      if (typeof error === 'string' && error.startsWith(NO_CONFLICT_PREFIX)) {
+        store.patch({ working: false, error: '', conflictOpen: false, lastTransfer: error.slice(NO_CONFLICT_PREFIX.length) })
+        await refresh()
         return
       }
       fail(error)
