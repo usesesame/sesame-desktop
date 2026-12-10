@@ -395,6 +395,7 @@ async fn download_checked(
         let applied = apply_remote_payload(unlocked, authenticated.payload().clone())
             .map_err(SyncFailure::local)?;
         state.advance_session_epoch();
+        crate::application::breach_scan::stop_breach_scan(effects);
         applied
     };
     effects.cancel_pending_approvals();
@@ -1254,6 +1255,7 @@ async fn resolve_checked(
         confirm_unchanged(unlocked, &captured)?;
         let (digest, _) = apply_remote_payload(unlocked, remote_authenticated.payload().clone())?;
         state.advance_session_epoch();
+        crate::application::breach_scan::stop_breach_scan(effects);
         digest
     };
     effects.cancel_pending_approvals();

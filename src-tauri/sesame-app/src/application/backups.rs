@@ -334,6 +334,7 @@ pub fn delete_local_vault_in_state(
         state.release_record.discard();
     }
     drop(session);
+    crate::application::breach_scan::stop_breach_scan(effects);
     let _ = effects.clear_armed_clipboard();
     // Never recreate a PIN throttle file after the vault and its PIN wrapper are gone.
     crate::application::unlock::discard_pin_throttle_state(state, effects);
@@ -485,6 +486,7 @@ pub fn restore_backup_in_state(
                 Ok((installed, restored_revision, replaced_revision))
             })?;
         effects.reset_rollback_after_restore(prepared.vault_id(), restored_revision);
+        crate::application::breach_scan::stop_breach_scan(effects);
         let _ = effects.clear_armed_clipboard();
         state.cache_pin_unlock(installed.pin_unlock_available);
         state.cache_hello_unlock(installed.hello_unlock_available);

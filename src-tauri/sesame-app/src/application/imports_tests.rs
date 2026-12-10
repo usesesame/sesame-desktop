@@ -354,14 +354,19 @@ fn committing_a_preview_imports_each_item_once_and_spends_the_preview() {
 
 #[test]
 fn a_locked_vault_has_no_scannable_logins() {
-    let error = scan_targets(&VaultState::default()).expect_err("locked vault refused");
+    let error = scan_targets(
+        &VaultState::default(),
+        &crate::release::ReleasePresence::default(),
+    )
+    .expect_err("locked vault refused");
     assert!(error.contains("Unlock"));
 }
 
 #[test]
 fn an_unlocked_vault_yields_five_character_prefixes() {
     let vault = TestVault::with_login("login-a", "https://github.com");
-    let logins = scan_targets(&vault.state).expect("scan targets");
+    let (_, logins) = scan_targets(&vault.state, &crate::release::ReleasePresence::default())
+        .expect("scan targets");
     assert_eq!(logins.len(), 1);
     assert_eq!(logins[0].id, "login-a");
     assert_eq!(
@@ -497,7 +502,12 @@ fn an_empty_scan_finishes_without_starting_a_background_run() {
     vault.seed(|payload| payload.entries.clear());
     let scan = BreachScanState::default();
 
-    let started = start_breach_scan_in_state(&vault.state, &scan).expect("start refused");
+    let started = start_breach_scan_in_state(
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+        &scan,
+    )
+    .expect("start refused");
 
     assert!(started.run.is_none());
     let report = breach_scan_status_in_state(&vault.state, &scan);
@@ -511,7 +521,12 @@ fn a_scan_over_saved_logins_starts_at_the_current_epoch_and_runs_once() {
     let vault = TestVault::with_login("fictional-login", "https://github.com");
     let scan = BreachScanState::default();
 
-    let started = start_breach_scan_in_state(&vault.state, &scan).expect("started");
+    let started = start_breach_scan_in_state(
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+        &scan,
+    )
+    .expect("started");
 
     assert_eq!(started.epoch, vault.state.session_epoch());
     let run = started.run.expect("background run");
@@ -520,10 +535,14 @@ fn a_scan_over_saved_logins_starts_at_the_current_epoch_and_runs_once() {
         scan.report_for(started.epoch).phase,
         BreachScanPhase::Running
     );
-    assert!(start_breach_scan_in_state(&vault.state, &scan)
-        .expect("second start")
-        .run
-        .is_none());
+    assert!(start_breach_scan_in_state(
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+        &scan
+    )
+    .expect("second start")
+    .run
+    .is_none());
     scan.cancel();
 }
 
@@ -532,7 +551,9 @@ fn a_locked_vault_cannot_start_a_scan() {
     let vault = VaultState::default();
     let scan = BreachScanState::default();
 
-    let error = start_breach_scan_in_state(&vault, &scan).expect_err("locked vault refused");
+    let error =
+        start_breach_scan_in_state(&vault, &crate::release::ReleasePresence::default(), &scan)
+            .expect_err("locked vault refused");
 
     assert!(error.contains("Unlock"));
     assert_eq!(

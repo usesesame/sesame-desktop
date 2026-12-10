@@ -292,6 +292,7 @@ test('the security policy states the secret read limits that release.rs enforces
   assert.ok(reads.includes('Sesame shows, copies and auto-types a saved secret without asking again'))
   assert.ok(reads.includes(`after ${count('SECRET_BURST_SHORT_LIMIT')} in one minute or ${count('SECRET_BURST_LONG_LIMIT')} in ${longMinutes} minutes it asks for your master password before the next one`))
   assert.ok(reads.includes('Entering it starts the count again, and so does the next unlock'))
+  assert.ok(reads.includes('Checking the whole vault for breached passwords counts as one read'))
   assert.ok(reads.includes('The count limits how fast secrets can be read, not how many'))
   assert.ok(reads.includes('is never asked before the vault locks'))
   assert.ok(reads.includes('They can also approve browser fills, which neither the count nor the setting covers'))
@@ -374,6 +375,7 @@ test('the security policy states the secret read limits that release.rs enforces
   ]
   assert.deepEqual([...functionsCalling(readNeedles)].filter((caller) => !readHelpers.includes(caller)).sort(), [
     'src/adapters/platform/autotype.rs::login_credentials',
+    'sesame-app/src/application/breach_scan.rs::targets_in_session',
     'sesame-app/src/application/logins.rs::reveal_login_secret_in_state',
     'sesame-app/src/application/quick_access.rs::quick_access_field_in_state',
     'sesame-app/src/application/reveal.rs::item_field_in_state',
@@ -480,8 +482,9 @@ test('the security policy records each limit the project accepts', () => {
   assert.match(syncWindow, /^const RECHECK_MS = BACKOFF_MAX_MS$/m)
   assert.match(syncWindow, /const RECHECKABLE_HALTS = new Set\(\[[^\]]*'too_large'/)
   assert.match(syncWindow, /const sizeMayHaveChanged = vaultChangedSinceRun && current\.coordinator\.halt === 'too_large'/)
-  assert.ok(body.includes('Sync tries again when the vault changes, when Sesame starts and every 30 minutes'))
-  assert.match(syncWindow, /startBackground\(\) \{\s*const backgroundGeneration = \+\+generation\s*recheckOnStart = true/, 'Sync no longer tries again when Sesame starts')
+  assert.ok(body.includes('While the vault is unlocked, Sync tries again when it changes, when you unlock it and every 30 minutes'))
+  assert.match(syncWindow, /startBackground\(\) \{\s*const backgroundGeneration = \+\+generation\s*recheckOnStart = true/, 'Sync no longer tries again when you unlock')
+  assert.match(read('src', 'App.svelte'), /\$: if \(\$vault\.status\.unlocked\) \{\s*stopSyncBackground \?\?= syncController\.startBackground\(\)\s*\} else if \(stopSyncBackground\) \{\s*stopSyncBackground\(\)/, 'background Sync no longer starts on unlock and stops on lock, so the Sync size line is out of date')
   assert.match(syncWindow, /const recheck = \(recheckOnStart && !stoppedHere\) \|\| recheckDue/, 'the start recheck no longer runs')
   const historyRules = read('src-tauri', 'sesame-core', 'src', 'history.rs')
   assert.match(historyRules, /^pub const HISTORY_RETENTION_SECONDS: u64 = 30 \* 24 \* 60 \* 60;$/m)
@@ -735,6 +738,9 @@ test('the security policy names every action that always needs the master passwo
     'sesame-app/src/application/backups.rs::restore_backup_in_state require_release_presence( bound Ok( restored )',
     'sesame-app/src/application/backups.rs::restore_backup_in_state require_release_presence( bound match restored {',
     'sesame-app/src/application/backups.rs::restore_backup_in_state require_release_presence( inside let restored = (|secret: Zeroizing<String>| -> VaultResult<RestoreBackupResult> | let current = | if active && session.is_none() | if current.is_some() | let (installed, restored_revision, replaced_revision) = state.apply_lifecycle_replacement(|session| | let (restored_revision, replaced_revision) = match (current, session) | Some(vault)) if vault.opened_in_lock_generation() == generation => | None) if !destination.exists() => | _ => | if installed.pin_unlock_available | else | Ok(RestoreBackupResult',
+    'sesame-app/src/application/breach_scan.rs::start_breach_scan_in_state return Ok(BreachScanStart { epoch, run: None',
+    'sesame-app/src/application/breach_scan.rs::start_breach_scan_in_state targets_in_session( top',
+    'sesame-app/src/application/breach_scan.rs::targets_in_session require_secret_read_presence_in_session( top',
     'sesame-app/src/application/cli_requests.rs::answer presence.require( result .is_err',
     'sesame-app/src/application/cli_requests.rs::answer presence.require( top',
     'sesame-app/src/application/cli_requests.rs::release release_hidden( inside match command | CliCommand::List => | CliCommand::Get |  => | let fields = with_session(context.vault, epoch, |session| | let wire: Vec<CliField> = fields .iter() .filter(|field| field.present) .map(|field| CliField | name: field.name.clone(), hidden: field.hidden, value: if field.hidden | else | let reply = CliReply::item( request_id, CliItemSummary | if !reply.fits_one_frame() | CliCommand::Get |  => | let picked = with_session(context.vault, epoch, |session| | if field.hidden | let released = TerminalRelease | if *copy | if !reply.fits_one_frame() | match picked | Picked::Frames(frames) => | Picked::Hidden(key) => | CliCommand::Totp |  => | with_session(context.vault, epoch, |session| | if *copy | record_terminal_release_in( context.vault, session, TerminalRelease | record_terminal_release_in( context.vault, session, TerminalRelease',
@@ -961,6 +967,7 @@ test('the security policy names every action that always needs the master passwo
     'src/commands/backups.rs::export_vault_json export_vault_json_in_state( result let result',
     'src/commands/backups.rs::export_vault_json export_vault_json_in_state( top',
     'src/commands/backups.rs::restore_backup restore_backup_in_state( inside off_window_thread(app, move |app|',
+    'src/commands/breach_scan.rs::start_login_breach_scan start_breach_scan_in_state( top',
     'src/commands/lifecycle.rs::change_master_password change_master_password_before_a_key_change_in_state( inside off_window_thread(app, move |app| | if let Some(shown_kit) = staged_kit',
     'src/commands/lifecycle.rs::change_master_password change_master_password_in_state( inside off_window_thread(app, move |app| | if let Some(shown_kit) = staged_kit',
     'src/commands/lifecycle.rs::complete_recovery_setup complete_recovery_setup_in_state( inside off_window_thread(app, move |app|',
@@ -1037,7 +1044,7 @@ test('the security policy names every action that asks for the master password e
   const sync = 'the Sync actions that add a device, join, reset, leave or forget a vault, change or take the vault key, remove a device or clear a fork warning'
   const listed = {
     'sesame-app/src/application/backups.rs::delete_local_vault_in_state': 'deleting the vault from this device',
-    'sesame-app/src/application/unlock.rs::change_master_password_with': 'Changing the master password asks each time for the recovery kit instead, and Settings needs the kit to save the change. For a vault with no kit, Sesame takes the current master password',
+    'sesame-app/src/application/unlock.rs::change_master_password_with': 'Changing the master password asks each time for the recovery kit instead, and Settings cannot save the change without one. For a vault with no kit, Sesame\'s native code takes the current master password, which Settings does not offer',
     'sesame-app/src/application/unlock.rs::set_unlock_pin_in_state': 'turning PIN unlock or Windows Hello on or off',
     'sesame-app/src/application/unlock.rs::remove_unlock_pin_in_state': 'turning PIN unlock or Windows Hello on or off',
     'sesame-app/src/application/unlock.rs::enable_windows_hello_in_state': 'turning PIN unlock or Windows Hello on or off',

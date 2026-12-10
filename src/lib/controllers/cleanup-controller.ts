@@ -20,6 +20,7 @@ import {
 import { controllerStore } from './controller-store'
 import type { FeedbackController } from './feedback-controller'
 import type { ModalController } from './modal-controller'
+import type { PresenceController } from './presence-controller'
 import { undoDeleteAction } from './undo-delete'
 import { isolatedVaultText } from '../vault-text'
 
@@ -27,12 +28,15 @@ interface CleanupControllerOptions {
   stores: AppStores
   feedback: FeedbackController
   modal: ModalController
+  presence: PresenceController
   selectEntry: (id: string) => Promise<void>
   editEntry: (entry: CleanupEntry) => Promise<void>
   clearLoginSelection: () => void
   refreshDiagnostics: () => Promise<void>
   onVaultDeleted: (message: string) => void
 }
+
+const SCAN_ASKED_AGAIN = 'The vault changed before the check could start. Try again.'
 
 export function createCleanupController(options: CleanupControllerOptions) {
   const { stores, feedback, modal } = options
@@ -66,13 +70,15 @@ export function createCleanupController(options: CleanupControllerOptions) {
   }
 
   let breachScanDisposed = false
+  let scanSession = 0
   let stopBreachScanProgress: (() => void) | undefined
   let stopBreachScanFinished: (() => void) | undefined
 
   async function refreshBreachScan() {
+    const session = scanSession
     try {
       const report = await getLoginBreachScanStatus()
-      if (!breachScanDisposed) state.patch({ breachScan: report })
+      if (!breachScanDisposed && session === scanSession) state.patch({ breachScan: report })
     } catch {
       void recordDiagnostic('ui', 'handled_error')
       void options.refreshDiagnostics()
@@ -182,6 +188,30 @@ export function createCleanupController(options: CleanupControllerOptions) {
     }
   }
 
+  async function startScan(retried: boolean) {
+    if (state.value().breachScan?.phase === 'running') return
+    const previous = state.value().breachScan
+    const session = scanSession
+    state.patch({ breachScanError: '', breachScan: { phase: 'running', checked: 0, total: 0, results: [] } })
+    try {
+      const report = await startLoginBreachScan()
+      if (!breachScanDisposed && session === scanSession) state.patch({ breachScan: report })
+    } catch (error) {
+      if (breachScanDisposed || session !== scanSession) return
+      if (options.presence.required(error) && !retried) {
+        state.patch({ breachScan: previous })
+        options.presence.ask('scan-passwords', () => {
+          if (session === scanSession) return startScan(true)
+        })
+        return
+      }
+      state.patch({
+        breachScan: options.presence.required(error) ? previous : null,
+        breachScanError: options.presence.required(error) ? SCAN_ASKED_AGAIN : error instanceof Error ? error.message : 'Sesame could not start the breach check.',
+      })
+    }
+  }
+
   return {
     state,
     loadDuplicateGroups,
@@ -288,18 +318,7 @@ export function createCleanupController(options: CleanupControllerOptions) {
       await options.selectEntry(id)
     },
     async startBreachScan() {
-      if (state.value().breachScan?.phase === 'running') return
-      state.patch({ breachScanError: '', breachScan: { phase: 'running', checked: 0, total: 0, results: [] } })
-      try {
-        const report = await startLoginBreachScan()
-        if (!breachScanDisposed) state.patch({ breachScan: report })
-      } catch (error) {
-        if (breachScanDisposed) return
-        state.patch({
-          breachScan: null,
-          breachScanError: error instanceof Error ? error.message : 'Sesame could not start the breach check.',
-        })
-      }
+      await startScan(false)
     },
     async cancelBreachScan() {
       if (state.value().breachScan?.phase !== 'running') return
@@ -394,6 +413,7 @@ export function createCleanupController(options: CleanupControllerOptions) {
     },
     clearSecrets() {
       duplicateLoadGeneration += 1
+      scanSession += 1
       modal.closeAll()
       state.set({
         duplicateReviewOpen: false, duplicateGroups: [], duplicateGroupId: undefined, duplicateSelectedIds: [],

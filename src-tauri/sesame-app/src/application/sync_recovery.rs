@@ -98,6 +98,7 @@ pub fn restore_conflict_backup_in_state(
     )?;
     crate::vault::storage::commit_payload_change(vault, payload)?;
     state.advance_session_epoch();
+    crate::application::breach_scan::stop_breach_scan(effects);
     drop(session);
     effects.cancel_pending_approvals();
     if let Some(mut synced) = store.load_state()? {

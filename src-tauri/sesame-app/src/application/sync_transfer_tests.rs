@@ -1085,6 +1085,8 @@ fn joining_a_synced_vault_keeps_a_copy_and_reports_every_effect_in_order() {
         effects.calls(),
         vec![
             Effect::ReportKeyPageFallback,
+            Effect::CancelBreachScan,
+            Effect::EmitBreachScanFinished,
             Effect::ClearPinThrottle,
             Effect::CancelPendingApprovals,
         ]
@@ -3418,6 +3420,67 @@ mod adoption_and_publish_tests {
             .map(|entry| entry.id.clone())
             .collect();
         assert_eq!(kept, replaced, "the copy holds the vault as it was");
+    }
+
+    fn desktop_client(devices: &TwoDevices) -> SyncClient {
+        SyncClient::for_tests(&devices.server.base(), RECIPIENT_TOKEN, &devices.instance)
+    }
+
+    fn assert_scan_stopped_before_approvals(effects: &FakeEffects) {
+        let calls = effects.calls();
+        let stopped = calls
+            .iter()
+            .position(|call| *call == Effect::CancelBreachScan)
+            .expect("the running scan stops");
+        assert_eq!(
+            calls.get(stopped + 1),
+            Some(&Effect::EmitBreachScanFinished)
+        );
+        let approvals = calls
+            .iter()
+            .position(|call| *call == Effect::CancelPendingApprovals)
+            .expect("pending approvals end");
+        assert!(stopped < approvals, "{calls:?}");
+    }
+
+    #[test]
+    fn a_download_stops_the_breach_scan_of_the_vault_it_replaces() {
+        let devices = two_synced_devices();
+        laptop_empties_the_vault(&devices);
+        let effects = FakeEffects::new(PathBuf::new());
+
+        block_on(download_vault_in_state(
+            &devices.desktop.state,
+            &devices.desktop_store,
+            &desktop_client(&devices),
+            &effects,
+        ))
+        .expect("downloaded");
+
+        assert!(entry_ids(&devices.desktop).is_empty());
+        assert_scan_stopped_before_approvals(&effects);
+    }
+
+    #[test]
+    fn keeping_the_other_device_stops_the_breach_scan_of_the_vault_it_replaces() {
+        let devices = two_synced_devices();
+        laptop_empties_the_vault(&devices);
+        devices.desktop.seed(|payload| {
+            payload.vault_name = "Fictional edit on the desktop".into();
+        });
+        let effects = FakeEffects::new(PathBuf::new());
+
+        block_on(resolve_conflict_in_state(
+            &devices.desktop.state,
+            &devices.desktop_store,
+            &effects,
+            &desktop_client(&devices),
+            "other".into(),
+        ))
+        .expect("resolved");
+
+        assert!(entry_ids(&devices.desktop).is_empty());
+        assert_scan_stopped_before_approvals(&effects);
     }
 
     #[test]

@@ -10,6 +10,7 @@ use crate::application::breach_scan::{
     breach_scan_status_in_state, complete_breach_scan, report_breach_scan_progress,
     start_breach_scan_in_state, unknown_scan_outcome, BreachScanReport, LoginRange,
 };
+use crate::release::ReleasePresence;
 use crate::vault::{VaultResult, VaultState};
 
 async fn run_scan(
@@ -37,9 +38,10 @@ async fn run_scan(
 pub fn start_login_breach_scan(
     app: AppHandle,
     vault: State<'_, VaultState>,
+    presence: State<'_, ReleasePresence>,
     scan: State<'_, BreachScanState>,
 ) -> VaultResult<BreachScanReport> {
-    let started = start_breach_scan_in_state(&vault, &scan)?;
+    let started = start_breach_scan_in_state(&vault, &presence, &scan)?;
     if let Some(run) = started.run {
         let scan = scan.inner().clone();
         tauri::async_runtime::spawn(async move {

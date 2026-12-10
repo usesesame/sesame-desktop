@@ -138,8 +138,9 @@ good-faith report that turns out to be out of scope is not held against you.
   independent review has happened. A service that refuses to answer, and a
   vault with a single device, are outside what Sync claims to prevent.
 - Sesame Sync accepts a vault of up to 10 MiB once it is encrypted. A larger
-  vault stops syncing and the Sync panel says why. Sync tries again when the
-  vault changes, when Sesame starts and every 30 minutes. Deleted items and
+  vault stops syncing and the Sync panel says why. While the vault is
+  unlocked, Sync tries again when it changes, when you unlock it and every 30
+  minutes. Deleted items and
   earlier versions of items count toward the size until they leave the trash
   or the history. Entries older than 30 days leave only the next time Sesame
   changes the trash or keeps an earlier version, so they can keep counting
@@ -172,12 +173,13 @@ good-faith report that turns out to be out of scope is not held against you.
 - By default, after you unlock, Sesame shows, copies and auto-types a saved
   secret without asking again. It counts those reads, and after 15 in one
   minute or 40 in 15 minutes it asks for your master password before the next
-  one. Entering it starts the count again, and so does the next unlock. The
+  one. Entering it starts the count again, and so does the next unlock.
+  Checking the whole vault for breached passwords counts as one read. The
   count limits how fast secrets can be read, not how many. Someone at an
   unlocked window who reads more slowly than that is never asked before the
-  vault locks. They can also approve browser fills, which neither the count nor
-  the setting covers. The setting "Ask for master password before showing or
-  copying" makes those reads need a master password check from the last two
+  vault locks. They can also approve browser fills, which neither the count
+  nor the setting covers. The setting "Ask for master password before showing
+  or copying" makes those reads need a master password check from the last two
   minutes instead, and turning it off needs the master password.
 - A master password check covers the next two minutes, and almost any change
   to the vault ends it early, such as saving or deleting an item or the
@@ -205,9 +207,10 @@ good-faith report that turns out to be out of scope is not held against you.
     change or take the vault key, remove a device or clear a fork warning
 
   Changing the master password asks each time for the recovery kit instead,
-  and Settings needs the kit to save the change. For a vault with no kit,
-  Sesame takes the current master password. Removing the PIN asks for the
-  recovery kit as well as the master password.
+  and Settings cannot save the change without one. For a vault with no kit,
+  Sesame's native code takes the current master password, which Settings does
+  not offer. Removing the PIN asks for the recovery kit as well as the master
+  password.
 - The secrets the setting covers in the Sesame window, quick access and
   auto-type are login passwords, backup codes, card numbers and security
   codes, Wi-Fi passwords, SSH keys and passphrases, licence keys, document

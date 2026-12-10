@@ -726,6 +726,8 @@ fn restoring_an_older_backup_needs_confirmation_then_replaces_the_file_once() {
                 vault_id: Some(expected_id),
                 revision: 2,
             },
+            Effect::CancelBreachScan,
+            Effect::EmitBreachScanFinished,
             Effect::ClearArmedClipboard,
             Effect::ClearPinThrottle,
         ]
@@ -899,7 +901,12 @@ fn deleting_the_vault_stages_every_managed_file_and_clears_the_caches() {
     assert_eq!(vault.state.cached_hello_unlock(), Some(false));
     assert_eq!(
         effects.calls(),
-        vec![Effect::ClearArmedClipboard, Effect::ClearPinThrottle]
+        vec![
+            Effect::CancelBreachScan,
+            Effect::EmitBreachScanFinished,
+            Effect::ClearArmedClipboard,
+            Effect::ClearPinThrottle
+        ]
     );
 }
 

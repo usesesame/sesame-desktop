@@ -1,4 +1,4 @@
-export type PresenceIntent = 'reveal' | 'copy' | 'autotype' | 'enable-icons' | 'request-kit' | 'issue-kit' | 'reveal-field' | 'copy-field' | 'check-password' | 'unlock-note' | 'clear-activity' | 'shorten-activity' | 'set-pin' | 'turn-on-hello' | 'turn-off-hello' | 'turn-off-strict-presence' | 'link-account' | 'link-server' | 'disconnect-service'
+export type PresenceIntent = 'reveal' | 'copy' | 'autotype' | 'enable-icons' | 'request-kit' | 'issue-kit' | 'reveal-field' | 'copy-field' | 'check-password' | 'unlock-note' | 'clear-activity' | 'shorten-activity' | 'set-pin' | 'turn-on-hello' | 'turn-off-hello' | 'turn-off-strict-presence' | 'link-account' | 'link-server' | 'disconnect-service' | 'scan-passwords'
 
 export const presenceCopy: Record<PresenceIntent, { heading: string; description: string; action: string }> = {
   reveal: {
@@ -75,6 +75,11 @@ export const presenceCopy: Record<PresenceIntent, { heading: string; description
     heading: 'Check this password',
     description: 'Sesame asks for your master password again before it checks a saved password against known breaches. Only the first five characters of its hash leave this device.',
     action: 'Check password',
+  },
+  'scan-passwords': {
+    heading: 'Check passwords for breaches',
+    description: 'Enter your master password to check every saved password. Only the first five characters of each hash leave this device.',
+    action: 'Check passwords',
   },
   autotype: {
     heading: 'Type this login',

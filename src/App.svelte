@@ -186,6 +186,7 @@
     stores: appStores,
     feedback: feedbackController,
     modal: modalController,
+    presence: presenceController,
     selectEntry: loginController.selectEntry,
     editEntry: async (entry) => {
       await loginController.selectEntry(entry.id)
