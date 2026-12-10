@@ -1043,7 +1043,7 @@ test('the security policy names every action that asks for the master password e
   const sync = 'the Sync actions that add a device, join, reset, leave or forget a vault, change or take the vault key, remove a device or clear a fork warning'
   const listed = {
     'sesame-app/src/application/backups.rs::delete_local_vault_in_state': 'deleting the vault from this device',
-    'sesame-app/src/application/unlock.rs::change_master_password_with': 'Changing the master password asks each time for the recovery kit instead, and Settings offers it only when the vault has one. Without a kit, Sesame still asks for the current master password',
+    'sesame-app/src/application/unlock.rs::change_master_password_with': 'Changing the master password asks each time for the recovery kit instead, and Settings needs the kit to save the change. For a vault with no kit, Sesame takes the current master password',
     'sesame-app/src/application/unlock.rs::set_unlock_pin_in_state': 'turning PIN unlock or Windows Hello on or off',
     'sesame-app/src/application/unlock.rs::remove_unlock_pin_in_state': 'turning PIN unlock or Windows Hello on or off',
     'sesame-app/src/application/unlock.rs::enable_windows_hello_in_state': 'turning PIN unlock or Windows Hello on or off',
