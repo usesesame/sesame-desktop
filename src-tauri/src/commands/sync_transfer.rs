@@ -276,9 +276,11 @@ pub async fn sync_resolve_conflict(
         &client,
         keep,
     )
-    .await?;
-    coordinator.resume();
-    Ok(resolved)
+    .await;
+    if crate::application::sync_transfer::resolution_settles_the_halt(&resolved) {
+        coordinator.resume();
+    }
+    resolved
 }
 
 #[tauri::command]

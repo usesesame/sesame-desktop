@@ -142,12 +142,31 @@ const testItemEnd = (code, start, where) => {
 
 const testAttribute = /#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]/
 
+const attributesBefore = (code, at) => {
+  let first = at
+  for (;;) {
+    let index = first - 1
+    while (index >= 0 && /\s/.test(code[index])) index -= 1
+    if (code[index] !== ']') return first
+    let depth = 0
+    for (; index >= 0; index -= 1) {
+      if (code[index] === ']') depth += 1
+      if (code[index] === '[' && --depth === 0) break
+    }
+    let hash = index - 1
+    while (hash >= 0 && /\s/.test(code[hash])) hash -= 1
+    if (index < 0 || code[hash] !== '#') return first
+    first = hash
+  }
+}
+
 export const withoutTestItems = (lexed, where = 'source') => {
   let code = lexed
   for (let found = testAttribute.exec(code); found; found = testAttribute.exec(code)) {
+    const first = attributesBefore(code, found.index)
     const start = attributeEnd(code, found.index + found[0].length, where)
     const end = testItemEnd(code, start, where)
-    code = code.slice(0, found.index) + blank(code.slice(found.index, end)) + code.slice(end)
+    code = code.slice(0, first) + blank(code.slice(first, end)) + code.slice(end)
   }
   return code
 }
@@ -330,7 +349,7 @@ export const rustScan = (crateRoot) => {
     const names = new Set(['Self', 'self', 'crate', 'super'])
     for (const file of files) {
       for (const segment of file.name.replace(/\.rs$/, '').split('/')) names.add(segment.replace(/-/g, '_'))
-      for (const match of file.code.matchAll(/(?<![A-Za-z0-9_])(?:struct|enum|trait|type|union|mod)\s+([A-Za-z_]\w*)/g)) names.add(match[1])
+      for (const match of file.code.matchAll(/(?<![A-Za-z0-9_])(?:struct|enum|trait|type|union|mod)\s+(?:r#)?([A-Za-z_]\w*)/g)) names.add(match[1])
       for (const owner of file.owners) names.add(owner.name)
       for (const match of file.code.matchAll(/(?<![A-Za-z0-9_])as\s+([A-Za-z_]\w*)/g)) names.add(match[1])
     }
@@ -658,6 +677,7 @@ export const rustScan = (crateRoot) => {
     const { reached, byName } = reaching([...functionsCalling(needles)])
     const guardNames = new Set([...byName].filter(([, keys]) => keys.every((key) => reached.has(key))).map(([name]) => name))
     const touchNames = new Set([...byName].filter(([, keys]) => keys.some((key) => reached.has(key))).map(([name]) => name))
+    const names = repositoryNames()
     const found = []
     for (const file of files) {
       for (const fn of file.functions) {
@@ -674,7 +694,7 @@ export const rustScan = (crateRoot) => {
         }
         let last = -1
         for (const call of freeCalls(file.code, body, fn.end)) {
-          if (!own(call.at)) continue
+          if (!own(call.at) || outsideRepository(file.code, call.at, names)) continue
           if (touchNames.has(call.name)) last = Math.max(last, call.at)
           if (guardNames.has(call.name) && !guards.has(call.at)) guards.set(call.at, { name: `${call.name}(`, open: call.end - 1 })
         }
