@@ -4,6 +4,7 @@ import { recordDiagnostic } from '../vault'
 import { controllerStore } from './controller-store'
 import type { FeedbackController } from './feedback-controller'
 import type { ActiveModal, ModalController, ModalKind } from './modal-controller'
+import { BUSY_AFTER_CHECK, type PresenceController } from './presence-controller'
 import { undoDeleteAction } from './undo-delete'
 import { isolatedVaultText } from '../vault-text'
 
@@ -11,7 +12,10 @@ export interface RecordControllerOptions {
   stores: AppStores
   feedback: FeedbackController
   modal: ModalController
+  presence: PresenceController
 }
+
+const SAVE_ASKED_AGAIN = 'The vault changed before Sesame could save. Try again.'
 
 interface RecordLike {
   id: string
@@ -40,7 +44,7 @@ export interface RecordConfig<TItem extends RecordLike, TInput extends { id?: st
 
 /// Full records fetch one at a time; the draft must not survive a lock.
 export function createRecordController<TItem extends RecordLike, TInput extends { id?: string }>(
-  { stores, feedback, modal }: RecordControllerOptions,
+  { stores, feedback, modal, presence }: RecordControllerOptions,
   config: RecordConfig<TItem, TInput>,
 ) {
   const { vault } = stores
@@ -61,6 +65,31 @@ export function createRecordController<TItem extends RecordLike, TInput extends 
     editorRequest += 1
     modal.close(editorModalKind)
     state.patch({ draft: config.emptyDraft(), legacyFields: [] })
+  }
+
+  async function saveDraft(draft: TInput, retried: boolean) {
+    if (state.value().saving) {
+      if (retried) feedback.setError(new Error(BUSY_AFTER_CHECK))
+      return
+    }
+    state.patch({ saving: true })
+    feedback.clearError()
+    const since = presence.session()
+    try {
+      const result = await config.api.save(draft)
+      vault.patch({ snapshot: result.snapshot })
+      closeEditor()
+      const notice = config.copy.savedNotice(!draft.id, isolatedVaultText(config.draftTitle(draft)))
+      feedback.showNotice(notice.title, notice.body)
+    } catch (error) {
+      if (presence.required(error) && !retried) {
+        presence.ask('save-secret', () => saveDraft(draft, true), since)
+        return
+      }
+      feedback.setError(presence.required(error) ? new Error(SAVE_ASKED_AGAIN) : error)
+    } finally {
+      state.patch({ saving: false })
+    }
   }
 
   return {
@@ -95,20 +124,7 @@ export function createRecordController<TItem extends RecordLike, TInput extends 
       state.patch({ draft })
     },
     async save() {
-      const draft = state.value().draft
-      state.patch({ saving: true })
-      feedback.clearError()
-      try {
-        const result = await config.api.save(draft)
-        vault.patch({ snapshot: result.snapshot })
-        closeEditor()
-        const notice = config.copy.savedNotice(!draft.id, isolatedVaultText(config.draftTitle(draft)))
-        feedback.showNotice(notice.title, notice.body)
-      } catch (error) {
-        feedback.setError(error)
-      } finally {
-        state.patch({ saving: false })
-      }
+      await saveDraft(state.value().draft, false)
     },
     requestDelete(id: string, title: string) {
       const opened = modal.open(config.deleteModal(id))

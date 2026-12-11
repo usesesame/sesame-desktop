@@ -198,6 +198,7 @@ export function createItemController({ stores, feedback, login, presence, editor
   async function revealField(key: string): Promise<void> {
     const active = activeRecord()
     if (!active) return
+    const since = presence.session()
     try {
       const value = await releaseItemField(active.kind, active.id, key)
       if (selection.value().activeItemId !== active.id || !vault.value().status.unlocked) return
@@ -206,7 +207,7 @@ export function createItemController({ stores, feedback, login, presence, editor
       if (previous) clearTimeout(previous)
       hideTimers.set(key, setTimeout(() => hideField(key), SECRET_REVEAL_TIMEOUT_MS))
     } catch (error) {
-      if (presence.required(error)) presence.ask('reveal-field', () => revealField(key))
+      if (presence.required(error)) presence.ask('reveal-field', () => revealField(key), since)
       else feedback.setError(error)
     }
   }
@@ -214,13 +215,14 @@ export function createItemController({ stores, feedback, login, presence, editor
   async function copyField(key: string, label: string): Promise<void> {
     const active = activeRecord()
     if (!active) return
+    const since = presence.session()
     try {
       await copyItemField(active.kind, active.id, key)
       void markUsed(active.id)
       feedback.showNotice(`${isolatedVaultText(label)} copied`, `Clears after ${settings.value().clipboardClearSeconds} seconds if the clipboard has not changed.`)
     } catch (error) {
       if (presence.required(error)) {
-        presence.ask('copy-field', () => copyField(key, label))
+        presence.ask('copy-field', () => copyField(key, label), since)
         return
       }
       void recordDiagnostic('clipboard', 'failed')
@@ -231,6 +233,7 @@ export function createItemController({ stores, feedback, login, presence, editor
   async function setNoteLock(locked: boolean): Promise<void> {
     const active = activeRecord()
     if (!active || active.kind !== 'secure_note') return
+    const since = presence.session()
     try {
       const result = await setSecureNoteLock(active.id, locked)
       clearDetail()
@@ -238,7 +241,7 @@ export function createItemController({ stores, feedback, login, presence, editor
       await select(active.id, 'secure_note')
       feedback.showNotice(locked ? 'Note locked' : 'Lock removed', locked ? 'Opening this note now asks for your master password.' : 'This note shows without asking for your master password.')
     } catch (error) {
-      if (presence.required(error)) presence.ask('unlock-note', () => setNoteLock(locked))
+      if (presence.required(error)) presence.ask('unlock-note', () => setNoteLock(locked), since)
       else feedback.setError(error)
     }
   }

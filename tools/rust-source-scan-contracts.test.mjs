@@ -353,6 +353,10 @@ test('a skipped test file must be declared under cfg(test), by path or by includ
       '#[path = "named_tests.rs"]',
       'mod renamed;',
       'mod real_tests;',
+      '#[cfg_attr(windows, cfg(test))]',
+      'mod conditional_tests;',
+      '#[ cfg( test ) ]',
+      'mod spaced_tests;',
       'pub mod store;',
     ].join('\n'),
     'src/lib_tests.rs': 'mod inner { include!("more_tests.rs"); }',
@@ -363,9 +367,11 @@ test('a skipped test file must be declared under cfg(test), by path or by includ
     'src/store/tests.rs': 'fn store_test() {}',
     'src/stray_tests.rs': 'pub fn stray() {}',
     'src/orphan_tests.rs': 'pub fn orphan() {}',
+    'src/conditional_tests.rs': 'pub fn conditional() {}',
+    'src/spaced_tests.rs': 'fn spaced() {}',
   }
   const found = scanned(files, (scan) => scan.testFilesWithoutDeclaration())
-  assert.deepEqual(found, ['src/orphan_tests.rs', 'src/real_tests.rs', 'src/stray_tests.rs'])
+  assert.deepEqual(found, ['src/conditional_tests.rs', 'src/orphan_tests.rs', 'src/real_tests.rs', 'src/stray_tests.rs'])
 })
 
 test('the guard profile lists each check under a condition and each early return, through helpers too', () => {

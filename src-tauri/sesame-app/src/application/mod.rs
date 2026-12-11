@@ -78,6 +78,9 @@ pub mod quick_access_tests;
 pub mod release_record_tests;
 
 #[cfg(test)]
+pub mod secret_save_tests;
+
+#[cfg(test)]
 pub mod sync_join_tests;
 
 #[cfg(test)]

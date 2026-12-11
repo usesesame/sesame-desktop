@@ -242,7 +242,7 @@ export const rustScan = (crateRoot) => {
       const folder = dirname(path)
       const own = ['mod.rs', 'lib.rs', 'main.rs'].includes(basename(path)) ? folder : join(folder, basename(path, '.rs'))
       for (const match of lexed.matchAll(/((?:#\s*\[[^\]]*\]\s*)+)(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+([A-Za-z_]\w*)\s*;/g)) {
-        if (!/cfg\s*\(\s*test\s*\)/.test(match[1])) continue
+        if (!testAttribute.test(match[1])) continue
         const attribute = /#\s*\[\s*path\s*=\s*"([^"]+)"/.exec(raw.slice(match.index, match.index + match[1].length))
         declared.set(attribute ? join(folder, attribute[1]) : join(own, `${match[2]}.rs`), 'module')
       }

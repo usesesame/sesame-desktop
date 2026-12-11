@@ -14,10 +14,17 @@ use crate::application::imports::{
 };
 use crate::application::tests::{Effect, FakeEffects};
 use crate::network::breach::{self, RangeFetcher};
-use crate::test_support::{block_on, TestVault};
+use crate::release::{ReleasePresence, PRESENCE_REQUIRED};
+use crate::test_support::{block_on, grant, TestVault};
 use crate::vault::imports::parse_import_entries;
 use crate::vault::pending_import::PendingImport;
 use crate::vault::{random_id, VaultState};
+
+fn granted(vault: &TestVault) -> ReleasePresence {
+    let presence = ReleasePresence::default();
+    grant(vault, &presence);
+    presence
+}
 
 const STALE_CHOICE: &str = "That file choice expired or was already used. Choose the file again.";
 const NO_PENDING_IMPORT: &str = "That import is no longer pending. Choose the export file again.";
@@ -244,7 +251,7 @@ fn committing_an_import_without_a_pending_preview_fails_and_writes_nothing() {
     let before = std::fs::read(vault.path()).expect("vault bytes");
     let backups = vault.path().parent().expect("vault folder").join("backups");
 
-    let error = commit_import_in_state(&vault.state, "fictional-import", false)
+    let error = commit_import_in_state(&vault.state, &granted(&vault), "fictional-import", false)
         .err()
         .expect("missing preview refused");
 
@@ -264,7 +271,7 @@ fn committing_an_import_on_a_locked_vault_fails_and_keeps_the_preview() {
     let state = VaultState::default();
     *state.pending_import.lock().expect("pending import lock") = Some(pending);
 
-    let error = commit_import_in_state(&state, &import_id, false)
+    let error = commit_import_in_state(&state, &ReleasePresence::default(), &import_id, false)
         .err()
         .expect("locked vault refused");
 
@@ -285,9 +292,14 @@ fn committing_a_preview_with_a_wrong_id_fails_writes_nothing_and_drops_the_previ
         .expect("issued token");
     preview(&vault, &selection, &token);
 
-    let error = commit_import_in_state(&vault.state, "fictional-other-import", false)
-        .err()
-        .expect("wrong id refused");
+    let error = commit_import_in_state(
+        &vault.state,
+        &granted(&vault),
+        "fictional-other-import",
+        false,
+    )
+    .err()
+    .expect("wrong id refused");
 
     assert_eq!(error, NO_PENDING_IMPORT);
     assert_eq!(std::fs::read(vault.path()).expect("vault bytes"), before);
@@ -315,7 +327,7 @@ fn a_commit_that_fails_while_building_the_payload_keeps_the_vault_and_spends_the
         .lock()
         .expect("pending import lock") = Some(pending);
 
-    let error = commit_import_in_state(&vault.state, &import_id, false)
+    let error = commit_import_in_state(&vault.state, &granted(&vault), &import_id, false)
         .err()
         .expect("duplicate id refused");
 
@@ -336,8 +348,8 @@ fn committing_a_preview_imports_each_item_once_and_spends_the_preview() {
         .expect("issued token");
     let preview = preview(&vault, &selection, &token);
 
-    let result =
-        commit_import_in_state(&vault.state, &preview.import_id, false).expect("committed");
+    let result = commit_import_in_state(&vault.state, &granted(&vault), &preview.import_id, false)
+        .expect("committed");
 
     assert_eq!(preview.preview.total_entries, 1);
     assert_eq!(result.imported_entries, 1);
@@ -589,4 +601,156 @@ fn status_on_a_locked_vault_reports_the_last_scan_for_its_epoch() {
     let stale = breach_scan_status_in_state(&vault, &scan);
     assert_eq!(stale.phase, BreachScanPhase::Idle);
     assert!(stale.results.is_empty());
+}
+
+fn preview_rows(vault: &TestVault, scratch: &Scratch, rows: &str) -> String {
+    let file = scratch.file("fictional-rows.csv", &format!("{CSV_HEADER}{rows}"));
+    let selection = FileSelectionState::default();
+    let token = selection
+        .issue(FilePurpose::ImportSource, file)
+        .expect("issued token");
+    preview(vault, &selection, &token).import_id
+}
+
+fn assert_commit_refused(vault: &TestVault, presence: &ReleasePresence, import_id: &str) {
+    let before = std::fs::read(vault.path()).expect("vault bytes");
+    let epoch = vault.state.session_epoch();
+    let backups = vault.path().parent().expect("vault folder").join("backups");
+    let backups_before = std::fs::read_dir(&backups)
+        .map(|dir| dir.count())
+        .unwrap_or(0);
+
+    assert_eq!(
+        commit_import_in_state(&vault.state, presence, import_id, false).err(),
+        Some(PRESENCE_REQUIRED.to_string())
+    );
+
+    assert_eq!(std::fs::read(vault.path()).expect("vault bytes"), before);
+    assert_eq!(vault.state.session_epoch(), epoch);
+    assert_eq!(pending_id(&vault.state).as_deref(), Some(import_id));
+    assert_eq!(
+        std::fs::read_dir(&backups)
+            .map(|dir| dir.count())
+            .unwrap_or(0),
+        backups_before
+    );
+}
+
+#[test]
+fn committing_an_import_that_holds_a_password_needs_a_current_check_in_every_mode() {
+    for strict in [false, true] {
+        let scratch = Scratch::new("gate");
+        let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+        let presence = ReleasePresence::default();
+        presence.set_strict_secret_presence(strict);
+        let import_id = preview_rows(&vault, &scratch, CSV_ROW);
+
+        assert_commit_refused(&vault, &presence, &import_id);
+
+        grant(&vault, &presence);
+        let result = commit_import_in_state(&vault.state, &presence, &import_id, false)
+            .expect("committed after the check");
+        assert_eq!(result.imported_entries, 1);
+        assert!(pending_id(&vault.state).is_none());
+    }
+}
+
+#[test]
+fn a_file_of_guessed_passwords_learns_nothing_without_the_check() {
+    let scratch = Scratch::new("guesses");
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let saved = vault.stored_login("fictional-login").password.clone();
+    let rows: String = ["fictional-wrong-1", saved.as_str(), "fictional-wrong-2"]
+        .iter()
+        .enumerate()
+        .map(|(index, guess)| {
+            format!("Fictional,login,Guess {index},,https://guess{index}.example,guess-{index},{guess},\n")
+        })
+        .collect();
+    let import_id = preview_rows(&vault, &scratch, &rows);
+
+    assert_commit_refused(&vault, &ReleasePresence::default(), &import_id);
+    let session = vault.state.session.lock().expect("session lock");
+    let snapshot = session.as_ref().expect("unlocked").snapshot();
+    assert_eq!(snapshot.entries.len(), 1);
+    assert!(snapshot
+        .entries
+        .iter()
+        .all(|entry| !entry.issue_kinds.contains(&"reused-password")));
+    drop(session);
+
+    let presence = ReleasePresence::default();
+    grant(&vault, &presence);
+    let result = commit_import_in_state(&vault.state, &presence, &import_id, false)
+        .expect("committed after the check");
+    let flagged = result
+        .snapshot
+        .entries
+        .iter()
+        .filter(|entry| entry.issue_kinds.contains(&"reused-password"))
+        .count();
+    assert_eq!(
+        flagged, 2,
+        "the check is what stands between a guess and its answer"
+    );
+}
+
+#[test]
+fn a_stale_or_spent_grant_does_not_commit_an_import() {
+    let scratch = Scratch::new("stale");
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let presence = ReleasePresence::default();
+    grant(&vault, &presence);
+    vault.seed(|payload| payload.vault_name = "Fictional write after the check".into());
+    vault.state.advance_session_epoch();
+    let import_id = preview_rows(&vault, &scratch, CSV_ROW);
+
+    assert_commit_refused(&vault, &presence, &import_id);
+}
+
+#[test]
+fn one_check_covers_one_import() {
+    let scratch = Scratch::new("once");
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let presence = ReleasePresence::default();
+    grant(&vault, &presence);
+    let first = preview_rows(&vault, &scratch, CSV_ROW);
+    commit_import_in_state(&vault.state, &presence, &first, false).expect("first import");
+
+    let second = preview_rows(
+        &vault,
+        &scratch,
+        "Fictional,login,Second login,,https://second.example,second-user,fictional-other,\n",
+    );
+    assert_commit_refused(&vault, &presence, &second);
+}
+
+#[test]
+fn an_import_with_no_secret_commits_without_a_check() {
+    let scratch = Scratch::new("plain");
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let import_id = preview_rows(
+        &vault,
+        &scratch,
+        "Fictional,login,Plain login,,https://plain.example,plain-user,,\n",
+    );
+
+    let result =
+        commit_import_in_state(&vault.state, &ReleasePresence::default(), &import_id, false)
+            .expect("an import with no secret needs no check");
+
+    assert_eq!(result.imported_entries, 1);
+}
+
+#[test]
+fn a_one_time_code_alone_makes_an_import_need_the_check() {
+    let scratch = Scratch::new("totp");
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let import_id = preview_rows(
+        &vault,
+        &scratch,
+        "Fictional,login,Code login,,https://code.example,code-user,,JBSWY3DPEHPK3PXP\n",
+    );
+
+    assert_commit_refused(&vault, &ReleasePresence::default(), &import_id);
 }

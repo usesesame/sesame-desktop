@@ -714,3 +714,125 @@ describe('secrets other than the password', () => {
     expect(vaultApi.recordItemUse).toHaveBeenCalledWith('login-a')
   })
 })
+
+describe('asking for the master password before a save that sets a secret', () => {
+  const saved = { id: 'login-new', snapshot: snapshotWith([{ id: 'login-new', title: 'Fresh' }]) }
+
+  function typedDraft(controller: ReturnType<typeof harness>['controller']) {
+    controller.openNew('fictional-typed-secret')
+    controller.state.patch({ loginDraft: { ...controller.state.value().loginDraft, title: 'Fresh', url: 'https://fresh.example' } })
+    return controller.state.value().loginDraft
+  }
+
+  it('ignores a second submit while a save is in flight', async () => {
+    const { controller } = harness()
+    let release: (value: typeof saved) => void = () => {}
+    vaultApi.saveLogin.mockImplementation(() => new Promise((resolve) => { release = resolve }))
+    vaultApi.getLoginCard.mockResolvedValue(card('login-new'))
+    typedDraft(controller)
+    const first = controller.submit(false)
+    await controller.submit(false)
+    release(saved)
+    await first
+    expect(vaultApi.saveLogin).toHaveBeenCalledTimes(1)
+  })
+
+  it('says so when another login save is still running once the password is accepted', async () => {
+    const { controller, presence, feedback } = harness()
+    vaultApi.saveLogin.mockRejectedValueOnce(new Error('presenceRequired'))
+    vaultApi.grantPresence.mockResolvedValue(undefined)
+    typedDraft(controller)
+
+    await controller.submit(false)
+    controller.state.patch({ savingLogin: true })
+    presence.state.patch({ secret: 'fictional master password' })
+    await presence.confirm()
+
+    expect(vaultApi.saveLogin).toHaveBeenCalledTimes(1)
+    expect(feedback.state.value().errorMessage).toBe('Sesame was busy with something else. Try again.')
+    feedback.destroy()
+  })
+
+  it('keeps the typed draft, opens the prompt and saves once after a correct password', async () => {
+    const { controller, presence, feedback } = harness()
+    vaultApi.saveLogin.mockRejectedValueOnce(new Error('presenceRequired')).mockResolvedValueOnce(saved)
+    vaultApi.grantPresence.mockResolvedValue(undefined)
+    vaultApi.getLoginCard.mockResolvedValue(card('login-new'))
+    const draft = typedDraft(controller)
+
+    await controller.submit(false)
+    expect(presence.state.value()).toMatchObject({ open: true, intent: 'save-secret' })
+    expect(controller.state.value().loginDraft).toEqual(draft)
+    expect(controller.state.value().savingLogin).toBe(false)
+    expect(feedback.state.value().errorMessage).toBe('')
+
+    presence.state.patch({ secret: 'fictional master password' })
+    await presence.confirm()
+    expect(vaultApi.saveLogin).toHaveBeenCalledTimes(2)
+    expect(vaultApi.saveLogin.mock.calls[1][0]).toEqual(vaultApi.saveLogin.mock.calls[0][0])
+    expect(vaultApi.saveLogin.mock.calls[1][0]).toMatchObject({ password: 'fictional-typed-secret' })
+    expect(feedback.state.value().notice?.title).toBe('Login saved')
+  })
+
+  it('opens no prompt for a refusal that arrives after the vault locked', async () => {
+    const { controller, presence } = harness()
+    let refuse: () => void = () => {}
+    vaultApi.saveLogin.mockImplementationOnce(() => new Promise((_, reject) => { refuse = () => reject(new Error('presenceRequired')) }))
+    vaultApi.grantPresence.mockResolvedValue(undefined)
+    typedDraft(controller)
+    const saving = controller.submit(false)
+    await vi.waitFor(() => expect(vaultApi.saveLogin).toHaveBeenCalledTimes(1))
+    presence.clearSecrets()
+    controller.clearSecrets()
+    refuse()
+    await saving
+    expect(presence.state.value().open).toBe(false)
+    presence.state.patch({ secret: 'fictional master password' })
+    await presence.confirm()
+    expect(vaultApi.grantPresence).not.toHaveBeenCalled()
+    expect(vaultApi.saveLogin).toHaveBeenCalledTimes(1)
+  })
+
+  it('saves nothing after a wrong password or a cancel', async () => {
+    const { controller, presence } = harness()
+    vaultApi.saveLogin.mockRejectedValue(new Error('presenceRequired'))
+    vaultApi.grantPresence.mockRejectedValue(new Error('That master password does not open this vault.'))
+    const draft = typedDraft(controller)
+    await controller.submit(false)
+    presence.state.patch({ secret: 'fictional wrong password' })
+    await presence.confirm()
+    expect(vaultApi.saveLogin).toHaveBeenCalledTimes(1)
+    presence.cancel()
+    await presence.confirm()
+    expect(vaultApi.saveLogin).toHaveBeenCalledTimes(1)
+    expect(controller.state.value().loginDraft).toEqual(draft)
+  })
+
+  it('shows an error instead of asking again when the retry is refused too', async () => {
+    const { controller, presence, feedback } = harness()
+    vaultApi.saveLogin.mockRejectedValue(new Error('presenceRequired'))
+    vaultApi.grantPresence.mockResolvedValue(undefined)
+    typedDraft(controller)
+    await controller.submit(false)
+    presence.state.patch({ secret: 'fictional master password' })
+    await presence.confirm()
+    expect(vaultApi.saveLogin).toHaveBeenCalledTimes(2)
+    expect(presence.state.value().open).toBe(false)
+    expect(feedback.state.value().errorMessage).toBe('The vault changed before Sesame could save. Try again.')
+  })
+
+  it('runs no retry after the vault locks with the prompt open', async () => {
+    const { controller, presence } = harness()
+    vaultApi.saveLogin.mockRejectedValue(new Error('presenceRequired'))
+    vaultApi.grantPresence.mockResolvedValue(undefined)
+    typedDraft(controller)
+    await controller.submit(false)
+    presence.clearSecrets()
+    controller.clearSecrets()
+    presence.state.patch({ secret: 'fictional master password' })
+    await presence.confirm()
+    expect(vaultApi.grantPresence).not.toHaveBeenCalled()
+    expect(vaultApi.saveLogin).toHaveBeenCalledTimes(1)
+  })
+})
+

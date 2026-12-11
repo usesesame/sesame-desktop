@@ -25,7 +25,7 @@
     "desktop:coverage": "vitest run --coverage",
     "desktop:test": "npm run desktop:test:unit && npm run desktop:test:rust && npm run desktop:contracts",
     "desktop:test:rust": "npm run desktop:host:stage && cargo test --manifest-path src-tauri/Cargo.toml --locked",
-    "desktop:test:rust:release": "cargo test --manifest-path src-tauri/Cargo.toml --locked --release -p sesame-app --features test-support --lib -- release presence",
+    "desktop:test:rust:release": "cargo test --manifest-path src-tauri/Cargo.toml --locked --release -p sesame-app --features test-support --lib -- release presence secret_save erase_gate trash_purge imports_tests",
     "desktop:test:glib": "node tools/test-glib-patches.mjs",
     "desktop:ci:web": "npm run desktop:version:check && npm run desktop:lint:js && npm run desktop:dependency:admission && npm run desktop:contracts && npm run desktop:check && npm run desktop:build",
     "desktop:ci": "npm run desktop:ci:web && npm run desktop:lint:rust && npm run desktop:test:rust && npm run desktop:test:rust:release && npm run desktop:test:glib",

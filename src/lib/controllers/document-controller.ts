@@ -97,6 +97,7 @@ export function createDocumentController(options: RecordControllerOptions & { pr
       return
     }
     attachmentState.patch({ removingAttachmentId: attachmentId, attachmentError: '' })
+    const since = presence.session()
     try {
       const result = await removeDocumentAttachment(documentId, attachmentId)
       stores.vault.patch({ snapshot: result.snapshot })
@@ -104,7 +105,7 @@ export function createDocumentController(options: RecordControllerOptions & { pr
     } catch (error) {
       if (base.state.value().draft.id !== documentId) return
       if (presence.required(error) && !retried) {
-        presence.ask('remove-attachment', () => removeAttachment(documentId, attachmentId, true))
+        presence.ask('remove-attachment', () => removeAttachment(documentId, attachmentId, true), since)
         return
       }
       const message = presence.required(error) ? REMOVE_ASKED_AGAIN : error instanceof Error ? error.message : 'That attachment could not be removed.'

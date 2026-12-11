@@ -47,7 +47,7 @@ describe('a prompt that hands the password to its action', () => {
     const presence = createPresenceController()
     const run = vi.fn()
     vaultApi.grantPresence.mockResolvedValue(undefined)
-    presence.ask('reveal-field', run)
+    presence.ask('reveal-field', run, presence.session())
     presence.state.patch({ secret: 'fictional master password' })
 
     await presence.confirm()

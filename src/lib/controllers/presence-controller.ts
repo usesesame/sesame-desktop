@@ -2,7 +2,7 @@ import { grantPresence, PRESENCE_REQUIRED } from '../vault'
 import { controllerStore } from './controller-store'
 import { messageFor } from './feedback-controller'
 
-export type PresenceIntent = 'reveal-field' | 'copy-field' | 'check-password' | 'unlock-note' | 'clear-activity' | 'shorten-activity' | 'set-pin' | 'turn-on-hello' | 'turn-off-hello' | 'turn-off-strict-presence' | 'link-account' | 'link-server' | 'disconnect-service' | 'scan-passwords' | 'delete-for-good' | 'merge-duplicates' | 'remove-attachment' | 'restore-recovery-copy' | 'resolve-conflict'
+export type PresenceIntent = 'reveal-field' | 'copy-field' | 'check-password' | 'unlock-note' | 'clear-activity' | 'shorten-activity' | 'set-pin' | 'turn-on-hello' | 'turn-off-hello' | 'turn-off-strict-presence' | 'link-account' | 'link-server' | 'disconnect-service' | 'scan-passwords' | 'delete-for-good' | 'merge-duplicates' | 'remove-attachment' | 'restore-recovery-copy' | 'resolve-conflict' | 'save-secret' | 'commit-import'
 
 export const BUSY_AFTER_CHECK = 'Sesame was busy with something else. Try again.'
 
@@ -17,6 +17,7 @@ export function createPresenceController() {
   let retry: (() => Promise<void> | void) | null = null
   let submit: ((secret: string) => Promise<void>) | null = null
   let prompt = 0
+  let sessions = 0
 
   function close() {
     prompt += 1
@@ -30,7 +31,11 @@ export function createPresenceController() {
     required(error: unknown): boolean {
       return error instanceof Error && error.message === PRESENCE_REQUIRED
     },
-    ask(intent: PresenceIntent, run: () => Promise<void> | void) {
+    session(): number {
+      return sessions
+    },
+    ask(intent: PresenceIntent, run: () => Promise<void> | void, since: number) {
+      if (since !== sessions) return
       prompt += 1
       retry = run
       submit = null
@@ -71,7 +76,10 @@ export function createPresenceController() {
       await run()
     },
     cancel: close,
-    clearSecrets: close,
+    clearSecrets() {
+      sessions += 1
+      close()
+    },
   }
 }
 

@@ -24,7 +24,7 @@ describe('presence controller', () => {
     const presence = createPresenceController()
     const run = vi.fn()
     vi.mocked(grantPresence).mockResolvedValue(undefined)
-    presence.ask('copy-field', run)
+    presence.ask('copy-field', run, presence.session())
     presence.state.patch({ secret: 'fictional master password' })
 
     await presence.confirm()
@@ -38,7 +38,7 @@ describe('presence controller', () => {
     const presence = createPresenceController()
     const run = vi.fn()
     vi.mocked(grantPresence).mockRejectedValue(new Error('That master password does not open this vault.'))
-    presence.ask('check-password', run)
+    presence.ask('check-password', run, presence.session())
     presence.state.patch({ secret: 'fictional wrong password' })
 
     await presence.confirm()
@@ -50,7 +50,7 @@ describe('presence controller', () => {
   it('does nothing without a typed password', async () => {
     const presence = createPresenceController()
     const run = vi.fn()
-    presence.ask('reveal-field', run)
+    presence.ask('reveal-field', run, presence.session())
 
     await presence.confirm()
 
@@ -61,7 +61,7 @@ describe('presence controller', () => {
   it('forgets the waiting action on cancel so a later confirm runs nothing', async () => {
     const presence = createPresenceController()
     const run = vi.fn()
-    presence.ask('reveal-field', run)
+    presence.ask('reveal-field', run, presence.session())
 
     presence.cancel()
     presence.state.patch({ secret: 'fictional master password' })
@@ -76,7 +76,7 @@ describe('presence controller', () => {
     const run = vi.fn()
     let release: () => void = () => {}
     vi.mocked(grantPresence).mockImplementation(() => new Promise<void>((resolve) => { release = resolve }))
-    presence.ask('copy-field', run)
+    presence.ask('copy-field', run, presence.session())
     presence.state.patch({ secret: 'fictional master password' })
 
     const first = presence.confirm()
@@ -87,6 +87,23 @@ describe('presence controller', () => {
 
     expect(grantPresence).toHaveBeenCalledTimes(1)
     expect(run).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens no prompt for a refusal from before the last lock', async () => {
+    const presence = createPresenceController()
+    const run = vi.fn()
+    vi.mocked(grantPresence).mockResolvedValue(undefined)
+    const since = presence.session()
+    presence.clearSecrets()
+    presence.ask('save-secret', run, since)
+    expect(presence.state.value().open).toBe(false)
+    presence.state.patch({ secret: 'fictional master password' })
+    await presence.confirm()
+    expect(grantPresence).not.toHaveBeenCalled()
+    expect(run).not.toHaveBeenCalled()
+
+    presence.ask('save-secret', run, presence.session())
+    expect(presence.state.value()).toMatchObject({ open: true, intent: 'save-secret' })
   })
 
   it('leaves a newer prompt open when an earlier action with the same callback finishes', async () => {

@@ -59,18 +59,21 @@ macro_rules! impl_record_commands {
         pub fn $save_fn(
             input: $Input,
             state: tauri::State<'_, crate::vault::VaultState>,
+            presence: tauri::State<'_, crate::release::ReleasePresence>,
         ) -> crate::vault::VaultResult<$SaveResult> {
-            $save_in_state_fn(input, &state)
+            $save_in_state_fn(input, &state, &presence)
         }
 
         pub(crate) fn $save_in_state_fn(
             input: $Input,
             state: &crate::vault::VaultState,
+            presence: &crate::release::ReleasePresence,
         ) -> crate::vault::VaultResult<$SaveResult> {
             let extra_carry: Option<fn(&mut $Item, &$Item)> = None $(.or(Some($extra_carry)))?;
             let saved = crate::application::record_writes::save_record_in_state(
                 input,
                 state,
+                presence,
                 $save_unlock_msg,
                 $from_input,
                 extra_carry,

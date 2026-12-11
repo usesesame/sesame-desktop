@@ -1,4 +1,4 @@
-export type PresenceIntent = 'reveal' | 'copy' | 'autotype' | 'enable-icons' | 'request-kit' | 'issue-kit' | 'reveal-field' | 'copy-field' | 'check-password' | 'unlock-note' | 'clear-activity' | 'shorten-activity' | 'set-pin' | 'turn-on-hello' | 'turn-off-hello' | 'turn-off-strict-presence' | 'link-account' | 'link-server' | 'disconnect-service' | 'scan-passwords' | 'delete-for-good' | 'merge-duplicates' | 'remove-attachment' | 'restore-recovery-copy' | 'resolve-conflict'
+export type PresenceIntent = 'reveal' | 'copy' | 'autotype' | 'enable-icons' | 'request-kit' | 'issue-kit' | 'reveal-field' | 'copy-field' | 'check-password' | 'unlock-note' | 'clear-activity' | 'shorten-activity' | 'set-pin' | 'turn-on-hello' | 'turn-off-hello' | 'turn-off-strict-presence' | 'link-account' | 'link-server' | 'disconnect-service' | 'scan-passwords' | 'delete-for-good' | 'merge-duplicates' | 'remove-attachment' | 'restore-recovery-copy' | 'resolve-conflict' | 'save-secret' | 'commit-import'
 
 export const presenceCopy: Record<PresenceIntent, { heading: string; description: string; action: string }> = {
   reveal: {
@@ -20,6 +20,16 @@ export const presenceCopy: Record<PresenceIntent, { heading: string; description
     heading: 'Copy this value',
     description: 'Sesame asks for your master password again before it copies a saved secret. The value stays hidden.',
     action: 'Copy value',
+  },
+  'save-secret': {
+    heading: 'Save this secret',
+    description: 'Enter your master password to save a new password, code, key or other hidden field.',
+    action: 'Save',
+  },
+  'commit-import': {
+    heading: 'Import these items',
+    description: 'Enter your master password to add passwords and other secrets from this file.',
+    action: 'Import',
   },
   'unlock-note': {
     heading: 'Remove the note lock',

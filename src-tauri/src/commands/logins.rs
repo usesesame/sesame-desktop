@@ -208,8 +208,12 @@ pub fn copy_totp_code(
 }
 
 #[tauri::command]
-pub fn save_login(input: LoginInput, state: State<'_, VaultState>) -> VaultResult<SaveLoginResult> {
-    save_login_in_state(&state, input)
+pub fn save_login(
+    input: LoginInput,
+    state: State<'_, VaultState>,
+    presence: State<'_, ReleasePresence>,
+) -> VaultResult<SaveLoginResult> {
+    save_login_in_state(&state, &presence, input)
 }
 
 #[tauri::command]

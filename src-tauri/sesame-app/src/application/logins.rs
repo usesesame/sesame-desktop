@@ -26,10 +26,23 @@ use crate::vault::{
     UnlockedVault, VaultPayload, VaultResult, VaultSnapshot, VaultState,
 };
 
+fn supplies_a_secret(input: &LoginInput) -> bool {
+    !input.password.is_empty()
+        || input.totp.as_deref().is_some_and(|totp| !totp.is_empty())
+        || !input.backup_codes.is_empty()
+        || input.custom_fields.as_deref().is_some_and(|fields| {
+            fields
+                .iter()
+                .any(|field| field.kind == "secret" && !field.value.is_empty())
+        })
+}
+
 pub fn save_login_in_state(
     state: &VaultState,
+    presence: &ReleasePresence,
     mut input: LoginInput,
 ) -> VaultResult<SaveLoginResult> {
+    let supplies_secret = supplies_a_secret(&input);
     let totp_input = input.totp.clone();
     let keep_backup_codes = input.keep_backup_codes;
     let match_rule = input.match_rule;
@@ -44,6 +57,9 @@ pub fn save_login_in_state(
     let session = session
         .as_mut()
         .ok_or("Unlock your vault before saving a login.")?;
+    if supplies_secret {
+        require_secret_read_presence_in_session(state, session, presence)?;
+    }
     let payload = session.open_payload()?;
     let mut next_payload = payload.clone();
     materialize_entry_folder(&mut next_payload, &mut entry)?;
@@ -85,6 +101,9 @@ pub fn save_login_in_state(
         next_payload =
             payload_with_saved_login(&next_payload, updated, password, unix_timestamp())?;
     } else {
+        if next_payload.holds_item_id(&entry_id) {
+            return Err("A saved item with that id already exists.".into());
+        }
         if !login_field_count_allowed(entry.custom_fields.len(), 0) {
             return Err(TOO_MANY_FIELDS.into());
         }

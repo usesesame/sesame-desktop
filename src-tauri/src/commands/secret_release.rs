@@ -345,8 +345,12 @@ mod tests {
     fn saving_a_card_with_its_secrets_kept_leaves_them_as_stored() {
         let vault = seeded_vault();
 
-        save_card_in_state(card_input("", &["number", "securityCode"]), &vault.state)
-            .expect("saved card");
+        save_card_in_state(
+            card_input("", &["number", "securityCode"]),
+            &vault.state,
+            &crate::release::ReleasePresence::default(),
+        )
+        .expect("saved card");
 
         let stored_item = stored(&vault, "fictional-card");
         let TaggedItem::Card(card) = &stored_item else {
@@ -361,7 +365,12 @@ mod tests {
     fn saving_a_card_without_keeping_a_blank_secret_removes_it() {
         let vault = seeded_vault();
 
-        save_card_in_state(card_input("", &["securityCode"]), &vault.state).expect("saved card");
+        save_card_in_state(
+            card_input("", &["securityCode"]),
+            &vault.state,
+            &crate::release::ReleasePresence::default(),
+        )
+        .expect("saved card");
 
         let stored_item = stored(&vault, "fictional-card");
         let TaggedItem::Card(card) = &stored_item else {
@@ -378,6 +387,7 @@ mod tests {
         save_card_in_state(
             card_input("fictional-new-number", &["number", "securityCode"]),
             &vault.state,
+            &crate::release::ReleasePresence::default(),
         )
         .expect("saved card");
 
@@ -398,7 +408,12 @@ mod tests {
         }))
         .expect("card input");
 
-        let result = save_card_in_state(input, &vault.state).expect("saved card");
+        let result = save_card_in_state(
+            input,
+            &vault.state,
+            &crate::release::ReleasePresence::default(),
+        )
+        .expect("saved card");
 
         let stored_item = stored(&vault, &result.id);
         let TaggedItem::Card(card) = &stored_item else {
@@ -421,6 +436,7 @@ mod tests {
             }))
             .expect("ssh input"),
             &vault.state,
+            &crate::release::ReleasePresence::default(),
         )
         .expect("saved key");
 
@@ -453,7 +469,12 @@ mod tests {
         }))
         .expect("custom input");
 
-        save_custom_record_in_state(input, &vault.state).expect("saved record");
+        save_custom_record_in_state(
+            input,
+            &vault.state,
+            &crate::release::ReleasePresence::default(),
+        )
+        .expect("saved record");
 
         let stored_item = stored(&vault, "fictional-custom");
         let TaggedItem::CustomRecord(record) = &stored_item else {

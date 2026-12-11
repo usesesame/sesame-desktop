@@ -30,7 +30,7 @@ import { uniqueTags, vaultItems } from '../vault-items'
 import { controllerStore } from './controller-store'
 import { messageFor, type FeedbackController } from './feedback-controller'
 import type { ModalController } from './modal-controller'
-import type { PresenceController } from './presence-controller'
+import { BUSY_AFTER_CHECK, type PresenceController } from './presence-controller'
 import { isolatedVaultText } from '../vault-text'
 
 const AUTO_TYPE_COUNTDOWN_SECONDS = 3
@@ -41,6 +41,8 @@ export type PasswordIntent = 'reveal' | 'copy' | 'autotype'
   function copyFieldLabel(field: 'username' | 'email' | 'password'): string {
   return field === 'username' ? 'Username' : field === 'email' ? 'Email' : 'Password'
 }
+
+const SAVE_ASKED_AGAIN = 'The vault changed before Sesame could save. Try again.'
 
 function emptyLoginDraft(password = ''): LoginInput {
   return {
@@ -126,6 +128,7 @@ export function createLoginController({ stores, feedback, modal, presence, refre
     if (!card) return
     const requestToken = selectionRequestToken
     const stillShown = () => requestToken === selectionRequestToken && selection.value().activeItemId === card.id && vault.value().loginCard?.id === card.id
+    const since = presence.session()
     try {
       const value = await releaseItemField('login', card.id, key)
       if (!stillShown() || !vault.value().status.unlocked) return
@@ -135,7 +138,7 @@ export function createLoginController({ stores, feedback, modal, presence, refre
       fieldHideTimers.set(key, setTimeout(() => hideField(key), PASSWORD_REVEAL_TIMEOUT_MS))
     } catch (error) {
       if (!stillShown()) return
-      if (presence.required(error)) presence.ask('reveal-field', () => { if (stillShown()) void revealField(key) })
+      if (presence.required(error)) presence.ask('reveal-field', () => { if (stillShown()) void revealField(key) }, since)
       else feedback.setError(error)
     }
   }
@@ -237,11 +240,12 @@ export function createLoginController({ stores, feedback, modal, presence, refre
   }
 
   async function copyLoginSecret(id: string, field: string, label: string): Promise<void> {
+    const since = presence.session()
     try {
       await copyItemField('login', id, field)
     } catch (error) {
       if (presence.required(error)) {
-        presence.ask('copy-field', () => copyLoginSecret(id, field, label))
+        presence.ask('copy-field', () => copyLoginSecret(id, field, label), since)
         return
       }
       void recordDiagnostic('clipboard', 'failed')
@@ -255,6 +259,7 @@ export function createLoginController({ stores, feedback, modal, presence, refre
 
   async function checkBreach(entryId: string): Promise<void> {
     state.patch({ breachCheckWorking: true, breachCheckError: '' })
+    const since = presence.session()
     try {
       const result = await checkLoginBreach(entryId)
       if (vault.value().loginCard?.id !== entryId || state.value().breachCheckEntryId !== entryId) return
@@ -263,7 +268,7 @@ export function createLoginController({ stores, feedback, modal, presence, refre
       if (vault.value().loginCard?.id !== entryId) return
       if (presence.required(error)) {
         state.patch({ breachCheckWorking: false })
-        presence.ask('check-password', () => checkBreach(entryId))
+        presence.ask('check-password', () => checkBreach(entryId), since)
         return
       }
       state.patch({ breachCheckError: error instanceof Error ? error.message : 'Sesame could not reach the breach-check service. Try again.' })
@@ -363,6 +368,37 @@ export function createLoginController({ stores, feedback, modal, presence, refre
       feedback.showNotice(favourite ? 'Added to favourites' : 'Removed from favourites', favourite ? 'This login now stays near the top.' : 'The login remains in its folder.')
     } catch (error) {
       feedback.setError(error)
+    }
+  }
+
+  async function saveDraft(draft: LoginInput, input: LoginInput, retried: boolean) {
+    if (state.value().savingLogin) {
+      if (retried) feedback.setError(new Error(BUSY_AFTER_CHECK))
+      return
+    }
+    state.patch({ savingLogin: true })
+    feedback.clearError()
+    const since = presence.session()
+    try {
+      const result = await saveLogin(input)
+      const folderBefore = draft.id ? vault.value().snapshot?.entries.find((entry) => entry.id === draft.id)?.folderId : undefined
+      vault.patch({ snapshot: result.snapshot })
+      const savedEntry = result.snapshot.entries.find((entry) => entry.id === result.id)
+      if (!draft.id || savedEntry?.folderId !== folderBefore) {
+        selection.patch({ collectionFilter: savedEntry?.folderId ?? null, securityFilter: null, searchQuery: '' })
+      }
+      modal.close('login-editor')
+      state.patch({ loginDraft: emptyLoginDraft() })
+      await selectEntry(result.id)
+      feedback.showNotice(draft.id ? 'Login updated' : 'Login saved', `${isolatedVaultText(draft.title.trim())} is stored in your vault.`)
+    } catch (error) {
+      if (presence.required(error) && !retried) {
+        presence.ask('save-secret', () => saveDraft(draft, input, true), since)
+        return
+      }
+      feedback.setError(presence.required(error) ? new Error(SAVE_ASKED_AGAIN) : error)
+    } finally {
+      state.patch({ savingLogin: false })
     }
   }
 
@@ -636,26 +672,9 @@ export function createLoginController({ stores, feedback, modal, presence, refre
       }
     },
     async submit(totpEntered: boolean) {
+      if (state.value().savingLogin) return
       const draft = state.value().loginDraft
-      state.patch({ savingLogin: true })
-      feedback.clearError()
-      try {
-        const result = await saveLogin({ ...loginInputFrom(draft), totp: totpEntered ? draft.totp : undefined, backupCodes: draft.backupCodes.flatMap((value) => value.split(/[\n,]/)).map((value) => value.trim()).filter(Boolean) })
-        const folderBefore = draft.id ? vault.value().snapshot?.entries.find((entry) => entry.id === draft.id)?.folderId : undefined
-        vault.patch({ snapshot: result.snapshot })
-        const savedEntry = result.snapshot.entries.find((entry) => entry.id === result.id)
-        if (!draft.id || savedEntry?.folderId !== folderBefore) {
-          selection.patch({ collectionFilter: savedEntry?.folderId ?? null, securityFilter: null, searchQuery: '' })
-        }
-        modal.close('login-editor')
-        state.patch({ loginDraft: emptyLoginDraft() })
-        await selectEntry(result.id)
-        feedback.showNotice(draft.id ? 'Login updated' : 'Login saved', `${isolatedVaultText(draft.title.trim())} is stored in your vault.`)
-      } catch (error) {
-        feedback.setError(error)
-      } finally {
-        state.patch({ savingLogin: false })
-      }
+      await saveDraft(draft, { ...loginInputFrom(draft), totp: totpEntered ? draft.totp : undefined, backupCodes: draft.backupCodes.flatMap((value) => value.split(/[\n,]/)).map((value) => value.trim()).filter(Boolean) }, false)
     },
     openEntryMenu(position: { x: number; y: number }, id: string) {
       state.patch({ entryMenu: { id, ...position } })

@@ -139,12 +139,12 @@ good-faith report that turns out to be out of scope is not held against you.
   vault with a single device, are outside what Sync claims to prevent.
 - Sesame Sync accepts a vault of up to 10 MiB once it is encrypted. A larger
   vault stops syncing and the Sync panel says why. While the vault is
-  unlocked, Sync tries again when it changes, when you unlock it and every 30
-  minutes. Deleted items and
-  earlier versions of items count toward the size until they leave the trash
-  or the history. Entries older than 30 days leave only the next time Sesame
-  changes the trash or keeps an earlier version, so they can keep counting
-  until then. A Sync server can also refuse a vault when its storage is full.
+  unlocked, Sync tries again when it changes, when you unlock it and about
+  every 30 minutes. Deleted items and earlier versions of items count toward
+  the size until they leave the trash or the history. Entries older than 30
+  days leave only the next time Sesame changes the trash or keeps an earlier
+  version, so they can keep counting until then. A Sync server can also refuse
+  a vault when its storage is full.
 - A vault that 0.6.0 has opened is format 11 and does not open in 0.5.3 or
   earlier. Sync on Windows stops a device that is below the minimum version
   it reads from the newest release. A Linux build has no update manifest, so
@@ -174,7 +174,8 @@ good-faith report that turns out to be out of scope is not held against you.
   secret without asking again. It counts those reads, and after 15 in one
   minute or 40 in 15 minutes it asks for your master password before the next
   one. Entering it starts the count again, and so does the next unlock.
-  Checking the whole vault for breached passwords counts as one read. The
+  Checking the whole vault for breached passwords counts as one read. Saving a
+  password, a 2FA secret or another covered secret counts as one read too. The
   count limits how fast secrets can be read, not how many. Someone at an
   unlocked window who reads more slowly than that is never asked before the
   vault locks. They can also approve browser fills, which neither the count
@@ -198,6 +199,7 @@ good-faith report that turns out to be out of scope is not held against you.
   - emptying the trash, and deleting a trashed item for good
   - merging duplicate logins, and removing a document attachment
   - restoring a Sync recovery copy, and keeping one version in a Sync conflict
+  - importing a file that holds passwords, 2FA secrets or other secrets
   - a hidden value the `sesame` command asks for
 - Some actions ask you to type the master password each time, whatever the
   setting and any check before them:
@@ -214,21 +216,22 @@ good-faith report that turns out to be out of scope is not held against you.
   Sesame's native code takes the current master password, which Settings does
   not offer. Removing the PIN asks for the recovery kit as well as the master
   password.
-- The secrets the setting covers in the Sesame window, quick access and
-  auto-type are login passwords, backup codes, card numbers and security
-  codes, Wi-Fi passwords, SSH keys and passphrases, licence keys, document
-  numbers and secret custom fields. They stay in Sesame's native code until
-  you ask, and copying happens there too. Login one-time codes, login notes
-  and the text of secure notes you have not locked show without the check
-  because the window has to display them. A one-time code also expires within
-  a minute or so. Document attachments are not covered either, and saving one
-  to a file needs no check. Locked notes are left out of search, and a vault
-  that holds a locked note does not open in a Sesame version that predates the
-  lock.
+- The secrets the setting covers in the Sesame window and quick access are
+  login passwords, backup codes, card numbers and security codes, Wi-Fi
+  passwords, SSH keys and passphrases, licence keys, document numbers and
+  secret custom fields. Auto-type types only a login's username and password,
+  and the setting covers that password. They stay in Sesame's native code
+  until you ask, and copying happens there too. Login one-time codes, login
+  notes and the text of secure notes you have not locked show without the
+  check because the window has to display them. A one-time code also expires
+  within a minute or so. Document attachments are not covered either, and
+  saving one to a file needs no check. Locked notes are left out of search,
+  and a vault that holds a locked note does not open in a Sesame version that
+  predates the lock.
 - Sesame keeps up to 20 earlier versions of each item for 30 days, and each
-  save of an existing item adds one. Saving an item more than 20 times removes
-  its oldest versions without a master password check, so someone at an
-  unlocked window can clear an item's history that way.
+  save of an existing item adds one. Saving an item more than 20 times can
+  remove its earlier versions without a master password check, so someone at
+  an unlocked window can clear an item's history that way.
 - The import preview counts the rows in a file that match a saved login
   exactly, password included. Someone at an unlocked window who can choose a
   file they wrote can put a guessed password in it and learn from that count
@@ -238,12 +241,13 @@ good-faith report that turns out to be out of scope is not held against you.
 - Saving a login shows whether its password matches another saved login,
   because the window marks reused passwords. Someone at an unlocked window can
   save a login with a guessed password and see whether another login turns
-  reused, without a master password check.
+  reused. Each such save counts as one read, so this is limited by the same
+  count as showing a password.
 - Merging duplicate logins compares any two logins and shows whether their
   passwords, 2FA secrets, backup codes or custom fields differ. Someone at an
   unlocked window can save a login with a guessed value and compare it with
-  another login to learn whether the guess is right, without a master password
-  check.
+  another login to learn whether the guess is right. Each such save counts as
+  one read, so this is limited by the same count as showing a password.
 - Any program running as you can start the browser helper with the
   extension's origin and ask for a fill, because the helper takes that origin
   from whoever starts it and cannot check it. The approval prompt in the

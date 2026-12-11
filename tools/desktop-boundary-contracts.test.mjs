@@ -92,7 +92,7 @@ test('the desktop repository owns a closed standalone command surface', () => {
   assert.match(pkg.scripts['desktop:ci:web'], /desktop:build/)
   assert.match(pkg.scripts['desktop:ci'], /desktop:lint:rust/)
   assert.match(pkg.scripts['desktop:ci'], /desktop:test:rust/)
-  assert.equal(pkg.scripts['desktop:test:rust:release'], 'cargo test --manifest-path src-tauri/Cargo.toml --locked --release -p sesame-app --features test-support --lib -- release presence', 'the master password checks no longer run in a release build')
+  assert.equal(pkg.scripts['desktop:test:rust:release'], 'cargo test --manifest-path src-tauri/Cargo.toml --locked --release -p sesame-app --features test-support --lib -- release presence secret_save erase_gate trash_purge imports_tests', 'the master password checks no longer run in a release build')
   assert.match(pkg.scripts['desktop:ci'], /npm run desktop:test:rust && npm run desktop:test:rust:release && /)
   assert.equal(pkg.scripts['desktop:test:rust:sync'], undefined)
   assert.match(pkg.scripts['desktop:lint:rust'], /cargo fmt --manifest-path src-tauri\/Cargo\.toml --all --check/)

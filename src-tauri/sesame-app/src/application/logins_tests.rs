@@ -120,6 +120,7 @@ fn saving_a_login_on_a_locked_vault_fails_and_writes_nothing() {
 
     let error = save_login_in_state(
         &vault.state,
+        &crate::release::ReleasePresence::default(),
         login_input(
             Some("login-a"),
             "https://northwind.example",
@@ -145,9 +146,13 @@ fn a_rejected_save_leaves_the_vault_file_byte_identical() {
     );
     input.title = "   ".to_string();
 
-    let error = save_login_in_state(&vault.state, input)
-        .err()
-        .expect("invalid title");
+    let error = save_login_in_state(
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+        input,
+    )
+    .err()
+    .expect("invalid title");
 
     assert_eq!(error, "Give this login a name so you can find it again.");
     assert_eq!(bytes(&vault), before);
@@ -161,9 +166,13 @@ fn a_save_is_validated_before_the_vault_is_locked_or_touched() {
     let mut input = login_input(Some("login-a"), "https://northwind.example", "");
     input.totp = Some("!!! not a two factor secret !!!".to_string());
 
-    let error = save_login_in_state(&vault.state, input)
-        .err()
-        .expect("invalid totp");
+    let error = save_login_in_state(
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+        input,
+    )
+    .err()
+    .expect("invalid totp");
 
     assert_eq!(
         error,
@@ -179,6 +188,7 @@ fn a_typed_password_is_committed_to_the_vault_file_and_advances_the_epoch() {
 
     let result = save_login_in_state(
         &vault.state,
+        &crate::release::ReleasePresence::default(),
         login_input(
             Some("login-a"),
             "https://northwind.example",
@@ -208,7 +218,12 @@ fn a_save_that_keeps_the_backup_codes_leaves_them_as_stored() {
     let mut input = login_input(Some("login-a"), "https://northwind.example", "");
     input.keep_backup_codes = true;
 
-    save_login_in_state(&vault.state, input).expect("saved login");
+    save_login_in_state(
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+        input,
+    )
+    .expect("saved login");
 
     assert_eq!(
         vault.stored_login("login-a").backup_codes,
@@ -222,6 +237,7 @@ fn a_save_that_does_not_keep_blank_backup_codes_clears_them() {
 
     save_login_in_state(
         &vault.state,
+        &crate::release::ReleasePresence::default(),
         login_input(Some("login-a"), "https://northwind.example", ""),
     )
     .expect("saved login");
@@ -236,7 +252,12 @@ fn typed_backup_codes_replace_the_stored_ones_even_when_keeping_is_requested() {
     input.keep_backup_codes = true;
     input.backup_codes = vec!["fictional-new-code".to_string()];
 
-    save_login_in_state(&vault.state, input).expect("saved login");
+    save_login_in_state(
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+        input,
+    )
+    .expect("saved login");
 
     assert_eq!(
         vault.stored_login("login-a").backup_codes,
@@ -250,6 +271,7 @@ fn a_blank_password_edit_keeps_the_stored_password() {
 
     save_login_in_state(
         &vault.state,
+        &crate::release::ReleasePresence::default(),
         login_input(Some("login-a"), "https://northwind.example", ""),
     )
     .expect("saved login");
@@ -1170,7 +1192,12 @@ fn a_hidden_value_survives_an_edit_that_did_not_retype_it() {
         &["field:1<-1"],
     );
 
-    save_login_in_state(&vault.state, input).expect("saved login");
+    save_login_in_state(
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+        input,
+    )
+    .expect("saved login");
 
     let stored = vault.stored_login("login-a");
     assert_eq!(stored.custom_fields[0].value, "fictional member 43");
@@ -1189,7 +1216,12 @@ fn a_kept_hidden_value_follows_its_row_when_rows_move() {
         &["field:0<-1"],
     );
 
-    save_login_in_state(&vault.state, input).expect("saved login");
+    save_login_in_state(
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+        input,
+    )
+    .expect("saved login");
 
     let stored = vault.stored_login("login-a");
     assert_eq!(stored.custom_fields[0].value, HIDDEN_VALUE);
@@ -1207,7 +1239,12 @@ fn a_hidden_value_is_cleared_when_it_is_not_kept_or_the_row_becomes_visible() {
         &["field:1<-1"],
     );
 
-    save_login_in_state(&vault.state, input).expect("saved login");
+    save_login_in_state(
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+        input,
+    )
+    .expect("saved login");
 
     let stored = vault.stored_login("login-a");
     assert!(stored
@@ -1221,7 +1258,12 @@ fn removing_a_field_removes_it_from_the_vault() {
     let vault = vault_with_custom_fields();
     let input = edited_fields(vec![field("Member number", VISIBLE_VALUE, "text")], &[]);
 
-    save_login_in_state(&vault.state, input).expect("saved login");
+    save_login_in_state(
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+        input,
+    )
+    .expect("saved login");
 
     let stored = vault.stored_login("login-a");
     assert_eq!(
@@ -1249,12 +1291,17 @@ fn a_login_over_the_field_limit_still_saves_but_cannot_grow() {
     let vault = TestVault::with_login("login-a", "https://northwind.example");
     vault.seed(|payload| payload.entries[0].custom_fields = numbered_fields(stored));
 
-    save_login_in_state(&vault.state, edited_fields(numbered_fields(stored), &[]))
-        .expect("saved unchanged");
+    save_login_in_state(
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+        edited_fields(numbered_fields(stored), &[]),
+    )
+    .expect("saved unchanged");
     assert_eq!(vault.stored_login("login-a").custom_fields.len(), stored);
 
     assert!(save_login_in_state(
         &vault.state,
+        &crate::release::ReleasePresence::default(),
         edited_fields(numbered_fields(stored + 1), &[])
     )
     .is_err());
@@ -1269,7 +1316,12 @@ fn a_new_login_cannot_start_over_the_field_limit() {
         sesame_core::custom_fields::LOGIN_FIELDS.max_fields + 1,
     ));
 
-    assert!(save_login_in_state(&vault.state, input).is_err());
+    assert!(save_login_in_state(
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+        input
+    )
+    .is_err());
     assert_eq!(stored_payload(&vault).entries.len(), 1);
 }
 
@@ -1281,7 +1333,12 @@ fn a_hidden_value_keeps_the_spaces_that_were_typed() {
         &[],
     );
 
-    save_login_in_state(&vault.state, input).expect("saved login");
+    save_login_in_state(
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+        input,
+    )
+    .expect("saved login");
 
     assert_eq!(
         vault.stored_login("login-a").custom_fields[0].value,
@@ -1295,7 +1352,12 @@ fn a_save_without_a_field_list_keeps_the_stored_fields() {
     let mut input = login_input(Some("login-a"), "https://northwind.example", "");
     input.recovery_not_applicable = true;
 
-    save_login_in_state(&vault.state, input).expect("saved login");
+    save_login_in_state(
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+        input,
+    )
+    .expect("saved login");
 
     let stored = vault.stored_login("login-a");
     assert_eq!(
@@ -1315,7 +1377,12 @@ fn a_kept_secret_on_a_new_login_takes_nothing_from_another_login() {
     input.custom_fields = Some(vec![field("Security answer", "", "secret")]);
     input.kept_secrets = Some(vec!["field:0<-1".to_string()]);
 
-    let saved = save_login_in_state(&vault.state, input).expect("saved login");
+    let saved = save_login_in_state(
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+        input,
+    )
+    .expect("saved login");
 
     assert!(vault.stored_login(&saved.id).custom_fields[0]
         .value
@@ -1328,7 +1395,11 @@ fn a_field_without_a_label_is_refused_without_writing() {
     let before = bytes(&vault);
     let input = edited_fields(vec![field(" ", "fictional", "text")], &[]);
 
-    let Err(error) = save_login_in_state(&vault.state, input) else {
+    let Err(error) = save_login_in_state(
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+        input,
+    ) else {
         panic!("a field without a label was saved");
     };
 
@@ -1341,6 +1412,7 @@ fn history_and_trash_previews_never_carry_a_hidden_value() {
     let vault = vault_with_custom_fields();
     save_login_in_state(
         &vault.state,
+        &crate::release::ReleasePresence::default(),
         edited_fields(vec![field("Member number", VISIBLE_VALUE, "text")], &[]),
     )
     .expect("saved login");
@@ -1368,7 +1440,12 @@ fn history_and_trash_previews_never_carry_a_hidden_value() {
 #[test]
 fn restoring_from_history_and_trash_brings_the_fields_back() {
     let vault = vault_with_custom_fields();
-    save_login_in_state(&vault.state, edited_fields(Vec::new(), &[])).expect("saved login");
+    save_login_in_state(
+        &vault.state,
+        &crate::release::ReleasePresence::default(),
+        edited_fields(Vec::new(), &[]),
+    )
+    .expect("saved login");
     assert!(vault.stored_login("login-a").custom_fields.is_empty());
     let history_id = stored_payload(&vault).history[0].id.clone();
 

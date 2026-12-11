@@ -82,7 +82,7 @@ pub fn check_new_master_password(password: &str) -> crate::VaultResult<()> {
 pub fn analyse_password(entry: &VaultEntry, reused: bool) -> PasswordAnalysis {
     let password = entry.password.as_str();
     let common = is_common_password(password);
-    let compromised_pattern = has_compromised_pattern(entry);
+    let compromised_pattern = has_known_pattern(password);
     let mut score = base_score(password);
     if common {
         score = score.min(1);
@@ -116,8 +116,7 @@ pub fn analyse_password(entry: &VaultEntry, reused: bool) -> PasswordAnalysis {
     if compromised_pattern {
         issues.push(PasswordIssue {
             kind: "compromised-pattern",
-            explanation:
-                "This password contains an account detail or a pattern attackers commonly try.",
+            explanation: "This password contains a pattern attackers commonly try.",
         });
     }
     if is_old(entry) {
@@ -219,16 +218,6 @@ fn has_known_pattern(password: &str) -> bool {
     SEQUENCES.iter().any(|sequence| password.contains(sequence)) || has_repeated_run(&password, 4)
 }
 
-fn has_compromised_pattern(entry: &VaultEntry) -> bool {
-    if has_known_pattern(&entry.password) {
-        return true;
-    }
-    let password = entry.password.to_ascii_lowercase();
-    account_tokens(entry)
-        .into_iter()
-        .any(|token| token.len() >= 4 && password.contains(&token))
-}
-
 fn is_repeated_unit(value: &str) -> bool {
     let characters: Vec<char> = value.to_lowercase().chars().collect();
     let length = characters.len();
@@ -255,28 +244,4 @@ fn has_repeated_run(value: &str, minimum: usize) -> bool {
         }
     }
     false
-}
-
-fn account_tokens(entry: &VaultEntry) -> Vec<String> {
-    let mut tokens = Vec::new();
-    tokens.extend(words(&entry.title));
-    let username = entry.username.split('@').next().unwrap_or_default();
-    tokens.extend(words(username));
-    if let Ok(url) = url::Url::parse(&entry.url) {
-        if let Some(host) = url.host_str() {
-            let host = host.trim_start_matches("www.");
-            if let Some(label) = host.split('.').next() {
-                tokens.extend(words(label));
-            }
-        }
-    }
-    tokens
-}
-
-fn words(value: &str) -> Vec<String> {
-    value
-        .split(|character: char| !character.is_alphanumeric())
-        .map(str::to_ascii_lowercase)
-        .filter(|word| word.len() >= 4)
-        .collect()
 }

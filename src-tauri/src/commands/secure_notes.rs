@@ -133,9 +133,13 @@ mod tests {
     fn a_locked_note_is_stored_whole_but_releases_its_body_only_with_presence() {
         let vault = vault();
         let presence = ReleasePresence::default();
-        let id = save_secure_note_in_state(input(None, BODY, true, &[]), &vault.state)
-            .expect("saved")
-            .id;
+        let id = save_secure_note_in_state(
+            input(None, BODY, true, &[]),
+            &vault.state,
+            &crate::release::ReleasePresence::default(),
+        )
+        .expect("saved")
+        .id;
 
         assert_eq!(stored(&vault, &id).content, BODY);
         assert_eq!(
@@ -151,9 +155,13 @@ mod tests {
     fn an_open_note_has_nothing_to_release() {
         let vault = vault();
         let presence = ReleasePresence::default();
-        let id = save_secure_note_in_state(input(None, BODY, false, &[]), &vault.state)
-            .expect("saved")
-            .id;
+        let id = save_secure_note_in_state(
+            input(None, BODY, false, &[]),
+            &vault.state,
+            &crate::release::ReleasePresence::default(),
+        )
+        .expect("saved")
+        .id;
         grant(&vault, &presence);
 
         assert!(read(&vault, &presence, &id).is_err());
@@ -162,12 +170,20 @@ mod tests {
     #[test]
     fn an_edit_that_keeps_the_body_leaves_the_stored_text_unchanged() {
         let vault = vault();
-        let id = save_secure_note_in_state(input(None, BODY, true, &[]), &vault.state)
-            .expect("saved")
-            .id;
+        let id = save_secure_note_in_state(
+            input(None, BODY, true, &[]),
+            &vault.state,
+            &crate::release::ReleasePresence::default(),
+        )
+        .expect("saved")
+        .id;
 
-        save_secure_note_in_state(input(Some(&id), "", true, &["content"]), &vault.state)
-            .expect("kept");
+        save_secure_note_in_state(
+            input(Some(&id), "", true, &["content"]),
+            &vault.state,
+            &crate::release::ReleasePresence::default(),
+        )
+        .expect("kept");
 
         let note = stored(&vault, &id);
         assert_eq!(note.content, BODY);
@@ -178,13 +194,18 @@ mod tests {
     #[test]
     fn an_edit_that_types_a_new_body_replaces_it_and_stays_locked() {
         let vault = vault();
-        let id = save_secure_note_in_state(input(None, BODY, true, &[]), &vault.state)
-            .expect("saved")
-            .id;
+        let id = save_secure_note_in_state(
+            input(None, BODY, true, &[]),
+            &vault.state,
+            &crate::release::ReleasePresence::default(),
+        )
+        .expect("saved")
+        .id;
 
         save_secure_note_in_state(
             input(Some(&id), "fictional-new-body", true, &["content"]),
             &vault.state,
+            &crate::release::ReleasePresence::default(),
         )
         .expect("replaced");
 
@@ -196,12 +217,20 @@ mod tests {
     #[test]
     fn a_save_cannot_turn_the_lock_off() {
         let vault = vault();
-        let id = save_secure_note_in_state(input(None, BODY, true, &[]), &vault.state)
-            .expect("saved")
-            .id;
+        let id = save_secure_note_in_state(
+            input(None, BODY, true, &[]),
+            &vault.state,
+            &crate::release::ReleasePresence::default(),
+        )
+        .expect("saved")
+        .id;
 
-        save_secure_note_in_state(input(Some(&id), "", false, &["content"]), &vault.state)
-            .expect("saved");
+        save_secure_note_in_state(
+            input(Some(&id), "", false, &["content"]),
+            &vault.state,
+            &crate::release::ReleasePresence::default(),
+        )
+        .expect("saved");
 
         let note = stored(&vault, &id);
         assert!(note.locked);
@@ -212,11 +241,20 @@ mod tests {
     fn a_save_can_turn_the_lock_on_and_the_body_is_then_gated() {
         let vault = vault();
         let presence = ReleasePresence::default();
-        let id = save_secure_note_in_state(input(None, BODY, false, &[]), &vault.state)
-            .expect("saved")
-            .id;
+        let id = save_secure_note_in_state(
+            input(None, BODY, false, &[]),
+            &vault.state,
+            &crate::release::ReleasePresence::default(),
+        )
+        .expect("saved")
+        .id;
 
-        save_secure_note_in_state(input(Some(&id), BODY, true, &[]), &vault.state).expect("locked");
+        save_secure_note_in_state(
+            input(Some(&id), BODY, true, &[]),
+            &vault.state,
+            &crate::release::ReleasePresence::default(),
+        )
+        .expect("locked");
 
         assert!(stored(&vault, &id).locked);
         assert_eq!(
@@ -229,9 +267,13 @@ mod tests {
     fn locking_a_note_needs_no_presence_and_unlocking_it_does() {
         let vault = vault();
         let presence = ReleasePresence::default();
-        let id = save_secure_note_in_state(input(None, BODY, false, &[]), &vault.state)
-            .expect("saved")
-            .id;
+        let id = save_secure_note_in_state(
+            input(None, BODY, false, &[]),
+            &vault.state,
+            &crate::release::ReleasePresence::default(),
+        )
+        .expect("saved")
+        .id;
 
         set_secure_note_lock_in_state(&id, true, &vault.state, &presence).expect("locked");
         assert!(stored(&vault, &id).locked);
@@ -253,9 +295,13 @@ mod tests {
     fn a_lock_change_that_changes_nothing_writes_nothing() {
         let vault = vault();
         let presence = ReleasePresence::default();
-        let id = save_secure_note_in_state(input(None, BODY, true, &[]), &vault.state)
-            .expect("saved")
-            .id;
+        let id = save_secure_note_in_state(
+            input(None, BODY, true, &[]),
+            &vault.state,
+            &crate::release::ReleasePresence::default(),
+        )
+        .expect("saved")
+        .id;
         let before = stored(&vault, &id).revision;
 
         set_secure_note_lock_in_state(&id, true, &vault.state, &presence).expect("already locked");
@@ -280,9 +326,13 @@ mod tests {
     fn a_stale_grant_does_not_unlock_a_note() {
         let vault = vault();
         let presence = ReleasePresence::default();
-        let id = save_secure_note_in_state(input(None, BODY, true, &[]), &vault.state)
-            .expect("saved")
-            .id;
+        let id = save_secure_note_in_state(
+            input(None, BODY, true, &[]),
+            &vault.state,
+            &crate::release::ReleasePresence::default(),
+        )
+        .expect("saved")
+        .id;
         grant(&vault, &presence);
         vault.state.advance_session_epoch();
 

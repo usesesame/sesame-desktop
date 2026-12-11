@@ -179,6 +179,7 @@
     stores: appStores,
     feedback: feedbackController,
     modal: modalController,
+    presence: presenceController,
     refreshDiagnostics: settingsController.refreshDiagnosticStatus,
     selectEntry: loginController.selectEntry,
   })
@@ -295,6 +296,7 @@
     stores: appStores,
     feedback: feedbackController,
     modal: modalController,
+    presence: presenceController,
   })
   const identityState = identityController.state
 
@@ -302,6 +304,7 @@
     stores: appStores,
     feedback: feedbackController,
     modal: modalController,
+    presence: presenceController,
   })
   const secureNoteState = secureNoteController.state
 
@@ -309,6 +312,7 @@
     stores: appStores,
     feedback: feedbackController,
     modal: modalController,
+    presence: presenceController,
   })
   const cardState = cardController.state
 
@@ -316,6 +320,7 @@
     stores: appStores,
     feedback: feedbackController,
     modal: modalController,
+    presence: presenceController,
   })
   const wifiNetworkState = wifiNetworkController.state
 
@@ -323,6 +328,7 @@
     stores: appStores,
     feedback: feedbackController,
     modal: modalController,
+    presence: presenceController,
   })
   const sshKeyState = sshKeyController.state
 
@@ -330,6 +336,7 @@
     stores: appStores,
     feedback: feedbackController,
     modal: modalController,
+    presence: presenceController,
   })
   const softwareLicenseState = softwareLicenseController.state
 
@@ -346,6 +353,7 @@
     stores: appStores,
     feedback: feedbackController,
     modal: modalController,
+    presence: presenceController,
   })
   const customRecordState = customRecordController.state
 
@@ -412,10 +420,11 @@
   }
 
   async function clearActivity(done: () => void): Promise<void> {
+    const since = presenceController.session()
     try {
       await clearReleaseRecord()
     } catch (error) {
-      if (presenceController.required(error)) presenceController.ask('clear-activity', () => clearActivity(done))
+      if (presenceController.required(error)) presenceController.ask('clear-activity', () => clearActivity(done), since)
       else feedbackController.setError(error)
       return
     }
@@ -424,11 +433,12 @@
   }
 
   async function setActivityRetention(days: number, done: (status: ReleaseRecordStatus) => void): Promise<void> {
+    const since = presenceController.session()
     try {
       done(await setReleaseRecordRetention(days))
     } catch (error) {
       if (!presenceController.required(error)) throw error
-      presenceController.ask('shorten-activity', () => setActivityRetention(days, done).catch((retryError: unknown) => feedbackController.setError(retryError)))
+      presenceController.ask('shorten-activity', () => setActivityRetention(days, done).catch((retryError: unknown) => feedbackController.setError(retryError)), since)
     }
   }
 
