@@ -4,6 +4,56 @@ Every released version has a section here. The release workflow reads the
 section matching the tag and puts it at the top of the GitHub release, so a
 release cannot be published without saying what changed in it.
 
+## 0.7.1
+
+### Before you update
+
+- Sync on Windows now needs 0.7.0 or later on every device. A Windows device
+  on 0.6.0 stops syncing until you update it. A Linux build does not read
+  this minimum.
+
+### Showing and copying
+
+- After you unlock, Sesame shows, copies, auto-types and copies from quick
+  access without asking for the master password again. After 15 reads in
+  one minute or 40 in 15 minutes it asks before the next one.
+- Security settings has Ask for master password before showing or copying,
+  which brings back the master password check from the last two minutes for
+  those reads. Turning it off asks for the master password.
+- Checking the whole vault for breached passwords counts as one read. A Sync
+  download, restoring a backup or joining a synced vault stops a running
+  check.
+- Saving a new password, 2FA secret, backup code or hidden field counts as
+  one read. Importing a file that holds secrets asks for the master password
+  from the last two minutes.
+- Search no longer matches document numbers.
+
+### Deleting for good
+
+- Emptying the trash, deleting a trashed item for good, merging duplicate
+  logins and removing a document attachment ask for the master password from
+  the last two minutes. So do restoring a Sync recovery copy and keeping one
+  side of a Sync conflict.
+
+### Sync
+
+- Every Sync action checks the vault key against the verified device list,
+  so a server cannot get a device that still holds an older key to upload,
+  approve a device or apply a download.
+- When two devices have different histories, Sync stays paused, also after
+  a restart, until you choose Check again and enter the master password.
+- After the vault key changes, nothing uploads under the new key until you
+  have saved the new recovery kit, and closing the kit asks you to confirm.
+- Rare checks, recovery copies, changing the vault key and turning Sync off
+  are under Troubleshooting and recovery.
+
+### Everyday use
+
+- An imported login that matches a saved one except for custom fields, extra
+  website addresses or email is imported instead of skipped as a duplicate.
+- Settings, onboarding and Sync use shorter text.
+- Sesame matches sites with a newer public suffix list.
+
 ## 0.7.0
 
 ### Before you update
