@@ -113,6 +113,16 @@
         "expires": "2027-02-28"
       },
       {
+        "package": "pango1.0",
+        "ids": [
+          "UBUNTU-CVE-2026-147322",
+          "UBUNTU-CVE-2026-147323"
+        ],
+        "reason": "Pango lays out the text of GTK's own windows: the tray menu, a startup error dialog and the file chooser. Both advisories need Pango attributes or markup chosen by an attacker, such as attribute byte ranges, letter spacing or font features. Sesame builds no Pango markup or attributes from outside text, its tray labels are fixed strings, and its webview loads only its bundled pages under a content security policy of default-src 'self'. Ubuntu has published no fix for 24.04 and rates the advisories below high.",
+        "reviewed": "2026-12-11",
+        "expires": "2027-03-11"
+      },
+      {
         "package": "pixman",
         "reason": "Pixman composites what Cairo draws for GTK and the webview. Sesame's webview loads only its bundled pages under a content security policy of default-src 'self', so no remote page, script or stylesheet reaches it. The only outside image is a website icon, which Sesame decodes in Rust and hands to the webview as its own PNG of at most 256 pixels. Ubuntu has published no fix for 24.04 and rates the advisory below high.",
         "reviewed": "2026-11-17",
