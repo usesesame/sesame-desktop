@@ -131,7 +131,8 @@ good-faith report that turns out to be out of scope is not held against you.
   IP address and the time of each check. The switch "Check for updates
   automatically" in Settings, About Sesame stops these checks.
 - A desktop linked to a Sesame account asks the hosted service for the
-  account email and the Sync plan when it starts and each time Settings opens.
+  account username, the account email and the Sync plan when it starts and
+  each time Settings opens.
   The request carries the desktop link token and nothing from the vault. A
   desktop linked to your own server does not make it.
 - Sync is off until a person turns it on in Settings. The screen says that no

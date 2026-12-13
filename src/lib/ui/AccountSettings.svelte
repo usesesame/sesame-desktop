@@ -24,7 +24,7 @@
     <section class="settings-group" aria-labelledby="settings-group-account-sesame">
       <h3 id="settings-group-account-sesame">Sesame account</h3>
       <div class="settings-list">
-        <AccountConnectionSetting email={serviceAccount?.email ?? null} connection={serviceConnection} working={serviceWorking} available={serviceConnectionAvailable} onConnect={onLinkService} onDisconnect={onDisconnectService} onRefresh={onRefreshService} />
+        <AccountConnectionSetting accountName={serviceAccount?.username ?? serviceAccount?.email ?? null} connection={serviceConnection} working={serviceWorking} available={serviceConnectionAvailable} onConnect={onLinkService} onDisconnect={onDisconnectService} onRefresh={onRefreshService} />
       </div>
     </section>
   {/if}

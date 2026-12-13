@@ -363,6 +363,22 @@ test('a linked account shows its email and its plan', () => {
   expect(screen.getByRole('button', { name: 'Manage plan' })).toBeTruthy()
 })
 
+test('a linked username account shows its username in place of its email', () => {
+  platformCapabilities.set(linux({ accountLinking: true }))
+  renderSettings({ tab: 'account', serviceConnection: hosted, serviceAccount: { username: 'alex', email: 'alex@example.test', plan: { state: 'none' } } })
+
+  expect(screen.getByText('alex')).toBeTruthy()
+  expect(screen.queryByText('alex@example.test')).toBeNull()
+})
+
+test('a linked username account with no email still shows its username', () => {
+  platformCapabilities.set(linux({ accountLinking: true }))
+  renderSettings({ tab: 'account', serviceConnection: hosted, serviceAccount: { username: 'alex', plan: { state: 'none' } } })
+
+  expect(screen.getByText('alex')).toBeTruthy()
+  expect(screen.queryByText('Linked')).toBeNull()
+})
+
 test('a failed payment shows the chip and one primary action that opens the payment page', async () => {
   platformCapabilities.set(linux({ accountLinking: true }))
   const props = renderSettings({ tab: 'account', serviceConnection: hosted, serviceAccount: { email: 'alex@example.test', plan: { state: 'payment_due', interval: 'monthly', graceEndsAt: Math.floor(Date.now() / 1000) + 86_400 } } })
