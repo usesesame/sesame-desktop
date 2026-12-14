@@ -6,6 +6,81 @@ use super::{
 
 pub const HOST_FILE_NAME: &str = "sesame-browser-host";
 
+fn installed_browser(path: &std::path::Path) -> Option<super::Browser> {
+    use super::Browser;
+    match path.to_str()? {
+        "/opt/google/chrome/chrome"
+        | "/usr/lib/chromium/chromium"
+        | "/usr/lib/chromium/chrome"
+        | "/usr/lib64/chromium-browser/chromium-browser"
+        | "/usr/lib/chromium-browser/chromium-browser"
+        | "/opt/microsoft/msedge/msedge"
+        | "/opt/brave.com/brave/brave"
+        | "/opt/vivaldi/vivaldi-bin"
+        | "/opt/helium-browser-bin/helium"
+        | "/opt/helium/helium" => Some(Browser::Chromium),
+        "/usr/lib/firefox/firefox"
+        | "/usr/lib/firefox/firefox-bin"
+        | "/usr/lib64/firefox/firefox"
+        | "/usr/lib64/firefox/firefox-bin"
+        | "/usr/lib/firefox-esr/firefox-esr"
+        | "/opt/firefox/firefox"
+        | "/opt/firefox/firefox-bin" => Some(Browser::Firefox),
+        _ => None,
+    }
+}
+
+pub(super) fn launching_browser() -> Option<super::Browser> {
+    use std::fs;
+    use std::os::unix::fs::MetadataExt;
+    let parent = unsafe { libc::getppid() };
+    if parent <= 1 {
+        return None;
+    }
+    let exe = format!("/proc/{parent}/exe");
+    let path = fs::read_link(&exe).ok()?;
+    let identity = fs::metadata(&exe).ok()?;
+    let browser =
+        installed_browser(&path).filter(|_| identity.uid() == 0 && identity.mode() & 0o022 == 0);
+    #[cfg(all(feature = "wdio", debug_assertions))]
+    let browser = if option_env!("SESAME_BROWSER_TEST_EXECUTABLE")
+        .is_some_and(|p| path == std::path::Path::new(p))
+    {
+        Some(super::Browser::Chromium)
+    } else {
+        browser
+    };
+    let browser = browser?;
+    let input = fs::read_link("/proc/self/fd/0").ok()?;
+    let output = fs::read_link("/proc/self/fd/1").ok()?;
+    if input == output
+        || ![&input, &output]
+            .iter()
+            .all(|fd| fd.as_os_str().as_encoded_bytes().starts_with(b"pipe:["))
+    {
+        return None;
+    }
+    let mut reads = false;
+    let mut writes = false;
+    for entry in fs::read_dir(format!("/proc/{parent}/fd")).ok()?.flatten() {
+        let Ok(pipe) = fs::read_link(entry.path()) else {
+            continue;
+        };
+        reads |= pipe == output;
+        writes |= pipe == input;
+        if reads && writes {
+            break;
+        }
+    }
+    let current = fs::metadata(&exe).ok()?;
+    (reads
+        && writes
+        && unsafe { libc::getppid() } == parent
+        && current.dev() == identity.dev()
+        && current.ino() == identity.ino())
+    .then_some(browser)
+}
+
 pub fn is_supported() -> bool {
     true
 }
@@ -106,6 +181,16 @@ mod tests {
     use std::fs;
 
     use super::super::{manifest_matches, write_plan_manifests};
+
+    #[test]
+    fn a_browser_filename_outside_an_installation_is_not_a_browser() {
+        assert!(installed_browser(std::path::Path::new("/tmp/chrome")).is_none());
+        assert!(installed_browser(std::path::Path::new("/tmp/usr/lib/firefox/firefox")).is_none());
+        assert!(matches!(
+            installed_browser(std::path::Path::new("/opt/google/chrome/chrome")),
+            Some(super::super::Browser::Chromium)
+        ));
+    }
 
     fn scratch_plan(name: &str, host_file: &str) -> RegistrationPlan {
         let root =

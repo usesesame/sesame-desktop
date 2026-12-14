@@ -166,30 +166,16 @@ async function waitForBrokerSocket(environment) {
   throw new Error('The desktop broker did not create its socket within 60 seconds.')
 }
 
-async function probeDesktop(environment) {
-  const host = spawn(hostExe, [pinnedOrigin], { stdio: ['pipe', 'pipe', 'pipe'], env: environment })
-  let stderr = ''
-  let timer
-  host.stderr.on('data', (chunk) => { stderr += chunk.toString() })
-  try {
-    return await new Promise((settle, fail) => {
-      let buffer = Buffer.alloc(0)
-      timer = setTimeout(() => fail(new Error(`native host did not respond over the pipe in time (stderr: ${stderr || '(none)'})`)), 10_000)
-      host.once('error', fail)
-      host.stdout.on('data', (chunk) => {
-        buffer = Buffer.concat([buffer, chunk])
-        if (buffer.length < 4) return
-        const size = buffer.readUInt32LE(0)
-        if (buffer.length < 4 + size) return
-        settle(JSON.parse(buffer.subarray(4, 4 + size).toString('utf8')))
-      })
-      host.once('exit', (code) => fail(new Error(`native host exited (code ${code}) before responding`)))
-      host.stdin.write(frame({ version: 6, type: 'capabilities', requestId: 'pipe-check-1' }))
+function refuseDirectLaunch(environment) {
+  for (const args of [[pinnedOrigin], [`${pinnedOrigin}/`], ['host.json', firefoxExtensionId]]) {
+    const result = spawnSync(hostExe, args, {
+      env: environment,
+      input: frame({ version: 6, type: 'capabilities', requestId: 'pipe-check-1' }),
+      timeout: 10_000,
     })
-  } finally {
-    clearTimeout(timer)
-    host.stdin.end()
-    if (host.exitCode === null && !host.killed) host.kill()
+    if (result.error || result.status !== 0 || result.stdout.length !== 0) {
+      throw new Error('The host must reject a direct launch without returning any native messages.')
+    }
   }
 }
 
@@ -205,28 +191,14 @@ async function main() {
   const environment = scratchEnvironment(testRoot)
   if (process.platform === 'linux') verifyRegistrationLifecycle(environment)
   const desktop = spawn(desktopExe, [], { env: environment, stdio: ['ignore', 'ignore', 'pipe'] })
-  let desktopErrors = ''
-  desktop.stderr.on('data', (chunk) => { desktopErrors += chunk.toString() })
-
+  desktop.stderr.resume()
   try {
     if (process.platform === 'linux') await waitForBrokerSocket(environment)
-    let response
-    for (let attempt = 0; attempt < 12; attempt += 1) {
-      response = await probeDesktop(environment)
-      if (response.type === 'capabilities' && response.desktopAvailable === true) break
-      await delay(500)
-    }
-
-    if (response?.type !== 'capabilities' || response.desktopAvailable !== true) {
-      const hint = process.platform === 'linux' && desktop.exitCode !== null
-        ? ' Another Sesame instance may hold the session bus name; run under dbus-run-session.'
-        : ''
-      throw new Error(`unexpected response from the desktop broker: ${JSON.stringify(response)}${hint} (desktop stderr: ${desktopErrors || '(none)'})`)
-    }
+    refuseDirectLaunch(environment)
     if (process.platform === 'linux' && !existsSync(manifestPaths(environment).chromium[0])) {
       throw new Error('The desktop did not restore its browser registration at startup.')
     }
-    console.log('The browser native host completed an authenticated exchange with the live desktop broker:', response)
+    console.log('The registered host refused direct Chromium and Firefox requests while the desktop was running.')
   } finally {
     try { process.kill(desktop.pid) } catch { void 0 }
     await waitForExit(desktop, 5_000)

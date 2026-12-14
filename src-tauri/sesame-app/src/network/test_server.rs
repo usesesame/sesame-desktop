@@ -284,6 +284,25 @@ impl FakeSesame {
         })
     }
 
+    pub fn challenged_payload(&self, request: &Recorded) -> serde_json::Value {
+        let mut payload = self.capability_payload();
+        if let Some(challenge) = request.headers.get("sesame-desktop-challenge") {
+            let now = time::OffsetDateTime::now_utc();
+            let format = time::format_description::well_known::Rfc3339;
+            payload["purpose"] = "sesame-desktop-v1".into();
+            payload["desktopChallenge"] = challenge.clone().into();
+            payload["origin"] = format!("http://{}", request.headers["host"]).into();
+            payload["issuedAt"] = now.format(&format).unwrap().into();
+            if self.capability_expires_at == "2099-01-01T00:00:00Z" {
+                payload["expiresAt"] = (now + time::Duration::minutes(1))
+                    .format(&format)
+                    .unwrap()
+                    .into();
+            }
+        }
+        payload
+    }
+
     pub fn capabilities(&self) -> serde_json::Value {
         self.signed(&self.capability_payload())
     }
@@ -313,7 +332,9 @@ impl FakeSesame {
         let fake = self;
         match (request.method.as_str(), request.path.as_str()) {
             ("GET", "/v1/instance") => Reply::json(200, &fake.instance()),
-            ("GET", "/v1/capabilities") => Reply::json(200, &fake.capabilities()),
+            ("GET", "/v1/capabilities") => {
+                Reply::json(200, &fake.signed(&fake.challenged_payload(request)))
+            }
             ("DELETE", "/v1/desktop/connection") => Reply::bytes(204, Vec::new()),
             ("POST", "/v1/desktop/link") => Reply::json(
                 201,

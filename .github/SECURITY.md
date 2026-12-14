@@ -249,18 +249,18 @@ good-faith report that turns out to be out of scope is not held against you.
   unlocked window can save a login with a guessed value and compare it with
   another login to learn whether the guess is right. Each such save counts as
   one read, so this is limited by the same count as showing a password.
-- Any program running as you can start the browser helper with the
-  extension's origin and ask for a fill, because the helper takes that origin
-  from whoever starts it and cannot check it. The approval prompt in the
-  Sesame window shows the requesting site and is the only check before a fill,
-  and it needs the vault to be unlocked. Malware that controls your browser
-  profile can do the same. Under browser protocol v9, a capabilities probe
+- The browser helper checks the extension ID and the browser that owns
+  its input and output pipes. Linux requires a recognized system browser
+  as its parent. Windows checks the pipe server against browser installations
+  in Program Files. Other install locations may prevent filling. Malware that
+  controls the browser profile can still request a fill. Check the site in
+  the Sesame window before approving. Under browser protocol v9, a capabilities probe
   answers immediately while Sesame is running with whether the vault is locked.
   When the vault is locked and no other unlock wait is active, an eligible vault
   action brings Sesame forward and waits up to 60 seconds for unlock, returning
   `locked` if the wait times out.
 - Any program running as you can run the `sesame` command and ask for an
-  item, the same way it can start the browser helper. The approval in the
+  item. The approval in the
   Sesame window is the check, and a hidden value also needs the master
   password check described above. When a terminal asks for a hidden value
   while the vault is locked, the window asks for the master password again
@@ -305,11 +305,12 @@ good-faith report that turns out to be out of scope is not held against you.
   A person or program without administrator rights that runs it gets a
   refusal and no change. Anyone with administrator rights can already change
   the system Path.
-- On Linux the `sesame` command only checks that the program answering on its
-  socket runs as you. A program of yours that answers in Sesame's place, for
-  example in a shell where it changed `XDG_RUNTIME_DIR`, learns which command,
-  item and field you typed and can print values it made up, but it never gets
-  a real value from your vault that way.
+- On Linux the command and browser helper check the desktop executable
+  before sending a request. Release builds hide the running desktop from
+  inspection, so Sesame starts a child before it opens any vault. The child
+  keeps the same executable and closes its file descriptors. Both clients
+  check the child's parent and executable against the process answering on
+  the socket. If Linux hides this information the connection fails.
 - Anything the `sesame` command prints in a terminal can be read by other
   programs running as you, through the terminal's scrollback or a pipe. Use
   `--copy` to keep a value off the screen, and the clipboard is cleared after
@@ -324,11 +325,10 @@ good-faith report that turns out to be out of scope is not held against you.
 - The Activity list is an encrypted file beside the vault. A program running
   as you can change or delete it, so the list shows what Sesame recorded and
   is not proof that nothing else happened.
-- On Linux the browser helper trusts whichever program of yours owns its
-  private socket, because Sesame hides its own executable from other
-  programs. A program running as you that starts before Sesame could receive
-  what the helper relays, such as a login you ask Sesame to save. The app
-  still checks the helper's executable before it answers.
+- Before sending a pairing code or opening a saved connection to a custom
+  server, Sesame checks a fresh challenge signed by the server key. Update
+  the server first. A recorded reply cannot answer a new challenge. A proxy
+  that terminates TLS and forwards live requests can still read the token.
 - Changing the master password or getting a new recovery kit cannot reach
   copies made before the change: exported backups, readable exports,
   operating system backups, cloud-synced folders, and data left on an SSD. A

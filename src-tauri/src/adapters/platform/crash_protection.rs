@@ -47,7 +47,33 @@ fn debugger_attached() -> std::io::Error {
 
 #[cfg(all(target_os = "linux", not(debug_assertions)))]
 pub fn harden_process() -> std::io::Result<()> {
+    start_executable_witness()?;
     harden_linux_process()
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) static EXECUTABLE_WITNESS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+
+#[cfg(all(target_os = "linux", any(not(debug_assertions), test)))]
+pub(crate) fn start_executable_witness() -> std::io::Result<()> {
+    let parent = std::process::id();
+    match unsafe { libc::fork() } {
+        -1 => Err(std::io::Error::last_os_error()),
+        0 => unsafe {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0
+                || libc::getppid() as u32 != parent
+                || libc::syscall(libc::SYS_close_range, 0u32, u32::MAX, 0u32) != 0
+            {
+                libc::_exit(1);
+            }
+            loop {
+                libc::pause();
+            }
+        },
+        pid => EXECUTABLE_WITNESS
+            .set(pid as u32)
+            .map_err(|_| std::io::Error::other("duplicate executable witness")),
+    }
 }
 
 #[cfg(all(target_os = "linux", debug_assertions))]

@@ -2,7 +2,7 @@ use reqwest::{header::DATE, Client};
 
 use super::account_service::read_limited;
 use super::capabilities::{
-    fetch_signed_document, require_instance, require_linking_enabled, CapabilityError,
+    fetch_live_document, require_instance, require_linking_enabled, CapabilityError,
 };
 use super::server_address::ServerAddress;
 use crate::vault::types::CustomServerPin;
@@ -92,11 +92,11 @@ pub async fn inspect_server(
     if link_fingerprint.is_some_and(|expected| expected != info.fingerprint) {
         return Err(ServerFailure::LinkMismatch);
     }
-    let document = fetch_signed_document(
+    let document = fetch_live_document(
         client,
         address.as_str(),
         info.key(),
-        Some(&info.capability_key_id),
+        &info.capability_key_id,
     )
     .await
     .map_err(|error| match error {
@@ -121,22 +121,51 @@ pub async fn verify_pinned_server(
     pin: &CustomServerPin,
     build_version: &str,
 ) -> Result<Option<u64>, ServerFailure> {
+    verified_pinned_document(client, address, pin, build_version)
+        .await
+        .map(|(_, date)| date)
+}
+
+pub(crate) async fn verified_pinned_document(
+    client: &Client,
+    address: &ServerAddress,
+    pin: &CustomServerPin,
+    build_version: &str,
+) -> Result<(super::capabilities::Document, Option<u64>), ServerFailure> {
     let key = pin_key(pin).ok_or_else(invalid)?;
     let (info, date) = fetch_instance(client, address, build_version).await?;
     check_pinned_instance(&info, pin)?;
-    let document =
-        fetch_signed_document(client, address.as_str(), &key, Some(&pin.capability_key_id))
-            .await
-            .map_err(|error| match error {
-                CapabilityError::Untrusted => ServerFailure::KeyChanged,
-                CapabilityError::ClockDifference => {
-                    ServerFailure::ClockDifference(String::from(CapabilityError::ClockDifference))
-                }
-                other => capability_failure(other),
-            })?;
+    let document = challenge_pinned_key(client, address.as_str(), pin, &key).await?;
+    Ok((document, date))
+}
+
+pub async fn refresh_server_proof(
+    client: &Client,
+    base_url: &str,
+    pin: &CustomServerPin,
+) -> Result<super::capabilities::Document, ServerFailure> {
+    let key = pin_key(pin).ok_or_else(invalid)?;
+    challenge_pinned_key(client, base_url, pin, &key).await
+}
+
+async fn challenge_pinned_key(
+    client: &Client,
+    base_url: &str,
+    pin: &CustomServerPin,
+    key: &ed25519_dalek::VerifyingKey,
+) -> Result<super::capabilities::Document, ServerFailure> {
+    let document = fetch_live_document(client, base_url, key, &pin.capability_key_id)
+        .await
+        .map_err(|error| match error {
+            CapabilityError::Untrusted => ServerFailure::KeyChanged,
+            CapabilityError::ClockDifference => {
+                ServerFailure::ClockDifference(String::from(CapabilityError::ClockDifference))
+            }
+            other => capability_failure(other),
+        })?;
     require_instance(&document, &pin.instance_id)
         .map_err(|error| ServerFailure::Invalid(String::from(error)))?;
-    Ok(date)
+    Ok(document)
 }
 
 pub async fn pinned_server_time(
@@ -470,15 +499,10 @@ mod tests {
     #[test]
     fn a_server_that_replays_another_servers_documents_is_refused() {
         let victim = FakeSesame::new(1);
-        let instance = victim.instance();
-        let capabilities = victim.capabilities();
         let mut impostor = FakeSesame::new(2);
         impostor.key_id = victim.key_id.clone();
         let impostor_capabilities = impostor.capabilities();
-        let honest = TestServer::start(move |request| match request.path.as_str() {
-            "/v1/instance" => Reply::json(200, &instance),
-            _ => Reply::json(200, &capabilities),
-        });
+        let honest = TestServer::start(victim.handler());
         assert!(inspect(&honest, None).is_ok());
         let instance = victim.instance();
         let replaying = TestServer::start(move |request| match request.path.as_str() {
@@ -638,6 +662,56 @@ mod tests {
                 "/sesame/v1/capabilities".to_string()
             ]
         );
+    }
+
+    #[test]
+    fn a_fresh_proof_cannot_be_usefully_replayed_on_the_same_origin() {
+        let fake = FakeSesame::new(1);
+        let pin = parse(&fake).unwrap().pin();
+        let first = std::sync::OnceLock::new();
+        let inner = fake.handler();
+        let server = TestServer::start(move |request| match request.path.as_str() {
+            "/v1/capabilities" => first.get_or_init(|| inner(request)).clone(),
+            _ => inner(request),
+        });
+        std::thread::scope(|scope| {
+            let a = scope.spawn(|| verify_pin(&server, &pin));
+            let b = scope.spawn(|| verify_pin(&server, &pin));
+            assert_ne!(a.join().unwrap().is_ok(), b.join().unwrap().is_ok());
+        });
+        let challenges: Vec<_> = server
+            .requests()
+            .into_iter()
+            .filter_map(|r| r.headers.get("sesame-desktop-challenge").cloned())
+            .collect();
+        assert_eq!(challenges.len(), 2);
+        assert_ne!(challenges[0], challenges[1]);
+        assert_eq!(URL_SAFE_NO_PAD.decode(&challenges[0]).unwrap().len(), 32);
+    }
+
+    #[test]
+    fn the_signed_proof_requires_the_expected_context_and_short_lifetime() {
+        for (field, value) in [
+            ("origin", "https://other.example.test"),
+            ("purpose", "other-purpose"),
+            ("desktopChallenge", "different"),
+            ("instanceId", "another"),
+            ("issuedAt", "2020-01-01T00:00:00Z"),
+            ("expiresAt", "2099-01-01T00:00:00Z"),
+        ] {
+            let fake = FakeSesame::new(1);
+            let pin = parse(&fake).unwrap().pin();
+            let inner = fake.handler();
+            let server = TestServer::start(move |request| {
+                if request.path != "/v1/capabilities" {
+                    return inner(request);
+                }
+                let mut payload = fake.challenged_payload(request);
+                payload[field] = value.into();
+                Reply::json(200, &fake.signed(&payload))
+            });
+            assert!(verify_pin(&server, &pin).is_err(), "{field}");
+        }
     }
 
     #[test]

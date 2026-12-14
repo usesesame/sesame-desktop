@@ -460,6 +460,15 @@ pub async fn get_service_connection_status(app: AppHandle) -> VaultResult<Servic
         let _ = remove_service_connection(&app);
         return Ok(status_for(None, ended, false, true, None, false, false));
     }
+    if let ServiceTarget::Custom { pin, .. } = &target {
+        if super::server_trust::refresh_server_proof(&client, base_url, pin)
+            .await
+            .is_err()
+        {
+            token.zeroize();
+            return Ok(held("needsAttention", false));
+        }
+    }
     let result = client
         .get(format!("{base_url}/v1/desktop/status"))
         .header("Authorization", format!("Sesame {token}"))
@@ -1054,6 +1063,21 @@ mod tests {
             .into_iter()
             .filter(|request| request.method == "DELETE")
             .collect()
+    }
+
+    #[test]
+    fn replayed_capabilities_get_neither_a_pairing_code_nor_a_revocation_token() {
+        let fake = FakeSesame::new(1);
+        let captured = fake.capabilities();
+        let inner = fake.handler();
+        let server = TestServer::start(move |request| match request.path.as_str() {
+            "/v1/capabilities" => Reply::json(200, &captured),
+            _ => inner(request),
+        });
+        assert!(pair(&server, &input(&server, ""), CODE, &fake.fingerprint()).is_err());
+        assert!(!revoke(&target_for(&server, &fake)));
+        assert!(link_posts(&server).is_empty());
+        assert!(deletes(&server).is_empty());
     }
 
     #[test]

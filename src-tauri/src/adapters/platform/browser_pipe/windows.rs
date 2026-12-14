@@ -658,6 +658,51 @@ pub(super) fn verified_peer(
     })
 }
 
+pub(crate) fn launching_browser() -> Option<crate::browser_host::Browser> {
+    use crate::browser_host::Browser;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::SystemInformation::GetWindowsDirectoryW;
+
+    let server = |pipe| {
+        let mut pid = 0;
+        (unsafe { GetNamedPipeServerProcessId(pipe, &mut pid) } != 0 && pid != 0).then_some(pid)
+    };
+    let pid = server(io::stdin().as_raw_handle())?;
+    if server(io::stdout().as_raw_handle())? != pid {
+        return None;
+    }
+
+    let mut buffer = [0u16; 260];
+    let len = unsafe { GetWindowsDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    if len == 0 || len >= buffer.len() {
+        return None;
+    }
+    let windows = PathBuf::from(OsString::from_wide(&buffer[..len]));
+    let root = windows.parent()?;
+    for directory in ["Program Files", "Program Files (x86)"] {
+        for (relative, browser) in [
+            (r"Google\Chrome\Application\chrome.exe", Browser::Chromium),
+            (r"Chromium\Application\chrome.exe", Browser::Chromium),
+            (r"Microsoft\Edge\Application\msedge.exe", Browser::Chromium),
+            (
+                r"BraveSoftware\Brave-Browser\Application\brave.exe",
+                Browser::Chromium,
+            ),
+            (r"Vivaldi\Application\vivaldi.exe", Browser::Chromium),
+            (r"Mozilla Firefox\firefox.exe", Browser::Firefox),
+        ] {
+            let Ok(path) = fs::canonicalize(root.join(directory).join(relative)) else {
+                continue;
+            };
+            if let Ok(process) = verified_process(&BROWSER, pid, &path) {
+                return (unsafe { WaitForSingleObject(process.raw(), 0) } == WAIT_TIMEOUT)
+                    .then_some(browser);
+            }
+        }
+    }
+    None
+}
+
 fn verified_server(
     channel: &Channel,
     pipe: HANDLE,
