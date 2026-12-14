@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
+import { parseCargoLock } from './dependency-admission.mjs'
 import { PACKAGE_RUN_SCHEMA, disabledWebviewFeatures, judgeWebviewFeatures, requiredPackageSteps, validateLinuxPackageEvidence } from './linux-installed-package-gate.mjs'
 import { APPIMAGE_RUN_SCHEMA, RPM_RUN_SCHEMA, SHIPPED_RUN_SCHEMA, apprunHooksForceX11, evidenceFilenameByFormat, formatForPackage, judgeTerminalHelp, judgeTerminalNotRunning, requiredAppImageSteps, requiredRpmSteps, requiredShippedSteps, runTerminalVerb, shippedPackageRuntimeRootBase, shippedPackageWorkRootBase, terminalVerbEnvironment, validateLinuxAppImageShippedEvidence, validateLinuxRpmShippedEvidence, validateLinuxShippedEvidence } from './linux-shipped-package-gate.mjs'
 import { digest, fetchTool, installPinnedTool, pinnedBundleTools, verifiedCliVersion } from './prepare-linux-bundle-tools.mjs'
@@ -374,6 +375,24 @@ test('every tool the Tauri bundler can fetch is pinned by version and hash', asy
   assert.match(linuxdeploy.url, /\/releases\/download\/linuxdeploy-[0-9a-f]{7}\//, 'linuxdeploy is not pinned to a commit release')
   const lock = JSON.parse(await readFile(path.join(repository, 'package-lock.json'), 'utf8'))
   assert.equal(lock.packages['node_modules/@tauri-apps/cli'].version, verifiedCliVersion, 'the pinned Linux bundling tools target a different Tauri CLI; re-verify every bundler tool name and hash')
+})
+
+test('Tauri declarations and resolved packages stay on the reviewed minor', async () => {
+  const reviewedVersion = /^2\.13\.\d+$/
+  const manifest = JSON.parse(await readFile(path.join(repository, 'package.json'), 'utf8'))
+  const { packages } = JSON.parse(await readFile(path.join(repository, 'package-lock.json'), 'utf8'))
+  for (const [section, name] of [['dependencies', '@tauri-apps/api'], ['devDependencies', '@tauri-apps/cli']]) {
+    const declared = manifest[section][name]
+    assert.match(declared.replace(/^\^/, ''), reviewedVersion, `package.json declares an unreviewed ${name} version`)
+    assert.equal(packages[''][section][name], declared, `the lockfile declaration for ${name} differs from package.json`)
+    assert.match(packages[`node_modules/${name}`].version, reviewedVersion, `the lockfile resolves an unreviewed ${name} version`)
+  }
+  const crates = parseCargoLock(await readFile(path.join(repository, 'src-tauri', 'Cargo.lock'), 'utf8'))
+  for (const name of ['tauri', 'tauri-runtime']) {
+    const versions = crates.filter((crate) => crate.name === name)
+    assert.ok(versions.length, `Cargo.lock is missing ${name}`)
+    for (const crate of versions) assert.match(crate.version, reviewedVersion, `Cargo.lock resolves an unreviewed ${name} version`)
+  }
 })
 
 test('the verified tools occupy the cache paths read by the Linux bundler', async () => {
