@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -412,6 +412,12 @@ test('a download that does not match its pinned hash is refused before it is wri
     await assert.rejects(installPinnedTool(tool, toolsDir), /does not match its pinned SHA-256/)
     assert.equal(await readFile(path.join(toolsDir, tool.directory, tool.name)).catch(() => null), null, 'the rejected tool was written')
     assert.equal(await readFile(path.join(toolsDir, tool.directory, `${tool.name}.download`)).catch(() => null), null, 'the rejected tool was staged for rename')
+    const target = path.join(toolsDir, tool.directory, tool.name)
+    await mkdir(path.dirname(target), { recursive: true })
+    await writeFile(target, 'previous tool')
+    await assert.rejects(installPinnedTool(tool, toolsDir), /does not match its pinned SHA-256/)
+    assert.equal(await readFile(target, 'utf8'), 'previous tool')
+    await assert.rejects(readFile(`${target}.download`), { code: 'ENOENT' })
   } finally {
     globalThis.fetch = originalFetch
     await rm(toolsDir, { recursive: true, force: true })
