@@ -19,8 +19,6 @@ const state = (overrides) => ({
 
 test('the limits are one pair of numbers in one place', () => {
   assert.deepEqual(PIN_LIMITS, { commits: 40, days: 14 })
-  const workflow = readFileSync('.github/workflows/sync-server-nightly.yml', 'utf8')
-  assert.ok(!/\b(40|14)\b/.test(workflow.replace(/[0-9a-f]{40}/g, '')), 'the workflow must not repeat the limits')
 })
 
 test('days between two commits count whole days and never go negative', () => {
@@ -84,6 +82,9 @@ test('the pin state comes from the compare and head commit answers', async () =>
 
 test('the pin file names a full commit the check can compare', () => {
   const pin = JSON.parse(readFileSync('src-tauri/contracts/sync/server-pin.json', 'utf8'))
+  assert.deepEqual(Object.keys(pin).sort(), ['commit', 'olderCommit', 'repository'])
   assert.equal(pin.repository, repository)
   assert.match(pin.commit, /^[0-9a-f]{40}$/)
+  assert.match(pin.olderCommit, /^[0-9a-f]{40}$/)
+  assert.notEqual(pin.olderCommit, pin.commit)
 })

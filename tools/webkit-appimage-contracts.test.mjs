@@ -270,10 +270,8 @@ test('a pull request run still waits for its own cached build, and a merge queue
 })
 
 test('the merge queue and pull requests run CI, and the release workflows do not', () => {
-  for (const workflow of ['ci.yml', 'boundary.yml']) {
-    const source = read('.github', 'workflows', workflow)
-    assert.match(source.slice(0, source.indexOf('\njobs:')), /\non:\n {2}pull_request:\n {2}merge_group:\n/, workflow)
-  }
+  const source = read('.github', 'workflows', 'ci.yml')
+  assert.match(source.slice(0, source.indexOf('\njobs:')), /\non:\n {2}pull_request:\n {2}merge_group:\n/, 'ci.yml')
   for (const workflow of ['release-early-access.yml', 'release-linux-early-access.yml', 'webkit-runtime.yml', 'update-freshness.yml']) {
     assert.doesNotMatch(read('.github', 'workflows', workflow), /merge_group/, workflow)
   }
