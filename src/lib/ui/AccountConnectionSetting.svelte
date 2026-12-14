@@ -10,7 +10,7 @@
   export let onConnect: (code: string) => void
   export let onDisconnect: () => void
   export let onRefresh: () => void
-  export let email: string | null = null
+  export let accountName: string | null = null
   export let unlinkedTitle = 'Not linked'
 
   let desktopCode = ''
@@ -21,7 +21,7 @@
     onConnect(code)
   }
 
-  $: accountLine = connection.connected ? (email ? vaultText(email) : 'Linked') : unlinkedTitle
+  $: accountLine = connection.connected ? (accountName ? vaultText(accountName) : 'Linked') : unlinkedTitle
   $: description = connection.state === 'connected'
     ? `This desktop is linked as ${vaultText(connection.deviceName) || 'this desktop'}.`
     : connection.state === 'suspended'

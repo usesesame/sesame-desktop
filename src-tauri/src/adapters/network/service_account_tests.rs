@@ -209,3 +209,58 @@ fn absent_fields_are_left_out_of_what_the_window_receives() {
     let sent = serde_json::to_value(summary(json!({"sync": {"state": "none"}}))).unwrap();
     assert_eq!(sent, json!({"plan": {"state": "none"}}));
 }
+
+#[test]
+fn a_username_account_shows_its_username() {
+    let named = summary(json!({"username": "ada.l-2_b", "email": "", "sync": {"state": "none"}}));
+    assert_eq!(named.username.as_deref(), Some("ada.l-2_b"));
+    assert_eq!(named.email, None);
+
+    let both =
+        summary(json!({"username": "ada", "email": "ada@example.test", "sync": {"state": "none"}}));
+    assert_eq!(both.username.as_deref(), Some("ada"));
+    assert_eq!(both.email.as_deref(), Some("ada@example.test"));
+
+    let longest = "a".repeat(64);
+    let edge = summary(json!({"username": longest, "sync": {"state": "none"}}));
+    assert_eq!(edge.username.as_deref(), Some(longest.as_str()));
+
+    let shortest = summary(json!({"username": "ab", "sync": {"state": "none"}}));
+    assert_eq!(shortest.username.as_deref(), Some("ab"));
+}
+
+#[test]
+fn a_username_that_breaks_the_name_rules_is_dropped_and_the_email_stays() {
+    for broken in [
+        String::new(),
+        "a".to_string(),
+        "a".repeat(65),
+        "Ada".to_string(),
+        ".ada".to_string(),
+        "ada.".to_string(),
+        "-ada".to_string(),
+        "ada_".to_string(),
+        "a..b".to_string(),
+        "ad a".to_string(),
+        "ad@a".to_string(),
+        "a+b".to_string(),
+        "aDa".to_string(),
+        "ad\u{202e}a".to_string(),
+        "ad\na".to_string(),
+        "ádа".to_string(),
+    ] {
+        let account = summary(
+            json!({"username": broken, "email": "alex@example.test", "sync": {"state": "none"}}),
+        );
+        assert_eq!(account.username, None, "{broken:?}");
+        assert_eq!(
+            account.email.as_deref(),
+            Some("alex@example.test"),
+            "{broken:?}"
+        );
+        assert_eq!(account.plan, plan("none"), "{broken:?}");
+    }
+    let wrong_type =
+        summary(json!({"username": 42, "email": "alex@example.test", "sync": {"state": "none"}}));
+    assert_eq!(wrong_type, unavailable());
+}
