@@ -350,7 +350,7 @@
     },
     {
       "name": "windows-sys",
-      "version": "0.61",
+      "version": "0.101",
       "reason": "In use before this gate was adopted."
     },
     {
