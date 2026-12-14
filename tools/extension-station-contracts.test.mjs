@@ -284,7 +284,9 @@ test('a locked fill counts only when nothing was filled, no approval was asked f
   const current = { ...waiting, feedback: 'Unlock Sesame to continue…' }
   assert.equal(judgeLockedFill(current, 0, approver, origin, '127.0.0.1').ok, true)
   assert.equal(judgeLockedFill(current, 0, approver, origin, null).ok, false)
-  assert.equal(judgeLockedFill({ ...waiting, feedback: 'Vault unlocked' }, 0, approver, origin, '127.0.0.1').ok, false)
+  for (const feedback of ['Vault unlocked', 'Vault is no longer locked', 'Vault unlocked. Waiting for approval in Sesame…']) {
+    assert.equal(judgeLockedFill({ ...waiting, feedback }, 0, approver, origin, '127.0.0.1').ok, false)
+  }
   assert.equal(judgeLockedFill({ ...waiting, values: { username: '', password: 'filled' } }, 0, approver, origin, '127.0.0.1').ok, false)
   assert.equal(judgeLockedFill(waiting, 0, approver, origin, null).ok, false)
   assert.equal(judgeLockedFill(waiting, 0, approver, origin, 'other.example').ok, false)

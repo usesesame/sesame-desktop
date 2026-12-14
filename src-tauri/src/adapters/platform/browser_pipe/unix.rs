@@ -1420,6 +1420,17 @@ mod terminal_tests {
         if std::env::var_os(CHILD).is_some() {
             assert!(request(b"fictional save").is_err());
             assert!(open_terminal_request(b"fictional selector").is_err());
+            for channel in [&BROWSER, &TERMINAL] {
+                let path = socket_path_on(channel).unwrap();
+                let before = fs::symlink_metadata(&path).unwrap();
+                assert_eq!(
+                    bind_exclusive_on(channel, &path).unwrap_err().kind(),
+                    ErrorKind::PermissionDenied
+                );
+                assert!(!channel.served_elsewhere.load(Ordering::Relaxed));
+                assert_eq!(before.ino(), fs::symlink_metadata(&path).unwrap().ino());
+                assert!(UnixStream::connect(&path).is_ok());
+            }
             return;
         }
         let client = copy_of_this_executable("clients", false);
@@ -1432,7 +1443,7 @@ mod terminal_tests {
         let mut process = std::process::Command::new(&client.file)
             .args(["--exact", "adapters::platform::browser_pipe::unix::terminal_tests::both_clients_refuse_an_impostor_before_writing_even_the_frame_size"])
             .env(CHILD,"1").env("XDG_RUNTIME_DIR",runtime).env_remove("APPIMAGE").spawn().unwrap();
-        for listener in listeners {
+        for listener in &listeners {
             listener.set_nonblocking(true).unwrap();
             let start = Instant::now();
             let mut connection = loop {

@@ -1,0 +1,27 @@
+name: Prepare the browser for Linux package tests
+description: Install the pinned extension and its Chromium in a fresh runner
+runs:
+  using: composite
+  steps:
+    - id: extension
+      shell: bash
+      run: echo "commit=$(jq -er .commit src-tauri/contracts/browser/extension-pin.json)" >> "$GITHUB_OUTPUT"
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        repository: usesesame/sesame-browser-extension
+        ref: ${{ steps.extension.outputs.commit }}
+        path: sesame-browser-extension
+        persist-credentials: false
+    - shell: bash
+      working-directory: sesame-browser-extension
+      run: |
+        set -euo pipefail
+        npm ci
+        npm run build:integration
+        ./node_modules/.bin/playwright-core install chromium
+        browser=$(node -p "require('playwright-core').chromium.executablePath()")
+        test "$(basename "$browser")" = chrome
+        test -x "$browser"
+        sudo -n mkdir /usr/lib/chromium
+        sudo -n cp -R --no-preserve=ownership "$(dirname "$browser")/." /usr/lib/chromium/
+        echo 'SESAME_BROWSER_TEST_EXECUTABLE=/usr/lib/chromium/chrome' >> "$GITHUB_ENV"

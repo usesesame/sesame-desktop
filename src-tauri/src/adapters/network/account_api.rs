@@ -408,6 +408,17 @@ pub async fn get_service_connection_status(app: AppHandle) -> VaultResult<Servic
             ))
         }
     };
+    connection_status(connection, read_service_token, || {
+        let _ = remove_service_connection(&app);
+    })
+    .await
+}
+
+async fn connection_status(
+    connection: ServiceConnectionFile,
+    read_token: impl FnOnce(&ServiceConnectionFile) -> VaultResult<String>,
+    remove: impl FnOnce(),
+) -> VaultResult<ServiceConnectionStatus> {
     let target = service_target(&connection)?;
     let client = client_for_base(target.base_url())?;
     let held = |state: &str, online: bool| {
@@ -434,7 +445,7 @@ pub async fn get_service_connection_status(app: AppHandle) -> VaultResult<Servic
             });
         }
     }
-    let mut token = read_service_token(&connection)?;
+    let mut token = read_token(&connection)?;
     let base_url = target.base_url();
     // Heartbeat reports desktop capability, not extension installation.
     let heartbeat = client
@@ -457,7 +468,7 @@ pub async fn get_service_connection_status(app: AppHandle) -> VaultResult<Servic
     );
     if matches!(heartbeat, Ok(ref response) if response.status().as_u16() == 401) {
         token.zeroize();
-        let _ = remove_service_connection(&app);
+        remove();
         return Ok(status_for(None, ended, false, true, None, false, false));
     }
     if let ServiceTarget::Custom { pin, .. } = &target {
@@ -493,7 +504,7 @@ pub async fn get_service_connection_status(app: AppHandle) -> VaultResult<Servic
             ))
         }
         Ok(response) if response.status().as_u16() == 401 => {
-            let _ = remove_service_connection(&app);
+            remove();
             Ok(status_for(None, ended, false, true, None, false, false))
         }
         Ok(response) if response.status().as_u16() == 423 => Ok(held("suspended", true)),
@@ -1063,6 +1074,60 @@ mod tests {
             .into_iter()
             .filter(|request| request.method == "DELETE")
             .collect()
+    }
+
+    #[test]
+    fn account_requests_each_require_a_fresh_proof() {
+        for valid_proofs in 0..=2 {
+            let fake = FakeSesame::new(1);
+            let captured = std::sync::OnceLock::new();
+            if valid_proofs == 0 {
+                captured
+                    .set(Reply::json(200, &fake.capabilities()))
+                    .unwrap();
+            }
+            let inner = fake.handler();
+            let server = TestServer::start(move |request| match request.path.as_str() {
+                "/v1/capabilities" if valid_proofs < 2 => {
+                    captured.get_or_init(|| inner(request)).clone()
+                }
+                "/v1/desktop/heartbeat" => Reply::bytes(204, vec![]),
+                "/v1/desktop/status" => Reply::bytes(423, vec![]),
+                _ => inner(request),
+            });
+            let ServiceTarget::Custom { pin, .. } = target_for(&server, &fake) else {
+                unreachable!()
+            };
+            let connection = ServiceConnectionFile {
+                api_base_url: server.base(),
+                custom_server: Some(pin),
+                ..stored(None)
+            };
+            let status = tauri::async_runtime::block_on(connection_status(
+                connection,
+                |_| Ok("fictional-device-token".into()),
+                || panic!("a failed proof must preserve the connection"),
+            ))
+            .unwrap();
+            assert_eq!(
+                status.state,
+                if valid_proofs == 2 {
+                    "suspended"
+                } else {
+                    "needsAttention"
+                }
+            );
+            let authorized: Vec<_> = server
+                .requests()
+                .into_iter()
+                .filter(|r| r.headers.contains_key("authorization"))
+                .map(|r| r.path)
+                .collect();
+            assert_eq!(
+                authorized,
+                &["/v1/desktop/heartbeat", "/v1/desktop/status"][..valid_proofs]
+            );
+        }
     }
 
     #[test]

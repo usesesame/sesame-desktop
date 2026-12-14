@@ -211,7 +211,7 @@ export function judgeLockedFill(attempt, promptsBefore, approver, origin, waitin
   if (waitingHostname !== expectedHost) {
     return { ok: false, error: `The desktop did not record an unlock wait for ${expectedHost}: ${String(waitingHostname)}` }
   }
-  if (attempt.feedback !== 'Unlock Sesame to continue…' && !/waiting for (approval|sesame to unlock)|\blocked\b/i.test(attempt.feedback)) {
+  if (!['Unlock Sesame to continue…', 'Waiting for approval in Sesame…'].includes(attempt.feedback)) {
     return { ok: false, error: `The popup did not wait for unlock or report a locked vault: ${attempt.feedback.slice(0, 200)}` }
   }
   return { ok: true, value: { waitingHostname, feedback: attempt.feedback.slice(0, 160) } }

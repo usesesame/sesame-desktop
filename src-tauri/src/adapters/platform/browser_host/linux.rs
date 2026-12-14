@@ -53,6 +53,31 @@ pub(super) fn launching_browser() -> Option<super::Browser> {
     let browser = browser?;
     let input = fs::read_link("/proc/self/fd/0").ok()?;
     let output = fs::read_link("/proc/self/fd/1").ok()?;
+    let descriptors = fs::read_dir(format!("/proc/{parent}/fd"))
+        .ok()?
+        .flatten()
+        .filter_map(|entry| fs::read_link(entry.path()).ok());
+    browser_with_pipes(
+        browser,
+        input,
+        output,
+        descriptors,
+        (parent, identity.dev(), identity.ino()),
+        || {
+            let current = fs::metadata(&exe).ok()?;
+            Some((unsafe { libc::getppid() }, current.dev(), current.ino()))
+        },
+    )
+}
+
+fn browser_with_pipes(
+    browser: super::Browser,
+    input: PathBuf,
+    output: PathBuf,
+    descriptors: impl Iterator<Item = PathBuf>,
+    original: (libc::pid_t, u64, u64),
+    observe: impl FnOnce() -> Option<(libc::pid_t, u64, u64)>,
+) -> Option<super::Browser> {
     if input == output
         || ![&input, &output]
             .iter()
@@ -62,23 +87,14 @@ pub(super) fn launching_browser() -> Option<super::Browser> {
     }
     let mut reads = false;
     let mut writes = false;
-    for entry in fs::read_dir(format!("/proc/{parent}/fd")).ok()?.flatten() {
-        let Ok(pipe) = fs::read_link(entry.path()) else {
-            continue;
-        };
+    for pipe in descriptors {
         reads |= pipe == output;
         writes |= pipe == input;
         if reads && writes {
-            break;
+            return (observe()? == original).then_some(browser);
         }
     }
-    let current = fs::metadata(&exe).ok()?;
-    (reads
-        && writes
-        && unsafe { libc::getppid() } == parent
-        && current.dev() == identity.dev()
-        && current.ino() == identity.ino())
-    .then_some(browser)
+    None
 }
 
 pub fn is_supported() -> bool {
@@ -190,6 +206,41 @@ mod tests {
             installed_browser(std::path::Path::new("/opt/google/chrome/chrome")),
             Some(super::super::Browser::Chromium)
         ));
+    }
+
+    #[test]
+    fn recognized_browser_must_keep_both_pipes_and_its_identity() {
+        let browser = installed_browser(std::path::Path::new("/usr/lib/firefox/firefox")).unwrap();
+        let original = (23, 10, 52);
+        let check = |input: &str, output: &str, current| {
+            browser_with_pipes(
+                browser,
+                input.into(),
+                output.into(),
+                ["pipe:[1]", "pipe:[2]", "/dev/null"]
+                    .into_iter()
+                    .map(PathBuf::from),
+                original,
+                || current,
+            )
+        };
+        assert!(check("pipe:[1]", "pipe:[2]", Some(original)).is_some());
+        for (input, output) in [
+            ("pipe:[1]", "pipe:[1]"),
+            ("pipe:[1]", "pipe:[3]"),
+            ("pipe:[4]", "pipe:[2]"),
+            ("/dev/null", "pipe:[2]"),
+        ] {
+            assert!(check(input, output, Some(original)).is_none());
+        }
+        for current in [
+            None,
+            Some((1, 10, 52)),
+            Some((23, 11, 52)),
+            Some((23, 10, 53)),
+        ] {
+            assert!(check("pipe:[1]", "pipe:[2]", current).is_none());
+        }
     }
 
     fn scratch_plan(name: &str, host_file: &str) -> RegistrationPlan {

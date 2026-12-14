@@ -522,6 +522,8 @@ jobs:
       - name: Strip host libraries and patch the sandbox paths from the AppImage
         run: node tools/strip-appimage-host-libs.mjs "$(ls src-tauri/target/release/bundle/appimage/*.AppImage)"
 
+      - uses: ./.github/actions/package-browser
+
       - name: Prove the shipped deb upgrades from the newest older published release
         env:
           GH_TOKEN: ${{ github.token }}
