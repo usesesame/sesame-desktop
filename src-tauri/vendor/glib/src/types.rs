@@ -7,12 +7,12 @@ use std::{
     fmt,
     marker::PhantomData,
     mem,
-    num::{NonZeroI32, NonZeroI64, NonZeroI8, NonZeroU32, NonZeroU64, NonZeroU8},
+    num::{NonZeroI8, NonZeroI32, NonZeroI64, NonZeroU8, NonZeroU32, NonZeroU64},
     path::{Path, PathBuf},
     ptr,
 };
 
-use crate::{translate::*, IntoGStr, Slice};
+use crate::{Slice, TypeFlags, TypePlugin, ffi, gobject_ffi, prelude::*, translate::*};
 
 // rustdoc-stripper-ignore-next
 /// A GLib or GLib-based library type
@@ -223,6 +223,48 @@ impl Type {
         }
     }
 
+    #[doc(alias = "g_type_get_plugin")]
+    pub fn plugin(self) -> Option<TypePlugin> {
+        unsafe {
+            let plugin_ptr = gobject_ffi::g_type_get_plugin(self.into_glib());
+            if plugin_ptr.is_null() {
+                None
+            } else {
+                Some(TypePlugin::from_glib_none(plugin_ptr))
+            }
+        }
+    }
+
+    #[doc(alias = "g_type_register_dynamic")]
+    pub fn register_dynamic(
+        parent_type: Self,
+        name: impl IntoGStr,
+        plugin: &TypePlugin,
+        flags: TypeFlags,
+    ) -> Self {
+        unsafe {
+            name.run_with_gstr(|name| {
+                Self::from_glib(gobject_ffi::g_type_register_dynamic(
+                    parent_type.into_glib(),
+                    name.as_ptr(),
+                    plugin.as_ptr(),
+                    flags.into_glib(),
+                ))
+            })
+        }
+    }
+
+    #[doc(alias = "g_type_add_interface_dynamic")]
+    pub fn add_interface_dynamic(self, interface_type: Self, plugin: &TypePlugin) {
+        unsafe {
+            gobject_ffi::g_type_add_interface_dynamic(
+                self.into_glib(),
+                interface_type.into_glib(),
+                plugin.as_ptr(),
+            );
+        }
+    }
+
     // rustdoc-stripper-ignore-next
     /// Checks that the type is not [`INVALID`](Self::INVALID)
     #[inline]
@@ -284,7 +326,7 @@ unsafe impl<'a> crate::value::FromValue<'a> for Type {
 
     #[inline]
     unsafe fn from_value(value: &'a crate::Value) -> Self {
-        from_glib(gobject_ffi::g_value_get_gtype(value.to_glib_none().0))
+        unsafe { from_glib(gobject_ffi::g_value_get_gtype(value.to_glib_none().0)) }
     }
 }
 
@@ -313,14 +355,14 @@ impl From<Type> for crate::Value {
     }
 }
 
-impl<'a, T: ?Sized + StaticType> StaticType for &'a T {
+impl<T: ?Sized + StaticType> StaticType for &'_ T {
     #[inline]
     fn static_type() -> Type {
         T::static_type()
     }
 }
 
-impl<'a, T: ?Sized + StaticType> StaticType for &'a mut T {
+impl<T: ?Sized + StaticType> StaticType for &'_ mut T {
     #[inline]
     fn static_type() -> Type {
         T::static_type()
@@ -513,7 +555,7 @@ builtin!(PathBuf, STRING);
 builtin!(Path, STRING);
 builtin!(Pointer, POINTER);
 
-impl<'a> StaticType for [&'a str] {
+impl StaticType for [&'_ str] {
     #[inline]
     fn static_type() -> Type {
         unsafe { from_glib(ffi::g_strv_get_type()) }
@@ -536,10 +578,12 @@ impl StaticType for () {
 
 #[inline]
 pub unsafe fn instance_of<C: StaticType>(ptr: ffi::gconstpointer) -> bool {
-    from_glib(gobject_ffi::g_type_check_instance_is_a(
-        ptr as *mut _,
-        <C as StaticType>::static_type().into_glib(),
-    ))
+    unsafe {
+        from_glib(gobject_ffi::g_type_check_instance_is_a(
+            ptr as *mut _,
+            <C as StaticType>::static_type().into_glib(),
+        ))
+    }
 }
 
 impl FromGlib<ffi::GType> for Type {
@@ -588,15 +632,17 @@ impl<'a> ToGlibContainerFromSlice<'a, *mut ffi::GType> for Type {
 
 impl FromGlibContainerAsVec<Type, *const ffi::GType> for Type {
     unsafe fn from_glib_none_num_as_vec(ptr: *const ffi::GType, num: usize) -> Vec<Self> {
-        if num == 0 || ptr.is_null() {
-            return Vec::new();
-        }
+        unsafe {
+            if num == 0 || ptr.is_null() {
+                return Vec::new();
+            }
 
-        let mut res = Vec::<Self>::with_capacity(num);
-        let res_ptr = res.as_mut_ptr() as *mut ffi::GType;
-        std::ptr::copy_nonoverlapping(ptr, res_ptr, num);
-        res.set_len(num);
-        res
+            let mut res = Vec::<Self>::with_capacity(num);
+            let res_ptr = res.as_mut_ptr() as *mut ffi::GType;
+            std::ptr::copy_nonoverlapping(ptr, res_ptr, num);
+            res.set_len(num);
+            res
+        }
     }
 
     unsafe fn from_glib_container_num_as_vec(_: *const ffi::GType, _: usize) -> Vec<Self> {
@@ -612,17 +658,19 @@ impl FromGlibContainerAsVec<Type, *const ffi::GType> for Type {
 
 impl FromGlibContainerAsVec<Type, *mut ffi::GType> for Type {
     unsafe fn from_glib_none_num_as_vec(ptr: *mut ffi::GType, num: usize) -> Vec<Self> {
-        FromGlibContainerAsVec::from_glib_none_num_as_vec(ptr as *const _, num)
+        unsafe { FromGlibContainerAsVec::from_glib_none_num_as_vec(ptr as *const _, num) }
     }
 
     unsafe fn from_glib_container_num_as_vec(ptr: *mut ffi::GType, num: usize) -> Vec<Self> {
-        let res = FromGlibContainerAsVec::from_glib_none_num_as_vec(ptr, num);
-        ffi::g_free(ptr as *mut _);
-        res
+        unsafe {
+            let res = FromGlibContainerAsVec::from_glib_none_num_as_vec(ptr, num);
+            ffi::g_free(ptr as *mut _);
+            res
+        }
     }
 
     unsafe fn from_glib_full_num_as_vec(ptr: *mut ffi::GType, num: usize) -> Vec<Self> {
-        FromGlibContainerAsVec::from_glib_container_num_as_vec(ptr, num)
+        unsafe { FromGlibContainerAsVec::from_glib_container_num_as_vec(ptr, num) }
     }
 }
 

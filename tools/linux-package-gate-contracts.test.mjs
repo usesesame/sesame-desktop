@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
+import { parseCargoLock } from './dependency-admission.mjs'
 import { PACKAGE_RUN_SCHEMA, disabledWebviewFeatures, judgeWebviewFeatures, requiredPackageSteps, validateLinuxPackageEvidence } from './linux-installed-package-gate.mjs'
 import { APPIMAGE_RUN_SCHEMA, RPM_RUN_SCHEMA, SHIPPED_RUN_SCHEMA, apprunHooksForceX11, evidenceFilenameByFormat, formatForPackage, judgeTerminalHelp, judgeTerminalNotRunning, requiredAppImageSteps, requiredRpmSteps, requiredShippedSteps, runTerminalVerb, shippedPackageRuntimeRootBase, shippedPackageWorkRootBase, terminalVerbEnvironment, validateLinuxAppImageShippedEvidence, validateLinuxRpmShippedEvidence, validateLinuxShippedEvidence } from './linux-shipped-package-gate.mjs'
-import { fetchTool, installPinnedTool, pinnedBundleTools, verifiedCliVersion } from './prepare-linux-bundle-tools.mjs'
+import { digest, fetchTool, installPinnedTool, pinnedBundleTools, verifiedCliVersion } from './prepare-linux-bundle-tools.mjs'
 import { appProcessAlive, chromeHostManifestMatches, linuxBrowserEnvironment, pinnedChromeOrigin, storeChromeOrigin, trustedChromeOrigins } from './desktop-e2e-bridge.mjs'
 
 const repository = process.cwd()
@@ -17,6 +18,7 @@ const bundlerFetchedToolNames = [
   'AppRun-x86_64',
   'linuxdeploy-07333c6-x86_64.AppImage',
   'linuxdeploy-plugin-appimage.AppImage',
+  'libgsttauriasset.so',
 ]
 
 function shippedRecord(overrides = {}) {
@@ -364,12 +366,60 @@ test('every tool the Tauri bundler can fetch is pinned by version and hash', asy
   assert.equal(linuxdeploy.url, 'https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy-07333c6/linuxdeploy-x86_64.AppImage')
   const plugin = pins.find((pin) => pin.name === 'linuxdeploy-plugin-appimage.AppImage')
   assert.equal(plugin.url, 'https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-appimage-x86_64.AppImage')
+  const media = pins.find((pin) => pin.name === 'libgsttauriasset.so')
+  assert.equal(media.url, 'https://github.com/tauri-apps/tauri-gstreamer-plugin/releases/download/gst-plugin-tauri-v0.0.2/libgsttauriasset-x86_64.so')
+  assert.equal(media.sha256, '7e94585bd146e20022df4fee574f10967840bae9ded3b5099a13b182cdb0d2f8')
   for (const pin of pins) {
     assert.doesNotMatch(pin.url, /\/releases\/download\/continuous\//, `${pin.name} comes from a rolling release whose bytes change under the pin`)
   }
   assert.match(linuxdeploy.url, /\/releases\/download\/linuxdeploy-[0-9a-f]{7}\//, 'linuxdeploy is not pinned to a commit release')
   const lock = JSON.parse(await readFile(path.join(repository, 'package-lock.json'), 'utf8'))
   assert.equal(lock.packages['node_modules/@tauri-apps/cli'].version, verifiedCliVersion, 'the pinned Linux bundling tools target a different Tauri CLI; re-verify every bundler tool name and hash')
+})
+
+test('Tauri declarations and resolved packages stay on the reviewed minor', async () => {
+  const reviewedVersion = /^2\.13\.\d+$/
+  const manifest = JSON.parse(await readFile(path.join(repository, 'package.json'), 'utf8'))
+  const { packages } = JSON.parse(await readFile(path.join(repository, 'package-lock.json'), 'utf8'))
+  for (const [section, name] of [['dependencies', '@tauri-apps/api'], ['devDependencies', '@tauri-apps/cli']]) {
+    const declared = manifest[section][name]
+    assert.match(declared.replace(/^\^/, ''), reviewedVersion, `package.json declares an unreviewed ${name} version`)
+    assert.equal(packages[''][section][name], declared, `the lockfile declaration for ${name} differs from package.json`)
+    assert.match(packages[`node_modules/${name}`].version, reviewedVersion, `the lockfile resolves an unreviewed ${name} version`)
+  }
+  const crates = parseCargoLock(await readFile(path.join(repository, 'src-tauri', 'Cargo.lock'), 'utf8'))
+  for (const name of ['tauri', 'tauri-runtime']) {
+    const versions = crates.filter((crate) => crate.name === name)
+    assert.ok(versions.length, `Cargo.lock is missing ${name}`)
+    for (const crate of versions) assert.match(crate.version, reviewedVersion, `Cargo.lock resolves an unreviewed ${name} version`)
+  }
+})
+
+test('the verified tools occupy the cache paths read by the Linux bundler', async () => {
+  const paths = {
+    'AppRun-x86_64': 'AppRun-x86_64',
+    'linuxdeploy-07333c6-x86_64.AppImage': 'linuxdeploy-07333c6-x86_64/linuxdeploy-07333c6-x86_64.AppImage',
+    'linuxdeploy-plugin-appimage.AppImage': 'linuxdeploy-plugin-appimage-x86_64/linuxdeploy-plugin-appimage.AppImage',
+    'libgsttauriasset.so': 'gstreamer-1.0/x86_64/libgsttauriasset.so',
+  }
+  const toolsDir = await mkdtemp(path.join(tmpdir(), 'sesame-bundle-tools-'))
+  const originalFetch = globalThis.fetch
+  try {
+    for (const pin of pinnedBundleTools.x86_64) {
+      const expected = path.join(toolsDir, paths[pin.name])
+      const bytes = Buffer.from('fixture for ' + pin.name)
+      const tool = { ...pin, sha256: digest(bytes) }
+      if (pin.directory) await writeFile(path.join(toolsDir, pin.name), bytes)
+      globalThis.fetch = async () => new Response(bytes)
+      assert.equal((await installPinnedTool(tool, toolsDir)).downloaded, true)
+      assert.deepEqual(await readFile(expected), bytes)
+      globalThis.fetch = async () => assert.fail('cached tool downloaded again')
+      assert.equal((await installPinnedTool(tool, toolsDir)).downloaded, false)
+    }
+  } finally {
+    globalThis.fetch = originalFetch
+    await rm(toolsDir, { recursive: true, force: true })
+  }
 })
 
 test('a download that does not match its pinned hash is refused before it is written', async () => {
@@ -379,8 +429,14 @@ test('a download that does not match its pinned hash is refused before it is wri
   globalThis.fetch = async () => new Response('fictional tampered tool', { status: 200 })
   try {
     await assert.rejects(installPinnedTool(tool, toolsDir), /does not match its pinned SHA-256/)
-    assert.equal(await readFile(path.join(toolsDir, tool.name)).catch(() => null), null, 'the rejected tool was written')
-    assert.equal(await readFile(path.join(toolsDir, `${tool.name}.download`)).catch(() => null), null, 'the rejected tool was staged for rename')
+    assert.equal(await readFile(path.join(toolsDir, tool.directory, tool.name)).catch(() => null), null, 'the rejected tool was written')
+    assert.equal(await readFile(path.join(toolsDir, tool.directory, `${tool.name}.download`)).catch(() => null), null, 'the rejected tool was staged for rename')
+    const target = path.join(toolsDir, tool.directory, tool.name)
+    await mkdir(path.dirname(target), { recursive: true })
+    await writeFile(target, 'previous tool')
+    await assert.rejects(installPinnedTool(tool, toolsDir), /does not match its pinned SHA-256/)
+    assert.equal(await readFile(target, 'utf8'), 'previous tool')
+    await assert.rejects(readFile(`${target}.download`), { code: 'ENOENT' })
   } finally {
     globalThis.fetch = originalFetch
     await rm(toolsDir, { recursive: true, force: true })

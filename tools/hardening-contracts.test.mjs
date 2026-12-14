@@ -1217,5 +1217,5 @@ test('every configured window is created in code, turns off WebView2 autofill, a
   const lock = read('src-tauri', 'Cargo.lock')
   const wry = lock.match(/\[\[package\]\]\nname = "wry"\nversion = "([^"]+)"/)
   assert.ok(wry, 'Cargo.lock must lock wry')
-  assert.equal(wry[1], '0.57.0', 'update the wry defaults before changing wry')
+  assert.equal(wry[1], '0.58.2', 'update the wry defaults before changing wry')
 })

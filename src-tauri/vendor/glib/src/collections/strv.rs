@@ -2,7 +2,7 @@
 
 use std::{ffi::c_char, fmt, marker::PhantomData, mem, ptr};
 
-use crate::{translate::*, GStr, GString, GStringPtr, IntoGStr, IntoOptionalGStr};
+use crate::{GStr, GString, GStringPtr, ffi, gobject_ffi, prelude::*, translate::*};
 
 // rustdoc-stripper-ignore-next
 /// Minimum size of the `StrV` allocation.
@@ -63,8 +63,12 @@ impl std::hash::Hash for StrV {
     }
 }
 
-impl<'a> PartialEq<[&'a str]> for StrV {
-    fn eq(&self, other: &[&'a str]) -> bool {
+impl PartialEq<[&'_ str]> for StrV {
+    fn eq(&self, other: &[&'_ str]) -> bool {
+        if self.len() != other.len() {
+            return false;
+        }
+
         for (a, b) in Iterator::zip(self.iter(), other.iter()) {
             if a != b {
                 return false;
@@ -75,7 +79,7 @@ impl<'a> PartialEq<[&'a str]> for StrV {
     }
 }
 
-impl<'a> PartialEq<StrV> for [&'a str] {
+impl PartialEq<StrV> for [&'_ str] {
     #[inline]
     fn eq(&self, other: &StrV) -> bool {
         other.eq(self)
@@ -114,12 +118,26 @@ impl std::borrow::Borrow<[GStringPtr]> for StrV {
     }
 }
 
+impl AsRef<StrVRef> for StrV {
+    #[inline]
+    fn as_ref(&self) -> &StrVRef {
+        self.into()
+    }
+}
+
+impl std::borrow::Borrow<StrVRef> for StrV {
+    #[inline]
+    fn borrow(&self) -> &StrVRef {
+        self.into()
+    }
+}
+
 impl std::ops::Deref for StrV {
-    type Target = [GStringPtr];
+    type Target = StrVRef;
 
     #[inline]
-    fn deref(&self) -> &[GStringPtr] {
-        self.as_slice()
+    fn deref(&self) -> &StrVRef {
+        self.into()
     }
 }
 
@@ -304,9 +322,9 @@ impl From<Vec<String>> for StrV {
     }
 }
 
-impl<'a> From<Vec<&'a str>> for StrV {
+impl From<Vec<&'_ str>> for StrV {
     #[inline]
-    fn from(value: Vec<&'a str>) -> Self {
+    fn from(value: Vec<&'_ str>) -> Self {
         value.as_slice().into()
     }
 }
@@ -343,9 +361,25 @@ impl<const N: usize> From<[GString; N]> for StrV {
     }
 }
 
-impl<'a, const N: usize> From<[&'a str; N]> for StrV {
+impl<const N: usize> From<[String; N]> for StrV {
     #[inline]
-    fn from(value: [&'a str; N]) -> Self {
+    fn from(value: [String; N]) -> Self {
+        unsafe {
+            let len = value.len();
+            let mut s = Self::with_capacity(len);
+            for (i, v) in value.into_iter().enumerate() {
+                *s.ptr.as_ptr().add(i) = GString::from(v).into_glib_ptr();
+            }
+            s.len = len;
+            *s.ptr.as_ptr().add(s.len) = ptr::null_mut();
+            s
+        }
+    }
+}
+
+impl<const N: usize> From<[&'_ str; N]> for StrV {
+    #[inline]
+    fn from(value: [&'_ str; N]) -> Self {
         unsafe {
             let mut s = Self::with_capacity(value.len());
             for (i, item) in value.iter().enumerate() {
@@ -358,9 +392,9 @@ impl<'a, const N: usize> From<[&'a str; N]> for StrV {
     }
 }
 
-impl<'a, const N: usize> From<[&'a GStr; N]> for StrV {
+impl<const N: usize> From<[&'_ GStr; N]> for StrV {
     #[inline]
-    fn from(value: [&'a GStr; N]) -> Self {
+    fn from(value: [&'_ GStr; N]) -> Self {
         unsafe {
             let mut s = Self::with_capacity(value.len());
             for (i, item) in value.iter().enumerate() {
@@ -373,9 +407,9 @@ impl<'a, const N: usize> From<[&'a GStr; N]> for StrV {
     }
 }
 
-impl<'a> From<&'a [&'a str]> for StrV {
+impl From<&'_ [&'_ str]> for StrV {
     #[inline]
-    fn from(value: &'a [&'a str]) -> Self {
+    fn from(value: &'_ [&'_ str]) -> Self {
         unsafe {
             let mut s = Self::with_capacity(value.len());
             for (i, item) in value.iter().enumerate() {
@@ -388,9 +422,9 @@ impl<'a> From<&'a [&'a str]> for StrV {
     }
 }
 
-impl<'a> From<&'a [&'a GStr]> for StrV {
+impl From<&'_ [&'_ GStr]> for StrV {
     #[inline]
-    fn from(value: &'a [&'a GStr]) -> Self {
+    fn from(value: &'_ [&'_ GStr]) -> Self {
         unsafe {
             let mut s = Self::with_capacity(value.len());
             for (i, item) in value.iter().enumerate() {
@@ -400,6 +434,22 @@ impl<'a> From<&'a [&'a GStr]> for StrV {
             *s.ptr.as_ptr().add(s.len) = ptr::null_mut();
             s
         }
+    }
+}
+
+impl From<crate::PtrSlice<GStringPtr>> for StrV {
+    #[inline]
+    fn from(value: crate::PtrSlice<GStringPtr>) -> Self {
+        let len = value.len();
+        unsafe { Self::from_glib_full_num(value.into_glib_ptr(), len, true) }
+    }
+}
+
+impl From<StrV> for crate::PtrSlice<GStringPtr> {
+    #[inline]
+    fn from(value: StrV) -> Self {
+        let len = value.len();
+        unsafe { Self::from_glib_full_num(value.into_glib_ptr(), len, true) }
     }
 }
 
@@ -423,13 +473,15 @@ impl StrV {
     /// Borrows a C array.
     #[inline]
     pub unsafe fn from_glib_borrow<'a>(ptr: *const *const c_char) -> &'a [GStringPtr] {
-        let mut len = 0;
-        if !ptr.is_null() {
-            while !(*ptr.add(len)).is_null() {
-                len += 1;
+        unsafe {
+            let mut len = 0;
+            if !ptr.is_null() {
+                while !(*ptr.add(len)).is_null() {
+                    len += 1;
+                }
             }
+            Self::from_glib_borrow_num(ptr, len)
         }
-        Self::from_glib_borrow_num(ptr, len)
     }
 
     // rustdoc-stripper-ignore-next
@@ -439,12 +491,14 @@ impl StrV {
         ptr: *const *const c_char,
         len: usize,
     ) -> &'a [GStringPtr] {
-        debug_assert!(!ptr.is_null() || len == 0);
+        unsafe {
+            debug_assert!(!ptr.is_null() || len == 0);
 
-        if len == 0 {
-            &[]
-        } else {
-            std::slice::from_raw_parts(ptr as *const GStringPtr, len)
+            if len == 0 {
+                &[]
+            } else {
+                std::slice::from_raw_parts(ptr as *const GStringPtr, len)
+            }
         }
     }
 
@@ -456,29 +510,31 @@ impl StrV {
         len: usize,
         _null_terminated: bool,
     ) -> Self {
-        debug_assert!(!ptr.is_null() || len == 0);
+        unsafe {
+            debug_assert!(!ptr.is_null() || len == 0);
 
-        if len == 0 {
-            StrV::default()
-        } else {
-            // Allocate space for len + 1 pointers, one pointer for each string and a trailing
-            // null pointer.
-            let new_ptr =
-                ffi::g_malloc(mem::size_of::<*mut c_char>() * (len + 1)) as *mut *mut c_char;
+            if len == 0 {
+                StrV::default()
+            } else {
+                // Allocate space for len + 1 pointers, one pointer for each string and a trailing
+                // null pointer.
+                let new_ptr =
+                    ffi::g_malloc(mem::size_of::<*mut c_char>() * (len + 1)) as *mut *mut c_char;
 
-            // Need to clone every item because we don't own it here
-            for i in 0..len {
-                let p = ptr.add(i) as *mut *const c_char;
-                let q = new_ptr.add(i) as *mut *const c_char;
-                *q = ffi::g_strdup(*p);
-            }
+                // Need to clone every item because we don't own it here
+                for i in 0..len {
+                    let p = ptr.add(i) as *mut *const c_char;
+                    let q = new_ptr.add(i) as *mut *const c_char;
+                    *q = ffi::g_strdup(*p);
+                }
 
-            *new_ptr.add(len) = ptr::null_mut();
+                *new_ptr.add(len) = ptr::null_mut();
 
-            StrV {
-                ptr: ptr::NonNull::new_unchecked(new_ptr),
-                len,
-                capacity: len + 1,
+                StrV {
+                    ptr: ptr::NonNull::new_unchecked(new_ptr),
+                    len,
+                    capacity: len + 1,
+                }
             }
         }
     }
@@ -491,20 +547,22 @@ impl StrV {
         len: usize,
         null_terminated: bool,
     ) -> Self {
-        debug_assert!(!ptr.is_null() || len == 0);
+        unsafe {
+            debug_assert!(!ptr.is_null() || len == 0);
 
-        if len == 0 {
-            ffi::g_free(ptr as ffi::gpointer);
-            StrV::default()
-        } else {
-            // Need to clone every item because we don't own it here
-            for i in 0..len {
-                let p = ptr.add(i);
-                *p = ffi::g_strdup(*p);
+            if len == 0 {
+                ffi::g_free(ptr as ffi::gpointer);
+                StrV::default()
+            } else {
+                // Need to clone every item because we don't own it here
+                for i in 0..len {
+                    let p = ptr.add(i);
+                    *p = ffi::g_strdup(*p);
+                }
+
+                // And now it can be handled exactly the same as `from_glib_full_num()`.
+                Self::from_glib_full_num(ptr as *mut *mut c_char, len, null_terminated)
             }
-
-            // And now it can be handled exactly the same as `from_glib_full_num()`.
-            Self::from_glib_full_num(ptr as *mut *mut c_char, len, null_terminated)
         }
     }
 
@@ -516,33 +574,35 @@ impl StrV {
         len: usize,
         null_terminated: bool,
     ) -> Self {
-        debug_assert!(!ptr.is_null() || len == 0);
+        unsafe {
+            debug_assert!(!ptr.is_null() || len == 0);
 
-        if len == 0 {
-            ffi::g_free(ptr as ffi::gpointer);
-            StrV::default()
-        } else {
-            if null_terminated {
-                return StrV {
+            if len == 0 {
+                ffi::g_free(ptr as ffi::gpointer);
+                StrV::default()
+            } else {
+                if null_terminated {
+                    return StrV {
+                        ptr: ptr::NonNull::new_unchecked(ptr),
+                        len,
+                        capacity: len + 1,
+                    };
+                }
+
+                // Need to re-allocate here for adding the NULL-terminator
+                let capacity = len + 1;
+                assert_ne!(capacity, 0);
+                let ptr = ffi::g_realloc(
+                    ptr as *mut _,
+                    mem::size_of::<*mut c_char>().checked_mul(capacity).unwrap(),
+                ) as *mut *mut c_char;
+                *ptr.add(len) = ptr::null_mut();
+
+                StrV {
                     ptr: ptr::NonNull::new_unchecked(ptr),
                     len,
-                    capacity: len + 1,
-                };
-            }
-
-            // Need to re-allocate here for adding the NULL-terminator
-            let capacity = len + 1;
-            assert_ne!(capacity, 0);
-            let ptr = ffi::g_realloc(
-                ptr as *mut _,
-                mem::size_of::<*mut c_char>().checked_mul(capacity).unwrap(),
-            ) as *mut *mut c_char;
-            *ptr.add(len) = ptr::null_mut();
-
-            StrV {
-                ptr: ptr::NonNull::new_unchecked(ptr),
-                len,
-                capacity,
+                    capacity,
+                }
             }
         }
     }
@@ -551,42 +611,48 @@ impl StrV {
     /// Create a new `StrV` around a `NULL`-terminated C array.
     #[inline]
     pub unsafe fn from_glib_none(ptr: *const *const c_char) -> Self {
-        let mut len = 0;
-        if !ptr.is_null() {
-            while !(*ptr.add(len)).is_null() {
-                len += 1;
+        unsafe {
+            let mut len = 0;
+            if !ptr.is_null() {
+                while !(*ptr.add(len)).is_null() {
+                    len += 1;
+                }
             }
-        }
 
-        StrV::from_glib_none_num(ptr, len, true)
+            StrV::from_glib_none_num(ptr, len, true)
+        }
     }
 
     // rustdoc-stripper-ignore-next
     /// Create a new `StrV` around a `NULL`-terminated C array.
     #[inline]
     pub unsafe fn from_glib_container(ptr: *mut *const c_char) -> Self {
-        let mut len = 0;
-        if !ptr.is_null() {
-            while !(*ptr.add(len)).is_null() {
-                len += 1;
+        unsafe {
+            let mut len = 0;
+            if !ptr.is_null() {
+                while !(*ptr.add(len)).is_null() {
+                    len += 1;
+                }
             }
-        }
 
-        StrV::from_glib_container_num(ptr, len, true)
+            StrV::from_glib_container_num(ptr, len, true)
+        }
     }
 
     // rustdoc-stripper-ignore-next
     /// Create a new `StrV` around a `NULL`-terminated C array.
     #[inline]
     pub unsafe fn from_glib_full(ptr: *mut *mut c_char) -> Self {
-        let mut len = 0;
-        if !ptr.is_null() {
-            while !(*ptr.add(len)).is_null() {
-                len += 1;
+        unsafe {
+            let mut len = 0;
+            if !ptr.is_null() {
+                while !(*ptr.add(len)).is_null() {
+                    len += 1;
+                }
             }
-        }
 
-        StrV::from_glib_full_num(ptr, len, true)
+            StrV::from_glib_full_num(ptr, len, true)
+        }
     }
 
     // rustdoc-stripper-ignore-next
@@ -630,13 +696,18 @@ impl StrV {
     /// This is guaranteed to be `NULL`-terminated.
     #[inline]
     pub fn into_raw(mut self) -> *mut *mut c_char {
+        // Make sure to allocate a valid pointer that points to a
+        // NULL-pointer.
         if self.len == 0 {
-            ptr::null_mut()
-        } else {
-            self.len = 0;
-            self.capacity = 0;
-            self.ptr.as_ptr()
+            self.reserve(0);
+            unsafe {
+                *self.ptr.as_ptr().add(0) = ptr::null_mut();
+            }
         }
+
+        self.len = 0;
+        self.capacity = 0;
+        self.ptr.as_ptr()
     }
 
     // rustdoc-stripper-ignore-next
@@ -677,7 +748,7 @@ impl StrV {
     #[allow(clippy::int_plus_one)]
     pub fn reserve(&mut self, additional: usize) {
         // Nothing new to reserve as there's still enough space
-        if self.len + additional + 1 <= self.capacity {
+        if additional < self.capacity - self.len {
             return;
         }
 
@@ -698,6 +769,9 @@ impl StrV {
                     .checked_mul(new_capacity)
                     .unwrap(),
             ) as *mut *mut c_char;
+            if self.capacity == 0 {
+                *new_ptr = ptr::null_mut();
+            }
             self.ptr = ptr::NonNull::new_unchecked(new_ptr);
             self.capacity = new_capacity;
         }
@@ -725,6 +799,10 @@ impl StrV {
                 ffi::g_free(*self.ptr.as_ptr().add(i) as ffi::gpointer);
             }
 
+            if self.capacity != 0 {
+                *self.ptr.as_ptr().add(0) = ptr::null_mut();
+            }
+
             self.len = 0;
         }
     }
@@ -734,7 +812,7 @@ impl StrV {
     #[inline]
     pub fn extend_from_slice<S: AsRef<str>>(&mut self, other: &[S]) {
         // Nothing new to reserve as there's still enough space
-        if self.len + other.len() + 1 > self.capacity {
+        if other.len() >= self.capacity - self.len {
             self.reserve(other.len());
         }
 
@@ -742,9 +820,11 @@ impl StrV {
             for item in other {
                 *self.ptr.as_ptr().add(self.len) = GString::from(item.as_ref()).into_glib_ptr();
                 self.len += 1;
-            }
 
-            *self.ptr.as_ptr().add(self.len) = ptr::null_mut();
+                // Add null terminator on every iteration because `as_ref`
+                // may panic
+                *self.ptr.as_ptr().add(self.len) = ptr::null_mut();
+            }
         }
     }
 
@@ -756,7 +836,7 @@ impl StrV {
         assert!(index <= self.len);
 
         // Nothing new to reserve as there's still enough space
-        if self.len + 1 + 1 > self.capacity {
+        if 1 >= self.capacity - self.len {
             self.reserve(1);
         }
 
@@ -780,7 +860,7 @@ impl StrV {
     #[inline]
     pub fn push(&mut self, item: GString) {
         // Nothing new to reserve as there's still enough space
-        if self.len + 1 + 1 > self.capacity {
+        if 1 >= self.capacity - self.len {
             self.reserve(1);
         }
 
@@ -896,23 +976,23 @@ impl StrV {
 impl FromGlibContainer<*mut c_char, *mut *mut c_char> for StrV {
     #[inline]
     unsafe fn from_glib_none_num(ptr: *mut *mut c_char, num: usize) -> Self {
-        Self::from_glib_none_num(ptr as *const *const c_char, num, false)
+        unsafe { Self::from_glib_none_num(ptr as *const *const c_char, num, false) }
     }
 
     #[inline]
     unsafe fn from_glib_container_num(ptr: *mut *mut c_char, num: usize) -> Self {
-        Self::from_glib_container_num(ptr as *mut *const c_char, num, false)
+        unsafe { Self::from_glib_container_num(ptr as *mut *const c_char, num, false) }
     }
 
     #[inline]
     unsafe fn from_glib_full_num(ptr: *mut *mut c_char, num: usize) -> Self {
-        Self::from_glib_full_num(ptr, num, false)
+        unsafe { Self::from_glib_full_num(ptr, num, false) }
     }
 }
 
 impl FromGlibContainer<*mut c_char, *const *mut c_char> for StrV {
     unsafe fn from_glib_none_num(ptr: *const *mut c_char, num: usize) -> Self {
-        Self::from_glib_none_num(ptr as *const *const c_char, num, false)
+        unsafe { Self::from_glib_none_num(ptr as *const *const c_char, num, false) }
     }
 
     unsafe fn from_glib_container_num(_ptr: *const *mut c_char, _num: usize) -> Self {
@@ -927,24 +1007,24 @@ impl FromGlibContainer<*mut c_char, *const *mut c_char> for StrV {
 impl FromGlibPtrContainer<*mut c_char, *mut *mut c_char> for StrV {
     #[inline]
     unsafe fn from_glib_none(ptr: *mut *mut c_char) -> Self {
-        Self::from_glib_none(ptr as *const *const c_char)
+        unsafe { Self::from_glib_none(ptr as *const *const c_char) }
     }
 
     #[inline]
     unsafe fn from_glib_container(ptr: *mut *mut c_char) -> Self {
-        Self::from_glib_container(ptr as *mut *const c_char)
+        unsafe { Self::from_glib_container(ptr as *mut *const c_char) }
     }
 
     #[inline]
     unsafe fn from_glib_full(ptr: *mut *mut c_char) -> Self {
-        Self::from_glib_full(ptr)
+        unsafe { Self::from_glib_full(ptr) }
     }
 }
 
 impl FromGlibPtrContainer<*mut c_char, *const *mut c_char> for StrV {
     #[inline]
     unsafe fn from_glib_none(ptr: *const *mut c_char) -> Self {
-        Self::from_glib_none(ptr as *const *const c_char)
+        unsafe { Self::from_glib_none(ptr as *const *const c_char) }
     }
 
     unsafe fn from_glib_container(_ptr: *const *mut c_char) -> Self {
@@ -991,19 +1071,19 @@ impl<'a> ToGlibPtr<'a, *const *mut c_char> for StrV {
 
 impl IntoGlibPtr<*mut *mut c_char> for StrV {
     #[inline]
-    unsafe fn into_glib_ptr(self) -> *mut *mut c_char {
+    fn into_glib_ptr(self) -> *mut *mut c_char {
         self.into_raw()
     }
 }
 
-impl crate::StaticType for StrV {
+impl StaticType for StrV {
     #[inline]
     fn static_type() -> crate::Type {
         <Vec<String>>::static_type()
     }
 }
 
-impl<'a> crate::StaticType for &'a [GStringPtr] {
+impl StaticType for &'_ [GStringPtr] {
     #[inline]
     fn static_type() -> crate::Type {
         <Vec<String>>::static_type()
@@ -1018,8 +1098,10 @@ unsafe impl<'a> crate::value::FromValue<'a> for StrV {
     type Checker = crate::value::GenericValueTypeChecker<Self>;
 
     unsafe fn from_value(value: &'a crate::value::Value) -> Self {
-        let ptr = gobject_ffi::g_value_dup_boxed(value.to_glib_none().0) as *mut *mut c_char;
-        FromGlibPtrContainer::from_glib_full(ptr)
+        unsafe {
+            let ptr = gobject_ffi::g_value_dup_boxed(value.to_glib_none().0) as *mut *mut c_char;
+            FromGlibPtrContainer::from_glib_full(ptr)
+        }
     }
 }
 
@@ -1027,8 +1109,11 @@ unsafe impl<'a> crate::value::FromValue<'a> for &'a [GStringPtr] {
     type Checker = crate::value::GenericValueTypeChecker<Self>;
 
     unsafe fn from_value(value: &'a crate::value::Value) -> Self {
-        let ptr = gobject_ffi::g_value_get_boxed(value.to_glib_none().0) as *const *const c_char;
-        StrV::from_glib_borrow(ptr)
+        unsafe {
+            let ptr =
+                gobject_ffi::g_value_get_boxed(value.to_glib_none().0) as *const *const c_char;
+            StrV::from_glib_borrow(ptr)
+        }
     }
 }
 
@@ -1045,7 +1130,7 @@ impl crate::value::ToValue for StrV {
     }
 
     fn value_type(&self) -> crate::Type {
-        <StrV as crate::StaticType>::static_type()
+        <StrV as StaticType>::static_type()
     }
 }
 
@@ -1078,7 +1163,7 @@ impl IntoStrV for StrV {
     }
 }
 
-impl<'a> IntoStrV for &'a StrV {
+impl IntoStrV for &'_ StrV {
     #[inline]
     fn run_with_strv<R, F: FnOnce(&[*mut c_char]) -> R>(self, f: F) -> R {
         f(unsafe { std::slice::from_raw_parts(self.as_ptr(), self.len()) })
@@ -1098,21 +1183,21 @@ impl IntoStrV for Vec<GString> {
     }
 }
 
-impl<'a> IntoStrV for Vec<&'a GString> {
+impl IntoStrV for Vec<&'_ GString> {
     #[inline]
     fn run_with_strv<R, F: FnOnce(&[*mut c_char]) -> R>(self, f: F) -> R {
         self.as_slice().run_with_strv(f)
     }
 }
 
-impl<'a> IntoStrV for Vec<&'a GStr> {
+impl IntoStrV for Vec<&'_ GStr> {
     #[inline]
     fn run_with_strv<R, F: FnOnce(&[*mut c_char]) -> R>(self, f: F) -> R {
         self.as_slice().run_with_strv(f)
     }
 }
 
-impl<'a> IntoStrV for Vec<&'a str> {
+impl IntoStrV for Vec<&'_ str> {
     #[inline]
     fn run_with_strv<R, F: FnOnce(&[*mut c_char]) -> R>(self, f: F) -> R {
         self.as_slice().run_with_strv(f)
@@ -1126,7 +1211,7 @@ impl IntoStrV for Vec<String> {
     }
 }
 
-impl<'a> IntoStrV for Vec<&'a String> {
+impl IntoStrV for Vec<&'_ String> {
     #[inline]
     fn run_with_strv<R, F: FnOnce(&[*mut c_char]) -> R>(self, f: F) -> R {
         self.as_slice().run_with_strv(f)
@@ -1158,7 +1243,7 @@ impl IntoStrV for &[GString] {
     }
 }
 
-impl<'a> IntoStrV for &[&'a GString] {
+impl IntoStrV for &[&GString] {
     #[inline]
     fn run_with_strv<R, F: FnOnce(&[*mut c_char]) -> R>(self, f: F) -> R {
         let required_len = (self.len() + 1) * mem::size_of::<*mut c_char>();
@@ -1183,7 +1268,7 @@ impl<'a> IntoStrV for &[&'a GString] {
     }
 }
 
-impl<'a> IntoStrV for &[&'a GStr] {
+impl IntoStrV for &[&GStr] {
     #[inline]
     fn run_with_strv<R, F: FnOnce(&[*mut c_char]) -> R>(self, f: F) -> R {
         let required_len = (self.len() + 1) * mem::size_of::<*mut c_char>();
@@ -1208,7 +1293,7 @@ impl<'a> IntoStrV for &[&'a GStr] {
     }
 }
 
-impl<'a> IntoStrV for &[&'a str] {
+impl IntoStrV for &[&str] {
     #[inline]
     fn run_with_strv<R, F: FnOnce(&[*mut c_char]) -> R>(self, f: F) -> R {
         let required_len = (self.len() + 1) * mem::size_of::<*mut c_char>()
@@ -1268,7 +1353,7 @@ impl IntoStrV for &[String] {
     }
 }
 
-impl<'a> IntoStrV for &[&'a String] {
+impl IntoStrV for &[&String] {
     #[inline]
     fn run_with_strv<R, F: FnOnce(&[*mut c_char]) -> R>(self, f: F) -> R {
         let required_len = (self.len() + 1) * mem::size_of::<*mut c_char>()
@@ -1305,21 +1390,21 @@ impl<const N: usize> IntoStrV for [GString; N] {
     }
 }
 
-impl<'a, const N: usize> IntoStrV for [&'a GString; N] {
+impl<const N: usize> IntoStrV for [&'_ GString; N] {
     #[inline]
     fn run_with_strv<R, F: FnOnce(&[*mut c_char]) -> R>(self, f: F) -> R {
         self.as_slice().run_with_strv(f)
     }
 }
 
-impl<'a, const N: usize> IntoStrV for [&'a GStr; N] {
+impl<const N: usize> IntoStrV for [&'_ GStr; N] {
     #[inline]
     fn run_with_strv<R, F: FnOnce(&[*mut c_char]) -> R>(self, f: F) -> R {
         self.as_slice().run_with_strv(f)
     }
 }
 
-impl<'a, const N: usize> IntoStrV for [&'a str; N] {
+impl<const N: usize> IntoStrV for [&'_ str; N] {
     #[inline]
     fn run_with_strv<R, F: FnOnce(&[*mut c_char]) -> R>(self, f: F) -> R {
         self.as_slice().run_with_strv(f)
@@ -1333,10 +1418,223 @@ impl<const N: usize> IntoStrV for [String; N] {
     }
 }
 
-impl<'a, const N: usize> IntoStrV for [&'a String; N] {
+impl<const N: usize> IntoStrV for [&'_ String; N] {
     #[inline]
     fn run_with_strv<R, F: FnOnce(&[*mut c_char]) -> R>(self, f: F) -> R {
         self.as_slice().run_with_strv(f)
+    }
+}
+
+// rustdoc-stripper-ignore-next
+/// Representation of a borrowed `NULL`-terminated C array of `NULL`-terminated UTF-8 strings.
+///
+/// It can be constructed safely from a `&StrV` and unsafely from a pointer to a C array.
+/// This type is very similar to `[GStringPtr]`, but with one added constraint: the underlying C array must be `NULL`-terminated.
+#[repr(transparent)]
+pub struct StrVRef {
+    inner: [GStringPtr],
+}
+
+impl StrVRef {
+    // rustdoc-stripper-ignore-next
+    /// Borrows a C array.
+    /// # Safety
+    ///
+    /// The provided pointer **must** be `NULL`-terminated. It is undefined behavior to
+    /// pass a pointer that does not uphold this condition.
+    #[inline]
+    pub unsafe fn from_glib_borrow<'a>(ptr: *const *const c_char) -> &'a StrVRef {
+        unsafe {
+            let slice = StrV::from_glib_borrow(ptr);
+            &*(slice as *const [GStringPtr] as *const StrVRef)
+        }
+    }
+
+    // rustdoc-stripper-ignore-next
+    /// Borrows a C array.
+    /// # Safety
+    ///
+    /// The provided pointer **must** be `NULL`-terminated. It is undefined behavior to
+    /// pass a pointer that does not uphold this condition.
+    #[inline]
+    pub unsafe fn from_glib_borrow_num<'a>(ptr: *const *const c_char, len: usize) -> &'a StrVRef {
+        unsafe {
+            let slice = StrV::from_glib_borrow_num(ptr, len);
+            &*(slice as *const [GStringPtr] as *const StrVRef)
+        }
+    }
+
+    // rustdoc-stripper-ignore-next
+    /// Returns the underlying pointer.
+    ///
+    /// This is guaranteed to be nul-terminated.
+    #[inline]
+    pub const fn as_ptr(&self) -> *const *const c_char {
+        self.inner.as_ptr() as *const *const _
+    }
+}
+
+impl fmt::Debug for StrVRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.inner.fmt(f)
+    }
+}
+
+unsafe impl Send for StrVRef {}
+
+unsafe impl Sync for StrVRef {}
+
+impl PartialEq for StrVRef {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.inner == other.inner
+    }
+}
+
+impl Eq for StrVRef {}
+
+impl PartialOrd for StrVRef {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for StrVRef {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.inner.cmp(&other.inner)
+    }
+}
+
+impl std::hash::Hash for StrVRef {
+    #[inline]
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.inner.hash(state)
+    }
+}
+
+impl PartialEq<[&'_ str]> for StrVRef {
+    fn eq(&self, other: &[&'_ str]) -> bool {
+        if self.len() != other.len() {
+            return false;
+        }
+
+        for (a, b) in Iterator::zip(self.iter(), other.iter()) {
+            if a != b {
+                return false;
+            }
+        }
+
+        true
+    }
+}
+
+impl PartialEq<StrVRef> for [&'_ str] {
+    #[inline]
+    fn eq(&self, other: &StrVRef) -> bool {
+        other.eq(self)
+    }
+}
+
+impl Default for &StrVRef {
+    #[inline]
+    fn default() -> Self {
+        const SLICE: &[*const c_char] = &[ptr::null()];
+        // SAFETY: `SLICE` is indeed a valid nul-terminated array.
+        unsafe { StrVRef::from_glib_borrow(SLICE.as_ptr()) }
+    }
+}
+
+impl std::ops::Deref for StrVRef {
+    type Target = [GStringPtr];
+
+    #[inline]
+    fn deref(&self) -> &[GStringPtr] {
+        &self.inner
+    }
+}
+
+impl<'a> std::iter::IntoIterator for &'a StrVRef {
+    type Item = &'a GStringPtr;
+    type IntoIter = std::slice::Iter<'a, GStringPtr>;
+
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.inner.iter()
+    }
+}
+
+impl<'a> From<&'a StrV> for &'a StrVRef {
+    fn from(value: &'a StrV) -> Self {
+        let slice = value.as_slice();
+        // Safety: `&StrV` is a null-terminated C array of nul-terminated UTF-8 strings,
+        // therefore `&StrV::as_slice()` return a a null-terminated slice of nul-terminated UTF-8 strings,
+        // thus it is safe to convert it to `&CStr`.
+        unsafe { &*(slice as *const [GStringPtr] as *const StrVRef) }
+    }
+}
+
+impl FromGlibContainer<*mut c_char, *const *const c_char> for &StrVRef {
+    unsafe fn from_glib_none_num(ptr: *const *const c_char, num: usize) -> Self {
+        unsafe { StrVRef::from_glib_borrow_num(ptr, num) }
+    }
+
+    unsafe fn from_glib_container_num(_ptr: *const *const c_char, _num: usize) -> Self {
+        unimplemented!();
+    }
+
+    unsafe fn from_glib_full_num(_ptr: *const *const c_char, _num: usize) -> Self {
+        unimplemented!();
+    }
+}
+
+impl FromGlibPtrContainer<*mut c_char, *const *const c_char> for &StrVRef {
+    #[inline]
+    unsafe fn from_glib_none(ptr: *const *const c_char) -> Self {
+        unsafe { StrVRef::from_glib_borrow(ptr) }
+    }
+
+    unsafe fn from_glib_container(_ptr: *const *const c_char) -> Self {
+        unimplemented!();
+    }
+
+    unsafe fn from_glib_full(_ptr: *const *const c_char) -> Self {
+        unimplemented!();
+    }
+}
+
+impl<'a> ToGlibPtr<'a, *const *const c_char> for StrVRef {
+    type Storage = PhantomData<&'a Self>;
+
+    #[inline]
+    fn to_glib_none(&'a self) -> Stash<'a, *const *const c_char, Self> {
+        Stash(self.as_ptr(), PhantomData)
+    }
+}
+
+impl IntoGlibPtr<*const *const c_char> for &StrVRef {
+    #[inline]
+    fn into_glib_ptr(self) -> *const *const c_char {
+        self.as_ptr()
+    }
+}
+
+impl StaticType for StrVRef {
+    #[inline]
+    fn static_type() -> crate::Type {
+        <Vec<String>>::static_type()
+    }
+}
+
+unsafe impl<'a> crate::value::FromValue<'a> for &'a StrVRef {
+    type Checker = crate::value::GenericValueTypeChecker<Self>;
+
+    unsafe fn from_value(value: &'a crate::value::Value) -> Self {
+        unsafe {
+            let ptr =
+                gobject_ffi::g_value_get_boxed(value.to_glib_none().0) as *const *const c_char;
+            StrVRef::from_glib_borrow(ptr)
+        }
     }
 }
 
@@ -1358,6 +1656,7 @@ mod test {
             StrV::from_glib_full_num(ptr, 4, false)
         };
 
+        assert_eq!(items.len(), slice.len());
         for (a, b) in Iterator::zip(items.iter(), slice.iter()) {
             assert_eq!(a, b);
         }
@@ -1382,6 +1681,7 @@ mod test {
             StrV::from_glib_container_num(ptr, 4, false)
         };
 
+        assert_eq!(items.len(), slice.len());
         for (a, b) in Iterator::zip(items.iter(), slice.iter()) {
             assert_eq!(a, b);
         }
@@ -1408,6 +1708,7 @@ mod test {
             res
         };
 
+        assert_eq!(items.len(), slice.len());
         for (a, b) in Iterator::zip(items.iter(), slice.iter()) {
             assert_eq!(a, b);
         }
@@ -1469,7 +1770,7 @@ mod test {
         slice.push(e);
         assert_eq!(slice.len(), 4);
 
-        for (a, b) in Iterator::zip(items.iter(), slice.into_iter()) {
+        for (a, b) in Iterator::zip(items.iter(), slice) {
             assert_eq!(*a, b);
         }
     }
@@ -1479,21 +1780,21 @@ mod test {
         let items = ["str1", "str2", "str3", "str4"];
 
         items[..].run_with_strv(|s| unsafe {
-            assert!(s.get_unchecked(4).is_null());
+            assert!((*s.as_ptr().add(4)).is_null());
             assert_eq!(s.len(), items.len());
             let s = StrV::from_glib_borrow(s.as_ptr() as *const *const c_char);
             assert_eq!(s, items);
         });
 
         Vec::from(&items[..]).run_with_strv(|s| unsafe {
-            assert!(s.get_unchecked(4).is_null());
+            assert!((*s.as_ptr().add(4)).is_null());
             assert_eq!(s.len(), items.len());
             let s = StrV::from_glib_borrow(s.as_ptr() as *const *const c_char);
             assert_eq!(s, items);
         });
 
         StrV::from(&items[..]).run_with_strv(|s| unsafe {
-            assert!(s.get_unchecked(4).is_null());
+            assert!((*s.as_ptr().add(4)).is_null());
             assert_eq!(s.len(), items.len());
             let s = StrV::from_glib_borrow(s.as_ptr() as *const *const c_char);
             assert_eq!(s, items);
@@ -1501,7 +1802,7 @@ mod test {
 
         let v = items.iter().copied().map(String::from).collect::<Vec<_>>();
         items.run_with_strv(|s| unsafe {
-            assert!(s.get_unchecked(4).is_null());
+            assert!((*s.as_ptr().add(4)).is_null());
             assert_eq!(s.len(), v.len());
             let s = StrV::from_glib_borrow(s.as_ptr() as *const *const c_char);
             assert_eq!(s, items);
@@ -1509,7 +1810,7 @@ mod test {
 
         let v = items.iter().copied().map(GString::from).collect::<Vec<_>>();
         items.run_with_strv(|s| unsafe {
-            assert!(s.get_unchecked(4).is_null());
+            assert!((*s.as_ptr().add(4)).is_null());
             assert_eq!(s.len(), v.len());
             let s = StrV::from_glib_borrow(s.as_ptr() as *const *const c_char);
             assert_eq!(s, items);
@@ -1540,5 +1841,116 @@ mod test {
         let strv = StrV::from(&items[..]);
         assert!(strv.contains("str2"));
         assert!(!strv.contains("str4"));
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_reserve_overflow() {
+        let mut strv = StrV::from(&[crate::gstr!("foo"); 3][..]);
+
+        // An old implementation of `reserve` used the condition `self.len +
+        // additional + 1 <= self.capacity`, which was prone to overflow
+        strv.reserve(usize::MAX - 3);
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_extend_from_slice_overflow() {
+        // We need a zero-sized type because only a slice of ZST can legally
+        // contain up to `usize::MAX` elements.
+        #[derive(Clone, Copy)]
+        struct ImplicitStr;
+
+        impl AsRef<str> for ImplicitStr {
+            fn as_ref(&self) -> &str {
+                ""
+            }
+        }
+
+        let mut strv = StrV::from(&[crate::gstr!(""); 3][..]);
+
+        // An old implementation of `extend_from_slice` used the condition
+        // `self.len + other.len() + 1 <= self.capacity`, which was prone to
+        // overflow
+        strv.extend_from_slice(&[ImplicitStr; usize::MAX - 3]);
+    }
+
+    #[test]
+    fn test_extend_from_slice_panic_safe() {
+        struct MayPanic(bool);
+
+        impl AsRef<str> for MayPanic {
+            fn as_ref(&self) -> &str {
+                if self.0 {
+                    panic!("panicking as per request");
+                } else {
+                    ""
+                }
+            }
+        }
+
+        let mut strv = StrV::from(&[crate::gstr!(""); 3][..]);
+        strv.clear();
+
+        // Write one element and panic while getting the second element
+        _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            strv.extend_from_slice(&[MayPanic(false), MayPanic(true)]);
+        }));
+
+        // Check that it contains up to one element is null-terminated
+        assert!(strv.len() <= 1);
+        unsafe {
+            for i in 0..strv.len() {
+                assert!(!(*strv.as_ptr().add(i)).is_null());
+            }
+            assert!((*strv.as_ptr().add(strv.len())).is_null());
+        }
+    }
+
+    #[test]
+    fn test_strv_ref_eq_str_slice() {
+        let strv = StrV::from(&[crate::gstr!("a")][..]);
+        let strv_ref: &StrVRef = strv.as_ref();
+
+        // Test `impl PartialEq<[&'_ str]> for StrVRef`
+        assert_eq!(strv_ref, &["a"][..]);
+        assert_ne!(strv_ref, &[][..]);
+        assert_ne!(strv_ref, &["a", "b"][..]);
+        assert_ne!(strv_ref, &["b"][..]);
+    }
+
+    #[test]
+    fn test_from_ptr_slice() {
+        let items = [
+            GStringPtr::from("a"),
+            GStringPtr::from("b"),
+            GStringPtr::from("c"),
+        ];
+        let ptr_slice: crate::PtrSlice<GStringPtr> = crate::PtrSlice::from(&items[..]);
+        let strv: StrV = ptr_slice.into();
+
+        for (i, item) in items.into_iter().enumerate() {
+            assert_eq!(strv[i], item);
+        }
+    }
+
+    #[test]
+    fn test_into_ptr_slice() {
+        let items = [crate::gstr!("a"), crate::gstr!("b"), crate::gstr!("c")];
+        let strv: StrV = StrV::from(&items[..]);
+        let ptr_slice: crate::PtrSlice<GStringPtr> = strv.into();
+
+        for (i, item) in items.into_iter().enumerate() {
+            assert_eq!(ptr_slice[i], item);
+        }
+    }
+
+    #[test]
+    fn test_clear_no_double_free() {
+        let mut strv = StrV::from(&["one", "two", "three"][..]);
+        assert_eq!(strv.len(), 3);
+        strv.clear();
+        assert_eq!(strv.len(), 0);
+        // drop must not double-free
     }
 }

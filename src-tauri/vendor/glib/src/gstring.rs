@@ -13,7 +13,7 @@ use std::{
     ptr, slice,
 };
 
-use crate::{prelude::*, translate::*, value::FromValue, Type, Value};
+use crate::{Type, Value, ffi, gobject_ffi, prelude::*, translate::*};
 
 // rustdoc-stripper-ignore-next
 /// Representation of a borrowed [`GString`].
@@ -33,7 +33,7 @@ impl GStr {
     pub fn from_utf8_with_nul(bytes: &[u8]) -> Result<&Self, GStrError> {
         Self::check_trailing_nul(bytes)?;
         std::str::from_utf8(bytes)?;
-        Ok(unsafe { mem::transmute(bytes) })
+        Ok(unsafe { mem::transmute::<&[u8], &GStr>(bytes) })
     }
     // rustdoc-stripper-ignore-next
     /// Creates a GLib string wrapper from a byte slice, checking for interior nul-bytes.
@@ -44,7 +44,7 @@ impl GStr {
     pub fn from_utf8_with_nul_checked(bytes: &[u8]) -> Result<&Self, GStrError> {
         Self::check_nuls(bytes)?;
         std::str::from_utf8(bytes)?;
-        Ok(unsafe { mem::transmute(bytes) })
+        Ok(unsafe { mem::transmute::<&[u8], &GStr>(bytes) })
     }
     // rustdoc-stripper-ignore-next
     /// Unsafely creates a GLib string wrapper from a byte slice.
@@ -58,9 +58,11 @@ impl GStr {
     /// pass a slice that does not uphold those conditions.
     #[inline]
     pub const unsafe fn from_utf8_with_nul_unchecked(bytes: &[u8]) -> &Self {
-        debug_assert!(!bytes.is_empty() && bytes[bytes.len() - 1] == 0);
-        debug_assert!(std::str::from_utf8(bytes).is_ok());
-        mem::transmute(bytes)
+        unsafe {
+            debug_assert!(!bytes.is_empty() && bytes[bytes.len() - 1] == 0);
+            debug_assert!(std::str::from_utf8(bytes).is_ok());
+            mem::transmute::<&[u8], &GStr>(bytes)
+        }
     }
     // rustdoc-stripper-ignore-next
     /// Creates a GLib string wrapper from a byte slice, truncating it at the first nul-byte.
@@ -72,7 +74,7 @@ impl GStr {
         let nul_pos = memchr::memchr(0, bytes).ok_or(GStrError::NoTrailingNul)?;
         let bytes = unsafe { bytes.get_unchecked(..nul_pos + 1) };
         std::str::from_utf8(bytes)?;
-        Ok(unsafe { mem::transmute(bytes) })
+        Ok(unsafe { mem::transmute::<&[u8], &GStr>(bytes) })
     }
     // rustdoc-stripper-ignore-next
     /// Creates a GLib string wrapper from a string slice.
@@ -84,7 +86,7 @@ impl GStr {
     #[inline]
     pub fn from_str_with_nul(s: &str) -> Result<&Self, GStrError> {
         Self::check_trailing_nul(s)?;
-        Ok(unsafe { mem::transmute(s) })
+        Ok(unsafe { mem::transmute::<&str, &GStr>(s) })
     }
     // rustdoc-stripper-ignore-next
     /// Creates a GLib string wrapper from a string slice, checking for interior nul-bytes.
@@ -96,7 +98,7 @@ impl GStr {
     #[inline]
     pub fn from_str_with_nul_checked(s: &str) -> Result<&Self, GStrError> {
         Self::check_nuls(s)?;
-        Ok(unsafe { mem::transmute(s) })
+        Ok(unsafe { mem::transmute::<&str, &GStr>(s) })
     }
     // rustdoc-stripper-ignore-next
     /// Unsafely creates a GLib string wrapper from a string slice. The string slice must be
@@ -111,8 +113,10 @@ impl GStr {
     /// slice that does not uphold those conditions.
     #[inline]
     pub const unsafe fn from_str_with_nul_unchecked(s: &str) -> &Self {
-        debug_assert!(!s.is_empty() && s.as_bytes()[s.len() - 1] == 0);
-        mem::transmute(s)
+        unsafe {
+            debug_assert!(!s.is_empty() && s.as_bytes()[s.len() - 1] == 0);
+            mem::transmute::<&str, &GStr>(s)
+        }
     }
     // rustdoc-stripper-ignore-next
     /// Creates a GLib string wrapper from a string slice, truncating it at the first nul-byte.
@@ -126,7 +130,7 @@ impl GStr {
         let b = s.as_bytes();
         let nul_pos = memchr::memchr(0, b).ok_or(GStrError::NoTrailingNul)?;
         let s = unsafe { std::str::from_utf8_unchecked(b.get_unchecked(..nul_pos + 1)) };
-        Ok(unsafe { mem::transmute(s) })
+        Ok(unsafe { mem::transmute::<&str, &GStr>(s) })
     }
     // rustdoc-stripper-ignore-next
     /// Wraps a raw C string with a safe GLib string wrapper. The provided C string **must** be
@@ -134,11 +138,13 @@ impl GStr {
     ///
     /// # Safety
     ///
-    /// See [`CStr::from_ptr`](CStr::from_ptr#safety).
+    /// See [`CStr::from_ptr`](std::ffi::CStr#safety).
     #[inline]
     pub unsafe fn from_ptr<'a>(ptr: *const c_char) -> &'a Self {
-        let cstr = CStr::from_ptr(ptr);
-        Self::from_utf8_with_nul_unchecked(cstr.to_bytes_with_nul())
+        unsafe {
+            let cstr = CStr::from_ptr(ptr);
+            Self::from_utf8_with_nul_unchecked(cstr.to_bytes_with_nul())
+        }
     }
     // rustdoc-stripper-ignore-next
     /// Wraps a raw C string with a safe GLib string wrapper. The provided C string **must** be
@@ -147,14 +153,16 @@ impl GStr {
     /// If the string is valid UTF-8 then it is directly returned, otherwise `None` is returned.
     #[inline]
     pub unsafe fn from_ptr_checked<'a>(ptr: *const c_char) -> Option<&'a Self> {
-        let mut end_ptr = ptr::null();
-        if ffi::g_utf8_validate(ptr as *const _, -1, &mut end_ptr) != ffi::GFALSE {
-            Some(Self::from_utf8_with_nul_unchecked(slice::from_raw_parts(
-                ptr as *const u8,
-                end_ptr.offset_from(ptr) as usize + 1,
-            )))
-        } else {
-            None
+        unsafe {
+            let mut end_ptr = ptr::null();
+            if ffi::g_utf8_validate(ptr as *const _, -1, &mut end_ptr) != ffi::GFALSE {
+                Some(Self::from_utf8_with_nul_unchecked(slice::from_raw_parts(
+                    ptr as *const u8,
+                    end_ptr.offset_from(ptr as *const u8) as usize + 1,
+                )))
+            } else {
+                None
+            }
         }
     }
     // rustdoc-stripper-ignore-next
@@ -165,19 +173,21 @@ impl GStr {
     /// every invalid character replaced by the Unicode replacement character (U+FFFD).
     #[inline]
     pub unsafe fn from_ptr_lossy<'a>(ptr: *const c_char) -> Cow<'a, Self> {
-        if let Some(gs) = Self::from_ptr_checked(ptr) {
-            Cow::Borrowed(gs)
-        } else {
-            Cow::Owned(GString::from_glib_full(ffi::g_utf8_make_valid(
-                ptr as *const _,
-                -1,
-            )))
+        unsafe {
+            if let Some(gs) = Self::from_ptr_checked(ptr) {
+                Cow::Borrowed(gs)
+            } else {
+                Cow::Owned(GString::from_glib_full(ffi::g_utf8_make_valid(
+                    ptr as *const _,
+                    -1,
+                )))
+            }
         }
     }
     // rustdoc-stripper-ignore-next
     /// Converts this GLib string to a byte slice containing the trailing 0 byte.
     ///
-    /// This function is the equivalent of [`GStr::to_bytes`] except that it will retain the
+    /// This function is the equivalent of [`GStr::as_bytes`] except that it will retain the
     /// trailing nul terminator instead of chopping it off.
     #[inline]
     pub const fn as_bytes_with_nul(&self) -> &[u8] {
@@ -245,7 +255,7 @@ impl GStr {
     /// It is undefined behavior to call this on a string that contains interior nul-bytes.
     #[inline]
     pub const unsafe fn to_cstr_unchecked(&self) -> &CStr {
-        CStr::from_bytes_with_nul_unchecked(self.as_bytes_with_nul())
+        unsafe { CStr::from_bytes_with_nul_unchecked(self.as_bytes_with_nul()) }
     }
 
     #[doc(alias = "g_utf8_collate")]
@@ -271,10 +281,10 @@ impl GStr {
     }
     #[inline]
     fn check_trailing_nul(s: impl AsRef<[u8]>) -> Result<(), GStrError> {
-        if let Some(c) = s.as_ref().last().copied() {
-            if c == 0 {
-                return Ok(());
-            }
+        if let Some(c) = s.as_ref().last().copied()
+            && c == 0
+        {
+            return Ok(());
         }
         Err(GStrError::NoTrailingNul)
     }
@@ -289,25 +299,98 @@ impl GStr {
         }
     }
     pub const NONE: Option<&'static GStr> = None;
+
+    // rustdoc-stripper-ignore-next
+    /// Interns the string and returns the canonical representation.
+    #[inline]
+    #[doc(alias = "g_intern_string")]
+    pub fn intern(&self) -> &'static GStr {
+        unsafe {
+            let s = ffi::g_intern_string(self.to_glib_none().0);
+            GStr::from_ptr(s)
+        }
+    }
+
+    // rustdoc-stripper-ignore-next
+    /// Interns the `'static` string and returns the canonical representation.
+    #[inline]
+    #[doc(alias = "g_intern_static_string")]
+    pub fn intern_static(&'static self) -> &'static GStr {
+        unsafe {
+            let s = ffi::g_intern_static_string(self.to_glib_none().0);
+            GStr::from_ptr(s)
+        }
+    }
+
+    // rustdoc-stripper-ignore-next
+    /// Interns the string and returns the canonical representation.
+    #[inline]
+    #[doc(alias = "g_intern_string")]
+    pub fn intern_from_str(s: impl AsRef<str>) -> &'static GStr {
+        unsafe {
+            let s = ffi::g_intern_string(s.as_ref().to_glib_none().0);
+            GStr::from_ptr(s)
+        }
+    }
 }
 
 // rustdoc-stripper-ignore-next
 /// Error type holding all possible failures when creating a [`GStr`] reference.
-#[derive(thiserror::Error, Debug)]
+#[derive(Debug)]
 pub enum GStrError {
-    #[error(transparent)]
-    InvalidUtf8(#[from] std::str::Utf8Error),
-    #[error(transparent)]
-    InteriorNul(#[from] GStrInteriorNulError),
-    #[error("data provided is not nul terminated")]
+    InvalidUtf8(std::str::Utf8Error),
+    InteriorNul(GStrInteriorNulError),
     NoTrailingNul,
+}
+
+impl std::error::Error for GStrError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::InvalidUtf8(err) => std::error::Error::source(err),
+            Self::InteriorNul(err) => std::error::Error::source(err),
+            Self::NoTrailingNul => None,
+        }
+    }
+}
+
+impl fmt::Display for GStrError {
+    fn fmt(&self, fmt: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::InvalidUtf8(err) => fmt::Display::fmt(err, fmt),
+            Self::InteriorNul(err) => fmt::Display::fmt(err, fmt),
+            Self::NoTrailingNul => fmt.write_str("data provided is not nul terminated"),
+        }
+    }
+}
+
+impl std::convert::From<std::str::Utf8Error> for GStrError {
+    fn from(err: std::str::Utf8Error) -> Self {
+        Self::InvalidUtf8(err)
+    }
+}
+
+impl std::convert::From<GStrInteriorNulError> for GStrError {
+    fn from(err: GStrInteriorNulError) -> Self {
+        Self::InteriorNul(err)
+    }
 }
 
 // rustdoc-stripper-ignore-next
 /// Error type indicating that a buffer had unexpected nul-bytes.
-#[derive(thiserror::Error, Copy, Clone, PartialEq, Eq, Debug)]
-#[error("data provided contains an interior nul-byte at byte pos {0}")]
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct GStrInteriorNulError(usize);
+
+impl std::error::Error for GStrInteriorNulError {}
+
+impl fmt::Display for GStrInteriorNulError {
+    fn fmt(&self, fmt: &mut fmt::Formatter) -> fmt::Result {
+        write!(
+            fmt,
+            "data provided contains an interior nul-byte at byte pos {}",
+            self.0
+        )
+    }
+}
 
 impl GStrInteriorNulError {
     // rustdoc-stripper-ignore-next
@@ -561,10 +644,12 @@ impl StaticType for GStr {
 impl FromGlibPtrNone<*const u8> for &GStr {
     #[inline]
     unsafe fn from_glib_none(ptr: *const u8) -> Self {
-        debug_assert!(!ptr.is_null());
-        let cstr = CStr::from_ptr(ptr as *const _);
-        debug_assert!(cstr.to_str().is_ok(), "C string is not valid utf-8");
-        GStr::from_utf8_with_nul_unchecked(cstr.to_bytes_with_nul())
+        unsafe {
+            debug_assert!(!ptr.is_null());
+            let cstr = CStr::from_ptr(ptr as *const _);
+            debug_assert!(cstr.to_str().is_ok(), "C string is not valid utf-8");
+            GStr::from_utf8_with_nul_unchecked(cstr.to_bytes_with_nul())
+        }
     }
 }
 
@@ -572,7 +657,7 @@ impl FromGlibPtrNone<*const u8> for &GStr {
 impl FromGlibPtrNone<*const i8> for &GStr {
     #[inline]
     unsafe fn from_glib_none(ptr: *const i8) -> Self {
-        from_glib_none(ptr as *const u8)
+        unsafe { from_glib_none(ptr as *const u8) }
     }
 }
 
@@ -580,7 +665,7 @@ impl FromGlibPtrNone<*const i8> for &GStr {
 impl FromGlibPtrNone<*mut u8> for &GStr {
     #[inline]
     unsafe fn from_glib_none(ptr: *mut u8) -> Self {
-        from_glib_none(ptr as *const u8)
+        unsafe { from_glib_none(ptr as *const u8) }
     }
 }
 
@@ -588,22 +673,24 @@ impl FromGlibPtrNone<*mut u8> for &GStr {
 impl FromGlibPtrNone<*mut i8> for &GStr {
     #[inline]
     unsafe fn from_glib_none(ptr: *mut i8) -> Self {
-        from_glib_none(ptr as *const u8)
+        unsafe { from_glib_none(ptr as *const u8) }
     }
 }
 
-unsafe impl<'a> FromValue<'a> for &'a GStr {
+unsafe impl<'a> crate::value::FromValue<'a> for &'a GStr {
     type Checker = crate::value::GenericValueTypeOrNoneChecker<Self>;
 
     #[inline]
     unsafe fn from_value(value: &'a Value) -> Self {
-        let ptr = gobject_ffi::g_value_get_string(value.to_glib_none().0);
-        let cstr = CStr::from_ptr(ptr);
-        debug_assert!(
-            cstr.to_str().is_ok(),
-            "C string in glib::Value is not valid utf-8"
-        );
-        GStr::from_utf8_with_nul_unchecked(cstr.to_bytes_with_nul())
+        unsafe {
+            let ptr = gobject_ffi::g_value_get_string(value.to_glib_none().0);
+            let cstr = CStr::from_ptr(ptr);
+            debug_assert!(
+                cstr.to_str().is_ok(),
+                "C string in glib::Value is not valid utf-8"
+            );
+            GStr::from_utf8_with_nul_unchecked(cstr.to_bytes_with_nul())
+        }
     }
 }
 
@@ -669,9 +756,9 @@ impl<'a> ToGlibPtr<'a, *mut c_char> for GStr {
 }
 
 // rustdoc-stripper-ignore-next
-/// `NULL`-terminated UTF-8 string as stored in [`StrV`].
+/// `NULL`-terminated UTF-8 string as stored in [`StrV`](crate::StrV).
 ///
-/// Unlike [`&GStr`] this does not have its length stored.
+/// Unlike [`&GStr`](crate::GStr) this does not have its length stored.
 #[repr(transparent)]
 pub struct GStringPtr(ptr::NonNull<c_char>);
 
@@ -685,7 +772,7 @@ impl GlibPtrDefault for GStringPtr {
 
 impl GStringPtr {
     // rustdoc-stripper-ignore-next
-    /// Returns the corresponding [`&GStr`].
+    /// Returns the corresponding [`&GStr`](crate::GStr).
     #[inline]
     pub fn to_gstr(&self) -> &GStr {
         unsafe { GStr::from_ptr(self.0.as_ptr()) }
@@ -696,14 +783,6 @@ impl GStringPtr {
     #[inline]
     pub fn as_str(&self) -> &str {
         self.to_gstr().as_str()
-    }
-
-    // rustdoc-stripper-ignore-next
-    /// This is just an alias for [`as_str`].
-    #[inline]
-    #[deprecated = "Use as_str instead"]
-    pub fn to_str(&self) -> &str {
-        self
     }
 
     // rustdoc-stripper-ignore-next
@@ -721,7 +800,7 @@ impl GStringPtr {
     /// `a` and `b` must be non-null pointers to nul-terminated C strings.
     #[inline]
     unsafe fn strcmp(a: *const c_char, b: *const c_char) -> Ordering {
-        from_glib(libc::strcmp(a, b))
+        unsafe { from_glib(libc::strcmp(a, b)) }
     }
 }
 
@@ -743,7 +822,7 @@ impl Deref for GStringPtr {
 
 impl IntoGlibPtr<*mut c_char> for GStringPtr {
     #[inline]
-    unsafe fn into_glib_ptr(self) -> *mut c_char {
+    fn into_glib_ptr(self) -> *mut c_char {
         self.0.as_ptr()
     }
 }
@@ -975,6 +1054,18 @@ impl std::hash::Hash for GStringPtr {
     }
 }
 
+impl<T: AsRef<str>> From<T> for GStringPtr {
+    fn from(value: T) -> Self {
+        unsafe {
+            let value = value.as_ref();
+            GStringPtr(ptr::NonNull::new_unchecked(ffi::g_strndup(
+                value.as_ptr() as *const _,
+                value.len(),
+            )))
+        }
+    }
+}
+
 // size_of::<Inner>() minus two bytes for length and enum discriminant
 const INLINE_LEN: usize =
     mem::size_of::<Option<Box<str>>>() + mem::size_of::<usize>() - mem::size_of::<u8>() * 2;
@@ -991,7 +1082,7 @@ const INLINE_LEN: usize =
 /// that contain interior nul-bytes will simply end at first nul-byte when converting to a C
 /// string.
 ///
-/// The constructors beginning with `from_utf8` `and `from_string` can also be used to further
+/// The constructors beginning with `from_utf8` and `from_string` can also be used to further
 /// control how interior nul-bytes are handled.
 pub struct GString(Inner);
 
@@ -1029,7 +1120,7 @@ impl GString {
     /// [`Arguments`](std::fmt::Arguments) instance can be created with the
     /// [`format_args!`](std::format_args) macro.
     ///
-    /// Please note that using [`gformat!`] might be preferable.
+    /// Please note that using [`gformat!`](crate::gformat) might be preferable.
     pub fn format(args: fmt::Arguments) -> Self {
         if let Some(s) = args.as_str() {
             return Self::from(s);
@@ -1073,12 +1164,14 @@ impl GString {
     /// pass a vector that contains invalid UTF-8.
     #[inline]
     pub unsafe fn from_utf8_unchecked(mut v: Vec<u8>) -> Self {
-        if v.is_empty() {
-            Self::new()
-        } else {
-            v.reserve_exact(1);
-            v.push(0);
-            Self(Inner::Native(String::from_utf8_unchecked(v).into()))
+        unsafe {
+            if v.is_empty() {
+                Self::new()
+            } else {
+                v.reserve_exact(1);
+                v.push(0);
+                Self(Inner::Native(String::from_utf8_unchecked(v).into()))
+            }
         }
     }
     // rustdoc-stripper-ignore-next
@@ -1122,18 +1215,20 @@ impl GString {
     /// nul-byte. It is undefined behavior to pass a vector that does not uphold those conditions.
     #[inline]
     pub unsafe fn from_utf8_with_nul_unchecked(v: Vec<u8>) -> Self {
-        debug_assert!(!v.is_empty() && v[v.len() - 1] == 0);
-        let s = if cfg!(debug_assertions) {
-            let s = String::from_utf8(v).unwrap();
-            GStr::check_interior_nuls(&s[..s.len() - 1]).unwrap();
-            s
-        } else {
-            String::from_utf8_unchecked(v)
-        };
-        if s.len() == 1 {
-            Self::new()
-        } else {
-            Self(Inner::Native(s.into()))
+        unsafe {
+            debug_assert!(!v.is_empty() && v[v.len() - 1] == 0);
+            let s = if cfg!(debug_assertions) {
+                let s = String::from_utf8(v).unwrap();
+                GStr::check_interior_nuls(&s[..s.len() - 1]).unwrap();
+                s
+            } else {
+                String::from_utf8_unchecked(v)
+            };
+            if s.len() == 1 {
+                Self::new()
+            } else {
+                Self(Inner::Native(s.into()))
+            }
         }
     }
     // rustdoc-stripper-ignore-next
@@ -1196,7 +1291,7 @@ impl GString {
     /// every invalid character replaced by the Unicode replacement character (U+FFFD).
     #[inline]
     pub unsafe fn from_ptr_lossy<'a>(ptr: *const c_char) -> Cow<'a, GStr> {
-        GStr::from_ptr_lossy(ptr)
+        unsafe { GStr::from_ptr_lossy(ptr) }
     }
 
     // rustdoc-stripper-ignore-next
@@ -1207,12 +1302,14 @@ impl GString {
     /// must be the nul-terminator.
     #[inline]
     pub unsafe fn from_ptr_and_len_unchecked(ptr: *const c_char, len: usize) -> Self {
-        debug_assert!(!ptr.is_null());
+        unsafe {
+            debug_assert!(!ptr.is_null());
 
-        GString(Inner::Foreign {
-            ptr: ptr::NonNull::new_unchecked(ptr as *mut _),
-            len,
-        })
+            GString(Inner::Foreign {
+                ptr: ptr::NonNull::new_unchecked(ptr as *mut _),
+                len,
+            })
+        }
     }
 
     // rustdoc-stripper-ignore-next
@@ -1274,7 +1371,7 @@ impl GString {
                 s.into_bytes()
             }
             Inner::Foreign { ptr, len } => {
-                let bytes = unsafe { slice::from_raw_parts(ptr.as_ptr() as *const u8, *len - 1) };
+                let bytes = unsafe { slice::from_raw_parts(ptr.as_ptr() as *const u8, *len) };
                 bytes.to_owned()
             }
             Inner::Inline { len, data } => {
@@ -1290,7 +1387,7 @@ impl GString {
         match &mut self.0 {
             Inner::Native(s) => str::into_boxed_bytes(mem::replace(s, "".into())).into(),
             Inner::Foreign { ptr, len } => {
-                let bytes = unsafe { slice::from_raw_parts(ptr.as_ptr() as *const u8, *len) };
+                let bytes = unsafe { slice::from_raw_parts(ptr.as_ptr() as *const u8, *len + 1) };
                 bytes.to_owned()
             }
             Inner::Inline { len, data } => {
@@ -1314,9 +1411,16 @@ macro_rules! gformat {
 /// Error type indicating that a buffer did not have a trailing nul-byte.
 ///
 /// `T` is the type of the value the conversion was attempted from.
-#[derive(thiserror::Error, Clone, PartialEq, Eq, Debug)]
-#[error("data provided is not nul terminated")]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct GStringNoTrailingNulError<T>(T);
+
+impl<T> std::error::Error for GStringNoTrailingNulError<T> where T: fmt::Debug {}
+
+impl<T> fmt::Display for GStringNoTrailingNulError<T> {
+    fn fmt(&self, fmt: &mut fmt::Formatter) -> fmt::Result {
+        fmt.write_str("data provided is not nul terminated")
+    }
+}
 
 impl<T> GStringNoTrailingNulError<T> {
     // rustdoc-stripper-ignore-next
@@ -1331,9 +1435,16 @@ impl<T> GStringNoTrailingNulError<T> {
 /// Error type indicating that a buffer had unexpected nul-bytes.
 ///
 /// `T` is the type of the value the conversion was attempted from.
-#[derive(thiserror::Error, Clone, PartialEq, Eq, Debug)]
-#[error("{1}")]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct GStringInteriorNulError<T>(T, GStrInteriorNulError);
+
+impl<T> std::error::Error for GStringInteriorNulError<T> where T: fmt::Debug {}
+
+impl<T> fmt::Display for GStringInteriorNulError<T> {
+    fn fmt(&self, fmt: &mut fmt::Formatter) -> fmt::Result {
+        fmt::Display::fmt(&self.1, fmt)
+    }
+}
 
 impl<T> GStringInteriorNulError<T> {
     // rustdoc-stripper-ignore-next
@@ -1354,9 +1465,16 @@ impl<T> GStringInteriorNulError<T> {
 /// Error type indicating that a buffer had invalid UTF-8.
 ///
 /// `T` is the type of the value the conversion was attempted from.
-#[derive(thiserror::Error, Clone, PartialEq, Eq, Debug)]
-#[error("{1}")]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct GStringUtf8Error<T>(T, std::str::Utf8Error);
+
+impl<T> std::error::Error for GStringUtf8Error<T> where T: fmt::Debug {}
+
+impl<T> fmt::Display for GStringUtf8Error<T> {
+    fn fmt(&self, fmt: &mut fmt::Formatter) -> fmt::Result {
+        fmt::Display::fmt(&self.1, fmt)
+    }
+}
 
 impl<T> GStringUtf8Error<T> {
     // rustdoc-stripper-ignore-next
@@ -1376,16 +1494,55 @@ impl<T> GStringUtf8Error<T> {
 
 // rustdoc-stripper-ignore-next
 /// Error type holding all possible failures when creating a [`GString`].
-#[derive(thiserror::Error, Debug)]
+#[derive(Debug)]
 pub enum GStringFromError<T> {
-    #[error(transparent)]
-    NoTrailingNul(#[from] GStringNoTrailingNulError<T>),
-    #[error(transparent)]
-    InteriorNul(#[from] GStringInteriorNulError<T>),
-    #[error(transparent)]
-    InvalidUtf8(#[from] GStringUtf8Error<T>),
-    #[error("unable to convert")]
+    NoTrailingNul(GStringNoTrailingNulError<T>),
+    InteriorNul(GStringInteriorNulError<T>),
+    InvalidUtf8(GStringUtf8Error<T>),
     Unspecified(T),
+}
+
+impl<T> std::error::Error for GStringFromError<T>
+where
+    T: fmt::Debug,
+{
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::NoTrailingNul(err) => std::error::Error::source(err),
+            Self::InteriorNul(err) => std::error::Error::source(err),
+            Self::InvalidUtf8(err) => std::error::Error::source(err),
+            Self::Unspecified { .. } => None,
+        }
+    }
+}
+
+impl<T> fmt::Display for GStringFromError<T> {
+    fn fmt(&self, fmt: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::NoTrailingNul(err) => fmt::Display::fmt(err, fmt),
+            Self::InteriorNul(err) => fmt::Display::fmt(err, fmt),
+            Self::InvalidUtf8(err) => fmt::Display::fmt(err, fmt),
+            Self::Unspecified(_) => fmt.write_str("unable to convert"),
+        }
+    }
+}
+
+impl<T> std::convert::From<GStringNoTrailingNulError<T>> for GStringFromError<T> {
+    fn from(err: GStringNoTrailingNulError<T>) -> Self {
+        GStringFromError::NoTrailingNul(err)
+    }
+}
+
+impl<T> std::convert::From<GStringInteriorNulError<T>> for GStringFromError<T> {
+    fn from(err: GStringInteriorNulError<T>) -> Self {
+        GStringFromError::InteriorNul(err)
+    }
+}
+
+impl<T> std::convert::From<GStringUtf8Error<T>> for GStringFromError<T> {
+    fn from(err: GStringUtf8Error<T>) -> Self {
+        GStringFromError::InvalidUtf8(err)
+    }
 }
 
 impl<T> GStringFromError<T> {
@@ -1426,16 +1583,16 @@ impl IntoGlibPtr<*mut c_char> for GString {
     // rustdoc-stripper-ignore-next
     /// Transform into a nul-terminated raw C string pointer.
     #[inline]
-    unsafe fn into_glib_ptr(self) -> *mut c_char {
+    fn into_glib_ptr(self) -> *mut c_char {
         match self.0 {
-            Inner::Native(ref s) => ffi::g_strndup(s.as_ptr() as *const _, s.len()),
+            Inner::Native(ref s) => unsafe { ffi::g_strndup(s.as_ptr() as *const _, s.len() - 1) },
             Inner::Foreign { ptr, .. } => {
                 let _s = mem::ManuallyDrop::new(self);
                 ptr.as_ptr()
             }
-            Inner::Inline { len, ref data } => {
+            Inner::Inline { len, ref data } => unsafe {
                 ffi::g_strndup(data.as_ptr() as *const _, len as usize)
-            }
+            },
         }
     }
 }
@@ -1896,7 +2053,7 @@ impl<'a> From<&'a GString> for Cow<'a, GStr> {
     }
 }
 
-impl<'a> From<GString> for Cow<'a, GStr> {
+impl From<GString> for Cow<'_, GStr> {
     #[inline]
     fn from(v: GString) -> Self {
         Cow::Owned(v)
@@ -1914,15 +2071,17 @@ impl<'a> From<&'a GStr> for Cow<'a, GStr> {
 impl FromGlibPtrFull<*mut u8> for GString {
     #[inline]
     unsafe fn from_glib_full(ptr: *mut u8) -> Self {
-        debug_assert!(!ptr.is_null());
+        unsafe {
+            debug_assert!(!ptr.is_null());
 
-        let cstr = CStr::from_ptr(ptr as *const _);
-        // Check for valid UTF-8 here
-        debug_assert!(cstr.to_str().is_ok());
-        Self(Inner::Foreign {
-            ptr: ptr::NonNull::new_unchecked(ptr as *mut _),
-            len: cstr.to_bytes().len(),
-        })
+            let cstr = CStr::from_ptr(ptr as *const _);
+            // Check for valid UTF-8 here
+            debug_assert!(cstr.to_str().is_ok());
+            Self(Inner::Foreign {
+                ptr: ptr::NonNull::new_unchecked(ptr as *mut _),
+                len: cstr.to_bytes().len(),
+            })
+        }
     }
 }
 
@@ -1930,7 +2089,7 @@ impl FromGlibPtrFull<*mut u8> for GString {
 impl FromGlibPtrFull<*mut i8> for GString {
     #[inline]
     unsafe fn from_glib_full(ptr: *mut i8) -> Self {
-        from_glib_full(ptr as *mut u8)
+        unsafe { from_glib_full(ptr as *mut u8) }
     }
 }
 
@@ -1938,7 +2097,7 @@ impl FromGlibPtrFull<*mut i8> for GString {
 impl FromGlibPtrFull<*const u8> for GString {
     #[inline]
     unsafe fn from_glib_full(ptr: *const u8) -> Self {
-        from_glib_full(ptr as *mut u8)
+        unsafe { from_glib_full(ptr as *mut u8) }
     }
 }
 
@@ -1946,7 +2105,7 @@ impl FromGlibPtrFull<*const u8> for GString {
 impl FromGlibPtrFull<*const i8> for GString {
     #[inline]
     unsafe fn from_glib_full(ptr: *const i8) -> Self {
-        from_glib_full(ptr as *mut u8)
+        unsafe { from_glib_full(ptr as *mut u8) }
     }
 }
 
@@ -1954,8 +2113,10 @@ impl FromGlibPtrFull<*const i8> for GString {
 impl FromGlibPtrNone<*const u8> for GString {
     #[inline]
     unsafe fn from_glib_none(ptr: *const u8) -> Self {
-        debug_assert!(!ptr.is_null());
-        <&GStr>::from_glib_none(ptr).into()
+        unsafe {
+            debug_assert!(!ptr.is_null());
+            <&GStr>::from_glib_none(ptr).into()
+        }
     }
 }
 
@@ -1963,7 +2124,7 @@ impl FromGlibPtrNone<*const u8> for GString {
 impl FromGlibPtrNone<*const i8> for GString {
     #[inline]
     unsafe fn from_glib_none(ptr: *const i8) -> Self {
-        from_glib_none(ptr as *const u8)
+        unsafe { from_glib_none(ptr as *const u8) }
     }
 }
 
@@ -1971,7 +2132,7 @@ impl FromGlibPtrNone<*const i8> for GString {
 impl FromGlibPtrNone<*mut u8> for GString {
     #[inline]
     unsafe fn from_glib_none(ptr: *mut u8) -> Self {
-        from_glib_none(ptr as *const u8)
+        unsafe { from_glib_none(ptr as *const u8) }
     }
 }
 
@@ -1979,7 +2140,7 @@ impl FromGlibPtrNone<*mut u8> for GString {
 impl FromGlibPtrNone<*mut i8> for GString {
     #[inline]
     unsafe fn from_glib_none(ptr: *mut i8) -> Self {
-        from_glib_none(ptr as *const u8)
+        unsafe { from_glib_none(ptr as *const u8) }
     }
 }
 
@@ -1987,15 +2148,17 @@ impl FromGlibPtrNone<*mut i8> for GString {
 impl FromGlibPtrBorrow<*const u8> for GString {
     #[inline]
     unsafe fn from_glib_borrow(ptr: *const u8) -> Borrowed<Self> {
-        debug_assert!(!ptr.is_null());
+        unsafe {
+            debug_assert!(!ptr.is_null());
 
-        // Check for valid UTF-8 here
-        let cstr = CStr::from_ptr(ptr as *const _);
-        debug_assert!(cstr.to_str().is_ok());
-        Borrowed::new(Self(Inner::Foreign {
-            ptr: ptr::NonNull::new_unchecked(ptr as *mut _),
-            len: cstr.to_bytes().len(),
-        }))
+            // Check for valid UTF-8 here
+            let cstr = CStr::from_ptr(ptr as *const _);
+            debug_assert!(cstr.to_str().is_ok());
+            Borrowed::new(Self(Inner::Foreign {
+                ptr: ptr::NonNull::new_unchecked(ptr as *mut _),
+                len: cstr.to_bytes().len(),
+            }))
+        }
     }
 }
 
@@ -2003,7 +2166,7 @@ impl FromGlibPtrBorrow<*const u8> for GString {
 impl FromGlibPtrBorrow<*const i8> for GString {
     #[inline]
     unsafe fn from_glib_borrow(ptr: *const i8) -> Borrowed<Self> {
-        from_glib_borrow(ptr as *const u8)
+        unsafe { from_glib_borrow(ptr as *const u8) }
     }
 }
 
@@ -2011,7 +2174,7 @@ impl FromGlibPtrBorrow<*const i8> for GString {
 impl FromGlibPtrBorrow<*mut u8> for GString {
     #[inline]
     unsafe fn from_glib_borrow(ptr: *mut u8) -> Borrowed<Self> {
-        from_glib_borrow(ptr as *const u8)
+        unsafe { from_glib_borrow(ptr as *const u8) }
     }
 }
 
@@ -2019,7 +2182,7 @@ impl FromGlibPtrBorrow<*mut u8> for GString {
 impl FromGlibPtrBorrow<*mut i8> for GString {
     #[inline]
     unsafe fn from_glib_borrow(ptr: *mut i8) -> Borrowed<Self> {
-        from_glib_borrow(ptr as *const u8)
+        unsafe { from_glib_borrow(ptr as *const u8) }
     }
 }
 
@@ -2035,7 +2198,7 @@ impl<'a> ToGlibPtr<'a, *const u8> for GString {
 
     #[inline]
     fn to_glib_full(&self) -> *const u8 {
-        unsafe { self.clone().into_glib_ptr() as *const u8 }
+        self.clone().into_glib_ptr() as *const u8
     }
 }
 
@@ -2051,7 +2214,7 @@ impl<'a> ToGlibPtr<'a, *const i8> for GString {
 
     #[inline]
     fn to_glib_full(&self) -> *const i8 {
-        unsafe { self.clone().into_glib_ptr() as *const i8 }
+        self.clone().into_glib_ptr() as *const i8
     }
 }
 
@@ -2067,7 +2230,7 @@ impl<'a> ToGlibPtr<'a, *mut u8> for GString {
 
     #[inline]
     fn to_glib_full(&self) -> *mut u8 {
-        unsafe { self.clone().into_glib_ptr() as *mut u8 }
+        self.clone().into_glib_ptr() as *mut u8
     }
 }
 
@@ -2083,102 +2246,108 @@ impl<'a> ToGlibPtr<'a, *mut i8> for GString {
 
     #[inline]
     fn to_glib_full(&self) -> *mut i8 {
-        unsafe { self.clone().into_glib_ptr() as *mut i8 }
+        self.clone().into_glib_ptr() as *mut i8
     }
 }
 
 #[doc(hidden)]
 impl FromGlibContainer<*const c_char, *const i8> for GString {
     unsafe fn from_glib_none_num(ptr: *const i8, num: usize) -> Self {
-        if num == 0 || ptr.is_null() {
-            return Self::default();
-        }
-        let slice = slice::from_raw_parts(ptr as *const u8, num);
-        if cfg!(debug_assertions) {
-            // Also check if it's valid UTF-8
-            std::str::from_utf8(slice).unwrap().into()
-        } else {
-            std::str::from_utf8_unchecked(slice).into()
+        unsafe {
+            if num == 0 || ptr.is_null() {
+                return Self::default();
+            }
+            let slice = slice::from_raw_parts(ptr as *const u8, num);
+            if cfg!(debug_assertions) {
+                // Also check if it's valid UTF-8
+                std::str::from_utf8(slice).unwrap().into()
+            } else {
+                std::str::from_utf8_unchecked(slice).into()
+            }
         }
     }
 
     unsafe fn from_glib_container_num(ptr: *const i8, num: usize) -> Self {
-        if num == 0 || ptr.is_null() {
-            return Self::default();
-        }
+        unsafe {
+            if num == 0 || ptr.is_null() {
+                return Self::default();
+            }
 
-        if cfg!(debug_assertions) {
-            // Check if it's valid UTF-8
-            let slice = slice::from_raw_parts(ptr as *const u8, num);
-            std::str::from_utf8(slice).unwrap();
-        }
+            if cfg!(debug_assertions) {
+                // Check if it's valid UTF-8
+                let slice = slice::from_raw_parts(ptr as *const u8, num);
+                std::str::from_utf8(slice).unwrap();
+            }
 
-        GString(Inner::Foreign {
-            ptr: ptr::NonNull::new_unchecked(ptr as *mut _),
-            len: num,
-        })
+            GString(Inner::Foreign {
+                ptr: ptr::NonNull::new_unchecked(ptr as *mut _),
+                len: num,
+            })
+        }
     }
 
     unsafe fn from_glib_full_num(ptr: *const i8, num: usize) -> Self {
-        if num == 0 || ptr.is_null() {
-            return Self::default();
-        }
+        unsafe {
+            if num == 0 || ptr.is_null() {
+                return Self::default();
+            }
 
-        if cfg!(debug_assertions) {
-            // Check if it's valid UTF-8
-            let slice = slice::from_raw_parts(ptr as *const u8, num);
-            std::str::from_utf8(slice).unwrap();
-        }
+            if cfg!(debug_assertions) {
+                // Check if it's valid UTF-8
+                let slice = slice::from_raw_parts(ptr as *const u8, num);
+                std::str::from_utf8(slice).unwrap();
+            }
 
-        GString(Inner::Foreign {
-            ptr: ptr::NonNull::new_unchecked(ptr as *mut _),
-            len: num,
-        })
+            GString(Inner::Foreign {
+                ptr: ptr::NonNull::new_unchecked(ptr as *mut _),
+                len: num,
+            })
+        }
     }
 }
 
 #[doc(hidden)]
 impl FromGlibContainer<*const c_char, *mut i8> for GString {
     unsafe fn from_glib_none_num(ptr: *mut i8, num: usize) -> Self {
-        FromGlibContainer::from_glib_none_num(ptr as *const i8, num)
+        unsafe { FromGlibContainer::from_glib_none_num(ptr as *const i8, num) }
     }
 
     unsafe fn from_glib_container_num(ptr: *mut i8, num: usize) -> Self {
-        FromGlibContainer::from_glib_container_num(ptr as *const i8, num)
+        unsafe { FromGlibContainer::from_glib_container_num(ptr as *const i8, num) }
     }
 
     unsafe fn from_glib_full_num(ptr: *mut i8, num: usize) -> Self {
-        FromGlibContainer::from_glib_full_num(ptr as *const i8, num)
+        unsafe { FromGlibContainer::from_glib_full_num(ptr as *const i8, num) }
     }
 }
 
 #[doc(hidden)]
 impl FromGlibContainer<*const c_char, *const u8> for GString {
     unsafe fn from_glib_none_num(ptr: *const u8, num: usize) -> Self {
-        FromGlibContainer::from_glib_none_num(ptr as *const i8, num)
+        unsafe { FromGlibContainer::from_glib_none_num(ptr as *const i8, num) }
     }
 
     unsafe fn from_glib_container_num(ptr: *const u8, num: usize) -> Self {
-        FromGlibContainer::from_glib_container_num(ptr as *const i8, num)
+        unsafe { FromGlibContainer::from_glib_container_num(ptr as *const i8, num) }
     }
 
     unsafe fn from_glib_full_num(ptr: *const u8, num: usize) -> Self {
-        FromGlibContainer::from_glib_full_num(ptr as *const i8, num)
+        unsafe { FromGlibContainer::from_glib_full_num(ptr as *const i8, num) }
     }
 }
 
 #[doc(hidden)]
 impl FromGlibContainer<*const c_char, *mut u8> for GString {
     unsafe fn from_glib_none_num(ptr: *mut u8, num: usize) -> Self {
-        FromGlibContainer::from_glib_none_num(ptr as *const i8, num)
+        unsafe { FromGlibContainer::from_glib_none_num(ptr as *const i8, num) }
     }
 
     unsafe fn from_glib_container_num(ptr: *mut u8, num: usize) -> Self {
-        FromGlibContainer::from_glib_container_num(ptr as *const i8, num)
+        unsafe { FromGlibContainer::from_glib_container_num(ptr as *const i8, num) }
     }
 
     unsafe fn from_glib_full_num(ptr: *mut u8, num: usize) -> Self {
-        FromGlibContainer::from_glib_full_num(ptr as *const i8, num)
+        unsafe { FromGlibContainer::from_glib_full_num(ptr as *const i8, num) }
     }
 }
 
@@ -2204,7 +2373,7 @@ unsafe impl<'a> crate::value::FromValue<'a> for GString {
 
     #[inline]
     unsafe fn from_value(value: &'a Value) -> Self {
-        Self::from(<&str>::from_value(value))
+        unsafe { Self::from(<&str>::from_value(value)) }
     }
 }
 
@@ -2249,13 +2418,16 @@ impl crate::value::ValueType for Vec<GString> {
     type Type = Vec<GString>;
 }
 
-unsafe impl<'a> FromValue<'a> for Vec<GString> {
+unsafe impl<'a> crate::value::FromValue<'a> for Vec<GString> {
     type Checker = crate::value::GenericValueTypeChecker<Self>;
 
     #[inline]
     unsafe fn from_value(value: &'a Value) -> Self {
-        let ptr = gobject_ffi::g_value_get_boxed(value.to_glib_none().0) as *const *const c_char;
-        FromGlibPtrContainer::from_glib_none(ptr)
+        unsafe {
+            let ptr =
+                gobject_ffi::g_value_get_boxed(value.to_glib_none().0) as *const *const c_char;
+            FromGlibPtrContainer::from_glib_none(ptr)
+        }
     }
 }
 
@@ -2278,16 +2450,17 @@ impl ToValue for Vec<GString> {
 
 impl From<Vec<GString>> for Value {
     #[inline]
-    fn from(mut v: Vec<GString>) -> Self {
+    fn from(v: Vec<GString>) -> Self {
         unsafe {
+            let v_ptr =
+                ffi::g_malloc(mem::size_of::<*mut c_char>() * (v.len() + 1)) as *mut *mut c_char;
+            v_ptr.add(v.len()).write(ptr::null_mut());
+            for (i, s) in v.into_iter().enumerate() {
+                v_ptr.add(i).write(s.into_glib_ptr());
+            }
+
             let mut value = Value::for_value_type::<Vec<GString>>();
-            let container =
-                ToGlibContainerFromSlice::<*mut *mut c_char>::to_glib_container_from_slice(&v);
-            gobject_ffi::g_value_take_boxed(
-                value.to_glib_none_mut().0,
-                container.0 as *const c_void,
-            );
-            v.set_len(0);
+            gobject_ffi::g_value_take_boxed(value.to_glib_none_mut().0, v_ptr as *const c_void);
             value
         }
     }
@@ -2462,6 +2635,21 @@ mod tests {
     }
 
     #[test]
+    fn test_value_from_vec_gstring() {
+        fn roundtrip(s: GString) {
+            let vec = vec![s.clone()];
+            let value = crate::Value::from(vec);
+            let vec: Vec<GString> = value.get().unwrap();
+            assert_eq!(vec.len(), 1);
+            assert_eq!(s, vec[0]);
+        }
+
+        roundtrip(GString::from("foo"));
+        roundtrip(GString::from("very very very long string".to_owned()));
+        roundtrip(GString::from(gstr!("very very very long string")));
+    }
+
+    #[test]
     fn test_as_ref_path() {
         fn foo<P: AsRef<Path>>(_path: P) {}
         let gstring: GString = "/my/path/".into();
@@ -2493,6 +2681,41 @@ mod tests {
                 FromGlibContainer::from_glib_container_num(ffi::g_strdup(std::ptr::null()), 0);
             assert_eq!("", test_e.as_str());
         }
+    }
+
+    #[test]
+    fn test_into_bytes() {
+        fn check(make: impl Fn() -> GString, expected: &str) {
+            let mut with_nul = expected.as_bytes().to_vec();
+            with_nul.push(0);
+
+            assert_eq!(make().into_bytes(), expected.as_bytes());
+            assert_eq!(make().into_bytes_with_nul(), with_nul);
+
+            // `into_bytes_with_nul()` must produce a valid C string
+            let cstring = CString::try_from(make()).unwrap();
+            assert_eq!(cstring.to_str().unwrap(), expected);
+        }
+
+        // Inline
+        check(|| GString::from("foo"), "foo");
+        // Native
+        check(
+            || GString::from("very very very long string".to_owned()),
+            "very very very long string",
+        );
+        // Foreign
+        check(
+            || GString::from("very very very long string"),
+            "very very very long string",
+        );
+        // Foreign, empty
+        check(
+            || unsafe {
+                GString::from_ptr_and_len_unchecked(ffi::g_strdup(b"\0".as_ptr() as *const _), 0)
+            },
+            "",
+        );
     }
 
     #[test]

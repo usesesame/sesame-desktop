@@ -1,7 +1,8 @@
 // Take a look at the license at the top of the repository in the LICENSE file.
 
 use std::{
-    any::Any, cell::Cell, marker::PhantomData, mem, num::NonZeroU32, panic, pin::Pin, ptr, thread,
+    any::Any, cell::Cell, fmt, marker::PhantomData, mem, num::NonZeroU32, panic, pin::Pin, ptr,
+    thread,
 };
 
 use futures_channel::oneshot;
@@ -13,7 +14,7 @@ use futures_task::{FutureObj, LocalFutureObj, LocalSpawn, Spawn, SpawnError};
 use futures_util::FutureExt;
 
 use crate::{
-    thread_guard::ThreadGuard, translate::*, MainContext, MainLoop, Priority, Source, SourceId,
+    MainContext, MainLoop, Priority, Source, SourceId, ffi, thread_guard::ThreadGuard, translate::*,
 };
 
 // Wrapper around Send Futures and non-Send Futures that will panic
@@ -66,81 +67,95 @@ impl TaskSource {
         callback: ffi::GSourceFunc,
         _user_data: ffi::gpointer,
     ) -> ffi::gboolean {
-        let source = &mut *(source as *mut Self);
-        debug_assert!(callback.is_none());
+        unsafe {
+            let source = &mut *(source as *mut Self);
+            debug_assert!(callback.is_none());
 
-        // Poll the TaskSource and ensure we're never called again if the
-        // contained Future resolved now.
-        if let Poll::Ready(()) = source.poll() {
-            ffi::G_SOURCE_REMOVE
-        } else {
-            ffi::G_SOURCE_CONTINUE
+            // Poll the TaskSource and ensure we're never called again if the
+            // contained Future resolved now.
+            if let Poll::Ready(()) = source.poll() {
+                ffi::G_SOURCE_REMOVE
+            } else {
+                ffi::G_SOURCE_CONTINUE
+            }
         }
     }
 
     unsafe extern "C" fn finalize(source: *mut ffi::GSource) {
-        let source = source as *mut Self;
+        unsafe {
+            let source = source as *mut Self;
 
-        // This will panic if the future was a local future and is dropped from a different thread
-        // than where it was created so try to drop it from the main context if we're on another
-        // thread and the main context still exists.
-        //
-        // This can only really happen if the `Source` was manually retrieve from the context, but
-        // better safe than sorry.
-        match (*source).future {
-            FutureWrapper::Send(_) => {
-                ptr::drop_in_place(&mut (*source).future);
-            }
-            FutureWrapper::NonSend(ref mut future) if future.is_owner() => {
-                ptr::drop_in_place(&mut (*source).future);
-            }
-            FutureWrapper::NonSend(ref mut future) => {
-                let context = ffi::g_source_get_context(source as *mut ffi::GSource);
-                if !context.is_null() {
-                    let future = ptr::read(future);
-                    let context = MainContext::from_glib_none(context);
-                    context.invoke(move || {
-                        drop(future);
-                    });
-                } else {
-                    // This will panic
+            // This will panic if the future was a local future and is dropped from a different thread
+            // than where it was created so try to drop it from the main context if we're on another
+            // thread and the main context still exists.
+            //
+            // This can only really happen if the `Source` was manually retrieve from the context, but
+            // better safe than sorry.
+            match (*source).future {
+                FutureWrapper::Send(_) => {
                     ptr::drop_in_place(&mut (*source).future);
                 }
+                FutureWrapper::NonSend(ref mut future) if future.is_owner() => {
+                    ptr::drop_in_place(&mut (*source).future);
+                }
+                FutureWrapper::NonSend(ref mut future) => {
+                    let context = ffi::g_source_get_context(source as *mut ffi::GSource);
+                    if !context.is_null() {
+                        let future = ptr::read(future);
+                        let context = MainContext::from_glib_none(context);
+                        context.invoke(move || {
+                            drop(future);
+                        });
+                    } else {
+                        // This will panic
+                        ptr::drop_in_place(&mut (*source).future);
+                    }
+                }
             }
-        }
 
-        // Drop the waker to unref the underlying GSource
-        ptr::drop_in_place(&mut (*source).waker);
+            ptr::drop_in_place(&mut (*source).return_tx);
+
+            // Drop the waker to unref the underlying GSource
+            ptr::drop_in_place(&mut (*source).waker);
+        }
     }
 }
 
 impl WakerSource {
     unsafe fn clone_raw(waker: *const ()) -> RawWaker {
-        static VTABLE: RawWakerVTable = RawWakerVTable::new(
-            WakerSource::clone_raw,
-            WakerSource::wake_raw,
-            WakerSource::wake_by_ref_raw,
-            WakerSource::drop_raw,
-        );
+        unsafe {
+            static VTABLE: RawWakerVTable = RawWakerVTable::new(
+                WakerSource::clone_raw,
+                WakerSource::wake_raw,
+                WakerSource::wake_by_ref_raw,
+                WakerSource::drop_raw,
+            );
 
-        let waker = waker as *const ffi::GSource;
-        ffi::g_source_ref(mut_override(waker));
-        RawWaker::new(waker as *const (), &VTABLE)
+            let waker = waker as *const ffi::GSource;
+            ffi::g_source_ref(mut_override(waker));
+            RawWaker::new(waker as *const (), &VTABLE)
+        }
     }
 
     unsafe fn wake_raw(waker: *const ()) {
-        Self::wake_by_ref_raw(waker);
-        Self::drop_raw(waker);
+        unsafe {
+            Self::wake_by_ref_raw(waker);
+            Self::drop_raw(waker);
+        }
     }
 
     unsafe fn wake_by_ref_raw(waker: *const ()) {
-        let waker = waker as *const ffi::GSource;
-        ffi::g_source_set_ready_time(mut_override(waker), 0);
+        unsafe {
+            let waker = waker as *const ffi::GSource;
+            ffi::g_source_set_ready_time(mut_override(waker), 0);
+        }
     }
 
     unsafe fn drop_raw(waker: *const ()) {
-        let waker = waker as *const ffi::GSource;
-        ffi::g_source_unref(mut_override(waker));
+        unsafe {
+            let waker = waker as *const ffi::GSource;
+            ffi::g_source_unref(mut_override(waker));
+        }
     }
 
     unsafe extern "C" fn dispatch(
@@ -148,10 +163,12 @@ impl WakerSource {
         _callback: ffi::GSourceFunc,
         _user_data: ffi::gpointer,
     ) -> ffi::gboolean {
-        // Set ready-time to -1 so that we're not called again before
-        // being woken up another time.
-        ffi::g_source_set_ready_time(mut_override(source), -1);
-        ffi::G_SOURCE_CONTINUE
+        unsafe {
+            // Set ready-time to -1 so that we're not called again before
+            // being woken up another time.
+            ffi::g_source_set_ready_time(mut_override(source), -1);
+            ffi::G_SOURCE_CONTINUE
+        }
     }
 }
 
@@ -240,26 +257,27 @@ impl TaskSource {
 
                 // This will panic if the future was a local future and is called from
                 // a different thread than where it was created.
-                if let Some(tx) = self.return_tx.take() {
-                    let res = panic::catch_unwind(panic::AssertUnwindSafe(|| {
-                        Pin::new(&mut self.future).poll(&mut context)
-                    }));
-                    match res {
-                        Ok(Poll::Ready(res)) => {
-                            let _ = tx.send(Ok(res));
-                            Poll::Ready(())
-                        }
-                        Ok(Poll::Pending) => {
-                            self.return_tx.replace(tx);
-                            Poll::Pending
-                        }
-                        Err(e) => {
-                            let _ = tx.send(Err(e));
-                            Poll::Ready(())
+                match self.return_tx.take() {
+                    Some(tx) => {
+                        let res = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+                            Pin::new(&mut self.future).poll(&mut context)
+                        }));
+                        match res {
+                            Ok(Poll::Ready(res)) => {
+                                let _ = tx.send(Ok(res));
+                                Poll::Ready(())
+                            }
+                            Ok(Poll::Pending) => {
+                                self.return_tx.replace(tx);
+                                Poll::Pending
+                            }
+                            Err(e) => {
+                                let _ = tx.send(Err(e));
+                                Poll::Ready(())
+                            }
                         }
                     }
-                } else {
-                    Pin::new(&mut self.future).poll(&mut context).map(|_| ())
+                    _ => Pin::new(&mut self.future).poll(&mut context).map(|_| ()),
                 }
             })
             .expect("current thread is not owner of the main context")
@@ -353,7 +371,10 @@ impl<T: 'static> futures_core::FusedFuture for JoinHandle<T> {
     }
 }
 
-unsafe impl<T> Send for JoinHandle<T> {}
+// Safety: We can't rely on the auto implementation because we are retrieving
+// the result as a `Box<dyn Any + 'static>` from the [`Source`]. We need to
+// rely on type erasure here, so we have to manually assert the Send bound too.
+unsafe impl<T: Send> Send for JoinHandle<T> {}
 
 // rustdoc-stripper-ignore-next
 /// Variant of [`JoinHandle`] that is returned from [`MainContext::spawn_from_within`].
@@ -486,11 +507,9 @@ impl std::fmt::Display for JoinError {
     }
 }
 
-#[derive(thiserror::Error, Debug)]
+#[derive(Debug)]
 enum JoinErrorInner {
-    #[error("task cancelled")]
     Cancelled,
-    #[error("task panicked")]
     Panic(Box<dyn Any + Send + 'static>),
 }
 
@@ -498,6 +517,17 @@ impl From<JoinErrorInner> for JoinError {
     #[inline]
     fn from(e: JoinErrorInner) -> Self {
         Self(e)
+    }
+}
+
+impl std::error::Error for JoinErrorInner {}
+
+impl fmt::Display for JoinErrorInner {
+    fn fmt(&self, fmt: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Cancelled => fmt.write_str("task cancelled"),
+            Self::Panic(_) => fmt.write_str("task panicked"),
+        }
     }
 }
 
@@ -578,7 +608,7 @@ impl MainContext {
     /// The given `Future` does not have to be `Send` but the closure to spawn it has to be.
     ///
     /// This can be called only from any thread.
-    pub fn spawn_from_within<R: 'static, F: Future<Output = R> + 'static>(
+    pub fn spawn_from_within<R: Send + 'static, F: Future<Output = R> + 'static>(
         &self,
         func: impl FnOnce() -> F + Send + 'static,
     ) -> SpawnWithinJoinHandle<R> {
@@ -591,7 +621,7 @@ impl MainContext {
     /// The given `Future` does not have to be `Send` but the closure to spawn it has to be.
     ///
     /// This can be called only from any thread.
-    pub fn spawn_from_within_with_priority<R: 'static, F: Future<Output = R> + 'static>(
+    pub fn spawn_from_within_with_priority<R: Send + 'static, F: Future<Output = R> + 'static>(
         &self,
         priority: Priority,
         func: impl FnOnce() -> F + Send + 'static,
@@ -614,41 +644,51 @@ impl MainContext {
     ///
     /// The given `Future` does not have to be `Send` or `'static`.
     ///
-    /// This must only be called if no `MainLoop` or anything else is running on this specific main
-    /// context.
+    /// # Panics
+    ///
+    /// This panics if the main context can't be acquired on this thread and can't be made the
+    /// thread default, which means that some other thread currently owns it.
     #[allow(clippy::transmute_ptr_to_ptr)]
     pub fn block_on<F: Future>(&self, f: F) -> F::Output {
-        let mut res = None;
-        let l = MainLoop::new(Some(self), false);
+        self.with_thread_default(|| {
+            let mut res = None;
+            let l = MainLoop::new(Some(self), false);
 
-        let f = async {
-            res = Some(panic::AssertUnwindSafe(f).catch_unwind().await);
-            l.quit();
-        };
+            let f = async {
+                res = Some(panic::AssertUnwindSafe(f).catch_unwind().await);
+                l.quit();
+            };
 
-        let f = unsafe {
-            // Super-unsafe: We transmute here to get rid of the 'static lifetime
-            let f = LocalFutureObj::new(Box::new(async move {
-                f.await;
-                Box::new(()) as Box<dyn Any + 'static>
-            }));
-            let f: LocalFutureObj<'static, Box<dyn Any + 'static>> = mem::transmute(f);
-            f
-        };
+            let f = unsafe {
+                // Super-unsafe: We transmute here to get rid of the 'static lifetime
+                // See also https://github.com/rust-lang/unsafe-code-guidelines/issues/282
+                let f = LocalFutureObj::new(Box::new(async move {
+                    f.await;
+                    Box::new(()) as Box<dyn Any + 'static>
+                }));
+                let f: LocalFutureObj<'static, Box<dyn Any + 'static>> = mem::transmute(f);
+                f
+            };
 
-        let source = TaskSource::new(
-            crate::Priority::default(),
-            FutureWrapper::NonSend(ThreadGuard::new(f)),
-            None,
-        );
-        source.attach(Some(self));
+            let source = TaskSource::new(
+                crate::Priority::default(),
+                FutureWrapper::NonSend(ThreadGuard::new(f)),
+                None,
+            );
+            source.attach(Some(self));
 
-        l.run();
+            l.run();
 
-        match res.unwrap() {
-            Ok(v) => v,
-            Err(e) => panic::resume_unwind(e),
-        }
+            // Drain remaining sources so any pending callbacks are fully processed before
+            // returning.
+            while self.iteration(false) {}
+
+            match res.unwrap() {
+                Ok(v) => v,
+                Err(e) => panic::resume_unwind(e),
+            }
+        })
+        .expect("Can't make the main context the thread default")
     }
 }
 
@@ -718,13 +758,15 @@ mod tests {
                 }),
         );
 
-        thread::spawn(move || {
+        let join_handle = thread::spawn(move || {
             l.run();
         });
 
         o_sender.send(()).unwrap();
 
         receiver.recv().unwrap();
+
+        join_handle.join().unwrap();
     }
 
     #[test]
@@ -748,16 +790,21 @@ mod tests {
         let c = MainContext::new();
         let l = crate::MainLoop::new(Some(&c), false);
 
-        std::thread::spawn({
+        let join_handle = std::thread::spawn({
             let l_clone = l.clone();
             move || {
                 c.spawn_from_within(move || async move {
+                    let rc = std::rc::Rc::new(123);
+                    futures_util::future::ready(()).await;
+                    assert_eq!(std::rc::Rc::strong_count(&rc), 1);
                     l_clone.quit();
                 });
             }
         });
 
         l.run();
+
+        join_handle.join().unwrap();
     }
 
     #[test]
@@ -806,5 +853,27 @@ mod tests {
                 "failed"
             );
         });
+    }
+
+    #[test]
+    fn test_spawn_abort() {
+        let c = MainContext::new();
+        let v = std::sync::Arc::new(1);
+        let v_clone = v.clone();
+        let c_ref = &c;
+        c.block_on(async move {
+            let handle = c_ref.spawn(async move {
+                let _v = v_clone;
+                let test: u128 = std::future::pending().await;
+                println!("{test}");
+                unreachable!();
+            });
+
+            handle.abort();
+        });
+        drop(c);
+
+        // Make sure the inner future is actually freed.
+        assert_eq!(std::sync::Arc::strong_count(&v), 1);
     }
 }

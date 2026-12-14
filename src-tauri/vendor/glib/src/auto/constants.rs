@@ -2,7 +2,7 @@
 // from gir-files (https://github.com/gtk-rs/gir-files)
 // DO NOT EDIT
 
-use crate::GStr;
+use crate::{GStr, ffi};
 
 #[doc(alias = "G_CSET_A_2_Z")]
 pub static CSET_A_2_Z: &GStr = unsafe { GStr::from_utf8_with_nul_unchecked(ffi::G_CSET_A_2_Z) };
@@ -37,6 +37,11 @@ pub static KEY_FILE_DESKTOP_KEY_HIDDEN: &GStr =
 #[doc(alias = "G_KEY_FILE_DESKTOP_KEY_ICON")]
 pub static KEY_FILE_DESKTOP_KEY_ICON: &GStr =
     unsafe { GStr::from_utf8_with_nul_unchecked(ffi::G_KEY_FILE_DESKTOP_KEY_ICON) };
+#[cfg(feature = "v2_92")]
+#[cfg_attr(docsrs, doc(cfg(feature = "v2_92")))]
+#[doc(alias = "G_KEY_FILE_DESKTOP_KEY_IMPLEMENTS")]
+pub static KEY_FILE_DESKTOP_KEY_IMPLEMENTS: &GStr =
+    unsafe { GStr::from_utf8_with_nul_unchecked(ffi::G_KEY_FILE_DESKTOP_KEY_IMPLEMENTS) };
 #[doc(alias = "G_KEY_FILE_DESKTOP_KEY_MIME_TYPE")]
 pub static KEY_FILE_DESKTOP_KEY_MIME_TYPE: &GStr =
     unsafe { GStr::from_utf8_with_nul_unchecked(ffi::G_KEY_FILE_DESKTOP_KEY_MIME_TYPE) };
@@ -96,6 +101,16 @@ pub static STR_DELIMITERS: &GStr =
 #[doc(alias = "G_TEST_OPTION_ISOLATE_DIRS")]
 pub static TEST_OPTION_ISOLATE_DIRS: &GStr =
     unsafe { GStr::from_utf8_with_nul_unchecked(ffi::G_TEST_OPTION_ISOLATE_DIRS) };
+#[cfg(feature = "v2_84")]
+#[cfg_attr(docsrs, doc(cfg(feature = "v2_84")))]
+#[doc(alias = "G_TEST_OPTION_NONFATAL_ASSERTIONS")]
+pub static TEST_OPTION_NONFATAL_ASSERTIONS: &GStr =
+    unsafe { GStr::from_utf8_with_nul_unchecked(ffi::G_TEST_OPTION_NONFATAL_ASSERTIONS) };
+#[cfg(feature = "v2_84")]
+#[cfg_attr(docsrs, doc(cfg(feature = "v2_84")))]
+#[doc(alias = "G_TEST_OPTION_NO_PRGNAME")]
+pub static TEST_OPTION_NO_PRGNAME: &GStr =
+    unsafe { GStr::from_utf8_with_nul_unchecked(ffi::G_TEST_OPTION_NO_PRGNAME) };
 #[doc(alias = "G_URI_RESERVED_CHARS_GENERIC_DELIMITERS")]
 pub static URI_RESERVED_CHARS_GENERIC_DELIMITERS: &GStr =
     unsafe { GStr::from_utf8_with_nul_unchecked(ffi::G_URI_RESERVED_CHARS_GENERIC_DELIMITERS) };

@@ -15,13 +15,13 @@
     },
     {
       "name": "@tauri-apps/api",
-      "version": "2.12",
+      "version": "2.13",
       "source": "npm",
       "reason": "In use before this gate was adopted."
     },
     {
       "name": "@tauri-apps/cli",
-      "version": "2.12",
+      "version": "2.13",
       "source": "npm",
       "reason": "In use before this gate was adopted."
     },
@@ -110,7 +110,7 @@
     },
     {
       "name": "glib",
-      "version": "0.18.5",
+      "version": "0.22.11",
       "source": "path",
       "reason": "Vendored under src-tauri/vendor/glib."
     },
@@ -335,8 +335,8 @@
     },
     {
       "name": "webkit2gtk",
-      "version": "2.0",
-      "reason": "The Linux webview hardening needs the WebKitGTK settings and process signals that Tauri does not re-export. It is already locked through Tauri at 2.0.2, so naming it directly adds no crate or version."
+      "version": "3.0",
+      "reason": "The Linux webview hardening needs the WebKitGTK settings and process signals that Tauri does not re-export. It is already locked through Tauri at 3.0.0, so naming it directly adds no crate or version."
     },
     {
       "name": "webview2-com",

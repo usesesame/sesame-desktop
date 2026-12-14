@@ -212,7 +212,7 @@ test('a crate the lock file lists and no build compiles is marked and the built 
   const unbuilt = bom.components.filter(marked)
   assert.ok(unbuilt.length > 0 && unbuilt.length < 60, `${unbuilt.length} crates are marked as never compiled`)
   assert.ok(unbuilt.every((component) => component.purl.startsWith('pkg:cargo/') && component.scope === 'excluded'))
-  assert.deepEqual(crate('chrono').map(marked), [true])
+  assert.deepEqual(crate('pkcs8').map(marked), [true])
 })
 
 test('cargo tree lines are read as crate names and versions', () => {

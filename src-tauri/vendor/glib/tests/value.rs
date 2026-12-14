@@ -1,6 +1,6 @@
 use std::ops::Deref;
 
-use glib::*;
+use glib::{BoxedValue, Value, prelude::*};
 
 // FIXME all .get::<i32>() should be replaced with .get(); the compiler is totally able to infer the type itself.
 // But somehow without some tests are failing on Windows because the type inference doesn't work or something.
@@ -36,7 +36,7 @@ pub fn to_value_invariants() {
     );
 }
 
-// Test that `ToValue` and `FromValue` handle nexted boxed values correctly (as per the documentation)
+// Test that `ToValue` and `FromValue` handle nested boxed values correctly (as per the documentation)
 #[test]
 pub fn to_value_boxed() {
     let x = 0i32.to_value();

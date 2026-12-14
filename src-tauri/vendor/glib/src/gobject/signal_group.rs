@@ -3,9 +3,10 @@
 use std::mem::transmute;
 
 use crate::{
-    signal::{connect_raw, SignalHandlerId},
+    Object, RustClosure, SignalGroup, Value, ffi, gobject_ffi,
+    prelude::*,
+    signal::{SignalHandlerId, connect_raw},
     translate::*,
-    IsA, Object, ObjectType, RustClosure, SignalGroup, Value,
 };
 
 impl SignalGroup {
@@ -91,42 +92,50 @@ impl SignalGroup {
     }
 
     unsafe fn connect_bind_unsafe<F: Fn(&Self, &Object)>(&self, f: F) -> SignalHandlerId {
-        unsafe extern "C" fn bind_trampoline<F: Fn(&SignalGroup, &Object)>(
-            this: *mut crate::gobject_ffi::GSignalGroup,
-            instance: *mut crate::gobject_ffi::GObject,
-            f: ffi::gpointer,
-        ) {
-            let f: &F = &*(f as *const F);
-            f(&from_glib_borrow(this), &from_glib_borrow(instance))
+        unsafe {
+            unsafe extern "C" fn bind_trampoline<F: Fn(&SignalGroup, &Object)>(
+                this: *mut crate::gobject_ffi::GSignalGroup,
+                instance: *mut crate::gobject_ffi::GObject,
+                f: ffi::gpointer,
+            ) {
+                unsafe {
+                    let f: &F = &*(f as *const F);
+                    f(&from_glib_borrow(this), &from_glib_borrow(instance))
+                }
+            }
+            let f: Box<F> = Box::new(f);
+            connect_raw(
+                self.as_ptr() as *mut _,
+                b"bind\0".as_ptr() as *const _,
+                Some(transmute::<*const (), unsafe extern "C" fn()>(
+                    bind_trampoline::<F> as *const (),
+                )),
+                Box::into_raw(f),
+            )
         }
-        let f: Box<F> = Box::new(f);
-        connect_raw(
-            self.as_ptr() as *mut _,
-            b"bind\0".as_ptr() as *const _,
-            Some(transmute::<_, unsafe extern "C" fn()>(
-                bind_trampoline::<F> as *const (),
-            )),
-            Box::into_raw(f),
-        )
     }
 
     unsafe fn connect_unbind_unsafe<F: Fn(&Self)>(&self, f: F) -> SignalHandlerId {
-        unsafe extern "C" fn unbind_trampoline<F: Fn(&SignalGroup)>(
-            this: *mut crate::gobject_ffi::GSignalGroup,
-            f: ffi::gpointer,
-        ) {
-            let f: &F = &*(f as *const F);
-            f(&from_glib_borrow(this))
+        unsafe {
+            unsafe extern "C" fn unbind_trampoline<F: Fn(&SignalGroup)>(
+                this: *mut crate::gobject_ffi::GSignalGroup,
+                f: ffi::gpointer,
+            ) {
+                unsafe {
+                    let f: &F = &*(f as *const F);
+                    f(&from_glib_borrow(this))
+                }
+            }
+            let f: Box<F> = Box::new(f);
+            connect_raw(
+                self.as_ptr() as *mut _,
+                b"unbind\0".as_ptr() as *const _,
+                Some(transmute::<*const (), unsafe extern "C" fn()>(
+                    unbind_trampoline::<F> as *const (),
+                )),
+                Box::into_raw(f),
+            )
         }
-        let f: Box<F> = Box::new(f);
-        connect_raw(
-            self.as_ptr() as *mut _,
-            b"unbind\0".as_ptr() as *const _,
-            Some(transmute::<_, unsafe extern "C" fn()>(
-                unbind_trampoline::<F> as *const (),
-            )),
-            Box::into_raw(f),
-        )
     }
 
     #[doc(alias = "bind")]
@@ -173,15 +182,14 @@ impl SignalGroup {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, rc::Rc};
+    use std::{cell::RefCell, rc::Rc, sync::OnceLock};
 
     use super::*;
     use crate as glib;
-    use crate::{ObjectExt, StaticType};
 
     mod imp {
         use super::*;
-        use crate::subclass::{prelude::*, Signal};
+        use crate::subclass::{Signal, prelude::*};
 
         #[derive(Default)]
         pub struct SignalObject {}
@@ -194,8 +202,8 @@ mod tests {
 
         impl ObjectImpl for SignalObject {
             fn signals() -> &'static [Signal] {
-                use once_cell::sync::Lazy;
-                static SIGNALS: Lazy<Vec<Signal>> = Lazy::new(|| {
+                static SIGNALS: OnceLock<Vec<Signal>> = OnceLock::new();
+                SIGNALS.get_or_init(|| {
                     vec![
                         Signal::builder("sig-with-args")
                             .param_types([u32::static_type(), String::static_type()])
@@ -204,8 +212,7 @@ mod tests {
                             .return_type::<String>()
                             .build(),
                     ]
-                });
-                SIGNALS.as_ref()
+                })
             }
         }
     }
@@ -223,18 +230,28 @@ mod tests {
         group.connect_closure(
             "sig-with-args",
             false,
-            glib::closure_local!(@watch obj, @strong store => move |o: &SignalObject, a: u32, b: &str| {
-                assert_eq!(o, obj);
-                store.replace(format!("a {a} b {b}"));
-            })
+            glib::closure_local!(
+                #[watch]
+                obj,
+                #[strong]
+                store,
+                move |o: &SignalObject, a: u32, b: &str| {
+                    assert_eq!(o, obj);
+                    store.replace(format!("a {a} b {b}"));
+                }
+            ),
         );
         group.connect_closure(
             "sig-with-ret",
             false,
-            glib::closure_local!(@watch obj => move |o: &SignalObject| -> &'static crate::GStr {
-                assert_eq!(o, obj);
-                crate::gstr!("Hello")
-            }),
+            glib::closure_local!(
+                #[watch]
+                obj,
+                move |o: &SignalObject| -> &'static crate::GStr {
+                    assert_eq!(o, obj);
+                    crate::gstr!("Hello")
+                }
+            ),
         );
         group.set_target(Some(&obj));
         obj.emit_by_name::<()>("sig-with-args", &[&5u32, &"World"]);

@@ -1,15 +1,15 @@
 // Take a look at the license at the top of the repository in the LICENSE file.
 
 #[cfg(unix)]
-use std::os::unix::io::AsRawFd;
+use std::os::unix::io::{AsFd, AsRawFd};
 use std::{
     boxed::Box as Box_,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
-use once_cell::sync::Lazy;
-
-use crate::{translate::*, GStr, GString, LogWriterOutput};
+#[cfg(feature = "v2_80")]
+use crate::StrVRef;
+use crate::{GStr, GString, LogWriterOutput, ffi, translate::*};
 
 #[derive(Debug)]
 pub struct LogHandlerId(u32);
@@ -164,14 +164,16 @@ pub fn log_set_handler<P: Fn(Option<&str>, LogLevel, &str) + Send + Sync + 'stat
         message: *const libc::c_char,
         user_data: ffi::gpointer,
     ) {
-        let log_domain: Borrowed<Option<GString>> = from_glib_borrow(log_domain);
-        let message: Borrowed<GString> = from_glib_borrow(message);
-        let callback: &P = &*(user_data as *mut _);
-        (*callback)(
-            (*log_domain).as_ref().map(|s| s.as_str()),
-            from_glib(log_level),
-            message.as_str(),
-        );
+        unsafe {
+            let log_domain: Borrowed<Option<GString>> = from_glib_borrow(log_domain);
+            let message: Borrowed<GString> = from_glib_borrow(message);
+            let callback: &P = &*(user_data as *mut _);
+            (*callback)(
+                (*log_domain).as_ref().map(|s| s.as_str()),
+                from_glib(log_level),
+                message.as_str(),
+            );
+        }
     }
     let log_func = Some(log_func_func::<P> as _);
     unsafe extern "C" fn destroy_func<
@@ -179,7 +181,9 @@ pub fn log_set_handler<P: Fn(Option<&str>, LogLevel, &str) + Send + Sync + 'stat
     >(
         data: ffi::gpointer,
     ) {
-        let _callback: Box_<P> = Box_::from_raw(data as *mut _);
+        unsafe {
+            let _callback: Box_<P> = Box_::from_raw(data as *mut _);
+        }
     }
     let destroy_call4 = Some(destroy_func::<P> as _);
     let super_callback0: Box_<P> = log_func_data;
@@ -218,24 +222,29 @@ pub fn log_set_fatal_mask(log_domain: Option<&str>, fatal_levels: LogLevels) -> 
 
 type PrintCallback = dyn Fn(&str) + Send + Sync + 'static;
 
-static PRINT_HANDLER: Lazy<Mutex<Option<Arc<PrintCallback>>>> = Lazy::new(|| Mutex::new(None));
+fn print_handler() -> &'static Mutex<Option<Arc<PrintCallback>>> {
+    static MUTEX: OnceLock<Mutex<Option<Arc<PrintCallback>>>> = OnceLock::new();
+    MUTEX.get_or_init(|| Mutex::new(None))
+}
 
 // rustdoc-stripper-ignore-next
 /// To set back the default print handler, use the [`unset_print_handler`] function.
 #[doc(alias = "g_set_print_handler")]
 pub fn set_print_handler<P: Fn(&str) + Send + Sync + 'static>(func: P) {
     unsafe extern "C" fn func_func(string: *const libc::c_char) {
-        if let Some(callback) = PRINT_HANDLER
-            .lock()
-            .expect("Failed to lock PRINT_HANDLER")
-            .as_ref()
-            .map(Arc::clone)
-        {
-            let string: Borrowed<GString> = from_glib_borrow(string);
-            (*callback)(string.as_str())
+        unsafe {
+            if let Some(callback) = print_handler()
+                .lock()
+                .expect("Failed to lock PRINT_HANDLER")
+                .as_ref()
+                .map(Arc::clone)
+            {
+                let string: Borrowed<GString> = from_glib_borrow(string);
+                (*callback)(string.as_str())
+            }
         }
     }
-    *PRINT_HANDLER
+    *print_handler()
         .lock()
         .expect("Failed to lock PRINT_HANDLER to change callback") = Some(Arc::new(func));
     unsafe { ffi::g_set_print_handler(Some(func_func as _)) };
@@ -244,30 +253,35 @@ pub fn set_print_handler<P: Fn(&str) + Send + Sync + 'static>(func: P) {
 // rustdoc-stripper-ignore-next
 /// To set the default print handler, use the [`set_print_handler`] function.
 pub fn unset_print_handler() {
-    *PRINT_HANDLER
+    *print_handler()
         .lock()
         .expect("Failed to lock PRINT_HANDLER to remove callback") = None;
     unsafe { ffi::g_set_print_handler(None) };
 }
 
-static PRINTERR_HANDLER: Lazy<Mutex<Option<Arc<PrintCallback>>>> = Lazy::new(|| Mutex::new(None));
+fn printerr_handler() -> &'static Mutex<Option<Arc<PrintCallback>>> {
+    static MUTEX: OnceLock<Mutex<Option<Arc<PrintCallback>>>> = OnceLock::new();
+    MUTEX.get_or_init(|| Mutex::new(None))
+}
 
 // rustdoc-stripper-ignore-next
 /// To set back the default print handler, use the [`unset_printerr_handler`] function.
 #[doc(alias = "g_set_printerr_handler")]
 pub fn set_printerr_handler<P: Fn(&str) + Send + Sync + 'static>(func: P) {
     unsafe extern "C" fn func_func(string: *const libc::c_char) {
-        if let Some(callback) = PRINTERR_HANDLER
-            .lock()
-            .expect("Failed to lock PRINTERR_HANDLER")
-            .as_ref()
-            .map(Arc::clone)
-        {
-            let string: Borrowed<GString> = from_glib_borrow(string);
-            (*callback)(string.as_str())
+        unsafe {
+            if let Some(callback) = printerr_handler()
+                .lock()
+                .expect("Failed to lock PRINTERR_HANDLER")
+                .as_ref()
+                .map(Arc::clone)
+            {
+                let string: Borrowed<GString> = from_glib_borrow(string);
+                (*callback)(string.as_str())
+            }
         }
     }
-    *PRINTERR_HANDLER
+    *printerr_handler()
         .lock()
         .expect("Failed to lock PRINTERR_HANDLER to change callback") = Some(Arc::new(func));
     unsafe { ffi::g_set_printerr_handler(Some(func_func as _)) };
@@ -276,7 +290,7 @@ pub fn set_printerr_handler<P: Fn(&str) + Send + Sync + 'static>(func: P) {
 // rustdoc-stripper-ignore-next
 /// To set the default print handler, use the [`set_printerr_handler`] function.
 pub fn unset_printerr_handler() {
-    *PRINTERR_HANDLER
+    *printerr_handler()
         .lock()
         .expect("Failed to lock PRINTERR_HANDLER to remove callback") = None;
     unsafe { ffi::g_set_printerr_handler(None) };
@@ -284,7 +298,10 @@ pub fn unset_printerr_handler() {
 
 type LogCallback = dyn Fn(Option<&str>, LogLevel, &str) + Send + Sync + 'static;
 
-static DEFAULT_HANDLER: Lazy<Mutex<Option<Arc<LogCallback>>>> = Lazy::new(|| Mutex::new(None));
+fn default_handler() -> &'static Mutex<Option<Arc<LogCallback>>> {
+    static MUTEX: OnceLock<Mutex<Option<Arc<LogCallback>>>> = OnceLock::new();
+    MUTEX.get_or_init(|| Mutex::new(None))
+}
 
 // rustdoc-stripper-ignore-next
 /// To set back the default print handler, use the [`log_unset_default_handler`] function.
@@ -298,22 +315,24 @@ pub fn log_set_default_handler<P: Fn(Option<&str>, LogLevel, &str) + Send + Sync
         message: *const libc::c_char,
         _user_data: ffi::gpointer,
     ) {
-        if let Some(callback) = DEFAULT_HANDLER
-            .lock()
-            .expect("Failed to lock DEFAULT_HANDLER")
-            .as_ref()
-            .map(Arc::clone)
-        {
-            let log_domain: Borrowed<Option<GString>> = from_glib_borrow(log_domain);
-            let message: Borrowed<GString> = from_glib_borrow(message);
-            (*callback)(
-                (*log_domain).as_ref().map(|s| s.as_str()),
-                from_glib(log_levels),
-                message.as_str(),
-            );
+        unsafe {
+            if let Some(callback) = default_handler()
+                .lock()
+                .expect("Failed to lock DEFAULT_HANDLER")
+                .as_ref()
+                .map(Arc::clone)
+            {
+                let log_domain: Borrowed<Option<GString>> = from_glib_borrow(log_domain);
+                let message: Borrowed<GString> = from_glib_borrow(message);
+                (*callback)(
+                    (*log_domain).as_ref().map(|s| s.as_str()),
+                    from_glib(log_levels),
+                    message.as_str(),
+                );
+            }
         }
     }
-    *DEFAULT_HANDLER
+    *default_handler()
         .lock()
         .expect("Failed to lock DEFAULT_HANDLER to change callback") = Some(Arc::new(log_func));
     unsafe { ffi::g_log_set_default_handler(Some(func_func as _), std::ptr::null_mut()) };
@@ -323,7 +342,7 @@ pub fn log_set_default_handler<P: Fn(Option<&str>, LogLevel, &str) + Send + Sync
 /// To set the default print handler, use the [`log_set_default_handler`] function.
 #[doc(alias = "g_log_set_default_handler")]
 pub fn log_unset_default_handler() {
-    *DEFAULT_HANDLER
+    *default_handler()
         .lock()
         .expect("Failed to lock DEFAULT_HANDLER to remove callback") = None;
     unsafe {
@@ -358,7 +377,10 @@ pub struct LogField<'a>(ffi::GLogField, std::marker::PhantomData<&'a GStr>);
 impl<'a> LogField<'a> {
     // rustdoc-stripper-ignore-next
     /// Creates a field from a borrowed key and value.
-    pub fn new(key: &'a GStr, value: &[u8]) -> Self {
+    ///
+    /// The returned field borrows both the key and the value, and hence cannot outlive either of
+    /// them.
+    pub fn new(key: &'a GStr, value: &'a [u8]) -> Self {
         let (value, length) = if value.is_empty() {
             // Use an empty C string to represent empty data, since length: 0 is reserved for user
             // data fields.
@@ -378,7 +400,7 @@ impl<'a> LogField<'a> {
     // rustdoc-stripper-ignore-next
     /// Creates a field with an empty value and `data` as a user data key. Fields created with this
     /// function are ignored by the default log writer. These fields are used to pass custom data
-    /// into a writer function set with [`log_set_writer_func`], where it can be retreived using
+    /// into a writer function set with [`log_set_writer_func`], where it can be retrieved using
     /// [`Self::user_data`].
     ///
     /// The passed `usize` can be used by the log writer as a key into a static data structure.
@@ -388,14 +410,14 @@ impl<'a> LogField<'a> {
         Self(
             ffi::GLogField {
                 key: key.as_ptr(),
-                value: data as *const _,
+                value: std::ptr::without_provenance(data),
                 length: 0,
             },
             Default::default(),
         )
     }
     // rustdoc-stripper-ignore-next
-    /// Retreives the field key.
+    /// Retrieves the field key.
     pub fn key(&self) -> &str {
         unsafe { std::ffi::CStr::from_ptr(self.0.key as *const _) }
             .to_str()
@@ -425,14 +447,13 @@ impl<'a> LogField<'a> {
     /// Retrieves the the user data value from a field created with [`Self::new_user_data`].
     /// Returns `None` if the field was created with [`Self::new`].
     pub fn user_data(&self) -> Option<usize> {
-        (self.0.length == 0).then_some(self.0.value as usize)
+        (self.0.length == 0).then_some(self.0.value.addr())
     }
 }
 
 type WriterCallback = dyn Fn(LogLevel, &[LogField<'_>]) -> LogWriterOutput + Send + Sync + 'static;
 
-static WRITER_FUNC: once_cell::sync::OnceCell<Box<WriterCallback>> =
-    once_cell::sync::OnceCell::new();
+static WRITER_FUNC: OnceLock<Box<WriterCallback>> = OnceLock::new();
 
 #[doc(alias = "g_log_set_writer_func")]
 pub fn log_set_writer_func<
@@ -449,9 +470,11 @@ pub fn log_set_writer_func<
         n_fields: libc::size_t,
         _user_data: ffi::gpointer,
     ) -> ffi::GLogWriterOutput {
-        let writer_func = WRITER_FUNC.get().unwrap();
-        let fields = std::slice::from_raw_parts(fields as *const LogField<'_>, n_fields);
-        writer_func(from_glib(log_level), fields).into_glib()
+        unsafe {
+            let writer_func = WRITER_FUNC.get().unwrap();
+            let fields = std::slice::from_raw_parts(fields as *const LogField<'_>, n_fields);
+            writer_func(from_glib(log_level), fields).into_glib()
+        }
     }
     unsafe {
         ffi::g_log_set_writer_func(Some(writer_trampoline), std::ptr::null_mut(), None);
@@ -538,7 +561,7 @@ macro_rules! g_log {
 ///
 /// [g_log]: https://docs.gtk.org/glib/func.log.html
 ///
-/// It is the same as calling the [`g_log!`] macro with [`LogLevel::Error`].
+/// It is the same as calling the [`g_log!`](crate::g_log!) macro with [`LogLevel::Error`].
 ///
 /// Example:
 ///
@@ -575,7 +598,7 @@ macro_rules! g_error {
 ///
 /// [g_log]: https://docs.gtk.org/glib/func.log.html
 ///
-/// It is the same as calling the [`g_log!`] macro with [`LogLevel::Critical`].
+/// It is the same as calling the [`g_log!`](crate::g_log!) macro with [`LogLevel::Critical`].
 ///
 /// Example:
 ///
@@ -612,7 +635,7 @@ macro_rules! g_critical {
 ///
 /// [g_log]: https://docs.gtk.org/glib/func.log.html
 ///
-/// It is the same as calling the [`g_log!`] macro with [`LogLevel::Warning`].
+/// It is the same as calling the [`g_log!`](crate::g_log!) macro with [`LogLevel::Warning`].
 ///
 /// Example:
 ///
@@ -649,7 +672,7 @@ macro_rules! g_warning {
 ///
 /// [g_log]: https://docs.gtk.org/glib/func.log.html
 ///
-/// It is the same as calling the [`g_log!`] macro with [`LogLevel::Message`].
+/// It is the same as calling the [`g_log!`](crate::g_log!) macro with [`LogLevel::Message`].
 ///
 /// Example:
 ///
@@ -686,7 +709,7 @@ macro_rules! g_message {
 ///
 /// [g_log]: https://docs.gtk.org/glib/func.log.html
 ///
-/// It is the same as calling the [`g_log!`] macro with [`LogLevel::Info`].
+/// It is the same as calling the [`g_log!`](crate::g_log!) macro with [`LogLevel::Info`].
 ///
 /// Example:
 ///
@@ -723,7 +746,7 @@ macro_rules! g_info {
 ///
 /// [g_log]: https://docs.gtk.org/glib/func.log.html
 ///
-/// It is the same as calling the [`g_log!`] macro with [`LogLevel::Debug`].
+/// It is the same as calling the [`g_log!`](crate::g_log!) macro with [`LogLevel::Debug`].
 ///
 /// Example:
 ///
@@ -856,7 +879,7 @@ macro_rules! g_printerr {
 ///         "MY_FIELD" => "123";
 ///         // fields can also take format arguments
 ///         "MY_FIELD2" => "abc {}", "def";
-///         // single argument can be a &str or a &[u8] or anything else satsfying AsRef<[u8]>
+///         // single argument can be a &str or a &[u8] or anything else satisfying AsRef<[u8]>
 ///         "MY_FIELD3" => CString::new("my string").unwrap().to_bytes();
 ///         // field names can also be dynamic
 ///         GString::from("MY_FIELD4") => b"a binary string".to_owned();
@@ -966,16 +989,20 @@ pub fn log_variant(log_domain: Option<&str>, log_level: LogLevel, fields: &crate
 #[cfg_attr(docsrs, doc(cfg(unix)))]
 #[doc(alias = "g_log_writer_supports_color")]
 #[inline]
-pub fn log_writer_supports_color<T: AsRawFd>(output_fd: T) -> bool {
-    unsafe { from_glib(ffi::g_log_writer_supports_color(output_fd.as_raw_fd())) }
+pub fn log_writer_supports_color(output_fd: impl AsFd) -> bool {
+    unsafe {
+        from_glib(ffi::g_log_writer_supports_color(
+            output_fd.as_fd().as_raw_fd(),
+        ))
+    }
 }
 
 #[cfg(unix)]
 #[cfg_attr(docsrs, doc(cfg(unix)))]
 #[doc(alias = "g_log_writer_is_journald")]
 #[inline]
-pub fn log_writer_is_journald<T: AsRawFd>(output_fd: T) -> bool {
-    unsafe { from_glib(ffi::g_log_writer_is_journald(output_fd.as_raw_fd())) }
+pub fn log_writer_is_journald(output_fd: impl AsFd) -> bool {
+    unsafe { from_glib(ffi::g_log_writer_is_journald(output_fd.as_fd().as_raw_fd())) }
 }
 
 #[doc(alias = "g_log_writer_format_fields")]
@@ -1052,7 +1079,9 @@ pub fn log_writer_default(log_level: LogLevel, fields: &[LogField<'_>]) -> LogWr
 #[doc(alias = "g_log_writer_default_set_use_stderr")]
 #[inline]
 pub unsafe fn log_writer_default_set_use_stderr(use_stderr: bool) {
-    ffi::g_log_writer_default_set_use_stderr(use_stderr.into_glib());
+    unsafe {
+        ffi::g_log_writer_default_set_use_stderr(use_stderr.into_glib());
+    }
 }
 
 #[cfg(feature = "v2_68")]
@@ -1066,4 +1095,12 @@ pub fn log_writer_default_would_drop(log_level: LogLevel, log_domain: Option<&st
             log_domain.to_glib_none().0,
         ))
     }
+}
+
+#[cfg(feature = "v2_80")]
+#[cfg_attr(docsrs, doc(cfg(feature = "v2_80")))]
+#[doc(alias = "g_log_writer_default_set_debug_domains")]
+#[inline]
+pub fn log_writer_default_set_debug_domains(domains: &StrVRef) {
+    unsafe { ffi::g_log_writer_default_set_debug_domains(domains.to_glib_none().0) }
 }

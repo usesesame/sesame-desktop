@@ -5,8 +5,7 @@
 
 use std::{mem, num::NonZeroU64};
 
-use ffi::gpointer;
-use gobject_ffi::{self, GCallback};
+use crate::{ffi, gobject_ffi};
 use libc::{c_char, c_ulong, c_void};
 
 use crate::{prelude::*, translate::*};
@@ -60,33 +59,39 @@ impl SignalHandlerId {
 impl FromGlib<c_ulong> for SignalHandlerId {
     #[inline]
     unsafe fn from_glib(val: c_ulong) -> Self {
-        debug_assert_ne!(val, 0);
-        Self(NonZeroU64::new_unchecked(val as _))
+        unsafe {
+            debug_assert_ne!(val, 0);
+            Self(NonZeroU64::new_unchecked(val as _))
+        }
     }
 }
 
 pub unsafe fn connect_raw<F>(
     receiver: *mut gobject_ffi::GObject,
     signal_name: *const c_char,
-    trampoline: GCallback,
+    trampoline: gobject_ffi::GCallback,
     closure: *mut F,
 ) -> SignalHandlerId {
-    unsafe extern "C" fn destroy_closure<F>(ptr: *mut c_void, _: *mut gobject_ffi::GClosure) {
-        // destroy
-        let _ = Box::<F>::from_raw(ptr as *mut _);
+    unsafe {
+        unsafe extern "C" fn destroy_closure<F>(ptr: *mut c_void, _: *mut gobject_ffi::GClosure) {
+            unsafe {
+                // destroy
+                let _ = Box::<F>::from_raw(ptr as *mut _);
+            }
+        }
+        debug_assert_eq!(mem::size_of::<*mut F>(), mem::size_of::<ffi::gpointer>());
+        debug_assert!(trampoline.is_some());
+        let handle = gobject_ffi::g_signal_connect_data(
+            receiver,
+            signal_name,
+            trampoline,
+            closure as *mut _,
+            Some(destroy_closure::<F>),
+            0,
+        );
+        debug_assert!(handle > 0);
+        from_glib(handle)
     }
-    debug_assert_eq!(mem::size_of::<*mut F>(), mem::size_of::<gpointer>());
-    debug_assert!(trampoline.is_some());
-    let handle = gobject_ffi::g_signal_connect_data(
-        receiver,
-        signal_name,
-        trampoline,
-        closure as *mut _,
-        Some(destroy_closure::<F>),
-        0,
-    );
-    debug_assert!(handle > 0);
-    from_glib(handle)
 }
 
 #[doc(alias = "g_signal_handler_block")]
@@ -149,11 +154,16 @@ pub fn signal_has_handler_pending<T: ObjectType>(
 
 // rustdoc-stripper-ignore-next
 /// Whether to invoke the other event handlers.
+///
+/// `Stop` and `Proceed` map to `GDK_EVENT_STOP` (`true`) and
+/// `GDK_EVENT_PROPAGATE` (`false`), respectively.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Propagation {
     // Stop other handlers from being invoked for the event.
+    #[doc(alias = "GDK_EVENT_STOP")]
     Stop,
     // Propagate the event further.
+    #[doc(alias = "GDK_EVENT_PROPAGATE")]
     Proceed,
 }
 
@@ -173,11 +183,7 @@ impl Propagation {
 
 impl From<bool> for Propagation {
     fn from(value: bool) -> Self {
-        if value {
-            Self::Stop
-        } else {
-            Self::Proceed
-        }
+        if value { Self::Stop } else { Self::Proceed }
     }
 }
 
@@ -204,17 +210,17 @@ impl IntoGlib for Propagation {
 impl FromGlib<ffi::gboolean> for Propagation {
     #[inline]
     unsafe fn from_glib(value: ffi::gboolean) -> Self {
-        bool::from_glib(value).into()
+        unsafe { bool::from_glib(value).into() }
     }
 }
 
-impl crate::ToValue for Propagation {
+impl crate::value::ToValue for Propagation {
     fn to_value(&self) -> crate::Value {
         bool::from(*self).to_value()
     }
 
     fn value_type(&self) -> crate::Type {
-        <bool as crate::StaticType>::static_type()
+        <bool as StaticType>::static_type()
     }
 }
 

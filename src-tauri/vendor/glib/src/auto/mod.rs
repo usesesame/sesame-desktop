@@ -20,6 +20,9 @@ pub use self::main_loop::MainLoop;
 mod markup_parse_context;
 pub use self::markup_parse_context::MarkupParseContext;
 
+mod regex;
+pub use self::regex::Regex;
+
 mod source;
 pub use self::source::Source;
 
@@ -67,6 +70,8 @@ pub use self::flags::LogLevelFlags;
 #[cfg_attr(docsrs, doc(cfg(feature = "v2_72")))]
 pub use self::flags::MainContextFlags;
 pub use self::flags::OptionFlags;
+pub use self::flags::RegexCompileFlags;
+pub use self::flags::RegexMatchFlags;
 pub use self::flags::SpawnFlags;
 #[cfg(feature = "v2_66")]
 #[cfg_attr(docsrs, doc(cfg(feature = "v2_66")))]
@@ -83,12 +88,12 @@ pub use self::alias::DateDay;
 pub use self::alias::DateYear;
 pub use self::alias::Time;
 
-pub mod functions;
+pub(crate) mod functions;
 
 mod constants;
-pub use self::constants::CSET_a_2_z;
 pub use self::constants::CSET_A_2_Z;
 pub use self::constants::CSET_DIGITS;
+pub use self::constants::CSET_a_2_z;
 pub use self::constants::KEY_FILE_DESKTOP_GROUP;
 pub use self::constants::KEY_FILE_DESKTOP_KEY_ACTIONS;
 pub use self::constants::KEY_FILE_DESKTOP_KEY_CATEGORIES;
@@ -98,10 +103,13 @@ pub use self::constants::KEY_FILE_DESKTOP_KEY_EXEC;
 pub use self::constants::KEY_FILE_DESKTOP_KEY_GENERIC_NAME;
 pub use self::constants::KEY_FILE_DESKTOP_KEY_HIDDEN;
 pub use self::constants::KEY_FILE_DESKTOP_KEY_ICON;
+#[cfg(feature = "v2_92")]
+#[cfg_attr(docsrs, doc(cfg(feature = "v2_92")))]
+pub use self::constants::KEY_FILE_DESKTOP_KEY_IMPLEMENTS;
 pub use self::constants::KEY_FILE_DESKTOP_KEY_MIME_TYPE;
 pub use self::constants::KEY_FILE_DESKTOP_KEY_NAME;
-pub use self::constants::KEY_FILE_DESKTOP_KEY_NOT_SHOW_IN;
 pub use self::constants::KEY_FILE_DESKTOP_KEY_NO_DISPLAY;
+pub use self::constants::KEY_FILE_DESKTOP_KEY_NOT_SHOW_IN;
 pub use self::constants::KEY_FILE_DESKTOP_KEY_ONLY_SHOW_IN;
 pub use self::constants::KEY_FILE_DESKTOP_KEY_PATH;
 pub use self::constants::KEY_FILE_DESKTOP_KEY_STARTUP_NOTIFY;
@@ -119,5 +127,11 @@ pub use self::constants::STR_DELIMITERS;
 #[cfg(feature = "v2_60")]
 #[cfg_attr(docsrs, doc(cfg(feature = "v2_60")))]
 pub use self::constants::TEST_OPTION_ISOLATE_DIRS;
+#[cfg(feature = "v2_84")]
+#[cfg_attr(docsrs, doc(cfg(feature = "v2_84")))]
+pub use self::constants::TEST_OPTION_NO_PRGNAME;
+#[cfg(feature = "v2_84")]
+#[cfg_attr(docsrs, doc(cfg(feature = "v2_84")))]
+pub use self::constants::TEST_OPTION_NONFATAL_ASSERTIONS;
 pub use self::constants::URI_RESERVED_CHARS_GENERIC_DELIMITERS;
 pub use self::constants::URI_RESERVED_CHARS_SUBCOMPONENT_DELIMITERS;
