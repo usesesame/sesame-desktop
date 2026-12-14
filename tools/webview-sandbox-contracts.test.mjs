@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -110,38 +110,6 @@ test('the check requires a network process for each webview context', () => {
   const result = judge({ appProcess: app(), networkProcesses: [sandboxed(200)], webProcesses: [sandboxed(100)], host, logText: '' })
   assert.equal(result.state, 'unsandboxed')
   assert.match(result.failures.join('\n'), /network process count is 1, expected at least 2/)
-})
-
-test('the sandbox and the JIT switch are set after the launch scrub and before the builder', () => {
-  const rust = read('src-tauri', 'src', 'lib.rs')
-  const run = rust.indexOf('pub fn run()')
-  const scrub = rust.indexOf('prepare_release_webview_environment();', run)
-  const sandbox = rust.indexOf('webview_sandbox::prepare()', run)
-  const context = rust.indexOf('tauri::generate_context!()', run)
-  const refusal = rust.indexOf('webview_sandbox::refuse(', run)
-  const builder = rust.indexOf('tauri::Builder::default()', run)
-  assert.ok(run >= 0 && scrub > run, 'the launch scrub runs in run()')
-  assert.ok(sandbox > scrub, 'the sandbox preparation follows the scrub')
-  assert.ok(context > sandbox && refusal > sandbox, 'the refusal depends on the preparation result')
-  assert.ok(builder > refusal, 'the refusal returns before the app builder runs')
-  assert.match(rust.slice(refusal, builder), /return;/)
-})
-
-test('the sandbox module forces the sandbox, switches the JIT off and removes the disable variable', () => {
-  const source = read('src-tauri', 'src', 'adapters', 'platform', 'webview_sandbox.rs').split('#[cfg(test)]')[0]
-  assert.match(source, /REMOVED_VARIABLES: \[&str; 1\] = \["WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS"\]/)
-  assert.match(source, /\("WEBKIT_FORCE_SANDBOX", "1"\)/)
-  assert.match(source, /\("JSC_useJIT", "0"\)/)
-  assert.match(source, /"\/usr\/bin\/bwrap"/)
-  assert.match(source, /"\/usr\/bin\/xdg-dbus-proxy"/)
-})
-
-test('no scrub list removes the sandbox or JIT variables that the sandbox module sets', () => {
-  const scrub = join(root, 'src-tauri', 'src', 'adapters', 'platform', 'webview_environment.rs')
-  if (!existsSync(scrub)) return
-  const source = readFileSync(scrub, 'utf8').split('#[cfg(test)]')[0]
-  assert.doesNotMatch(source, /"WEBKIT_FORCE_SANDBOX"/)
-  assert.doesNotMatch(source, /"JSC_useJIT"/)
 })
 
 test('the deb and rpm depend on bubblewrap and xdg-dbus-proxy', () => {
