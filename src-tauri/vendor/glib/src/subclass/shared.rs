@@ -3,7 +3,7 @@
 // rustdoc-stripper-ignore-next
 //! Module for registering shared types for Rust types.
 
-use crate::{prelude::*, translate::*};
+use crate::{ffi, gobject_ffi, prelude::*, translate::*};
 
 pub unsafe trait RefCounted: Clone + Sized + 'static {
     // rustdoc-stripper-ignore-next
@@ -20,7 +20,7 @@ pub unsafe trait RefCounted: Clone + Sized + 'static {
 
     // rustdoc-stripper-ignore-next
     /// Converts the RefCounted object to a raw pointer to InnerType
-    unsafe fn into_raw(self) -> *const Self::InnerType;
+    fn into_raw(self) -> *const Self::InnerType;
 
     // rustdoc-stripper-ignore-next
     /// Converts a raw pointer to InnerType to a RefCounted object
@@ -35,8 +35,10 @@ where
 
     #[inline]
     unsafe fn ref_(this: *const Self::InnerType) -> *const Self::InnerType {
-        std::sync::Arc::increment_strong_count(this);
-        this
+        unsafe {
+            std::sync::Arc::increment_strong_count(this);
+            this
+        }
     }
 
     #[inline]
@@ -45,13 +47,13 @@ where
     }
 
     #[inline]
-    unsafe fn into_raw(self) -> *const Self::InnerType {
+    fn into_raw(self) -> *const Self::InnerType {
         std::sync::Arc::into_raw(self)
     }
 
     #[inline]
     unsafe fn from_raw(this: *const Self::InnerType) -> Self {
-        std::sync::Arc::from_raw(this)
+        unsafe { std::sync::Arc::from_raw(this) }
     }
 }
 
@@ -63,9 +65,11 @@ where
 
     #[inline]
     unsafe fn ref_(this: *const Self::InnerType) -> *const Self::InnerType {
-        use std::mem::ManuallyDrop;
-        let this_rc = ManuallyDrop::new(std::rc::Rc::from_raw(this));
-        std::rc::Rc::into_raw(ManuallyDrop::take(&mut this_rc.clone()))
+        unsafe {
+            use std::mem::ManuallyDrop;
+            let this_rc = ManuallyDrop::new(std::rc::Rc::from_raw(this));
+            std::rc::Rc::into_raw(ManuallyDrop::take(&mut this_rc.clone()))
+        }
     }
 
     #[inline]
@@ -74,13 +78,13 @@ where
     }
 
     #[inline]
-    unsafe fn into_raw(self) -> *const Self::InnerType {
+    fn into_raw(self) -> *const Self::InnerType {
         std::rc::Rc::into_raw(self)
     }
 
     #[inline]
     unsafe fn from_raw(this: *const Self::InnerType) -> Self {
-        std::rc::Rc::from_raw(this)
+        unsafe { std::rc::Rc::from_raw(this) }
     }
 }
 
@@ -99,6 +103,21 @@ pub trait SharedType: StaticType + Clone + Sized + 'static {
     ///
     /// This must be unique in the whole process.
     const NAME: &'static str;
+
+    // rustdoc-stripper-ignore-next
+    /// Allow name conflicts for this boxed type.
+    ///
+    /// By default, trying to register a type with a name that was registered before will panic. If
+    /// this is set to `true` then a new name will be selected by appending a counter.
+    ///
+    /// This is useful for defining new types in Rust library crates that might be linked multiple
+    /// times in the same process.
+    ///
+    /// A consequence of setting this to `true` is that it's not guaranteed that
+    /// `glib::Type::from_name(Self::NAME).unwrap() == Self::static_type()`.
+    ///
+    /// Optional.
+    const ALLOW_NAME_CONFLICT: bool = false;
 
     // rustdoc-stripper-ignore-next
     /// The inner refcounted type
@@ -126,22 +145,45 @@ pub fn register_shared_type<T: SharedType>() -> crate::Type {
     unsafe {
         use std::ffi::CString;
         unsafe extern "C" fn shared_ref<T: SharedType>(v: ffi::gpointer) -> ffi::gpointer {
-            T::RefCountedType::ref_(v as *const <T::RefCountedType as RefCounted>::InnerType)
-                as ffi::gpointer
+            unsafe {
+                T::RefCountedType::ref_(v as *const <T::RefCountedType as RefCounted>::InnerType)
+                    as ffi::gpointer
+            }
         }
         unsafe extern "C" fn shared_unref<T: SharedType>(v: ffi::gpointer) {
-            let _ = T::RefCountedType::from_raw(
-                v as *const <T::RefCountedType as RefCounted>::InnerType,
-            );
+            unsafe {
+                let _ = T::RefCountedType::from_raw(
+                    v as *const <T::RefCountedType as RefCounted>::InnerType,
+                );
+            }
         }
 
-        let type_name = CString::new(T::NAME).unwrap();
-        assert_eq!(
-            gobject_ffi::g_type_from_name(type_name.as_ptr()),
-            gobject_ffi::G_TYPE_INVALID,
-            "Type {} has already been registered",
-            type_name.to_str().unwrap()
-        );
+        let type_name = if T::ALLOW_NAME_CONFLICT {
+            let mut i = 0;
+            loop {
+                let type_name = CString::new(if i == 0 {
+                    T::NAME.to_string()
+                } else {
+                    format!("{}-{}", T::NAME, i)
+                })
+                .unwrap();
+                if gobject_ffi::g_type_from_name(type_name.as_ptr()) == gobject_ffi::G_TYPE_INVALID
+                {
+                    break type_name;
+                }
+                i += 1;
+            }
+        } else {
+            let type_name = CString::new(T::NAME).unwrap();
+            assert_eq!(
+                gobject_ffi::g_type_from_name(type_name.as_ptr()),
+                gobject_ffi::G_TYPE_INVALID,
+                "Type {} has already been registered",
+                type_name.to_str().unwrap()
+            );
+
+            type_name
+        };
 
         let type_ = crate::Type::from_glib(gobject_ffi::g_boxed_type_register_static(
             type_name.as_ptr(),
@@ -271,6 +313,10 @@ mod test {
         }
 
         assert_eq!(std::sync::Arc::strong_count(&b.0), 2);
+        unsafe {
+            let _ = std::sync::Arc::from_raw(inner_raw_ptr);
+        }
+        assert_eq!(std::sync::Arc::strong_count(&b.0), 1);
     }
 
     #[test]
@@ -291,5 +337,9 @@ mod test {
         }
 
         assert_eq!(std::rc::Rc::strong_count(&b.0), 2);
+        unsafe {
+            let _ = std::rc::Rc::from_raw(inner_raw_ptr);
+        }
+        assert_eq!(std::rc::Rc::strong_count(&b.0), 1);
     }
 }

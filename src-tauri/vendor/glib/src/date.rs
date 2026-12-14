@@ -2,7 +2,7 @@
 
 use std::{cmp, fmt, hash};
 
-use crate::{translate::*, BoolError, DateDay, DateMonth, DateWeekday, DateYear};
+use crate::{BoolError, DateDay, DateMonth, DateWeekday, DateYear, ffi, gobject_ffi, translate::*};
 
 wrapper! {
     #[doc(alias = "GDate")]
@@ -230,10 +230,10 @@ impl Date {
     #[doc(alias = "g_date_set_parse")]
     pub fn set_parse(&mut self, str: &str) -> Result<(), BoolError> {
         let mut c = *self;
-        if !unsafe {
+        unsafe {
             ffi::g_date_set_parse(c.to_glib_none_mut().0, str.to_glib_none().0);
-            ffi::g_date_valid(c.to_glib_none().0) == 0
-        } {
+        }
+        if !c.valid() {
             Err(bool_error!("invalid parse string"))
         } else {
             *self = c;
@@ -242,7 +242,7 @@ impl Date {
     }
 
     #[doc(alias = "g_date_set_time_t")]
-    pub fn set_time(&mut self, time_: u32) -> Result<(), BoolError> {
+    pub fn set_time(&mut self, time_: libc::time_t) -> Result<(), BoolError> {
         let mut c = *self;
         unsafe {
             ffi::g_date_set_time_t(c.to_glib_none_mut().0, time_ as _);
@@ -274,7 +274,7 @@ impl Date {
     #[doc(alias = "g_date_subtract_days")]
     pub fn subtract_days(&mut self, n_days: u32) -> Result<(), BoolError> {
         let julian = self.julian();
-        if julian > n_days {
+        if julian < n_days {
             Err(bool_error!("invalid number of days"))
         } else {
             unsafe {
@@ -439,5 +439,45 @@ mod test {
         let d2 = v.get::<&Date>().unwrap();
 
         assert_eq!(&d1, d2);
+    }
+
+    #[test]
+    fn test_to_glib_full_from_slice() {
+        use crate::translate::ToGlibContainerFromSlice;
+
+        let dates = [
+            Date::from_dmy(1, DateMonth::January, 2024).unwrap(),
+            Date::from_dmy(2, DateMonth::January, 2024).unwrap(),
+            Date::from_dmy(3, DateMonth::January, 2024).unwrap(),
+        ];
+
+        let ptr = <Date as ToGlibContainerFromSlice<'_, *mut ffi::GDate>>::to_glib_full_from_slice(
+            &dates,
+        );
+        assert!(!ptr.is_null());
+
+        let actual_dates: Vec<Date> =
+            unsafe { FromGlibContainer::from_glib_full_num(ptr, dates.len()) };
+
+        assert_eq!(dates.as_slice(), actual_dates);
+    }
+
+    #[test]
+    fn test_date_set_parse() {
+        let mut date = Date::from_dmy(1, DateMonth::January, 1970).unwrap();
+
+        // Valid user input (locale is not set for this test)
+        let result = date.set_parse("12/31/2026");
+        assert!(result.is_ok());
+        assert!(date.valid());
+
+        // Invalid user input
+        let result = date.set_parse("lorem ipsum");
+        assert!(result.is_err());
+        // glib.rs avoids to update date with invalid data (so it lets previous data)
+        assert!(date.valid());
+        assert_eq!(date.month(), DateMonth::December);
+        assert_eq!(date.day(), 31);
+        assert_eq!(date.year(), 2026);
     }
 }

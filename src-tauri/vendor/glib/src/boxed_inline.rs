@@ -10,6 +10,7 @@ macro_rules! glib_boxed_inline_wrapper {
     ([$($attr:meta)*] $visibility:vis $name:ident $(<$($generic:ident $(: $bound:tt $(+ $bound2:tt)*)?),+>)?, $ffi_name:ty
      $(, @type_ $get_type_expr:expr)?) => {
         $(#[$attr])*
+        #[doc = "\n\nGLib type: Inline allocated boxed type with stack copy semantics."]
         #[repr(transparent)]
         $visibility struct $name $(<$($generic $(: $bound $(+ $bound2)*)?),+>)? {
             pub(crate) inner: $ffi_name,
@@ -18,6 +19,7 @@ macro_rules! glib_boxed_inline_wrapper {
 
         #[allow(clippy::incorrect_clone_impl_on_copy_type)]
         impl $(<$($generic $(: $bound $(+ $bound2)*)?),+>)? std::clone::Clone for $name $(<$($generic),+>)? {
+            #[doc = "Copies the inline boxed type by value with the type-specific copy function."]
             #[inline]
             fn clone(&self) -> Self {
                 Self {
@@ -43,6 +45,7 @@ macro_rules! glib_boxed_inline_wrapper {
      @copy $copy_arg:ident $copy_expr:expr, @free $free_arg:ident $free_expr:expr
      $(, @type_ $get_type_expr:expr)?) => {
         $(#[$attr])*
+        #[doc = "\n\nGLib type: Inline allocated boxed type with stack copy semantics."]
         #[repr(transparent)]
         $visibility struct $name $(<$($generic $(: $bound $(+ $bound2)*)?),+>)? {
             pub(crate) inner: $ffi_name,
@@ -52,6 +55,7 @@ macro_rules! glib_boxed_inline_wrapper {
         #[allow(clippy::incorrect_clone_impl_on_copy_type)]
         #[allow(clippy::non_canonical_clone_impl)]
         impl $(<$($generic $(: $bound $(+ $bound2)*)?),+>)? std::clone::Clone for $name $(<$($generic),+>)? {
+            #[doc = "Copies the inline boxed type by value with the type-specific copy function."]
             #[inline]
             fn clone(&self) -> Self {
                 Self {
@@ -76,6 +80,7 @@ macro_rules! glib_boxed_inline_wrapper {
      @init $init_arg:ident $init_expr:expr, @copy_into $copy_into_arg_dest:ident $copy_into_arg_src:ident $copy_into_expr:expr, @clear $clear_arg:ident $clear_expr:expr
      $(, @type_ $get_type_expr:expr)?) => {
         $(#[$attr])*
+        #[doc = "\n\nGLib type: Inline allocated boxed type with stack copy semantics."]
         #[repr(transparent)]
         $visibility struct $name $(<$($generic $(: $bound $(+ $bound2)*)?),+>)? {
             pub(crate) inner: $ffi_name,
@@ -83,6 +88,7 @@ macro_rules! glib_boxed_inline_wrapper {
         }
 
         impl $(<$($generic $(: $bound $(+ $bound2)*)?),+>)? std::clone::Clone for $name $(<$($generic),+>)? {
+            #[doc = "Copies the inline boxed type by value with the type-specific copy function."]
             #[inline]
             fn clone(&self) -> Self {
                 unsafe {
@@ -117,6 +123,7 @@ macro_rules! glib_boxed_inline_wrapper {
      @init $init_arg:ident $init_expr:expr, @copy_into $copy_into_arg_dest:ident $copy_into_arg_src:ident $copy_into_expr:expr, @clear $clear_arg:ident $clear_expr:expr
      $(, @type_ $get_type_expr:expr)?) => {
         $(#[$attr])*
+        #[doc = "\n\nGLib type: Inline allocated boxed type with stack copy semantics."]
         #[repr(transparent)]
         $visibility struct $name $(<$($generic $(: $bound $(+ $bound2)*)?),+>)? {
             pub(crate) inner: $ffi_name,
@@ -124,6 +131,7 @@ macro_rules! glib_boxed_inline_wrapper {
         }
 
         impl $(<$($generic $(: $bound $(+ $bound2)*)?),+>)? std::clone::Clone for $name $(<$($generic),+>)? {
+            #[doc = "Copies the inline boxed type by value with the type-specific copy function."]
             #[inline]
             fn clone(&self) -> Self {
                 unsafe {
@@ -163,15 +171,17 @@ macro_rules! glib_boxed_inline_wrapper {
 
             #[doc = "Borrows the underlying C value."]
             #[inline]
-            pub unsafe fn from_glib_ptr_borrow<'a>(ptr: *const $ffi_name) -> &'a Self {
+            pub unsafe fn from_glib_ptr_borrow<'a>(ptr: *const $ffi_name) -> &'a Self { unsafe {
+                debug_assert!(!ptr.is_null());
                 &*(ptr as *const Self)
-            }
+            }}
 
             #[doc = "Borrows the underlying C value mutably."]
             #[inline]
-            pub unsafe fn from_glib_ptr_borrow_mut<'a>(ptr: *mut $ffi_name) -> &'a mut Self {
+            pub unsafe fn from_glib_ptr_borrow_mut<'a>(ptr: *mut $ffi_name) -> &'a mut Self { unsafe {
+                debug_assert!(!ptr.is_null());
                 &mut *(ptr as *mut Self)
-            }
+            }}
         }
 
         #[doc(hidden)]
@@ -187,7 +197,7 @@ macro_rules! glib_boxed_inline_wrapper {
         #[doc(hidden)]
         impl $(<$($generic $(: $bound $(+ $bound2)*)?),+>)? $crate::translate::Uninitialized for $name $(<$($generic),+>)? {
             #[inline]
-            unsafe fn uninitialized() -> Self {
+            unsafe fn uninitialized() -> Self { unsafe {
                 let mut v = std::mem::MaybeUninit::zeroed();
                 let init = |$init_arg: *mut $ffi_name| $init_expr;
                 init(v.as_mut_ptr());
@@ -195,7 +205,7 @@ macro_rules! glib_boxed_inline_wrapper {
                     inner: v.assume_init(),
                     $(phantom: std::marker::PhantomData::<$($generic),+>)?
                 }
-            }
+            }}
         }
 
         #[doc(hidden)]
@@ -315,14 +325,11 @@ macro_rules! glib_boxed_inline_wrapper {
                 )
             }
 
-            #[allow(unused_unsafe)]
             fn to_glib_full_from_slice(t: &[Self]) -> *mut $ffi_name {
                 let v_ptr = unsafe {
-                    let v_ptr = $crate::ffi::g_malloc(std::mem::size_of::<$ffi_name>() * t.len()) as *mut $ffi_name;
+                    let v_ptr = $crate::ffi::g_malloc0_n(std::cmp::max(t.len(), 1), std::mem::size_of::<$ffi_name>()) as *mut $ffi_name;
 
                     for (i, s) in t.iter().enumerate() {
-                        let init = |$init_arg: *mut $ffi_name| $init_expr;
-                        init(v_ptr.add(i));
                         let copy_into = |$copy_into_arg_dest: *mut $ffi_name, $copy_into_arg_src: *const $ffi_name| $copy_into_expr;
                         copy_into(v_ptr.add(i), &s.inner as *const $ffi_name);
                     }
@@ -358,89 +365,89 @@ macro_rules! glib_boxed_inline_wrapper {
         #[doc(hidden)]
         impl $(<$($generic $(: $bound $(+ $bound2)*)?),+>)? $crate::translate::FromGlibPtrNone<*mut $ffi_name> for $name $(<$($generic),+>)? {
             #[inline]
-            unsafe fn from_glib_none(ptr: *mut $ffi_name) -> Self {
+            unsafe fn from_glib_none(ptr: *mut $ffi_name) -> Self { unsafe {
                 debug_assert!(!ptr.is_null());
 
-                let mut v = <Self as $crate::translate::Uninitialized>::uninitialized();
-                let copy_into = |$copy_into_arg_dest: *mut $ffi_name, $copy_into_arg_src: *const $ffi_name| $copy_into_expr;
-                copy_into(&mut v.inner as *mut $ffi_name, ptr as *const $ffi_name);
 
-                v
-            }
+                let mut v = ::std::mem::MaybeUninit::<Self>::zeroed();
+                let copy_into = |$copy_into_arg_dest: *mut $ffi_name, $copy_into_arg_src: *const $ffi_name| $copy_into_expr;
+                copy_into(&mut (*v.as_mut_ptr()).inner as *mut $ffi_name, ptr as *const $ffi_name);
+                v.assume_init()
+            }}
         }
 
         #[doc(hidden)]
         impl $(<$($generic $(: $bound $(+ $bound2)*)?),+>)? $crate::translate::FromGlibPtrNone<*const $ffi_name> for $name $(<$($generic),+>)? {
             #[inline]
-            unsafe fn from_glib_none(ptr: *const $ffi_name) -> Self {
+            unsafe fn from_glib_none(ptr: *const $ffi_name) -> Self { unsafe {
                 $crate::translate::from_glib_none::<_, Self>(ptr as *mut $ffi_name)
-            }
+            }}
         }
 
         #[doc(hidden)]
         impl $(<$($generic $(: $bound $(+ $bound2)*)?),+>)? $crate::translate::FromGlibPtrFull<*mut $ffi_name> for $name $(<$($generic),+>)? {
             #[inline]
-            unsafe fn from_glib_full(ptr: *mut $ffi_name) -> Self {
+            unsafe fn from_glib_full(ptr: *mut $ffi_name) -> Self { unsafe {
                 debug_assert!(!ptr.is_null());
 
-                let mut v = <Self as $crate::translate::Uninitialized>::uninitialized();
+                let mut v = ::std::mem::MaybeUninit::<Self>::zeroed();
                 let copy_into = |$copy_into_arg_dest: *mut $ffi_name, $copy_into_arg_src: *const $ffi_name| $copy_into_expr;
-                copy_into(&mut v.inner as *mut $ffi_name, ptr as *const $ffi_name);
+                copy_into(&mut (*v.as_mut_ptr()).inner as *mut $ffi_name, ptr as *const $ffi_name);
 
                 let free = |$free_arg: *mut $ffi_name| $free_expr;
                 free(ptr);
 
-                v
-            }
+                v.assume_init()
+            }}
         }
 
         #[doc(hidden)]
         impl $(<$($generic $(: $bound $(+ $bound2)*)?),+>)? $crate::translate::FromGlibPtrFull<*const $ffi_name> for $name $(<$($generic),+>)? {
             #[inline]
-            unsafe fn from_glib_full(ptr: *const $ffi_name) -> Self {
+            unsafe fn from_glib_full(ptr: *const $ffi_name) -> Self { unsafe {
                 $crate::translate::from_glib_full::<_, Self>(ptr as *mut $ffi_name)
-            }
+            }}
         }
 
         #[doc(hidden)]
         impl $(<$($generic $(: $bound $(+ $bound2)*)?),+>)? $crate::translate::FromGlibPtrBorrow<*mut $ffi_name> for $name $(<$($generic),+>)? {
             #[inline]
-            unsafe fn from_glib_borrow(ptr: *mut $ffi_name) -> $crate::translate::Borrowed<Self> {
+            unsafe fn from_glib_borrow(ptr: *mut $ffi_name) -> $crate::translate::Borrowed<Self> { unsafe {
                 debug_assert!(!ptr.is_null());
 
                 $crate::translate::Borrowed::new(Self {
                     inner: std::ptr::read(ptr),
                     $(phantom: std::marker::PhantomData::<$($generic),+>)?
                 })
-            }
+            }}
         }
 
         #[doc(hidden)]
         impl $(<$($generic $(: $bound $(+ $bound2)*)?),+>)? $crate::translate::FromGlibPtrBorrow<*const $ffi_name> for $name $(<$($generic),+>)? {
             #[inline]
-            unsafe fn from_glib_borrow(ptr: *const $ffi_name) -> $crate::translate::Borrowed<Self> {
+            unsafe fn from_glib_borrow(ptr: *const $ffi_name) -> $crate::translate::Borrowed<Self> { unsafe {
                 $crate::translate::from_glib_borrow::<_, Self>(ptr as *mut $ffi_name)
-            }
+            }}
         }
 
         #[doc(hidden)]
         impl $(<$($generic $(: $bound $(+ $bound2)*)?),+>)? $crate::translate::FromGlibContainerAsVec<*mut $ffi_name, *mut $ffi_name> for $name $(<$($generic),+>)? {
-            unsafe fn from_glib_none_num_as_vec(ptr: *mut $ffi_name, num: usize) -> Vec<Self> {
+            unsafe fn from_glib_none_num_as_vec(ptr: *mut $ffi_name, num: usize) -> Vec<Self> { unsafe {
                 $crate::translate::FromGlibContainerAsVec::from_glib_none_num_as_vec(ptr as *const _, num)
-            }
+            }}
 
-            unsafe fn from_glib_container_num_as_vec(ptr: *mut $ffi_name, num: usize) -> Vec<Self> {
+            unsafe fn from_glib_container_num_as_vec(ptr: *mut $ffi_name, num: usize) -> Vec<Self> { unsafe {
                 $crate::translate::FromGlibContainerAsVec::from_glib_container_num_as_vec(ptr as *const _, num)
-            }
+            }}
 
-            unsafe fn from_glib_full_num_as_vec(ptr: *mut $ffi_name, num: usize) -> Vec<Self> {
+            unsafe fn from_glib_full_num_as_vec(ptr: *mut $ffi_name, num: usize) -> Vec<Self> { unsafe {
                 $crate::translate::FromGlibContainerAsVec::from_glib_full_num_as_vec(ptr as *const _, num)
-            }
+            }}
         }
 
         #[doc(hidden)]
         impl $(<$($generic $(: $bound $(+ $bound2)*)?),+>)? $crate::translate::FromGlibContainerAsVec<*mut $ffi_name, *const $ffi_name> for $name $(<$($generic),+>)? {
-            unsafe fn from_glib_none_num_as_vec(ptr: *const $ffi_name, num: usize) -> Vec<Self> {
+            unsafe fn from_glib_none_num_as_vec(ptr: *const $ffi_name, num: usize) -> Vec<Self> { unsafe {
                 if num == 0 || ptr.is_null() {
                     return Vec::new();
                 }
@@ -452,15 +459,15 @@ macro_rules! glib_boxed_inline_wrapper {
                 }
                 res.set_len(num);
                 res
-            }
+            }}
 
-            unsafe fn from_glib_container_num_as_vec(ptr: *const $ffi_name, num: usize) -> Vec<Self> {
+            unsafe fn from_glib_container_num_as_vec(ptr: *const $ffi_name, num: usize) -> Vec<Self> { unsafe {
                 let res = $crate::translate::FromGlibContainerAsVec::from_glib_none_num_as_vec(ptr, num);
                 $crate::ffi::g_free(ptr as *mut _);
                 res
-            }
+            }}
 
-            unsafe fn from_glib_full_num_as_vec(ptr: *const $ffi_name, num: usize) -> Vec<Self> {
+            unsafe fn from_glib_full_num_as_vec(ptr: *const $ffi_name, num: usize) -> Vec<Self> { unsafe {
                 if num == 0 || ptr.is_null() {
                     $crate::ffi::g_free(ptr as *mut _);
                     return Vec::new();
@@ -472,12 +479,12 @@ macro_rules! glib_boxed_inline_wrapper {
                 res.set_len(num);
                 $crate::ffi::g_free(ptr as *mut _);
                 res
-            }
+            }}
         }
 
         #[doc(hidden)]
         impl $(<$($generic $(: $bound $(+ $bound2)*)?),+>)? $crate::translate::FromGlibContainerAsVec<*mut $ffi_name, *mut *mut $ffi_name> for $name $(<$($generic),+>)? {
-            unsafe fn from_glib_none_num_as_vec(ptr: *mut *mut $ffi_name, num: usize) -> Vec<Self> {
+            unsafe fn from_glib_none_num_as_vec(ptr: *mut *mut $ffi_name, num: usize) -> Vec<Self> { unsafe {
                 if num == 0 || ptr.is_null() {
                     return Vec::new();
                 }
@@ -489,15 +496,15 @@ macro_rules! glib_boxed_inline_wrapper {
                 }
                 res.set_len(num);
                 res
-            }
+            }}
 
-            unsafe fn from_glib_container_num_as_vec(ptr: *mut *mut $ffi_name, num: usize) -> Vec<Self> {
+            unsafe fn from_glib_container_num_as_vec(ptr: *mut *mut $ffi_name, num: usize) -> Vec<Self> { unsafe {
                 let res = $crate::translate::FromGlibContainerAsVec::from_glib_none_num_as_vec(ptr, num);
                 $crate::ffi::g_free(ptr as *mut _);
                 res
-            }
+            }}
 
-            unsafe fn from_glib_full_num_as_vec(ptr: *mut *mut $ffi_name, num: usize) -> Vec<Self> {
+            unsafe fn from_glib_full_num_as_vec(ptr: *mut *mut $ffi_name, num: usize) -> Vec<Self> { unsafe {
                 if num == 0 || ptr.is_null() {
                     $crate::ffi::g_free(ptr as *mut _);
                     return Vec::new();
@@ -511,27 +518,27 @@ macro_rules! glib_boxed_inline_wrapper {
                 res.set_len(num);
                 $crate::ffi::g_free(ptr as *mut _);
                 res
-            }
+            }}
         }
 
         #[doc(hidden)]
         impl $(<$($generic $(: $bound $(+ $bound2)*)?),+>)? $crate::translate::FromGlibPtrArrayContainerAsVec<*mut $ffi_name, *mut *mut $ffi_name> for $name $(<$($generic),+>)? {
-            unsafe fn from_glib_none_as_vec(ptr: *mut *mut $ffi_name) -> Vec<Self> {
+            unsafe fn from_glib_none_as_vec(ptr: *mut *mut $ffi_name) -> Vec<Self> { unsafe {
                 $crate::translate::FromGlibContainerAsVec::from_glib_none_num_as_vec(ptr, $crate::translate::c_ptr_array_len(ptr))
-            }
+            }}
 
-            unsafe fn from_glib_container_as_vec(ptr: *mut *mut $ffi_name) -> Vec<Self> {
+            unsafe fn from_glib_container_as_vec(ptr: *mut *mut $ffi_name) -> Vec<Self> { unsafe {
                 $crate::translate::FromGlibContainerAsVec::from_glib_container_num_as_vec(ptr, $crate::translate::c_ptr_array_len(ptr))
-            }
+            }}
 
-            unsafe fn from_glib_full_as_vec(ptr: *mut *mut $ffi_name) -> Vec<Self> {
+            unsafe fn from_glib_full_as_vec(ptr: *mut *mut $ffi_name) -> Vec<Self> { unsafe {
                 $crate::translate::FromGlibContainerAsVec::from_glib_full_num_as_vec(ptr, $crate::translate::c_ptr_array_len(ptr))
-            }
+            }}
         }
         #[doc(hidden)]
         impl $(<$($generic $(: $bound $(+ $bound2)*)?),+>)? $crate::translate::IntoGlibPtr<*mut $ffi_name> for $name $(<$($generic),+>)? {
             #[inline]
-            unsafe fn into_glib_ptr(self) -> *mut $ffi_name {
+            fn into_glib_ptr(self) -> *mut $ffi_name {
                 $crate::translate::ToGlibPtr::<*const $ffi_name>::to_glib_full(&self) as *mut _
             }
         }
@@ -539,7 +546,7 @@ macro_rules! glib_boxed_inline_wrapper {
         #[doc(hidden)]
         impl $(<$($generic $(: $bound $(+ $bound2)*)?),+>)? $crate::translate::IntoGlibPtr<*const $ffi_name> for $name $(<$($generic),+>)? {
             #[inline]
-            unsafe fn into_glib_ptr(self) -> *const $ffi_name {
+            fn into_glib_ptr(self) -> *const $ffi_name {
                 $crate::translate::ToGlibPtr::<*const $ffi_name>::to_glib_full(&self)
             }
         }
@@ -549,10 +556,11 @@ macro_rules! glib_boxed_inline_wrapper {
     (@value_impl $name:ident $(<$($generic:ident $(: $bound:tt $(+ $bound2:tt)*)?),+>)?, $ffi_name:ty) => { };
 
     (@value_impl $name:ident $(<$($generic:ident $(: $bound:tt $(+ $bound2:tt)*)?),+>)?, $ffi_name:ty, @type_ $get_type_expr:expr) => {
-        impl $(<$($generic $(: $bound $(+ $bound2)*)?),+>)? $crate::types::StaticType for $name $(<$($generic),+>)? {
+        impl $(<$($generic $(: $bound $(+ $bound2)*)?),+>)? $crate::prelude::StaticType for $name $(<$($generic),+>)? {
             #[inline]
             fn static_type() -> $crate::types::Type {
                 #[allow(unused_unsafe)]
+                #[allow(clippy::macro_metavars_in_unsafe)]
                 unsafe { $crate::translate::from_glib($get_type_expr) }
             }
         }
@@ -570,11 +578,11 @@ macro_rules! glib_boxed_inline_wrapper {
             type Checker = $crate::value::GenericValueTypeOrNoneChecker<Self>;
 
             #[inline]
-            unsafe fn from_value(value: &'_ $crate::Value) -> Self {
+            unsafe fn from_value(value: &'_ $crate::Value) -> Self { unsafe {
                 let ptr = $crate::gobject_ffi::g_value_get_boxed($crate::translate::ToGlibPtr::to_glib_none(value).0);
                 debug_assert!(!ptr.is_null());
                 <Self as $crate::translate::FromGlibPtrNone<*const $ffi_name>>::from_glib_none(ptr as *const $ffi_name)
-            }
+            }}
         }
 
         #[doc(hidden)]
@@ -582,11 +590,11 @@ macro_rules! glib_boxed_inline_wrapper {
             type Checker = $crate::value::GenericValueTypeOrNoneChecker<Self>;
 
             #[inline]
-            unsafe fn from_value(value: &'_ $crate::Value) -> Self {
+            unsafe fn from_value(value: &'_ $crate::Value) -> Self { unsafe {
                 let ptr = $crate::gobject_ffi::g_value_get_boxed($crate::translate::ToGlibPtr::to_glib_none(value).0);
                 debug_assert!(!ptr.is_null());
                 &*(ptr as *const $ffi_name as *const $name $(<$($generic),+>)?)
-            }
+            }}
         }
 
         #[doc(hidden)]
@@ -594,7 +602,7 @@ macro_rules! glib_boxed_inline_wrapper {
             #[inline]
             fn to_value(&self) -> $crate::Value {
                 unsafe {
-                    let mut value = $crate::Value::from_type_unchecked(<Self as $crate::StaticType>::static_type());
+                    let mut value = $crate::Value::from_type_unchecked(<Self as $crate::prelude::StaticType>::static_type());
                     $crate::gobject_ffi::g_value_set_boxed(
                         $crate::translate::ToGlibPtrMut::to_glib_none_mut(&mut value).0,
                         $crate::translate::ToGlibPtr::<*const $ffi_name>::to_glib_none(self).0 as *mut _,
@@ -605,7 +613,7 @@ macro_rules! glib_boxed_inline_wrapper {
 
             #[inline]
             fn value_type(&self) -> $crate::Type {
-                <Self as $crate::StaticType>::static_type()
+                <Self as $crate::prelude::StaticType>::static_type()
             }
         }
 
@@ -633,7 +641,7 @@ macro_rules! glib_boxed_inline_wrapper {
             }
         }
 
-        impl $(<$($generic $(: $bound $(+ $bound2)*)?),+>)? $crate::HasParamSpec for $name $(<$($generic),+>)? {
+        impl $(<$($generic $(: $bound $(+ $bound2)*)?),+>)? $crate::prelude::HasParamSpec for $name $(<$($generic),+>)? {
             type ParamSpec = $crate::ParamSpecBoxed;
             type SetValue = Self;
             type BuilderFn = fn(&str) -> $crate::ParamSpecBoxedBuilder<Self>;

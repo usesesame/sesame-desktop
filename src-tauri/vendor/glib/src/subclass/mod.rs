@@ -54,12 +54,15 @@
 //!     }
 //! }
 //!
+//!
+//! // Implementing a GObject subclass requires two Rust types
+//! // working closely in tandem.
 //! mod imp {
 //!     use super::*;
 //!
 //!     // This is the struct containing all state carried with
-//!     // the new type. Generally this has to make use of
-//!     // interior mutability.
+//!     // the new type. It will be stored in the GType's instance-private data.
+//!     // Generally this has to make use of interior mutability.
 //!     // If it implements the `Default` trait, then `Self::default()`
 //!     // will be called every time a new instance is created.
 //!     #[derive(Default)]
@@ -72,7 +75,10 @@
 //!
 //!     // ObjectSubclass is the trait that defines the new type and
 //!     // contains all information needed by the GObject type system,
-//!     // including the new type's name, parent type, etc.
+//!     // including the new type's name, parent type, etc. The implementation
+//!     // struct is mapped to the type's instance-private data. This information is
+//!     // registered with the Glib runtime in the `register_type()` function.
+//!
 //!     // If you do not want to implement `Default`, you can provide
 //!     // a `new()` method.
 //!     #[glib::object_subclass]
@@ -80,6 +86,9 @@
 //!         // This type name must be unique per process.
 //!         const NAME: &'static str = "SimpleObject";
 //!
+//!         // The wrapper around the raw GType instance struct
+//!         // (of type `ObjectSubclass::Instance`) providing memory management functionality
+//!         // and defining class relationships in terms of Rust types
 //!         type Type = super::SimpleObject;
 //!
 //!         // The parent type this one is inheriting from.
@@ -91,12 +100,20 @@
 //!         type Interfaces = ();
 //!     }
 //!
-//!     // Trait that is used to override virtual methods of glib::Object.
+//!     // Trait used to override virtual methods of glib::Object. It requires
+//!     // that the associated `Type` implements the `IsA<Object>` trait declaring that
+//!     // it can be upcasted to glib::Object, ensuring that virtual methods defined by
+//!     // a class can only be overridden by its subclasses.
+//!     //
+//!     // The Rust bindings for GObject generate function wrappers proxying these
+//!     // methods of the private instance struct and initialize the subclass's vtable
+//!     // with those wrappers during object instantiation.
 //!     impl ObjectImpl for SimpleObject {
 //!         // Called once in the very beginning to list all properties of this class.
 //!         fn properties() -> &'static [glib::ParamSpec] {
-//!             use once_cell::sync::Lazy;
-//!             static PROPERTIES: Lazy<Vec<glib::ParamSpec>> = Lazy::new(|| {
+//!             use std::sync::OnceLock;
+//!             static PROPERTIES: OnceLock<Vec<glib::ParamSpec>> = OnceLock::new();
+//!             PROPERTIES.get_or_init(|| {
 //!                 vec![
 //!                     glib::ParamSpecString::builder("name")
 //!                         .build(),
@@ -107,9 +124,7 @@
 //!                     glib::ParamSpecVariant::builder("variant", glib::VariantTy::ANY)
 //!                         .build(),
 //!                 ]
-//!             });
-//!
-//!             PROPERTIES.as_ref()
+//!             })
 //!         }
 //!
 //!         // Called whenever a property is set on this instance. The id
@@ -167,7 +182,19 @@
 //!     }
 //! }
 //!
-//! // Optionally, define a wrapper type to make it more ergonomic to use from Rust
+//!
+//! // Create a type implementing:
+//! // - the basic traits to support Rust memory management functionality on the
+//! //   raw GType instance pointer defined above
+//! // - the core `IsA<Object>` trait declaring that `SimpleObject` is a subclass of `Object`
+//! // - any public methods on the subclass
+//!
+//! // This type provides the external interface to the `SimpleObject` class. It is
+//! // analogous to an opaque C pointer `SimpleObject*` that would be declared
+//! // in the public header file simpleobject.h if one were to define `SimpleObject`
+//! // in simpleobject.c. The methods defined here correspond to the functions
+//! // declared in simpleobject.h.
+//! //
 //! glib::wrapper! {
 //!     pub struct SimpleObject(ObjectSubclass<imp::SimpleObject>);
 //! }
@@ -179,10 +206,39 @@
 //!     }
 //! }
 //!
+//! // This is the Rust analog of a C declaration like
+//! //
+//! // /* simpleobject.h */
+//! // #include <glib-object.h>
+//! // G_DECLARE_FINAL_TYPE (SimpleObject, simple_object, ...)
+//! // SimpleObject* simple_object_new();
+//! //
+//!
+//! // The Rust structs defined above produce roughly the following instance memory layout:
+//! //
+//! //       vtable populated with functions proxying imp::SimpleObject::ObjectImpl
+//! //       during class_init (see `unsafe impl<T: ObjectImpl>IsSubclassable<T> for Object`)
+//! //                                      |
+//! //                                     ffi::GObjectClass
+//! //                                      ^
+//! //                                      |
+//! //                                     ffi::GObject (first member of instance struct)
+//! //                                      |
+//! // |--private data (imp::SimpleObject)--|--instance struct (basic::InstanceStruct)--|
+//! //                                      ^
+//! //                                      |
+//! //                                      |
+//! //                                 SimpleObject
+//!
 //! pub fn main() {
 //!     let obj = SimpleObject::new();
 //!
 //!     // Get the name property and change its value.
+//!     // The `ObjectExt` trait provides implementations of
+//!     // `glib::Object`'s public methods on the (wrappers of)
+//!     // GObject subclasses. These invoke the corresponding GObject
+//!     // virtual methods across the FFI interface, which in turn proxy
+//!     // the `ObjectImpl` methods on the private instance struct above.
 //!     assert_eq!(obj.property::<Option<String>>("name"), None);
 //!     obj.set_property("name", "test");
 //!     assert_eq!(&obj.property::<String>("name"), "test");
@@ -197,7 +253,202 @@
 //! }
 //! ```
 //!
-//! # Example for registering a boxed type for a Rust struct
+//! # Example for registering a `glib::Object` subclass within a module
+//!
+//! The following code implements a subclass of `glib::Object` and registers it as
+//! a dynamic type.
+//!
+//! ```rust
+//! use glib::prelude::*;
+//! use glib::subclass::prelude::*;
+//!
+//! pub mod imp {
+//!     use super::*;
+//!
+//!     // SimpleModuleObject is a dynamic type.
+//!     #[derive(Default)]
+//!     pub struct SimpleModuleObject;
+//!
+//!     #[glib::object_subclass]
+//!     #[object_subclass_dynamic]
+//!     impl ObjectSubclass for SimpleModuleObject {
+//!         const NAME: &'static str = "SimpleModuleObject";
+//!         type Type = super::SimpleModuleObject;
+//!     }
+//!
+//!     impl ObjectImpl for SimpleModuleObject {}
+//!
+//!     // SimpleTypeModule is the type module within the object subclass is registered as a dynamic type.
+//!     #[derive(Default)]
+//!     pub struct SimpleTypeModule;
+//!
+//!     #[glib::object_subclass]
+//!     impl ObjectSubclass for SimpleTypeModule {
+//!         const NAME: &'static str = "SimpleTypeModule";
+//!         type Type = super::SimpleTypeModule;
+//!         type ParentType = glib::TypeModule;
+//!         type Interfaces = (glib::TypePlugin,);
+//!     }
+//!
+//!     impl ObjectImpl for SimpleTypeModule {}
+//!
+//!     impl TypeModuleImpl for SimpleTypeModule {
+//!         /// Loads the module and registers the object subclass as a dynamic type.
+//!         fn load(&self) -> bool {
+//!             SimpleModuleObject::on_implementation_load(self.obj().upcast_ref::<glib::TypeModule>())
+//!         }
+//!
+//!         /// Unloads the module.
+//!         fn unload(&self) {
+//!             SimpleModuleObject::on_implementation_unload(self.obj().upcast_ref::<glib::TypeModule>());
+//!         }
+//!     }
+//!
+//!     impl TypePluginImpl for SimpleTypeModule {}
+//! }
+//!
+//! // Optionally, defines a wrapper type to make SimpleModuleObject more ergonomic to use from Rust.
+//! glib::wrapper! {
+//!     pub struct SimpleModuleObject(ObjectSubclass<imp::SimpleModuleObject>);
+//! }
+//!
+//! // Optionally, defines a wrapper type to make SimpleTypeModule more ergonomic to use from Rust.
+//! glib::wrapper! {
+//!     pub struct SimpleTypeModule(ObjectSubclass<imp::SimpleTypeModule>)
+//!     @extends glib::TypeModule, @implements glib::TypePlugin;
+//! }
+//!
+//! impl SimpleTypeModule {
+//!     // Creates an object instance of the new type.
+//!     pub fn new() -> Self {
+//!         glib::Object::new()
+//!     }
+//! }
+//!
+//! pub fn main() {
+//!     let simple_type_module = SimpleTypeModule::new();
+//!     // at this step, SimpleTypeModule has not been loaded therefore
+//!     // SimpleModuleObject must not be registered yet.
+//!     let simple_module_object_type = imp::SimpleModuleObject::type_();
+//!     assert!(!simple_module_object_type.is_valid());
+//!
+//!     // simulates the GLib type system to load the module.
+//!     TypeModuleExt::use_(&simple_type_module);
+//!
+//!     // at this step, SimpleModuleObject must have been registered.
+//!     let simple_module_object_type = imp::SimpleModuleObject::type_();
+//!     assert!(simple_module_object_type.is_valid());
+//! }
+//! ```
+//!
+//! # Example for registering a `glib::Object` subclass within a plugin
+//!
+//! The following code implements a subclass of `glib::Object` and registers it as
+//! a dynamic type.
+//!
+//! ```rust
+//! use glib::prelude::*;
+//! use glib::subclass::prelude::*;
+//!
+//! pub mod imp {
+//!     use super::*;
+//!
+//!     // SimplePluginObject is a dynamic type.
+//!     #[derive(Default)]
+//!     pub struct SimplePluginObject;
+//!
+//!     #[glib::object_subclass]
+//!     #[object_subclass_dynamic(plugin_type = super::SimpleTypePlugin)]
+//!     impl ObjectSubclass for SimplePluginObject {
+//!         const NAME: &'static str = "SimplePluginObject";
+//!         type Type = super::SimplePluginObject;
+//!     }
+//!
+//!     impl ObjectImpl for SimplePluginObject {}
+//!
+//!     // SimpleTypePlugin is the type plugin within the object subclass is registered as a dynamic type.
+//!     #[derive(Default)]
+//!     pub struct SimpleTypePlugin {
+//!         type_info: std::cell::Cell<Option<glib::TypeInfo>>
+//!     }
+//!
+//!     #[glib::object_subclass]
+//!     impl ObjectSubclass for SimpleTypePlugin {
+//!         const NAME: &'static str = "SimpleTypePlugin";
+//!         type Type = super::SimpleTypePlugin;
+//!         type Interfaces = (glib::TypePlugin,);
+//!     }
+//!
+//!     impl ObjectImpl for SimpleTypePlugin {}
+//!
+//!     impl TypePluginImpl for SimpleTypePlugin {
+//!         /// Uses the plugin and registers the object subclass as a dynamic type.
+//!         fn use_plugin(&self) {
+//!             SimplePluginObject::on_implementation_load(self.obj().as_ref());
+//!         }
+//!
+//!         /// Unuses the plugin.
+//!         fn unuse_plugin(&self) {
+//!             SimplePluginObject::on_implementation_unload(self.obj().as_ref());
+//!         }
+//!
+//!         /// Returns type information about the object subclass registered as a dynamic type.
+//!         fn complete_type_info(&self, _type_: glib::Type) -> (glib::TypeInfo, glib::TypeValueTable) {
+//!             assert!(self.type_info.get().is_some());
+//!             // returns type info.
+//!             (self.type_info.get().unwrap(), glib::TypeValueTable::default())
+//!         }
+//!     }
+//!
+//!     impl TypePluginRegisterImpl for SimpleTypePlugin {
+//!         fn register_dynamic_type(&self, parent_type: glib::Type, type_name: &str, type_info: &glib::TypeInfo, flags: glib::TypeFlags) -> glib::Type {
+//!             let type_ = glib::Type::from_name(type_name).unwrap_or_else(|| {
+//!                 glib::Type::register_dynamic(parent_type, type_name, self.obj().upcast_ref::<glib::TypePlugin>(), flags)
+//!             });
+//!             if type_.is_valid() {
+//!                 // saves type info.
+//!                 self.type_info.set(Some(*type_info));
+//!             }
+//!             type_
+//!         }
+//!     }
+//! }
+//!
+//! // Optionally, defines a wrapper type to make SimplePluginObject more ergonomic to use from Rust.
+//! glib::wrapper! {
+//!     pub struct SimplePluginObject(ObjectSubclass<imp::SimplePluginObject>);
+//! }
+//!
+//! // Optionally, defines a wrapper type to make SimpleTypePlugin more ergonomic to use from Rust.
+//! glib::wrapper! {
+//!     pub struct SimpleTypePlugin(ObjectSubclass<imp::SimpleTypePlugin>)
+//!     @implements glib::TypePlugin;
+//! }
+//!
+//! impl SimpleTypePlugin {
+//!     // Creates an object instance of the new type.
+//!     pub fn new() -> Self {
+//!         glib::Object::new()
+//!     }
+//! }
+//!
+//! pub fn main() {
+//!     let simple_type_plugin = SimpleTypePlugin::new();
+//!     // at this step, SimpleTypePlugin has not been used therefore
+//!     // SimplePluginObject must not be registered yet.
+//!     let simple_plugin_object_type = imp::SimplePluginObject::type_();
+//!     assert!(!simple_plugin_object_type.is_valid());
+//!
+//!     // simulates the GLib type system to use the plugin.
+//!     TypePluginExt::use_(&simple_type_plugin);
+//!
+//!     // at this step, SimplePluginObject must have been registered.
+//!     let simple_plugin_object_type = imp::SimplePluginObject::type_();
+//!     assert!(simple_plugin_object_type.is_valid());
+//! }
+//! ```
+//!
+//!//! # Example for registering a boxed type for a Rust struct
 //!
 //! The following code boxed type for a tuple struct around `String` and uses it in combination
 //! with `glib::Value`.
@@ -241,6 +492,10 @@ pub mod signal;
 mod object_impl_ref;
 pub use object_impl_ref::{ObjectImplRef, ObjectImplWeakRef};
 
+pub mod type_module;
+
+pub mod type_plugin;
+
 pub mod prelude {
     // rustdoc-stripper-ignore-next
     //! Prelude that re-exports all important traits from this crate.
@@ -249,19 +504,24 @@ pub mod prelude {
         interface::{ObjectInterface, ObjectInterfaceExt, ObjectInterfaceType},
         object::{DerivedObjectProperties, ObjectClassSubclassExt, ObjectImpl, ObjectImplExt},
         shared::{RefCounted, SharedType},
+        type_module::{TypeModuleImpl, TypeModuleImplExt},
+        type_plugin::{TypePluginImpl, TypePluginImplExt, TypePluginRegisterImpl},
         types::{
-            ClassStruct, InstanceStruct, InstanceStructExt, IsImplementable, IsSubclassable,
-            IsSubclassableExt, ObjectSubclass, ObjectSubclassExt, ObjectSubclassIsExt,
-            ObjectSubclassType,
+            ClassStruct, InstanceStruct, InstanceStructExt, InterfaceStruct, IsImplementable,
+            IsSubclassable, IsSubclassableExt, ObjectSubclass, ObjectSubclassExt,
+            ObjectSubclassIsExt, ObjectSubclassType,
         },
     };
 }
 
 pub use self::{
     boxed::register_boxed_type,
-    interface::register_interface,
+    interface::{register_dynamic_interface, register_interface},
     signal::{
         Signal, SignalClassHandlerToken, SignalId, SignalInvocationHint, SignalQuery, SignalType,
     },
-    types::{register_type, InitializingObject, InitializingType, TypeData},
+    types::{
+        InitializingObject, InitializingType, TypeData, register_dynamic_type, register_subtype,
+        register_type,
+    },
 };

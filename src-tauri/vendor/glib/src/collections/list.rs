@@ -2,7 +2,7 @@
 
 use std::{iter::FusedIterator, marker::PhantomData, mem, ptr};
 
-use crate::translate::*;
+use crate::{ffi, translate::*};
 
 // rustdoc-stripper-ignore-next
 /// A list of items of type `T`.
@@ -31,27 +31,31 @@ impl<T: TransparentPtrType> List<T> {
     /// Create a new `List` around a list.
     #[inline]
     pub unsafe fn from_glib_none(list: *const ffi::GList) -> List<T> {
-        // Need to copy the whole list
-        let list = if mem::needs_drop::<T>() {
-            unsafe extern "C" fn copy_item<T: TransparentPtrType>(
-                ptr: ffi::gconstpointer,
-                _user_data: ffi::gpointer,
-            ) -> ffi::gpointer {
-                let mut item = mem::ManuallyDrop::new(
-                    (*(&ptr as *const ffi::gconstpointer as *const T)).clone(),
-                );
+        unsafe {
+            // Need to copy the whole list
+            let list = if mem::needs_drop::<T>() {
+                unsafe extern "C" fn copy_item<T: TransparentPtrType>(
+                    ptr: ffi::gconstpointer,
+                    _user_data: ffi::gpointer,
+                ) -> ffi::gpointer {
+                    unsafe {
+                        let mut item = mem::ManuallyDrop::new(
+                            (*(&ptr as *const ffi::gconstpointer as *const T)).clone(),
+                        );
 
-                *(&mut *item as *mut T as *mut *mut T::GlibType) as ffi::gpointer
+                        *(&mut *item as *mut T as *mut *mut T::GlibType) as ffi::gpointer
+                    }
+                }
+
+                ffi::g_list_copy_deep(mut_override(list), Some(copy_item::<T>), ptr::null_mut())
+            } else {
+                ffi::g_list_copy(mut_override(list))
+            };
+
+            List {
+                ptr: ptr::NonNull::new(list),
+                phantom: PhantomData,
             }
-
-            ffi::g_list_copy_deep(mut_override(list), Some(copy_item::<T>), ptr::null_mut())
-        } else {
-            ffi::g_list_copy(mut_override(list))
-        };
-
-        List {
-            ptr: ptr::NonNull::new(list),
-            phantom: PhantomData,
         }
     }
 
@@ -59,22 +63,26 @@ impl<T: TransparentPtrType> List<T> {
     /// Create a new `List` around a list.
     #[inline]
     pub unsafe fn from_glib_container(list: *mut ffi::GList) -> List<T> {
-        // Need to copy all items as we only own the container
-        if mem::needs_drop::<T>() {
-            unsafe extern "C" fn copy_item<T: TransparentPtrType>(
-                ptr: ffi::gpointer,
-                _user_data: ffi::gpointer,
-            ) {
-                let item = (*(&ptr as *const ffi::gpointer as *const T)).clone();
-                ptr::write(ptr as *mut T, item);
+        unsafe {
+            // Need to copy all items as we only own the container
+            if mem::needs_drop::<T>() {
+                unsafe extern "C" fn copy_item<T: TransparentPtrType>(
+                    ptr: ffi::gpointer,
+                    _user_data: ffi::gpointer,
+                ) {
+                    unsafe {
+                        let item = (*(&ptr as *const ffi::gpointer as *const T)).clone();
+                        ptr::write(ptr as *mut T, item);
+                    }
+                }
+
+                ffi::g_list_foreach(list, Some(copy_item::<T>), ptr::null_mut());
             }
 
-            ffi::g_list_foreach(list, Some(copy_item::<T>), ptr::null_mut());
-        }
-
-        List {
-            ptr: ptr::NonNull::new(list),
-            phantom: PhantomData,
+            List {
+                ptr: ptr::NonNull::new(list),
+                phantom: PhantomData,
+            }
         }
     }
 
@@ -101,14 +109,14 @@ impl<T: TransparentPtrType> List<T> {
     // rustdoc-stripper-ignore-next
     /// Create a non-destructive iterator over the `List`.
     #[inline]
-    pub fn iter(&self) -> Iter<T> {
+    pub fn iter(&self) -> Iter<'_, T> {
         Iter::new(self)
     }
 
     // rustdoc-stripper-ignore-next
     /// Create a non-destructive mutable iterator over the `List`.
     #[inline]
-    pub fn iter_mut(&mut self) -> IterMut<T> {
+    pub fn iter_mut(&mut self) -> IterMut<'_, T> {
         IterMut::new(self)
     }
 
@@ -211,10 +219,7 @@ impl<T: TransparentPtrType> List<T> {
     #[doc(alias = "g_list_last")]
     pub fn back(&self) -> Option<&T> {
         unsafe {
-            let ptr = match self.ptr {
-                None => return None,
-                Some(ptr) => ptr.as_ptr(),
-            };
+            let ptr = self.ptr?.as_ptr();
             let last_ptr = ffi::g_list_last(ptr);
             let item = &*(&(*last_ptr).data as *const ffi::gpointer as *const T);
             Some(item)
@@ -229,10 +234,7 @@ impl<T: TransparentPtrType> List<T> {
     #[doc(alias = "g_list_last")]
     pub fn back_mut(&mut self) -> Option<&mut T> {
         unsafe {
-            let ptr = match self.ptr {
-                None => return None,
-                Some(ptr) => ptr.as_ptr(),
-            };
+            let ptr = self.ptr?.as_ptr();
             let last_ptr = ffi::g_list_last(ptr);
             let item = &mut *(&mut (*last_ptr).data as *mut ffi::gpointer as *mut T);
             Some(item)
@@ -246,10 +248,7 @@ impl<T: TransparentPtrType> List<T> {
     #[inline]
     pub fn pop_back(&mut self) -> Option<T> {
         unsafe {
-            let ptr = match self.ptr {
-                None => return None,
-                Some(ptr) => ptr.as_ptr(),
-            };
+            let ptr = self.ptr?.as_ptr();
             let last_ptr = ffi::g_list_last(ptr);
             let item = ptr::read(&mut (*last_ptr).data as *mut ffi::gpointer as *mut T);
             self.ptr = ptr::NonNull::new(ffi::g_list_delete_link(ptr, last_ptr));
@@ -326,10 +325,12 @@ impl<T: TransparentPtrType> List<T> {
                 b: ffi::gconstpointer,
                 user_data: ffi::gpointer,
             ) -> i32 {
-                let f = &mut *(user_data as *mut F);
-                let a = &*(&a as *const ffi::gconstpointer as *const T);
-                let b = &*(&b as *const ffi::gconstpointer as *const T);
-                f(a, b).into_glib()
+                unsafe {
+                    let f = &mut *(user_data as *mut F);
+                    let a = &*(&a as *const ffi::gconstpointer as *const T);
+                    let b = &*(&b as *const ffi::gconstpointer as *const T);
+                    f(a, b).into_glib()
+                }
             }
 
             self.ptr = Some(ptr::NonNull::new_unchecked(ffi::g_list_sort_with_data(
@@ -351,18 +352,19 @@ impl<T: TransparentPtrType> List<T> {
     /// Only keeps the item in the list for which `f` returns `true`.
     #[inline]
     pub fn retain(&mut self, mut f: impl FnMut(&T) -> bool) {
-        if let Some(head) = self.ptr {
-            unsafe {
-                let mut ptr = head.as_ptr();
-                while !ptr.is_null() {
-                    let item = &*((*ptr).data as *const ffi::gpointer as *const T);
-                    let next = (*ptr).next;
-                    if !f(item) {
-                        ptr::drop_in_place(&mut (*ptr).data as *mut ffi::gpointer as *mut T);
-                        self.ptr = ptr::NonNull::new(ffi::g_list_delete_link(head.as_ptr(), ptr));
-                    }
-                    ptr = next;
+        let mut head = self.ptr.map(|p| p.as_ptr()).unwrap_or(ptr::null_mut());
+        unsafe {
+            let mut ptr = head;
+            while !ptr.is_null() {
+                let item = &*(&(*ptr).data as *const ffi::gpointer as *const T);
+                let next = (*ptr).next;
+                if !f(item) {
+                    let mut item_ptr = (*ptr).data;
+                    head = ffi::g_list_delete_link(head, ptr);
+                    self.ptr = ptr::NonNull::new(head);
+                    ptr::drop_in_place(&mut item_ptr as *mut ffi::gpointer as *mut T);
                 }
+                ptr = next;
             }
         }
     }
@@ -407,11 +409,13 @@ impl<T: TransparentPtrType> Clone for List<T> {
 impl<T: TransparentPtrType> Drop for List<T> {
     #[inline]
     fn drop(&mut self) {
-        if let Some(ptr) = self.ptr {
+        if let Some(ptr) = self.ptr.take() {
             unsafe {
                 if mem::needs_drop::<T>() {
                     unsafe extern "C" fn drop_item<T: TransparentPtrType>(mut ptr: ffi::gpointer) {
-                        ptr::drop_in_place(&mut ptr as *mut ffi::gpointer as *mut T);
+                        unsafe {
+                            ptr::drop_in_place(&mut ptr as *mut ffi::gpointer as *mut T);
+                        }
                     }
 
                     ffi::g_list_free_full(ptr.as_ptr(), Some(drop_item::<T>));
@@ -486,22 +490,41 @@ impl<T: TransparentPtrType> std::iter::IntoIterator for List<T> {
     }
 }
 
+impl<T: TransparentPtrType> std::iter::Extend<T> for List<T> {
+    #[inline]
+    fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
+        let list = iter.into_iter().collect::<Self>();
+        if list.is_empty() {
+            return;
+        }
+        match self.ptr.map(|p| p.as_ptr()) {
+            Some(ptr1) => {
+                let ptr2 = list.into_raw();
+                let _ = unsafe { ffi::g_list_concat(ptr1, ptr2) };
+            }
+            None => {
+                self.ptr = ptr::NonNull::new(list.into_raw());
+            }
+        }
+    }
+}
+
 impl<T: TransparentPtrType> FromGlibContainer<<T as GlibPtrDefault>::GlibType, *mut ffi::GList>
     for List<T>
 {
     #[inline]
     unsafe fn from_glib_none_num(ptr: *mut ffi::GList, _num: usize) -> Self {
-        Self::from_glib_none(ptr)
+        unsafe { Self::from_glib_none(ptr) }
     }
 
     #[inline]
     unsafe fn from_glib_container_num(ptr: *mut ffi::GList, _num: usize) -> Self {
-        Self::from_glib_container(ptr)
+        unsafe { Self::from_glib_container(ptr) }
     }
 
     #[inline]
     unsafe fn from_glib_full_num(ptr: *mut ffi::GList, _num: usize) -> Self {
-        Self::from_glib_full(ptr)
+        unsafe { Self::from_glib_full(ptr) }
     }
 }
 
@@ -510,7 +533,7 @@ impl<T: TransparentPtrType> FromGlibContainer<<T as GlibPtrDefault>::GlibType, *
 {
     #[inline]
     unsafe fn from_glib_none_num(ptr: *const ffi::GList, _num: usize) -> Self {
-        Self::from_glib_none(ptr)
+        unsafe { Self::from_glib_none(ptr) }
     }
 
     unsafe fn from_glib_container_num(_ptr: *const ffi::GList, _num: usize) -> Self {
@@ -527,17 +550,17 @@ impl<T: TransparentPtrType> FromGlibPtrContainer<<T as GlibPtrDefault>::GlibType
 {
     #[inline]
     unsafe fn from_glib_none(ptr: *mut ffi::GList) -> Self {
-        Self::from_glib_none(ptr)
+        unsafe { Self::from_glib_none(ptr) }
     }
 
     #[inline]
     unsafe fn from_glib_container(ptr: *mut ffi::GList) -> Self {
-        Self::from_glib_container(ptr)
+        unsafe { Self::from_glib_container(ptr) }
     }
 
     #[inline]
     unsafe fn from_glib_full(ptr: *mut ffi::GList) -> Self {
-        Self::from_glib_full(ptr)
+        unsafe { Self::from_glib_full(ptr) }
     }
 }
 
@@ -546,7 +569,7 @@ impl<T: TransparentPtrType> FromGlibPtrContainer<<T as GlibPtrDefault>::GlibType
 {
     #[inline]
     unsafe fn from_glib_none(ptr: *const ffi::GList) -> Self {
-        Self::from_glib_none(ptr)
+        unsafe { Self::from_glib_none(ptr) }
     }
 
     unsafe fn from_glib_container(_ptr: *const ffi::GList) -> Self {
@@ -569,9 +592,7 @@ impl<'a, T: TransparentPtrType + 'a> ToGlibPtr<'a, *mut ffi::GList> for List<T> 
     #[inline]
     fn to_glib_container(&'a self) -> Stash<'a, *mut ffi::GList, Self> {
         unsafe {
-            let ptr = ffi::g_malloc(mem::size_of::<T>().checked_mul(self.len() + 1).unwrap())
-                as *mut ffi::GList;
-            ptr::copy_nonoverlapping(self.as_ptr(), ptr, self.len() + 1);
+            let ptr = ffi::g_list_copy(mut_override(self.as_ptr()));
             Stash(ptr, PhantomData)
         }
     }
@@ -602,7 +623,7 @@ impl<'a, T: TransparentPtrType + 'a> ToGlibPtrMut<'a, *mut ffi::GList> for List<
 
 impl<T: TransparentPtrType> IntoGlibPtr<*mut ffi::GList> for List<T> {
     #[inline]
-    unsafe fn into_glib_ptr(self) -> *mut ffi::GList {
+    fn into_glib_ptr(self) -> *mut ffi::GList {
         self.into_raw()
     }
 }
@@ -647,7 +668,7 @@ impl<'a, T: TransparentPtrType> Iterator for Iter<'a, T> {
     }
 }
 
-impl<'a, T: TransparentPtrType> FusedIterator for Iter<'a, T> {}
+impl<T: TransparentPtrType> FusedIterator for Iter<'_, T> {}
 
 // rustdoc-stripper-ignore-next
 /// A non-destructive iterator over a [`List`].
@@ -689,7 +710,7 @@ impl<'a, T: TransparentPtrType> Iterator for IterMut<'a, T> {
     }
 }
 
-impl<'a, T: TransparentPtrType> FusedIterator for IterMut<'a, T> {}
+impl<T: TransparentPtrType> FusedIterator for IterMut<'_, T> {}
 
 // rustdoc-stripper-ignore-next
 /// A destructive iterator over a [`List`].
@@ -890,5 +911,114 @@ mod test {
         let mut list_items = list2.iter().cloned().collect::<Vec<_>>();
         list_items.reverse();
         assert_eq!(&items[1..], &list_items);
+
+        list.reverse();
+        let mut list3 = list.clone();
+        list3.retain(|item| item.seconds() >= 14.0);
+        let list_items = list3.iter().cloned().collect::<Vec<_>>();
+        assert_eq!(&items[2..], &list_items);
+    }
+
+    #[test]
+    fn extend() {
+        let mut list = List::<crate::DateTime>::new();
+        list.push_back(crate::DateTime::from_unix_utc(11).unwrap());
+        list.push_back(crate::DateTime::from_unix_utc(12).unwrap());
+        list.push_back(crate::DateTime::from_unix_utc(13).unwrap());
+
+        list.extend(vec![
+            crate::DateTime::from_unix_utc(21).unwrap(),
+            crate::DateTime::from_unix_utc(22).unwrap(),
+        ]);
+
+        assert_eq!(
+            list.iter().map(|dt| dt.to_unix()).collect::<Vec<_>>(),
+            vec![11, 12, 13, 21, 22]
+        );
+    }
+
+    #[test]
+    fn extend_empty_with_empty() {
+        let mut list1 = List::<crate::DateTime>::new();
+        list1.extend(vec![]);
+        assert!(list1.is_empty());
+    }
+
+    #[test]
+    fn extend_with_empty() {
+        let mut list = List::<crate::DateTime>::new();
+        list.push_back(crate::DateTime::from_unix_utc(11).unwrap());
+        list.push_back(crate::DateTime::from_unix_utc(12).unwrap());
+        list.push_back(crate::DateTime::from_unix_utc(13).unwrap());
+
+        list.extend(vec![]);
+
+        assert_eq!(
+            list.iter().map(|dt| dt.to_unix()).collect::<Vec<_>>(),
+            vec![11, 12, 13]
+        );
+    }
+
+    #[test]
+    fn extend_empty() {
+        let mut list = List::<crate::DateTime>::new();
+
+        list.extend(vec![
+            crate::DateTime::from_unix_utc(21).unwrap(),
+            crate::DateTime::from_unix_utc(22).unwrap(),
+        ]);
+
+        assert_eq!(
+            list.iter().map(|dt| dt.to_unix()).collect::<Vec<_>>(),
+            vec![21, 22]
+        );
+    }
+
+    #[test]
+    fn retain_deletes_head() {
+        let mut list = List::<crate::DateTime>::new();
+        let items = [
+            crate::DateTime::from_unix_utc(1).unwrap(),
+            crate::DateTime::from_unix_utc(2).unwrap(),
+            crate::DateTime::from_unix_utc(3).unwrap(),
+        ];
+        for item in &items {
+            list.push_back(item.clone());
+        }
+        assert_eq!(list.len(), 3);
+
+        // Delete first and second nodes, keep third
+        list.retain(|item| item.to_unix() >= 3);
+
+        assert_eq!(list.len(), 1);
+        assert_eq!(list.pop_front().unwrap().to_unix(), 3);
+    }
+
+    #[test]
+    fn to_glib_container() {
+        let items = [
+            crate::DateTime::from_utc(2021, 11, 20, 23, 41, 12.0).unwrap(),
+            crate::DateTime::from_utc(2021, 11, 20, 23, 41, 13.0).unwrap(),
+            crate::DateTime::from_utc(2021, 11, 20, 23, 41, 14.0).unwrap(),
+            crate::DateTime::from_utc(2021, 11, 20, 23, 41, 15.0).unwrap(),
+        ];
+        let list: List<crate::DateTime> = items.iter().cloned().collect();
+
+        let stash = <_ as ToGlibPtr<'_, *mut ffi::GList>>::to_glib_container(&list);
+        assert!(!stash.0.is_null());
+        // The copy must be a separate chain of nodes sharing the same data
+        assert_ne!(stash.0, list.as_ptr() as *mut _);
+        assert_eq!(unsafe { (*stash.0).data }, unsafe {
+            (*(list.as_ptr() as *mut ffi::GList)).data
+        },);
+
+        let list_items = unsafe { List::<crate::DateTime>::from_glib_container(stash.0) }
+            .into_iter()
+            .collect::<Vec<_>>();
+        assert_eq!(&items[..], &list_items);
+
+        let empty = List::<crate::DateTime>::new();
+        let stash = <_ as ToGlibPtr<'_, *mut ffi::GList>>::to_glib_container(&empty);
+        assert!(stash.0.is_null());
     }
 }

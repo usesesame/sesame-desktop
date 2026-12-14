@@ -3,6 +3,7 @@ girs_directories = ["../gir-files"]
 library = "GLib"
 version = "2.0"
 min_cfg_version = "2.56"
+use_gi_docgen = true
 target_path = "."
 work_mode = "normal"
 single_version_file = true
@@ -43,10 +44,34 @@ manual = [
     "GLib.ByteArray",
     "GLib.Bytes",
     "GLib.Error",
+    "GLib.ParamSpecBoolean",
+    "GLib.ParamSpecBoxed",
+    "GLib.ParamSpecChar",
+    "GLib.ParamSpecDouble",
+    "GLib.ParamSpecEnum",
+    "GLib.ParamSpecFlags",
+    "GLib.ParamSpecFloat",
+    "GLib.ParamSpecGType",
+    "GLib.ParamSpecInt",
+    "GLib.ParamSpecInt64",
+    "GLib.ParamSpecLong",
+    "GLib.ParamSpecObject",
+    "GLib.ParamSpecOverride",
+    "GLib.ParamSpecParam",
+    "GLib.ParamSpecPointer",
+    "GLib.ParamSpecString",
+    "GLib.ParamSpecUChar",
+    "GLib.ParamSpecUInt",
+    "GLib.ParamSpecUInt64",
+    "GLib.ParamSpecULong",
+    "GLib.ParamSpecUnichar",
+    "GLib.ParamSpecValueArray",
+    "GLib.ParamSpecVariant",
     "GLib.UserDirectory",
     "GLib.Variant",
     "GLib.VariantType",
     "GObject.Object",
+    "GObject.ObjectClass",
 ]
 
 [[object]]
@@ -74,6 +99,9 @@ status = "generate"
     pattern = "(clear_handle_id|clear_list|clear_pointer|clear_slist|clear_error|nullify_pointer)"
     ignore = true # Not useful freeing functions
     [[object.function]]
+    pattern = "(fdwalk_set_cloexec|closefrom)"
+    ignore = true # unsafe
+    [[object.function]]
     pattern = "(datalist_.*|dataset_.*)"
     ignore = true # Not useful GData related functions
     [[object.function]]
@@ -90,10 +118,13 @@ status = "generate"
     ignore = true # needs manual wrappers to make their usage nicer
     [[object.function]]
     pattern = "compute_.*_for_string"
-    ignore = true # needs manual wrapper to avoid an unecessary copy of the string
+    ignore = true # needs manual wrapper to avoid an unnecessary copy of the string
     [[object.function]]
     pattern = "(idle_remove_by_data|qsort_with_data)"
     ignore = true # Unsafe functions
+    [[object.function]]
+    pattern = "(fopen|creat|chmod|blow_chunks|utime|slice_debug_tree_statistics|rename|remove|open|mkdir|lstat|fsync|freopen|set_prgname_once)"
+    ignore = true # see https://gitlab.gnome.org/GNOME/glib/-/issues/3231
     [[object.function]]
     pattern = "iconv"
     doc_struct_name = "IConv"
@@ -200,7 +231,9 @@ status = "generate"
         [object.function.return]
         string_type = "os_string"
     [[object.function]]
-    pattern = "setenv"
+    name = "setenv"
+    unsafe = true
+
         [[object.function.parameter]]
         name = "variable"
         string_type = "os_string"
@@ -218,6 +251,8 @@ status = "generate"
         string_type = "os_string"
     [[object.function]]
     name = "unsetenv"
+    unsafe = true
+
         [[object.function.parameter]]
         name = "variable"
         string_type = "os_string"
@@ -244,16 +279,13 @@ status = "generate"
     ignore = true
     [[object.function]]
     pattern = "unix_.+"
-    cfg_condition = "unix"
+    ignore = true # part of GLibUnix
     [[object.function]]
     name = "spawn_command_line_async"
     cfg_condition = "unix"
         [[object.function.parameter]]
         name = "command_line"
         string_type = "os_string"
-    [[object.function]]
-    name = "unix_open_pipe"
-    manual = true
     [[object.function]]
     name = "convert_with_fallback"
     manual = true
@@ -297,12 +329,8 @@ status = "generate"
     # Need manual bindings to be useful
     ignore = true
     [[object.function]]
-    name = "unix_signal_source_new"
+    name = "timeout_source_new_ns"
     # Need manual bindings to be useful
-    ignore = true
-    [[object.function]]
-    pattern = "unix_fd.*"
-    # Need manual binding for RawFd
     ignore = true
     [[object.function]]
     name = "close"
@@ -314,10 +342,6 @@ status = "generate"
     ignore = true
     [[object.function]]
     name = "log_writer_supports_color"
-    # Need manual binding for RawFd
-    ignore = true
-    [[object.function]]
-    name = "unix_set_fd_nonblocking"
     # Need manual binding for RawFd
     ignore = true
     [[object.function]]
@@ -404,12 +428,6 @@ status = "generate"
     [[object.function]]
     name = "timeout_add_seconds_once"
     ignore = true # we have a manual impl already
-    [[object.function]]
-    name = "unix_signal_add"
-    ignore = true
-    [[object.function]]
-    name = "unix_signal_add_full"
-    ignore = true
     [[object.function]]
     pattern = "rc_box_.+"
     #need manual implementation
@@ -695,6 +713,7 @@ concurrency = "send+sync"
     name = "push_thread_default"
     # implemented with a guard type
     manual = true
+    rename = "with_thread_default"
 
     [[object.function]]
     name = "pop_thread_default"
@@ -712,6 +731,86 @@ status = "generate"
     [[object.function]]
     name = "get_user_data"
     ignore = true # unsafe pointer
+
+[[object]]
+name = "GLib.MatchInfo"
+status = "manual"
+
+[[object]]
+name = "GLib.Regex"
+status = "generate"
+    [[object.function]]
+    name = "check_replacement"
+    # impl IntoGStr for parameters instead of &str
+    manual = true
+    [[object.function]]
+    name = "escape_nul"
+    # impl IntoGStr for parameters instead of &str
+    manual = true
+    [[object.function]]
+    name = "escape_string"
+    # impl IntoGStr for parameters instead of &str
+    manual = true
+    [[object.function]]
+    name = "match"
+    # implement in terms of match_full
+    manual = true
+    [[object.function]]
+    name = "match_all"
+    # implement in terms of match_all_full
+    manual = true
+    [[object.function]]
+    name = "match_all_full"
+    # impl IntoGStr for parameters instead of &str
+    manual = true
+    [[object.function]]
+    name = "match_simple"
+    # impl IntoGStr for parameters instead of &str
+    manual = true
+    [[object.function]]
+    name = "match_full"
+    # impl IntoGStr for parameters instead of &str
+    manual = true
+    [[object.function]]
+    name = "replace"
+    # impl IntoGStr for parameters instead of &str
+    manual = true
+    [[object.function]]
+    name = "replace_literal"
+    # impl IntoGStr for parameters instead of &str
+    manual = true
+    [[object.function]]
+    name = "split"
+    # implement in terms of split_full
+    manual = true
+    [[object.function]]
+    name = "split_full"
+    # impl IntoGStr for parameters instead of &str
+    # return slice of str pointers
+    manual = true
+    [[object.function]]
+    name = "split_simple"
+    # impl IntoGStr for parameters instead of &str
+    # return slice of str pointers
+    manual = true
+    [[object.function]]
+    name = "get_string_number"
+    # impl IntoGStr for parameters instead of &str
+    manual = true
+
+[[object]]
+name = "GLib.RegexCompileFlags"
+status = "generate"
+    [[object.member]]
+    name = "default"
+    version = "2.0"
+
+[[object]]
+name = "GLib.RegexMatchFlags"
+status = "generate"
+    [[object.member]]
+    name = "default"
+    version = "2.0"
 
 [[object]]
 name = "GLib.Source"
@@ -737,6 +836,17 @@ concurrency = "send+sync"
     pattern = "remove"
     # parameter type
     ignore = true
+
+    [[object.function]]
+    name = "dup_context"
+    # implemented as the normal getter
+    manual = true
+
+    [[object.function]]
+    name = "get_context"
+    # implemented conditionally around this or
+    # dup_context() (see above)
+    manual = true
 
 [[object]]
 name = "GLib.ThreadPool"
@@ -781,34 +891,22 @@ status = "generate"
     [[object.member]]
     name = "close_paranthesis"
     ignore = true
+    [[object.member]]
+    pattern = "(aksara|aksara_pre_base|aksara_start|virama_final|virama)"
+    version = "2.80"
 
 [[object]]
 name = "GLib.UnicodeScript"
 status = "generate"
     [[object.member]]
-    name = "cypro_minoan"
+    pattern = "cypro_minoan|old_uyghur|tangsa|toto|vithkuqi|math"
     version = "2.72"
     [[object.member]]
-    name = "old_uyghur"
-    version = "2.72"
-    [[object.member]]
-    name = "tangsa"
-    version = "2.72"
-    [[object.member]]
-    name = "toto"
-    version = "2.72"
-    [[object.member]]
-    name = "vithkuqi"
-    version = "2.72"
-    [[object.member]]
-    name = "math"
-    version = "2.72"
-    [[object.member]]
-    name = "kawi"
+    pattern = "kawi|nag_mundari"
     version = "2.74"
     [[object.member]]
-    name = "nag_mundari"
-    version = "2.74"
+    pattern = "todhri|garay|tulu_tigalari|sunuwar|gurung_khema|kirat_rai|ol_onal"
+    version = "2.84"
 
 [[object]]
 name = "GLib.Uri"

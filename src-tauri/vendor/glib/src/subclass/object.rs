@@ -6,15 +6,19 @@
 
 use std::{mem, ptr};
 
-use super::{prelude::*, Signal};
-use crate::{prelude::*, translate::*, Cast, Object, ParamSpec, Slice, Value};
+use crate::{
+    Object, ParamSpec, Slice, Value, ffi, gobject_ffi,
+    prelude::*,
+    subclass::{Signal, prelude::*},
+    translate::*,
+};
 
 // rustdoc-stripper-ignore-next
 /// Trait for implementors of `glib::Object` subclasses.
 ///
 /// This allows overriding the virtual methods of `glib::Object`. Except for
 /// `finalize` as implementing `Drop` would allow the same behavior.
-pub trait ObjectImpl: ObjectSubclass + ObjectImplExt {
+pub trait ObjectImpl: ObjectSubclass<Type: IsA<Object>> {
     // rustdoc-stripper-ignore-next
     /// Properties installed for this type.
     fn properties() -> &'static [ParamSpec] {
@@ -88,22 +92,24 @@ unsafe extern "C" fn property<T: ObjectImpl>(
     value: *mut gobject_ffi::GValue,
     pspec: *mut gobject_ffi::GParamSpec,
 ) {
-    let instance = &*(obj as *mut T::Instance);
-    let imp = instance.imp();
+    unsafe {
+        let instance = &*(obj as *mut T::Instance);
+        let imp = instance.imp();
 
-    let v = imp.property(id as usize, &from_glib_borrow(pspec));
+        let v = imp.property(id as usize, &from_glib_borrow(pspec));
 
-    // We first unset the value we get passed in, in case it contained
-    // any previous data. Then we directly overwrite it with our new
-    // value, and pass ownership of the contained data to the C GValue
-    // by forgetting it on the Rust side.
-    //
-    // Without this, by using the GValue API, we would have to create
-    // a copy of the value when setting it on the destination just to
-    // immediately free the original value afterwards.
-    gobject_ffi::g_value_unset(value);
-    let v = mem::ManuallyDrop::new(v);
-    ptr::write(value, ptr::read(v.to_glib_none().0));
+        // We first unset the value we get passed in, in case it contained
+        // any previous data. Then we directly overwrite it with our new
+        // value, and pass ownership of the contained data to the C GValue
+        // by forgetting it on the Rust side.
+        //
+        // Without this, by using the GValue API, we would have to create
+        // a copy of the value when setting it on the destination just to
+        // immediately free the original value afterwards.
+        gobject_ffi::g_value_unset(value);
+        let v = mem::ManuallyDrop::new(v);
+        ptr::write(value, ptr::read(v.to_glib_none().0));
+    }
 }
 
 unsafe extern "C" fn set_property<T: ObjectImpl>(
@@ -112,29 +118,35 @@ unsafe extern "C" fn set_property<T: ObjectImpl>(
     value: *mut gobject_ffi::GValue,
     pspec: *mut gobject_ffi::GParamSpec,
 ) {
-    let instance = &*(obj as *mut T::Instance);
-    let imp = instance.imp();
-    imp.set_property(
-        id as usize,
-        &*(value as *mut Value),
-        &from_glib_borrow(pspec),
-    );
+    unsafe {
+        let instance = &*(obj as *mut T::Instance);
+        let imp = instance.imp();
+        imp.set_property(
+            id as usize,
+            &*(value as *mut Value),
+            &from_glib_borrow(pspec),
+        );
+    }
 }
 
 unsafe extern "C" fn constructed<T: ObjectImpl>(obj: *mut gobject_ffi::GObject) {
-    let instance = &*(obj as *mut T::Instance);
-    let imp = instance.imp();
+    unsafe {
+        let instance = &*(obj as *mut T::Instance);
+        let imp = instance.imp();
 
-    imp.constructed();
+        imp.constructed();
+    }
 }
 
 unsafe extern "C" fn notify<T: ObjectImpl>(
     obj: *mut gobject_ffi::GObject,
     pspec: *mut gobject_ffi::GParamSpec,
 ) {
-    let instance = &*(obj as *mut T::Instance);
-    let imp = instance.imp();
-    imp.notify(&from_glib_borrow(pspec));
+    unsafe {
+        let instance = &*(obj as *mut T::Instance);
+        let imp = instance.imp();
+        imp.notify(&from_glib_borrow(pspec));
+    }
 }
 
 unsafe extern "C" fn dispatch_properties_changed<T: ObjectImpl>(
@@ -142,28 +154,32 @@ unsafe extern "C" fn dispatch_properties_changed<T: ObjectImpl>(
     n_pspecs: u32,
     pspecs: *mut *mut gobject_ffi::GParamSpec,
 ) {
-    let instance = &*(obj as *mut T::Instance);
-    let imp = instance.imp();
-    imp.dispatch_properties_changed(Slice::from_glib_borrow_num(pspecs, n_pspecs as _));
+    unsafe {
+        let instance = &*(obj as *mut T::Instance);
+        let imp = instance.imp();
+        imp.dispatch_properties_changed(Slice::from_glib_borrow_num(pspecs, n_pspecs as _));
+    }
 }
 
 unsafe extern "C" fn dispose<T: ObjectImpl>(obj: *mut gobject_ffi::GObject) {
-    let instance = &*(obj as *mut T::Instance);
-    let imp = instance.imp();
+    unsafe {
+        let instance = &*(obj as *mut T::Instance);
+        let imp = instance.imp();
 
-    imp.dispose();
+        imp.dispose();
 
-    // Chain up to the parent's dispose.
-    let data = T::type_data();
-    let parent_class = data.as_ref().parent_class() as *mut gobject_ffi::GObjectClass;
-    if let Some(ref func) = (*parent_class).dispose {
-        func(obj);
+        // Chain up to the parent's dispose.
+        let data = T::type_data();
+        let parent_class = data.as_ref().parent_class() as *mut gobject_ffi::GObjectClass;
+        if let Some(ref func) = (*parent_class).dispose {
+            func(obj);
+        }
     }
 }
 
 // rustdoc-stripper-ignore-next
-/// Trait containing only the property related functions of `ObjectImpl`.
-/// Implemented by the `Props` macro.
+/// Trait containing only the property related functions of [`ObjectImpl`].
+/// Implemented by the [`Properties`](crate::Properties) macro.
 /// When implementing `ObjectImpl` you may want to delegate the function calls to this trait.
 pub trait DerivedObjectProperties: ObjectSubclass {
     // rustdoc-stripper-ignore-next
@@ -173,14 +189,14 @@ pub trait DerivedObjectProperties: ObjectSubclass {
     }
 
     // rustdoc-stripper-ignore-next
-    /// Similar to [`ObjectImpl`](trait.ObjectImpl.html) but auto-generated by the [`Properties`] macro
+    /// Similar to [`ObjectImpl`](trait.ObjectImpl.html) but auto-generated by the [`Properties`](crate::Properties) macro
     /// to allow handling more complex use-cases.
     fn derived_set_property(&self, _id: usize, _value: &Value, _pspec: &ParamSpec) {
         unimplemented!()
     }
 
     // rustdoc-stripper-ignore-next
-    /// Similar to [`ObjectImpl`](trait.ObjectImpl.html) but auto-generated by the [`Properties`] macro
+    /// Similar to [`ObjectImpl`](trait.ObjectImpl.html) but auto-generated by the [`Properties`](crate::Properties) macro
     /// to allow handling more complex use-cases.
     fn derived_property(&self, _id: usize, _pspec: &ParamSpec) -> Value {
         unimplemented!()
@@ -248,12 +264,7 @@ unsafe impl<T: ObjectImpl> IsSubclassable<T> for Object {
     fn instance_init(_instance: &mut super::InitializingObject<T>) {}
 }
 
-mod sealed {
-    pub trait Sealed {}
-    impl<T: super::ObjectImplExt> Sealed for T {}
-}
-
-pub trait ObjectImplExt: sealed::Sealed + ObjectSubclass {
+pub trait ObjectImplExt: ObjectImpl {
     // rustdoc-stripper-ignore-next
     /// Chain up to the parent class' implementation of `glib::Object::constructed()`.
     #[inline]
@@ -329,6 +340,8 @@ mod test {
     use crate as glib;
 
     mod imp {
+        use std::sync::OnceLock;
+
         use super::*;
 
         // A dummy `Object` to test setting an `Object` property and returning an `Object` in signals
@@ -343,11 +356,24 @@ mod test {
 
         impl ObjectImpl for ChildObject {}
 
-        #[derive(Default)]
         pub struct SimpleObject {
             name: RefCell<Option<String>>,
             construct_name: RefCell<Option<String>>,
             constructed: RefCell<bool>,
+            answer: RefCell<i32>,
+            array: RefCell<Vec<String>>,
+        }
+
+        impl Default for SimpleObject {
+            fn default() -> Self {
+                SimpleObject {
+                    name: Default::default(),
+                    construct_name: Default::default(),
+                    constructed: Default::default(),
+                    answer: RefCell::new(42i32),
+                    array: RefCell::new(vec!["default0".to_string(), "default1".to_string()]),
+                }
+            }
         }
 
         #[glib::object_subclass]
@@ -359,8 +385,8 @@ mod test {
 
         impl ObjectImpl for SimpleObject {
             fn properties() -> &'static [ParamSpec] {
-                use once_cell::sync::Lazy;
-                static PROPERTIES: Lazy<Vec<ParamSpec>> = Lazy::new(|| {
+                static PROPERTIES: OnceLock<Vec<ParamSpec>> = OnceLock::new();
+                PROPERTIES.get_or_init(|| {
                     vec![
                         crate::ParamSpecString::builder("name").build(),
                         crate::ParamSpecString::builder("construct-name")
@@ -370,15 +396,17 @@ mod test {
                             .read_only()
                             .build(),
                         crate::ParamSpecObject::builder::<super::ChildObject>("child").build(),
+                        crate::ParamSpecInt::builder("answer")
+                            .default_value(42i32)
+                            .build(),
+                        crate::ParamSpecValueArray::builder("array").build(),
                     ]
-                });
-
-                PROPERTIES.as_ref()
+                })
             }
 
             fn signals() -> &'static [super::Signal] {
-                use once_cell::sync::Lazy;
-                static SIGNALS: Lazy<Vec<super::Signal>> = Lazy::new(|| {
+                static SIGNALS: OnceLock<Vec<super::Signal>> = OnceLock::new();
+                SIGNALS.get_or_init(|| {
                     vec![
                         super::Signal::builder("name-changed")
                             .param_types([String::static_type()])
@@ -387,7 +415,7 @@ mod test {
                             .param_types([String::static_type()])
                             .return_type::<String>()
                             .action()
-                            .class_handler(|_, args| {
+                            .class_handler(|args| {
                                 let obj = args[0]
                                     .get::<super::SimpleObject>()
                                     .expect("Failed to get Object from args[0]");
@@ -405,14 +433,35 @@ mod test {
                             .build(),
                         super::Signal::builder("create-string")
                             .return_type::<String>()
+                            .accumulator(|_hint, acc, val| {
+                                // join all strings from signal handlers by newline
+                                let mut acc = acc
+                                    .get_owned::<Option<String>>()
+                                    .unwrap()
+                                    .map(|mut acc| {
+                                        acc.push('\n');
+                                        acc
+                                    })
+                                    .unwrap_or_default();
+                                acc.push_str(val.get::<&str>().unwrap());
+                                std::ops::ControlFlow::Continue(acc.to_value())
+                            })
                             .build(),
                         super::Signal::builder("create-child-object")
                             .return_type::<super::ChildObject>()
                             .build(),
+                        super::Signal::builder("return-string")
+                            .return_type::<String>()
+                            .action()
+                            .class_handler(|args| {
+                                let _obj = args[0]
+                                    .get::<super::SimpleObject>()
+                                    .expect("Failed to get Object from args[0]");
+                                Some("base".to_value())
+                            })
+                            .build(),
                     ]
-                });
-
-                SIGNALS.as_ref()
+                })
             }
 
             fn set_property(&self, _id: usize, value: &Value, pspec: &crate::ParamSpec) {
@@ -434,6 +483,20 @@ mod test {
                     "child" => {
                         // not stored, only used to test `set_property` with `Objects`
                     }
+                    "answer" => {
+                        let answer = value
+                            .get()
+                            .expect("type conformity checked by 'Object::set_property'");
+                        self.answer.replace(answer);
+                    }
+                    "array" => {
+                        let value = value
+                            .get::<crate::ValueArray>()
+                            .expect("type conformity checked by 'Object::set_property'");
+                        let mut array = self.array.borrow_mut();
+                        array.clear();
+                        array.extend(value.iter().map(|v| v.get().unwrap()));
+                    }
                     _ => unimplemented!(),
                 }
             }
@@ -443,6 +506,8 @@ mod test {
                     "name" => self.name.borrow().to_value(),
                     "construct-name" => self.construct_name.borrow().to_value(),
                     "constructed" => self.constructed.borrow().to_value(),
+                    "answer" => self.answer.borrow().to_value(),
+                    "array" => crate::ValueArray::new(self.array.borrow().iter()).to_value(),
                     _ => unimplemented!(),
                 }
             }
@@ -456,15 +521,49 @@ mod test {
             }
         }
 
+        #[derive(Default)]
+        pub struct SimpleSubObject;
+
+        #[glib::object_subclass]
+        impl ObjectSubclass for SimpleSubObject {
+            const NAME: &'static str = "SimpleSubObject";
+            type Type = super::SimpleSubObject;
+            type ParentType = super::SimpleObject;
+
+            fn class_init(class: &mut Self::Class) {
+                class.override_signal_class_handler("return-string", |token, args| {
+                    let obj = args[0]
+                        .get::<super::SimpleSubObject>()
+                        .expect("Failed to get Object from args[0]");
+
+                    let res = obj.imp().signal_chain_from_overridden(token, args);
+                    assert_eq!(res.unwrap().get::<&str>().unwrap(), "base");
+
+                    Some("sub".to_value())
+                });
+            }
+        }
+
+        impl ObjectImpl for SimpleSubObject {}
+
+        impl SimpleObjectImpl for SimpleSubObject {}
+
         #[derive(Clone, Copy)]
         #[repr(C)]
         pub struct DummyInterface {
             parent: gobject_ffi::GTypeInterface,
         }
 
+        unsafe impl InterfaceStruct for DummyInterface {
+            type Type = Dummy;
+        }
+
+        pub enum Dummy {}
+
         #[glib::object_interface]
-        unsafe impl ObjectInterface for DummyInterface {
+        impl ObjectInterface for Dummy {
             const NAME: &'static str = "Dummy";
+            type Interface = DummyInterface;
         }
     }
 
@@ -476,8 +575,16 @@ mod test {
         pub struct SimpleObject(ObjectSubclass<imp::SimpleObject>);
     }
 
+    pub trait SimpleObjectImpl: ObjectImpl {}
+
+    unsafe impl<Obj: SimpleObjectImpl> IsSubclassable<Obj> for SimpleObject {}
+
     wrapper! {
-        pub struct Dummy(ObjectInterface<imp::DummyInterface>);
+        pub struct SimpleSubObject(ObjectSubclass<imp::SimpleSubObject>) @extends SimpleObject;
+    }
+
+    wrapper! {
+        pub struct Dummy(ObjectInterface<imp::Dummy>);
     }
 
     unsafe impl<T: ObjectSubclass> IsImplementable<T> for Dummy {}
@@ -506,6 +613,59 @@ mod test {
     }
 
     #[test]
+    fn test_sub_create() {
+        let obj = Object::builder::<SimpleSubObject>().build();
+        assert!(obj.type_().is_a(SimpleObject::static_type()));
+        assert_eq!(obj.type_(), SimpleSubObject::static_type());
+        assert!(obj.property::<bool>("constructed"));
+    }
+
+    #[test]
+    fn test_register_subtype() {
+        use std::sync::{Arc, Mutex};
+
+        let initialized = Arc::new(Mutex::new(Vec::new()));
+        let types = ["RuntimeSimpleObject1", "RuntimeSimpleObject2"].map(|name| {
+            let initialized = initialized.clone();
+            crate::subclass::register_subtype::<SimpleObject, _>(
+                SimpleObject::static_type(),
+                name,
+                crate::TypeFlags::empty(),
+                move |class| initialized.lock().unwrap().push(class.type_()),
+            )
+        });
+
+        let child_initialized = initialized.clone();
+        let child = crate::subclass::register_subtype::<SimpleObject, _>(
+            types[0],
+            "RuntimeSimpleObjectChild",
+            crate::TypeFlags::empty(),
+            move |class| child_initialized.lock().unwrap().push(class.type_()),
+        );
+
+        assert_ne!(types[0], types[1]);
+        for (type_, parent) in [
+            (types[0], SimpleObject::static_type()),
+            (types[1], SimpleObject::static_type()),
+            (child, types[0]),
+        ] {
+            assert_eq!(type_.parent(), Some(parent));
+            let obj = Object::with_type(type_).downcast::<SimpleObject>().unwrap();
+            assert_eq!(obj.type_(), type_);
+            assert!(obj.property::<bool>("constructed"));
+
+            obj.set_property("name", type_.name());
+            assert_eq!(obj.property::<String>("name"), type_.name());
+
+            let weak = obj.downgrade();
+            drop(obj);
+            assert!(weak.upgrade().is_none());
+        }
+
+        assert_eq!(*initialized.lock().unwrap(), [types[0], types[1], child]);
+    }
+
+    #[test]
     fn test_properties() {
         let type_ = SimpleObject::static_type();
         let obj = Object::with_type(type_);
@@ -513,11 +673,13 @@ mod test {
         assert!(obj.type_().is_a(Dummy::static_type()));
 
         let properties = obj.list_properties();
-        assert_eq!(properties.len(), 4);
+        assert_eq!(properties.len(), 6);
         assert_eq!(properties[0].name(), "name");
         assert_eq!(properties[1].name(), "construct-name");
         assert_eq!(properties[2].name(), "constructed");
         assert_eq!(properties[3].name(), "child");
+        assert_eq!(properties[4].name(), "answer");
+        assert_eq!(properties[5].name(), "array");
     }
 
     #[test]
@@ -565,6 +727,138 @@ mod test {
 
         let child = Object::with_type(ChildObject::static_type());
         obj.set_property("child", &child);
+    }
+
+    #[test]
+    fn builder_property_if() {
+        use crate::ValueArray;
+
+        let array = ["val0", "val1"];
+        let obj = Object::builder::<SimpleObject>()
+            .property_if("name", "some name", true)
+            .property_if("answer", 21i32, 6 != 9)
+            .property_if("array", ValueArray::new(["val0", "val1"]), array.len() == 2)
+            .build();
+
+        assert_eq!(obj.property::<String>("name").as_str(), "some name");
+        assert_eq!(
+            obj.property::<Option<String>>("name").as_deref(),
+            Some("some name")
+        );
+        assert_eq!(obj.property::<i32>("answer"), 21);
+        assert!(
+            obj.property::<ValueArray>("array")
+                .iter()
+                .map(|val| val.get::<&str>().unwrap())
+                .eq(array)
+        );
+
+        let obj = Object::builder::<SimpleObject>()
+            .property_if("name", "some name", false)
+            .property_if("answer", 21i32, 6 == 9)
+            .property_if("array", ValueArray::new(array), array.len() == 4)
+            .build();
+
+        assert!(obj.property::<Option<String>>("name").is_none());
+        assert_eq!(obj.property::<i32>("answer"), 42);
+        assert!(
+            obj.property::<ValueArray>("array")
+                .iter()
+                .map(|val| val.get::<&str>().unwrap())
+                .eq(["default0", "default1"])
+        );
+    }
+
+    #[test]
+    fn builder_property_if_some() {
+        use crate::ValueArray;
+
+        let array = ["val0", "val1"];
+        let obj = Object::builder::<SimpleObject>()
+            .property_if_some("name", Some("some name"))
+            .property_if_some("answer", Some(21i32))
+            .property_if_some("array", Some(ValueArray::new(array)))
+            .build();
+
+        assert_eq!(obj.property::<String>("name").as_str(), "some name");
+        assert_eq!(
+            obj.property::<Option<String>>("name").as_deref(),
+            Some("some name")
+        );
+        assert_eq!(obj.property::<i32>("answer"), 21);
+        assert!(
+            obj.property::<ValueArray>("array")
+                .iter()
+                .map(|val| val.get::<&str>().unwrap())
+                .eq(array)
+        );
+
+        let obj = Object::builder::<SimpleObject>()
+            .property_if_some("name", Option::<&str>::None)
+            .property_if_some("answer", Option::<i32>::None)
+            .property_if_some("array", Option::<ValueArray>::None)
+            .build();
+
+        assert!(obj.property::<Option<String>>("name").is_none());
+        assert_eq!(obj.property::<i32>("answer"), 42);
+        assert!(
+            obj.property::<ValueArray>("array")
+                .iter()
+                .map(|val| val.get::<&str>().unwrap())
+                .eq(["default0", "default1"])
+        );
+    }
+
+    #[test]
+    fn builder_property_from_iter() {
+        use crate::ValueArray;
+
+        let array = ["val0", "val1"];
+        let obj = Object::builder::<SimpleObject>()
+            .property_from_iter::<ValueArray>("array", &array)
+            .build();
+
+        assert!(
+            obj.property::<ValueArray>("array")
+                .iter()
+                .map(|val| val.get::<&str>().unwrap())
+                .eq(array)
+        );
+
+        let obj = Object::builder::<SimpleObject>()
+            .property_from_iter::<ValueArray>("array", Vec::<&str>::new())
+            .build();
+
+        assert!(obj.property::<ValueArray>("array").is_empty());
+    }
+
+    #[test]
+    fn builder_property_if_not_empty() {
+        use crate::ValueArray;
+
+        let array = ["val0", "val1"];
+        let obj = Object::builder::<SimpleObject>()
+            .property_if_not_empty::<ValueArray>("array", &array)
+            .build();
+
+        assert!(
+            obj.property::<ValueArray>("array")
+                .iter()
+                .map(|val| val.get::<&str>().unwrap())
+                .eq(array)
+        );
+
+        let empty_vec = Vec::<String>::new();
+        let obj = Object::builder::<SimpleObject>()
+            .property_if_not_empty::<ValueArray>("array", &empty_vec)
+            .build();
+
+        assert!(
+            obj.property::<ValueArray>("array")
+                .iter()
+                .map(|val| val.get::<&str>().unwrap())
+                .eq(["default0", "default1"])
+        );
     }
 
     #[test]
@@ -636,8 +930,8 @@ mod test {
     #[test]
     fn test_signals() {
         use std::sync::{
-            atomic::{AtomicBool, Ordering},
             Arc,
+            atomic::{AtomicBool, Ordering},
         };
 
         let obj = Object::builder::<SimpleObject>()
@@ -664,6 +958,8 @@ mod test {
             "old-name"
         );
         assert!(name_changed_triggered.load(Ordering::Relaxed));
+
+        assert_eq!(obj.emit_by_name::<String>("return-string", &[]), "base");
     }
 
     #[test]
@@ -671,20 +967,31 @@ mod test {
         let obj = Object::with_type(SimpleObject::static_type());
 
         obj.connect("create-string", false, move |_args| {
-            Some("return value".to_value())
+            Some("return value 1".to_value())
+        });
+
+        obj.connect("create-string", false, move |_args| {
+            Some("return value 2".to_value())
         });
 
         let signal_id = imp::SimpleObject::signals()[2].signal_id();
 
         let value = obj.emit::<String>(signal_id, &[]);
-        assert_eq!(value, "return value");
+        assert_eq!(value, "return value 1\nreturn value 2");
+    }
+
+    #[test]
+    fn test_signal_override() {
+        let obj = Object::builder::<SimpleSubObject>().build();
+
+        assert_eq!(obj.emit_by_name::<String>("return-string", &[]), "sub");
     }
 
     #[test]
     fn test_callback_validity() {
         use std::sync::{
-            atomic::{AtomicBool, Ordering},
             Arc,
+            atomic::{AtomicBool, Ordering},
         };
 
         let obj = Object::builder::<SimpleObject>()
@@ -701,7 +1008,7 @@ mod test {
         assert!(name_changed_triggered.load(Ordering::Relaxed));
     }
 
-    // Note: can't test type mismatch in signals since panics accross FFI boundaries
+    // Note: can't test type mismatch in signals since panics across FFI boundaries
     // are UB. See https://github.com/gtk-rs/glib/issues/518
 
     #[test]

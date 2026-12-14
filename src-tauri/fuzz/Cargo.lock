@@ -1235,4 +1235,4 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[patch.unused]]
 name = "glib"
-version = "0.18.5"
+version = "0.22.11"

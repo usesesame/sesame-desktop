@@ -45,7 +45,7 @@ use std::{
     error,
     ffi::CStr,
     fmt, mem,
-    num::{NonZeroI32, NonZeroI64, NonZeroI8, NonZeroU32, NonZeroU64, NonZeroU8},
+    num::{NonZeroI8, NonZeroI32, NonZeroI64, NonZeroU8, NonZeroU32, NonZeroU64},
     ops::Deref,
     path::{Path, PathBuf},
     ptr,
@@ -54,6 +54,7 @@ use std::{
 use libc::{c_char, c_void};
 
 use crate::{
+    GStr, ffi, gobject_ffi,
     gstring::GString,
     prelude::*,
     translate::*,
@@ -340,13 +341,15 @@ where
 
     #[inline]
     unsafe fn from_value(value: &'a Value) -> Self {
-        match T::Checker::check(value) {
-            Err(ValueTypeMismatchOrNoneError::UnexpectedNone) => None,
-            Err(ValueTypeMismatchOrNoneError::WrongValueType(_err)) => {
-                // This should've been caught by the caller already.
-                unreachable!();
+        unsafe {
+            match T::Checker::check(value) {
+                Err(ValueTypeMismatchOrNoneError::UnexpectedNone) => None,
+                Err(ValueTypeMismatchOrNoneError::WrongValueType(_err)) => {
+                    // This should've been caught by the caller already.
+                    unreachable!();
+                }
+                Ok(_) => Some(T::from_value(value)),
             }
-            Ok(_) => Some(T::from_value(value)),
         }
     }
 }
@@ -372,7 +375,7 @@ pub trait ToValue {
     fn to_value(&self) -> Value;
 
     // rustdoc-stripper-ignore-next
-    /// Returns the type identifer of `self`.
+    /// Returns the type identifier of `self`.
     ///
     /// This is the type of the value to be returned by `to_value`.
     fn value_type(&self) -> Type;
@@ -441,34 +444,45 @@ impl<T: ToValueOptional + StaticType + ?Sized> ToValueOptional for &T {
 
 #[inline]
 unsafe fn copy_value(value: *const gobject_ffi::GValue) -> *mut gobject_ffi::GValue {
-    let copy = ffi::g_malloc0(mem::size_of::<gobject_ffi::GValue>()) as *mut gobject_ffi::GValue;
-    copy_into_value(copy, value);
-    copy
+    unsafe {
+        let copy =
+            ffi::g_malloc0(mem::size_of::<gobject_ffi::GValue>()) as *mut gobject_ffi::GValue;
+        copy_into_value(copy, value);
+        copy
+    }
 }
 
 #[inline]
 unsafe fn free_value(value: *mut gobject_ffi::GValue) {
-    clear_value(value);
-    ffi::g_free(value as *mut _);
+    unsafe {
+        clear_value(value);
+        ffi::g_free(value as *mut _);
+    }
 }
 
 #[inline]
 unsafe fn init_value(value: *mut gobject_ffi::GValue) {
-    ptr::write(value, mem::zeroed());
+    unsafe {
+        ptr::write(value, mem::zeroed());
+    }
 }
 
 #[inline]
 unsafe fn copy_into_value(dest: *mut gobject_ffi::GValue, src: *const gobject_ffi::GValue) {
-    gobject_ffi::g_value_init(dest, (*src).g_type);
-    gobject_ffi::g_value_copy(src, dest);
+    unsafe {
+        gobject_ffi::g_value_init(dest, (*src).g_type);
+        gobject_ffi::g_value_copy(src, dest);
+    }
 }
 
 #[inline]
 unsafe fn clear_value(value: *mut gobject_ffi::GValue) {
-    // Before GLib 2.48, unsetting a zeroed GValue would give critical warnings
-    // https://bugzilla.gnome.org/show_bug.cgi?id=755766
-    if (*value).g_type != gobject_ffi::G_TYPE_INVALID {
-        gobject_ffi::g_value_unset(value);
+    unsafe {
+        // Before GLib 2.48, unsetting a zeroed GValue would give critical warnings
+        // https://bugzilla.gnome.org/show_bug.cgi?id=755766
+        if (*value).g_type != gobject_ffi::G_TYPE_INVALID {
+            gobject_ffi::g_value_unset(value);
+        }
     }
 }
 
@@ -538,11 +552,40 @@ impl Value {
     }
 
     // rustdoc-stripper-ignore-next
+    /// Creates a new `String`-typed `Value` from a `'static` string.
+    #[inline]
+    #[doc(alias = "g_value_set_static_string")]
+    pub fn from_static_str(s: &'static GStr) -> Self {
+        unsafe {
+            let mut v = Self::from_type_unchecked(Type::STRING);
+            gobject_ffi::g_value_set_static_string(v.to_glib_none_mut().0, s.as_ptr());
+            v
+        }
+    }
+
+    #[cfg(feature = "v2_66")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "v2_66")))]
+    // rustdoc-stripper-ignore-next
+    /// Creates a new `String`-typed `Value` from a `'static` string that is also assumed to be
+    /// interned.
+    #[inline]
+    #[doc(alias = "g_value_set_interned_string")]
+    pub fn from_interned_str(s: &'static GStr) -> Self {
+        unsafe {
+            let mut v = Self::from_type_unchecked(Type::STRING);
+            gobject_ffi::g_value_set_interned_string(v.to_glib_none_mut().0, s.as_ptr());
+            v
+        }
+    }
+
+    // rustdoc-stripper-ignore-next
     /// Tries to get a value of type `T`.
     ///
     /// Returns `Ok` if the type is correct.
     #[inline]
-    pub fn get<'a, T>(&'a self) -> Result<T, <<T as FromValue>::Checker as ValueTypeChecker>::Error>
+    pub fn get<'a, T>(
+        &'a self,
+    ) -> Result<T, <<T as FromValue<'a>>::Checker as ValueTypeChecker>::Error>
     where
         T: FromValue<'a>,
     {
@@ -555,7 +598,9 @@ impl Value {
     // rustdoc-stripper-ignore-next
     /// Tries to get a value of an owned type `T`.
     #[inline]
-    pub fn get_owned<T>(&self) -> Result<T, <<T as FromValue>::Checker as ValueTypeChecker>::Error>
+    pub fn get_owned<T>(
+        &self,
+    ) -> Result<T, <<T as FromValue<'_>>::Checker as ValueTypeChecker>::Error>
     where
         T: for<'b> FromValue<'b> + 'static,
     {
@@ -638,6 +683,9 @@ impl Value {
         }
     }
 
+    // rustdoc-stripper-ignore-next
+    /// Converts a `Value` into a `SendValue`. This fails if `self` does not store a value of type
+    /// `T`. It is required for `T` to be `Send` to call this function.
     #[inline]
     pub fn try_into_send_value<T: Send + StaticType>(self) -> Result<SendValue, Self> {
         if self.type_().is_a(T::static_type()) {
@@ -645,6 +693,17 @@ impl Value {
         } else {
             Err(self)
         }
+    }
+
+    // rustdoc-stripper-ignore-next
+    /// Converts a `Value` into a `SendValue`.
+    ///
+    /// # Safety
+    ///
+    /// The type of the value contained in `self` must be `Send`.
+    #[inline]
+    pub unsafe fn into_send_value(self) -> SendValue {
+        unsafe { SendValue::unsafe_from(self.into_raw()) }
     }
 
     fn content_debug_string(&self) -> GString {
@@ -684,7 +743,7 @@ impl ToValue for Value {
     }
 }
 
-impl<'a> ToValue for &'a Value {
+impl ToValue for &Value {
     #[inline]
     fn to_value(&self) -> Value {
         (*self).clone()
@@ -737,7 +796,7 @@ impl ToValue for SendValue {
     }
 }
 
-impl<'a> ToValue for &'a SendValue {
+impl ToValue for &SendValue {
     #[inline]
     fn to_value(&self) -> Value {
         unsafe { from_glib_none(self.to_glib_none().0) }
@@ -787,7 +846,7 @@ impl SendValue {
         }
     }
     #[inline]
-    pub fn from_owned<T: Send + Into<Value> + ?Sized>(t: T) -> Self {
+    pub fn from_owned<T: Send + Into<Value>>(t: T) -> Self {
         unsafe { Self::unsafe_from(t.into().into_raw()) }
     }
 }
@@ -834,8 +893,10 @@ unsafe impl<'a> FromValue<'a> for &'a str {
 
     #[inline]
     unsafe fn from_value(value: &'a Value) -> Self {
-        let ptr = gobject_ffi::g_value_get_string(value.to_glib_none().0);
-        CStr::from_ptr(ptr).to_str().expect("Invalid UTF-8")
+        unsafe {
+            let ptr = gobject_ffi::g_value_get_string(value.to_glib_none().0);
+            CStr::from_ptr(ptr).to_str().expect("Invalid UTF-8")
+        }
     }
 }
 
@@ -886,7 +947,7 @@ unsafe impl<'a> FromValue<'a> for String {
     type Checker = GenericValueTypeOrNoneChecker<Self>;
 
     unsafe fn from_value(value: &'a Value) -> Self {
-        String::from(<&str>::from_value(value))
+        unsafe { String::from(<&str>::from_value(value)) }
     }
 }
 
@@ -923,7 +984,7 @@ unsafe impl<'a> FromValue<'a> for Box<str> {
     type Checker = GenericValueTypeOrNoneChecker<Self>;
 
     unsafe fn from_value(value: &'a Value) -> Self {
-        Box::<str>::from(<&str>::from_value(value))
+        unsafe { Box::<str>::from(<&str>::from_value(value)) }
     }
 }
 
@@ -964,8 +1025,11 @@ unsafe impl<'a> FromValue<'a> for Vec<String> {
     type Checker = GenericValueTypeChecker<Self>;
 
     unsafe fn from_value(value: &'a Value) -> Self {
-        let ptr = gobject_ffi::g_value_get_boxed(value.to_glib_none().0) as *const *const c_char;
-        FromGlibPtrContainer::from_glib_none(ptr)
+        unsafe {
+            let ptr =
+                gobject_ffi::g_value_get_boxed(value.to_glib_none().0) as *const *const c_char;
+            FromGlibPtrContainer::from_glib_none(ptr)
+        }
     }
 }
 
@@ -991,7 +1055,7 @@ impl From<Vec<String>> for Value {
     }
 }
 
-impl<'a> ToValue for [&'a str] {
+impl ToValue for [&'_ str] {
     fn to_value(&self) -> Value {
         unsafe {
             let mut value = Value::for_value_type::<Vec<String>>();
@@ -1006,7 +1070,7 @@ impl<'a> ToValue for [&'a str] {
     }
 }
 
-impl<'a> ToValue for &'a [&'a str] {
+impl ToValue for &'_ [&'_ str] {
     fn to_value(&self) -> Value {
         unsafe {
             let mut value = Value::for_value_type::<Vec<String>>();
@@ -1068,7 +1132,7 @@ unsafe impl<'a> FromValue<'a> for PathBuf {
     type Checker = GenericValueTypeOrNoneChecker<Self>;
 
     unsafe fn from_value(value: &'a Value) -> Self {
-        from_glib_none(gobject_ffi::g_value_get_string(value.to_glib_none().0))
+        unsafe { from_glib_none(gobject_ffi::g_value_get_string(value.to_glib_none().0)) }
     }
 }
 
@@ -1104,7 +1168,7 @@ unsafe impl<'a> FromValue<'a> for bool {
 
     #[inline]
     unsafe fn from_value(value: &'a Value) -> Self {
-        from_glib(gobject_ffi::g_value_get_boolean(value.to_glib_none().0))
+        unsafe { from_glib(gobject_ffi::g_value_get_boolean(value.to_glib_none().0)) }
     }
 }
 
@@ -1140,7 +1204,7 @@ unsafe impl<'a> FromValue<'a> for Pointer {
 
     #[inline]
     unsafe fn from_value(value: &'a Value) -> Self {
-        gobject_ffi::g_value_get_pointer(value.to_glib_none().0)
+        unsafe { gobject_ffi::g_value_get_pointer(value.to_glib_none().0) }
     }
 }
 
@@ -1176,7 +1240,7 @@ unsafe impl<'a> FromValue<'a> for ptr::NonNull<Pointee> {
 
     #[inline]
     unsafe fn from_value(value: &'a Value) -> Self {
-        ptr::NonNull::new_unchecked(Pointer::from_value(value))
+        unsafe { ptr::NonNull::new_unchecked(Pointer::from_value(value)) }
     }
 }
 
@@ -1218,7 +1282,7 @@ macro_rules! numeric {
             #[inline]
             #[allow(clippy::redundant_closure_call)]
             unsafe fn from_value(value: &'a Value) -> Self {
-                $get(value.to_glib_none().0)
+                unsafe { $get(value.to_glib_none().0) }
             }
         }
 
@@ -1260,8 +1324,10 @@ macro_rules! not_zero {
 
             #[inline]
             unsafe fn from_value(value: &'a Value) -> Self {
-                let res = <$num>::from_value(value);
-                Self::try_from(res).unwrap()
+                unsafe {
+                    let res = <$num>::from_value(value);
+                    Self::try_from(res).unwrap()
+                }
             }
         }
 
@@ -1361,9 +1427,11 @@ unsafe impl<'a> FromValue<'a> for char {
 
     #[inline]
     unsafe fn from_value(value: &'a Value) -> Self {
-        let res: u32 = gobject_ffi::g_value_get_uint(value.to_glib_none().0);
-        // safe because the check is done by `Self::Checker`
-        char::from_u32_unchecked(res)
+        unsafe {
+            let res: u32 = gobject_ffi::g_value_get_uint(value.to_glib_none().0);
+            // safe because the check is done by `Self::Checker`
+            char::from_u32_unchecked(res)
+        }
     }
 }
 
@@ -1414,8 +1482,10 @@ unsafe impl<'a> FromValue<'a> for BoxedValue {
 
     #[inline]
     unsafe fn from_value(value: &'a Value) -> Self {
-        let ptr = gobject_ffi::g_value_get_boxed(value.to_glib_none().0);
-        BoxedValue(from_glib_none(ptr as *const gobject_ffi::GValue))
+        unsafe {
+            let ptr = gobject_ffi::g_value_get_boxed(value.to_glib_none().0);
+            BoxedValue(from_glib_none(ptr as *const gobject_ffi::GValue))
+        }
     }
 }
 

@@ -5,12 +5,12 @@
 
 use std::{any::Any, collections::BTreeMap, marker, mem, ptr};
 
-use super::SignalId;
+use super::{SignalId, interface::ObjectInterface};
 use crate::{
+    Closure, InterfaceInfo, Object, Type, TypeInfo, Value, ffi, gobject_ffi,
     object::{IsClass, IsInterface, ObjectSubclassIs, ParentClassIs},
     prelude::*,
     translate::*,
-    Closure, Object, Type, Value,
 };
 
 // rustdoc-stripper-ignore-next
@@ -99,15 +99,15 @@ pub unsafe trait InstanceStructExt: InstanceStruct {
 /// overflow or if the resulting pointer is not correctly aligned.
 #[inline]
 fn offset_ptr_by_bytes<T, U>(ptr: *const T, offset: isize) -> *const U {
-    // FIXME: Use `ptr::expose_addr()` once stable
-    let ptr = ptr as usize;
+    let ptr = ptr.expose_provenance();
     let ptr = if offset < 0 {
         ptr - (-offset) as usize
     } else {
         ptr + offset as usize
     };
-    debug_assert_eq!(ptr & (mem::align_of::<U>() - 1), 0);
-    ptr as *const U
+    let ptr: *const U = std::ptr::with_exposed_provenance(ptr);
+    debug_assert!(ptr.is_aligned());
+    ptr
 }
 
 // rustdoc-stripper-ignore-next
@@ -121,15 +121,15 @@ fn offset_ptr_by_bytes<T, U>(ptr: *const T, offset: isize) -> *const U {
 /// overflow or if the resulting pointer is not correctly aligned.
 #[inline]
 fn offset_ptr_by_bytes_mut<T, U>(ptr: *mut T, offset: isize) -> *mut U {
-    // FIXME: Use `ptr::expose_addr()` once stable
-    let ptr = ptr as usize;
+    let ptr = ptr.expose_provenance();
     let ptr = if offset < 0 {
         ptr - (-offset) as usize
     } else {
         ptr + offset as usize
     };
-    debug_assert_eq!(ptr & (mem::align_of::<U>() - 1), 0);
-    ptr as *mut U
+    let ptr: *mut U = std::ptr::with_exposed_provenance_mut(ptr);
+    debug_assert!(ptr.is_aligned());
+    ptr
 }
 
 unsafe impl<T: InstanceStruct> InstanceStructExt for T {
@@ -280,11 +280,29 @@ impl<U: IsClass + ParentClassIs> IsSubclassableExt for U {
 }
 
 // rustdoc-stripper-ignore-next
-/// Trait for implementable interfaces.
-pub unsafe trait IsImplementable<T: ObjectSubclass>: IsInterface
+/// Trait implemented by structs that implement a `GTypeInterface` C class struct.
+///
+/// This must only be implemented on `#[repr(C)]` structs and have an interface
+/// that inherits from `gobject_ffi::GTypeInterface` as the first field.
+pub unsafe trait InterfaceStruct: Sized + 'static
 where
-    <Self as ObjectType>::GlibClassType: Copy,
+    Self: Copy,
 {
+    // rustdoc-stripper-ignore-next
+    /// Corresponding object interface type for this class struct.
+    type Type: ObjectInterface;
+
+    // rustdoc-stripper-ignore-next
+    /// Set up default implementations for interface vfuncs.
+    ///
+    /// This is automatically called during type initialization.
+    #[inline]
+    fn interface_init(&mut self) {}
+}
+
+// rustdoc-stripper-ignore-next
+/// Trait for implementable interfaces.
+pub unsafe trait IsImplementable<T: ObjectSubclass>: IsInterface {
     // rustdoc-stripper-ignore-next
     /// Override the virtual methods of this interface for the given subclass and do other
     /// interface initialization.
@@ -305,22 +323,24 @@ unsafe extern "C" fn interface_init<T: ObjectSubclass, A: IsImplementable<T>>(
 ) where
     <A as ObjectType>::GlibClassType: Copy,
 {
-    let iface = &mut *(iface as *mut crate::Interface<A>);
+    unsafe {
+        let iface = &mut *(iface as *mut crate::Interface<A>);
 
-    let mut data = T::type_data();
-    if data.as_ref().parent_ifaces.is_none() {
-        data.as_mut().parent_ifaces = Some(BTreeMap::default());
-    }
-    {
-        let copy = Box::new(*iface.as_ref());
-        data.as_mut()
-            .parent_ifaces
-            .as_mut()
-            .unwrap()
-            .insert(A::static_type(), Box::into_raw(copy) as ffi::gpointer);
-    }
+        let mut data = T::type_data();
+        if data.as_ref().parent_ifaces.is_none() {
+            data.as_mut().parent_ifaces = Some(BTreeMap::default());
+        }
+        {
+            let copy = Box::new(*iface.as_ref());
+            data.as_mut()
+                .parent_ifaces
+                .as_mut()
+                .unwrap()
+                .insert(A::static_type(), Box::into_raw(copy) as ffi::gpointer);
+        }
 
-    A::interface_init(iface);
+        A::interface_init(iface);
+    }
 }
 
 // rustdoc-stripper-ignore-next
@@ -328,7 +348,7 @@ unsafe extern "C" fn interface_init<T: ObjectSubclass, A: IsImplementable<T>>(
 pub trait InterfaceList<T: ObjectSubclass> {
     // rustdoc-stripper-ignore-next
     /// Returns the list of types and corresponding interface infos for this list.
-    fn iface_infos() -> Vec<(ffi::GType, gobject_ffi::GInterfaceInfo)>;
+    fn iface_infos() -> Vec<(Type, InterfaceInfo)>;
 
     // rustdoc-stripper-ignore-next
     /// Runs `instance_init` on each of the `IsImplementable` items.
@@ -336,7 +356,7 @@ pub trait InterfaceList<T: ObjectSubclass> {
 }
 
 impl<T: ObjectSubclass> InterfaceList<T> for () {
-    fn iface_infos() -> Vec<(ffi::GType, gobject_ffi::GInterfaceInfo)> {
+    fn iface_infos() -> Vec<(Type, InterfaceInfo)> {
         vec![]
     }
 
@@ -348,14 +368,13 @@ impl<T: ObjectSubclass, A: IsImplementable<T>> InterfaceList<T> for (A,)
 where
     <A as ObjectType>::GlibClassType: Copy,
 {
-    fn iface_infos() -> Vec<(ffi::GType, gobject_ffi::GInterfaceInfo)> {
+    fn iface_infos() -> Vec<(Type, InterfaceInfo)> {
         vec![(
-            A::static_type().into_glib(),
-            gobject_ffi::GInterfaceInfo {
+            A::static_type(),
+            InterfaceInfo(gobject_ffi::GInterfaceInfo {
                 interface_init: Some(interface_init::<T, A>),
-                interface_finalize: None,
-                interface_data: ptr::null_mut(),
-            },
+                ..InterfaceInfo::default().0
+            }),
         )]
     }
 
@@ -390,16 +409,16 @@ macro_rules! interface_list_trait_impl(
         where
             $(<$name as ObjectType>::GlibClassType: Copy),+
         {
-            fn iface_infos() -> Vec<(ffi::GType, gobject_ffi::GInterfaceInfo)> {
+            fn iface_infos() -> Vec<(Type, InterfaceInfo)> {
                 vec![
                     $(
                         (
-                            $name::static_type().into_glib(),
-                            gobject_ffi::GInterfaceInfo {
+                            $name::static_type(),
+                            InterfaceInfo(gobject_ffi::GInterfaceInfo {
                                 interface_init: Some(interface_init::<T, $name>),
                                 interface_finalize: None,
                                 interface_data: ptr::null_mut(),
-                            },
+                            }),
                         )
                     ),+
                 ]
@@ -418,28 +437,30 @@ macro_rules! interface_list_trait_impl(
 interface_list_trait!(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S);
 
 /// Type-specific data that is filled in during type creation.
-// FIXME: Once trait bounds other than `Sized` on const fn parameters are stable
-// the content of `TypeData` can be made private, and we can add a `const fn new`
-// for initialization by the `object_subclass_internal!` macro.
 pub struct TypeData {
-    #[doc(hidden)]
-    pub type_: Type,
-    #[doc(hidden)]
-    pub parent_class: ffi::gpointer,
-    #[doc(hidden)]
-    pub parent_ifaces: Option<BTreeMap<Type, ffi::gpointer>>,
-    #[doc(hidden)]
-    pub class_data: Option<BTreeMap<Type, Box<dyn Any + Send + Sync>>>,
-    #[doc(hidden)]
-    pub private_offset: isize,
-    #[doc(hidden)]
-    pub private_imp_offset: isize,
+    type_: Type,
+    parent_class: ffi::gpointer,
+    parent_ifaces: Option<BTreeMap<Type, ffi::gpointer>>,
+    class_data: Option<BTreeMap<Type, Box<dyn Any + Send + Sync>>>,
+    private_offset: isize,
+    private_imp_offset: isize,
 }
 
 unsafe impl Send for TypeData {}
 unsafe impl Sync for TypeData {}
 
 impl TypeData {
+    pub const fn new() -> Self {
+        Self {
+            type_: Type::INVALID,
+            parent_class: ::std::ptr::null_mut(),
+            parent_ifaces: None,
+            class_data: None,
+            private_offset: 0,
+            private_imp_offset: 0,
+        }
+    }
+
     // rustdoc-stripper-ignore-next
     /// Returns the type ID.
     #[inline]
@@ -544,6 +565,12 @@ impl TypeData {
     }
 }
 
+impl Default for TypeData {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 // rustdoc-stripper-ignore-next
 /// Type methods required for an [`ObjectSubclass`] implementation.
 ///
@@ -560,15 +587,6 @@ pub unsafe trait ObjectSubclassType {
     #[doc(alias = "get_type")]
     fn type_() -> Type;
 }
-
-pub const INIT_TYPE_DATA: TypeData = TypeData {
-    type_: Type::INVALID,
-    parent_class: ::std::ptr::null_mut(),
-    parent_ifaces: None,
-    class_data: None,
-    private_offset: 0,
-    private_imp_offset: 0,
-};
 
 // rustdoc-stripper-ignore-next
 /// The central trait for subclassing a `GObject` type.
@@ -598,6 +616,43 @@ pub trait ObjectSubclass: ObjectSubclassType + Sized + 'static {
     ///
     /// Optional.
     const ABSTRACT: bool = false;
+
+    // rustdoc-stripper-ignore-next
+    /// If this subclass is a final class or not.
+    ///
+    /// By default, all subclasses are derivables types but setting this to `true` will create a
+    /// final class instead.
+    ///
+    /// Final classes can't be derived.
+    ///
+    /// Optional.
+    const FINAL: bool = false;
+
+    // rustdoc-stripper-ignore-next
+    /// If this subclass is a deprecated class or not.
+    ///
+    /// Marking the subclass as deprecated will emit a warning if instantiated while running with `G_ENABLE_DIAGNOSTIC=1`.
+    ///
+    /// Optional.
+    const DEPRECATED: bool = false;
+
+    // rustdoc-stripper-ignore-next
+    /// Allow name conflicts for this class.
+    ///
+    /// By default, trying to register a type with a name that was registered before will panic. If
+    /// this is set to `true` then a new name will be selected by appending a counter.
+    ///
+    /// This is useful for defining new types in Rust library crates that might be linked multiple
+    /// times in the same process.
+    ///
+    /// A consequence of setting this to `true` is that it's not guaranteed that
+    /// `glib::Type::from_name(Self::NAME).unwrap() == Self::type_()`.
+    ///
+    /// Note that this is not allowed for dynamic types. If a dynamic type is registered and a type
+    /// with that name exists already, it is assumed that they're the same.
+    ///
+    /// Optional.
+    const ALLOW_NAME_CONFLICT: bool = false;
 
     // rustdoc-stripper-ignore-next
     /// Wrapper around this subclass defined with `wrapper!`
@@ -632,7 +687,7 @@ pub trait ObjectSubclass: ObjectSubclassType + Sized + 'static {
     // rustdoc-stripper-ignore-next
     /// The C class struct.
     ///
-    /// See [`basic::ClassStruct`] for an basic instance struct that should be
+    /// See [`basic::ClassStruct`] for an basic class struct that should be
     /// used in most cases.
     ///
     /// [`basic::ClassStruct`]: ../basic/struct.ClassStruct.html
@@ -705,21 +760,10 @@ pub trait ObjectSubclass: ObjectSubclassType + Sized + 'static {
 pub trait ObjectSubclassExt: ObjectSubclass {
     // rustdoc-stripper-ignore-next
     /// Returns the corresponding object instance.
-    #[doc(alias = "get_instance")]
-    #[deprecated = "Use obj() instead"]
-    fn instance(&self) -> crate::BorrowedObject<Self::Type>;
-
-    // rustdoc-stripper-ignore-next
-    /// Returns the implementation from an instance.
-    #[deprecated = "Use from_obj() instead"]
-    fn from_instance(obj: &Self::Type) -> &Self;
-
-    // rustdoc-stripper-ignore-next
-    /// Returns the corresponding object instance.
     ///
     /// Shorter alias for `instance()`.
     #[doc(alias = "get_instance")]
-    fn obj(&self) -> crate::BorrowedObject<Self::Type>;
+    fn obj(&self) -> crate::BorrowedObject<'_, Self::Type>;
 
     // rustdoc-stripper-ignore-next
     /// Returns the implementation from an instance.
@@ -741,17 +785,7 @@ pub trait ObjectSubclassExt: ObjectSubclass {
 
 impl<T: ObjectSubclass> ObjectSubclassExt for T {
     #[inline]
-    fn instance(&self) -> crate::BorrowedObject<Self::Type> {
-        self.obj()
-    }
-
-    #[inline]
-    fn from_instance(obj: &Self::Type) -> &Self {
-        Self::from_obj(obj)
-    }
-
-    #[inline]
-    fn obj(&self) -> crate::BorrowedObject<Self::Type> {
+    fn obj(&self) -> crate::BorrowedObject<'_, Self::Type> {
         unsafe {
             let data = Self::type_data();
             let type_ = data.as_ref().type_();
@@ -883,34 +917,37 @@ unsafe extern "C" fn class_init<T: ObjectSubclass>(
     klass: ffi::gpointer,
     _klass_data: ffi::gpointer,
 ) {
-    let mut data = T::type_data();
+    unsafe {
+        let mut data = T::type_data();
 
-    // We have to update the private struct offset once the class is actually
-    // being initialized.
-    let mut private_offset = data.as_ref().private_offset as i32;
-    gobject_ffi::g_type_class_adjust_private_offset(klass, &mut private_offset);
-    data.as_mut().private_offset = private_offset as isize;
+        // We have to update the private struct offset once the class is actually
+        // being initialized.
+        let mut private_offset = data.as_ref().private_offset as i32;
+        gobject_ffi::g_type_class_adjust_private_offset(klass, &mut private_offset);
+        data.as_mut().private_offset = private_offset as isize;
 
-    // Set trampolines for the basic GObject virtual methods.
-    {
-        let gobject_klass = &mut *(klass as *mut gobject_ffi::GObjectClass);
+        // Set trampolines for the basic GObject virtual methods.
+        {
+            let gobject_klass = &mut *(klass as *mut gobject_ffi::GObjectClass);
 
-        gobject_klass.finalize = Some(finalize::<T>);
-    }
+            gobject_klass.finalize = Some(finalize::<T>);
+        }
 
-    // And finally peek the parent class struct (containing the parent class'
-    // implementations of virtual methods for chaining up), and call the subclass'
-    // class initialization function.
-    {
-        let klass = &mut *(klass as *mut T::Class);
-        let parent_class = gobject_ffi::g_type_class_peek_parent(klass as *mut _ as ffi::gpointer)
-            as *mut <T::ParentType as ObjectType>::GlibClassType;
-        debug_assert!(!parent_class.is_null());
+        // And finally peek the parent class struct (containing the parent class'
+        // implementations of virtual methods for chaining up), and call the subclass'
+        // class initialization function.
+        {
+            let klass = &mut *(klass as *mut T::Class);
+            let parent_class =
+                gobject_ffi::g_type_class_peek_parent(klass as *mut _ as ffi::gpointer)
+                    as *mut <T::ParentType as ObjectType>::GlibClassType;
+            debug_assert!(!parent_class.is_null());
 
-        data.as_mut().parent_class = parent_class as ffi::gpointer;
+            data.as_mut().parent_class = parent_class as ffi::gpointer;
 
-        klass.class_init();
-        T::class_init(klass);
+            klass.class_init();
+            T::class_init(klass);
+        }
     }
 }
 
@@ -918,59 +955,63 @@ unsafe extern "C" fn instance_init<T: ObjectSubclass>(
     obj: *mut gobject_ffi::GTypeInstance,
     klass: ffi::gpointer,
 ) {
-    // Get offset to the storage of our private struct, create it
-    // and actually store it in that place.
-    let mut data = T::type_data();
-    let private_offset = data.as_mut().private_offset;
-    let priv_ptr = offset_ptr_by_bytes_mut::<gobject_ffi::GTypeInstance, PrivateStruct<T>>(
-        obj,
-        private_offset,
-    );
+    unsafe {
+        // Get offset to the storage of our private struct, create it
+        // and actually store it in that place.
+        let mut data = T::type_data();
+        let private_offset = data.as_mut().private_offset;
+        let priv_ptr = offset_ptr_by_bytes_mut::<gobject_ffi::GTypeInstance, PrivateStruct<T>>(
+            obj,
+            private_offset,
+        );
 
-    assert!(
-        priv_ptr as usize & (mem::align_of::<PrivateStruct<T>>() - 1) == 0,
-        "Private instance data has higher alignment requirements ({}) than \
+        assert!(
+            (priv_ptr as *const PrivateStruct<T>).is_aligned(),
+            "Private instance data has higher alignment requirements ({}) than \
          the allocation from GLib. If alignment of more than {} bytes \
          is required, store the corresponding data separately on the heap.",
-        mem::align_of::<PrivateStruct<T>>(),
-        2 * mem::size_of::<usize>(),
-    );
+            mem::align_of::<PrivateStruct<T>>(),
+            2 * mem::size_of::<usize>(),
+        );
 
-    let klass = &*(klass as *const T::Class);
+        let klass = &*(klass as *const T::Class);
 
-    let imp = T::with_class(klass);
-    ptr::write(
-        priv_ptr,
-        PrivateStruct {
-            imp,
-            instance_data: None,
-        },
-    );
+        let imp = T::with_class(klass);
+        ptr::write(
+            priv_ptr,
+            PrivateStruct {
+                imp,
+                instance_data: None,
+            },
+        );
 
-    // Any additional instance initialization.
-    T::Instance::instance_init(&mut *(obj as *mut _));
+        // Any additional instance initialization.
+        T::Instance::instance_init(&mut *(obj as *mut _));
 
-    let obj = from_glib_borrow::<_, Object>(obj.cast());
-    let obj = Borrowed::new(obj.into_inner().unsafe_cast());
-    let mut obj = InitializingObject(obj);
+        let obj = from_glib_borrow::<_, Object>(obj.cast());
+        let obj = Borrowed::new(obj.into_inner().unsafe_cast());
+        let mut obj = InitializingObject(obj);
 
-    T::Interfaces::instance_init(&mut obj);
-    T::instance_init(&obj);
+        T::Interfaces::instance_init(&mut obj);
+        T::instance_init(&obj);
+    }
 }
 
 unsafe extern "C" fn finalize<T: ObjectSubclass>(obj: *mut gobject_ffi::GObject) {
-    // Retrieve the private struct and drop it for freeing all associated memory.
-    let mut data = T::type_data();
-    let private_offset = data.as_mut().private_offset;
-    let priv_ptr =
-        offset_ptr_by_bytes_mut::<gobject_ffi::GObject, PrivateStruct<T>>(obj, private_offset);
-    ptr::drop_in_place(ptr::addr_of_mut!((*priv_ptr).imp));
-    ptr::drop_in_place(ptr::addr_of_mut!((*priv_ptr).instance_data));
+    unsafe {
+        // Retrieve the private struct and drop it for freeing all associated memory.
+        let mut data = T::type_data();
+        let private_offset = data.as_mut().private_offset;
+        let priv_ptr =
+            offset_ptr_by_bytes_mut::<gobject_ffi::GObject, PrivateStruct<T>>(obj, private_offset);
+        ptr::drop_in_place(ptr::addr_of_mut!((*priv_ptr).imp));
+        ptr::drop_in_place(ptr::addr_of_mut!((*priv_ptr).instance_data));
 
-    // Chain up to the parent class' finalize implementation, if any.
-    let parent_class = &*(data.as_ref().parent_class() as *const gobject_ffi::GObjectClass);
-    if let Some(ref func) = parent_class.finalize {
-        func(obj);
+        // Chain up to the parent class' finalize implementation, if any.
+        let parent_class = &*(data.as_ref().parent_class() as *const gobject_ffi::GObjectClass);
+        if let Some(ref func) = parent_class.finalize {
+            func(obj);
+        }
     }
 }
 
@@ -996,13 +1037,42 @@ pub fn register_type<T: ObjectSubclass>() -> Type {
     unsafe {
         use std::ffi::CString;
 
-        let type_name = CString::new(T::NAME).unwrap();
-        assert_eq!(
-            gobject_ffi::g_type_from_name(type_name.as_ptr()),
-            gobject_ffi::G_TYPE_INVALID,
-            "Type {} has already been registered",
-            type_name.to_str().unwrap()
-        );
+        let type_name = if T::ALLOW_NAME_CONFLICT {
+            let mut i = 0;
+            loop {
+                let type_name = CString::new(if i == 0 {
+                    T::NAME.to_string()
+                } else {
+                    format!("{}-{}", T::NAME, i)
+                })
+                .unwrap();
+                if gobject_ffi::g_type_from_name(type_name.as_ptr()) == gobject_ffi::G_TYPE_INVALID
+                {
+                    break type_name;
+                }
+                i += 1;
+            }
+        } else {
+            let type_name = CString::new(T::NAME).unwrap();
+            assert_eq!(
+                gobject_ffi::g_type_from_name(type_name.as_ptr()),
+                gobject_ffi::G_TYPE_INVALID,
+                "Type {} has already been registered",
+                type_name.to_str().unwrap()
+            );
+
+            type_name
+        };
+        let mut flags = glib::TypeFlags::empty();
+        if T::ABSTRACT {
+            flags |= glib::TypeFlags::ABSTRACT;
+        }
+        if T::FINAL {
+            flags |= glib::TypeFlags::FINAL;
+        }
+        if T::DEPRECATED {
+            flags |= glib::TypeFlags::DEPRECATED;
+        }
 
         let type_ = Type::from_glib(gobject_ffi::g_type_register_static_simple(
             <T::ParentType as StaticType>::static_type().into_glib(),
@@ -1011,11 +1081,7 @@ pub fn register_type<T: ObjectSubclass>() -> Type {
             Some(class_init::<T>),
             mem::size_of::<T::Instance>() as u32,
             Some(instance_init::<T>),
-            if T::ABSTRACT {
-                gobject_ffi::G_TYPE_FLAG_ABSTRACT
-            } else {
-                0
-            },
+            flags.into_glib(),
         ));
         assert!(type_.is_valid());
 
@@ -1027,25 +1093,215 @@ pub fn register_type<T: ObjectSubclass>() -> Type {
             mem::size_of::<PrivateStruct<T>>(),
         );
         data.as_mut().private_offset = private_offset as isize;
-
-        // Get the offset from PrivateStruct<T> to the imp field in it. This has to go through
-        // some hoops because Rust doesn't have an offsetof operator yet.
-        data.as_mut().private_imp_offset = {
-            // Must not be a dangling pointer so let's create some uninitialized memory
-            let priv_ = mem::MaybeUninit::<PrivateStruct<T>>::uninit();
-            let ptr = priv_.as_ptr();
-            let imp_ptr = ptr::addr_of!((*ptr).imp);
-            (imp_ptr as isize) - (ptr as isize)
-        };
+        data.as_mut().private_imp_offset = mem::offset_of!(PrivateStruct<T>, imp) as isize;
 
         let iface_types = T::Interfaces::iface_infos();
         for (iface_type, iface_info) in iface_types {
-            gobject_ffi::g_type_add_interface_static(type_.into_glib(), iface_type, &iface_info);
+            gobject_ffi::g_type_add_interface_static(
+                type_.into_glib(),
+                iface_type.into_glib(),
+                iface_info.as_ptr(),
+            );
         }
 
         T::type_init(&mut InitializingType::<T>(type_, marker::PhantomData));
 
         type_
+    }
+}
+
+// rustdoc-stripper-ignore-next
+/// Registers a `glib::Type` ID for `T` as a dynamic type.
+///
+/// An object subclass must be explicitly registered as a dynamic type when the
+/// system loads the implementation by calling [`TypePluginImpl::use_`] or more
+/// specifically [`TypeModuleImpl::load`]. Therefore, unlike for object
+/// subclasses registered as static types, object subclasses registered as
+/// dynamic types can be registered several times.
+///
+/// The [`object_subclass_dynamic!`] macro helper attribute will create
+/// `register_type()` and `on_implementation_load()` functions around this,
+/// which will ensure that the function is called when necessary.
+///
+/// [`object_subclass_dynamic!`]: ../../../glib_macros/attr.object_subclass.html
+/// [`TypePluginImpl::use_`]: ../type_plugin/trait.TypePluginImpl.html#method.use_
+/// [`TypeModuleImpl::load`]: ../type_module/trait.TypeModuleImpl.html#method.load
+pub fn register_dynamic_type<P: DynamicObjectRegisterExt, T: ObjectSubclass>(
+    type_plugin: &P,
+) -> Type {
+    // GLib aligns the type private data to two gsizes, so we can't safely store any type there that
+    // requires a bigger alignment.
+    assert!(
+        mem::align_of::<T>() <= 2 * mem::size_of::<usize>(),
+        "Alignment {} of type not supported, bigger than {}",
+        mem::align_of::<T>(),
+        2 * mem::size_of::<usize>(),
+    );
+
+    unsafe {
+        use std::ffi::CString;
+
+        let type_name = CString::new(T::NAME).unwrap();
+
+        let already_registered =
+            gobject_ffi::g_type_from_name(type_name.as_ptr()) != gobject_ffi::G_TYPE_INVALID;
+
+        let type_info = TypeInfo(gobject_ffi::GTypeInfo {
+            class_size: mem::size_of::<T::Class>() as u16,
+            class_init: Some(class_init::<T>),
+            instance_size: mem::size_of::<T::Instance>() as u16,
+            instance_init: Some(instance_init::<T>),
+            ..TypeInfo::default().0
+        });
+
+        let mut flags = glib::TypeFlags::empty();
+        if T::ABSTRACT {
+            flags |= glib::TypeFlags::ABSTRACT;
+        }
+        if T::FINAL {
+            flags |= glib::TypeFlags::FINAL;
+        }
+        if T::DEPRECATED {
+            flags |= glib::TypeFlags::DEPRECATED;
+        }
+
+        // registers the type within the `type_plugin`
+        let type_ = type_plugin.register_dynamic_type(
+            <T::ParentType as StaticType>::static_type(),
+            type_name.to_str().unwrap(),
+            &type_info,
+            flags,
+        );
+        assert!(type_.is_valid());
+
+        let mut data = T::type_data();
+        data.as_mut().type_ = type_;
+
+        let private_offset = mem::size_of::<PrivateStruct<T>>();
+        data.as_mut().private_offset = private_offset as isize;
+        data.as_mut().private_imp_offset = mem::offset_of!(PrivateStruct<T>, imp) as isize;
+
+        let plugin_ptr = type_plugin.as_ref().to_glib_none().0;
+        let iface_types = T::Interfaces::iface_infos();
+        for (iface_type, iface_info) in iface_types {
+            match gobject_ffi::g_type_get_plugin(iface_type.into_glib()) {
+                // if interface type's plugin is null or is different to the `type_plugin`,
+                // then interface can only be added as if the type was static
+                iface_plugin if iface_plugin != plugin_ptr => {
+                    // but adding interface to a static type can be done only once
+                    if !already_registered {
+                        gobject_ffi::g_type_add_interface_static(
+                            type_.into_glib(),
+                            iface_type.into_glib(),
+                            iface_info.as_ptr(),
+                        );
+                    }
+                }
+                // else interface can be added and registered to live in the `type_plugin`
+                _ => type_plugin.add_dynamic_interface(type_, iface_type, &iface_info),
+            }
+        }
+
+        T::type_init(&mut InitializingType::<T>(type_, marker::PhantomData));
+
+        type_
+    }
+}
+
+// rustdoc-stripper-ignore-next
+/// Registers a static subtype of `parent` with a runtime name and class initializer.
+///
+/// This can be used to register types based on the runtime environment, such as
+/// available devices and their capabilities. Each type shares the same Rust
+/// implementation but can have different class configuration without a separate
+/// `ObjectSubclass` implementation.
+///
+/// The subtype uses the parent's class and instance layouts. The parent must be `T`
+/// or a subtype of `T`, and must not be final. Parents registered through `GTypePlugin`
+/// are not supported.
+/// Parents registered at runtime with this function are supported.
+///
+/// `class_init` may run later on another thread. The closure and its captures are
+/// kept for the lifetime of the type. The closure must not panic.
+///
+/// Panics if the parent does not meet these requirements, the name is already
+/// registered, or registration fails.
+pub fn register_subtype<T, F>(
+    parent: Type,
+    name: impl crate::IntoGStr,
+    flags: crate::TypeFlags,
+    class_init: F,
+) -> Type
+where
+    T: IsA<Object> + IsClass,
+    F: Fn(&mut crate::Class<T>) + Send + Sync + 'static,
+{
+    unsafe extern "C" fn init<T, F>(klass: ffi::gpointer, data: ffi::gpointer)
+    where
+        T: IsA<Object> + IsClass,
+        F: Fn(&mut crate::Class<T>) + Send + Sync + 'static,
+    {
+        unsafe {
+            let class_init = &*(data as *const F);
+            let klass = &mut *(klass as *mut crate::Class<T>);
+            class_init(klass);
+        }
+    }
+
+    assert!(
+        parent.is_a(T::static_type()),
+        "Parent type must be T or a subtype of T"
+    );
+
+    assert!(parent.plugin().is_none(), "Parent type must be static");
+
+    unsafe {
+        assert_eq!(
+            gobject_ffi::g_type_test_flags(parent.into_glib(), gobject_ffi::G_TYPE_FLAG_FINAL),
+            ffi::GFALSE,
+            "Parent type must not be final"
+        );
+
+        let mut query = mem::MaybeUninit::uninit();
+        gobject_ffi::g_type_query(parent.into_glib(), query.as_mut_ptr());
+        let query = query.assume_init();
+        let class_size = query
+            .class_size
+            .try_into()
+            .expect("Parent class is too large");
+        let instance_size = query
+            .instance_size
+            .try_into()
+            .expect("Parent instance is too large");
+
+        name.run_with_gstr(|name| {
+            assert_eq!(
+                gobject_ffi::g_type_from_name(name.as_ptr()),
+                gobject_ffi::G_TYPE_INVALID,
+                "Type {} has already been registered",
+                name
+            );
+
+            let class_init = Box::new(class_init);
+            let info = gobject_ffi::GTypeInfo {
+                class_size,
+                instance_size,
+                class_init: Some(init::<T, F>),
+                class_data: (&*class_init as *const F).cast(),
+                ..TypeInfo::default().0
+            };
+            let type_ = Type::from_glib(gobject_ffi::g_type_register_static(
+                parent.into_glib(),
+                name.as_ptr(),
+                &info,
+                flags.into_glib(),
+            ));
+
+            assert!(type_.is_valid());
+            let _ = Box::into_raw(class_init);
+
+            type_
+        })
     }
 }
 
@@ -1056,54 +1312,56 @@ pub(crate) unsafe fn signal_override_class_handler<F>(
 ) where
     F: Fn(&super::SignalClassHandlerToken, &[Value]) -> Option<Value> + Send + Sync + 'static,
 {
-    let (signal_id, _) = SignalId::parse_name(name, from_glib(type_), false)
-        .unwrap_or_else(|| panic!("Signal '{name}' not found"));
+    unsafe {
+        let (signal_id, _) = SignalId::parse_name(name, from_glib(type_), false)
+            .unwrap_or_else(|| panic!("Signal '{name}' not found"));
 
-    let query = signal_id.query();
-    let return_type = query.return_type();
+        let query = signal_id.query();
+        let return_type = query.return_type();
 
-    let class_handler = Closure::new(move |values| {
-        let instance = gobject_ffi::g_value_get_object(values[0].to_glib_none().0);
-        let res = class_handler(
-            &super::SignalClassHandlerToken(
-                instance as *mut _,
-                return_type.into(),
-                values.as_ptr(),
-            ),
-            values,
-        );
+        let class_handler = Closure::new(move |values| {
+            let instance = gobject_ffi::g_value_get_object(values[0].to_glib_none().0);
+            let res = class_handler(
+                &super::SignalClassHandlerToken(
+                    instance as *mut _,
+                    return_type.into(),
+                    values.as_ptr(),
+                ),
+                values,
+            );
 
-        if return_type == Type::UNIT {
-            if let Some(ref v) = res {
-                panic!(
-                    "Signal has no return value but class handler returned a value of type {}",
-                    v.type_()
-                );
-            }
-        } else {
-            match res {
-                None => {
-                    panic!("Signal has a return value but class handler returned none");
-                }
-                Some(ref v) => {
-                    assert!(
-                        v.type_().is_a(return_type.into()),
-                        "Signal has a return type of {} but class handler returned {}",
-                        Type::from(return_type),
+            if return_type == Type::UNIT {
+                if let Some(ref v) = res {
+                    panic!(
+                        "Signal has no return value but class handler returned a value of type {}",
                         v.type_()
                     );
                 }
+            } else {
+                match res {
+                    None => {
+                        panic!("Signal has a return value but class handler returned none");
+                    }
+                    Some(ref v) => {
+                        assert!(
+                            v.type_().is_a(return_type.into()),
+                            "Signal has a return type of {} but class handler returned {}",
+                            Type::from(return_type),
+                            v.type_()
+                        );
+                    }
+                }
             }
-        }
 
-        res
-    });
+            res
+        });
 
-    gobject_ffi::g_signal_override_class_closure(
-        signal_id.into_glib(),
-        type_,
-        class_handler.to_glib_none().0,
-    );
+        gobject_ffi::g_signal_override_class_closure(
+            signal_id.into_glib(),
+            type_,
+            class_handler.to_glib_none().0,
+        );
+    }
 }
 
 pub(crate) unsafe fn signal_chain_from_overridden(
@@ -1111,17 +1369,19 @@ pub(crate) unsafe fn signal_chain_from_overridden(
     token: &super::SignalClassHandlerToken,
     values: &[Value],
 ) -> Option<Value> {
-    assert_eq!(instance, token.0);
-    assert_eq!(
-        values.as_ptr(),
-        token.2,
-        "Arguments must be forwarded without changes when chaining up"
-    );
+    unsafe {
+        assert_eq!(instance, token.0);
+        assert_eq!(
+            values.as_ptr(),
+            token.2,
+            "Arguments must be forwarded without changes when chaining up"
+        );
 
-    let mut result = Value::from_type_unchecked(token.1);
-    gobject_ffi::g_signal_chain_from_overridden(
-        values.as_ptr() as *mut Value as *mut gobject_ffi::GValue,
-        result.to_glib_none_mut().0,
-    );
-    Some(result).filter(|r| r.type_().is_valid() && r.type_() != Type::UNIT)
+        let mut result = Value::from_type_unchecked(token.1);
+        gobject_ffi::g_signal_chain_from_overridden(
+            values.as_ptr() as *mut Value as *mut gobject_ffi::GValue,
+            result.to_glib_none_mut().0,
+        );
+        Some(result).filter(|r| r.type_().is_valid() && r.type_() != Type::UNIT)
+    }
 }

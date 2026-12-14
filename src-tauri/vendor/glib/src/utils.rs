@@ -5,7 +5,7 @@ use std::{
     mem, ptr,
 };
 
-use crate::{translate::*, GString, IntoGStr, IntoOptionalGStr};
+use crate::{GString, ffi, translate::*};
 
 // rustdoc-stripper-ignore-next
 /// Same as [`get_prgname()`].
@@ -192,17 +192,21 @@ pub fn uri_unescape_segment(
 
 #[cfg(test)]
 mod tests {
-    use std::{env, sync::Mutex};
+    use std::{env, sync::Mutex, sync::OnceLock};
 
     //Mutex to prevent run environment tests parallel
-    static LOCK: once_cell::sync::Lazy<Mutex<()>> = once_cell::sync::Lazy::new(|| Mutex::new(()));
+    fn lock() -> &'static Mutex<()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(()))
+    }
 
     const VAR_NAME: &str = "function_environment_test";
 
     fn check_getenv(val: &str) {
-        let _data = LOCK.lock().unwrap();
+        let _data = lock().lock().unwrap();
 
-        env::set_var(VAR_NAME, val);
+        // TODO: Audit that the environment access only happens in single-threaded code.
+        unsafe { env::set_var(VAR_NAME, val) };
         assert_eq!(env::var_os(VAR_NAME), Some(val.into()));
         assert_eq!(crate::getenv(VAR_NAME), Some(val.into()));
 
@@ -211,10 +215,12 @@ mod tests {
     }
 
     fn check_setenv(val: &str) {
-        let _data = LOCK.lock().unwrap();
+        let _data = lock().lock().unwrap();
 
-        crate::setenv(VAR_NAME, val, true).unwrap();
-        assert_eq!(env::var_os(VAR_NAME), Some(val.into()));
+        unsafe {
+            crate::setenv(VAR_NAME, val, true).unwrap();
+            assert_eq!(env::var_os(VAR_NAME), Some(val.into()));
+        }
     }
 
     #[test]
@@ -235,19 +241,25 @@ mod tests {
 
         use crate::GString;
         let uri: GString = "file:///foo/bar.txt".into();
-        if let Ok((filename, hostname)) = crate::filename_from_uri(&uri) {
-            assert_eq!(filename, PathBuf::from(r"/foo/bar.txt"));
-            assert_eq!(hostname, None);
-        } else {
-            unreachable!();
+        match crate::filename_from_uri(&uri) {
+            Ok((filename, hostname)) => {
+                assert_eq!(filename, PathBuf::from(r"/foo/bar.txt"));
+                assert_eq!(hostname, None);
+            }
+            _ => {
+                unreachable!();
+            }
         }
 
         let uri: GString = "file://host/foo/bar.txt".into();
-        if let Ok((filename, hostname)) = crate::filename_from_uri(&uri) {
-            assert_eq!(filename, PathBuf::from(r"/foo/bar.txt"));
-            assert_eq!(hostname, Some(GString::from("host")));
-        } else {
-            unreachable!();
+        match crate::filename_from_uri(&uri) {
+            Ok((filename, hostname)) => {
+                assert_eq!(filename, PathBuf::from(r"/foo/bar.txt"));
+                assert_eq!(hostname, Some(GString::from("host")));
+            }
+            _ => {
+                unreachable!();
+            }
         }
     }
 

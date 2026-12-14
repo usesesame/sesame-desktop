@@ -150,20 +150,6 @@
   },
   "entries": [
     {
-      "id": "GHSA-wrw7-89jp-8q8g",
-      "package": "glib",
-      "reason": "The workspace replaces glib 0.18.5 with src-tauri/vendor/glib, which applies the VariantStrIter fix from glib 0.20 through vendor/glib.patch, so the version matches the advisory and the code does not.",
-      "reviewed": "2026-10-20",
-      "expires": "2027-01-18"
-    },
-    {
-      "id": "RUSTSEC-2024-0429",
-      "package": "glib",
-      "reason": "The workspace replaces glib 0.18.5 with src-tauri/vendor/glib, which applies the VariantStrIter fix from glib 0.20 through vendor/glib.patch, so the version matches the advisory and the code does not.",
-      "reviewed": "2026-10-20",
-      "expires": "2027-01-18"
-    },
-    {
       "id": "USN-7214-1",
       "package": "harfbuzz",
       "reason": "OSV lists a fixed version only for a newer Ubuntu release than 24.04, which the AppImage is built on. The AppImage bundles this library from its build image.",

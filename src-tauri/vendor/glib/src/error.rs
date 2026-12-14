@@ -5,7 +5,7 @@
 
 use std::{borrow::Cow, convert::Infallible, error, ffi::CStr, fmt, str};
 
-use crate::{translate::*, Quark};
+use crate::{Quark, ffi, translate::*};
 
 wrapper! {
     // rustdoc-stripper-ignore-next
@@ -40,6 +40,33 @@ impl Error {
     }
 
     // rustdoc-stripper-ignore-next
+    /// Creates an error with supplied error domain quark, code and message.
+    ///
+    /// This is useful when you need to create an error with the same domain and code
+    /// as an existing error but with a different message.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// let original = Error::new(FileError::Failed, "Original message");
+    /// let modified = Error::with_domain(
+    ///     original.domain(),
+    ///     original.code(),
+    ///     "Modified message"
+    /// );
+    /// ```
+    #[doc(alias = "g_error_new_literal")]
+    pub fn with_domain(domain: Quark, code: i32, message: &str) -> Error {
+        unsafe {
+            from_glib_full(ffi::g_error_new_literal(
+                domain.into_glib(),
+                code,
+                message.to_glib_none().0,
+            ))
+        }
+    }
+
+    // rustdoc-stripper-ignore-next
     /// Checks if the error domain matches `T`.
     pub fn is<T: ErrorDomain>(&self) -> bool {
         self.inner.domain == T::domain().into_glib()
@@ -49,6 +76,12 @@ impl Error {
     /// Returns the error domain quark
     pub fn domain(&self) -> Quark {
         unsafe { from_glib(self.inner.domain) }
+    }
+
+    // rustdoc-stripper-ignore-next
+    /// Returns the error code
+    pub fn code(&self) -> i32 {
+        self.inner.code
     }
 
     // rustdoc-stripper-ignore-next
@@ -95,6 +128,25 @@ impl Error {
                 .unwrap_or_else(|err| str::from_utf8(&bytes[..err.valid_up_to()]).unwrap())
         }
     }
+
+    // rustdoc-stripper-ignore-next
+    /// Prefix the error message with a given string, returning a new [`Error`].
+    #[doc(alias = "g_prefix_error_literal")]
+    #[doc(alias = "prefix_error_literal")]
+    #[doc(alias = "g_prefix_error")]
+    #[doc(alias = "prefix_error")]
+    pub fn prefix(self, name: impl IntoGStr) -> Self {
+        let mut this = self.into_glib_ptr();
+        name.run_with_gstr(|name| unsafe {
+            match () {
+                #[cfg(feature = "v2_70")]
+                () => ffi::g_prefix_error_literal(&mut this, name.as_ptr()),
+                #[cfg(not(feature = "v2_70"))]
+                () => ffi::g_prefix_error(&mut this, c"%s".as_ptr(), name.as_ptr()),
+            }
+            from_glib_full(this)
+        })
+    }
 }
 
 impl fmt::Display for Error {
@@ -106,8 +158,8 @@ impl fmt::Display for Error {
 impl fmt::Debug for Error {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.debug_struct("Error")
-            .field("domain", unsafe {
-                &crate::Quark::from_glib(self.inner.domain)
+            .field("domain", &unsafe {
+                crate::Quark::from_glib(self.inner.domain)
             })
             .field("code", &self.inner.code)
             .field("message", &self.message())
@@ -152,49 +204,55 @@ pub trait ErrorDomain: Copy {
 /// Generic error used for functions that fail without any further information
 #[macro_export]
 macro_rules! bool_error(
-// Plain strings
-    ($msg:expr) => {{
-        $crate::BoolError::new(
-            $msg,
-            file!(),
-            $crate::function_name!(),
-            line!(),
-        )
-    }};
-
-// Format strings
     ($($msg:tt)*) =>  {{
-        $crate::BoolError::new(
-            format!($($msg)*),
-            file!(),
-            $crate::function_name!(),
-            line!(),
-        )
+        match ::std::format_args!($($msg)*) {
+            formatted => {
+                if let Some(s) = formatted.as_str() {
+                    $crate::BoolError::new(
+                        s,
+                        file!(),
+                        $crate::function_name!(),
+                        line!()
+                    )
+                } else {
+                    $crate::BoolError::new(
+                        formatted.to_string(),
+                        file!(),
+                        $crate::function_name!(),
+                        line!(),
+                    )
+                }
+            }
+        }
     }};
 );
 
 #[macro_export]
 macro_rules! result_from_gboolean(
-// Plain strings
-    ($ffi_bool:expr, $msg:expr) => {{
-        $crate::BoolError::from_glib(
-            $ffi_bool,
-            $msg,
-            file!(),
-            $crate::function_name!(),
-            line!(),
-        )
-    }};
-
-// Format strings
     ($ffi_bool:expr, $($msg:tt)*) =>  {{
-        $crate::BoolError::from_glib(
-            $ffi_bool,
-            format!($($msg)*),
-            file!(),
-            $crate::function_name!(),
-            line!(),
-        )
+        match ::std::format_args!($($msg)*) {
+            formatted => {
+                if let Some(s) = formatted.as_str() {
+                    $crate::BoolError::from_glib(
+                        $ffi_bool,
+                        s,
+                        file!(),
+                        $crate::function_name!(),
+                        line!(),
+                    )
+                } else {
+                    $crate::BoolError::from_glib(
+                        $ffi_bool,
+                        formatted.to_string(),
+                        file!(),
+                        $crate::function_name!(),
+                        line!(),
+                    )
+                }
+            }
+        }
+
+
     }};
 );
 
@@ -315,11 +373,39 @@ mod tests {
         // This creates a copy ...
         let v = e1.to_value();
         // ... so we have to get the raw pointer from inside the value to check for equality.
-        let ptr =
-            unsafe { gobject_ffi::g_value_get_boxed(v.to_glib_none().0) as *const ffi::GError };
+        let ptr = unsafe {
+            crate::gobject_ffi::g_value_get_boxed(v.to_glib_none().0) as *const ffi::GError
+        };
 
         let e2 = v.get::<&Error>().unwrap();
 
         assert_eq!(ptr, e2.to_glib_none().0);
+    }
+
+    #[test]
+    fn test_from_quark() {
+        let original = Error::new(crate::FileError::Failed, "Original message");
+        let modified = Error::with_domain(original.domain(), original.code(), "Modified message");
+
+        // Should have same domain and code
+        assert_eq!(original.domain(), modified.domain());
+        assert_eq!(original.code(), modified.code());
+        assert!(modified.matches(crate::FileError::Failed));
+
+        // But different message
+        assert_eq!(modified.message(), "Modified message");
+        assert_ne!(original.message(), modified.message());
+    }
+
+    #[test]
+    fn test_prefix() {
+        let original = Error::new(crate::FileError::Failed, "Original message");
+        let modified = original.prefix(crate::gstr!("Prefix: "));
+
+        // Should have same domain and code
+        assert!(modified.matches(crate::FileError::Failed));
+
+        // But different message
+        assert_eq!(modified.message(), "Prefix: Original message");
     }
 }

@@ -3,8 +3,8 @@
 use std::mem::MaybeUninit;
 
 use crate::{
-    translate::{from_glib, IntoGlib, UnsafeFrom},
-    UnicodeBreakType, UnicodeScript, UnicodeType,
+    UnicodeBreakType, UnicodeScript, UnicodeType, ffi,
+    translate::{IntoGlib, UnsafeFrom, from_glib},
 };
 
 mod sealed {

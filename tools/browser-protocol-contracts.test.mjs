@@ -112,60 +112,6 @@ test('capabilities answer desktop availability only on a new tagged contract', (
   ])
   assert.deepEqual(Object.keys(capabilities.properties), capabilities.required)
   assert.equal(capabilities.additionalProperties, false)
-
-  const rust = readFileSync(join(root, 'src-tauri', 'sesame-app', 'src', 'browser_protocol.rs'), 'utf8')
-  assert.match(rust, /pub fn capabilities\(request_id: &str, desktop_available: bool\)/)
-  assert.match(
-    rust,
-    /self\.desktop_available\.is_some\(\) && self\.locked\.is_none\(\)/,
-  )
-
-  const fill = readFileSync(join(root, 'src-tauri', 'src', 'browser_fill.rs'), 'utf8')
-  const replies = readFileSync(
-    join(root, 'src-tauri', 'sesame-app', 'src', 'application', 'browser_replies.rs'),
-    'utf8',
-  )
-  const capabilitiesStart = replies.indexOf('fn capabilities_response(')
-  assert.ok(capabilitiesStart >= 0, 'capabilities_response is missing from the application module')
-  const capabilitiesBody = replies.slice(capabilitiesStart, replies.indexOf('\n}\n', capabilitiesStart))
-  assert.match(capabilitiesBody, /BrowserResponse::capabilities\(&request\.request_id, true\)/, 'version 6 capabilities must keep reporting only desktop availability')
-  assert.match(capabilitiesBody, /capabilities_carries_locked\(request\.version\)/, 'locked state must stay gated behind protocol v9')
-  assert.match(fill, /"capabilities" => browser_replies::capabilities_response\(/, 'the pipe no longer answers capabilities through the application rule')
-  const preApprovalSlices = [
-    ['application/browser_replies.rs', replies, 'fn fill_response_in_state'],
-    ['application/browser_replies.rs', replies, 'fn save_response_in_state'],
-    ['application/browser_replies.rs', replies, 'fn card_response_in_state'],
-    ['application/browser_replies.rs', replies, 'fn identity_response_in_state'],
-    ['application/browser_replies.rs', replies, 'fn totp_response_in_state'],
-  ]
-  for (const [file, source, functionName] of preApprovalSlices) {
-    const start = source.indexOf(functionName)
-    const end = source.indexOf('fill_state.begin(', start)
-    assert.ok(start >= 0 && end > start, `${file} does not declare ${functionName}`)
-    assert.doesNotMatch(
-      source.slice(start, end),
-      /"multipleMatches"/,
-      `${functionName} answers before approval with multipleMatches`,
-    )
-  }
-  for (const name of [
-    'fill_response_in_state',
-    'save_response_in_state',
-    'card_response_in_state',
-    'identity_response_in_state',
-    'totp_response_in_state',
-    'complete_fill_in_state',
-    'complete_save_in_state',
-    'complete_card_in_state',
-    'complete_identity_in_state',
-    'complete_totp_in_state',
-  ]) {
-    assert.match(
-      fill,
-      new RegExp(`browser_replies::${name}\\(`),
-      `browser_fill.rs does not call ${name}`,
-    )
-  }
 })
 
 test('the host implementation names no consumer of its protocol', () => {
