@@ -227,13 +227,18 @@ test('only the quick-access permission hands out copy_quick_access_field', () =>
 })
 
 
-test('no release workflow enables the insecure loopback update path', () => {
+test('no release workflow or shipping config enables the insecure loopback update path', () => {
   const workflowDirectory = join(root, '.github', 'workflows')
   const releaseWorkflows = readdirSync(workflowDirectory).filter((name) => /^release-.*\.ya?ml$/.test(name))
   assert.ok(releaseWorkflows.length >= 2, `expected the tagged-release workflows, found ${releaseWorkflows.length}`)
   const offenders = releaseWorkflows.filter((name) =>
     readFileSync(join(workflowDirectory, name), 'utf8').includes('SESAME_ALLOW_INSECURE_UPDATE_LOOPBACK'))
   assert.deepEqual(offenders, [], `a release workflow enables the loopback-only insecure update path:\n  ${offenders.join('\n  ')}`)
+  const shippingConfig = JSON.parse(read('src-tauri', 'tauri.conf.json'))
+  assert.ok(
+    !shippingConfig.plugins?.updater?.dangerousInsecureTransportProtocol,
+    'tauri.conf.json enables dangerousInsecureTransportProtocol',
+  )
 })
 
 
@@ -1117,7 +1122,7 @@ test('the shared Sync fixtures name a server commit and match their recorded has
   assert.match(source.sourceCommit, /^[0-9a-f]{40}$/)
   assert.deepEqual(Object.keys(source.files).sort(), ['v3-fixture.json', 'wire-fixture.json'])
   for (const [file, digest] of Object.entries(source.files)) {
-    assert.equal(createHash('sha256').update(read(...directory, file)).digest('hex'), digest)
+    assert.equal(createHash('sha256').update(readFileSync(join(root, ...directory, file))).digest('hex'), digest)
     assert.equal(source.sourcePaths[file], `internal/${file === 'v3-fixture.json' ? 'syncproto' : 'syncv3http'}/testdata/${file}`)
   }
 })
@@ -1204,6 +1209,11 @@ test('every configured window is created in code, turns off WebView2 autofill, a
     assert.equal(window.additionalBrowserArgs, expectedArgs, `window ${window.label} must use the shared browser arguments`)
   }
   assert.equal(config.bundle.windows.minimumWebview2Version, '91.0.864.35')
+  const shell = withoutComments(read('src-tauri', 'src', 'adapters', 'platform', 'desktop_shell.rs'))
+  const mainBuilder = braceBody(shell, shell.indexOf('fn ensure_main_window('), false)
+  assert.match(mainBuilder, /\.additional_browser_args\(WEBVIEW2_BROWSER_ARGUMENTS\)/)
+  assert.match(mainBuilder, /\.general_autofill_enabled\(false\)/)
+  assert.doesNotMatch(shell, /\.general_autofill_enabled\(true\)/)
   const lock = read('src-tauri', 'Cargo.lock')
   const wry = lock.match(/\[\[package\]\]\nname = "wry"\nversion = "([^"]+)"/)
   assert.ok(wry, 'Cargo.lock must lock wry')
