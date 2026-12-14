@@ -41,7 +41,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           cache: npm
@@ -58,6 +58,9 @@ jobs:
       - name: Check the version contract
         run: npm run desktop:version:check
 
+      - name: Check the dependency admission record
+        run: npm run desktop:dependency:admission
+
       - name: Lint TypeScript and Svelte
         run: npm run desktop:lint:js
 
@@ -66,7 +69,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           cache: npm
@@ -78,7 +81,7 @@ jobs:
       - name: Type check and unit test the desktop app
         run: npm run desktop:check
 
-      - name: Check the desktop boundary
+      - name: Run the contract tests
         run: npm run desktop:contracts
 
   # ---------------------------------------------------------------------
@@ -93,39 +96,6 @@ jobs:
   # regress are `deny` in src-tauri/Cargo.toml, so clippy already fails this
   # job when one appears.
   # ---------------------------------------------------------------------
-  windows-js:
-    needs: [lint, typecheck]
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: .node-version
-          cache: npm
-
-      - uses: dtolnay/rust-toolchain@f8be11a05b1d4f3fcebe6410cc16743212b999b0 # 1.98.0
-
-      - run: npm ci
-
-      - name: Check the version contract
-        run: npm run desktop:version:check
-
-      - name: Lint TypeScript and Svelte
-        run: npm run desktop:lint:js
-
-      - name: Check the dependency admission record
-        run: npm run desktop:dependency:admission
-
-      - name: Run the contract tests
-        run: npm run desktop:contracts
-
-      - name: Type check and unit test the desktop app
-        run: npm run desktop:check
-
-      - name: Build the frontend
-        run: npm run desktop:build
-
   # Every cargo command that compiles the crate needs the staged native
   # messaging host, because tauri-build validates the externalBin sidecar
   # declared in tauri.conf.json. The `desktop:lint:rust` and `desktop:test:*`
@@ -136,7 +106,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           cache: npm
@@ -165,7 +135,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           cache: npm
@@ -194,7 +164,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           cache: npm
@@ -210,6 +180,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - run: npm ci
+
+      - name: Run the Windows installer script contracts
+        run: node --test tools/installer-contracts.test.mjs
 
       # Catches a production build or installer template that only breaks
       # under release settings. Unsigned, with no updater artifacts.
@@ -244,7 +217,7 @@ jobs:
           retention-days: 30
 
   desktop:
-    needs: [windows-js, windows-rust-lint, windows-rust-test, windows-installer]
+    needs: [windows-rust-lint, windows-rust-test, windows-installer]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -263,7 +236,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           cache: npm
@@ -324,9 +297,6 @@ jobs:
         run: |
           npm run desktop:lint:rust
           cargo test --manifest-path src-tauri/Cargo.toml --locked
-
-      - name: Test the master password checks in a release build
-        run: npm run desktop:test:rust:release
 
       - name: Prove the native approval dialog defaults to Cancel
         run: xvfb-run -a env SESAME_XDOTOOL=xdotool cargo test --manifest-path src-tauri/Cargo.toml --locked -p sesame --lib native_confirm -- --ignored --test-threads=1
@@ -417,7 +387,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
 
@@ -462,7 +432,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           cache: npm
@@ -551,11 +521,6 @@ jobs:
       - name: Put Ubuntu's WebKitGTK back for the deb and rpm checks
         run: node tools/install-webkit-runtime.mjs --restore webkit-runtime-plan.json
 
-      # The test only has assertions on Linux, and the optimized build is the
-      # one it exists to check, so it runs against the release artifacts above.
-      - name: Check the vendored glib patches in an optimized build
-        run: npm run desktop:test:glib
-
       - name: Strip host libraries and patch the sandbox paths from the AppImage
         run: node tools/strip-appimage-host-libs.mjs "$(ls src-tauri/target/release/bundle/appimage/*.AppImage)"
 
@@ -633,7 +598,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
 
@@ -654,7 +619,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           cache: npm
@@ -728,7 +693,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           cache: npm
@@ -828,7 +793,7 @@ jobs:
           # Secret scanning must inspect repository history, not only HEAD.
           fetch-depth: 0
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           cache: npm

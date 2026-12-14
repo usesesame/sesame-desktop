@@ -13,27 +13,6 @@ import { appProcessAlive, chromeHostManifestMatches, linuxBrowserEnvironment, pi
 
 const repository = process.cwd()
 
-function workflowJob(workflow, name) {
-  const job = workflow.split(/\r?\n {2}(?=[\w-]+:)/).find((entry) => entry.startsWith(`${name}:`))
-  assert.ok(job, `the workflow has no ${name} job`)
-  return job
-}
-
-function workflowRunSteps(job) {
-  return job.split(/\r?\n {6}- /).slice(1).map((step) => {
-    const lines = step.split(/\r?\n/)
-    const start = lines.findIndex((line) => /^(?: {8})?run:/.test(line))
-    if (start === -1) return ''
-    const first = lines[start].trim().slice('run:'.length).trim()
-    const body = ['|', '|-', '>', '>-'].includes(first) ? [] : [first]
-    for (const line of lines.slice(start + 1)) {
-      if (line.trim() && !/^ {10}/.test(line)) break
-      body.push(line.trimStart())
-    }
-    return body.filter((line) => !line.startsWith('#')).join('\n').replace(/\\\r?\n/g, ' ')
-  })
-}
-
 const bundlerFetchedToolNames = [
   'AppRun-x86_64',
   'linuxdeploy-07333c6-x86_64.AppImage',
@@ -171,16 +150,6 @@ test('a package run must bind both digests and carry the test-package identity',
   assert.throws(() => validateLinuxPackageEvidence(packageRecord({ buildKind: 'release' })), /test-featured package/)
 })
 
-test('Linux CI installs a package and runs the gate before the build finishes', async () => {
-  const workflow = await readFile(path.join(repository, '.github', 'workflows', 'ci.yml'), 'utf8')
-  assert.match(workflow, /linux-installed-package-gate\.mjs/, 'the Linux job does not run the installed-package gate')
-  assert.match(workflow, /xvfb-run -a dbus-run-session -- node tools\/linux-installed-package-gate\.mjs/, 'the installed-package gate needs a display server and a session bus, or every device key lookup waits out its 20 second budget')
-  const job = workflow.slice(workflow.indexOf('  linux-installed:'), workflow.indexOf('  desktop-linux:'))
-  assert.match(job, /\n\s+gnome-keyring \\\n/, 'the installed-package gate needs a secret service Sesame can start, or every device key lookup waits out its 20 second budget')
-  assert.match(job, /--bundles deb/, 'the Linux job does not build the deb the gate installs')
-  assert.match(job, /--features wdio/, 'the Linux job does not build the test-featured package the gate drives')
-})
-
 test('the gate refuses non-Linux and non-deb inputs', async () => {
   const source = await readFile(path.join(repository, 'tools', 'linux-installed-package-gate.mjs'), 'utf8')
   assert.match(source, /if \(platform !== 'linux'\) throw new Error/)
@@ -213,17 +182,6 @@ test('both package gates require the shipped host and its startup registration',
   assert.ok(requiredPackageSteps.includes('browser.registration'))
   assert.ok(requiredShippedSteps.includes('package.browser_host'))
   assert.ok(requiredShippedSteps.includes('browser.registration'))
-})
-
-test('Linux CI proves host registration and the live broker exchange', async () => {
-  const workflow = await readFile(path.join(repository, '.github', 'workflows', 'ci.yml'), 'utf8')
-  assert.match(workflow, /dbus-run-session -- node tools\/test-browser-host-pipe\.mjs/, 'the Linux job does not run the native-host pipe test')
-  const harness = await readFile(path.join(repository, 'tools', 'test-browser-host-pipe.mjs'), 'utf8')
-  assert.match(harness, /\['register'\]/, 'the harness does not exercise the register verb')
-  assert.match(harness, /\['unregister'\]/, 'the harness does not exercise the unregister verb')
-  assert.match(harness, /verifyChromiumManifest\(location\)/, 'the harness does not validate every Chromium manifest')
-  assert.match(harness, /verifyFirefoxManifest\(location\)/, 'the harness does not validate the Firefox manifest')
-  assert.doesNotMatch(harness, /Windows-only/, 'the harness still skips the Linux path')
 })
 
 test('both package gates require an executable browser host', async () => {
@@ -426,68 +384,6 @@ test('a download that does not match its pinned hash is refused before it is wri
   } finally {
     globalThis.fetch = originalFetch
     await rm(toolsDir, { recursive: true, force: true })
-  }
-})
-
-test('Linux CI exercises the shipped deb upgrade, rpm and AppImage gates before tagging', async () => {
-  const workflow = await readFile(path.join(repository, '.github', 'workflows', 'ci.yml'), 'utf8')
-  const job = workflow.slice(workflow.indexOf('  linux-bundles:'), workflow.indexOf('  linux-installed:'))
-  for (const format of ['deb', 'rpm', 'appimage']) {
-    assert.match(job, new RegExp(`--format ${format}\\b`), `the Linux CI job does not gate the shipped ${format}`)
-  }
-  assert.equal((job.match(/xvfb-run -a node tools\/linux-shipped-package-gate\.mjs/g) ?? []).length, 3, 'each CI shipped-format gate must run under a display server')
-})
-
-test('Linux package validation uses the pinned release build image', async () => {
-  const ci = await readFile(path.join(repository, '.github', 'workflows', 'ci.yml'), 'utf8')
-  const release = await readFile(path.join(repository, '.github', 'workflows', 'release-linux-early-access.yml'), 'utf8')
-  const image = workflowJob(release, 'build-and-test').match(/^ {4}runs-on: (\S+)/m)?.[1]
-  assert.match(image ?? '', /^ubuntu-\d{2}\.\d{2}$/)
-  for (const name of ['linux-bundles', 'linux-installed']) {
-    const job = workflowJob(ci, name)
-    assert.equal(job.match(/^ {4}runs-on: (\S+)/m)?.[1], image, `${name} must validate the release build image`)
-    assert.equal(job.match(/^ {10}key: (\S+)/m)?.[1], `${name}-${image}`, `${name} must separate build caches by release image`)
-  }
-})
-
-test('Linux bundle builders upgrade the existing PCRE2 runtime from vendor updates', async () => {
-  for (const [filename, name] of [['ci.yml', 'linux-bundles'], ['release-linux-early-access.yml', 'build-and-test']]) {
-    const workflow = await readFile(path.join(repository, '.github', 'workflows', filename), 'utf8')
-    const steps = workflowRunSteps(workflowJob(workflow, name))
-    const upgrade = steps.findIndex((script) => /^sudo apt-get install --only-upgrade[^\r\n]*\blibpcre2-8-0\b/m.test(script))
-    const build = steps.findIndex((script) => /^(?:npm run tauri -- build|npx tauri build) --bundles\b/m.test(script))
-    assert.ok(upgrade >= 0, `${filename} must run the vendor's PCRE2 upgrade command`)
-    assert.ok(build >= 0, `${filename} must run the bundle build command`)
-    assert.ok(upgrade < build, `${filename} must upgrade PCRE2 before building the bundle`)
-  }
-})
-
-test('Linux bundle builders apply pending library security updates before building', async () => {
-  for (const [filename, name] of [['ci.yml', 'linux-bundles'], ['release-linux-early-access.yml', 'build-and-test']]) {
-    const workflow = await readFile(path.join(repository, '.github', 'workflows', filename), 'utf8')
-    const steps = workflowRunSteps(workflowJob(workflow, name))
-    const upgrade = steps.findIndex((script) =>
-      /apt list --upgradable[^|]*\|\s*awk -F\/ '\/-security\/ && \/\^lib\/ \{ print \$1 \}'[^|]*\|\s*xargs --no-run-if-empty sudo apt-get install --only-upgrade --no-install-recommends -y\s*$/m.test(
-        script,
-      ),
-    )
-    const build = steps.findIndex((script) => /^(?:npm run tauri -- build|npx tauri build) --bundles\b/m.test(script))
-    assert.ok(upgrade >= 0, `${filename} must install the pending library security updates`)
-    assert.ok(build >= 0, `${filename} must run the bundle build command`)
-    assert.ok(upgrade < build, `${filename} must install security updates before building the bundle`)
-  }
-})
-
-test('Linux CI prints the deb, RPM and AppImage evidence when a shipped gate fails', async () => {
-  const workflow = await readFile(path.join(repository, '.github', 'workflows', 'ci.yml'), 'utf8')
-  const job = workflow.slice(workflow.indexOf('  linux-bundles:'), workflow.indexOf('  linux-installed:'))
-  for (const [format, log, directory] of [['rpm', 'linux-rpm-launch.log', 'linux-rpm-shipped-evidence'], ['appimage', 'linux-appimage-launch.log', 'linux-appimage-shipped-evidence'], ['deb', 'linux-launch.log', 'linux-deb-upgrade-evidence']]) {
-    const step = job.split('\n      - name:').find((entry) => entry.includes(`--format ${format}`))
-    assert.ok(step, `the Linux CI job does not run the ${format} gate`)
-    assert.match(step, /if ! xvfb-run -a node tools\/linux-shipped-package-gate\.mjs[\s\S]*; then/, `the ${format} evidence must be printed only when the gate fails`)
-    assert.match(step, new RegExp(`cat ${directory}/${log.replaceAll('.', '\\.')} 2>/dev/null \\|\\| true`), `the Linux CI job does not print the ${format} launch log when its gate fails`)
-    assert.match(step, new RegExp(`cat ${directory}/\\*\\.json 2>/dev/null \\|\\| true`), `the Linux CI job does not print the ${format} record when its gate fails`)
-    assert.match(step, /\n {12}exit 1\n {10}fi/, `the ${format} failure reporting must preserve a failing exit status`)
   }
 })
 

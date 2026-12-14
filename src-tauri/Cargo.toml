@@ -18,6 +18,9 @@ opt-level = 3
 [profile.test.package.blake2]
 opt-level = 3
 
+[profile.test.package.glib]
+opt-level = 3
+
 [profile.release]
 lto = true
 strip = "symbols"
