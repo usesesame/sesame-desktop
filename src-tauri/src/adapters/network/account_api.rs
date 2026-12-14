@@ -432,17 +432,18 @@ async fn connection_status(
             false,
         )
     };
+    let proof_status = |failure| match failure {
+        ServerFailure::Unreachable => held("offline", false),
+        ServerFailure::KeyChanged => held("serverKeyChanged", true),
+        ServerFailure::Incompatible(_) | ServerFailure::ServerOutdated(_) => {
+            held("serverIncompatible", true)
+        }
+        ServerFailure::ClockDifference(_) => held("serverClockDiffers", true),
+        _ => held("needsAttention", true),
+    };
     if let ServiceTarget::Custom { address, pin } = &target {
         if let Err(failure) = verify_pinned_server(&client, address, pin, APP_VERSION).await {
-            return Ok(match failure {
-                ServerFailure::Unreachable => held("offline", false),
-                ServerFailure::KeyChanged => held("serverKeyChanged", true),
-                ServerFailure::Incompatible(_) | ServerFailure::ServerOutdated(_) => {
-                    held("serverIncompatible", true)
-                }
-                ServerFailure::ClockDifference(_) => held("serverClockDiffers", true),
-                _ => held("needsAttention", true),
-            });
+            return Ok(proof_status(failure));
         }
     }
     let mut token = read_token(&connection)?;
@@ -472,12 +473,11 @@ async fn connection_status(
         return Ok(status_for(None, ended, false, true, None, false, false));
     }
     if let ServiceTarget::Custom { pin, .. } = &target {
-        if super::server_trust::refresh_server_proof(&client, base_url, pin)
-            .await
-            .is_err()
+        if let Err(failure) =
+            super::server_trust::refresh_server_proof(&client, base_url, pin).await
         {
             token.zeroize();
-            return Ok(held("needsAttention", false));
+            return Ok(proof_status(failure));
         }
     }
     let result = client
@@ -1078,7 +1078,13 @@ mod tests {
 
     #[test]
     fn account_requests_each_require_a_fresh_proof() {
-        for valid_proofs in 0..=2 {
+        for (valid_proofs, expected) in [
+            (0, "needsAttention"),
+            (1, "needsAttention"),
+            (1, "serverKeyChanged"),
+            (1, "serverClockDiffers"),
+            (2, "suspended"),
+        ] {
             let fake = FakeSesame::new(1);
             let captured = std::sync::OnceLock::new();
             if valid_proofs == 0 {
@@ -1086,11 +1092,19 @@ mod tests {
                     .set(Reply::json(200, &fake.capabilities()))
                     .unwrap();
             }
+            let rotated = FakeSesame::new(2).handler();
+            let expired = FakeSesame {
+                capability_expires_at: "2001-01-01T00:00:00Z".into(),
+                ..FakeSesame::new(1)
+            }
+            .handler();
             let inner = fake.handler();
             let server = TestServer::start(move |request| match request.path.as_str() {
-                "/v1/capabilities" if valid_proofs < 2 => {
-                    captured.get_or_init(|| inner(request)).clone()
-                }
+                "/v1/capabilities" if valid_proofs < 2 => match (captured.get(), expected) {
+                    (Some(_), "serverKeyChanged") => rotated(request),
+                    (Some(_), "serverClockDiffers") => expired(request),
+                    _ => captured.get_or_init(|| inner(request)).clone(),
+                },
                 "/v1/desktop/heartbeat" => Reply::bytes(204, vec![]),
                 "/v1/desktop/status" => Reply::bytes(423, vec![]),
                 _ => inner(request),
@@ -1109,14 +1123,7 @@ mod tests {
                 || panic!("a failed proof must preserve the connection"),
             ))
             .unwrap();
-            assert_eq!(
-                status.state,
-                if valid_proofs == 2 {
-                    "suspended"
-                } else {
-                    "needsAttention"
-                }
-            );
+            assert_eq!(status.state, expected);
             let authorized: Vec<_> = server
                 .requests()
                 .into_iter()

@@ -240,7 +240,7 @@ impl SyncClient {
                     ServerFailure::RateLimited { retry_after_secs } => {
                         SyncError::RateLimited { retry_after_secs }
                     }
-                    _ => SyncError::Failed(sesame_sync::wire::SERVER_IDENTITY.into()),
+                    failure => SyncError::ServerProof(failure),
                 })?;
             if !crate::network::sync_offer::offers_sync(&proof) {
                 return Err(SyncError::SyncOff { hosted: false });
@@ -918,6 +918,41 @@ mod tests {
     }
 
     #[test]
+    fn renewed_proof_failures_keep_their_recovery_guidance() {
+        use crate::sync::coordinator::{Halt, Outcome, Trouble};
+        for (next, expected) in [
+            (FakeSesame::new(2), Outcome::Halt(Halt::ServerKeyChanged)),
+            (
+                FakeSesame {
+                    capability_expires_at: "2001-01-01T00:00:00Z".into(),
+                    ..FakeSesame::new(1)
+                },
+                Outcome::Transient(Trouble::ServerClock),
+            ),
+        ] {
+            let fake = FakeSesame::new(1);
+            let initial = sync_enabled(&fake);
+            let renewed = sync_enabled(&next);
+            let seen = std::sync::atomic::AtomicBool::new(false);
+            let server = TestServer::start(move |request| {
+                if request.path == "/v1/capabilities"
+                    && seen.swap(true, std::sync::atomic::Ordering::SeqCst)
+                {
+                    renewed(request)
+                } else {
+                    initial(request)
+                }
+            });
+            let client = connect(&custom(&server, &fake)).unwrap();
+            let error = crate::test_support::block_on(client.devices())
+                .err()
+                .unwrap();
+            assert_eq!(SyncFailure::from(error).outcome(), expected);
+            assert!(!sent_the_token(&server));
+        }
+    }
+
+    #[test]
     fn replay_after_client_creation_stops_before_the_next_authorized_request() {
         let fake = FakeSesame::new(1);
         let first = std::sync::OnceLock::new();
@@ -927,7 +962,15 @@ mod tests {
             _ => inner(request),
         });
         let client = connect(&custom(&server, &fake)).unwrap();
-        assert!(crate::test_support::block_on(client.devices()).is_err());
+        let error = crate::test_support::block_on(client.devices())
+            .err()
+            .unwrap();
+        assert_eq!(
+            SyncFailure::from(error).outcome(),
+            crate::sync::coordinator::Outcome::Transient(
+                crate::sync::coordinator::Trouble::ServerIdentity
+            )
+        );
         assert!(!sent_the_token(&server));
         assert_eq!(
             server.paths(),

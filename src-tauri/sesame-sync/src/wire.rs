@@ -102,6 +102,7 @@ pub enum SyncError {
     Replayed,
     Rejected,
     ServerNeedsUpdate,
+    ServerProof(crate::server_trust::ServerFailure),
     Failed(String),
 }
 
@@ -121,6 +122,7 @@ impl std::fmt::Display for SyncError {
         match self {
             Self::SyncOff { hosted: true } => write!(formatter, "{SYNC_NOT_OPEN}"),
             Self::SyncOff { hosted: false } => write!(formatter, "{SYNC_TURNED_OFF}"),
+            Self::ServerProof(failure) => formatter.write_str(&failure.message()),
             Self::Failed(message) => write!(formatter, "{message}"),
             Self::Conflict => write!(
                 formatter,

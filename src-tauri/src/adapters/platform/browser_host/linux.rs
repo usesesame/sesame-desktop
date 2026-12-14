@@ -169,7 +169,12 @@ pub fn erase(_keys: &[&str]) -> Result<(), RegistrationError> {
 pub fn matches(plan: &RegistrationPlan) -> RegistrationState {
     let (chrome, edge, firefox) = plan_registration(plan);
     RegistrationState {
-        manifest_ready: plan.host.is_file(),
+        manifest_ready: if appimage::running_from_appimage() {
+            std::env::current_exe()
+                .is_ok_and(|desktop| appimage::staged_host_matches(&plan.host, &desktop))
+        } else {
+            plan.host.is_file()
+        },
         chrome_registered: chrome,
         edge_registered: edge,
         firefox_registered: firefox,

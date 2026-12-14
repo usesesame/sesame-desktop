@@ -90,6 +90,13 @@ pub fn staged_identity(host: &Path, desktop: &Path) -> io::Result<ExecutableIden
     ExecutableIdentity::of_reader(File::open(host)?.chain(stamp.as_slice()))
 }
 
+pub(super) fn staged_host_matches(staged: &Path, desktop: &Path) -> bool {
+    staged.is_file()
+        && staged_identity(&desktop.with_file_name(HOST_FILE_NAME), desktop)
+            .and_then(|expected| expected.matches_file(File::open(staged)?))
+            .unwrap_or(false)
+}
+
 pub fn running_from_appimage() -> bool {
     std::env::var_os("APPIMAGE").is_some_and(|value| !value.is_empty())
 }
@@ -312,7 +319,11 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(pinned, ExecutableIdentity::of_file(&desktop).unwrap());
+        assert!(staged_host_matches(&staged, &desktop));
         fs::write(&desktop, b"fictional changed").unwrap();
+        assert!(!staged_host_matches(&staged, &desktop));
+        stage_into(&stage, &host, &image).unwrap();
+        assert!(staged_host_matches(&staged, &desktop));
         assert_ne!(pinned, ExecutableIdentity::of_file(&desktop).unwrap());
         assert_eq!(mode_of(&stage), 0o700);
         assert_eq!(mode_of(&stage.join(HOST_FILE_NAME)), 0o700);

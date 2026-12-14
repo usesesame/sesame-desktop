@@ -241,6 +241,7 @@ fn service_outcome(error: &SyncError) -> Outcome {
         | SyncError::NotFound
         | SyncError::Rejected
         | SyncError::ServerNeedsUpdate => Outcome::Transient(Trouble::Unrecognized),
+        SyncError::ServerProof(failure) => SyncFailure::from_server(failure.clone()).outcome(),
         SyncError::Failed(_) => Outcome::Transient(Trouble::Local),
     }
 }
