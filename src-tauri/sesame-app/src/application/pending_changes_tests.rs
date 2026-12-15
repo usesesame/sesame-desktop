@@ -1500,3 +1500,46 @@ fn a_list_staged_for_a_key_that_was_never_committed_is_removed() {
     assert_eq!(notice_count(&vault), 1);
     assert!(!next_key_pending_path(vault.path()).exists());
 }
+
+#[test]
+fn never_save_does_not_disclose_a_site_without_a_login() {
+    let vault = TestVault::with_login("example", "https://northwind.example");
+    let state = BrowserFillState::default();
+    let effects = FakeEffects::new(vault.path().to_path_buf());
+    vault.seed(|payload| payload.never_save_sites.push(ORIGIN.into()));
+    let before = std::fs::read(vault.path()).expect("before");
+    let BrowserReply::Response(response) =
+        change_response_in_state(&vault.state, &state, &effects, &request("change", ORIGIN))
+    else {
+        panic!("no prompt expected")
+    };
+    assert_eq!(response.reason.as_deref(), Some("noMatch"));
+    assert_eq!(std::fs::read(vault.path()).expect("after"), before);
+}
+
+#[test]
+fn a_concurrent_lookup_hides_change_and_create_candidates_across_brokers() {
+    use super::approval_slot::ApprovalSlot;
+    let vault = TestVault::with_login("example", ORIGIN);
+    let slot = ApprovalSlot::default();
+    let first = BrowserFillState::sharing(slot.clone());
+    let other = BrowserFillState::sharing(slot);
+    let effects = FakeEffects::new(vault.path().to_path_buf());
+    let guard = first.begin_lookup("first").expect("first");
+    for origin in [ORIGIN, "https://other.invalid"] {
+        for kind in ["change", "create"] {
+            let req = request(kind, origin);
+            let result = if kind == "change" {
+                change_response_in_state(&vault.state, &other, &effects, &req)
+            } else {
+                create_response_in_state(&vault.state, &other, &effects, &req)
+            };
+            let BrowserReply::Response(answer) = result else {
+                panic!("competing approval")
+            };
+            assert_eq!(answer.reason.as_deref(), Some("approvalUnavailable"));
+        }
+    }
+    drop(guard);
+    assert!(other.begin_lookup("after").is_ok());
+}

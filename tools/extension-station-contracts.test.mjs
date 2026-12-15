@@ -278,22 +278,17 @@ test('a refusal counts only when nothing was filled, no approval was asked for a
   assert.equal(promptCount(asked, otherOrigin), 1)
 })
 
-test('a locked fill counts only when nothing was filled, no approval was asked for and desktop recorded the unlock wait', () => {
+test('a locked vault refuses the challenge before offering a fill or asking for approval', () => {
   const approver = { approvals: [], refusals: [] }
-  const waiting = { offered: true, values: { username: '', password: '' }, feedback: 'Waiting for approval in Sesame…' }
-  assert.equal(judgeLockedFill(waiting, 0, approver, origin, '127.0.0.1').ok, true)
-  const current = { ...waiting, feedback: 'Unlock Sesame to continue…' }
-  assert.equal(judgeLockedFill(current, 0, approver, origin, '127.0.0.1').ok, true)
-  assert.equal(judgeLockedFill(current, 0, approver, origin, null).ok, false)
-  for (const feedback of ['Vault unlocked', 'Vault is no longer locked', 'Vault unlocked. Waiting for approval in Sesame…']) {
-    assert.equal(judgeLockedFill({ ...waiting, feedback }, 0, approver, origin, '127.0.0.1').ok, false)
-  }
-  assert.equal(judgeLockedFill({ ...waiting, values: { username: '', password: 'filled' } }, 0, approver, origin, '127.0.0.1').ok, false)
-  assert.equal(judgeLockedFill(waiting, 0, approver, origin, null).ok, false)
-  assert.equal(judgeLockedFill(waiting, 0, approver, origin, 'other.example').ok, false)
-  assert.equal(judgeLockedFill({ ...waiting, feedback: 'Username and password filled.' }, 0, approver, origin, '127.0.0.1').ok, false)
+  const attempt = { offered: false, values: { username: '', password: '' }, feedback: 'Unlock Sesame or pair this browser' }
+  assert.equal(judgeLockedFill(attempt, 0, approver, origin, null).ok, true)
+  assert.equal(judgeLockedFill({ ...attempt, values: { username: '', password: 'filled' } }, 0, approver, origin, null).ok, false)
+  assert.equal(judgeLockedFill({ ...attempt, offered: true }, 0, approver, origin, null).ok, false)
+  assert.equal(judgeLockedFill(attempt, 0, approver, origin, '127.0.0.1').ok, false)
+  assert.equal(judgeLockedFill(attempt, 0, approver, origin, undefined).ok, false)
+  assert.equal(judgeLockedFill({ ...attempt, feedback: 'Username and password filled.' }, 0, approver, origin, null).ok, false)
   const asked = { approvals: [{ kind: 'fill', origin }], refusals: [] }
-  assert.equal(judgeLockedFill(waiting, 0, asked, origin, '127.0.0.1').ok, false)
+  assert.equal(judgeLockedFill(attempt, 0, asked, origin, null).ok, false)
 })
 
 test('the desktop broker socket must fit the Unix path limit', () => {

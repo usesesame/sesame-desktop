@@ -103,6 +103,13 @@ pub fn validate_import_entries(entries: &mut [VaultEntry]) -> ImportIssues {
                 issues.invalid_totp += 1;
             }
         }
+        entry.urls.retain(|url| {
+            let valid = usable_web_url(url);
+            if !valid && *url != entry.url {
+                issues.invalid_urls += 1;
+            }
+            valid
+        });
         if !entry.url.is_empty() && !usable_web_url(&entry.url) {
             entry.url = String::new();
             issues.invalid_urls += 1;
@@ -112,12 +119,7 @@ pub fn validate_import_entries(entries: &mut [VaultEntry]) -> ImportIssues {
 }
 
 fn usable_web_url(value: &str) -> bool {
-    url::Url::parse(value)
-        .map(|parsed| {
-            matches!(parsed.scheme(), "http" | "https")
-                && parsed.host_str().is_some_and(|host| !host.is_empty())
-        })
-        .unwrap_or(false)
+    value.chars().count() <= 2_048 && crate::util::saved_web_url(value).is_some()
 }
 
 #[derive(Default)]
@@ -508,19 +510,9 @@ pub fn import_bitwarden_json_entries(content: &str) -> VaultResult<ParsedImport>
                 legacy_fields.push(field);
             }
         }
-        let urls = login
-            .uris
-            .into_iter()
-            .filter_map(|uri| non_empty(uri.uri))
-            .map(|url| normalise_url(&url))
-            .filter(|url| usable_web_url(url))
-            .fold(Vec::new(), |mut urls, url| {
-                if !urls.iter().any(|saved| saved == &url) {
-                    urls.push(url);
-                }
-                urls
-            });
-        let url = urls.first().cloned().unwrap_or_default();
+        let mut addresses = login.uris.into_iter().map(|uri| uri.uri);
+        let url = addresses.next().unwrap_or_default();
+        let urls = usable_unique_urls(std::iter::once(url.clone()).chain(addresses))?;
         let mut entry = imported_entry(
             item_name,
             url,

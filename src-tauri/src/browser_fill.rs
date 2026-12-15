@@ -11,7 +11,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::{
     application::browser_replies::{self, BrowserApproval, BrowserReply, UNLOCK_WAIT},
     browser_pipe::PipePeer,
-    browser_protocol::{BrowserRequest, BrowserResponse, MAX_NATIVE_MESSAGE_BYTES},
+    browser_protocol::{BrowserRequest, BrowserResponse},
     diagnostics,
     vault::VaultState,
 };
@@ -129,7 +129,7 @@ fn wait_for_decision(
             emit_approval_cancelled(app, kind, approval_id, "expired");
             return Err("approvalUnavailable");
         }
-        if vault.session_epoch() != epoch {
+        if !crate::browser_pairing::decision_session_is_current(vault, epoch, request_id, kind) {
             fill_state.revoke(approval_id);
             record(
                 vault,
@@ -222,30 +222,42 @@ pub fn pending_create(state: State<'_, BrowserFillState>) -> Option<BrowserCreat
     state.pending_create_request()
 }
 
-pub(crate) fn parse_pipe_request(
-    payload: &[u8],
-) -> Result<BrowserRequest, zeroize::Zeroizing<Vec<u8>>> {
-    match serde_json::from_slice::<BrowserRequest>(payload) {
-        Ok(request) if request.validate() => Ok(request),
-        _ => Err(response_bytes(BrowserResponse::error(
-            "invalid",
-            "Invalid browser request.",
-        ))),
-    }
-}
+#[cfg(test)]
+pub(crate) use crate::browser_pairing::parse_pipe_request;
+use crate::browser_pairing::{browser_reply, response_bytes};
 
 fn handle_pipe_payload(
     app: &AppHandle,
     payload: Vec<u8>,
     peer: &PipePeer,
 ) -> zeroize::Zeroizing<Vec<u8>> {
-    let mut request = match parse_pipe_request(&payload) {
-        Ok(request) => request,
-        Err(refusal) => return refusal,
-    };
+    let vault = app.state::<VaultState>();
+    let pairings = app.state::<crate::browser_pairing::Pairings>();
+    let epoch = vault.session_epoch();
+    pairings.handle(
+        &vault,
+        &payload,
+        |prompt, wanted| {
+            crate::adapters::platform::native_confirm::confirm(app, prompt, &|| {
+                peer.is_connected() && wanted()
+            }) && peer.is_connected()
+        },
+        |request| dispatch(app, request, peer, epoch),
+    )
+}
+
+fn dispatch(
+    app: &AppHandle,
+    mut request: BrowserRequest,
+    peer: &PipePeer,
+    epoch: u64,
+) -> zeroize::Zeroizing<Vec<u8>> {
     let vault = app.state::<VaultState>();
     let fill_state = app.state::<BrowserFillState>();
     let effects = crate::adapters::desktop_effects::DesktopHostEffects::new(app);
+    if vault.session_epoch() != epoch || !peer.is_connected() {
+        return zeroize::Zeroizing::new(Vec::new());
+    }
     let record_before = vault.release_record.mark();
     if browser_replies::request_needs_unlocked_vault(&request)
         && !browser_replies::vault_is_unlocked(&vault)
@@ -257,17 +269,28 @@ fn handle_pipe_payload(
             return response_bytes(response);
         }
     }
+    if vault.session_epoch() != epoch {
+        return zeroize::Zeroizing::new(Vec::new());
+    }
     let response = match request.message_type.as_str() {
         "capabilities" => browser_replies::capabilities_response(&vault, &request),
         "activate" => activation_response(app, &fill_state, &request),
-        "fill" => fill_response(app, &vault, &fill_state, &effects, &request, peer),
-        "save" => save_response(app, &vault, &fill_state, &effects, &mut request, peer),
-        "identity" => identity_response(app, &vault, &fill_state, &effects, &request, peer),
-        "card" => card_response(app, &vault, &fill_state, &effects, &request, peer),
-        "totp" => totp_response(app, &vault, &fill_state, &effects, &request, peer),
-        "change" => change_response(app, &vault, &fill_state, &effects, &request, peer),
-        "create" => create_response(app, &vault, &fill_state, &effects, &request, peer),
-        "pending" => pending_changes::pending_response_in_state(&vault, &request),
+        "fill" => fill_response(app, &vault, &fill_state, &effects, &request, peer, epoch),
+        "save" => save_response(
+            app,
+            &vault,
+            &fill_state,
+            &effects,
+            &mut request,
+            peer,
+            epoch,
+        ),
+        "identity" => identity_response(app, &vault, &fill_state, &effects, &request, peer, epoch),
+        "card" => card_response(app, &vault, &fill_state, &effects, &request, peer, epoch),
+        "totp" => totp_response(app, &vault, &fill_state, &effects, &request, peer, epoch),
+        "change" => change_response(app, &vault, &fill_state, &effects, &request, peer, epoch),
+        "create" => create_response(app, &vault, &fill_state, &effects, &request, peer, epoch),
+        "pending" => pending_changes::pending_response_at_epoch(&vault, &request, epoch),
         _ => BrowserResponse::error_for(&request, "Unsupported browser request."),
     };
     if vault.release_record.mark() != record_before {
@@ -279,7 +302,7 @@ fn handle_pipe_payload(
     ) {
         let _ = app.emit_to("main", PENDING_CHANGES_CHANGED, ());
     }
-    response_bytes(response)
+    browser_reply(&request, response)
 }
 
 fn wait_for_browser_unlock(
@@ -337,8 +360,9 @@ fn fill_response(
     effects: &dyn DesktopEffects,
     request: &BrowserRequest,
     peer: &PipePeer,
+    epoch: u64,
 ) -> BrowserResponse {
-    match browser_replies::fill_response_in_state(vault, fill_state, effects, request) {
+    match browser_replies::fill_response_at_epoch(vault, fill_state, effects, request, epoch) {
         BrowserReply::Response(response) => *response,
         BrowserReply::Approval(offer) => {
             bring_to_foreground(app);
@@ -378,8 +402,9 @@ fn save_response(
     effects: &dyn DesktopEffects,
     request: &mut BrowserRequest,
     peer: &PipePeer,
+    epoch: u64,
 ) -> BrowserResponse {
-    match browser_replies::save_response_in_state(vault, fill_state, effects, request) {
+    match browser_replies::save_response_at_epoch(vault, fill_state, effects, request, epoch) {
         BrowserReply::Response(response) => *response,
         BrowserReply::Approval(offer) => {
             bring_to_foreground(app);
@@ -414,8 +439,9 @@ fn card_response(
     effects: &dyn DesktopEffects,
     request: &BrowserRequest,
     peer: &PipePeer,
+    epoch: u64,
 ) -> BrowserResponse {
-    match browser_replies::card_response_in_state(vault, fill_state, effects, request) {
+    match browser_replies::card_response_at_epoch(vault, fill_state, effects, request, epoch) {
         BrowserReply::Response(response) => *response,
         BrowserReply::Approval(offer) => {
             bring_to_foreground(app);
@@ -457,8 +483,9 @@ fn identity_response(
     effects: &dyn DesktopEffects,
     request: &BrowserRequest,
     peer: &PipePeer,
+    epoch: u64,
 ) -> BrowserResponse {
-    match browser_replies::identity_response_in_state(vault, fill_state, effects, request) {
+    match browser_replies::identity_response_at_epoch(vault, fill_state, effects, request, epoch) {
         BrowserReply::Response(response) => *response,
         BrowserReply::Approval(offer) => {
             bring_to_foreground(app);
@@ -500,8 +527,9 @@ fn totp_response(
     effects: &dyn DesktopEffects,
     request: &BrowserRequest,
     peer: &PipePeer,
+    epoch: u64,
 ) -> BrowserResponse {
-    match browser_replies::totp_response_in_state(vault, fill_state, effects, request) {
+    match browser_replies::totp_response_at_epoch(vault, fill_state, effects, request, epoch) {
         BrowserReply::Response(response) => *response,
         BrowserReply::Approval(offer) => {
             bring_to_foreground(app);
@@ -543,8 +571,9 @@ fn change_response(
     effects: &dyn DesktopEffects,
     request: &BrowserRequest,
     peer: &PipePeer,
+    epoch: u64,
 ) -> BrowserResponse {
-    match pending_changes::change_response_in_state(vault, fill_state, effects, request) {
+    match pending_changes::change_response_at_epoch(vault, fill_state, effects, request, epoch) {
         BrowserReply::Response(response) => *response,
         BrowserReply::Approval(offer) => {
             bring_to_foreground(app);
@@ -584,8 +613,9 @@ fn create_response(
     effects: &dyn DesktopEffects,
     request: &BrowserRequest,
     peer: &PipePeer,
+    epoch: u64,
 ) -> BrowserResponse {
-    match pending_changes::create_response_in_state(vault, fill_state, effects, request) {
+    match pending_changes::create_response_at_epoch(vault, fill_state, effects, request, epoch) {
         BrowserReply::Response(response) => *response,
         BrowserReply::Approval(offer) => {
             bring_to_foreground(app);
@@ -652,25 +682,5 @@ fn bring_to_foreground(app: &AppHandle) {
         let _ = window.unminimize();
         let _ = window.set_focus();
         let _ = window.request_user_attention(Some(tauri::UserAttentionType::Informational));
-    }
-}
-
-fn response_bytes(response: BrowserResponse) -> zeroize::Zeroizing<Vec<u8>> {
-    let version = response.version;
-    let request_id = response.request_id.clone();
-    let bytes = response
-        .to_zeroizing_bytes()
-        .unwrap_or_else(|_| zeroize::Zeroizing::new(Vec::new()));
-    if bytes.is_empty() || bytes.len() > MAX_NATIVE_MESSAGE_BYTES {
-        zeroize::Zeroizing::new(
-            serde_json::to_vec(&BrowserResponse::error_with_version(
-                version,
-                &request_id,
-                "Browser response unavailable.",
-            ))
-            .unwrap_or_default(),
-        )
-    } else {
-        bytes
     }
 }

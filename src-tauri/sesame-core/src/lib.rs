@@ -15,6 +15,7 @@ pub mod key_proof;
 pub mod loader;
 pub mod migration;
 pub mod password_analysis;
+pub mod password_attempts;
 pub mod pending_change;
 pub mod pending_import;
 pub mod platform;
@@ -79,7 +80,7 @@ pub use vault_key::*;
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
-    Mutex,
+    Arc, Mutex, Weak,
 };
 
 pub const CORE_API_VERSION: u32 = 1;
@@ -134,6 +135,7 @@ pub fn payload_aad_for_file(
 pub struct VaultState {
     pub session: Mutex<Option<UnlockedVault>>,
     pub unlock_gate: Mutex<()>,
+    pub password_attempts: password_attempts::PasswordAttempts,
     /// Parsed import entries; never reach the interface, dropped on lock.
     pub pending_import: Mutex<Option<pending_import::PendingImport>>,
     pub pin_guard: Mutex<throttle::PinAttemptGuard>,
@@ -146,6 +148,7 @@ pub struct VaultState {
     session_epoch: AtomicU64,
     lock_generation: AtomicU64,
     new_kits: Mutex<NewKitHolds>,
+    pub last_local_backup: Mutex<Option<std::time::Instant>>,
     pub release_record: release_record::RecordState,
     #[cfg(any(test, feature = "test-util"))]
     pub test_pause: Mutex<Option<TestPause>>,
@@ -166,6 +169,7 @@ impl Default for VaultState {
         Self {
             session: Mutex::new(None),
             unlock_gate: Mutex::new(()),
+            password_attempts: password_attempts::PasswordAttempts::default(),
             pending_import: Mutex::new(None),
             pin_guard: Mutex::new(throttle::PinAttemptGuard::default()),
             pin_status_loaded: AtomicBool::new(false),
@@ -177,6 +181,7 @@ impl Default for VaultState {
             session_epoch: AtomicU64::new(1),
             lock_generation: AtomicU64::new(0),
             new_kits: Mutex::new(NewKitHolds::default()),
+            last_local_backup: Mutex::default(),
             release_record: release_record::RecordState::default(),
             #[cfg(any(test, feature = "test-util"))]
             test_pause: Mutex::new(None),
@@ -331,7 +336,7 @@ impl VaultState {
     ) -> VaultResult<std::sync::MutexGuard<'_, Option<UnlockedVault>>> {
         let mut session = self.begin_lifecycle_change()?;
         confirm(session.as_ref())?;
-        self.release_record.close(None);
+        self.release_record.close(session.as_ref());
         *session = None;
         self.discard_pending_import();
         self.mark_locked();
@@ -353,7 +358,7 @@ impl VaultState {
         let mut session = self.begin_lifecycle_change()?;
         let result = replace(session.as_ref());
         if result.is_ok() {
-            self.release_record.close(None);
+            self.release_record.close(session.as_ref());
             *session = None;
             self.discard_pending_import();
             self.mark_locked();
@@ -383,6 +388,13 @@ pub struct UpgradeDigests {
     pub after: String,
 }
 
+struct BrowserWrite {
+    epoch: u64,
+    request_id: String,
+    receipt: Weak<()>,
+    committed: bool,
+}
+
 pub struct UnlockedVault {
     pub path: PathBuf,
     key: vault_key::VaultKey,
@@ -397,6 +409,7 @@ pub struct UnlockedVault {
     format_upgrade_pending: bool,
     upgrade_digests: Option<UpgradeDigests>,
     opened_in_lock_generation: u64,
+    browser_writes: Vec<BrowserWrite>,
     records: record_store::VaultRecordStore,
 }
 
@@ -418,6 +431,7 @@ impl UnlockedVault {
             format_upgrade_pending: opened.migration.source_format < VAULT_FORMAT_VERSION,
             upgrade_digests: None,
             opened_in_lock_generation: 0,
+            browser_writes: Vec::new(),
             records: record_store::VaultRecordStore::from_payload(&opened.payload)?,
         })
     }
@@ -436,6 +450,54 @@ impl UnlockedVault {
 
     pub fn forget_upgrade_digests(&mut self) {
         self.upgrade_digests = None;
+    }
+
+    pub fn begin_browser_write(&mut self, epoch: u64, request_id: &str) -> Option<Arc<()>> {
+        self.browser_writes
+            .retain(|write| write.receipt.strong_count() > 0);
+        if self
+            .browser_writes
+            .iter()
+            .any(|write| write.request_id == request_id)
+        {
+            return None;
+        }
+        let receipt = Arc::new(());
+        self.browser_writes.push(BrowserWrite {
+            epoch,
+            request_id: request_id.to_owned(),
+            receipt: Arc::downgrade(&receipt),
+            committed: false,
+        });
+        Some(receipt)
+    }
+
+    pub fn record_browser_write(&mut self, state: &VaultState, request_id: &str) {
+        let committed_epoch = state.advance_session_epoch();
+        if let Some(write) = self.browser_writes.iter_mut().find(|write| {
+            write.epoch.checked_add(1) == Some(committed_epoch) && write.request_id == request_id
+        }) {
+            write.committed = true;
+        }
+    }
+
+    pub fn browser_write_committed(&self, epoch: u64, request_id: &str) -> bool {
+        self.browser_writes.iter().any(|write| {
+            write.epoch == epoch
+                && write.request_id == request_id
+                && write.committed
+                && write.receipt.strong_count() > 0
+        })
+    }
+
+    pub fn owns_browser_commit(&self, receipt: &Arc<()>) -> bool {
+        self.browser_writes
+            .iter()
+            .any(|write| write.committed && write.receipt.ptr_eq(&Arc::downgrade(receipt)))
+    }
+
+    pub fn revoke_browser_writes(&mut self) {
+        self.browser_writes.clear();
     }
 
     pub fn opened_in_lock_generation(&self) -> u64 {

@@ -10,6 +10,7 @@ use super::quick_access::{
 use super::tests::{grant, Effect, FakeEffects, COPY_EPOCH};
 use crate::release::{ReleasePresence, PRESENCE_REQUIRED};
 use crate::test_support::TestVault;
+use crate::vault::release_record::{EntryKind, FieldKind, Outcome};
 use crate::vault::{Card, SoftwareLicense, SshKey, TaggedItem, VaultEntry, WifiNetwork};
 
 const LOCKED: &str = "Unlock your vault in Sesame first.";
@@ -479,7 +480,17 @@ fn quick_access_copy_shares_the_burst_guard_and_records_activity_with_strict_mod
         crate::application::release_record::ReleaseRecordQuery::default(),
     )
     .expect("activity");
-    assert_eq!(page.entries.len(), crate::release::SECRET_BURST_SHORT_LIMIT);
+    let [entry] = page.entries.as_slice() else {
+        panic!("expected one grouped Quick Access entry");
+    };
+    assert_eq!(entry.kind, EntryKind::QuickAccess);
+    assert_eq!(entry.outcome, Outcome::Released);
+    assert_eq!(entry.item_id.as_deref(), Some("fictional-login"));
+    assert_eq!(entry.fields, [FieldKind::Password]);
+    assert_eq!(
+        entry.count as usize,
+        crate::release::SECRET_BURST_SHORT_LIMIT
+    );
 }
 
 #[test]

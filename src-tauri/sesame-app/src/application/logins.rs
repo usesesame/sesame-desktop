@@ -117,6 +117,34 @@ pub fn save_login_in_state(
     })
 }
 
+pub fn mark_login_recovery_not_applicable_in_state(
+    state: &VaultState,
+    id: &str,
+) -> VaultResult<VaultSnapshot> {
+    let mut session = state
+        .session
+        .lock()
+        .map_err(|_| "Sesame could not read the vault session.".to_string())?;
+    let session = session
+        .as_mut()
+        .ok_or("Unlock your vault before updating recovery options.")?;
+    let payload = session.open_payload()?;
+    let mut login = payload
+        .entries
+        .iter()
+        .find(|entry| entry.id == id)
+        .ok_or("That saved login no longer exists.")?
+        .clone();
+    login.recovery_not_applicable = true;
+    login.recovery_email = None;
+    login.recovery_phone = None;
+    login.backup_codes.clear();
+    let next = payload_with_saved_login(&payload, login, None, unix_timestamp())?;
+    commit_payload_change(session, next)?;
+    state.advance_session_epoch();
+    Ok(session.snapshot())
+}
+
 pub fn delete_login_in_state(state: &VaultState, id: &str) -> VaultResult<DeleteLoginResult> {
     let id = id.trim();
     if id.is_empty() {

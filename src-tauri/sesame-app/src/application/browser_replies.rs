@@ -226,7 +226,23 @@ pub fn wait_for_unlock(
     }
 }
 
-fn unavailable_for_request(request: &BrowserRequest, reason: &'static str) -> BrowserResponse {
+pub(super) fn begin_lookup<'a>(
+    vault: &VaultState,
+    fill_state: &'a BrowserFillState,
+    request: &BrowserRequest,
+    kind: ApprovalKind,
+    origin: &NormalizedOrigin,
+) -> Option<std::sync::MutexGuard<'a, ()>> {
+    fill_state
+        .begin_lookup(&request.request_id)
+        .inspect_err(|outcome| refused(vault, kind, origin, *outcome))
+        .ok()
+}
+
+pub(super) fn unavailable_for_request(
+    request: &BrowserRequest,
+    reason: &'static str,
+) -> BrowserResponse {
     match request.message_type.as_str() {
         "save" => BrowserResponse::save_unavailable(&request.request_id, reason),
         "identity" => BrowserResponse::identity_unavailable(&request.request_id, reason),
@@ -306,6 +322,16 @@ pub fn fill_response_in_state(
     effects: &dyn DesktopEffects,
     request: &BrowserRequest,
 ) -> BrowserReply {
+    fill_response_at_epoch(vault, fill_state, effects, request, vault.session_epoch())
+}
+
+pub fn fill_response_at_epoch(
+    vault: &VaultState,
+    fill_state: &BrowserFillState,
+    effects: &dyn DesktopEffects,
+    request: &BrowserRequest,
+    expected_epoch: u64,
+) -> BrowserReply {
     effects.record_browser_host_registration("fill_requested");
     let Some(origin) = request
         .origin
@@ -314,6 +340,10 @@ pub fn fill_response_in_state(
     else {
         return BrowserResponse::unavailable(request, "staleRequest").into();
     };
+    let Some(_lookup) = begin_lookup(vault, fill_state, request, ApprovalKind::Fill, &origin)
+    else {
+        return unavailable_for_request(request, "approvalUnavailable").into();
+    };
     let (epoch, candidates, lookalike) = {
         let session = match vault.session.lock() {
             Ok(session) => session,
@@ -321,6 +351,9 @@ pub fn fill_response_in_state(
                 return BrowserResponse::unavailable(request, "approvalUnavailable").into();
             }
         };
+        if vault.session_epoch() != expected_epoch {
+            return unavailable_for_request(request, "staleRequest").into();
+        }
         let Some(session) = session.as_ref() else {
             effects.record_browser_host_registration("fill_locked");
             vault.release_record.append_locked(browser_draft(
@@ -584,6 +617,16 @@ pub fn save_response_in_state(
     effects: &dyn DesktopEffects,
     request: &mut BrowserRequest,
 ) -> BrowserReply {
+    save_response_at_epoch(vault, fill_state, effects, request, vault.session_epoch())
+}
+
+pub fn save_response_at_epoch(
+    vault: &VaultState,
+    fill_state: &BrowserFillState,
+    effects: &dyn DesktopEffects,
+    request: &mut BrowserRequest,
+    expected_epoch: u64,
+) -> BrowserReply {
     effects.record_browser_host_registration("save_requested");
     let Some(origin) = request
         .origin
@@ -592,10 +635,21 @@ pub fn save_response_in_state(
     else {
         return BrowserResponse::save_unavailable(&request.request_id, "staleRequest").into();
     };
+    if !request
+        .title
+        .as_deref()
+        .is_none_or(crate::browser_protocol::valid_save_title)
+    {
+        return BrowserResponse::save_unavailable(&request.request_id, "staleRequest").into();
+    }
     let Some(kind) = request.kind.as_deref().and_then(SaveKind::parse) else {
         return BrowserResponse::save_unavailable(&request.request_id, "staleRequest").into();
     };
 
+    let Some(_lookup) = begin_lookup(vault, fill_state, request, ApprovalKind::Save, &origin)
+    else {
+        return unavailable_for_request(request, "approvalUnavailable").into();
+    };
     let (epoch, candidates) = {
         let session = match vault.session.lock() {
             Ok(session) => session,
@@ -607,6 +661,9 @@ pub fn save_response_in_state(
                 .into()
             }
         };
+        if vault.session_epoch() != expected_epoch {
+            return BrowserResponse::save_unavailable(&request.request_id, "staleRequest").into();
+        }
         let Some(session) = session.as_ref() else {
             effects.record_browser_host_registration("save_locked");
             vault.release_record.append_locked(browser_draft(
@@ -737,6 +794,16 @@ pub fn card_response_in_state(
     effects: &dyn DesktopEffects,
     request: &BrowserRequest,
 ) -> BrowserReply {
+    card_response_at_epoch(vault, fill_state, effects, request, vault.session_epoch())
+}
+
+pub fn card_response_at_epoch(
+    vault: &VaultState,
+    fill_state: &BrowserFillState,
+    effects: &dyn DesktopEffects,
+    request: &BrowserRequest,
+    expected_epoch: u64,
+) -> BrowserReply {
     effects.record_browser_host_registration("card_requested");
     let Some(origin) = request
         .origin
@@ -747,6 +814,10 @@ pub fn card_response_in_state(
     };
     let Some(requested_fields) = request.fields.as_deref().and_then(parse_card_fields) else {
         return BrowserResponse::card_unavailable(&request.request_id, "staleRequest").into();
+    };
+    let Some(_lookup) = begin_lookup(vault, fill_state, request, ApprovalKind::Card, &origin)
+    else {
+        return unavailable_for_request(request, "approvalUnavailable").into();
     };
     let (epoch, candidates) = {
         let session = match vault.session.lock() {
@@ -759,6 +830,9 @@ pub fn card_response_in_state(
                 .into()
             }
         };
+        if vault.session_epoch() != expected_epoch {
+            return unavailable_for_request(request, "staleRequest").into();
+        }
         let Some(session) = session.as_ref() else {
             effects.record_browser_host_registration("card_locked");
             vault.release_record.append_locked(browser_draft(
@@ -962,6 +1036,16 @@ pub fn identity_response_in_state(
     effects: &dyn DesktopEffects,
     request: &BrowserRequest,
 ) -> BrowserReply {
+    identity_response_at_epoch(vault, fill_state, effects, request, vault.session_epoch())
+}
+
+pub fn identity_response_at_epoch(
+    vault: &VaultState,
+    fill_state: &BrowserFillState,
+    effects: &dyn DesktopEffects,
+    request: &BrowserRequest,
+    expected_epoch: u64,
+) -> BrowserReply {
     effects.record_browser_host_registration("identity_requested");
     let Some(origin) = request
         .origin
@@ -974,6 +1058,10 @@ pub fn identity_response_in_state(
         return BrowserResponse::identity_unavailable(&request.request_id, "staleRequest").into();
     };
 
+    let Some(_lookup) = begin_lookup(vault, fill_state, request, ApprovalKind::Identity, &origin)
+    else {
+        return unavailable_for_request(request, "approvalUnavailable").into();
+    };
     let (epoch, candidates) = {
         let session = match vault.session.lock() {
             Ok(session) => session,
@@ -985,6 +1073,9 @@ pub fn identity_response_in_state(
                 .into()
             }
         };
+        if vault.session_epoch() != expected_epoch {
+            return unavailable_for_request(request, "staleRequest").into();
+        }
         let Some(session) = session.as_ref() else {
             effects.record_browser_host_registration("identity_locked");
             vault.release_record.append_locked(browser_draft(
@@ -1223,6 +1314,16 @@ pub fn totp_response_in_state(
     effects: &dyn DesktopEffects,
     request: &BrowserRequest,
 ) -> BrowserReply {
+    totp_response_at_epoch(vault, fill_state, effects, request, vault.session_epoch())
+}
+
+pub fn totp_response_at_epoch(
+    vault: &VaultState,
+    fill_state: &BrowserFillState,
+    effects: &dyn DesktopEffects,
+    request: &BrowserRequest,
+    expected_epoch: u64,
+) -> BrowserReply {
     effects.record_browser_host_registration("totp_requested");
     let Some(origin) = request
         .origin
@@ -1230,6 +1331,10 @@ pub fn totp_response_in_state(
         .and_then(NormalizedOrigin::from_request)
     else {
         return BrowserResponse::totp_unavailable(&request.request_id, "staleRequest").into();
+    };
+    let Some(_lookup) = begin_lookup(vault, fill_state, request, ApprovalKind::Totp, &origin)
+    else {
+        return unavailable_for_request(request, "approvalUnavailable").into();
     };
     let (epoch, candidates) = {
         let session = match vault.session.lock() {
@@ -1242,6 +1347,9 @@ pub fn totp_response_in_state(
                 .into()
             }
         };
+        if vault.session_epoch() != expected_epoch {
+            return unavailable_for_request(request, "staleRequest").into();
+        }
         let Some(session) = session.as_ref() else {
             effects.record_browser_host_registration("totp_locked");
             vault.release_record.append_locked(browser_draft(

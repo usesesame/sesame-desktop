@@ -19,7 +19,7 @@ use crate::sync::identity::DeviceIdentity;
 use crate::sync::key_change::PreparedKeyChange;
 use crate::sync::state::{StateNames, SyncState};
 use crate::vault::crypto::{default_kdf_params, derive_key, encrypt_bytes};
-use crate::vault::key_proof::{KeySettings, SecretProof};
+use crate::vault::key_proof::SecretProof;
 use crate::vault::util::generate_recovery_kit;
 use crate::vault::{UnlockedVault, VaultResult, VaultState, RECOVERY_WRAP_AAD};
 
@@ -473,9 +473,13 @@ pub fn release_claim_after_failure<T>(
 
 pub const WRONG_MASTER_PASSWORD: &str = "That master password is not correct.";
 
+#[cfg(test)]
 pub fn verify_master_password(vault: &UnlockedVault, master_password: &str) -> Result<(), String> {
-    SecretProof::master_password(&KeySettings::of(vault), master_password)?
-        .require(vault, WRONG_MASTER_PASSWORD)
+    SecretProof::master_password(
+        &crate::vault::key_proof::KeySettings::of(vault),
+        master_password,
+    )?
+    .require(vault, WRONG_MASTER_PASSWORD)
 }
 
 pub fn master_password_proof(
@@ -483,8 +487,21 @@ pub fn master_password_proof(
     master_password: &str,
     locked: &str,
 ) -> Result<SecretProof, String> {
+    let mut attempts = state.password_attempts.begin()?;
     let settings = crate::application::lifecycle::key_settings_in_state(state, locked)?;
-    SecretProof::master_password(&settings, master_password)
+    let proof = SecretProof::master_password(&settings, master_password)?;
+    state.pause_for_test("syncPasswordDerived");
+    let session = state
+        .session
+        .lock()
+        .map_err(|_| "Sesame could not read the unlocked vault session.".to_string())?;
+    let session = session.as_ref().ok_or(locked)?;
+    if !proof.opens(session)? {
+        attempts.failed();
+        return Err(WRONG_MASTER_PASSWORD.into());
+    }
+    attempts.succeeded();
+    Ok(proof)
 }
 
 pub fn confirm_master_password(vault: &UnlockedVault, proof: &SecretProof) -> Result<(), String> {
@@ -607,8 +624,12 @@ async fn history_for_peers(
     own_device_id: &str,
     checkpoints: &[ServedCheckpoint],
 ) -> Result<(Vec<Header>, bool), SyncFailure> {
-    let Some(oldest) = oldest_revision_to_compare(update.head.as_ref(), own_device_id, checkpoints)
-    else {
+    let Some(oldest) = oldest_revision_to_compare(
+        &update.list,
+        update.head.as_ref(),
+        own_device_id,
+        checkpoints,
+    ) else {
         return Ok((Vec::new(), false));
     };
     let Ok(served) = client.headers(oldest.saturating_sub(1)).await else {

@@ -198,6 +198,27 @@ describe('an unlock answer that arrives after the vault locked again', () => {
     return result
   }
 
+  it('shows the remaining password wait if the recovery kit also fails', async () => {
+    const { controller, feedback } = lockedHarness()
+    controller.state.patch({ masterPassword: 'fictional password', recoveryUnlockOpen: true })
+    const wait = 'Too many attempts. Try again in 5 seconds.'
+    vaultApi.unlockVault.mockRejectedValueOnce(new Error(wait))
+    vaultApi.unlockWithRecovery.mockRejectedValueOnce(new Error('Invalid kit'))
+    await controller.submitMasterPassword()
+    expect(feedback.state.value().errorMessage).toBe(wait)
+  })
+
+  it('still accepts a recovery kit during a password wait', async () => {
+    const { controller, stores, feedback } = lockedHarness()
+    controller.state.patch({ masterPassword: 'FICTIONAL-KIT', recoveryUnlockOpen: true })
+    vaultApi.unlockVault.mockRejectedValueOnce(new Error('Too many attempts. Try again in 1 second.'))
+    vaultApi.unlockWithRecovery.mockResolvedValueOnce(snapshotOf(['first']))
+    vaultApi.getVaultStatus.mockResolvedValueOnce({ ...lockedStatus, unlocked: true })
+    await controller.submitMasterPassword()
+    expect(stores.vault.value().status.unlocked).toBe(true)
+    expect(feedback.state.value().errorMessage).toBe('')
+  })
+
   it('keeps no snapshot and says nothing about an unlock with the master password', async () => {
     const { controller, stores, feedback } = lockedHarness()
     controller.state.patch({ masterPassword: 'fictional master password' })

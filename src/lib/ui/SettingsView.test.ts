@@ -275,7 +275,7 @@ test('a paired server of your own hides the Sesame account group', () => {
 test('a working browser connection hides the Extension group and keeps Saving', () => {
   renderSettings({ tab: 'browser', browserIntegration: registered })
 
-  expect(groupHeadings()).toEqual(['Saving'])
+  expect(groupHeadings()).toEqual(['Browser pairing', 'Saving'])
 })
 
 test('a browser connection that another Sesame holds keeps the Extension group visible', () => {

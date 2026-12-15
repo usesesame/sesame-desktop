@@ -182,6 +182,10 @@ pub struct NativePrompt {
 }
 
 pub fn prompt_text(value: &str) -> String {
+    prompt_text_with_limit(value, PROMPT_TEXT_LIMIT)
+}
+
+fn prompt_text_with_limit(value: &str, limit: usize) -> String {
     let cleaned: String = value
         .chars()
         .map(|character| {
@@ -193,8 +197,8 @@ pub fn prompt_text(value: &str) -> String {
         })
         .collect();
     let trimmed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    if trimmed.chars().count() > PROMPT_TEXT_LIMIT {
-        let mut short: String = trimmed.chars().take(PROMPT_TEXT_LIMIT).collect();
+    if trimmed.chars().count() > limit {
+        let mut short: String = trimmed.chars().take(limit).collect();
         short.push('…');
         short
     } else {
@@ -408,12 +412,13 @@ impl NativePrompt {
                     None if event.kind == "update" => None,
                     None => {
                         let username = prompt_text(&event.username);
+                        let title = prompt_text_with_limit(&event.title, 160);
                         Some(Self::new(
                             "Save a login",
                             if username.is_empty() {
-                                format!("Save a new login for {host}?")
+                                format!("Save a new login for {host} named \"{title}\"?")
                             } else {
-                                format!("Save a new login for {host} with the username {username}?")
+                                format!("Save a new login for {host} named \"{title}\" with the username {username}?")
                             },
                             "Save",
                         ))
@@ -563,6 +568,18 @@ impl BrowserFillState {
             return Err(APPROVAL_TOO_SOON);
         }
         Ok(())
+    }
+
+    pub(super) fn begin_lookup(
+        &self,
+        request_id: &str,
+    ) -> Result<std::sync::MutexGuard<'_, ()>, Outcome> {
+        if let Some(lookup) = self.slot.begin_lookup() {
+            return Ok(lookup);
+        }
+        let mut inner = self.inner.lock().map_err(|_| Outcome::Busy)?;
+        Self::note_request_id(&mut inner, request_id).map_err(|_| Outcome::Replayed)?;
+        Err(Outcome::Busy)
     }
 
     pub fn cancel_pending(&self) {
@@ -815,6 +832,7 @@ impl BrowserFillState {
             return None;
         };
         Some(SavePayload {
+            request_id: pending.request_id.clone(),
             kind: *kind,
             title: title.clone(),
             username: username.clone(),
@@ -825,7 +843,10 @@ impl BrowserFillState {
         })
     }
 
-    pub fn save_origin_if_bound(&self, approval_id: &str) -> Option<(NormalizedOrigin, u64)> {
+    pub fn save_origin_if_bound(
+        &self,
+        approval_id: &str,
+    ) -> Option<(NormalizedOrigin, u64, String)> {
         let inner = self.inner.lock().ok()?;
         let pending = inner.pending.as_ref()?;
         if pending.approval_id != approval_id
@@ -834,7 +855,11 @@ impl BrowserFillState {
         {
             return None;
         }
-        Some((pending.origin.clone(), pending.session_epoch))
+        Some((
+            pending.origin.clone(),
+            pending.session_epoch,
+            pending.request_id.clone(),
+        ))
     }
 
     pub fn publish(

@@ -28,6 +28,7 @@ const vaultApi = vi.hoisted(() => ({
   renameFolder: vi.fn(),
   revealLoginSecret: vi.fn(),
   saveLogin: vi.fn(),
+  markLoginRecoveryNotApplicable: vi.fn(),
   setItemFavourite: vi.fn(),
 }))
 
@@ -574,13 +575,28 @@ describe('secrets other than the password', () => {
     }))
   })
 
-  it('leaves the custom fields alone when it marks recovery as not applicable', async () => {
-    const { controller } = harness()
-    vaultApi.saveLogin.mockResolvedValue({ id: 'login-a', snapshot: { entries: [], folders: [] } })
+  it('marks recovery by id without resubmitting legacy addresses or other fields', async () => {
+    const { controller, stores } = harness()
+    const editorAddresses = ['https://[', 'https://bad host']
+    stores.vault.patch({ loginCard: { ...card('login-a'), url: '', urls: [], editorAddresses } })
+    vaultApi.markLoginRecoveryNotApplicable.mockResolvedValue({ entries: [], folders: [] })
 
     await controller.markRecoveryNotApplicable()
 
-    expect(vaultApi.saveLogin.mock.calls[0][0]).not.toHaveProperty('customFields')
+    expect(vaultApi.markLoginRecoveryNotApplicable).toHaveBeenCalledExactlyOnceWith('login-a')
+    expect(vaultApi.saveLogin).not.toHaveBeenCalled()
+    expect(stores.vault.value().loginCard).toMatchObject({ editorAddresses, recoveryNotApplicable: true })
+  })
+
+  it('keeps the selected login when recovery finishes for another item', async () => {
+    const { controller, stores } = harness()
+    vaultApi.markLoginRecoveryNotApplicable.mockResolvedValue(snapshotWith([]))
+    const pending = controller.markRecoveryNotApplicable()
+    stores.vault.patch({ loginCard: card('login-b') })
+    await pending
+
+    expect(stores.vault.value().loginCard).toEqual(card('login-b'))
+    expect(controller.state.value().recoveryActionWorking).toBe(false)
   })
 
   it('checks the password for breaches in the host without revealing it', async () => {
@@ -613,6 +629,14 @@ describe('secrets other than the password', () => {
     await presence.confirm()
 
     expect(controller.state.value().breachCheckResult).toEqual({ breached: false, count: 0 })
+  })
+
+  it('keeps an invalid website available for repair in the editor', () => {
+    const { controller, stores } = harness()
+    const editorAddresses = { url: 'https://[', urls: ['https://bad host'] }
+    stores.vault.patch({ loginCard: { ...card('login-a'), url: '', urls: [], editorAddresses: [editorAddresses.url, ...editorAddresses.urls] } })
+    controller.openEditor()
+    expect(controller.state.value().loginDraft).toMatchObject(editorAddresses)
   })
 
   it('opens the editor without backup codes and keeps the saved ones unless told otherwise', async () => {

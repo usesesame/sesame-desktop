@@ -6,11 +6,15 @@ const SUGGESTED_TAGS = 5
 
 export function hostOf(input: string): string {
   const text = input.trim()
-  if (!text || /\s/.test(text)) return ''
-  const withoutScheme = text.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
-  const authority = withoutScheme.split(/[/?#]/)[0] ?? ''
-  const afterUser = authority.slice(authority.lastIndexOf('@') + 1)
-  const host = afterUser.replace(/:\d+$/, '').toLowerCase().replace(/^www\./, '')
+  if (!text || /\p{Cc}/u.test(text)) return ''
+  let address: URL
+  try {
+    address = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : 'https://' + text)
+  } catch {
+    return ''
+  }
+  if (!['http:', 'https:'].includes(address.protocol) || address.username || address.password) return ''
+  const host = address.hostname.replace(/^www\./, '')
   const labels = host.split('.')
   if (!labels.every((label) => LABEL.test(label))) return ''
   return labels.length > 1 || host === 'localhost' ? host : ''

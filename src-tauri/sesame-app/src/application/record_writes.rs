@@ -201,7 +201,7 @@ where
     if previous.is_none() && supplies_a_secret(&mut item) {
         require_secret_read_presence_in_session(state, session, presence)?;
     }
-    if let Some(mut previous) = previous {
+    let history = if let Some(mut previous) = previous {
         let existing = T::from_tagged(&mut previous)
             .ok_or("That item id belongs to a different kind of saved item.")?;
         item.set_created_at(existing.created_at());
@@ -216,9 +216,14 @@ where
             require_secret_read_presence_in_session(state, session, presence)?;
         }
         SecretSlots::keep_secrets(&mut item, &*existing, &kept);
-        capture_history(&mut next_payload, std::mem::take(existing).into_tagged());
-    }
+        Some(std::mem::take(existing).into_tagged())
+    } else {
+        None
+    };
     next_payload.insert_active_item(&mut item.into_tagged())?;
+    if let Some(previous) = history {
+        capture_history(&mut next_payload, previous);
+    }
     commit_payload_change(session, next_payload)?;
     state.advance_session_epoch();
     Ok(SavedRecord {

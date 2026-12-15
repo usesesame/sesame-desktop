@@ -94,10 +94,20 @@ pub fn unlock_with_derived_key(
     turn: &UnlockTurn<'_>,
     derive: impl FnOnce(&VaultFile) -> VaultResult<[u8; 32]>,
 ) -> VaultResult<(VaultSnapshot, u64)> {
+    unlock_checked(state, effects, turn, derive, std::convert::identity)
+}
+
+fn unlock_checked<E>(
+    state: &VaultState,
+    effects: &dyn DesktopEffects,
+    turn: &UnlockTurn<'_>,
+    derive: impl FnOnce(&VaultFile) -> Result<[u8; 32], E>,
+    failure: impl FnOnce(E) -> String,
+) -> VaultResult<(VaultSnapshot, u64)> {
     let epoch = state.session_epoch();
     let path = effects.vault_path()?;
     let read = sesame_core::loader::VaultLoader::read(&path)?;
-    let key = Zeroizing::new(derive(&read)?);
+    let key = derive(&read).map(Zeroizing::new);
     let mut session = state
         .session
         .lock()
@@ -109,6 +119,7 @@ pub fn unlock_with_derived_key(
     if !same_key_settings(&read, &current) {
         return Err(LOCKED_DURING_UNLOCK.into());
     }
+    let key = key.map_err(failure)?;
     let installed = install_unlocked_session(state, &mut session, path, *key, current, effects);
     drop(session);
     installed
@@ -154,13 +165,28 @@ pub fn unlock_vault_in_state(
     master_password: Zeroizing<String>,
 ) -> VaultResult<VaultSnapshot> {
     let turn = begin_unlock(state)?;
-    let (snapshot, epoch) = unlock_with_derived_key(state, effects, &turn, |file| {
-        sesame_core::api::unwrap_key_with_password(file, &master_password)
-    })?;
+    use sesame_core::loader::{Credential, LoadFailure, VaultLoader};
+    let mut attempts = state.password_attempts.begin()?;
+    let (snapshot, epoch) = unlock_checked(
+        state,
+        effects,
+        &turn,
+        |file| {
+            VaultLoader::unwrap_key(file, Credential::MasterPassword(&master_password))
+                .map(|key| *key)
+        },
+        |error| {
+            if error == LoadFailure::WrongPassword {
+                attempts.failed();
+            }
+            error.into()
+        },
+    )?;
     drop(master_password);
     finish_unlock(state, &turn, || {
         state.pause_for_test("unlockCommitting");
         let _ = crate::application::unlock::establish_pin_throttle_state(state, effects);
+        attempts.succeeded();
         presence.grant_after_unlock(epoch);
     })?;
     drop(turn);

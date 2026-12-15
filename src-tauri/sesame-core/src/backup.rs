@@ -82,9 +82,11 @@ pub const RECOVERY_REPLACEMENT_FILE: &str = "recovery-replacement.sesame";
 
 pub fn managed_vault_paths(vault: &Path) -> Vec<PathBuf> {
     let parent = vault.parent().unwrap_or_else(|| Path::new(""));
+    let pairings = vault.with_extension("browsers");
     let mut paths = vec![
         vault.to_path_buf(),
         vault.with_extension("sesame.prev"),
+        pairings.clone(),
         vault.with_extension("sesame.tmp"),
         parent.join(crate::storage::PIN_THROTTLE_FILE),
         parent.join(RECOVERY_HEALTH_FILE),
@@ -96,13 +98,23 @@ pub fn managed_vault_paths(vault: &Path) -> Vec<PathBuf> {
     ];
     paths.extend(crate::release_record::damaged_paths(vault));
     paths.extend(crate::pending_change::damaged_pending_paths(vault));
-    if let Some(name) = vault.file_name().and_then(|name| name.to_str()) {
+    if let (Some(name), Some(pairing_name)) = (
+        vault.file_name().and_then(|name| name.to_str()),
+        pairings.file_name().and_then(|name| name.to_str()),
+    ) {
         let prefix = format!(".{name}.");
+        let pairing_prefix = format!(".{pairing_name}.");
         if let Ok(entries) = fs::read_dir(parent) {
             for entry in entries.flatten() {
                 let file_name = entry.file_name();
                 let file_name = file_name.to_string_lossy();
-                if file_name.starts_with(&prefix) && file_name.ends_with(".tmp") {
+                let pairing_temp = file_name
+                    .strip_prefix(&pairing_prefix)
+                    .and_then(|suffix| suffix.strip_suffix(".tmp"))
+                    .is_some_and(|id| id.len() == 16 && URL_SAFE_NO_PAD.decode(id).is_ok());
+                if (file_name.starts_with(&prefix) && file_name.ends_with(".tmp"))
+                    || (pairing_temp && entry.file_type().is_ok_and(|kind| kind.is_file()))
+                {
                     paths.push(entry.path());
                 }
             }

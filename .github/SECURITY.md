@@ -229,10 +229,11 @@ good-faith report that turns out to be out of scope is not held against you.
   saving one to a file needs no check. Locked notes are left out of search,
   and a vault that holds a locked note does not open in a Sesame version that
   predates the lock.
-- Sesame keeps up to 20 earlier versions of each item for 30 days, and each
-  save of an existing item adds one. Saving an item more than 20 times can
-  remove its earlier versions without a master password check, so someone at
-  an unlocked window can clear an item's history that way.
+- Each save of an existing item adds its previous version to history. Repeated
+  saves can push a version out of the 20 most recent without a master password
+  check. Sesame keeps an older version if a secret in it has changed or is
+  missing from the same field on the current item. The 30-day age limit still
+  applies when Sesame prunes history.
 - The import preview counts the rows in a file that match a saved login
   exactly, password included. Someone at an unlocked window who can choose a
   file they wrote can put a guessed password in it and learn from that count
@@ -249,16 +250,19 @@ good-faith report that turns out to be out of scope is not held against you.
   unlocked window can save a login with a guessed value and compare it with
   another login to learn whether the guess is right. Each such save counts as
   one read, so this is limited by the same count as showing a password.
-- The browser helper checks the extension ID and the browser that owns
-  its input and output pipes. Linux requires a recognized system browser
-  as its parent. Windows checks the pipe server against browser installations
-  in Program Files. Other install locations may prevent filling. Malware that
-  controls the browser profile can still request a fill. Check the site in
-  the Sesame window before approving. Under browser protocol v9, a capabilities probe
-  answers immediately while Sesame is running with whether the vault is locked.
-  When the vault is locked and no other unlock wait is active, an eligible vault
-  action brings Sesame forward and waits up to 60 seconds for unlock, returning
-  `locked` if the wait times out.
+- The browser helper checks the extension ID. Linux requires a recognized
+  system browser as its parent. Windows checks the pipe server against
+  browser installations in Program Files. Other install locations may
+  prevent filling. Setup can check whether Sesame is running and locked
+  or open Sesame. Unlock the vault and choose
+  Pair browser in Browser settings. Choose Pair with desktop in the
+  extension options. Compare all three groups in both windows before you
+  approve. An older extension cannot use the vault.
+- A paired browser can ask for a fill. Check the site in the Sesame window
+  before approving. Anyone who controls your browser profile or can operate
+  your desktop can misuse these approvals. Disconnect all in Browser
+  settings removes the local list of paired browsers. Restoring an older
+  copy of that encrypted file can restore those pairings.
 - Any program running as you can run the `sesame` command and ask for an
   item. The approval in the
   Sesame window is the check, and a hidden value also needs the master
@@ -325,6 +329,9 @@ good-faith report that turns out to be out of scope is not held against you.
 - The Activity list is an encrypted file beside the vault. A program running
   as you can change or delete it, so the list shows what Sesame recorded and
   is not proof that nothing else happened.
+- A local program can block or relay browser messages. The extension and
+  Sesame authenticate and encrypt vault requests and replies. The helper
+  can see the public profile identifier, message sizes and timing.
 - Before sending a pairing code or opening a saved connection to a custom
   server, Sesame checks a fresh challenge signed by the server key. Update
   the server first. A recorded reply cannot answer a new challenge. A proxy

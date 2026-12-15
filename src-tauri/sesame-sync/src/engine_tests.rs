@@ -707,15 +707,18 @@ mod peers {
     }
 
     fn grown_list(world: &World) -> DeviceList {
-        let phone = identity();
+        with_phone(world, &identity())
+    }
+
+    fn with_phone(world: &World, phone: &DeviceIdentity) -> DeviceList {
         let label = seal_label(&[9u8; 32], VAULT, &phone.device_id, "Phone").expect("label");
         let entry = add_entry(
             &world.desktop,
             &world.list,
             &NewDevice {
                 device_id: &phone.device_id,
-                signing_key: &key(&phone),
-                package_key: &package_key(&phone),
+                signing_key: &key(phone),
+                package_key: &package_key(phone),
             },
             &label,
             0,
@@ -724,6 +727,34 @@ mod peers {
         let mut list = world.list.clone();
         list.extend(&entry).expect("extend");
         list
+    }
+
+    #[test]
+    fn a_removed_signer_cannot_confirm_from_an_earlier_list_or_hide_a_current_peer() {
+        let mut world = world();
+        let phone = identity();
+        world.list = with_phone(&world, &phone);
+        let first = header_by(&world, &world.laptop, None, 1);
+        let second = header_by(&world, &world.desktop, Some(&first), 2);
+        let historical = served_checkpoint(observed(&world, &phone, Some(&first), NOW));
+        let at_head = served_checkpoint(observed(&world, &world.desktop, Some(&second), NOW));
+        let removed = observed(&world, &phone, None, NOW);
+        let current = observed(&world, &world.desktop, None, NOW - 30);
+        let removal = remove_entry(&world.laptop, &world.list, &phone.device_id).expect("remove");
+        world.list.extend(&removal).expect("list head");
+        assert_eq!(
+            oldest_revision_to_compare(
+                &world.list,
+                Some(&second),
+                &world.laptop.device_id,
+                &[historical, at_head]
+            ),
+            None
+        );
+        let mut checkpoints = vec![served_checkpoint(removed)];
+        assert_eq!(check(&world, None, &checkpoints, &[]), Ok(None));
+        checkpoints.push(served_checkpoint(current));
+        assert_eq!(check(&world, None, &checkpoints, &[]), Ok(Some(NOW - 30)));
     }
 
     #[test]
@@ -966,6 +997,7 @@ mod peers {
         let own = served_checkpoint(observed(&world, &world.laptop, None, NOW - 20));
         assert_eq!(
             oldest_revision_to_compare(
+                &world.list,
                 Some(&third),
                 &world.laptop.device_id,
                 &[at_second.clone(), at_first.clone(), own]
@@ -973,11 +1005,16 @@ mod peers {
             Some(1)
         );
         assert_eq!(
-            oldest_revision_to_compare(Some(&second), &world.laptop.device_id, &[at_second]),
+            oldest_revision_to_compare(
+                &world.list,
+                Some(&second),
+                &world.laptop.device_id,
+                &[at_second]
+            ),
             None
         );
         assert_eq!(
-            oldest_revision_to_compare(None, &world.laptop.device_id, &[at_first]),
+            oldest_revision_to_compare(&world.list, None, &world.laptop.device_id, &[at_first]),
             None
         );
     }

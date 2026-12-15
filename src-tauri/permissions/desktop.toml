@@ -64,6 +64,7 @@ identifier = "vault-edit"
 description = "Item and folder mutation, deletion, restoration, and duplicate merging for the main window."
 commands.allow = [
   "save_login",
+  "mark_login_recovery_not_applicable",
   "set_login_folders",
   "bulk_assign_folder",
   "add_items_tag",
@@ -188,6 +189,7 @@ description = "Browser-helper status, repair, and approval lifecycle for the mai
 commands.allow = [
   "get_browser_integration_status",
   "repair_browser_integration",
+  "manage_browser_pairing",
   "get_browser_approval_wait",
   "get_pending_browser_unlock",
   "get_pending_browser_fill",

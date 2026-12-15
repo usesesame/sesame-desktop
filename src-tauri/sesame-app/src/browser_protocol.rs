@@ -148,6 +148,14 @@ impl Drop for BrowserRequest {
     }
 }
 
+pub(crate) fn valid_save_title(title: &str) -> bool {
+    !title.trim().is_empty()
+        && title.len() <= 512
+        && !title
+            .chars()
+            .any(crate::application::browser_fill::is_control_or_format)
+}
+
 fn valid_request_origin(origin: Option<&str>) -> bool {
     origin.is_some_and(|origin| {
         !origin.is_empty() && origin.len() <= 2048 && !origin.chars().any(char::is_control)
@@ -235,10 +243,7 @@ impl BrowserRequest {
                     .username
                     .as_deref()
                     .is_none_or(|username| username.len() <= MAX_CREDENTIAL_FIELD_BYTES);
-                let title_ok = self
-                    .title
-                    .as_deref()
-                    .is_none_or(|title| !title.is_empty() && title.len() <= 512);
+                let title_ok = self.title.as_deref().is_none_or(valid_save_title);
                 let kind_ok = matches!(self.kind.as_deref(), Some("new") | Some("update"));
                 origin_ok
                     && password_ok

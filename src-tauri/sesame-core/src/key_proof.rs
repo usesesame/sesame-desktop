@@ -103,7 +103,7 @@ impl SecretProof {
     }
 
     pub fn opens(&self, session: &UnlockedVault) -> VaultResult<bool> {
-        if !self.settings.still_match(session) {
+        if !self.settings.same_session(session) || !self.settings.still_match(session) {
             return Err(VAULT_CHANGED_DURING_CHECK.into());
         }
         let opens = match self.candidate.as_ref() {
@@ -112,9 +112,6 @@ impl SecretProof {
             }
             None => false,
         };
-        if opens && !self.settings.same_session(session) {
-            return Err(VAULT_CHANGED_DURING_CHECK.into());
-        }
         Ok(opens)
     }
 

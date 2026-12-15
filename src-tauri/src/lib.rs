@@ -3,6 +3,7 @@
 
 mod adapters;
 mod browser_fill;
+use sesame_app::application::browser_pairing;
 mod commands;
 #[cfg(feature = "wdio")]
 mod desktop_e2e;
@@ -81,6 +82,7 @@ macro_rules! sesame_invoke_handler {
             commands::copy_totp_code,
             commands::list_totp_codes,
             commands::save_login,
+            commands::mark_login_recovery_not_applicable,
             commands::set_login_folders,
             commands::bulk_assign_folder,
             commands::add_items_tag,
@@ -175,6 +177,7 @@ macro_rules! sesame_invoke_handler {
             adapters::platform::external_url::open_sesame_page,
             commands::get_browser_integration_status,
             commands::repair_browser_integration,
+            commands::manage_browser_pairing,
             commands::get_browser_approval_wait,
             commands::get_pending_browser_unlock,
             commands::get_pending_browser_fill,
@@ -349,6 +352,7 @@ pub fn run() {
         .manage(commands::BreachScanState::default())
         .manage(commands::FileSelectionState::default())
         .manage(browser_approvals)
+        .manage(browser_pairing::Pairings::default())
         .manage(terminal_approvals)
         .manage(terminal::TerminalListener::default())
         .manage(terminal::TerminalAllowances::default())

@@ -22,6 +22,7 @@ base64 = "0.23"
 ed25519-dalek = "3"
 time = { version = "0.3", features = ["formatting", "parsing", "serde"] }
 rand = "0.10"
+ring = "=0.17.14"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 serde = { version = "1", features = ["derive"] }

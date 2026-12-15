@@ -158,10 +158,17 @@ async function waitForBrokerSocket(environment, desktop) {
   throw new Error('The desktop broker did not create its socket within 60 seconds.')
 }
 
-async function journey({ options, steps, call, approver, hostManifest, environment, testRoot, evidenceDirectory, fixtures }) {
+async function journey({ options, steps, call, approver, answerNativeDialog, hostManifest, environment, testRoot, evidenceDirectory, fixtures }) {
   const [home, other] = fixtures
   const station = await openJourney({ extensionDirectory: options.extensionDirectory, scratch: testRoot, hostManifest, environment })
   try {
+    const unpaired = await station.connect()
+    if (unpaired?.diagnostic?.code !== 'pairing-required' || unpaired?.state === 'ready') {
+      throw new Error('An unpaired browser must ask for pairing before it can fill.')
+    }
+    const start = await call('manage_browser_pairing', { action: 'start' })
+    if (!start.ok) throw new Error('The desktop did not open enrollment.')
+    await station.pair(() => answerNativeDialog('pair'))
     const connection = await station.connect()
     const connected = connection?.diagnostic?.code === 'connected' && connection?.state === 'ready' && connection?.capabilities?.desktopAvailable === true
     recordStep(steps, 'extension.connect', {
@@ -188,7 +195,7 @@ async function journey({ options, steps, call, approver, hostManifest, environme
     const lockedBefore = promptCount(approver, home.origin)
     const lockedAttempt = await station.attemptFill(`${home.origin}/login`, { waitMs: 3_000 })
     const pendingUnlock = await call('get_pending_browser_unlock')
-    const lockedJudgement = judgeLockedFill(lockedAttempt, lockedBefore, approver, home.origin, pendingUnlock.ok ? pendingUnlock.value : null)
+    const lockedJudgement = judgeLockedFill(lockedAttempt, lockedBefore, approver, home.origin, pendingUnlock.ok ? pendingUnlock.value : undefined)
     recordStep(steps, 'fill.locked', lockedJudgement)
     if (!lockedJudgement.ok) await station.capture(lockedAttempt, join(evidenceDirectory, 'fill-locked.png'))
     await station.release(lockedAttempt)
@@ -245,9 +252,9 @@ async function main() {
   const call = createCallQueue((command, args) => bridge.call(command, args))
   const fixtures = [await startFixtureServer(), await startFixtureServer()]
   const desktop = launchApp({ binary: desktopExe, root: testRoot, bridge, log, env: desktopEnvironment })
-  const answerNativeDialog = () => {
-    const titles = `^(${nativeDialogTitles.join('|')})$`
-    const answer = spawn('xdotool', ['search', '--sync', '--name', titles, 'windowfocus', '--sync', 'sleep', '1.6', 'key', 'Tab', 'Return'], { stdio: 'ignore' })
+  const answerNativeDialog = (kind) => {
+    const titles = kind === 'pair' ? '^Pair this browser$' : `^(${nativeDialogTitles.join('|')})$`
+    const answer = spawn('xdotool', ['search', '--sync', '--all', '--pid', String(desktop.pid), '--name', titles, 'windowfocus', '--sync', 'sleep', '1.6', 'key', 'Tab', 'Return'], { stdio: 'ignore' })
     const timer = setTimeout(() => answer.kill(), 20000)
     const answered = new Promise((resolveAnswer) => {
       answer.on('exit', () => { clearTimeout(timer); resolveAnswer() })
@@ -281,7 +288,7 @@ async function main() {
     approver.allow((origin) => isLoopbackOrigin(origin))
     approver.start()
     recordStep(steps, 'extension.suite', await runExtensionSuite(options.extensionDirectory, browserEnvironment, options.testNamePattern, evidenceDirectory))
-    await journey({ options, steps, call, approver, hostManifest, environment: browserEnvironment, testRoot, evidenceDirectory, fixtures })
+    await journey({ options, steps, call, approver, answerNativeDialog, hostManifest, environment: browserEnvironment, testRoot, evidenceDirectory, fixtures })
     await approver.stop()
     const clean = approver.failures.length === 0 && approver.refusals.length === 0
     recordStep(steps, 'approvals.expected', {

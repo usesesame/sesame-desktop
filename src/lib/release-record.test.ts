@@ -10,7 +10,7 @@ function entry(partial: Partial<ReleaseEntryView>): ReleaseEntryView {
 }
 
 const TERMINAL_KINDS: EntryKind[] = ['terminalRead', 'terminalCopy', 'terminalList', 'terminalCode']
-const ALL_KINDS: EntryKind[] = ['browserFill', 'browserSave', 'browserTotp', 'browserCard', 'browserIdentity', 'browserChange', 'browserCreate', 'reveal', 'copy', 'autoType', 'quickAccess', 'csvExport', 'jsonExport', 'backupExport', 'backupCreated', 'recoveryKitSaved', 'attachmentSaved', 'devicePaired', 'emailAlias', ...TERMINAL_KINDS, 'cleared', 'retentionShortened', 'unreadable', 'interrupted', 'fileChanged', 'lockedOverflow', 'refusalLimit', 'writesLost', 'newer']
+const ALL_KINDS: EntryKind[] = ['browserFill', 'browserSave', 'browserTotp', 'browserCard', 'browserIdentity', 'browserChange', 'browserCreate', 'reveal', 'copy', 'autoType', 'quickAccess', 'csvExport', 'jsonExport', 'backupExport', 'backupCreated', 'websiteOpened', 'recoveryKitSaved', 'attachmentSaved', 'devicePaired', 'emailAlias', ...TERMINAL_KINDS, 'cleared', 'retentionShortened', 'unreadable', 'interrupted', 'fileChanged', 'lockedOverflow', 'refusalLimit', 'writesLost', 'newer']
 const ALL_OUTCOMES: Outcome[] = ['released', 'saved', 'updated', 'denied', 'timedOut', 'connectionClosed', 'vaultChanged', 'withdrawn', 'lookalike', 'noMatch', 'locked', 'busy', 'mismatch', 'replayed', 'neverSave', 'noted']
 
 function readable(text: string) {
@@ -21,6 +21,11 @@ function readable(text: string) {
 }
 
 describe('activity sentences', () => {
+  test('an open names the host without guessing which login was selected', () => {
+    const sentence = entrySentence(entry({ kind: 'websiteOpened', outcome: 'noted', host: 'example.test' }), titleFor)
+    expect(sentence).toContain('Opened the saved website')
+    expect(sentence).toContain('example.test')
+  })
   test('a released fill names the item and the site', () => {
     expect(entrySentence(entry({ itemId: 'login-a', itemKind: 'login', host: 'example.com' }), titleFor)).toBe('Filled \u2068Northwind\u2069 on example.com')
   })

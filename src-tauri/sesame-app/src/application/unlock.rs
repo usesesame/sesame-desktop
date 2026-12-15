@@ -240,16 +240,17 @@ fn prove_master_password(
     master_password: &str,
     locked: &str,
 ) -> VaultResult<()> {
-    let _checking = presence.begin_secret_check()?;
+    let mut checking = presence.begin_secret_check(state)?;
     let proof = SecretProof::master_password(settings, master_password)?;
     let session = state
         .session
         .lock()
         .map_err(|_| "Sesame could not read the unlocked vault session.".to_string())?;
     if proof.opens(session.as_ref().ok_or(locked)?)? {
-        presence.count_right_secret()
+        checking.succeeded();
+        Ok(())
     } else {
-        presence.count_wrong_secret()?;
+        checking.failed();
         Err(WRONG_CURRENT_PASSWORD.into())
     }
 }
@@ -360,7 +361,7 @@ pub fn remove_unlock_pin_in_state(
     }
     let settings = key_settings_in_state(state, REMOVE_PIN_LOCKED)?;
     let proofs = {
-        let _checking = presence.begin_secret_check()?;
+        let mut checking = presence.begin_secret_check(state)?;
         let proofs = prove_pin_revocation(&settings, &master_password, &recovery_kit)?;
         state.pause_for_test("pinRemovalProofDerived");
         let session = state
@@ -371,7 +372,7 @@ pub fn remove_unlock_pin_in_state(
         let password_opens = proofs.master_password().opens(session)?;
         let kit_opens = proofs.recovery_kit().opens(session)?;
         if !password_opens || !kit_opens {
-            presence.count_wrong_secret()?;
+            checking.failed();
             return Err(if password_opens {
                 WRONG_RECOVERY_KIT
             } else {
@@ -379,7 +380,7 @@ pub fn remove_unlock_pin_in_state(
             }
             .into());
         }
-        presence.count_right_secret()?;
+        checking.succeeded();
         proofs
     };
     let wraps = if change_key {
@@ -648,7 +649,7 @@ fn change_master_password_with(
     let recovery_kit = request.recovery_kit.map(Zeroizing::new);
     let new_password = Zeroizing::new(request.new_password);
     let settings = key_settings_in_state(state, LOCKED)?;
-    let checking = presence.begin_secret_check()?;
+    let mut checking = presence.begin_secret_check(state)?;
     let proofs = prove_rotation_credentials(
         &settings,
         RotationCredentials {
@@ -665,9 +666,9 @@ fn change_master_password_with(
             .lock()
             .map_err(|_| "Sesame could not read the unlocked vault session.".to_string())?;
         match proofs.confirm(session.as_ref().ok_or(LOCKED)?) {
-            Ok(()) => presence.count_right_secret()?,
+            Ok(()) => checking.succeeded(),
             Err(error) if error == WRONG_CURRENT_PASSWORD || error == WRONG_RECOVERY_KIT => {
-                presence.count_wrong_secret()?;
+                checking.failed();
                 return Err(error);
             }
             Err(error) => return Err(error),

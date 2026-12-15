@@ -23,7 +23,16 @@ use crate::vault::{
     VaultResult, VaultState,
 };
 
+const BACKUP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
 pub fn create_backup_in_state(state: &VaultState) -> VaultResult<String> {
+    create_backup_at(state, std::time::Instant::now)
+}
+
+fn create_backup_at(
+    state: &VaultState,
+    now: impl Fn() -> std::time::Instant,
+) -> VaultResult<String> {
     let session = state
         .session
         .lock()
@@ -31,6 +40,13 @@ pub fn create_backup_in_state(state: &VaultState) -> VaultResult<String> {
     let session = session
         .as_ref()
         .ok_or("Unlock your vault before creating a backup.")?;
+    let mut last = state
+        .last_local_backup
+        .lock()
+        .map_err(|_| "Sesame could not check the last backup.".to_string())?;
+    if last.is_some_and(|then| now().saturating_duration_since(then) < BACKUP_INTERVAL) {
+        return Err("Wait one minute between local backups.".into());
+    }
     let backup_dir = session
         .path
         .parent()
@@ -40,6 +56,7 @@ pub fn create_backup_in_state(state: &VaultState) -> VaultResult<String> {
     let backup_name = format!("sesame-backup-{}-{}.sesame", unix_timestamp(), random_id());
     copy_private_file(&session.path, &backup_dir.join(&backup_name))
         .map_err(|_| "Sesame could not create the encrypted backup.".to_string())?;
+    *last = Some(now());
     state.release_record.append(
         session,
         ReleaseDraft::new(EntryKind::BackupCreated, Outcome::Released),
@@ -302,17 +319,22 @@ pub fn delete_local_vault_in_state(
     effects: &dyn DesktopEffects,
     master_password: String,
 ) -> VaultResult<()> {
+    let generation = state.lock_generation();
     let vault = effects.vault_path()?;
     // Re-authenticate against the vault file rather than the open session, so an
     // unattended unlocked window cannot destroy the vault and its backups, and so
     // a locked window cannot either.
+    use sesame_core::loader::{Credential, LoadFailure, VaultLoader};
     let master_password = Zeroizing::new(master_password);
-    let file = sesame_core::loader::VaultLoader::read(&vault)?;
-    let mut key =
-        sesame_core::api::unwrap_key_with_password(&file, &master_password).map_err(|_| {
-            "That master password is not correct. The vault was not removed.".to_string()
-        })?;
-    key.zeroize();
+    state.pause_for_test("deleteWaitingForPassword");
+    let mut attempts = state.password_attempts.begin()?;
+    if generation != state.lock_generation() {
+        return Err(VAULT_CHANGED_DURING_CHECK.into());
+    }
+    let file = VaultLoader::read(&vault)?;
+    let checked =
+        VaultLoader::unwrap_key(&file, Credential::MasterPassword(&master_password)).map(drop);
+    drop(master_password);
     let parent = vault
         .parent()
         .ok_or("Sesame could not find the vault folder.")?;
@@ -320,13 +342,25 @@ pub fn delete_local_vault_in_state(
     state.pause_for_test("deleteAuthenticated");
     // Guard held through staging so a racing save can never recreate the vault.
     let session = state.begin_destructive_lifecycle_change(|_| {
-        let current = sesame_core::loader::VaultLoader::read(&vault)?;
-        if crate::application::lifecycle::same_key_settings(&file, &current) {
-            Ok(())
-        } else {
-            Err(VAULT_CHANGED_DURING_CHECK.into())
+        let current = VaultLoader::read(&vault)?;
+        if generation != state.lock_generation()
+            || !crate::application::lifecycle::same_key_settings(&file, &current)
+        {
+            return Err(VAULT_CHANGED_DURING_CHECK.into());
+        }
+        match checked {
+            Ok(()) => {
+                attempts.succeeded();
+                Ok(())
+            }
+            Err(LoadFailure::WrongPassword) => {
+                attempts.failed();
+                Err("That master password is not correct. The vault was not removed.".into())
+            }
+            Err(error) => Err(error.into()),
         }
     })?;
+    drop(attempts);
     state.cache_pin_unlock(false);
     state.cache_hello_unlock(false);
     let staged = stage_managed_vault_files(&vault, parent);
@@ -534,4 +568,25 @@ pub fn recovery_health_in_state(
         .transpose()?
         .and_then(|payload| payload.vault_id.clone());
     effects.recovery_health(current_id.as_deref())
+}
+
+#[cfg(test)]
+mod backup_interval_tests {
+    use super::*;
+    use crate::test_support::TestVault;
+
+    #[test]
+    fn only_a_successful_copy_starts_the_backup_interval() {
+        let vault = TestVault::with_login("example", "https://example.test");
+        let now = std::time::Instant::now();
+        let directory = vault.path().parent().expect("folder").join("backups");
+        std::fs::write(&directory, b"blocked").expect("block directory");
+        assert!(create_backup_at(&vault.state, || now).is_err());
+        std::fs::remove_file(directory).expect("unblock directory");
+        create_backup_at(&vault.state, || now).expect("retry");
+        assert!(create_backup_at(&vault.state, || now + BACKUP_INTERVAL
+            - std::time::Duration::from_nanos(1))
+        .is_err());
+        create_backup_at(&vault.state, || now + BACKUP_INTERVAL).expect("later backup");
+    }
 }
