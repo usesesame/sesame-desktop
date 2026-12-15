@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import process from 'node:process'
+import { fileURLToPath } from 'node:url'
 
 import { executableSuffix } from './browser-host.mjs'
 
@@ -166,15 +167,28 @@ async function waitForBrokerSocket(environment) {
   throw new Error('The desktop broker did not create its socket within 60 seconds.')
 }
 
-function refuseDirectLaunch(environment) {
+export function directLaunchRejected(result, events) {
+  const [started, rejected] = events
+  return (!result.error || result.error.code === 'EPIPE')
+    && result.status === 0 && result.signal === null && result.stdout?.length === 0
+    && events.length === 2
+    && started.operation === 'browser_host' && started.code === 'host_started'
+    && rejected.operation === 'browser_host' && rejected.code === 'host_origin_rejected'
+    && typeof started.session === 'string' && started.session.length > 0 && started.session === rejected.session
+}
+
+function refuseDirectLaunch(environment, testRoot) {
   for (const args of [[pinnedOrigin], [`${pinnedOrigin}/`], ['host.json', firefoxExtensionId]]) {
+    const data = mkdtempSync(join(testRoot, 'launch-'))
     const result = spawnSync(hostExe, args, {
-      env: environment,
+      env: { ...environment, LOCALAPPDATA: data },
       input: frame({ version: 6, type: 'capabilities', requestId: 'pipe-check-1' }),
       timeout: 10_000,
     })
-    if (result.error || result.status !== 0 || result.stdout.length !== 0) {
-      throw new Error('The host must reject a direct launch without returning any native messages.')
+    const log = join(data, 'app.usesesame.desktop', 'logs', 'sesame-diagnostics.jsonl')
+    const events = existsSync(log) ? readFileSync(log, 'utf8').trim().split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line)) : []
+    if (!directLaunchRejected(result, events)) {
+      throw new Error(`Direct launch refusal failed. Exit ${result.status}, signal ${result.signal}, error ${result.error?.code ?? 'none'}, output bytes ${result.stdout?.length}, events ${events.length}.`)
     }
   }
 }
@@ -194,7 +208,7 @@ async function main() {
   desktop.stderr.resume()
   try {
     if (process.platform === 'linux') await waitForBrokerSocket(environment)
-    refuseDirectLaunch(environment)
+    refuseDirectLaunch(environment, testRoot)
     if (process.platform === 'linux' && !existsSync(manifestPaths(environment).chromium[0])) {
       throw new Error('The desktop did not restore its browser registration at startup.')
     }
@@ -206,4 +220,6 @@ async function main() {
   }
 }
 
-main().catch((error) => { console.error(error); process.exitCode = 1 })
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => { console.error(error); process.exitCode = 1 })
+}
