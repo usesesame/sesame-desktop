@@ -208,7 +208,7 @@ export function entrySentence(entry: ReleaseEntryView, titleFor: TitleLookup): s
     case 'backupExport':
       return 'Saved an encrypted backup to a folder you chose'
     case 'websiteOpened':
-      return `Opened the saved website for ${title}`
+      return entry.host ? `Opened the saved website at ${entry.host}` : 'Opened a saved website'
     case 'backupCreated':
       return 'Made an encrypted backup on this device'
     case 'recoveryKitSaved':

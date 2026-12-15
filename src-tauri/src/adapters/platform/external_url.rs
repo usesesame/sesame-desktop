@@ -45,11 +45,11 @@ fn entry_owns_url(entry: &VaultEntry, requested: &url::Url) -> bool {
         .any(|candidate| candidate == *requested)
 }
 
-fn with_saved_login<T>(
+fn with_saved_login<T, R>(
     state: &VaultState,
-    matches: impl Fn(&VaultEntry) -> bool,
-    action: impl FnOnce(&UnlockedVault, &VaultEntry) -> VaultResult<T>,
-) -> VaultResult<T> {
+    matching: impl Fn(&VaultEntry) -> Option<T>,
+    action: impl FnOnce(&UnlockedVault, T) -> VaultResult<R>,
+) -> VaultResult<R> {
     let session = state
         .session
         .lock()
@@ -60,23 +60,28 @@ fn with_saved_login<T>(
         let crate::vault::TaggedItem::Login(entry) = &*item else {
             return Err("That saved login no longer exists.".into());
         };
-        if matches(entry) {
-            return action(session, entry);
+        if let Some(value) = matching(entry) {
+            return action(session, value);
         }
     }
     Err("That website is not attached to a saved login.".into())
 }
 
-pub(crate) fn require_saved_icon_host(state: &VaultState, host: &str) -> VaultResult<()> {
+pub(crate) fn saved_icon_host(state: &VaultState, site: &str) -> VaultResult<String> {
     with_saved_login(
         state,
         |entry| {
             std::iter::once(&entry.url)
                 .chain(&entry.urls)
-                .filter_map(|value| saved_url(value))
-                .any(|url| url.host_str() == Some(host))
+                .find_map(|value| {
+                    let url = saved_url(value)?;
+                    let host = url.host_str()?;
+                    let displayed_www = host.strip_prefix("www.") == Some(site)
+                        && crate::vault::util::domain_from_url(value) == site;
+                    (host == site || displayed_www).then(|| host.to_owned())
+                })
         },
-        |_, _| Ok(()),
+        |_, host| Ok(host),
     )
 }
 
@@ -87,8 +92,8 @@ fn open_saved_site(
 ) -> VaultResult<()> {
     with_saved_login(
         state,
-        |entry| entry_owns_url(entry, &requested),
-        |session, entry| {
+        |entry| entry_owns_url(entry, &requested).then_some(()),
+        |session, _| {
             let mut destination = requested.clone();
             destination.set_query(None);
             destination.set_fragment(None);
@@ -96,7 +101,6 @@ fn open_saved_site(
             state.release_record.append(
                 session,
                 ReleaseDraft::new(EntryKind::WebsiteOpened, Outcome::Noted)
-                    .item(&entry.id, "login")
                     .host(destination.host_str().unwrap_or_default()),
             );
             Ok(())
@@ -164,7 +168,11 @@ pub fn open_external_url(
             .map_err(|_| "Sesame could not open that website.".to_string())
     };
     match purpose.as_str() {
-        SAVED_LOGIN_PURPOSE => return open_saved_site(&state, parsed, launch),
+        SAVED_LOGIN_PURPOSE => {
+            open_saved_site(&state, parsed, launch)?;
+            crate::commands::announce_release_record(&app);
+            return Ok(());
+        }
         SUPPORT_PURPOSE => {
             if !support_url_matches(&parsed, option_env!("VITE_SESAME_SITE_ORIGIN")) {
                 return Err("The Sesame support website is not configured for this build.".into());
@@ -239,6 +247,12 @@ mod tests {
         };
         let address = "https://example.test:8443/private/path?data=fictional#fragment";
         let vault = sesame_app::test_support::TestVault::with_login("example", address);
+        vault.seed(|payload| {
+            let mut other = payload.entries[0].clone();
+            other.id = "other".into();
+            other.title = "Another login".into();
+            payload.entries.push(other);
+        });
         let parsed = allowed_external_url(address).expect("url");
         assert!(allowed_external_url("https://user@example.test").is_err());
         let mut changed = parsed.clone();
@@ -256,6 +270,7 @@ mod tests {
             .expect("activity");
         assert_eq!(page.entries.len(), 1);
         assert_eq!(page.entries[0].kind, EntryKind::WebsiteOpened);
+        assert!(page.entries[0].item_id.is_none());
         assert_eq!(page.entries[0].host.as_deref(), Some("example.test"));
         let text = serde_json::to_string(&page.entries).expect("serialized");
         for private in ["private/path", "fictional", "fragment"] {
@@ -274,7 +289,8 @@ mod tests {
                 .urls
                 .push("https://other.test/path".into())
         });
-        let allowed = |host| require_saved_icon_host(&vault.state, host).is_ok();
+        let allowed =
+            |host: &str| saved_icon_host(&vault.state, host).is_ok_and(|saved| saved == host);
         assert!(allowed("www.example.test"));
         assert!(allowed("other.test"));
         assert!(!allowed("example.test"));

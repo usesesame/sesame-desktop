@@ -73,6 +73,17 @@ async fn run_cache_work<T: Send + 'static>(
         .map_err(|_| "Sesame could not complete the website icon request.".to_string())?
 }
 
+fn saved_icon_cache(
+    state: &crate::vault::VaultState,
+    site: &str,
+    cache: impl FnOnce() -> VaultResult<PathBuf>,
+) -> VaultResult<(String, PathBuf)> {
+    let site = normalized_host(site)?;
+    let host = crate::adapters::platform::external_url::saved_icon_host(state, &site)?;
+    let host = normalized_host(&host)?;
+    Ok((host, cache()?))
+}
+
 #[tauri::command]
 pub async fn get_website_icon(
     app: AppHandle,
@@ -80,9 +91,7 @@ pub async fn get_website_icon(
     site: String,
 ) -> VaultResult<Option<String>> {
     desktop_settings::require_website_icons_enabled(&desktop_settings::settings_path(&app)?)?;
-    let host = normalized_host(&site)?;
-    crate::adapters::platform::external_url::require_saved_icon_host(&state, &host)?;
-    let cache_dir = cache_dir(&app)?;
+    let (host, cache_dir) = saved_icon_cache(&state, &site, || cache_dir(&app))?;
     let (paths, mut metadata, now, cached) = {
         let cache_dir = cache_dir.clone();
         let host = host.clone();
@@ -1117,6 +1126,29 @@ mod tests {
             .into_iter()
             .map(|candidate| candidate.to_string())
             .collect()
+    }
+
+    #[test]
+    fn only_a_saved_host_reaches_the_icon_cache() {
+        let vault =
+            sesame_app::test_support::TestVault::with_login("example", "https://www.example.test");
+        let site = vault
+            .state
+            .session
+            .lock()
+            .expect("lock")
+            .as_ref()
+            .expect("session")
+            .snapshot()
+            .entries[0]
+            .site
+            .clone();
+        let (host, _) =
+            saved_icon_cache(&vault.state, &site, || Ok(PathBuf::new())).expect("saved icon");
+        assert_eq!(host, "www.example.test");
+        assert!(saved_icon_cache(&vault.state, "unsaved.test", || unreachable!()).is_err());
+        vault.state.session.lock().expect("lock").take();
+        assert!(saved_icon_cache(&vault.state, &site, || unreachable!()).is_err());
     }
 
     #[test]
