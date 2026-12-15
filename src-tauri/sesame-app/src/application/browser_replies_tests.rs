@@ -1580,13 +1580,10 @@ fn the_save_prompt_names_the_validated_title_and_refuses_invisible_characters() 
             panic!("no offer")
         };
         let prompt = NativePrompt::for_request(offer.approval.event(), None).expect("prompt");
-        for text in [
-            title.unwrap_or("shop.example"),
-            "shop.example",
-            "fictional-user",
-        ] {
-            assert!(prompt.message.contains(text));
-        }
+        let title = title.unwrap_or("shop.example");
+        assert!(prompt.message.contains(&format!(r#"named "{title}""#)));
+        assert!(prompt.message.contains("for shop.example"));
+        assert!(prompt.message.contains("fictional-user"));
         assert!(!prompt.message.contains(CANARY_NEW_PASSWORD));
     }
 }

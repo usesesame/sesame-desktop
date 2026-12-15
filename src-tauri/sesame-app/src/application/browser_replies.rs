@@ -233,11 +233,10 @@ pub(super) fn begin_lookup<'a>(
     kind: ApprovalKind,
     origin: &NormalizedOrigin,
 ) -> Option<std::sync::MutexGuard<'a, ()>> {
-    let lookup = fill_state.begin_lookup(&request.request_id);
-    if lookup.is_none() {
-        refused(vault, kind, origin, Outcome::Busy);
-    }
-    lookup
+    fill_state
+        .begin_lookup(&request.request_id)
+        .inspect_err(|outcome| refused(vault, kind, origin, *outcome))
+        .ok()
 }
 
 pub(super) fn unavailable_for_request(

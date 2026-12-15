@@ -1541,5 +1541,5 @@ fn a_concurrent_lookup_hides_change_and_create_candidates_across_brokers() {
         }
     }
     drop(guard);
-    assert!(other.begin_lookup("after").is_some());
+    assert!(other.begin_lookup("after").is_ok());
 }

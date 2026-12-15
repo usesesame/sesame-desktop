@@ -570,14 +570,16 @@ impl BrowserFillState {
         Ok(())
     }
 
-    pub(super) fn begin_lookup(&self, request_id: &str) -> Option<std::sync::MutexGuard<'_, ()>> {
-        let lookup = self.slot.begin_lookup();
-        if lookup.is_none() {
-            if let Ok(mut inner) = self.inner.lock() {
-                let _ = Self::note_request_id(&mut inner, request_id);
-            }
+    pub(super) fn begin_lookup(
+        &self,
+        request_id: &str,
+    ) -> Result<std::sync::MutexGuard<'_, ()>, Outcome> {
+        if let Some(lookup) = self.slot.begin_lookup() {
+            return Ok(lookup);
         }
-        lookup
+        let mut inner = self.inner.lock().map_err(|_| Outcome::Busy)?;
+        Self::note_request_id(&mut inner, request_id).map_err(|_| Outcome::Replayed)?;
+        Err(Outcome::Busy)
     }
 
     pub fn cancel_pending(&self) {
