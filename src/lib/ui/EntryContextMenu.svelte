@@ -64,8 +64,10 @@
   onMount(async () => {
     returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
     await tick()
+    if (!menu?.isConnected) return
     positionMenu()
-    menuItems()[0]?.focus()
+    const initialFocus = menuItems()[0] ?? menu
+    initialFocus.focus()
   })
 
   onDestroy(() => {

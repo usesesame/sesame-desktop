@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+import { tick } from 'svelte'
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { APP_STORES, createAppStores } from '../stores/app-stores'
@@ -86,4 +87,27 @@ it('keeps a labelled slider and matching stepper across generator tabs', async (
   await fireEvent.input(words, { target: { value: '4' } })
   expect(screen.getByRole('button', { name: 'Fewer words' }).hasAttribute('disabled')).toBe(true)
   expect(screen.getByRole('button', { name: 'Hyphen' }).getAttribute('aria-pressed')).toBe('true')
+})
+
+it.each(['password', 'passphrase'] as const)('announces each new %s without reading it aloud', async (kind) => {
+  const stores = createAppStores()
+  const { container } = render(ToolsView, {
+    props: { tab: kind, onCopy: vi.fn(), onUseInLogin: vi.fn() },
+    context: new Map([[APP_STORES, stores]]),
+  } as never)
+  const status = container.querySelector('.password-output [aria-live="polite"]')!
+  let previous = status.textContent
+  for (const name of [`Generate ${kind}`, 'Generate again', 'Generate again']) {
+    await fireEvent.click(screen.getByRole('button', { name }))
+    const output = container.querySelector('.output-value code')!
+    expect(output.closest('[aria-live], [role="status"]')).toBeNull()
+    expect(status.textContent).not.toBe(previous)
+    expect(status.textContent).toContain(kind)
+    expect(status.textContent?.includes(output.textContent!)).toBe(false)
+    previous = status.textContent
+  }
+  if (kind === 'password') stores.generator.clear()
+  else stores.passphrase.clear()
+  await tick()
+  expect(status.textContent).toBe('')
 })

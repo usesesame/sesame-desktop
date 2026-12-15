@@ -10,13 +10,22 @@
   export let onGenerate: () => void
   export let onCopy: (value: string, label: string) => void
   export let onUseInLogin: () => void
+
+  let announcement = ''
+  $: if (value) {
+    const ready = `Your new ${kind} is ready.`
+    announcement = announcement === ready ? `Generated a new ${kind}.` : ready
+  } else {
+    announcement = ''
+  }
 </script>
 
 <section class="password-output" aria-label={`Generated ${kind}`}>
   <div class="output-heading">
-    <span aria-live="polite">{value ? `Generated ${kind}` : kind === 'password' ? 'Password' : 'Passphrase'}</span>
+    <span>{value ? `Generated ${kind}` : kind === 'password' ? 'Password' : 'Passphrase'}</span>
     {#if value}<span class="strength-label" class:weak={strength === 'Weak'} class:fair={strength === 'Fair'}>{strength}</span>{/if}
   </div>
+  <span class="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</span>
   <div class="output-value">
     <code class:placeholder={!value}>{value || `Your ${kind} will appear here`}</code>
     {#if value}

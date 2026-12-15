@@ -145,3 +145,14 @@ it('keeps copy, navigation and editing disabled while busy', () => {
   for (const button of screen.getAllByRole('menuitem')) expect(button.hasAttribute('disabled')).toBe(true)
   expect(screen.getByRole('menuitemcheckbox').hasAttribute('disabled')).toBe(true)
 })
+
+it('focuses a busy menu so Escape can close it without activating an action', async () => {
+  const trigger = document.body.appendChild(document.createElement('button'))
+  trigger.focus()
+  const { onClose, onMove } = renderMenu({ working: true })
+  const menu = screen.getByRole('menu')
+  await waitFor(() => expect(document.activeElement === menu).toBe(true))
+  await fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  expect(onClose).toHaveBeenCalledOnce()
+  expect(onMove).not.toHaveBeenCalled()
+})
