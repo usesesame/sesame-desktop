@@ -953,8 +953,9 @@ fn a_retried_first_write_shows_live_repeats_without_losing_its_late_flag() {
         Appended::Deferred
     );
     fs::remove_dir(fixture.file()).expect("unblocked");
+    state.entries(&fixture.session).expect("retried");
     let before = state.mark();
-    state.append(&fixture.session, copy);
+    assert_eq!(state.append(&fixture.session, copy), Appended::Counted);
     assert_ne!(before, state.mark());
     let entries = state.entries(&fixture.session).expect("live");
     let late = entries
