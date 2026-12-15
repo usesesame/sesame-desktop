@@ -129,7 +129,7 @@ fn wait_for_decision(
             emit_approval_cancelled(app, kind, approval_id, "expired");
             return Err("approvalUnavailable");
         }
-        if vault.session_epoch() != epoch {
+        if !crate::browser_pairing::decision_session_is_current(vault, epoch, request_id, kind) {
             fill_state.revoke(approval_id);
             record(
                 vault,

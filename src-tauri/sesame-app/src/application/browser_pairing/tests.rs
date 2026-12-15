@@ -421,6 +421,25 @@ fn an_approved_write_returns_its_sealed_answer_only_to_the_live_session() {
                         None,
                     )
                     .unwrap();
+                    use crate::application::browser_fill::ApprovalKind;
+                    assert!(decision_session_is_current(
+                        &vault.state,
+                        epoch,
+                        &request.request_id,
+                        ApprovalKind::Save
+                    ));
+                    assert!(!decision_session_is_current(
+                        &vault.state,
+                        epoch,
+                        "other",
+                        ApprovalKind::Save
+                    ));
+                    assert!(!decision_session_is_current(
+                        &vault.state,
+                        epoch,
+                        &request.request_id,
+                        ApprovalKind::Fill
+                    ));
                     browser_replies::complete_save_in_state(
                         &request,
                         offer.receiver.recv().unwrap(),
@@ -558,6 +577,15 @@ fn unrelated_edits_valid_oversized_messages_and_stale_enrollments_are_refused() 
     let old = state.manage(&vault.state, "start").unwrap();
     let (_, _, pair) = prepare(&state, &vault);
     state.manage(&vault.state, &old).unwrap();
+    assert!(state
+        .0
+        .lock()
+        .unwrap()
+        .enrollment
+        .as_ref()
+        .unwrap()
+        .offer
+        .is_some());
     vault.state.advance_session_epoch();
     assert_eq!(run(&state, &vault, &pair).result, "refused");
     for action in ["cancel", "start", "edit"] {

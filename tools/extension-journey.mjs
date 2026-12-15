@@ -126,6 +126,20 @@ export async function openJourney({ extensionDirectory, scratch, hostManifest, e
   })
   const extensionId = new URL(worker.url()).host
 
+  async function pair(accept) {
+    const options = await context.newPage()
+    try {
+      await options.goto(`chrome-extension://${extensionId}/options.html`)
+      await options.getByRole('button', { name: 'Pair with desktop' }).click()
+      await options.getByText(/^[0-9A-F]{4} [0-9A-F]{4} [0-9A-F]{4}$/).waitFor({ timeout: 10000 })
+      await accept()
+      await options.getByRole('button', { name: 'Codes match' }).click({ timeout: 10000 })
+      await options.getByText('This profile is paired.').waitFor({ timeout: 10000 })
+    } finally {
+      await options.close()
+    }
+  }
+
   async function connect() {
     const popup = await context.newPage()
     try {
@@ -179,7 +193,7 @@ export async function openJourney({ extensionDirectory, scratch, hostManifest, e
     await attempt.page.screenshot({ path }).catch(() => undefined)
   }
 
-  return { context, connect, attemptFill, release, capture, close: () => context.close() }
+  return { context, pair, connect, attemptFill, release, capture, close: () => context.close() }
 }
 
 export function judgeApprovedFill(attempt) {
@@ -207,14 +221,10 @@ export function judgeLockedFill(attempt, promptsBefore, approver, origin, waitin
     return { ok: false, error: `A field was filled on ${origin} while locked.` }
   }
   if (promptCount(approver, origin) > promptsBefore) return { ok: false, error: `The desktop asked for approval for ${origin} while locked.` }
-  const expectedHost = new URL(origin).hostname
-  if (waitingHostname !== expectedHost) {
-    return { ok: false, error: `The desktop did not record an unlock wait for ${expectedHost}: ${String(waitingHostname)}` }
+  if (waitingHostname !== null || attempt.offered || !/unlock sesame or pair this browser/i.test(attempt.feedback)) {
+    return { ok: false, error: 'The locked vault must refuse the pairing challenge before offering a login or starting an unlock wait.' }
   }
-  if (!/waiting for (approval|sesame to unlock)|locked/i.test(attempt.feedback)) {
-    return { ok: false, error: `The popup did not wait for unlock or report a locked vault: ${attempt.feedback.slice(0, 200)}` }
-  }
-  return { ok: true, value: { waitingHostname, feedback: attempt.feedback.slice(0, 160) } }
+  return { ok: true }
 }
 
 export function stationOriginPolicy(origins) {

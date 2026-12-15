@@ -142,6 +142,27 @@ fn parse(data: &[u8]) -> Option<Body> {
 pub fn is_frame(data: &[u8]) -> bool {
     parse(data).is_some()
 }
+pub fn decision_session_is_current(
+    vault: &VaultState,
+    epoch: u64,
+    request_id: &str,
+    kind: crate::application::browser_fill::ApprovalKind,
+) -> bool {
+    if vault.session_epoch() == epoch {
+        return true;
+    }
+    if kind != crate::application::browser_fill::ApprovalKind::Save {
+        return false;
+    }
+    vault.session.lock().is_ok_and(|session| {
+        let current = vault.session_epoch();
+        epoch.checked_add(1) == Some(current)
+            && session
+                .as_ref()
+                .is_some_and(|session| session.browser_write_at(current, request_id))
+    })
+}
+
 pub fn public(request: &BrowserRequest) -> bool {
     matches!(request.message_type.as_str(), "activate" | "capabilities")
 }
