@@ -615,6 +615,14 @@ describe('secrets other than the password', () => {
     expect(controller.state.value().breachCheckResult).toEqual({ breached: false, count: 0 })
   })
 
+  it('keeps an invalid website available for repair in the editor', () => {
+    const { controller, stores } = harness()
+    const editorAddresses = { url: 'https://[', urls: ['https://bad host'] }
+    stores.vault.patch({ loginCard: { ...card('login-a'), url: '', urls: [], editorAddresses } })
+    controller.openEditor()
+    expect(controller.state.value().loginDraft).toMatchObject(editorAddresses)
+  })
+
   it('opens the editor without backup codes and keeps the saved ones unless told otherwise', async () => {
     const { controller, stores } = harness()
     stores.vault.patch({ loginCard: { ...card('login-a'), backupCodeCount: 2 } })

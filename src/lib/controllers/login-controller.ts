@@ -414,7 +414,7 @@ export function createLoginController({ stores, feedback, modal, presence, refre
     if (!opened) return
     state.patch({
       loginDraft: {
-        id: card.id, title: card.title, url: card.url, urls: card.urls?.slice(1) ?? [], tags: card.tags ?? [], username: card.username, email: card.email, password: '',
+        id: card.id, title: card.title, url: card.editorAddresses?.url ?? card.url, urls: card.editorAddresses?.urls ?? card.urls?.slice(1) ?? [], tags: card.tags ?? [], username: card.username, email: card.email, password: '',
         folder: card.folder, folderId: card.folderId, totp: undefined, backupCodes: [], keepBackupCodes: (card.backupCodeCount ?? 0) > 0,
         recoveryEmail: card.recoveryEmail || '', recoveryPhone: card.recoveryPhone || '',
         recoveryNotApplicable: card.recoveryNotApplicable, notes: card.notes || '', matchRule: card.matchRule,
@@ -659,7 +659,7 @@ export function createLoginController({ stores, feedback, modal, presence, refre
       feedback.clearError()
       try {
         const result = await saveLogin({
-          id: card.id, title: card.title, url: card.url, urls: card.urls?.slice(1) ?? [], tags: card.tags ?? [], username: card.username, email: card.email, password: '',
+          id: card.id, title: card.title, url: card.editorAddresses?.url ?? card.url, urls: card.editorAddresses?.urls ?? card.urls?.slice(1) ?? [], tags: card.tags ?? [], username: card.username, email: card.email, password: '',
           folder: card.folder, folderId: card.folderId, totp: undefined, backupCodes: [], keepBackupCodes: false, recoveryEmail: '', recoveryPhone: '',
           recoveryNotApplicable: true, notes: card.notes || '', matchRule: card.matchRule,
         })

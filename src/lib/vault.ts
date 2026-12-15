@@ -834,15 +834,22 @@ export async function lockVault(): Promise<void> {
 
 function safeWebUrl(value: string): string {
   try {
-    const protocol = new URL(value).protocol
+    const { protocol, username, password } = new URL(value)
+    if (username || password) return ''
     return protocol === 'http:' || protocol === 'https:' ? value : ''
   } catch {
     return ''
   }
 }
 
-function normaliseLoginCard(card: LoginCard): LoginCard {
-  return { ...card, url: safeWebUrl(card.url), urls: (card.urls ?? []).filter((url) => safeWebUrl(url) !== '') }
+export function normaliseLoginCard(card: LoginCard): LoginCard {
+  const url = safeWebUrl(card.url)
+  const additional = (card.urls ?? []).slice(1)
+  return {
+    ...card, url,
+    urls: [url, ...additional.filter(value => safeWebUrl(value) !== '')],
+    editorAddresses: { url: card.url, urls: additional },
+  }
 }
 
 export async function getLoginCard(id: string): Promise<LoginCard> {

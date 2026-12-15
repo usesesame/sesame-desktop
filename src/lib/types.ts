@@ -51,7 +51,7 @@ export type { DeleteCustomRecordResult } from './generated/DeleteCustomRecordRes
 export type { VaultSetup } from './generated/VaultSetup'
 export type { ChangeMasterPasswordResult } from './generated/ChangeMasterPasswordResult'
 export type { RemoveUnlockPinResult } from './generated/RemoveUnlockPinResult'
-export type { LoginCard } from './generated/LoginCard'
+export type LoginCard = import('./generated/LoginCard').LoginCard & { editorAddresses?: { url: string, urls: string[] } }
 export type { LoginInput } from './generated/LoginInput'
 export type { MatchRule } from './generated/MatchRule'
 export type { LoginSummary } from './generated/LoginSummary'

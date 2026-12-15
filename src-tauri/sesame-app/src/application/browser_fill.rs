@@ -42,10 +42,10 @@ impl NormalizedOrigin {
     }
 
     pub fn from_saved_url(value: &str) -> Option<Self> {
-        let url = Url::parse(value.trim()).ok()?;
-        if !url.username().is_empty() || url.password().is_some() {
+        if !value.contains("://") {
             return None;
         }
+        let url = sesame_core::util::saved_web_url(value)?;
         Self::from_url(&url)
     }
 

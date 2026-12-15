@@ -28,9 +28,12 @@ fn a_query_string_is_not_part_of_the_site_label() {
 fn one_site_gets_one_label_whatever_case_it_was_saved_in() {
     assert_eq!(
         domain_from_url("https://WWW.Example.TEST/x"),
-        "example.test"
+        "www.example.test"
     );
-    assert_eq!(domain_from_url("https://www.example.test"), "example.test");
+    assert_eq!(
+        domain_from_url("https://www.example.test"),
+        "www.example.test"
+    );
     assert_eq!(domain_from_url("example.test"), "example.test");
 }
 

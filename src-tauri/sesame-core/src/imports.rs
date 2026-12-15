@@ -112,12 +112,7 @@ pub fn validate_import_entries(entries: &mut [VaultEntry]) -> ImportIssues {
 }
 
 fn usable_web_url(value: &str) -> bool {
-    url::Url::parse(value)
-        .map(|parsed| {
-            matches!(parsed.scheme(), "http" | "https")
-                && parsed.host_str().is_some_and(|host| !host.is_empty())
-        })
-        .unwrap_or(false)
+    crate::util::saved_web_url(value).is_some()
 }
 
 #[derive(Default)]
