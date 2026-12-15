@@ -1,0 +1,66 @@
+{
+  "contractSchemaVersion": 1,
+  "name": "Sesame browser native messaging protocol",
+  "tag": "browser-protocol-v10",
+  "compatibility": {
+    "minimumHostProtocolVersion": 10,
+    "currentHostProtocolVersion": 10,
+    "minimumExtensionProtocolVersion": 10,
+    "currentExtensionProtocolVersion": 10
+  },
+  "protocolVersion": 10,
+  "transport": "Length-prefixed native messaging JSON, with a 24576 byte frame limit and a 16384 byte inner limit.",
+  "publicOperations": [
+    "capabilities",
+    "activate"
+  ],
+  "inner": "The existing operation-specific v1 through v9 messages are carried inside the encrypted payload. Vault operations require v10 and an unlocked desktop.",
+  "request": {
+    "version": 10,
+    "body": {
+      "offer": [
+        "commit"
+      ],
+      "pair": [
+        "id",
+        "exchange",
+        "signature"
+      ],
+      "challenge": [
+        "id",
+        "client"
+      ],
+      "sealed": [
+        "id",
+        "client",
+        "nonce",
+        "ciphertext",
+        "signature"
+      ]
+    }
+  },
+  "response": {
+    "version": 10,
+    "result": [
+      "offer",
+      "paired",
+      "challenge",
+      "sealed",
+      "offline",
+      "refused"
+    ],
+    "value": "Base64url without padding or the empty string for offline and refused."
+  },
+  "encoding": "Use UTF-8 for text and unpadded base64url for binary fields. Keys, digests and nonces are 32 bytes. Ed25519 signatures are 64 bytes. All objects have exactly the indicated fields. Each request body includes its type.",
+  "kdf": "K(secret, info) is HKDF-SHA256 with salt sesame-browser-v10 and output length 32 bytes.",
+  "pairing": [
+    "Start a two-minute, single-use enrollment in desktop settings. Commit to the browser Ed25519 public id and ephemeral X25519 public exchange with SHA256 of sesame-browser-v10/commit/{id}/{exchange}.",
+    "The offer response carries a fresh desktop X25519 public key. The browser signs sesame-browser-v10/pair/{commit}/{desktop} and reveals id and exchange. Both use K(X25519 shared bytes, signed text) as their pairing secret.",
+    "Compare the first six bytes of K(secret, compare) in uppercase hexadecimal. Confirm on desktop before persisting and returning K(secret, paired). Require matching confirmation in the extension before saving the profile."
+  ],
+  "messages": [
+    "Generate a fresh client value. The desktop generates a fresh single-use nonce for 20 seconds. The context is sesame-browser-v10/{id}/{client}/{nonce}. The challenge response contains the nonce followed by K(secret, challenge/{context}).",
+    "Verify the challenge before sending ciphertext. Derive separate one-use AES-256-GCM keys with K(secret, request/{context}) and K(secret, reply/{context}). Use the context as associated data, a twelve-byte zero IV per unique key and a trailing 16-byte tag.",
+    "Sign {context}/{ciphertext} with the profile Ed25519 key. Verify the signature and consume the challenge before dispatch. Seal the reply only for the same unlocked session and pairing."
+  ]
+}
