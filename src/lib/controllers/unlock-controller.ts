@@ -227,10 +227,11 @@ export function createUnlockController(options: UnlockControllerOptions) {
         if (current.recoveryUnlockOpen) {
           try {
             snapshot = await unlockVault({ masterPassword: current.masterPassword })
-          } catch {
+          } catch (passwordError) {
             try {
               snapshot = await unlockWithRecovery(current.masterPassword.trim().toUpperCase())
             } catch {
+              if (passwordError instanceof Error && passwordError.message.startsWith('Too many attempts.')) throw passwordError
               feedback.setErrorMessage('That master password or recovery kit is not correct.')
               return
             }

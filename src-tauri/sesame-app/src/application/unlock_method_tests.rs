@@ -104,7 +104,7 @@ fn password(master_password: &str) -> MasterPasswordRequest {
     }
 }
 
-const COOLDOWN: &str = "Too many attempts. Wait a moment and try again.";
+const COOLDOWN: &str = "Too many attempts. Try again in 5 seconds.";
 
 #[test]
 fn setting_a_pin_without_the_master_password_is_refused_and_writes_nothing() {
@@ -402,7 +402,7 @@ fn wrong_recovery_kits_count_toward_the_cooldown() {
     }
     assert_eq!(
         remove_unlock_pin_in_state(&vault.state, &presence, &effects, right_removal(&vault)),
-        Err("Too many attempts. Wait a moment and try again.".to_string())
+        Err("Too many attempts. Try again in 5 seconds.".to_string())
     );
     assert!(session_has_pin(&vault));
 }
@@ -605,7 +605,7 @@ fn wrong_master_passwords_count_toward_the_cooldown() {
     }
     assert_eq!(
         remove_unlock_pin_in_state(&vault.state, &presence, &effects, right_removal(&vault)),
-        Err("Too many attempts. Wait a moment and try again.".to_string())
+        Err("Too many attempts. Try again in 5 seconds.".to_string())
     );
     assert!(session_has_pin(&vault));
 }
@@ -639,7 +639,7 @@ fn guesses_made_at_the_same_time_still_meet_the_cooldown() {
         .iter()
         .filter(|result| {
             result.as_ref().err().map(String::as_str)
-                == Some("Too many attempts. Wait a moment and try again.")
+                == Some("Too many attempts. Try again in 5 seconds.")
         })
         .count();
     assert_eq!(refused_by_cooldown, 2, "{results:?}");

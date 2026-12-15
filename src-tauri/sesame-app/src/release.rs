@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 
 use crate::vault::crypto::unwrap_with_password;
 use crate::vault::key_proof::SecretProof;
-use crate::vault::{bytes_match, UnlockedVault, VaultResult, VaultState, WRAP_AAD};
+#[cfg(any(test, feature = "test-support"))]
+use crate::vault::UnlockedVault;
+use crate::vault::{bytes_match, VaultResult, VaultState, WRAP_AAD};
 
 pub const PRESENCE_TTL: Duration = Duration::from_secs(120);
 pub const PRESENCE_REQUIRED: &str = "presenceRequired";
@@ -16,16 +18,12 @@ pub const SECRET_BURST_LONG_LIMIT: usize = 40;
 pub const VAULT_CHANGED_DURING_CHECK: &str =
     "The vault locked or changed while Sesame checked the master password. Try again.";
 const WRONG_PASSWORD: &str = "That master password does not open this vault.";
-const MAX_ATTEMPTS_BEFORE_COOLDOWN: u32 = 3;
-const COOLDOWN_BASE: Duration = Duration::from_secs(5);
-const COOLDOWN_MAX: Duration = Duration::from_secs(300);
+#[cfg(test)]
+use sesame_core::password_attempts::MAX_ATTEMPTS_BEFORE_COOLDOWN;
 
 #[derive(Default)]
 pub struct ReleasePresence {
-    checking: Mutex<()>,
     grant: Mutex<Option<Grant>>,
-    failures: Mutex<u32>,
-    cooldown_until: Mutex<Option<Instant>>,
     strict_secret_presence: AtomicBool,
     burst: Mutex<BurstGuard>,
 }
@@ -175,24 +173,11 @@ impl ReleasePresence {
         }
     }
 
-    pub fn ready_for_password(&self) -> VaultResult<()> {
-        self.await_cooldown()
-    }
-
-    pub fn begin_secret_check(&self) -> VaultResult<std::sync::MutexGuard<'_, ()>> {
-        let checking = self.checking.lock().map_err(|_| LOCK_ERROR.to_string())?;
-        self.await_cooldown()?;
-        Ok(checking)
-    }
-
-    pub fn count_wrong_secret(&self) -> VaultResult<()> {
-        self.record_failure()
-    }
-
-    pub fn count_right_secret(&self) -> VaultResult<()> {
-        let mut failures = self.failures.lock().map_err(|_| LOCK_ERROR.to_string())?;
-        *failures = 0;
-        Ok(())
+    pub fn begin_secret_check<'a>(
+        &self,
+        state: &'a VaultState,
+    ) -> VaultResult<std::sync::MutexGuard<'a, sesame_core::password_attempts::Attempts>> {
+        state.password_attempts.begin()
     }
 
     pub fn grant_with_proof(
@@ -201,12 +186,12 @@ impl ReleasePresence {
         proof: &SecretProof,
         locked: &str,
     ) -> VaultResult<()> {
-        let _checking = self.begin_secret_check()?;
+        let mut checking = self.begin_secret_check(state)?;
         let session = state.session.lock().map_err(|_| LOCK_ERROR.to_string())?;
         let session = session.as_ref().ok_or(locked)?;
         let epoch = state.session_epoch();
         if !proof.opens(session)? {
-            self.record_failure()?;
+            checking.failed();
             return Err(WRONG_PASSWORD.into());
         }
         let mut grant = self.grant.lock().map_err(|_| LOCK_ERROR.to_string())?;
@@ -216,39 +201,28 @@ impl ReleasePresence {
             expires_at: now + PRESENCE_TTL,
             password_checked_at: Some(now),
         });
-        let mut failures = self.failures.lock().map_err(|_| LOCK_ERROR.to_string())?;
-        *failures = 0;
-        drop(failures);
+        checking.succeeded();
         drop(grant);
         self.clear_burst();
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn grant_with_password(
         &self,
         session: &UnlockedVault,
         epoch: u64,
         secret: &str,
     ) -> VaultResult<()> {
-        let _checking = self.begin_secret_check()?;
-        let verified = verify_master_password(session, secret);
-        if verified.is_ok() {
-            let mut grant = self.grant.lock().map_err(|_| LOCK_ERROR.to_string())?;
-            let now = Instant::now();
-            *grant = Some(Grant {
-                epoch,
-                expires_at: now + PRESENCE_TTL,
-                password_checked_at: Some(now),
-            });
-            let mut failures = self.failures.lock().map_err(|_| LOCK_ERROR.to_string())?;
-            *failures = 0;
-            drop(failures);
-            drop(grant);
-            self.clear_burst();
-        } else {
-            self.record_failure()?;
-        }
-        verified
+        verify_master_password(session, secret)?;
+        let now = Instant::now();
+        *self.grant.lock().map_err(|_| LOCK_ERROR.to_string())? = Some(Grant {
+            epoch,
+            expires_at: now + PRESENCE_TTL,
+            password_checked_at: Some(now),
+        });
+        self.clear_burst();
+        Ok(())
     }
 
     pub fn grant_with_password_in(&self, state: &VaultState, secret: &str) -> VaultResult<()> {
@@ -271,8 +245,7 @@ impl ReleasePresence {
         during_check: impl FnOnce(),
         commit: impl FnOnce() -> VaultResult<T>,
     ) -> VaultResult<T> {
-        let _checking = self.checking.lock().map_err(|_| LOCK_ERROR.to_string())?;
-        self.await_cooldown()?;
+        let mut checking = self.begin_secret_check(state)?;
         let (epoch, kdf, key_wrap) = {
             let session = state.session.lock().map_err(|_| LOCK_ERROR.to_string())?;
             let session = session.as_ref().ok_or("Unlock your vault first.")?;
@@ -300,12 +273,10 @@ impl ReleasePresence {
         };
         drop(candidate);
         if !matched {
-            self.record_failure()?;
+            checking.failed();
             return Err(WRONG_PASSWORD.into());
         }
-        let mut failures = self.failures.lock().map_err(|_| LOCK_ERROR.to_string())?;
-        *failures = 0;
-        drop(failures);
+        checking.succeeded();
         commit()
     }
 
@@ -338,9 +309,6 @@ impl ReleasePresence {
                 password_checked_at: None,
             });
         }
-        if let Ok(mut failures) = self.failures.lock() {
-            *failures = 0;
-        }
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -367,36 +335,9 @@ impl ReleasePresence {
             burst.clear();
         }
     }
-
-    fn await_cooldown(&self) -> VaultResult<()> {
-        let until = *self
-            .cooldown_until
-            .lock()
-            .map_err(|_| LOCK_ERROR.to_string())?;
-        match until {
-            Some(until) if until > Instant::now() => {
-                Err("Too many attempts. Wait a moment and try again.".into())
-            }
-            _ => Ok(()),
-        }
-    }
-
-    fn record_failure(&self) -> VaultResult<()> {
-        let mut failures = self.failures.lock().map_err(|_| LOCK_ERROR.to_string())?;
-        *failures = failures.saturating_add(1);
-        if *failures >= MAX_ATTEMPTS_BEFORE_COOLDOWN {
-            let over = (*failures - MAX_ATTEMPTS_BEFORE_COOLDOWN).min(6);
-            let cooldown = COOLDOWN_BASE * (1_u32 << over);
-            let mut until = self
-                .cooldown_until
-                .lock()
-                .map_err(|_| LOCK_ERROR.to_string())?;
-            *until = Some(Instant::now() + cooldown.min(COOLDOWN_MAX));
-        }
-        Ok(())
-    }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn verify_master_password(session: &UnlockedVault, secret: &str) -> VaultResult<()> {
     let candidate = unwrap_with_password(secret, &session.kdf, &session.key_wrap, WRAP_AAD)?
         .ok_or("That master password does not open this vault.")?;
@@ -533,7 +474,7 @@ mod tests {
         let presence = ReleasePresence::default();
         let mut overlapped = false;
         let _ = presence.grant_checked(&vault.state, "fictional wrong password", || {
-            overlapped = presence.checking.try_lock().is_ok();
+            overlapped = !vault.state.password_attempts.check_in_progress();
         });
         assert!(!overlapped);
         for _ in 1..MAX_ATTEMPTS_BEFORE_COOLDOWN {
@@ -541,7 +482,7 @@ mod tests {
         }
         assert_eq!(
             presence.grant_with_password_in(&vault.state, "fictional master password"),
-            Err("Too many attempts. Wait a moment and try again.".to_string())
+            Err("Too many attempts. Try again in 5 seconds.".to_string())
         );
         assert_eq!(
             presence.require(vault.state.session_epoch()),
@@ -560,16 +501,14 @@ mod tests {
     }
 
     #[test]
-    fn an_unlock_grant_replaces_an_expired_one_and_clears_failures() {
+    fn an_unlock_grant_replaces_an_expired_one() {
         let presence = ReleasePresence::default();
         presence.grant_until(7, Instant::now() - Duration::from_secs(1));
-        *presence.failures.lock().expect("failures lock") = 2;
         assert_eq!(presence.require(7), Err(PRESENCE_REQUIRED.to_string()));
 
         presence.grant_after_unlock(7);
 
         assert!(presence.require(7).is_ok());
-        assert_eq!(*presence.failures.lock().expect("failures lock"), 0);
     }
 
     #[test]
@@ -586,32 +525,35 @@ mod tests {
     #[test]
     fn a_wrong_password_grants_nothing_and_earns_a_cooldown() {
         let presence = ReleasePresence::default();
-        let vault = session();
+        let vault = vault();
         for _ in 0..MAX_ATTEMPTS_BEFORE_COOLDOWN {
             assert!(presence
-                .grant_with_password(&vault, 7, "fictional wrong password")
+                .grant_with_password_in(&vault.state, "fictional wrong password")
                 .is_err());
         }
         assert_eq!(
-            presence.grant_with_password(&vault, 7, "fictional master password"),
-            Err("Too many attempts. Wait a moment and try again.".to_string())
+            presence.grant_with_password_in(&vault.state, "fictional master password"),
+            Err("Too many attempts. Try again in 5 seconds.".to_string())
         );
-        assert_eq!(presence.require(7), Err(PRESENCE_REQUIRED.to_string()));
+        assert_eq!(
+            presence.require(vault.state.session_epoch()),
+            Err(PRESENCE_REQUIRED.to_string())
+        );
     }
 
     #[test]
     fn a_correct_password_after_failures_resets_the_cooldown() {
         let presence = ReleasePresence::default();
-        let vault = session();
+        let vault = vault();
         for _ in 0..MAX_ATTEMPTS_BEFORE_COOLDOWN - 1 {
             assert!(presence
-                .grant_with_password(&vault, 7, "fictional wrong password")
+                .grant_with_password_in(&vault.state, "fictional wrong password")
                 .is_err());
         }
         assert!(presence
-            .grant_with_password(&vault, 7, "fictional master password")
+            .grant_with_password_in(&vault.state, "fictional master password")
             .is_ok());
-        assert!(presence.require(7).is_ok());
+        assert!(presence.require(vault.state.session_epoch()).is_ok());
     }
 
     #[test]

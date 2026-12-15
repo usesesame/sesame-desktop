@@ -302,17 +302,22 @@ pub fn delete_local_vault_in_state(
     effects: &dyn DesktopEffects,
     master_password: String,
 ) -> VaultResult<()> {
+    let generation = state.lock_generation();
     let vault = effects.vault_path()?;
     // Re-authenticate against the vault file rather than the open session, so an
     // unattended unlocked window cannot destroy the vault and its backups, and so
     // a locked window cannot either.
+    use sesame_core::loader::{Credential, LoadFailure, VaultLoader};
     let master_password = Zeroizing::new(master_password);
-    let file = sesame_core::loader::VaultLoader::read(&vault)?;
-    let mut key =
-        sesame_core::api::unwrap_key_with_password(&file, &master_password).map_err(|_| {
-            "That master password is not correct. The vault was not removed.".to_string()
-        })?;
-    key.zeroize();
+    state.pause_for_test("deleteWaitingForPassword");
+    let mut attempts = state.password_attempts.begin()?;
+    if generation != state.lock_generation() {
+        return Err(VAULT_CHANGED_DURING_CHECK.into());
+    }
+    let file = VaultLoader::read(&vault)?;
+    let checked =
+        VaultLoader::unwrap_key(&file, Credential::MasterPassword(&master_password)).map(drop);
+    drop(master_password);
     let parent = vault
         .parent()
         .ok_or("Sesame could not find the vault folder.")?;
@@ -320,13 +325,25 @@ pub fn delete_local_vault_in_state(
     state.pause_for_test("deleteAuthenticated");
     // Guard held through staging so a racing save can never recreate the vault.
     let session = state.begin_destructive_lifecycle_change(|_| {
-        let current = sesame_core::loader::VaultLoader::read(&vault)?;
-        if crate::application::lifecycle::same_key_settings(&file, &current) {
-            Ok(())
-        } else {
-            Err(VAULT_CHANGED_DURING_CHECK.into())
+        let current = VaultLoader::read(&vault)?;
+        if generation != state.lock_generation()
+            || !crate::application::lifecycle::same_key_settings(&file, &current)
+        {
+            return Err(VAULT_CHANGED_DURING_CHECK.into());
+        }
+        match checked {
+            Ok(()) => {
+                attempts.succeeded();
+                Ok(())
+            }
+            Err(LoadFailure::WrongPassword) => {
+                attempts.failed();
+                Err("That master password is not correct. The vault was not removed.".into())
+            }
+            Err(error) => Err(error.into()),
         }
     })?;
+    drop(attempts);
     state.cache_pin_unlock(false);
     state.cache_hello_unlock(false);
     let staged = stage_managed_vault_files(&vault, parent);
