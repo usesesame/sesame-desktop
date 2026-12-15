@@ -3,6 +3,7 @@ use sesame_app::application::browser_fill::{login_match, NormalizedOrigin, Origi
 use sesame_app::application::file_choices::{FilePurpose, FileSelectionState};
 use sesame_app::application::imports::{commit_import_in_state, preview_import_in_state};
 use sesame_app::application::logins::{duplicate_groups_in_state, merge_duplicate_logins_in_state};
+use sesame_app::test_support::login_input;
 use sesame_app::test_support::{grant, granted_presence, TestVault};
 use sesame_app::vault::{MergeChoices, MergeDuplicateLoginsRequest};
 
@@ -79,7 +80,6 @@ fn an_imported_address_cannot_receive_another_sites_password() {
 #[test]
 fn the_editor_canonicalizes_every_address_and_can_repair_a_legacy_address() {
     use sesame_app::application::logins::save_login_in_state;
-    use sesame_app::test_support::login_input;
     let vault = TestVault::with_login("example", "https://[");
     let presence = granted_presence(&vault);
     let mut input = login_input(Some("example"), HOSTILE_URL, "");
@@ -144,4 +144,87 @@ fn a_merge_never_moves_a_password_between_origins() {
     let merged = merged_duplicate_payload(&payload, "b", &["a".into()], &MergeChoices::default())
         .expect("same origin");
     assert_eq!(merged.entries[0].password, "fictional");
+}
+
+#[test]
+fn legacy_invalid_addresses_are_for_repair_only_and_valid_extras_survive() {
+    use sesame_core::{
+        imports::{entry_from_input, validate_import_entries},
+        snapshot::login_card_for,
+        types::VaultEntry,
+    };
+    for bad in ["https://ba\tnk.example", "https://user@site.test"] {
+        let mut entry = VaultEntry::default();
+        entry.url = bad.into();
+        entry.urls = vec![bad.into(), "https://other.test".into()];
+        let card = login_card_for(&[], &entry);
+        assert!(card.url.is_empty());
+        assert_eq!(card.site, "No website saved");
+        assert_eq!(card.editor_addresses.as_ref().expect("repair")[0], bad);
+        assert_eq!(
+            validate_import_entries(std::slice::from_mut(&mut entry)).invalid_urls,
+            1
+        );
+        assert_eq!(entry.urls, ["https://other.test"]);
+        assert!(entry.url.is_empty());
+    }
+    for primary in ["", "https://site.test"] {
+        for repeated in [false, true] {
+            let mut entry = VaultEntry::default();
+            entry.url = primary.into();
+            if repeated {
+                entry.urls.push(primary.into());
+            }
+            entry.urls.push("https://other.test".into());
+            let card = login_card_for(&[], &entry);
+            let mut editor = login_input(None, &card.url, "");
+            editor.urls = card.urls[1..].to_vec();
+            assert!(entry_from_input(editor)
+                .expect("round trip")
+                .urls
+                .contains(&"https://other.test".into()));
+        }
+    }
+}
+
+#[test]
+fn canonical_limits_apply_to_both_primary_and_extra_addresses() {
+    use sesame_core::imports::entry_from_input;
+    for count in [300, 350] {
+        let address = format!("https://example.test/{}", "é".repeat(count));
+        for primary in [false, true] {
+            let mut input = login_input(None, if primary { &address } else { "" }, "");
+            if !primary {
+                input.urls.push(address.clone());
+            }
+            let result = entry_from_input(input);
+            if count == 350 {
+                assert!(result.is_err());
+                continue;
+            }
+            let stored = result.expect("within limit");
+            let mut edited = login_input(None, &stored.url, "");
+            edited.urls = stored.urls.clone();
+            assert!(entry_from_input(edited).is_ok());
+        }
+    }
+}
+
+#[test]
+fn an_invalid_extra_is_not_a_missing_origin() {
+    use sesame_core::{
+        storage::merged_duplicate_payload,
+        types::{VaultEntry, VaultPayload},
+    };
+    let mut payload = VaultPayload::default();
+    for id in ["a", "b"] {
+        let mut item = VaultEntry::default();
+        item.id = id.into();
+        item.username = "example".into();
+        payload.entries.push(item);
+    }
+    payload.entries[0].urls.push("https://[".into());
+    assert!(
+        merged_duplicate_payload(&payload, "a", &["b".into()], &MergeChoices::default()).is_err()
+    );
 }

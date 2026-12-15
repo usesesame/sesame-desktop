@@ -218,17 +218,21 @@ pub fn login_card_for(folders: &[Folder], entry: &VaultEntry) -> LoginCard {
         });
     let (custom_fields, secret_fields) =
         crate::secret_fields::redacted_custom_fields(&entry.custom_fields);
+    let mut addresses = vec![entry.url.clone()];
+    addresses.extend(entry.urls.iter().filter(|url| *url != &entry.url).cloned());
+    let active =
+        |value: &str| crate::util::saved_web_url(value).map(|_| crate::util::normalise_url(value));
+    let url = active(&entry.url).unwrap_or_default();
+    let mut urls = vec![url.clone()];
+    urls.extend(addresses.iter().skip(1).filter_map(|value| active(value)));
     LoginCard {
         id: entry.id.clone(),
         title: entry.title.clone(),
         site: domain_from_url(&entry.url),
         initials: initials_for(&entry.title),
-        url: crate::util::normalise_url(&entry.url),
-        urls: entry
-            .urls
-            .iter()
-            .map(|value| crate::util::normalise_url(value))
-            .collect(),
+        editor_addresses: (addresses != urls).then_some(addresses),
+        url,
+        urls,
         tags: entry.tags.clone(),
         username: entry.username.clone(),
         email: entry.email.clone(),
@@ -673,7 +677,9 @@ pub fn duplicate_key(entry: &VaultEntry) -> String {
     }
     format!(
         "{}:{}",
-        domain_from_url(&entry.url).to_lowercase(),
+        crate::util::saved_web_url(&entry.url)
+            .map(|url| url.origin().ascii_serialization())
+            .unwrap_or_default(),
         entry.username.trim().to_lowercase()
     )
 }

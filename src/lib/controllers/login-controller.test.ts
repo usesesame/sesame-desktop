@@ -618,7 +618,7 @@ describe('secrets other than the password', () => {
   it('keeps an invalid website available for repair in the editor', () => {
     const { controller, stores } = harness()
     const editorAddresses = { url: 'https://[', urls: ['https://bad host'] }
-    stores.vault.patch({ loginCard: { ...card('login-a'), url: '', urls: [], editorAddresses } })
+    stores.vault.patch({ loginCard: { ...card('login-a'), url: '', urls: [], editorAddresses: [editorAddresses.url, ...editorAddresses.urls] } })
     controller.openEditor()
     expect(controller.state.value().loginDraft).toMatchObject(editorAddresses)
   })

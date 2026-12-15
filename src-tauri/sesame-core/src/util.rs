@@ -116,7 +116,7 @@ pub fn normalise_url(value: &str) -> String {
 }
 
 pub fn domain_from_url(value: &str) -> String {
-    parse_address(value)
+    saved_web_url(value)
         .map(|url| url[url::Position::BeforeHost..url::Position::AfterPort].to_owned())
         .unwrap_or_else(|| "No website saved".into())
 }

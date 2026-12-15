@@ -1034,7 +1034,7 @@ pub fn merged_duplicate_payload(
                 .urls
                 .iter()
                 .chain(&entry.urls)
-                .any(|url| origin(url) != kept_origin)
+                .any(|url| origin(url).is_none_or(|value| Some(&value) != kept_origin.as_ref()))
         {
             return Err("Only logins for the same website and username can be merged.".into());
         }

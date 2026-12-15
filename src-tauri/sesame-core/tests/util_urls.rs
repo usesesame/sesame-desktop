@@ -4,11 +4,11 @@ use sesame_core::util::{domain_from_url, normalise_url};
 fn a_password_embedded_in_a_url_is_never_shown_as_the_site() {
     assert_eq!(
         domain_from_url("https://user:hunter2@example.test/login"),
-        "example.test"
+        "No website saved"
     );
     assert_eq!(
         domain_from_url("https://token@example.test"),
-        "example.test"
+        "No website saved"
     );
 }
 

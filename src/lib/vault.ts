@@ -834,6 +834,7 @@ export async function lockVault(): Promise<void> {
 
 function safeWebUrl(value: string): string {
   try {
+    if (/\p{Cc}/u.test(value)) return ''
     const { protocol, username, password } = new URL(value)
     if (username || password) return ''
     return protocol === 'http:' || protocol === 'https:' ? value : ''
@@ -844,11 +845,12 @@ function safeWebUrl(value: string): string {
 
 export function normaliseLoginCard(card: LoginCard): LoginCard {
   const url = safeWebUrl(card.url)
-  const additional = (card.urls ?? []).slice(1)
+  const addresses = card.urls ?? []
+  const additional = addresses[0] === card.url ? addresses.slice(1) : addresses
   return {
     ...card, url,
     urls: [url, ...additional.filter(value => safeWebUrl(value) !== '')],
-    editorAddresses: { url: card.url, urls: additional },
+    editorAddresses: card.editorAddresses ?? [card.url, ...additional],
   }
 }
 
