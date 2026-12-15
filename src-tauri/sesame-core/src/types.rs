@@ -307,6 +307,8 @@ pub struct LoginCard {
     pub title: String,
     pub site: String,
     pub initials: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editor_addresses: Option<Vec<String>>,
     pub url: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub urls: Vec<String>,

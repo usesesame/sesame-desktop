@@ -26,16 +26,7 @@ fn allowed_external_url(value: &str) -> VaultResult<url::Url> {
 }
 
 fn saved_url(value: &str) -> Option<url::Url> {
-    let value = value.trim();
-    if value.is_empty() {
-        return None;
-    }
-    let candidate = if value.contains("://") {
-        value.to_owned()
-    } else {
-        format!("https://{value}")
-    };
-    allowed_external_url(&candidate).ok()
+    crate::vault::util::saved_web_url(value)
 }
 
 fn entry_owns_url(entry: &VaultEntry, requested: &url::Url) -> bool {
@@ -402,5 +393,24 @@ mod tests {
         for label in ["quick-access", "Main", "", "main "] {
             assert!(require_main_window(label).is_err(), "{label:?}");
         }
+    }
+
+    #[test]
+    fn only_the_parsed_destination_is_owned() {
+        let mut entry = VaultEntry::default();
+        entry.url = r"https://other.test\@site.test".into();
+        assert!(entry_owns_url(
+            &entry,
+            &allowed_external_url("https://other.test/@site.test").expect("url")
+        ));
+        assert!(!entry_owns_url(
+            &entry,
+            &allowed_external_url("https://site.test").expect("url")
+        ));
+        entry.url = "https://[".into();
+        assert!(!entry_owns_url(
+            &entry,
+            &allowed_external_url("https://site.test").expect("url")
+        ));
     }
 }

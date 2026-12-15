@@ -4,11 +4,11 @@ use sesame_core::util::{domain_from_url, normalise_url};
 fn a_password_embedded_in_a_url_is_never_shown_as_the_site() {
     assert_eq!(
         domain_from_url("https://user:hunter2@example.test/login"),
-        "example.test"
+        "No website saved"
     );
     assert_eq!(
         domain_from_url("https://token@example.test"),
-        "example.test"
+        "No website saved"
     );
 }
 
@@ -28,9 +28,12 @@ fn a_query_string_is_not_part_of_the_site_label() {
 fn one_site_gets_one_label_whatever_case_it_was_saved_in() {
     assert_eq!(
         domain_from_url("https://WWW.Example.TEST/x"),
-        "example.test"
+        "www.example.test"
     );
-    assert_eq!(domain_from_url("https://www.example.test"), "example.test");
+    assert_eq!(
+        domain_from_url("https://www.example.test"),
+        "www.example.test"
+    );
     assert_eq!(domain_from_url("example.test"), "example.test");
 }
 
@@ -58,4 +61,17 @@ fn normalising_assumes_https_only_when_no_scheme_was_given() {
         "https://example.test"
     );
     assert_eq!(normalise_url("  "), "");
+}
+
+#[test]
+fn a_nested_url_does_not_set_the_scheme_of_a_saved_address() {
+    for value in [
+        "example.test/login?next=https://other.test",
+        "example.test/path/https://other.test",
+        "example.test/#https://other.test",
+        "example.test:8443/login?next=https://other.test",
+    ] {
+        assert_eq!(normalise_url(value), format!("https://{value}"));
+    }
+    assert_eq!(domain_from_url("ftp://example.test"), "No website saved");
 }

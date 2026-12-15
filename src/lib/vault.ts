@@ -834,15 +834,24 @@ export async function lockVault(): Promise<void> {
 
 function safeWebUrl(value: string): string {
   try {
-    const protocol = new URL(value).protocol
+    if (/\p{Cc}/u.test(value)) return ''
+    const { protocol, username, password } = new URL(value)
+    if (username || password) return ''
     return protocol === 'http:' || protocol === 'https:' ? value : ''
   } catch {
     return ''
   }
 }
 
-function normaliseLoginCard(card: LoginCard): LoginCard {
-  return { ...card, url: safeWebUrl(card.url), urls: (card.urls ?? []).filter((url) => safeWebUrl(url) !== '') }
+export function normaliseLoginCard(card: LoginCard): LoginCard {
+  const url = safeWebUrl(card.url)
+  const addresses = card.urls ?? []
+  const additional = addresses[0] === card.url ? addresses.slice(1) : addresses
+  return {
+    ...card, url,
+    urls: [url, ...additional.filter(value => safeWebUrl(value) !== '')],
+    editorAddresses: card.editorAddresses ?? [card.url, ...additional],
+  }
 }
 
 export async function getLoginCard(id: string): Promise<LoginCard> {
@@ -1092,6 +1101,19 @@ export async function saveLogin(input: LoginInput): Promise<SaveLoginResult> {
     return { id, snapshot: previewSnapshot }
   }
   return invoke<SaveLoginResult>('save_login', { input })
+}
+
+export async function markLoginRecoveryNotApplicable(id: string): Promise<VaultSnapshot> {
+  if (previewMode) {
+    const card = previewCards[id]
+    if (!card) throw new Error('That saved login no longer exists.')
+    captureHistoryPreview('login', id, card.title, card)
+    previewCards[id] = { ...card, backupCodeCount: 0, recoveryEmail: undefined, recoveryPhone: undefined, recoveryNotApplicable: true }
+    const entry = previewSnapshot.entries.find((saved) => saved.id === id)
+    if (entry) entry.issueKinds = entry.issueKinds.filter((kind) => kind !== 'recovery')
+    return previewSnapshot
+  }
+  return invoke<VaultSnapshot>('mark_login_recovery_not_applicable', { id })
 }
 
 export async function setLoginFolders(ids: string[], folder: string): Promise<VaultSnapshot> {

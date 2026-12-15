@@ -1019,6 +1019,8 @@ pub fn merged_duplicate_payload(
         );
     }
 
+    let origin = |url: &str| crate::util::saved_web_url(url).map(|url| url.origin());
+    let kept_origin = origin(&kept.url);
     let mut removed_entries = Vec::with_capacity(remove_ids.len());
     for id in remove_ids {
         let entry = payload
@@ -1026,7 +1028,14 @@ pub fn merged_duplicate_payload(
             .iter()
             .find(|entry| entry.id == *id)
             .ok_or("One of the duplicate logins no longer exists.")?;
-        if duplicate_key(entry) != kept_key {
+        if duplicate_key(entry) != kept_key
+            || origin(&entry.url) != kept_origin
+            || kept
+                .urls
+                .iter()
+                .chain(&entry.urls)
+                .any(|url| origin(url).is_none_or(|value| Some(&value) != kept_origin.as_ref()))
+        {
             return Err("Only logins for the same website and username can be merged.".into());
         }
         removed_entries.push(entry);
