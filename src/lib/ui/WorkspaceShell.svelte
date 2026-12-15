@@ -90,10 +90,17 @@
       onEditSelected()
     }
   }
+  let workspace: HTMLElement
+  let previousView = $selection.activeView
+  $: if (workspace && previousView !== $selection.activeView) {
+    previousView = $selection.activeView
+    workspace.scrollTop = 0
+  }
+
   const viewTitles: Record<View, string> = {
     vault: 'Your vault',
     authenticator: 'Authenticator',
-    security: 'Checkup',
+    security: 'Security',
     tools: 'Password tools',
     activity: 'Activity',
     trash: 'Trash',
@@ -107,9 +114,9 @@
 <svelte:window on:keydown={handleShortcut} />
 
 <main class="app-shell">
-  <Sidebar {navigation} activeView={$selection.activeView} {preview} {vaultLabel} autoLockMinutes={$settings.autoLockMinutes} {onNavigate} {onLock} {updateFooter} {updateAttention} {onOpenAbout} {attentionViews} />
+  <Sidebar {navigation} findings={$vault.snapshot?.security.needsAttention ?? 0} activeView={$selection.activeView} {preview} {vaultLabel} autoLockMinutes={$settings.autoLockMinutes} {onNavigate} {onLock} {updateFooter} {updateAttention} {onOpenAbout} {attentionViews} />
 
-  <section class="workspace" class:vault-workspace={$selection.activeView === 'vault'} class:cleanup-workspace={$selection.activeView === 'security' && duplicateReviewOpen} aria-labelledby="workspace-heading">
+  <section bind:this={workspace} class="workspace" class:vault-workspace={$selection.activeView === 'vault'} class:utility-workspace={$selection.activeView !== 'vault'} class:cleanup-workspace={$selection.activeView === 'security' && duplicateReviewOpen} aria-labelledby="workspace-heading">
     <h1 id="workspace-heading" class="sr-only">{title}</h1>
 
     <p class="sr-only" role="status" aria-live="polite" aria-atomic="true">Current section: {title}</p>

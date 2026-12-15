@@ -1,5 +1,5 @@
 export function menuItemsIn(container: HTMLElement | undefined): HTMLButtonElement[] {
-  return [...(container?.querySelectorAll<HTMLButtonElement>('[role="menuitem"], [role="menuitemradio"]') ?? [])]
+  return [...(container?.querySelectorAll<HTMLButtonElement>('[role="menuitem"], [role="menuitemradio"], [role="option"]') ?? [])]
 }
 
 export function handleMenuTriggerKeydown(event: KeyboardEvent, open: (index: number) => void): boolean {
@@ -23,20 +23,30 @@ export function handleMenuItemKeydown(
 ): void {
   const items = menuItemsIn(container)
   const current = Math.max(0, items.indexOf(event.currentTarget as HTMLButtonElement))
-  let next: number | null = null
-  if (event.key === 'ArrowDown') next = (current + 1) % items.length
-  if (event.key === 'ArrowUp') next = (current - 1 + items.length) % items.length
-  if (event.key === 'Home') next = 0
-  if (event.key === 'End') next = items.length - 1
-  if (next !== null) {
-    event.preventDefault()
-    items[next]?.focus()
-    return
-  }
+  moveMenuFocus(event, items, current)
   if (event.key === 'Escape') {
     event.preventDefault()
+    event.stopPropagation()
     close(true)
     return
   }
   if (event.key === 'Tab') close(false)
+}
+
+export function moveMenuFocus(event: KeyboardEvent, items: HTMLButtonElement[], current: number): void {
+  if (!items.length) return
+  let next: HTMLButtonElement | undefined
+  if (event.key === 'ArrowDown') next = items[(current + 1) % items.length]
+  else if (event.key === 'ArrowUp') next = items[(current - 1 + items.length) % items.length]
+  else if (event.key === 'Home') next = items[0]
+  else if (event.key === 'End') next = items.at(-1)
+  else if (event.key.length === 1 && event.key !== ' ' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing) {
+    const initial = event.key.toLocaleLowerCase()
+    const ordered = [...items.slice(current + 1), ...items.slice(0, current + 1)]
+    next = ordered.find((item) => item.textContent?.trim().toLocaleLowerCase().startsWith(initial))
+  }
+  if (next) {
+    event.preventDefault()
+    next.focus()
+  }
 }

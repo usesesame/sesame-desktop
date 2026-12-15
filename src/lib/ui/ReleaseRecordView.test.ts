@@ -95,3 +95,32 @@ test('the choices for keeping and clearing the list sit on the Activity page', a
   await waitFor(() => expect(screen.getByText('Keep activity for')).toBeTruthy())
   expect(screen.getByRole('button', { name: 'Clear' })).toBeTruthy()
 })
+
+test('each row separates the event time from repeat and match notes', async () => {
+  getReleaseRecord.mockResolvedValue(page([entry({ count: 3, matchKind: 'site' })]))
+  render(ReleaseRecordView, { titleFor })
+  const note = await screen.findByText('Matched by site · 3 times')
+  expect(note.closest('li')?.querySelector('time')?.textContent).toBeTruthy()
+})
+
+test('an empty filtered list offers to restore all activity', async () => {
+  getReleaseRecord.mockResolvedValue(page([]))
+  render(ReleaseRecordView, { titleFor })
+  await fireEvent.click(screen.getByRole('button', { name: /All activity/ }))
+  await fireEvent.click(screen.getByRole('option', { name: 'Refused and unanswered' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Show all activity' }))
+  expect(getReleaseRecord).toHaveBeenLastCalledWith(expect.objectContaining({ refusedOnly: false }))
+})
+
+test('a late response cannot replace the results of a newer activity filter', async () => {
+  let finish!: (value: ReleaseRecordPage) => void
+  getReleaseRecord.mockReturnValueOnce(new Promise<ReleaseRecordPage>((resolve) => { finish = resolve }))
+  getReleaseRecord.mockResolvedValueOnce(page([entry({ outcome: 'denied', host: 'shop.example.org' })]))
+  render(ReleaseRecordView, { titleFor })
+  await fireEvent.click(screen.getByRole('button', { name: /All activity/ }))
+  await fireEvent.click(screen.getByRole('option', { name: 'Refused and unanswered' }))
+  const denied = await screen.findByText('You denied a login fill request from shop.example.org')
+  finish(page([]))
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(denied.isConnected).toBe(true)
+})

@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+import { tick } from 'svelte'
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { createFeedbackController } from '../controllers/feedback-controller'
@@ -20,6 +21,7 @@ const vaultApi = vi.hoisted(() => ({
   createFolder: vi.fn(),
   deleteFolder: vi.fn(),
   getLoginCard: vi.fn(),
+  getLoginSummary: vi.fn(),
   getPlatformCapabilities: vi.fn(),
   getWebsiteIcon: vi.fn(),
   grantPresence: vi.fn(),
@@ -40,12 +42,14 @@ vi.mock('../vault', () => ({
 }))
 
 afterEach(() => {
+  vi.unstubAllGlobals()
   cleanup()
   document.body.replaceChildren()
 })
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vaultApi.getLoginSummary.mockReset()
   window.matchMedia = ((query: string) => ({
     matches: false,
     media: query,
@@ -185,7 +189,12 @@ test('the bulk toolbar forwards move, favourite, and delete actions', async () =
   renderVault({ multiSelect: true, selectedIds: ['login-a', 'login-b'], onBulkMove, onBulkFavourite, onBulkDelete })
   await Promise.resolve()
 
+  expect(screen.queryByRole('button', { name: 'Destination collection' })).toBeNull()
+  expect(screen.queryByLabelText('Tag to add to the selected items')).toBeNull()
   await fireEvent.click(screen.getByRole('button', { name: 'Move' }))
+  expect(onBulkMove).not.toHaveBeenCalled()
+  await fireEvent.click(screen.getByRole('button', { name: 'Confirm move' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Back to selection' }))
   await fireEvent.click(screen.getByRole('button', { name: 'Favourite' }))
   await fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
 
@@ -200,13 +209,14 @@ test('the bulk tag control reports typed text and sends the tag', async () => {
   renderVault({ multiSelect: true, selectedIds: ['login-a'], bulkTag: 'Travel', onSetBulkTag, onBulkTag })
   await Promise.resolve()
 
-  const input = screen.getByLabelText('Tag to add to the selected items') as HTMLInputElement
-  expect(input.value).toBe('Travel')
   await fireEvent.click(screen.getByRole('button', { name: 'Tag' }))
-  expect(onBulkTag).toHaveBeenCalledOnce()
-
+  const input = screen.getByLabelText('Tag to add to the selected items') as HTMLInputElement
+  expect(document.activeElement).toBe(input)
+  expect(input.value).toBe('Travel')
   await fireEvent.input(input, { target: { value: 'Work' } })
   expect(onSetBulkTag).toHaveBeenCalledWith('Work')
+  await fireEvent.click(screen.getByRole('button', { name: 'Add tag' }))
+  expect(onBulkTag).toHaveBeenCalledOnce()
 })
 
 test('the bulk tag button waits for a selected item and a tag', async () => {
@@ -217,13 +227,40 @@ test('the bulk tag button waits for a selected item and a tag', async () => {
   cleanup()
   renderVault({ multiSelect: true, selectedIds: ['login-a'], bulkTag: '   ' })
   await Promise.resolve()
-  expect((screen.getByRole('button', { name: 'Tag' }) as HTMLButtonElement).disabled).toBe(true)
+  await fireEvent.click(screen.getByRole('button', { name: 'Tag' }))
+  expect((screen.getByRole('button', { name: 'Add tag' }) as HTMLButtonElement).disabled).toBe(true)
+})
+
+test('Escape leaves a bulk editor without committing or exiting selection', async () => {
+  const { props, rendered } = renderVault({ multiSelect: true, selectedIds: ['login-a'] })
+  const all = screen.getByRole('checkbox', { name: 'Select all visible items' }) as HTMLInputElement
+  expect(all.indeterminate).toBe(true)
+  await fireEvent.click(screen.getByRole('button', { name: 'Move' }))
+  const destination = screen.getByRole('button', { name: 'Destination collection' })
+  expect(document.activeElement).toBe(destination)
+  await fireEvent.click(destination)
+  await fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  expect(document.activeElement).toBe(destination)
+  await fireEvent.keyDown(destination, { key: 'Escape' })
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Move' }))
+  expect(props.onBulkMove).not.toHaveBeenCalled()
+  expect(props.onCancelMultiSelect).not.toHaveBeenCalled()
+  await fireEvent.click(screen.getByRole('button', { name: 'Tag' }))
+  await rendered.rerender({ selectedIds: [] })
+  expect(screen.queryByLabelText('Tag to add to the selected items')).toBeNull()
+  expect(props.onBulkTag).not.toHaveBeenCalled()
+})
+
+test('selection keeps bulk delete disabled for a mix of logins and cards', () => {
+  const items = [item('a', 'One'), item('b', 'Two', { kind: 'card' })]
+  renderVault({ allItems: items, visibleItems: items, multiSelect: true, selectedIds: ['a', 'b'] })
+  expect(screen.getByRole('button', { name: 'Delete' }).hasAttribute('disabled')).toBe(true)
 })
 
 test('arrow keys move focus and selection through the visible rows', async () => {
   const onSelectItem = vi.fn()
   const { rendered } = renderVault({ onSelectItem })
-  await Promise.resolve()
+  await fireEvent.click(screen.getByRole('button', { name: 'List view' }))
   const rows = rowButtons(rendered.container)
 
   rows[0].focus()
@@ -246,7 +283,7 @@ test('arrow keys in multi-select mode move focus without toggling selection', as
   const onSelectItem = vi.fn()
   const onToggleMultiSelect = vi.fn()
   const { rendered } = renderVault({ multiSelect: true, selectedIds: ['login-a'], onSelectItem, onToggleMultiSelect })
-  await Promise.resolve()
+  await fireEvent.click(screen.getByRole('button', { name: 'List view' }))
   const rows = rowButtons(rendered.container)
 
   rows[0].focus()
@@ -352,4 +389,267 @@ test('a revealed password is shown exactly, isolated, and called out when it hid
   await rendered.rerender({ passwordVisible: true, revealedPassword: 'fictional-plain-secret' })
   expect(rendered.container.querySelector('.secret-text bdi')?.textContent).toBe('fictional-plain-secret')
   expect(rendered.container.querySelector('.secret-text-note')).toBeNull()
+})
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((done) => { resolve = done })
+  return { promise, resolve }
+}
+
+function observeRows() {
+  const targets = new Map<Element, (visible: boolean) => void>()
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: (entries: Partial<IntersectionObserverEntry>[]) => void) {}
+    observe(node: Element) {
+      targets.set(node, (isIntersecting) => this.callback([{ target: node, isIntersecting }]))
+    }
+    disconnect() {}
+  })
+  return (visible: boolean) => targets.forEach((notify) => notify(visible))
+}
+
+function unlock(stores: ReturnType<typeof createAppStores>, revision = 1) {
+  stores.vault.patch({
+    status: { ...stores.vault.value().status, unlocked: true },
+    snapshot: { revision, folders: [], entries: [], items: [], security: { needsAttention: 0 } } as unknown as VaultSnapshot,
+  })
+}
+
+test('only visible unlocked logins get account labels, including their favourite and selection controls', async () => {
+  const intersect = observeRows()
+  const items = [item('a', 'Example', { subtitle: 'example.test' }), item('b', 'Example', { subtitle: 'example.test' }), item('c', 'Note', { kind: 'secure_note' })]
+  vaultApi.getLoginSummary.mockImplementation(async (id) => ({ id, username: id === 'a' ? 'alex@home.test' : 'alex\u202E@studio.test' }))
+  const { rendered, stores } = renderVault({ allItems: items, visibleItems: items })
+  unlock(stores)
+  await Promise.resolve()
+  expect(vaultApi.getLoginSummary).not.toHaveBeenCalled()
+  intersect(true)
+  await screen.findByText('alex?@studio.test')
+  expect(vaultApi.getLoginSummary).toHaveBeenCalledTimes(2)
+  expect(vaultApi.getWebsiteIcon).not.toHaveBeenCalled()
+  expect(screen.getByRole('button', { name: /Add Example.*alex@home.test/ })).toBeTruthy()
+  expect(screen.getByRole('checkbox', { name: /Select Example.*alex\?@studio.test/ })).toBeTruthy()
+  expect(rowButtons(rendered.container)[1].querySelector('.entry-subtitle bdi')?.textContent).toBe('alex?@studio.test')
+  intersect(false)
+  await Promise.resolve()
+  expect(screen.queryByText('alex@home.test')).toBeNull()
+})
+
+test('stale, mismatched and unavailable summaries fall back to the site, even after lock', async () => {
+  const intersect = observeRows()
+  const items = [item('a', 'Example', { subtitle: 'example.test' })]
+  const stale = deferred<{ id: string, username: string }>()
+  const pending = deferred<{ id: string, username: string }>()
+  vaultApi.getLoginSummary.mockReturnValueOnce(stale.promise)
+    .mockResolvedValueOnce({ id: 'b', username: 'different' })
+    .mockRejectedValueOnce(new Error('Unavailable'))
+    .mockReturnValueOnce(pending.promise)
+  const { stores, rendered } = renderVault({ allItems: items, visibleItems: items })
+  unlock(stores)
+  await Promise.resolve()
+  intersect(true)
+  await vi.waitFor(() => expect(vaultApi.getLoginSummary).toHaveBeenCalledTimes(1))
+  unlock(stores, 2)
+  await vi.waitFor(() => expect(vaultApi.getLoginSummary).toHaveBeenCalledTimes(2))
+  stale.resolve({ id: 'a', username: 'old' })
+  await stale.promise
+  await Promise.resolve()
+  expect(rowButtons(rendered.container)[0].querySelector('.entry-subtitle')?.textContent).toBe('example.test')
+  unlock(stores, 3)
+  await vi.waitFor(() => expect(vaultApi.getLoginSummary).toHaveBeenCalledTimes(3))
+  expect(screen.getByText('example.test')).toBeTruthy()
+  unlock(stores, 4)
+  await vi.waitFor(() => expect(vaultApi.getLoginSummary).toHaveBeenCalledTimes(4))
+  stores.vault.patch({ status: { ...stores.vault.value().status, unlocked: false }, snapshot: null })
+  await Promise.resolve()
+  pending.resolve({ id: 'a', username: 'late' })
+  await pending.promise
+  await Promise.resolve()
+  expect(screen.getByText('example.test')).toBeTruthy()
+  expect(screen.queryByText('late')).toBeNull()
+})
+
+test('a filtered search can broaden its scope without losing the query or keyboard focus', async () => {
+  const { props, stores } = renderVault({ visibleItems: [] })
+  stores.selection.patch({ searchQuery: 'alex', collectionFilter: '', categoryFilter: 'login' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Search all items' }))
+  expect(props.onClearSearch).not.toHaveBeenCalled()
+  expect(props.onSetCategory).toHaveBeenCalledWith(null)
+  expect(props.onShowCollection).toHaveBeenCalledWith(null)
+  expect(document.activeElement).toBe(screen.getByRole('textbox'))
+  await fireEvent.click(screen.getByRole('button', { name: 'Clear search' }))
+  expect(props.onClearSearch).toHaveBeenCalledOnce()
+  expect(document.activeElement).toBe(screen.getByRole('textbox'))
+})
+
+test('a narrow search keeps rows visible until activation and restores the current result or search', async () => {
+  const media = window.matchMedia
+  window.matchMedia = (query) => ({ ...media(query), matches: query === '(max-width: 960px)' })
+  const { rendered, stores, props } = renderVault()
+  props.onSelectItem.mockImplementation((id) => stores.selection.patch({ activeItemId: id, activeItemKind: 'login' }))
+  const search = screen.getByRole('textbox')
+  search.focus()
+  await fireEvent.keyDown(search, { key: 'ArrowDown' })
+  const rows = rowButtons(rendered.container)
+  expect(document.activeElement).toBe(rows[0])
+  await fireEvent.keyDown(rows[0], { key: 'ArrowDown' })
+  expect(document.activeElement).toBe(rows[1])
+  expect(rendered.container.querySelector('.pane-list')).toBeTruthy()
+  await fireEvent.click(rows[1])
+  const back = screen.getByRole('button', { name: 'Back to items' })
+  expect(document.activeElement).toBe(back)
+  await fireEvent.keyDown(back, { key: 'Escape' })
+  expect(document.activeElement).toBe(rows[1])
+  await fireEvent.click(rows[1])
+  await rendered.rerender({ visibleItems: [props.visibleItems[0]] } as never)
+  await fireEvent.click(back)
+  expect(document.activeElement).toBe(search)
+  await fireEvent.click(rows[0])
+  await rendered.rerender({ focusSearchToken: 1 } as never)
+  expect(rendered.container.querySelector('.pane-list')).toBeTruthy()
+  expect(document.activeElement).toBe(search)
+})
+
+test('a previous jump to results is not replayed when reopening the vault', async () => {
+  const { props } = renderVault({ focusResultsToken: 2 })
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(props.onSelectItem).not.toHaveBeenCalled()
+})
+
+test('removing the focused favourite returns focus to search without opening a different login', async () => {
+  const { rendered, props } = renderVault()
+  const star = rendered.container.querySelector<HTMLButtonElement>('.entry-favourite')!
+  star.focus()
+  await rendered.rerender({ visibleItems: props.visibleItems.slice(1) } as never)
+  expect(document.activeElement).toBe(screen.getByRole('textbox'))
+  expect(props.onSelectItem).not.toHaveBeenCalled()
+})
+
+test('the sort menu sends keyboard focus to the selected option and Escape restores it', async () => {
+  renderVault()
+  const sort = screen.getByRole('button', { name: 'Sort items' })
+  sort.focus()
+  await fireEvent.keyDown(sort, { key: 'ArrowDown' })
+  expect(document.activeElement).toBe(screen.getByRole('option', { selected: true }))
+  await fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  expect(document.activeElement).toBe(sort)
+})
+
+test('a late site icon cannot replace the next site and a broken image leaves local initials', async () => {
+  const pending = deferred<string>()
+  vaultApi.getWebsiteIcon.mockReturnValueOnce(pending.promise).mockResolvedValueOnce('data:image/png;base64,AA==')
+  const items = [item('a', 'Example', { subtitle: 'first.test', initials: 'EX' })]
+  const { rendered } = renderVault({ allItems: items, visibleItems: items, siteIconsEnabled: true })
+  await vi.waitFor(() => expect(vaultApi.getWebsiteIcon).toHaveBeenCalledWith('first.test'))
+  await rendered.rerender({ visibleItems: [{ ...items[0], subtitle: 'second.test' }] } as never)
+  await vi.waitFor(() => expect(rendered.container.querySelector('.entry-avatar img')).toBeTruthy())
+  const image = rendered.container.querySelector('.entry-avatar img')!
+  await fireEvent.error(image)
+  pending.resolve('data:image/png;base64,AQ==')
+  await pending.promise
+  await new Promise((done) => setTimeout(done, 0))
+  expect(rendered.container.querySelector('.entry-avatar')?.textContent).toBe('EX')
+  expect(vaultApi.getWebsiteIcon).toHaveBeenLastCalledWith('second.test')
+})
+
+test('a dialog and an auto-type countdown take precedence over returning to the list', async () => {
+  const media = window.matchMedia
+  window.matchMedia = (query) => ({ ...media(query), matches: query === '(max-width: 960px)' })
+  const { rendered, props } = renderVault({ autoTypeCountdown: 3 })
+  await fireEvent.click(rowButtons(rendered.container)[0])
+  const dialog = document.createElement('div')
+  dialog.setAttribute('role', 'dialog')
+  document.body.appendChild(dialog)
+  await fireEvent.keyDown(dialog, { key: 'Escape' })
+  expect(props.onCancelAutoType).not.toHaveBeenCalled()
+  await fireEvent.keyDown(screen.getByRole('button', { name: 'Back to items' }), { key: 'Escape' })
+  expect(props.onCancelAutoType).toHaveBeenCalledOnce()
+  expect(rendered.container.querySelector('.pane-detail')).toBeTruthy()
+})
+
+test('pending and failed native lookups do not announce a definitive empty result', async () => {
+  const { rendered, stores } = renderVault({ visibleItems: [], searchStatus: 'searching' })
+  stores.selection.patch({ searchQuery: 'studio' })
+  await Promise.resolve()
+  expect(screen.getByRole('status').textContent).toContain('Searching')
+  expect(screen.queryByText('No matching items')).toBeNull()
+  await rendered.rerender({ searchStatus: 'partial' } as never)
+  expect(screen.getByText('Search was incomplete')).toBeTruthy()
+  expect(screen.queryByText('No matching items')).toBeNull()
+})
+
+test('the overview follows grid positions without wrapping into the wrong account', async () => {
+  const { rendered, stores, props } = renderVault()
+  props.onSelectItem.mockImplementation((id) => stores.selection.patch({ activeItemId: id, activeItemKind: 'login' }))
+  const rows = rowButtons(rendered.container)
+  expect(screen.getByRole('button', { name: 'Grid view', pressed: true })).toBeTruthy()
+  rows[0].focus()
+  for (const [key, index] of [['ArrowLeft', 0], ['ArrowRight', 1], ['ArrowUp', 1], ['ArrowRight', 1], ['ArrowDown', 2], ['ArrowUp', 0], ['ArrowDown', 2], ['ArrowRight', 2]] as const) {
+    await fireEvent.keyDown(document.activeElement!, { key })
+    expect(document.activeElement).toBe(rows[index])
+    expect(rendered.container.querySelector('.pane-list')).toBeTruthy()
+  }
+  await fireEvent.click(rows[2])
+  const back = screen.getByRole('button', { name: 'Back to items' })
+  expect(document.activeElement).toBe(back)
+  await fireEvent.keyDown(back, { key: 'Escape' })
+  expect(document.activeElement).toBe(rows[2])
+  expect(screen.getByRole('button', { name: 'Grid view', pressed: true })).toBeTruthy()
+})
+
+test('the overview offers real folders and preserves the query when switching collection', async () => {
+  const { stores, props } = renderVault()
+  stores.vault.patch({ snapshot: { folders: [{ id: 'library', name: 'Library' }], security: { needsAttention: 0 }, entries: [] } as unknown as VaultSnapshot })
+  stores.selection.patch({ searchQuery: 'alex' })
+  await tick()
+  const group = screen.getByRole('group', { name: 'Collections' })
+  expect(group.textContent).not.toContain('Personal')
+  await fireEvent.click(screen.getByRole('button', { name: 'Library' }))
+  expect(props.onShowCollection).toHaveBeenCalledWith('library')
+  expect(props.onClearSearch).not.toHaveBeenCalled()
+  await fireEvent.click(screen.getByRole('button', { name: 'All items' }))
+  expect(props.onShowCollection).toHaveBeenLastCalledWith(null)
+})
+
+test('recently used shows the effective sort and restores the previous preference', async () => {
+  const { stores, props } = renderVault()
+  const sort = screen.getByRole('button', { name: 'Sort items' })
+  await fireEvent.click(sort)
+  stores.selection.patch({ collectionFilter: '$recent', sortMode: 'updated' })
+  await tick()
+  expect(sort.textContent).toContain('Recently used')
+  expect(sort.hasAttribute('disabled')).toBe(true)
+  expect(screen.queryByRole('listbox')).toBeNull()
+  stores.selection.patch({ collectionFilter: null })
+  await tick()
+  expect(sort.textContent).toContain('Recently changed')
+  expect(props.onSetSortMode).not.toHaveBeenCalled()
+})
+
+test('filters show independent choices and can be reset together while keeping the query', async () => {
+  const { stores, props } = renderVault({ filterMenuOpen: true })
+  stores.selection.patch({ searchQuery: 'alex', categoryFilter: 'login', collectionFilter: '' })
+  await tick()
+  expect(screen.getByRole('group', { name: 'Types' })).toBeTruthy()
+  expect(screen.getByRole('menuitemradio', { name: /Logins/, checked: true })).toBeTruthy()
+  expect(screen.getByRole('menuitemradio', { name: /Unfiled/, checked: true })).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+  expect(props.onSetCategory).toHaveBeenCalledWith(null)
+  expect(props.onShowCollection).toHaveBeenCalledWith(null)
+  expect(props.onClearSearch).not.toHaveBeenCalled()
+  expect(document.activeElement).toBe(screen.getByRole('textbox'))
+})
+
+test('opening row actions preserves the overview and normal activation still opens details', async () => {
+  const { rendered, stores, props } = renderVault()
+  props.onOpenContextMenu.mockImplementation((_, id) => stores.selection.patch({ activeItemId: id, activeItemKind: 'login' }))
+  const row = rowButtons(rendered.container)[1]
+  await fireEvent.contextMenu(row, { clientX: 180, clientY: 210 })
+  expect(props.onOpenContextMenu).toHaveBeenCalledWith({ x: 180, y: 210 }, 'login-b')
+  expect(document.activeElement).toBe(row)
+  expect(screen.getByRole('button', { name: 'Grid view', pressed: true })).toBeTruthy()
+  await fireEvent.click(row)
+  expect(screen.getByRole('button', { name: 'Back to items' })).toBeTruthy()
 })

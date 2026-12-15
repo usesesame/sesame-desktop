@@ -43,7 +43,6 @@
             aria-current={activeGroup?.id === group.id ? 'true' : undefined}
             on:click={() => onSelectGroup(group.id)}
           >
-            <span class="group-icon" aria-hidden="true"><Icon name="copy" size={15} /></span>
             <span class="group-copy">
               <strong><bdi>{groupTitle(group)}</bdi></strong>
               <small>{group.entries.length} matching {group.entries.length === 1 ? 'login' : 'logins'}</small>
@@ -65,7 +64,6 @@
     {#if activeGroup}
       <header class="review-header">
         <div>
-          <p class="context-label">Reviewing</p>
           <h2><bdi>{groupTitle(activeGroup)}</bdi></h2>
           <p>Choose the entries that belong together. You can inspect or remove one before merging.</p>
         </div>
@@ -105,7 +103,7 @@
         <p>{selectedEntries.length < 2 ? 'Select at least two entries to merge.' : 'The selected entries will be combined after you confirm.'}</p>
         <button
           type="button"
-          class="merge-button"
+          class="primary-button merge-button"
           disabled={selectedEntries.length < 2}
           on:click={() => onMerge(activeGroup, selectedEntries)}
         >
@@ -163,9 +161,10 @@
   .review-header h2,
   .review-empty h2 {
     color: var(--text-heading);
-    font-family: var(--font-display);
+    font-family: var(--font-ui);
+    overflow-wrap: anywhere;
     font-size: var(--type-4);
-    font-weight: var(--weight-regular);
+    font-weight: var(--weight-bold);
     letter-spacing: -.02em;
     line-height: 1.25;
   }
@@ -190,7 +189,7 @@
   .group-list button {
     display: grid;
     width: 100%;
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     gap: var(--space-3);
     border: 0;
@@ -203,16 +202,6 @@
 
   .group-list button:hover { background: var(--tint-hover); }
   .group-list button.active { color: var(--accent-link); background: var(--tint); }
-
-  .group-icon {
-    display: grid;
-    width: 32px;
-    height: 32px;
-    place-items: center;
-    border-radius: var(--radius-sm);
-    color: var(--chip-icon);
-    background: var(--chip-bg);
-  }
 
   .group-copy,
   .entry-copy { display: grid; min-width: 0; gap: 2px; }
@@ -231,15 +220,10 @@
 
   .review-header > div { min-width: 0; }
   .review-header > div > p:last-child { max-width: 540px; margin-top: var(--space-2); font-size: var(--type-3); }
-  .context-label { margin-bottom: var(--space-1); color: var(--text-muted); font-size: var(--type-2); font-weight: var(--weight-bold); }
-
   .selection-count {
     flex: none;
-    border-radius: var(--radius-pill);
-    padding: 6px 10px;
-    color: var(--accent-link);
-    background: var(--tint);
-    font-size: var(--type-1);
+    color: var(--text-muted);
+    font-size: var(--type-2);
     font-weight: var(--weight-bold);
   }
 
@@ -295,9 +279,7 @@
     width: 36px;
     height: 36px;
     place-items: center;
-    border-radius: var(--radius-sm);
-    color: var(--accent-link);
-    background: var(--chip-bg);
+    color: var(--text-muted);
     font-size: var(--type-2);
     font-weight: var(--weight-bold);
   }
@@ -327,27 +309,10 @@
     gap: var(--space-4);
     border-top: 1px solid var(--border);
     padding: var(--space-4) var(--space-5);
-    background: var(--surface-2);
+    background: var(--surface);
   }
 
   .review-footer p { color: var(--text-muted); font-size: var(--type-2); }
-  .merge-button {
-    display: inline-flex;
-    min-height: 38px;
-    align-items: center;
-    justify-content: center;
-    gap: var(--space-2);
-    border: 0;
-    border-radius: var(--radius-sm);
-    padding: 0 var(--space-4);
-    color: var(--on-accent);
-    background: var(--accent);
-    font-size: var(--type-2);
-    font-weight: var(--weight-bold);
-  }
-  .merge-button:hover:not(:disabled) { background: var(--accent-hover); }
-  .merge-button:disabled { cursor: not-allowed; opacity: .5; }
-
   .empty-state,
   .review-empty {
     min-height: 0;
@@ -362,8 +327,6 @@
     height: 38px;
     place-items: center;
     margin-bottom: var(--space-3);
-    border-radius: 50%;
-    background: var(--ok-bg);
   }
   .empty-state strong { color: var(--text); font-size: var(--type-3); }
   .review-empty { color: var(--chip-icon); }
@@ -374,12 +337,20 @@
     outline-offset: -2px;
   }
 
-  @media (max-width: 760px) {
-    .cleanup-review { height: auto; grid-template-columns: 1fr; }
+  @media (max-width: 960px), (max-height: 580px) {
+    .cleanup-review { height: auto; grid-template-columns: minmax(0, 1fr); }
     .group-panel { max-height: 280px; }
-    .review-panel { min-height: 480px; }
+    .review-entry-list { flex: auto; padding: var(--space-2); }
+    .review-entry-list article { grid-template-columns: minmax(0, 1fr); gap: 0; }
+    .entry-actions { padding: 0 var(--space-2) var(--space-2); flex-wrap: wrap; }
     .review-header,
-    .review-footer { align-items: flex-start; flex-direction: column; }
+    .review-footer { align-items: flex-start; flex-direction: column; padding: var(--space-3); gap: var(--space-2); }
     .review-footer .merge-button { width: 100%; }
+  }
+
+  @media (max-width: 480px) {
+    .entry-select { grid-template-columns: auto minmax(0, 1fr); gap: var(--space-2); padding: var(--space-2); }
+    .entry-avatar { display: none; }
+    .entry-copy :is(strong, small) { white-space: normal; overflow-wrap: anywhere; }
   }
 </style>

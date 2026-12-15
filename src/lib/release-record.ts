@@ -260,7 +260,12 @@ const COUNTED_REQUESTS: EntryKind[] = ['lockedOverflow', 'refusalLimit', 'writes
 const COUNTED_ITEMS: EntryKind[] = ['csvExport', 'jsonExport']
 
 export function entryDetails(entry: ReleaseEntryView, withDate = false): string {
-  const parts = [withDate ? `${shortDate(entry.at)} at ${entryTime(entry.at)}` : entryTime(entry.at)]
+  const time = withDate ? `${shortDate(entry.at)} at ${entryTime(entry.at)}` : entryTime(entry.at)
+  return [time, entryNotes(entry)].filter(Boolean).join(' · ')
+}
+
+export function entryNotes(entry: ReleaseEntryView): string {
+  const parts: string[] = []
   const note = entry.matchKind ? matchNotes[entry.matchKind] : null
   if (note) parts.push(note)
   if (entry.kind === 'cleared' || entry.kind === 'retentionShortened') parts.push(`${entry.count} ${entry.count === 1 ? 'entry' : 'entries'} removed`)

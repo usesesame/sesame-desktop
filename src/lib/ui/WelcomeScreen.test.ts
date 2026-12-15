@@ -77,19 +77,30 @@ test('Windows Hello is named when the platform has it', () => {
 
 test('someone who already uses Sesame elsewhere learns to set up here and join from Settings', () => {
   renderWelcome()
-  const line = screen.getByText(/Already sync Sesame\?/)
-  expect(line.textContent).toBe('Already sync Sesame? Finish setup, then join your synced vault under Settings, Sync to replace this vault.')
+  const line = screen.getByText(/Already use Sync/)
+  expect(line.textContent).toContain('Finish setup, then open Sync in Settings to replace this vault with your synced one.')
   expect(screen.getAllByRole('button').map((button) => button.textContent?.trim())).toEqual(['Start setup', 'Restore from a backup'])
 })
 
-test('the lede counts the steps the screen actually lists', () => {
+test('the welcome explains local storage and offers only available setup choices', () => {
   renderWelcome()
   expect(screen.getAllByRole('listitem')).toHaveLength(2)
-  expect(document.querySelector('#welcome-description')?.textContent).toContain('Setup takes two short steps')
+  expect(document.querySelector('#welcome-description')?.textContent).toContain('on this computer unless you turn on Sync')
   cleanup()
   platformCapabilities.set(linux({ pinUnlock: true }))
   renderWelcome()
   expect(screen.getAllByRole('listitem')).toHaveLength(3)
-  expect(document.querySelector('#welcome-description')?.textContent).toContain('Setup takes three short steps')
-  expect(document.body.textContent).not.toContain('four short steps')
+  expect(screen.getByText(/Pick a PIN/)).toBeTruthy()
+})
+
+test('the opening artwork is decorative and setup can start immediately', async () => {
+  const { onStart } = renderWelcome()
+  const scene = screen.getByRole('main').querySelector('.opening-scene')
+  expect(scene?.getAttribute('aria-hidden')).toBe('true')
+  expect(scene?.getAttribute('focusable')).toBe('false')
+  expect(scene?.classList.contains('arriving')).toBe(true)
+  await fireEvent.click(screen.getByRole('button', { name: 'Start setup' }))
+  expect(onStart).toHaveBeenCalledOnce()
+  cleanup()
+  expect(scene?.isConnected).toBe(false)
 })

@@ -2,7 +2,8 @@
   import { vaultText } from '../vault-text'
   import Icon from '../Icon.svelte'
   import ViewHeader from './ViewHeader.svelte'
-  import type { HistorySummary, ItemPreview } from '../types'
+  import { itemKindIcon } from '../vault-items'
+  import type { HistorySummary, ItemKind, ItemPreview } from '../types'
 
   export let items: HistorySummary[] = []
   export let restoringId: string | null = null
@@ -73,15 +74,19 @@
 </script>
 
 <section class="history-view">
-  <ViewHeader title="History" />
+  <ViewHeader title="History" description={items.length ? 'Preview a previous version before restoring it.' : ''}>
+    <svelte:fragment slot="aside">
+      {#if items.length}<span class="view-count">{items.length} saved {items.length === 1 ? 'version' : 'versions'}</span>{/if}
+    </svelte:fragment>
+  </ViewHeader>
   {#if !items.length}
     <section class="item-empty-state">
-      <span class="empty-brand size-md history-empty-icon"><Icon name="refresh" size={32} /></span>
+      <Icon name="refresh" size={32} />
       <h2>No saved versions yet</h2>
       <p>Editing a saved item keeps its previous version here for 30 days, so an unwanted change can be undone.</p>
     </section>
   {:else}
-    <ul class="history-groups">
+    <ul class="history-groups utility-list">
       {#each groups as group (group.itemId)}
         <li class="history-group">
           <button
@@ -90,7 +95,7 @@
             aria-expanded={expanded[group.itemId] === true}
             on:click={() => toggle(group.itemId)}
           >
-            <span class="entry-avatar"><Icon name="refresh" size={15} /></span>
+            <span class="item-symbol"><Icon name={itemKindIcon(group.kind as ItemKind)} size={20} /></span>
             <div class="history-row-detail">
               <strong><bdi>{vaultText(titleFor(group.kind, group.itemId)) || `Removed ${group.kind.replaceAll('_', ' ')}`}</bdi></strong>
               <small>{kindLabel(group.kind)} · {group.versions.length} saved {group.versions.length === 1 ? 'version' : 'versions'} · last {relativeWhen(group.versions[0].capturedAt)}</small>

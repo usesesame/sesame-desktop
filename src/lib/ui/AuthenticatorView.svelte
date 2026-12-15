@@ -2,12 +2,14 @@
   import { vaultText } from '../vault-text'
   import { onDestroy, onMount } from 'svelte'
   import Icon from '../Icon.svelte'
+  import WebsiteIcon from './WebsiteIcon.svelte'
   import ViewHeader from './ViewHeader.svelte'
   import { copyTotpCode, listTotpCodes } from '../vault'
   import type { TotpCodeEntry } from '../types'
 
   export let onOpenImport: () => void
   export let reloadToken = 0
+  export let siteIconsEnabled = false
 
   $: void reloadFor(reloadToken)
 
@@ -108,46 +110,49 @@
 </script>
 
 <section class="authenticator-view">
-<ViewHeader title="Authenticator" />
-{#if loading}
-  <p class="authenticator-status" role="status">Reading your codes…</p>
-{:else if loadFailed}
-  <p class="authenticator-status" role="alert">Sesame could not read your codes. It keeps trying, and Refresh retries now.</p>
-{:else if !codes.length}
-  <div class="authenticator-empty">
-    <span class="authenticator-empty-icon"><Icon name="shield" size={22} /></span>
-    <h2>No two-factor codes saved yet</h2>
-    <p>Add a code to a login, or bring your codes over from an authenticator app.</p>
-    <button type="button" class="primary-button" on:click={onOpenImport}>Import codes</button>
-  </div>
-{:else}
-  <section class="authenticator-card">
-    <label class="search-box authenticator-search">
-      <Icon name="search" size={16} />
-      <input name="authenticator-search" type="search" bind:value={query} placeholder="Search codes…" aria-label="Search authenticator codes" autocomplete="off" spellcheck="false" />
-    </label>
-
-    {#if copyFailed}
-      <p class="authenticator-status" role="alert">Sesame could not copy that code to the clipboard. Try again.</p>
-    {/if}
-    {#if !filtered.length}
-      <p class="authenticator-status">No code matches that search.</p>
-    {:else}
-      <ul class="authenticator-list">
-        {#each filtered as code (code.id)}
-          {@const index = codes.indexOf(code)}
-          {@const left = secondsLeft(index, now)}
-          <li>
-            <button type="button" class="authenticator-row" on:click={() => void copy(code)}>
-              <span class="entry-avatar" aria-hidden="true">{vaultText(code.initials)}</span>
-              <span class="authenticator-names">
-                <strong><bdi>{vaultText(code.title)}</bdi></strong>
-                {#if code.site}<small><bdi>{vaultText(code.site)}</bdi></small>{/if}
-              </span>
-              <span class="authenticator-code" class:expiring={left <= 5}>{code.code}</span>
-              {#if copiedId === code.id}
-                <span class="authenticator-copied">Copied</span>
-              {:else}
+  <ViewHeader title="Authenticator" description={codes.length && !loadFailed ? 'Select an account to copy its current code.' : ''}>
+    <svelte:fragment slot="aside">
+      {#if codes.length && !loadFailed}
+        <label class="search-box authenticator-search">
+          <Icon name="search" size={18} />
+          <input name="authenticator-search" type="search" bind:value={query} placeholder="Search codes" aria-label="Search authenticator codes" autocomplete="off" spellcheck="false" />
+        </label>
+      {/if}
+    </svelte:fragment>
+  </ViewHeader>
+  {#if loading}
+    <p class="authenticator-status" role="status">Reading your codes…</p>
+  {:else if loadFailed}
+    <p class="authenticator-status" role="alert">Sesame could not read your codes. It keeps trying, and Refresh retries now.</p>
+  {:else if !codes.length}
+    <div class="item-empty-state">
+      <Icon name="shield" size={32} />
+      <h2>No two-factor codes saved yet</h2>
+      <p>Add a code to a login, or bring your codes over from an authenticator app.</p>
+      <button type="button" class="primary-button" on:click={onOpenImport}>Import codes</button>
+    </div>
+  {:else}
+    <div class="authenticator-results">
+      {#if copyFailed}
+        <p class="authenticator-status" role="alert">Sesame could not copy that code to the clipboard. Try again.</p>
+      {/if}
+      {#if !filtered.length}
+        <p class="authenticator-status">No code matches that search.</p>
+      {:else}
+        <ul class="authenticator-list utility-list" aria-label="Authenticator codes">
+          {#each filtered as code (code.id)}
+            {@const index = codes.indexOf(code)}
+            {@const left = secondsLeft(index, now)}
+            <li>
+              <button type="button" class="authenticator-row" on:click={() => void copy(code)}>
+                <span class="entry-avatar" aria-hidden="true">
+                  <WebsiteIcon site={code.site} initials={code.initials} enabled={siteIconsEnabled} />
+                </span>
+                <span class="authenticator-names">
+                  <strong><span class="sr-only">Copy code for</span> <bdi>{vaultText(code.title)}</bdi></strong>
+                  {#if code.site}<small><bdi>{vaultText(code.site)}</bdi></small>{/if}
+                </span>
+                <span class="authenticator-code" class:expiring={left <= 5}>{code.code}</span>
                 <span
                   class="code-countdown"
                   class:expiring={left <= 5}
@@ -155,44 +160,44 @@
                   role="img"
                   aria-label={`${left} seconds left`}
                 ><small>{left}</small></span>
-              {/if}
-            </button>
-          </li>
-        {/each}
-      </ul>
-    {/if}
-  </section>
-{/if}
+                <span class="copy-state" class:copied={copiedId === code.id}>
+                  {#if copiedId === code.id}
+                    <Icon name="check" size={18} /><span class="sr-only" role="status">Copied</span>
+                  {:else}
+                    <Icon name="copy" size={17} />
+                  {/if}
+                </span>
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </div>
+  {/if}
 </section>
 
 <style>
-  .authenticator-status { margin: var(--space-3) 0 0; color: var(--text-muted); font-size: var(--type-2); }
-  /* The card matches the vault list panel: surface container, inset search, hover rows. */
-  .authenticator-card { margin: var(--space-4) 0 0; padding: var(--space-4); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-raised); }
-  .authenticator-search { margin-top: 0; padding: 0 var(--space-2); }
-  .authenticator-list {
-    display: grid;
-    gap: 2px;
-    margin: var(--space-3) 0 0;
-    padding: 0;
-    list-style: none;
-  }
+  .authenticator-status { margin: var(--space-5) 0; color: var(--text-muted); font-size: var(--type-3); }
+  .authenticator-status[role="alert"] { color: var(--danger); }
+  .authenticator-search { flex: 0 1 22rem; min-width: 0; min-height: 2.75rem; border-radius: var(--radius-lg); }
+  .authenticator-search input { min-width: 0; }
   .authenticator-row {
     display: grid;
-    grid-template-columns: 32px minmax(0, 1fr) auto 2.5rem;
+    grid-template-columns: auto minmax(0, 1fr) auto auto auto;
     align-items: center;
-    gap: var(--space-3);
+    gap: var(--space-4);
     width: 100%;
     border: 0;
-    border-radius: var(--radius-md);
-    padding: var(--space-3);
-    background: transparent;
+    padding: var(--space-4);
     color: var(--text);
+    background: transparent;
     text-align: left;
-    cursor: pointer;
-    transition: background var(--t-fast) ease;
+    transition: background-color var(--t-fast) ease;
   }
   .authenticator-row:hover { background: var(--control-hover); }
+  .authenticator-row:focus-visible { outline-offset: -2px; }
+  .copy-state { display: grid; place-items: center; color: var(--text-muted); width: var(--space-5); }
+  .copy-state.copied { color: var(--ok-text); }
   .authenticator-names { display: grid; gap: 2px; min-width: 0; }
   .authenticator-names strong { overflow: hidden; font-size: var(--type-3); text-overflow: ellipsis; white-space: nowrap; }
   .authenticator-names small { overflow: hidden; color: var(--text-muted); font-size: var(--type-2); text-overflow: ellipsis; white-space: nowrap; }
@@ -203,22 +208,14 @@
     letter-spacing: .12em;
   }
   .authenticator-code.expiring { color: var(--warn-text); }
-  .authenticator-copied {
-    min-width: 2.5rem;
-    color: var(--ok-text);
-    font-size: var(--type-2);
-    font-weight: var(--weight-medium);
-    text-align: right;
-  }
-  /* The same ring the login detail uses, swept continuously rather than per second. */
   .code-countdown {
     position: relative;
     display: grid;
-    width: 2.5rem;
-    height: 2.5rem;
+    width: 2.25rem;
+    height: 2.25rem;
     place-items: center;
     border-radius: 50%;
-    background: conic-gradient(var(--gold-text-soft) var(--totp-progress), var(--gold-border) 0);
+    background: conic-gradient(var(--accent-link) var(--totp-progress), var(--border-soft) 0);
   }
   .code-countdown::before {
     position: absolute;
@@ -229,34 +226,26 @@
   }
   .code-countdown small {
     position: relative;
-    color: var(--gold-text);
-    font-size: var(--type-1);
+    color: var(--text);
+    font-size: var(--type-2);
     font-weight: var(--weight-bold);
     font-variant-numeric: tabular-nums;
   }
   .code-countdown.expiring {
-    background: conic-gradient(var(--warn-text) var(--totp-progress), var(--gold-border) 0);
+    background: conic-gradient(var(--warn-text) var(--totp-progress), var(--border-soft) 0);
   }
   .code-countdown.expiring small { color: var(--warn-text); }
   /* The disc sits on the row, so it follows the row rather than staying behind. */
   .authenticator-row:hover .code-countdown::before { background: color-mix(in srgb, var(--text) 4%, var(--surface)); }
-  .authenticator-empty {
-    display: grid;
-    justify-items: center;
-    gap: var(--space-3);
-    max-width: 26rem;
-    margin: var(--space-6) auto 0;
-    text-align: center;
+  @media (max-width: 700px) {
+    .authenticator-search { flex-basis: 100%; }
+    .authenticator-row {
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      gap: var(--space-2) var(--space-3);
+      padding: var(--space-3);
+    }
+    .authenticator-code { grid-column: 1 / 3; }
+    .code-countdown { grid-column: 3; grid-row: 1; }
+    .copy-state { grid-column: 3; justify-self: center; }
   }
-  .authenticator-empty-icon {
-    display: grid;
-    place-items: center;
-    width: 44px;
-    height: 44px;
-    border-radius: var(--radius-md);
-    color: var(--chip-icon);
-    background: var(--chip-bg);
-  }
-  .authenticator-empty h2 { margin: 0; color: var(--text-heading); font-size: var(--type-4); }
-  .authenticator-empty p { margin: 0; color: var(--text-muted); font-size: var(--type-3); line-height: 1.5; }
 </style>

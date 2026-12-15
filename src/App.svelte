@@ -394,6 +394,7 @@
   let focusSearchToken = 0
   let historyOpenItemId: string | null = null
   let focusResultsToken = 0
+  $: if (!$vault.status.unlocked || $selection.activeView !== 'vault') focusSearchToken = 0
 
   // Universal search means every item, so it clears the filters first.
   function openUniversalSearch() {
@@ -760,7 +761,12 @@
 
 {#if $unlockState.isWorking && !$vault.status.unlocked}
   <main class="loading-screen state-panel" aria-live="polite">
-    <div class="loading-mark"><img class="sesame-mark large" src="/favicon.svg" alt="" width="512" height="512" /><span class="loading-spinner" aria-hidden="true"></span></div>
+    <svg class="loading-mark" viewBox="0 0 64 84" fill="none" aria-hidden="true" focusable="false">
+      <path d="M32 4a25 25 0 0 1 12 47l9 24q2 5-4 5H15q-6 0-4-5l9-24A25 25 0 0 1 32 4Z" fill="currentColor" />
+      <path class="trace" d="M32 4a25 25 0 0 1 12 47l9 24q2 5-4 5H15q-6 0-4-5l9-24A25 25 0 0 1 32 4Z" pathLength="100" stroke="var(--gold)" stroke-width="3" stroke-linecap="round" stroke-dasharray="30 70" />
+      <path fill="var(--vault-backdrop)" d="M28 80c18-14-23-20 1-30 20-8-12-10 5-19-9 10 23 10-1 22-18 9 23 12 5 27Z" />
+      <circle cx="32" cy="23" r="6" fill="var(--gold)" />
+    </svg>
     <p>Opening Sesame…</p>
   </main>
 {:else if $vault.status.unlocked && ($onboardingState.step === 'recovery-display' || $onboardingState.step === 'recovery-verify')}
@@ -838,6 +844,7 @@
         onOpenHistoryPending={(change) => pendingChangesController.openHistory(change)}
         allItems={$allItems}
         visibleItems={$visibleItems}
+        searchStatus={$itemState.searchStatus}
         recentItems={$recentItems}
         itemDetail={$itemState.detail}
         itemLoading={$itemState.loading}
@@ -947,7 +954,7 @@
         siteIconsEnabled={$settings.siteIconsEnabled}
       />
     {:else if $selection.activeView === 'authenticator'}
-      <AuthenticatorView onOpenImport={importController.open} reloadToken={authenticatorReloadToken} />
+      <AuthenticatorView siteIconsEnabled={$settings.siteIconsEnabled} onOpenImport={importController.open} reloadToken={authenticatorReloadToken} />
     {:else if $selection.activeView === 'tools'}
       <ToolsView onCopy={loginController.copy} onUseInLogin={(password) => loginController.openNew(password)} />
     {:else if $selection.activeView === 'trash'}
@@ -1081,6 +1088,7 @@
 
   {#if $loginState.entryMenu && contextItem}
     <EntryContextMenu
+      siteIconsEnabled={$settings.siteIconsEnabled}
       kind={contextItem.kind}
       entry={contextItem.kind === 'login' && $contextEntry ? $contextEntry : { ...contextItem, site: '' }}
       x={$loginState.entryMenu.x}

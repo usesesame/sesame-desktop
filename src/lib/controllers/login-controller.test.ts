@@ -860,3 +860,18 @@ describe('asking for the master password before a save that sets a secret', () =
   })
 })
 
+
+it('removes the previous login and copy target while the next selection loads or fails', async () => {
+  const { controller, stores } = harness()
+  await controller.togglePasswordReveal()
+  let reject!: (reason: Error) => void
+  vaultApi.getLoginCard.mockReturnValueOnce(new Promise((_, fail) => { reject = fail }))
+  const selecting = controller.selectEntry('login-b')
+  expect(stores.vault.value().loginCard).toBeNull()
+  expect(controller.state.value().revealedPassword).toBe('')
+  await controller.copySelectedField('password')
+  expect(vaultApi.copyItemField).not.toHaveBeenCalled()
+  reject(new Error('Unavailable'))
+  await selecting
+  expect(stores.vault.value().loginCard).toBeNull()
+})

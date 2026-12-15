@@ -1,7 +1,7 @@
 import { invoke as tauriInvoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { uniqueTags } from './vault-items'
+import { itemMatchesQuery, uniqueTags, vaultItems } from './vault-items'
 import type { ApprovalAnswer, BackupInspection, BackupSelection, BackupVerification, BreachCheckResult, BreachScanProgress, BreachScanReport, BrowserApprovalCancelled, BrowserChangeRequest, BrowserCreateRequest, PendingChangeList, PendingChangeView, BrowserCardFillCancelled, BrowserCardFillRequest, BrowserFillCancelled, BrowserFillRequest, BrowserIdentityFillCancelled, BrowserIdentityFillRequest, BrowserIntegrationStatus, BrowserSaveAnswer, BrowserSaveCancelled, BrowserSaveRequest, BrowserTotpFillCancelled, BrowserTotpFillRequest, Card, CardInput, ChangeMasterPasswordResult, ChosenFile, RemoveUnlockPinResult, CustomRecord, CustomRecordInput, DeleteCardResult, DeleteCustomRecordResult, DeleteDocumentMetadataResult, DeleteIdentityResult, DeleteLoginResult, DeleteSecureNoteResult, DeleteSoftwareLicenseResult, DeleteSshKeyResult, DeleteWifiNetworkResult, DesktopUpdateProgress, DiagnosticStatus, DocumentMetadata, DocumentMetadataInput, DuplicateGroup, EmailAliasSettingsInput, EmailAliasStatus, Identity, IdentityInput, ImportAccounting, ImportPreviewResult, ImportResult, ImportSource, ItemPreview, LoginCard, LoginInput, LoginSummary, MasterPasswordRequest, MergeChoices, MergeComparison, MergeDuplicateLoginsResult, PasswordAnalysis, ItemKind, PlatformCapabilities, QuickAccessItem, QuickAccessStatus, RecoveryHealth, RecoveryReplacementResult, RecoveryReplacementStatus, RestoreBackupResult, RestoreHistoryVersionResult, RestoreTrashedItemResult, SaveCardResult, SecretView, SaveCustomRecordResult, SaveDocumentMetadataResult, SaveIdentityResult, SaveLoginResult, SaveSecureNoteResult, SaveSoftwareLicenseResult, SaveSshKeyResult, SaveWifiNetworkResult, SecureNote, SecureNoteInput, DisconnectOutcome, ServerInspection, ServiceConnectionStatus, SoftwareLicense, SoftwareLicenseInput, SshKey, SshKeyInput, TotpCodeEntry, TotpRefresh, VaultEntry, VaultItemSummary, VaultSetup, VaultSnapshot, VaultStatus, WebsiteIconCacheStatus, WifiNetwork, WifiNetworkInput } from './types'
 
 const hasTauriInternals = typeof window !== 'undefined' && Boolean((window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__)
@@ -903,7 +903,12 @@ export async function openQuickAccessItem(id: string): Promise<void> {
 
 /// Matched in Rust; stored fields never ship into the webview for one filter.
 export async function searchItems(query: string): Promise<string[]> {
-  if (previewMode) return []
+  if (previewMode) {
+    return vaultItems(previewSnapshot)
+      .filter((item) => item.kind === 'login' && !itemMatchesQuery(item, query)
+        && itemMatchesQuery({ ...item, subtitle: `${item.subtitle} ${previewCards[item.id]?.username ?? ''}` }, query))
+      .map((item) => item.id)
+  }
   return invoke<string[]>('search_items', { query })
 }
 
@@ -1194,7 +1199,7 @@ export async function setItemFavourite(id: string, favourite: boolean): Promise<
     const item = previewSnapshot.items.find((saved) => saved.id === id)
     if (item) item.favourite = favourite
     if (previewCards[id]) previewCards[id].favourite = favourite
-    return previewSnapshot
+    return { ...previewSnapshot }
   }
   return invoke<VaultSnapshot>('set_item_favourite', { id, favourite })
 }

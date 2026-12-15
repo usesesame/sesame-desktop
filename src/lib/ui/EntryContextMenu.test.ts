@@ -47,28 +47,28 @@ describe('EntryContextMenu', () => {
   it('navigates items with arrow, Home, and End keys and closes on Escape', async () => {
     const { onClose } = renderMenu()
 
-    const first = screen.getByRole('menuitem', { name: 'Open site' })
-    const second = screen.getByRole('menuitem', { name: 'Copy username' })
+    const first = screen.getByRole('menuitem', { name: 'Copy username' })
+    const second = screen.getByRole('menuitem', { name: 'Copy password' })
     const last = screen.getByRole('menuitem', { name: 'Delete Login' })
 
     await waitFor(() => expect(document.activeElement).toBe(first))
 
-    await fireEvent.keyDown(window, { key: 'ArrowDown' })
+    await fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
     expect(document.activeElement).toBe(second)
 
-    await fireEvent.keyDown(window, { key: 'End' })
+    await fireEvent.keyDown(document.activeElement!, { key: 'End' })
     expect(document.activeElement).toBe(last)
 
-    await fireEvent.keyDown(window, { key: 'Home' })
+    await fireEvent.keyDown(document.activeElement!, { key: 'Home' })
     expect(document.activeElement).toBe(first)
 
-    await fireEvent.keyDown(window, { key: 'End' })
+    await fireEvent.keyDown(document.activeElement!, { key: 'End' })
     expect(document.activeElement).toBe(last)
 
-    await fireEvent.keyDown(window, { key: 'ArrowDown' })
+    await fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
     expect(document.activeElement).toBe(first)
 
-    await fireEvent.keyDown(window, { key: 'Escape' })
+    await fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
     expect(onClose).toHaveBeenCalledOnce()
   })
 
@@ -76,27 +76,72 @@ describe('EntryContextMenu', () => {
     const { onClose, onMove } = renderMenu()
 
     const folderTrigger = screen.getByRole('menuitem', { name: 'Move to folder' })
+    expect(folderTrigger.hasAttribute('aria-controls')).toBe(false)
     folderTrigger.focus()
 
-    await fireEvent.keyDown(window, { key: 'ArrowRight' })
+    await fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' })
     const workOption = await screen.findByRole('menuitemradio', { name: 'Work' })
+    expect(folderTrigger.getAttribute('aria-controls')).toBe(screen.getByRole('menu', { name: 'Folders' }).id)
     const homeOption = screen.getByRole('menuitemradio', { name: 'Home' })
     expect(workOption.getAttribute('aria-checked')).toBe('true')
     expect(homeOption.getAttribute('aria-checked')).toBe('false')
+    expect(screen.queryByRole('menuitem', { name: 'Delete Login' })).toBeNull()
     expect(document.activeElement).toBe(workOption)
 
-    await fireEvent.keyDown(window, { key: 'Escape' })
+    const outer = vi.fn()
+    window.addEventListener('keydown', outer)
+    await fireEvent.keyDown(workOption, { key: 'Escape' })
+    window.removeEventListener('keydown', outer)
+    expect(outer).not.toHaveBeenCalled()
     await waitFor(() => expect(screen.queryByRole('menu', { name: 'Folders' })).toBeNull())
     expect(document.activeElement).toBe(folderTrigger)
     expect(onClose).not.toHaveBeenCalled()
 
-    await fireEvent.keyDown(window, { key: 'ArrowRight' })
+    await fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' })
     const homeAgain = await screen.findByRole('menuitemradio', { name: 'Home' })
     await fireEvent.click(homeAgain)
     expect(onMove).toHaveBeenCalledWith('folder-home')
 
-    await fireEvent.keyDown(window, { key: 'ArrowLeft' })
+    await fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' })
     await waitFor(() => expect(screen.queryByRole('menu', { name: 'Folders' })).toBeNull())
     expect(document.activeElement).toBe(folderTrigger)
   })
+})
+
+it('groups copy actions and shows the folder alongside the site', async () => {
+  const copy = vi.fn()
+  renderMenu({ onCopyPassword: copy })
+  expect(screen.getByRole('group', { name: 'Copy' })).toBeTruthy()
+  expect(screen.getByText('Work')).toBeTruthy()
+  await fireEvent.click(screen.getByRole('menuitem', { name: 'Copy password' }))
+  expect(copy).toHaveBeenCalledOnce()
+})
+
+it('allows pointer users to step back from folders without dismissing the menu', async () => {
+  const { onClose, onMove } = renderMenu({ kind: 'card' })
+  expect(screen.queryByRole('group', { name: 'Copy' })).toBeNull()
+  const move = screen.getByRole('menuitem', { name: 'Move to folder' })
+  await fireEvent.click(move)
+  await fireEvent.click(screen.getByRole('menuitem', { name: 'Back to actions' }))
+  expect(document.activeElement).toBe(move)
+  expect(onMove).not.toHaveBeenCalled()
+  expect(onClose).not.toHaveBeenCalled()
+})
+
+it('moves sideways within copy choices without sending a copy command', async () => {
+  const copy = vi.fn()
+  renderMenu({ onCopyUsername: copy, onCopyPassword: copy, onCopyEmail: copy })
+  const username = screen.getByRole('menuitem', { name: 'Copy username' })
+  await waitFor(() => expect(document.activeElement).toBe(username))
+  await fireEvent.keyDown(username, { key: 'ArrowLeft' })
+  expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Copy email' }))
+  await fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' })
+  expect(document.activeElement).toBe(username)
+  expect(copy).not.toHaveBeenCalled()
+})
+
+it('keeps copy, navigation and editing disabled while busy', () => {
+  renderMenu({ working: true })
+  for (const button of screen.getAllByRole('menuitem')) expect(button.hasAttribute('disabled')).toBe(true)
+  expect(screen.getByRole('menuitemcheckbox').hasAttribute('disabled')).toBe(true)
 })

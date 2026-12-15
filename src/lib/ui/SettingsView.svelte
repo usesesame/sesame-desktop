@@ -1,6 +1,7 @@
 <script lang="ts">
   import { slidingSelection } from './sliding-selection'
-  import { tick } from 'svelte'
+  import { onMount, tick } from 'svelte'
+  import SelectMenu from './SelectMenu.svelte'
   import Icon from '../Icon.svelte'
   import { SETTINGS_TABS, type SettingsTabId } from '../settings-tabs'
   import { summarizeUpdates, type UpdateSummary } from '../update-freshness-text'
@@ -111,6 +112,27 @@
   export let tab: SettingsTabId = 'general'
   const tabButtons: HTMLButtonElement[] = []
 
+  let compact = false
+  let root: HTMLElement
+  $: options = tabs.map(({ id, label }) => ({ value: id, label: attention.includes(id) ? `${label}, needs attention` : label }))
+
+  onMount(() => {
+    const query = window.matchMedia?.('(max-width: 860px)')
+    if (!query) return
+    const resize = () => (compact = query.matches)
+    resize()
+    query.addEventListener('change', resize)
+    return () => query.removeEventListener('change', resize)
+  })
+
+  function selectSection(id: string) {
+    const next = tabs.find((item) => item.id === id)
+    if (!next || next.id === tab) return
+    tab = next.id
+    const workspace = root.closest('.workspace')
+    if (workspace) workspace.scrollTop = 0
+  }
+
   async function handleTabKeydown(event: KeyboardEvent, index: number) {
     let nextIndex: number | null = null
     if (event.key === 'ArrowRight' || event.key === 'ArrowDown') nextIndex = (index + 1) % tabs.length
@@ -120,15 +142,18 @@
     if (nextIndex === null) return
 
     event.preventDefault()
-    tab = tabs[nextIndex].id
+    selectSection(tabs[nextIndex].id)
     await tick()
     tabButtons[nextIndex]?.focus()
   }
 </script>
 
-<section class="settings-view">
+<section class="settings-view" bind:this={root}>
   <ViewHeader title="Settings" />
   <div class="settings-layout">
+  {#if compact}
+    <SelectMenu label="Settings section" value={tab} {options} onChange={selectSection} />
+  {:else}
   <div class="settings-sections" role="tablist" aria-label="Settings sections" aria-orientation="vertical" use:slidingSelection>
     {#each tabs as item, index (item.id)}
       {#if item.id === 'about'}<hr aria-hidden="true" />{/if}
@@ -141,7 +166,7 @@
         aria-selected={tab === item.id}
         aria-controls={`settings-panel-${item.id}`}
         tabindex={tab === item.id ? 0 : -1}
-        on:click={() => (tab = item.id)}
+        on:click={() => selectSection(item.id)}
         on:keydown={(event) => handleTabKeydown(event, index)}
       >
         <Icon name={item.icon} size={16} strokeWidth={1.9} />{item.label}{#if attention.includes(item.id)}<span class="settings-section-attention" aria-hidden="true"></span><span class="sr-only">, needs attention</span>{/if}
@@ -149,7 +174,10 @@
     {/each}
   </div>
 
-  <div id={`settings-panel-${tab}`} class="settings-panel" role="tabpanel" aria-labelledby={`settings-tab-${tab}`}>
+  {/if}
+  <div id={`settings-panel-${tab}`} class="settings-panel" role={compact ? 'region' : 'tabpanel'}
+    aria-label={compact ? tabs.find((item) => item.id === tab)?.label : undefined}
+    aria-labelledby={compact ? undefined : `settings-tab-${tab}`}>
     {#key tab}
     {#if tab === 'general'}
       <GeneralSettings

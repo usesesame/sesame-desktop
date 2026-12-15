@@ -3,6 +3,10 @@
 </script>
 
 <script lang="ts">
+  import { tick } from 'svelte'
+  import Icon from '../Icon.svelte'
+  import { handleMenuItemKeydown, handleMenuTriggerKeydown, menuItemsIn } from '../menu-keys'
+  import { placeMenu } from '../place-menu'
   import { holdsApprovals } from '../controllers/approval-gate'
   import { vaultText } from '../vault-text'
   export let value: string
@@ -11,6 +15,7 @@
   export let label: string
   export let id: string | undefined = undefined
   export let disabled = false
+  export let describeValue = false
   export let triggerClass = ''
 
   const listId = `select-menu-${++menuCount}`
@@ -20,8 +25,17 @@
 
   $: selectedLabel = options.find((option) => option.value === value)?.label ?? ''
 
-  function optionButtons() {
-    return [...(container?.querySelectorAll<HTMLButtonElement>('[role="option"]') ?? [])]
+  $: if (disabled && open) close(false)
+
+  async function openWithFocus() {
+    if (disabled) return
+    open = true
+    await tick()
+    if (!open) return
+    const buttons = menuItemsIn(container)
+    const selected = buttons.find((button) => button.getAttribute('aria-selected') === 'true')
+    const target = selected ?? buttons[0]
+    target?.focus()
   }
 
   function close(returnFocus: boolean) {
@@ -34,10 +48,6 @@
     close(true)
   }
 
-  function handleOutside(event: MouseEvent) {
-    if (open && container && !container.contains(event.target as Node)) close(false)
-  }
-
   function handleTriggerKeydown(event: KeyboardEvent) {
     if (event.key === 'Escape' && open) {
       event.preventDefault()
@@ -45,39 +55,9 @@
       close(true)
       return
     }
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault()
-      open = true
-      const buttons = optionButtons()
-      const selected = buttons.find((button) => button.getAttribute('aria-selected') === 'true')
-      ;(selected ?? buttons[0])?.focus()
-    }
-  }
-
-  function handleOptionKeydown(event: KeyboardEvent) {
-    const buttons = optionButtons()
-    const current = Math.max(0, buttons.indexOf(event.currentTarget as HTMLButtonElement))
-    let next: number | null = null
-    if (event.key === 'ArrowDown') next = (current + 1) % buttons.length
-    if (event.key === 'ArrowUp') next = (current - 1 + buttons.length) % buttons.length
-    if (event.key === 'Home') next = 0
-    if (event.key === 'End') next = buttons.length - 1
-    if (next !== null) {
-      event.preventDefault()
-      buttons[next]?.focus()
-      return
-    }
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      event.stopPropagation()
-      close(true)
-      return
-    }
-    if (event.key === 'Tab') close(false)
+    handleMenuTriggerKeydown(event, openWithFocus)
   }
 </script>
-
-<svelte:window on:mousedown={handleOutside} />
 
 <div class="sort-control" bind:this={container}>
   <button
@@ -88,26 +68,29 @@
     aria-haspopup="listbox"
     aria-expanded={open}
     aria-controls={open ? listId : undefined}
-    aria-label={selectedLabel ? `${label}: ${vaultText(selectedLabel)}` : label}
+    aria-describedby={describeValue ? `${listId}-value` : undefined}
+    aria-label={!describeValue && selectedLabel ? `${label}: ${vaultText(selectedLabel)}` : label}
     {disabled}
-    on:click={() => (open = !open)}
+    on:click={() => open ? close(false) : openWithFocus()}
     on:keydown={handleTriggerKeydown}
   >
-    <span><bdi>{vaultText(selectedLabel)}</bdi></span>
-    <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" /></svg>
+    <span id={`${listId}-value`}><bdi>{vaultText(selectedLabel)}</bdi></span>
+    <svg class="menu-chevron" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" /></svg>
   </button>
   {#if open}
-    <div use:holdsApprovals class="sort-menu" id={listId} role="listbox" aria-label={label}>
+    <div use:holdsApprovals use:placeMenu={() => close(false)} class="choice-menu sort-menu" id={listId} role="listbox" aria-label={label}>
       {#each options as option (option.value)}
         <button
           type="button"
-          class:selected={option.value === value}
           role="option"
           aria-selected={option.value === value}
           tabindex="-1"
           on:click={() => choose(option.value)}
-          on:keydown={handleOptionKeydown}
-        ><bdi>{vaultText(option.label)}</bdi></button>
+          on:keydown={(event) => handleMenuItemKeydown(event, container, close)}
+        >
+          <bdi>{vaultText(option.label)}</bdi>
+          <span class="menu-check"><Icon name="check" size={16} /></span>
+        </button>
       {/each}
     </div>
   {/if}

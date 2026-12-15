@@ -49,21 +49,8 @@
 </script>
 
 <section class="tools-view">
+  <div class="tools-header">
   <ViewHeader title="Password tools" />
-  {#if $recentGenerations.items.length > 0}
-    <section class="recent-generations" aria-label="Recently generated">
-      <h3>Recent</h3>
-      <ul>
-        {#each $recentGenerations.items as item, index (index)}
-          <li>
-            <code>{item.value}</code>
-            <button type="button" class="icon-button" aria-label={`Copy ${item.kind === 'password' ? 'password' : 'passphrase'}`} title={`Copy ${item.kind === 'password' ? 'password' : 'passphrase'}`} on:click={() => onCopy(item.value, item.kind === 'password' ? 'Password' : 'Passphrase')}><Icon name="copy" size={14} /></button>
-          </li>
-        {/each}
-      </ul>
-    </section>
-  {/if}
-
   <div class="settings-tabs" role="tablist" aria-label="Tools" use:slidingSelection>
     {#each tabs as item, index (item.id)}
       <button
@@ -72,15 +59,18 @@
         role="tab"
         type="button"
         class:active={tab === item.id}
+        aria-label={item.label}
         aria-selected={tab === item.id}
         aria-controls={`tools-panel-${item.id}`}
         tabindex={tab === item.id ? 0 : -1}
         on:click={() => (tab = item.id)}
         on:keydown={(event) => handleTabKeydown(event, index)}
       >
-        <Icon name={item.icon} size={15} strokeWidth={1.9} />{item.label}
+        <Icon name={item.icon} size={15} strokeWidth={1.9} /><span>{item.id === 'strength' ? 'Strength' : item.label}</span>
       </button>
     {/each}
+  </div>
+
   </div>
 
   <div id={`tools-panel-${tab}`} class="settings-panel" role="tabpanel" aria-labelledby={`tools-tab-${tab}`}>
@@ -94,4 +84,17 @@
       {/if}
     {/key}
   </div>
+  {#if $recentGenerations.items.length > 0}
+    <details class="recent-generations">
+      <summary>Recently generated</summary>
+      <ul>
+        {#each $recentGenerations.items as item, index (index)}
+          <li>
+            <code>{item.value}</code>
+            <button type="button" class="icon-button" aria-label={`Copy ${item.kind === 'password' ? 'password' : 'passphrase'}`} title={`Copy ${item.kind === 'password' ? 'password' : 'passphrase'}`} on:click={() => onCopy(item.value, item.kind === 'password' ? 'Password' : 'Passphrase')}><Icon name="copy" size={14} /></button>
+          </li>
+        {/each}
+      </ul>
+    </details>
+  {/if}
 </section>

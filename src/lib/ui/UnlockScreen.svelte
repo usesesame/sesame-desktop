@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte'
   import { vaultText } from '../vault-text'
   import Icon from '../Icon.svelte'
+  import OpeningFrame from './OpeningFrame.svelte'
   import SetupProgress from './SetupProgress.svelte'
   import type { VaultStatus } from '../types'
   import type { CliUnlockRequestEvent } from '../generated/CliUnlockRequestEvent'
@@ -76,9 +77,9 @@
   })
 </script>
 
-<main class="welcome-shell" class:pin-unlock={showPin}>
+<OpeningFrame animate={status.exists && !errorMessage && !restoreMessage}>
   <section class="unlock-card" aria-labelledby="unlock-heading" aria-busy={isWorking}>
-    <div class="card-topline"><span>{status.exists ? 'Unlock Sesame' : 'Set up Sesame'}</span>{#if !status.exists}<SetupProgress step={1} />{:else}<span class="beta-chip">BETA</span>{/if}</div>
+    {#if !status.exists}<SetupProgress step={1} />{/if}
     <h1 id="unlock-heading">{!status.exists ? 'Create your vault' : recoveryUnlockOpen ? 'Use another unlock method' : showPin ? 'Enter your PIN' : 'Enter your master password'}</h1>
     {#if !showPin}<p>{!status.exists ? 'Choose a master password. You will get a one-time recovery kit to write down.' : recoveryUnlockOpen ? 'Enter the master password or the recovery kit for this vault.' : 'This vault opens with the master password you chose.'}</p>{/if}
     {#if restoreMessage}<div class="restore-success" role="status"><Icon name="check" size={16} /><span>{restoreMessage}</span></div>{/if}
@@ -145,9 +146,11 @@
       <p class="tiny-note">Keep an encrypted backup somewhere safe.</p>
     {/if}
   </section>
-</main>
+</OpeningFrame>
 
 <style>
+  .hello-unlock { width: 100%; margin-top: var(--space-3); background: var(--vault-control); }
+  .hello-unlock:hover { background: var(--sidebar-active-layer); }
   .terminal-waiting { display: flex; align-items: flex-start; gap: var(--space-2); margin: var(--space-4) 0 0; border-top: 1px solid var(--border-soft); padding-top: var(--space-3); color: var(--text-2); font-size: var(--type-2); line-height: 1.45; }
   .update-line { margin: var(--space-4) 0 0; border-top: 1px solid var(--border-soft); padding-top: var(--space-3); color: var(--text-2); font-size: var(--type-2); line-height: 1.45; }
   .terminal-waiting :global(svg) { flex: none; margin-top: 1px; color: var(--text-muted); }

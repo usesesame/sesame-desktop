@@ -18,7 +18,7 @@
 
 <header class="app-chrome">
   <div class="chrome-brand" data-tauri-drag-region>
-    <img class="chrome-mark" src="/favicon.svg" alt="" />
+    <img class="chrome-mark" src="/keyhole.svg" alt="" />
     <span>Sesame</span>
     <span class="chrome-separator">/</span>
     {#if syncStatusLabel}

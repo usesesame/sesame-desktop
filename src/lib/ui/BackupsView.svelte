@@ -32,46 +32,72 @@
 </script>
 
 <section class="backups-view">
-  <ViewHeader title="Backups" />
+  <ViewHeader title="Backups" description="Save an encrypted copy of your vault to another location.">
+    <svelte:fragment slot="aside">
+      {#if !exportPresenceRequired}
+        <button type="button" class="primary-button" disabled={backupBusy} on:click={onExportBackup}>
+          <Icon name="archive" size={17} />Export backup
+        </button>
+      {/if}
+    </svelte:fragment>
+  </ViewHeader>
+  {#if exportPresenceRequired}
+    <form class="presence-confirm" novalidate on:submit|preventDefault={onConfirmPresence}>
+      <label for="backup-presence-password">Master password</label>
+      <p class="backup-presence-note">Confirm your master password before exporting a vault backup.</p>
+      <input
+        id="backup-presence-password"
+        name="backup-presence-password"
+        type="password"
+        bind:value={exportPresencePassword}
+        autocomplete="current-password"
+        spellcheck="false"
+        aria-invalid={Boolean(errorMessage)}
+        aria-describedby={errorMessage ? 'backup-presence-error' : undefined}
+      />
+      {#if errorMessage}<p id="backup-presence-error" class="form-error" role="alert">{errorMessage}</p>{/if}
+      <button type="submit" class="primary-button" disabled={!exportPresencePassword}>Confirm and export</button>
+    </form>
+  {/if}
   {#if health}
     <div class="recovery-health recovery-health-{status}">
       <p class="recovery-health-head"><span class="recovery-health-dot" aria-hidden="true"></span><strong>Recovery health</strong><span class="recovery-health-meta">Last export: {formatDate(health.lastExportedAt)} · Last verified: {formatDate(health.lastVerifiedAt)}</span></p>
       <p class="recovery-health-message">{statusMessage}</p>
     </div>
   {/if}
-  <div class="backup-list">
-    <article class="backup-card"><span class="backup-icon"><Icon name="archive" size={25} /></span><div><h3>Export an encrypted backup</h3><p>Save an encrypted copy of your vault to another location.</p></div><button type="button" class="primary-button" disabled={backupBusy} on:click={onExportBackup}>Export backup <Icon name="chevron-right" size={16} /></button></article>
-    {#if exportPresenceRequired}
-      <article class="backup-card">
-        <form class="presence-confirm" novalidate on:submit|preventDefault={onConfirmPresence}>
-          <label class="delete-vault-input" for="backup-presence-password">Master password</label>
-          <p class="backup-presence-note">Confirm your master password before exporting a vault backup.</p>
-          <input
-            id="backup-presence-password"
-            name="backup-presence-password"
-            type="password"
-            bind:value={exportPresencePassword}
-            autocomplete="current-password"
-            spellcheck="false"
-            aria-invalid={Boolean(errorMessage)}
-            aria-describedby={errorMessage ? 'backup-presence-error' : undefined}
-          />
-          {#if errorMessage}<p id="backup-presence-error" class="form-error" role="alert">{errorMessage}</p>{/if}
-          <div class="confirm-actions">
-            <button type="submit" class="primary-button" disabled={!exportPresencePassword}>Confirm and export</button>
-          </div>
-        </form>
-      </article>
-    {/if}
-    <article class="backup-card"><span class="backup-icon"><Icon name="folder" size={24} /></span><div><h3>Save a snapshot on this computer</h3><p>Saves an encrypted copy locally, which does not protect against disk failure.</p></div><button type="button" class="secondary-button" disabled={backupBusy} on:click={onMakeBackup}>Save snapshot</button></article>
-    <article class="backup-card"><span class="backup-icon"><Icon name="shield" size={24} /></span><div><h3>Run a recovery drill</h3><p>Test opening a backup file without changing your active vault.</p></div><button type="button" class="secondary-button" on:click={onOpenDrill}>Test a backup</button></article>
-    <article class="backup-card"><span class="backup-icon"><Icon name="refresh" size={24} /></span><div><h3>Restore from a backup</h3><p>Verifies a backup and keeps a local safety copy before replacing your vault.</p></div><button type="button" class="secondary-button" on:click={onBeginRestore}>Choose backup</button></article>
+  <div class="backup-list utility-list">
+    <article>
+      <Icon name="folder" size={21} />
+      <div>
+        <h3>Save a snapshot on this computer</h3>
+        <p>A local copy is encrypted, but it does not protect against disk failure.</p>
+      </div>
+      <button type="button" class="secondary-button" disabled={backupBusy} on:click={onMakeBackup}>Save snapshot</button>
+    </article>
+    <article>
+      <Icon name="shield" size={21} />
+      <div>
+        <h3>Run a recovery drill</h3>
+        <p>Test opening a backup file without changing your active vault.</p>
+      </div>
+      <button type="button" class="secondary-button" on:click={onOpenDrill}>Test a backup</button>
+    </article>
+    <article>
+      <Icon name="refresh" size={21} />
+      <div>
+        <h3>Restore from a backup</h3>
+        <p>Sesame verifies the backup and keeps a local safety copy before replacing your vault.</p>
+      </div>
+      <button type="button" class="secondary-button" on:click={onBeginRestore}>Choose backup</button>
+    </article>
   </div>
-  <div class="backup-reminder"><strong>Before you rely on Sesame:</strong><span>Keep two copies in separate places and test one with a drill.</span></div>
+  <p class="backup-reminder"><strong>Before you rely on Sesame:</strong> Keep two copies in separate places and test one with a drill.</p>
 </section>
 
 <style>
-  .presence-confirm { display: grid; gap: var(--space-1); }
+  .presence-confirm { display: grid; gap: var(--space-2); max-width: 32rem; margin-top: var(--space-5); }
+  .presence-confirm label { font-size: var(--type-3); font-weight: var(--weight-bold); }
+  .presence-confirm button { justify-self: start; margin-top: var(--space-1); }
   .backup-presence-note { margin: 0; color: var(--text-muted); font-size: var(--type-2); }
   .presence-confirm input {
     width: 100%;
@@ -84,9 +110,9 @@
   .recovery-health {
     display: grid;
     gap: var(--space-1);
-    margin: 0 0 var(--space-4);
+    margin-top: var(--space-5);
     padding: var(--space-3) var(--space-4);
-    border-radius: var(--radius-lg);
+    border-radius: var(--radius-xl);
     background: var(--surface);
     box-shadow: var(--shadow-raised);
   }

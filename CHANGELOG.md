@@ -4,6 +4,46 @@ Every released version has a section here. The release workflow reads the
 section matching the tag and puts it at the top of the GitHub release, so a
 release cannot be published without saying what changed in it.
 
+## 0.8.0
+
+### Before you update
+
+- If you run your own Sesame server, update it to 0.7.5 or later first.
+  The desktop now asks the server to sign a fresh challenge before sending
+  credentials. Older servers cannot answer it.
+- Update the Sesame browser extension to 0.5.0 or 0.5.1. Older extensions
+  cannot fill or save with this desktop. Pair each browser profile once.
+
+### Pair your browser
+
+1. Unlock Sesame, open Settings, choose Browser and select **Pair browser**.
+2. Within two minutes, open the extension options and choose **Pair with desktop**.
+3. Compare all three groups of characters in both windows. If they match,
+   approve in Sesame and choose **Codes match** in the extension. If they
+   differ, cancel.
+
+Sesame and the paired extension now encrypt vault requests and replies.
+Use **Disconnect all** in Browser settings to remove all paired profiles.
+
+### Finding your items
+
+- The vault opens on an overview. In a wide window you can switch between
+  a grid and a list. Select an item to see its details beside the list.
+- The welcome and unlock screens have a new opening animation that respects
+  reduced motion. The sidebar, menus and tools have a new layout.
+- Account settings now show your username when available.
+
+### Protecting your vault
+
+- Saving and filling use the same website address rules. Opening a saved
+  website drops the query and fragment from its address.
+- Edits that leave secrets unchanged no longer crowd older passwords out
+  of item history. The 30-day history limit still applies.
+- More vault actions share the same limit on master password attempts.
+  A device you removed no longer counts toward confirming a synced vault.
+- Activity groups repeated actions and shows their count. After a successful
+  local backup, wait one minute before creating another.
+
 ## 0.7.1
 
 ### Before you update

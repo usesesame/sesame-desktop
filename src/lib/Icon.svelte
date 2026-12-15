@@ -20,7 +20,14 @@
   aria-hidden={label ? undefined : 'true'}
   focusable="false"
 >
-  {#if name === 'vault'}
+  {#if name === 'grid'}
+    <rect x="3" y="3" width="7" height="7" rx="1" />
+    <rect x="14" y="3" width="7" height="7" rx="1" />
+    <rect x="3" y="14" width="7" height="7" rx="1" />
+    <rect x="14" y="14" width="7" height="7" rx="1" />
+  {:else if name === 'list'}
+    <path d="M4 5h16M4 12h16M4 19h16" />
+  {:else if name === 'vault'}
     <rect x="3.5" y="4" width="17" height="16" rx="2.5" />
     <path d="M8 4v5h8V4M8 14h.01M12 14h.01M16 14h.01" />
   {:else if name === 'shield'}
@@ -145,6 +152,9 @@
   {:else if name === 'keyboard'}
     <rect x="2.5" y="6" width="19" height="12.5" rx="2.2" />
     <path d="M6 10h.01M9.5 10h.01M13 10h.01M16.5 10h.01M6 14h9.5" />
+  {:else if name === 'tag'}
+    <path d="M3.5 5.5a2 2 0 0 1 2-2h6l9 9a1.5 1.5 0 0 1 0 2.1l-5.9 5.9a1.5 1.5 0 0 1-2.1 0l-9-9Z" />
+    <circle cx="8" cy="8" r="1" />
   {:else if name === 'star'}
     <path d="M12 3.2l2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.9-5.4 2.9 1-6-4.3-4.2 6-.9Z" />
   {:else if name === 'star-filled'}

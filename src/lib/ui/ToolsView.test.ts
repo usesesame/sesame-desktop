@@ -57,3 +57,33 @@ describe('ToolsView', () => {
     expect(document.activeElement).toBe(passwordTab)
   })
 })
+
+it('keeps generation first, with history below it and no duplicate generate action', async () => {
+  const stores = createAppStores()
+  render(ToolsView, {
+    props: { onCopy: vi.fn(), onUseInLogin: vi.fn() },
+    context: new Map([[APP_STORES, stores]]),
+  } as never)
+  expect(screen.queryByRole('button', { name: 'Copy generated password' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Generate another password' })).toBeNull()
+  stores.recentGenerations.push({ value: 'sample', kind: 'password' })
+  const history = await screen.findByText('Recently generated')
+  expect(screen.getByRole('tabpanel').compareDocumentPosition(history) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(history.closest('details')?.open).toBe(false)
+})
+
+it('keeps a labelled slider and matching stepper across generator tabs', async () => {
+  const stores = createAppStores()
+  render(ToolsView, {
+    props: { onCopy: vi.fn(), onUseInLogin: vi.fn() },
+    context: new Map([[APP_STORES, stores]]),
+  } as never)
+  const length = screen.getByRole('slider', { name: 'Password length' }) as HTMLInputElement
+  await fireEvent.input(length, { target: { value: '64' } })
+  expect(screen.getByRole('button', { name: 'Lengthen password' }).hasAttribute('disabled')).toBe(true)
+  await fireEvent.click(screen.getByRole('tab', { name: 'Passphrase' }))
+  const words = screen.getByRole('slider', { name: 'Word count' }) as HTMLInputElement
+  await fireEvent.input(words, { target: { value: '4' } })
+  expect(screen.getByRole('button', { name: 'Fewer words' }).hasAttribute('disabled')).toBe(true)
+  expect(screen.getByRole('button', { name: 'Hyphen' }).getAttribute('aria-pressed')).toBe('true')
+})

@@ -59,7 +59,7 @@
 </script>
 
 <section bind:this={view} class="trash-view" tabindex="-1" aria-label="Trash">
-  <ViewHeader title="Trash">
+  <ViewHeader title="Trash" description={items.length ? 'Deleted items stay here for 30 days.' : ''}>
     <div slot="aside">
       {#if items.length}
         <button type="button" class="secondary-button" disabled={purging} on:click={() => onEmptyTrash(items)}>Empty trash</button>
@@ -68,15 +68,15 @@
   </ViewHeader>
   {#if !items.length}
     <section class="item-empty-state">
-      <span class="empty-brand size-md trash-empty-icon"><Icon name="trash" size={32} /></span>
+      <Icon name="trash" size={32} />
       <h2>Trash is empty</h2>
       <p>A deleted login, identity, or other saved item stays here for 30 days before Sesame removes it for good.</p>
     </section>
   {:else}
-    <ul class="trash-list">
+    <ul class="trash-list utility-list">
       {#each items as item (`${item.id}:${item.deletedAt}`)}
         <li class="trash-row">
-          <span class="entry-avatar"><Icon name={itemKindIcon(item.kind as ItemKind)} size={15} /></span>
+          <span class="item-symbol"><Icon name={itemKindIcon(item.kind as ItemKind)} size={20} /></span>
           {#if previewId === item.id && preview}
             <div class="trash-row-detail">
               <strong><bdi>{vaultText(preview.title)}</bdi></strong>

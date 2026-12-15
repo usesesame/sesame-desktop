@@ -283,6 +283,11 @@ export function createLoginController({ stores, feedback, modal, presence, refre
     const requestToken = selectionRequestToken
     totp.stop()
     hideAllFields()
+    if (vault.value().loginCard?.id !== id) {
+      vault.patch({ loginCard: null })
+      clearPasswordHideTimer()
+      state.patch({ passwordVisible: false, revealedPassword: '' })
+    }
     selection.patch({ activeItemId: id, activeItemKind: 'login' })
     feedback.clearError()
     if (state.value().breachCheckEntryId !== id) {
