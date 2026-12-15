@@ -82,7 +82,7 @@ mod tests {
     const CLIENT: &str = "0.3.0";
 
     fn now() -> time::OffsetDateTime {
-        time::OffsetDateTime::from_unix_timestamp(1_791_633_600).unwrap()
+        time::OffsetDateTime::now_utc()
     }
 
     fn body(value: &serde_json::Value) -> Vec<u8> {
@@ -192,18 +192,23 @@ mod tests {
     #[test]
     fn an_expired_document_is_refused_even_with_a_valid_signature() {
         let mut fake = FakeSesame::new(1);
-        fake.capability_expires_at = "2026-10-10T11:59:59Z".into();
-        assert_eq!(
-            verify(&fake, None).unwrap_err(),
-            CapabilityError::ClockDifference
-        );
-        fake.capability_expires_at = "2026-10-10T12:00:00Z".into();
-        assert_eq!(
-            verify(&fake, None).unwrap_err(),
-            CapabilityError::ClockDifference
-        );
-        fake.capability_expires_at = "2026-10-10T12:00:01Z".into();
-        assert!(verify(&fake, None).is_ok());
+        let at = time::OffsetDateTime::from_unix_timestamp(1_791_633_600).unwrap();
+        let mut check = |expires: &str| {
+            fake.capability_expires_at = expires.into();
+            verify_capability_envelope(
+                &body(&fake.capabilities()),
+                &fake.signing_key.verifying_key(),
+                None,
+                at,
+            )
+        };
+        for expired in ["2026-10-10T11:59:59Z", "2026-10-10T12:00:00Z"] {
+            assert_eq!(
+                check(expired).unwrap_err(),
+                CapabilityError::ClockDifference
+            );
+        }
+        assert!(check("2026-10-10T12:00:01Z").is_ok());
     }
 
     #[test]
@@ -212,11 +217,12 @@ mod tests {
         let check = |issued: &str| {
             let mut payload = fake.capability_payload();
             payload["issuedAt"] = serde_json::json!(issued);
+            payload["expiresAt"] = serde_json::json!("2026-10-10T12:06:00Z");
             verify_capability_envelope(
                 &body(&fake.signed(&payload)),
                 &fake.signing_key.verifying_key(),
                 None,
-                now(),
+                time::OffsetDateTime::from_unix_timestamp(1_791_633_600).unwrap(),
             )
         };
         assert_eq!(
@@ -224,7 +230,10 @@ mod tests {
             CapabilityError::ClockDifference
         );
         assert!(check("2026-10-10T12:05:00Z").is_ok());
-        assert!(check("2026-10-10T11:00:00Z").is_ok());
+        assert_eq!(
+            check("2026-10-10T11:00:00Z").unwrap_err(),
+            CapabilityError::Unavailable(CAPABILITY_INVALID.to_string())
+        );
     }
 
     #[test]
