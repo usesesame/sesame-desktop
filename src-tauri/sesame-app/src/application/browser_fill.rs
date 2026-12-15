@@ -415,6 +415,7 @@ impl ApprovalKind {
 
 /// Held credential, returned only while the approval is still bound.
 pub struct SavePayload {
+    pub request_id: String,
     pub kind: SaveKind,
     pub title: String,
     pub username: String,
@@ -688,10 +689,10 @@ pub fn never_save_browser_site_in_state(
         return Err(APPROVAL_GONE.into());
     }
     ensure_save_approval_ready(state, approval_id)?;
-    let (origin, epoch) = state
+    let (origin, epoch, request_id) = state
         .save_origin_if_bound(approval_id)
         .ok_or(APPROVAL_EXPIRED)?;
-    let sites = add_never_save_site(vault, &origin.canonical(), Some(epoch));
+    let sites = add_never_save_site(vault, &origin.canonical(), Some((epoch, &request_id)));
     state.mark_outcome(approval_id, Outcome::NeverSave);
     let _ = resolve_save(state, effects, approval_id, false);
     sites
@@ -713,7 +714,7 @@ pub fn add_never_save_site_in_state(vault: &VaultState, origin: &str) -> VaultRe
 fn add_never_save_site(
     vault: &VaultState,
     origin: &str,
-    approval_epoch: Option<u64>,
+    approval_epoch: Option<(u64, &str)>,
 ) -> VaultResult<Vec<String>> {
     let origin =
         never_save_origin(origin).ok_or("Sesame can only skip saving for a website address.")?;
@@ -741,7 +742,7 @@ pub fn remove_never_save_site_in_state(
 
 fn change_never_save_sites(
     vault: &VaultState,
-    approval_epoch: Option<u64>,
+    approval_epoch: Option<(u64, &str)>,
     change: impl FnOnce(&mut Vec<String>) -> VaultResult<()>,
 ) -> VaultResult<Vec<String>> {
     let mut session = vault
@@ -751,7 +752,7 @@ fn change_never_save_sites(
     let session = session
         .as_mut()
         .ok_or("Unlock your vault before changing this list.")?;
-    if approval_epoch.is_some_and(|epoch| epoch != vault.session_epoch()) {
+    if approval_epoch.is_some_and(|(epoch, _)| epoch != vault.session_epoch()) {
         return Err(APPROVAL_EXPIRED.into());
     }
     let current = session.open_payload()?;
@@ -762,7 +763,11 @@ fn change_never_save_sites(
         return Ok(sites);
     }
     commit_payload_change(session, next_payload)?;
-    vault.advance_session_epoch();
+    if let Some((_, request_id)) = approval_epoch {
+        session.record_browser_write(vault, request_id);
+    } else {
+        vault.advance_session_epoch();
+    }
     Ok(sites)
 }
 
@@ -1132,7 +1137,7 @@ fn save_new_login(vault: &VaultState, payload: SavePayload) -> VaultResult<SaveL
     let mut next_payload = current.clone();
     next_payload.entries.push(entry);
     commit_payload_change(session, next_payload)?;
-    vault.advance_session_epoch();
+    session.record_browser_write(vault, &payload.request_id);
     record_in(
         vault,
         Some(session),
@@ -1198,7 +1203,7 @@ fn save_login_update(
         unix_timestamp(),
     )?;
     commit_payload_change(session, next_payload)?;
-    vault.advance_session_epoch();
+    session.record_browser_write(vault, &payload.request_id);
     if let Some(origin) = NormalizedOrigin::from_request(&payload.origin) {
         record_in(
             vault,

@@ -886,6 +886,15 @@ fn deleting_the_vault_needs_the_vault_files_password() {
 fn deleting_the_vault_stages_every_managed_file_and_clears_the_caches() {
     let vault = TestVault::with_login("fictional-login", "https://northwind.example");
     create_backup_in_state(&vault.state).expect("created backup");
+    let pairing = vault.path().with_extension("browsers");
+    let temporary = pairing.with_file_name(format!(".vault.browsers.{}.tmp", random_id()));
+    let unrelated = pairing.with_file_name(".vault.browsers.notes.tmp");
+    let other = pairing.with_file_name(format!(".other.browsers.{}.tmp", random_id()));
+    let folder = pairing.with_file_name(format!(".vault.browsers.{}.tmp", random_id()));
+    std::fs::create_dir(&folder).unwrap();
+    for path in [&pairing, &temporary, &unrelated, &other] {
+        std::fs::write(path, b"fictional").unwrap();
+    }
     let epoch = vault.state.session_epoch();
     let backup_directory = vault.path().parent().expect("vault parent").join("backups");
     let effects = FakeEffects::new(vault.path().to_path_buf());
@@ -894,6 +903,11 @@ fn deleting_the_vault_stages_every_managed_file_and_clears_the_caches() {
         .expect("deleted the vault");
 
     assert!(!vault.path().exists());
+    assert!(!pairing.exists());
+    assert!(!temporary.exists());
+    assert!(unrelated.exists());
+    assert!(other.exists());
+    assert!(folder.is_dir());
     assert!(!backup_directory.exists());
     assert!(vault.state.session.lock().expect("session lock").is_none());
     assert_eq!(vault.state.session_epoch(), epoch + 1);

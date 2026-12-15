@@ -6,7 +6,7 @@ use std::{io, path::Path};
 #[cfg(not(any(windows, target_os = "linux")))]
 use zeroize::Zeroizing;
 
-pub const MAX_PIPE_MESSAGE_BYTES: usize = 16 * 1024;
+pub use crate::browser_pairing::MAX_PIPE_MESSAGE_BYTES;
 
 static SERVED_ELSEWHERE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static TERMINAL_SERVED_ELSEWHERE: std::sync::atomic::AtomicBool =

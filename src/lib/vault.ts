@@ -1735,6 +1735,11 @@ export async function getBrowserIntegrationStatus(): Promise<BrowserIntegrationS
   return invoke<BrowserIntegrationStatus>('get_browser_integration_status')
 }
 
+export async function manageBrowserPairing(action: string): Promise<string> {
+  if (previewMode) throw new Error('Pairing requires the installed desktop app.')
+  return invoke<string>('manage_browser_pairing', { action })
+}
+
 export async function repairBrowserIntegration(): Promise<BrowserIntegrationStatus> {
   if (previewMode) throw new Error('Browser integration is available in the installed desktop app, not preview mode.')
   return invoke<BrowserIntegrationStatus>('repair_browser_integration')

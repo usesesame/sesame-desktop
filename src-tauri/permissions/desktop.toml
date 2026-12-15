@@ -189,6 +189,7 @@ description = "Browser-helper status, repair, and approval lifecycle for the mai
 commands.allow = [
   "get_browser_integration_status",
   "repair_browser_integration",
+  "manage_browser_pairing",
   "get_browser_approval_wait",
   "get_pending_browser_unlock",
   "get_pending_browser_fill",

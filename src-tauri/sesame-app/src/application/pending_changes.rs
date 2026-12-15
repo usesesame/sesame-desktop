@@ -89,6 +89,16 @@ pub fn change_response_in_state(
     effects: &dyn DesktopEffects,
     request: &BrowserRequest,
 ) -> BrowserReply {
+    change_response_at_epoch(vault, fill_state, effects, request, vault.session_epoch())
+}
+
+pub fn change_response_at_epoch(
+    vault: &VaultState,
+    fill_state: &BrowserFillState,
+    effects: &dyn DesktopEffects,
+    request: &BrowserRequest,
+    expected_epoch: u64,
+) -> BrowserReply {
     effects.record_browser_host_registration("change_requested");
     let Some(origin) = request
         .origin
@@ -109,6 +119,9 @@ pub fn change_response_in_state(
             Ok(session) => session,
             Err(_) => return unavailable(request, "approvalUnavailable").into(),
         };
+        if vault.session_epoch() != expected_epoch {
+            return unavailable(request, "staleRequest").into();
+        }
         let Some(session) = session.as_ref() else {
             effects.record_browser_host_registration("change_locked");
             vault.release_record.append_locked(browser_draft(
@@ -343,7 +356,7 @@ pub fn complete_change_in_state(
         return unavailable(request, "approvalUnavailable");
     }
     mark_applied(session, &mut changes);
-    vault.advance_session_epoch();
+    session.record_browser_write(vault, &request.request_id);
     note(
         vault,
         Some(session),
@@ -421,6 +434,16 @@ pub fn create_response_in_state(
     effects: &dyn DesktopEffects,
     request: &BrowserRequest,
 ) -> BrowserReply {
+    create_response_at_epoch(vault, fill_state, effects, request, vault.session_epoch())
+}
+
+pub fn create_response_at_epoch(
+    vault: &VaultState,
+    fill_state: &BrowserFillState,
+    effects: &dyn DesktopEffects,
+    request: &BrowserRequest,
+    expected_epoch: u64,
+) -> BrowserReply {
     effects.record_browser_host_registration("create_requested");
     let Some(origin) = request
         .origin
@@ -441,6 +464,9 @@ pub fn create_response_in_state(
             Ok(session) => session,
             Err(_) => return unavailable(request, "approvalUnavailable").into(),
         };
+        if vault.session_epoch() != expected_epoch {
+            return unavailable(request, "staleRequest").into();
+        }
         let Some(session) = session.as_ref() else {
             effects.record_browser_host_registration("create_locked");
             vault.release_record.append_locked(browser_draft(
@@ -624,7 +650,7 @@ pub fn complete_create_in_state(
         return unavailable(request, "approvalUnavailable");
     }
     mark_applied(session, &mut changes);
-    vault.advance_session_epoch();
+    session.record_browser_write(vault, &request.request_id);
     let mut draft = approval
         .draft(Outcome::Saved)
         .item(&item_id, "login")
@@ -717,6 +743,14 @@ fn attach_username(
 }
 
 pub fn pending_response_in_state(vault: &VaultState, request: &BrowserRequest) -> BrowserResponse {
+    pending_response_at_epoch(vault, request, vault.session_epoch())
+}
+
+pub fn pending_response_at_epoch(
+    vault: &VaultState,
+    request: &BrowserRequest,
+    expected_epoch: u64,
+) -> BrowserResponse {
     let Some(origin) = request
         .origin
         .as_deref()
@@ -732,6 +766,9 @@ pub fn pending_response_in_state(vault: &VaultState, request: &BrowserRequest) -
         Ok(guard) => guard,
         Err(_) => return unavailable(request, "approvalUnavailable"),
     };
+    if vault.session_epoch() != expected_epoch {
+        return unavailable(request, "staleRequest");
+    }
     let Some(session) = guard.as_mut() else {
         return unavailable(request, "locked");
     };
@@ -767,7 +804,7 @@ pub fn pending_response_in_state(vault: &VaultState, request: &BrowserRequest) -
         }
     }
     if attached {
-        vault.advance_session_epoch();
+        session.record_browser_write(vault, &request.request_id);
     }
     let state = wire_state(&changes[index]);
     if write_pending(session, &changes).is_err() {
