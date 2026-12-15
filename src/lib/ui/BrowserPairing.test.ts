@@ -52,3 +52,54 @@ test('leaving before start completes closes only that enrollment', async () => {
   finish('cancel:17')
   await vi.waitFor(() => expect(manageBrowserPairing).toHaveBeenLastCalledWith('cancel:17'))
 })
+
+test('completion restores the controls before the pairing window expires', async () => {
+  vi.useFakeTimers()
+  try {
+    render(BrowserPairing)
+    await click('Pair browser')
+    expect(screen.getByText(/Compare the codes/)).toBeTruthy()
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(screen.getByText('Pair browser')).toBeTruthy()
+    expect(screen.getByText('Disconnect all')).toBeTruthy()
+    expect(manageBrowserPairing).toHaveBeenLastCalledWith('status')
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(manageBrowserPairing).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('a late status reply cannot end a newer enrollment', async () => {
+  vi.useFakeTimers()
+  try {
+    let finish!: (token: string) => void
+    render(BrowserPairing)
+    await click('Pair browser')
+    vi.mocked(manageBrowserPairing).mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+    await vi.advanceTimersByTimeAsync(1000)
+    await click('Close pairing')
+    vi.mocked(manageBrowserPairing).mockResolvedValueOnce('cancel:2')
+    await click('Pair browser')
+    finish('')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(screen.getByText('Close pairing')).toBeTruthy()
+    await click('Close pairing')
+    expect(manageBrowserPairing).toHaveBeenLastCalledWith('cancel:2')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('expiry still closes the window if a status check stalls', async () => {
+  vi.useFakeTimers()
+  try {
+    render(BrowserPairing)
+    await click('Pair browser')
+    vi.mocked(manageBrowserPairing).mockReturnValueOnce(new Promise(() => {}))
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(screen.getByText('Pair browser')).toBeTruthy()
+  } finally {
+    vi.useRealTimers()
+  }
+})

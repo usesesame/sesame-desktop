@@ -155,11 +155,9 @@ pub fn decision_session_is_current(
         return false;
     }
     vault.session.lock().is_ok_and(|session| {
-        let current = vault.session_epoch();
-        epoch.checked_add(1) == Some(current)
-            && session
-                .as_ref()
-                .is_some_and(|session| session.browser_write_at(current, request_id))
+        session
+            .as_ref()
+            .is_some_and(|session| session.browser_write_committed(epoch, request_id))
     })
 }
 
@@ -223,26 +221,33 @@ impl Pairings {
     fn with_vault<T>(
         &self,
         vault: &VaultState,
-        operation: impl FnOnce(&mut State, &UnlockedVault, u64) -> Option<T>,
+        operation: impl FnOnce(&mut State, &mut UnlockedVault, u64) -> Option<T>,
     ) -> Option<T> {
-        let guard = vault.session.lock().ok()?;
-        let session = guard.as_ref()?;
+        let mut guard = vault.session.lock().ok()?;
+        let session = guard.as_mut()?;
         let mut state = self.0.lock().ok()?;
         operation(&mut state, session, vault.session_epoch())
     }
 
     pub fn manage(&self, vault: &VaultState, action: &str) -> VaultResult<String> {
+        if action == "status" {
+            let state = self.0.lock().map_err(|_| REFUSED.to_string())?;
+            let active = state.enrollment.as_ref().is_some_and(|window| {
+                window.epoch == vault.session_epoch() && Instant::now() < window.expires
+            });
+            return Ok(if active {
+                format!("cancel:{}", state.revision)
+            } else {
+                String::new()
+            });
+        }
         self.with_vault(vault, |state, session, epoch| {
-            if action.starts_with("cancel:") && action != format!("cancel:{}", state.revision) {
-                return Some(String::new());
-            }
-            if action == "start" && store::load(session).is_none_or(|entries| entries.len() >= store::LIMIT) {
-                return None;
-            }
-            state.enrollment = None;
-            state.revision = state.revision.wrapping_add(1);
             match action {
                 "start" => {
+                    if store::load(session)?.len() >= store::LIMIT {
+                        return None;
+                    }
+                    state.revision = state.revision.wrapping_add(1);
                     state.enrollment = Some(Window {
                         epoch,
                         expires: Instant::now() + PAIR_TTL,
@@ -253,12 +258,19 @@ impl Pairings {
                 }
                 "forget" => {
                     store::save(session, &[])?;
+                    session.revoke_browser_writes();
                     state.pending.clear();
                     vault.advance_session_epoch();
                 }
-                _ if action.starts_with("cancel:") => (),
+                _ if action.starts_with("cancel:") => {
+                    if action != format!("cancel:{}", state.revision) {
+                        return Some(String::new());
+                    }
+                }
                 _ => return None,
             }
+            state.enrollment = None;
+            state.revision = state.revision.wrapping_add(1);
             Some(String::new())
         })
         .ok_or_else(|| if action == "start" {
@@ -429,22 +441,26 @@ impl Pairings {
                     )
                     .ok()?;
                 let request = parse_pipe_request(clear).ok()?;
-                if vault.session_epoch() != epoch {
-                    return None;
-                }
-                let request_id = request.request_id.clone();
-                let writes = matches!(
-                    request.message_type.as_str(),
-                    "save" | "change" | "create" | "pending"
-                );
+                let receipt = match request.message_type.as_str() {
+                    "save" | "change" | "create" | "pending" => {
+                        let mut guard = vault.session.lock().ok()?;
+                        if vault.session_epoch() != epoch {
+                            return None;
+                        }
+                        let session = guard.as_mut()?;
+                        Some(session.begin_browser_write(epoch, &request.request_id)?)
+                    }
+                    _ if vault.session_epoch() != epoch => return None,
+                    _ => None,
+                };
                 let mut result = dispatch(request);
                 if result.is_empty() || result.len() > MAX_NATIVE_MESSAGE_BYTES {
                     return None;
                 }
                 self.with_vault(vault, |_, session, current| {
-                    let wrote = writes
-                        && epoch.checked_add(1) == Some(current)
-                        && session.browser_write_at(current, &request_id);
+                    let wrote = receipt
+                        .as_ref()
+                        .is_some_and(|receipt| session.owns_browser_commit(receipt));
                     if (current != epoch && !wrote) || *store::lookup(session, &id)? != *secret {
                         return None;
                     }

@@ -8,7 +8,23 @@
   let removing = false
   let working = false
   let notice = ''
-  let timer: ReturnType<typeof setTimeout> | undefined
+  let expiryTimer: ReturnType<typeof setTimeout> | undefined
+  let checkTimer: ReturnType<typeof setTimeout> | undefined
+
+  function stopWaiting() {
+    clearTimeout(expiryTimer)
+    clearTimeout(checkTimer)
+    waiting = ''
+  }
+
+  function observe(token: string) {
+    checkTimer = setTimeout(async () => {
+      const current = await manageBrowserPairing('status').catch(() => token)
+      if (destroyed || waiting !== token) return
+      if (current !== token) stopWaiting()
+      else observe(token)
+    }, 1000)
+  }
 
   async function change(action: 'start' | 'cancel' | 'forget') {
     if (working) return
@@ -20,10 +36,13 @@
         if (cancel) await manageBrowserPairing(cancel)
         return
       }
-      clearTimeout(timer)
+      stopWaiting()
       waiting = cancel
       removing = false
-      if (waiting) timer = setTimeout(() => { waiting = '' }, 120_000)
+      if (waiting) {
+        expiryTimer = setTimeout(stopWaiting, 120_000)
+        observe(waiting)
+      }
       if (action === 'forget') notice = 'All browsers have been disconnected.'
     } catch (error) {
       notice = messageFor(error)
@@ -34,8 +53,8 @@
 
   onDestroy(() => {
     destroyed = true
-    clearTimeout(timer)
     if (waiting) void manageBrowserPairing(waiting).catch(() => {})
+    stopWaiting()
   })
 </script>
 

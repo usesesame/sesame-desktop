@@ -116,6 +116,52 @@ fn sealed(
 }
 
 #[test]
+fn failed_disconnect_keeps_an_open_confirmation_valid() {
+    let vault = TestVault::with_login("example", "https://example.test");
+    let state = Pairings::default();
+    let (_, _, pair) = prepare(&state, &vault);
+    let path = vault.path().with_extension("browsers");
+    let answer = state.handle(
+        &vault.state,
+        &pair,
+        |_, wanted| {
+            std::fs::create_dir(&path).unwrap();
+            assert!(state.manage(&vault.state, "forget").is_err());
+            std::fs::remove_dir(&path).unwrap();
+            assert!(wanted());
+            assert!(state.manage(&vault.state, "invalid").is_err());
+            assert!(wanted());
+            true
+        },
+        |_| unreachable!(),
+    );
+    assert_eq!(
+        serde_json::from_slice::<Reply>(&answer).unwrap().result,
+        "paired"
+    );
+}
+
+#[test]
+fn enrollment_status_observes_only_a_live_window_without_changing_it() {
+    let vault = TestVault::with_login("example", "https://example.test");
+    let state = Pairings::default();
+    let status = || state.manage(&vault.state, "status").unwrap();
+    let token = state.manage(&vault.state, "start").unwrap();
+    assert_eq!(status(), token);
+    assert_eq!(status(), token);
+    state.0.lock().unwrap().enrollment.as_mut().unwrap().expires = Instant::now();
+    assert!(status().is_empty());
+    let (_, _, pair) = prepare(&state, &vault);
+    assert_ne!(status(), token);
+    let answer = state.handle(&vault.state, &pair, |_, _| true, |_| unreachable!());
+    assert_eq!(
+        serde_json::from_slice::<Reply>(&answer).unwrap().result,
+        "paired"
+    );
+    assert!(status().is_empty());
+}
+
+#[test]
 fn enrollment_is_explicit_short_lived_and_bound_to_the_vault_and_committed_keys() {
     let vault = TestVault::with_login("example", "https://example.test");
     let state = Pairings::default();
@@ -364,7 +410,10 @@ fn decrypt_reply(secret: &Secret, context: &str, data: &[u8]) -> Value {
 
 #[test]
 fn an_approved_write_returns_its_sealed_answer_only_to_the_live_session() {
-    for kind in ["save", "change", "create"] {
+    for (kind, edit_after_commit) in ["save", "change", "create"]
+        .into_iter()
+        .flat_map(|kind| [(kind, false), (kind, true)])
+    {
         let vault = TestVault::with_login("example", "https://example.test");
         let state = Pairings::default();
         let (signer, secret) = paired(&state, &vault);
@@ -468,12 +517,25 @@ fn an_approved_write_returns_its_sealed_answer_only_to_the_live_session() {
                         &|| true,
                     )
                 };
+                if edit_after_commit {
+                    crate::application::logins::create_folder_in_state(&vault.state, "Fictional")
+                        .unwrap();
+                    if kind == "save" {
+                        assert!(decision_session_is_current(
+                            &vault.state,
+                            epoch,
+                            &request.request_id,
+                            crate::application::browser_fill::ApprovalKind::Save,
+                        ));
+                    }
+                }
                 browser_reply(&request, response)
             },
         );
         let result = decrypt_reply(&secret, &context, &response);
         assert_eq!(result["type"], format!("{kind}d"));
-        assert_eq!(vault.state.session_epoch(), epoch + 1);
+        let after_write = epoch + 1 + u64::from(edit_after_commit);
+        assert_eq!(vault.state.session_epoch(), after_write);
         if kind == "create" {
             let request = serde_json::to_vec(&json!({"version":8,"type":"pending","requestId":"fictional-pending","origin":"https://example.test","action":"accepted","handle":result["handle"],"username":"fictional-user"})).unwrap();
             let (data, context) = sealed(&state, &vault, &signer, &secret, &request);
@@ -487,7 +549,7 @@ fn an_approved_write_returns_its_sealed_answer_only_to_the_live_session() {
                         pending_changes::pending_response_at_epoch(
                             &vault.state,
                             &request,
-                            epoch + 1,
+                            after_write,
                         ),
                     )
                 },
@@ -496,7 +558,7 @@ fn an_approved_write_returns_its_sealed_answer_only_to_the_live_session() {
                 decrypt_reply(&secret, &context, &response)["type"],
                 "pending-state"
             );
-            assert_eq!(vault.state.session_epoch(), epoch + 2);
+            assert_eq!(vault.state.session_epoch(), after_write + 1);
         }
     }
 }
@@ -712,4 +774,66 @@ fn encrypted_records_reject_substitution_and_offer_a_reset_after_key_rotation() 
     state.manage(&vault.state, "forget").unwrap();
     paired(&state, &vault);
     assert_eq!(run(&state, &vault, &challenge).result, "refused");
+}
+
+#[test]
+fn commit_receipts_belong_to_one_live_request_and_one_session() {
+    let vault = TestVault::with_login("example", "https://example.test");
+    let state = Pairings::default();
+    let mut slot = vault.state.session.lock().unwrap();
+    let session = slot.as_mut().unwrap();
+    let epoch = vault.state.session_epoch();
+    let first = session.begin_browser_write(epoch, "first").unwrap();
+    assert!(session.begin_browser_write(epoch, "first").is_none());
+    assert!(!session.owns_browser_commit(&first));
+    session.record_browser_write(&vault.state, "first");
+    let next = vault.state.session_epoch();
+    let second = session.begin_browser_write(next, "second").unwrap();
+    session.record_browser_write(&vault.state, "second");
+    assert!(session.owns_browser_commit(&first));
+    assert!(session.owns_browser_commit(&second));
+    assert!(!session.browser_write_committed(next, "first"));
+    drop(first);
+    assert!(!session.browser_write_committed(epoch, "first"));
+    let reused = session
+        .begin_browser_write(vault.state.session_epoch(), "first")
+        .unwrap();
+    assert!(!session.owns_browser_commit(&reused));
+    drop(slot);
+    state.manage(&vault.state, "forget").unwrap();
+    assert!(!vault
+        .state
+        .session
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .owns_browser_commit(&second));
+}
+
+#[test]
+fn locking_and_reopening_before_sealing_invalidates_a_committed_reply() {
+    let vault = TestVault::with_login("example", "https://example.test");
+    let state = Pairings::default();
+    let (signer, secret) = paired(&state, &vault);
+    let (data, _) = sealed(&state, &vault, &signer, &secret, SAVE);
+    let answer = state.handle(
+        &vault.state,
+        &frame(data),
+        |_, _| unreachable!(),
+        |request| {
+            vault
+                .state
+                .session
+                .lock()
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .record_browser_write(&vault.state, &request.request_id);
+            vault.state.lock_for_lifecycle().unwrap();
+            vault.reopen();
+            Zeroizing::new(b"fictional".to_vec())
+        },
+    );
+    assert_eq!(*answer, reply("refused", String::new()));
 }
