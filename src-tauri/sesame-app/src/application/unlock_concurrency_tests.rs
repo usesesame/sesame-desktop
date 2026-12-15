@@ -678,11 +678,11 @@ fn a_wrong_proof_for_the_presence_check_counts_toward_the_cooldown() {
 
     assert_eq!(
         presence.grant_with_proof(&vault.state, &right, "locked"),
-        Err("Too many attempts. Wait a moment and try again.".to_string())
+        Err("Too many attempts. Try again in 5 seconds.".to_string())
     );
     assert_eq!(
-        presence.ready_for_password(),
-        Err("Too many attempts. Wait a moment and try again.".to_string())
+        vault.state.password_attempts.begin().map(|_| ()),
+        Err("Too many attempts. Try again in 5 seconds.".to_string())
     );
 }
 
@@ -1024,7 +1024,7 @@ fn a_presence_proof_waits_for_the_password_check_before_it_takes_the_session() {
         KeySettings::of(session.as_ref().expect("session"))
     };
     let right = SecretProof::master_password(&settings, MASTER_PASSWORD).expect("derived");
-    let checking = presence.begin_secret_check().expect("checking");
+    let checking = presence.begin_secret_check(&vault.state).expect("checking");
 
     std::thread::scope(|scope| {
         let waiting = scope.spawn(|| presence.grant_with_proof(&vault.state, &right, "locked"));
@@ -1045,4 +1045,144 @@ fn a_presence_proof_waits_for_the_password_check_before_it_takes_the_session() {
         );
         assert_eq!(waiting.join().expect("joined"), Ok(()));
     });
+}
+
+#[test]
+fn password_attempts_are_shared_across_sync_account_presence_and_unlock() {
+    use super::sync::{master_password_proof, require_master_password_in_state};
+    let vault = TestVault::with_login("example", "https://example.test");
+    let effects = FakeEffects::new(vault.path().to_path_buf());
+    let presence = ReleasePresence::default();
+    let state = &vault.state;
+    assert!(require_master_password_in_state(state, WRONG_PASSWORD, "locked").is_err());
+    assert!(master_password_proof(state, WRONG_PASSWORD, "locked").is_err());
+    assert!(presence
+        .grant_with_password_in(state, WRONG_PASSWORD)
+        .is_err());
+    let blocked = |error: &str| assert!(error.starts_with("Too many attempts."), "{error}");
+    blocked(
+        &require_master_password_in_state(state, MASTER_PASSWORD, "locked")
+            .expect_err("account blocked"),
+    );
+    blocked(
+        &master_password_proof(state, MASTER_PASSWORD, "locked")
+            .err()
+            .expect("sync blocked"),
+    );
+    blocked(
+        &presence
+            .grant_with_password_in(state, MASTER_PASSWORD)
+            .expect_err("presence blocked"),
+    );
+    state.lock_for_lifecycle().expect("lock");
+    blocked(
+        &unlock_vault_in_state(
+            state,
+            &presence,
+            &effects,
+            Zeroizing::new(MASTER_PASSWORD.into()),
+        )
+        .err()
+        .expect("unlock blocked"),
+    );
+    assert!(!unlocked(&vault));
+    assert!(presence.require(state.session_epoch()).is_err());
+}
+
+#[test]
+fn wrong_unlocks_count_and_concurrent_checks_cannot_get_an_extra_attempt() {
+    let vault = locked_vault();
+    let effects = FakeEffects::new(vault.path().to_path_buf());
+    let presence = ReleasePresence::default();
+    let results = std::thread::scope(|scope| {
+        let checks: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    unlock_vault_in_state(
+                        &vault.state,
+                        &presence,
+                        &effects,
+                        Zeroizing::new(WRONG_PASSWORD.into()),
+                    )
+                    .err()
+                    .expect("wrong")
+                })
+            })
+            .collect();
+        checks
+            .into_iter()
+            .map(|check| check.join().expect("check"))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        results
+            .iter()
+            .filter(|error| error.starts_with("Too many attempts."))
+            .count(),
+        1
+    );
+    assert!(!unlocked(&vault));
+    vault.reopen();
+    assert!(
+        super::sync::require_master_password_in_state(&vault.state, MASTER_PASSWORD, "locked")
+            .expect_err("blocked")
+            .starts_with("Too many attempts.")
+    );
+}
+
+#[test]
+fn an_interrupted_sync_password_check_does_not_consume_a_guess_or_reset_the_counter() {
+    use super::sync::{require_master_password_in_state, WRONG_MASTER_PASSWORD};
+    let vault = TestVault::with_login("example", "https://example.test");
+    let check = |password| require_master_password_in_state(&vault.state, password, "locked");
+    for _ in 0..2 {
+        assert_eq!(
+            check(WRONG_PASSWORD),
+            Err(WRONG_MASTER_PASSWORD.to_string())
+        );
+    }
+    set_pause(&vault, |state, point| {
+        if point == "syncPasswordDerived" {
+            lock_and_unlock_again(state);
+        }
+    });
+    for password in [WRONG_PASSWORD, MASTER_PASSWORD] {
+        assert_eq!(check(password), Err(VAULT_CHANGED_DURING_CHECK.to_string()));
+    }
+    clear_pause(&vault);
+    assert_eq!(
+        check(WRONG_PASSWORD),
+        Err(WRONG_MASTER_PASSWORD.to_string())
+    );
+    assert!(check(MASTER_PASSWORD)
+        .expect_err("cooldown")
+        .starts_with("Too many attempts."));
+}
+
+#[test]
+fn a_successful_password_unlock_resets_failures_across_commands() {
+    let vault = locked_vault();
+    let effects = FakeEffects::new(vault.path().to_path_buf());
+    let presence = ReleasePresence::default();
+    for _ in 0..2 {
+        assert!(unlock_vault_in_state(
+            &vault.state,
+            &presence,
+            &effects,
+            Zeroizing::new(WRONG_PASSWORD.into())
+        )
+        .is_err());
+    }
+    unlock_vault_in_state(
+        &vault.state,
+        &presence,
+        &effects,
+        Zeroizing::new(MASTER_PASSWORD.into()),
+    )
+    .expect("unlock");
+    assert!(presence
+        .grant_with_password_in(&vault.state, WRONG_PASSWORD)
+        .is_err());
+    super::sync::require_master_password_in_state(&vault.state, MASTER_PASSWORD, "locked")
+        .expect("fresh attempts");
 }

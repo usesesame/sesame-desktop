@@ -256,7 +256,7 @@ pub fn complete_recovery_replacement_in_state(
 ) -> VaultResult<RecoveryReplacementResult> {
     const LOCKED: &str = "Unlock your vault first.";
     let choice = crate::application::unlock::vault_key_choice(effects);
-    presence.ready_for_password()?;
+    drop(state.password_attempts.begin()?);
     let settings = key_settings_in_state(state, LOCKED)?;
     let proof = SecretProof::master_password(&settings, &master_password)?;
     state.pause_for_test("replacementProofDerived");
