@@ -267,9 +267,15 @@ test('a filled page counts only when both fields hold the saved login', () => {
 
 test('a refusal counts only when nothing was filled, no approval was asked for and the popup said no login matched', () => {
   const approver = { approvals: [], refusals: [] }
-  const refused = { offered: true, values: { username: '', password: '' }, feedback: 'No login is saved for 127.0.0.1.' }
+  const refused = { offered: true, values: { username: '', password: '' }, feedback: "Sesame has no login it can fill on 127.0.0.1. In Sesame, check the login's website and its Browser filling setting." }
   assert.equal(judgeRefusedFill(refused, 0, approver, otherOrigin).ok, true)
+  const updated = { ...refused, feedback: 'Check the website and Browser filling setting for 127.0.0.1.' }
+  assert.equal(judgeRefusedFill(updated, 0, approver, otherOrigin).ok, true)
+  assert.equal(judgeRefusedFill({ ...updated, offered: false }, 0, approver, otherOrigin).ok, false)
+  assert.equal(judgeRefusedFill({ ...updated, feedback: 'Check the website and Browser filling setting for other.test.' }, 0, approver, otherOrigin).ok, false)
+  assert.equal(judgeRefusedFill({ ...updated, feedback: 'No login form found.' }, 0, approver, otherOrigin).ok, false)
   assert.equal(judgeRefusedFill({ ...refused, values: { username: '', password: 'filled' } }, 0, approver, otherOrigin).ok, false)
+  assert.equal(judgeRefusedFill({ ...refused, values: { username: 'filled', password: '' } }, 0, approver, otherOrigin).ok, false)
   assert.equal(judgeRefusedFill({ ...refused, feedback: 'Username and password filled.' }, 0, approver, otherOrigin).ok, false)
   const asked = { approvals: [{ kind: 'fill', origin: otherOrigin }], refusals: [] }
   assert.equal(judgeRefusedFill(refused, 0, asked, otherOrigin).ok, false)
@@ -282,7 +288,13 @@ test('a locked vault refuses the challenge before offering a fill or asking for 
   const approver = { approvals: [], refusals: [] }
   const attempt = { offered: false, values: { username: '', password: '' }, feedback: 'Unlock Sesame or pair this browser' }
   assert.equal(judgeLockedFill(attempt, 0, approver, origin, null).ok, true)
+  const updated = { ...attempt, feedback: 'Sesame\nUnlock or pair Sesame\nUnlock your vault or pair in extension settings.' }
+  assert.equal(judgeLockedFill(updated, 0, approver, origin, null).ok, true)
+  assert.equal(judgeLockedFill({ ...updated, feedback: 'Unlock Sesame' }, 0, approver, origin, null).ok, false)
+  assert.equal(judgeLockedFill({ ...updated, offered: true }, 0, approver, origin, null).ok, false)
+  assert.equal(judgeLockedFill(updated, 0, approver, origin, '127.0.0.1').ok, false)
   assert.equal(judgeLockedFill({ ...attempt, values: { username: '', password: 'filled' } }, 0, approver, origin, null).ok, false)
+  assert.equal(judgeLockedFill({ ...attempt, values: { username: 'filled', password: '' } }, 0, approver, origin, null).ok, false)
   assert.equal(judgeLockedFill({ ...attempt, offered: true }, 0, approver, origin, null).ok, false)
   assert.equal(judgeLockedFill(attempt, 0, approver, origin, '127.0.0.1').ok, false)
   assert.equal(judgeLockedFill(attempt, 0, approver, origin, undefined).ok, false)

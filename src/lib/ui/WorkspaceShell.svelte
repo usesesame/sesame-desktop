@@ -22,6 +22,7 @@
   export let onResumeNotice: () => void = () => {}
   export let onDismissError: () => void
   export let onNewLogin: () => void = () => {}
+  export let canUseItemShortcut: (target: HTMLElement | null) => boolean
   export let onCopyPassword: () => void = () => {}
   export let onCopyUsername: () => void = () => {}
   export let onEditSelected: () => void = () => {}
@@ -42,7 +43,7 @@
   }
 
   function handleShortcut(event: KeyboardEvent) {
-    const target = event.target as HTMLElement | null
+    const target = event.target instanceof HTMLElement ? event.target : null
     if (target?.closest('[role="dialog"]')) return
     const typing = target?.matches('input, textarea, select, [contenteditable="true"]')
     // Without the activeView guard, Ctrl+C anywhere would overwrite the clipboard with the last open login.
@@ -72,20 +73,22 @@
     } else if (key === 'n') {
       event.preventDefault()
       onNewLogin()
-    } else if (key === 'c' && $selection.activeView === 'vault' && $vault.loginCard && !hasSelectedText()) {
+    } else if ($selection.activeView !== 'vault' || !canUseItemShortcut(target)) {
+      return
+    } else if (key === 'c' && $vault.loginCard && !hasSelectedText()) {
       event.preventDefault()
       if (event.shiftKey) onCopyUsername()
       else onCopyPassword()
-    } else if (key === 'c' && !event.shiftKey && $selection.activeView === 'vault' && otherItemSelected() && !hasSelectedText()) {
+    } else if (key === 'c' && !event.shiftKey && otherItemSelected() && !hasSelectedText()) {
       event.preventDefault()
       onCopySelectedItem()
-    } else if (key === 't' && $selection.activeView === 'vault' && $vault.loginCard?.totpCode) {
+    } else if (key === 't' && $vault.loginCard?.totpCode) {
       event.preventDefault()
       onCopyTotp()
-    } else if (key === 'o' && $selection.activeView === 'vault' && $vault.loginCard?.url) {
+    } else if (key === 'o' && $vault.loginCard?.url) {
       event.preventDefault()
       onOpenSelectedSite()
-    } else if (key === 'e' && $selection.activeView === 'vault' && ($vault.loginCard || otherItemSelected())) {
+    } else if (key === 'e' && ($vault.loginCard || otherItemSelected())) {
       event.preventDefault()
       onEditSelected()
     }

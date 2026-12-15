@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Action } from 'svelte/action'
   import { slidingSelection } from './sliding-selection'
   import SelectMenu from './SelectMenu.svelte'
   import type { SearchStatus } from '../controllers/item-controller'
@@ -267,6 +268,19 @@
     const result = rowButtons()[index]
     if (result) result.focus()
     else searchInput?.focus()
+  }
+
+  const cancelOnExit: Action = () => ({ destroy: () => onCancelAutoType() })
+
+  export function canUseItemShortcut(target: HTMLElement | null) {
+    const id = $selection.activeItemId
+    if (!id || multiSelect || !visibleItems.some((item) => item.id === id)) return false
+    if ($selection.activeItemKind === 'login' && $vault.loginCard?.id !== id) return false
+    if (target?.closest('.recent-chip')) return false
+    if (target && entryList?.contains(target)) {
+      return target.closest('.entry-row-main')?.getAttribute('aria-current') === 'true'
+    }
+    return !overview
   }
 
   function rowButtons(): HTMLButtonElement[] {
@@ -574,7 +588,7 @@
       onCommit={commitPanelWidths}
     />
 
-    <section class="login-card-area">
+    <section class="login-card-area" use:cancelOnExit>
       <button type="button" class="vault-back-button" bind:this={backButton} on:click={returnToList}><Icon name="chevron-left" size={15} /> Back to items</button>
       {#if recentItems.length}
         <nav class="recent-strip" aria-label="Recently viewed items">

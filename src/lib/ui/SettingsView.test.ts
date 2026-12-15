@@ -446,3 +446,31 @@ test('compact settings keep attention labels and switch sections with the picker
     window.matchMedia = original
   }
 })
+
+test('resizing transfers keyboard focus between section controls without taking it from the panel', async () => {
+  const original = window.matchMedia
+  let resize: () => Promise<void> = vi.fn()
+  const query = { matches: false, addEventListener: (_: string, handler: () => Promise<void>) => { resize = handler }, removeEventListener: vi.fn() }
+  window.matchMedia = vi.fn().mockReturnValue(query)
+  try {
+    renderSettings({ tab: 'about' })
+    screen.getByRole('tab', { name: 'About Sesame' }).focus()
+    query.matches = true
+    await resize()
+    const trigger = await screen.findByRole('button', { name: 'Settings section: About Sesame' })
+    expect(document.activeElement).toBe(trigger)
+    await fireEvent.click(trigger)
+    screen.getByRole('option', { name: 'General' }).focus()
+    query.matches = false
+    await resize()
+    expect(await screen.findByRole('tab', { name: 'About Sesame' })).toBe(document.activeElement)
+    const control = screen.getByRole('tabpanel').querySelector('button')!
+    control.focus()
+    query.matches = true
+    await resize()
+    await screen.findByRole('button', { name: 'Settings section: About Sesame' })
+    expect(document.activeElement).toBe(control)
+  } finally {
+    window.matchMedia = original
+  }
+})

@@ -35,6 +35,7 @@ function renderShell(overrides: Record<string, unknown> = {}, stores = createApp
     onFocusResults: vi.fn(),
     onCopyTotp: vi.fn(),
     onOpenSelectedSite: vi.fn(),
+    canUseItemShortcut: () => true,
     onCopyPassword: vi.fn(),
     onCopyUsername: vi.fn(),
     onCopySelectedItem: vi.fn(),

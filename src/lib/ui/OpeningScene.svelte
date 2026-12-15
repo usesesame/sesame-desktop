@@ -10,8 +10,6 @@
     <clipPath id="sesame-opening"><path d={keyhole} /></clipPath>
     <path id="fir" d="M0 0l-5 15 3-1-7 13 5-2-9 16 6-2-9 15 15-3v7h2v-7l15 3-9-15 6 2-9-16 5 2-7-13 3 1Z" />
     <path id="spark" d="M0-8Q1-1 6 0 1 1 0 8-1 1-6 0-1-1 0-8" />
-    <path id="leaf" d="M0 0Q-16-16-3-39 11-17 0 0Z" />
-    <path id="sprig" d="M0 0Q-15-9-8-28 6-14 0 0Z" />
   </defs>
 
   <g class="keyhole">
@@ -89,41 +87,7 @@
     <path class="rim" stroke="#ffdf88" stroke-linecap="round" stroke-width="2" pathLength="100" d={keyhole} />
   </g>
 
-  <g class="branch left">
-    <path class="stem" stroke="var(--foliage)" stroke-width="2.2" stroke-linecap="round" d="M104 255Q53 223 51 149m48 102q-15-21-9-39m-20 8-29-21" />
-    <g fill="var(--foliage)">
-      <use href="#leaf" transform="translate(51 160) rotate(-4) scale(1.2)" />
-      <use href="#leaf" transform="translate(61 198) rotate(-45) scale(1.15)" />
-      <use href="#leaf" transform="translate(86 236) rotate(-60)" />
-      <use href="#leaf" transform="translate(87 227) rotate(16) scale(.95)" />
-    </g>
-    <g fill="#85a671">
-      <use href="#leaf" transform="translate(54 178) rotate(37)" />
-      <use href="#leaf" transform="translate(69 211) rotate(26) scale(1.04)" />
-      <use href="#sprig" transform="translate(98 248) rotate(50)" />
-      <use href="#sprig" transform="translate(90 242) rotate(-85) scale(1.2)" />
-    </g>
-    <path stroke="#a9bf85" stroke-linecap="round" stroke-width="1.3" d="m51 156-2-28m9 66-20-17m43 57-18-10m24 1 6-21" />
-  </g>
-  <g class="branch right">
-    <path class="stem" stroke="var(--foliage)" stroke-width="2.2" stroke-linecap="round" d="M257 255q49-39 49-116m-31 97q-3-28-15-42m30 18 33-24" />
-    <g fill="var(--foliage)">
-      <use href="#leaf" transform="translate(305 151) rotate(14) scale(1.2)" />
-      <use href="#leaf" transform="translate(297 193) rotate(-19) scale(1.2)" />
-      <use href="#leaf" transform="translate(274 229) rotate(-24) scale(1.05)" />
-      <use href="#leaf" transform="translate(277 238) rotate(68) scale(1.17)" />
-    </g>
-    <g fill="#85a671">
-      <use href="#leaf" transform="translate(302 173) rotate(48) scale(1.15)" />
-      <use href="#leaf" transform="translate(292 209) rotate(65)" />
-      <use href="#sprig" transform="translate(282 223) rotate(5) scale(1.14)" />
-      <use href="#sprig" transform="translate(263 250) rotate(119) scale(1.22)" />
-    </g>
-    <path stroke="#a9bf85" stroke-linecap="round" stroke-width="1.3" d="m306 147 5-25m-15 67-10-23m-13 59-13-22m21 33 23-11" />
-  </g>
-  <g class="seeds" fill="#d7a53d">
-    <circle cx="41" cy="198" r="5" /><circle cx="32" cy="190" r="3" />
-    <circle cx="322" cy="189" r="5" /><circle cx="330" cy="181" r="3" />
+  <g class="sparks" fill="#d7a53d">
     <use href="#spark" transform="translate(76 85) scale(1.35)" />
     <use href="#spark" transform="translate(276 62) scale(1.12)" />
     <use href="#spark" transform="translate(288 102) scale(.75)" />
@@ -139,14 +103,12 @@
     --rock: #8c9f79;
     --snow: #fff0bc;
     --meadow: #a4b86e;
-    --foliage: #406849;
   }
   :global(html[data-theme="dark"]) svg {
     --ridge: #718877;
     --rock: #526e64;
     --snow: #b4cab0;
     --meadow: #81975c;
-    --foliage: #628a62;
   }
   .night, .rim, :global(html[data-theme="dark"]) .day { display: none; }
   :global(html[data-theme="dark"]) .night { display: inline; }
@@ -165,10 +127,7 @@
     .arriving .peaks { animation: rise var(--t-mid) var(--ease-out) backwards; }
     .arriving .hills, .arriving .valley, .arriving .trees { animation: rise var(--t-slow) var(--ease-out) backwards; }
     .arriving .river { animation: follow-river var(--t-slow) var(--ease-inout) backwards; }
-    .arriving .branch { animation: unfurl var(--t-slow) var(--ease-out) backwards; }
-    .arriving .left { transform-origin: 104px 255px; animation-delay: calc(var(--t-fast) / 2); }
-    .arriving .right { transform-origin: 257px 255px; animation-delay: var(--t-fast); --sway: -12deg; }
-    .arriving .seeds, .arriving .stars, .arriving .birds {
+    .arriving .sparks, .arriving .stars, .arriving .birds {
       animation: appear var(--t-mid) var(--ease-out) var(--t-mid) backwards;
     }
     .arriving .birds { animation-name: glide; animation-duration: calc(2 * var(--t-mid)); }
@@ -185,10 +144,6 @@
   @keyframes follow-river {
     from { clip-path: inset(100% 0 0); }
     to { clip-path: inset(0); }
-  }
-  @keyframes unfurl {
-    from { opacity: 0; transform: rotate(var(--sway, 12deg)) scale(.72, .46); }
-    68% { opacity: 1; transform: rotate(0) scale(1, 1.015); }
   }
   @keyframes appear { from { opacity: 0; } }
   @keyframes glide { from { opacity: 0; transform: translate(-10px, 5px); } }

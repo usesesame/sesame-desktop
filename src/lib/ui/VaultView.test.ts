@@ -10,14 +10,17 @@ import { APP_STORES, createAppStores } from '../stores/app-stores'
 import type { LoginCard, VaultSnapshot } from '../types'
 import type { VaultItem } from '../vault-items'
 import VaultView from './VaultView.svelte'
+import WorkspaceShell from './WorkspaceShell.svelte'
 
 const vaultApi = vi.hoisted(() => ({
   addItemsTag: vi.fn(),
   autoType: vi.fn(),
+  checkReleasePresence: vi.fn(),
   bulkAssignFolder: vi.fn(),
   checkPasswordBreach: vi.fn(),
   clearWebsiteIconCache: vi.fn(),
   copyToClipboard: vi.fn(),
+  copyItemField: vi.fn(),
   createFolder: vi.fn(),
   deleteFolder: vi.fn(),
   getLoginCard: vi.fn(),
@@ -170,12 +173,13 @@ function renderReveal() {
       passwordVisible: false,
       revealedPassword: '',
       onRevealPassword: () => controller.togglePasswordReveal(),
+      onCancelAutoType: controller.cancelAutoType,
       onConfirmPasswordPresence: () => void controller.confirmPasswordPresence(),
       onCancelPasswordPresence: () => controller.cancelPasswordPresence(),
     }),
     context: new Map([[APP_STORES, stores]]),
   } as never)
-  return { rendered, controller }
+  return { rendered, controller, stores }
 }
 
 function rowButtons(container: HTMLElement): HTMLButtonElement[] {
@@ -652,4 +656,66 @@ test('opening row actions preserves the overview and normal activation still ope
   expect(screen.getByRole('button', { name: 'Grid view', pressed: true })).toBeTruthy()
   await fireEvent.click(row)
   expect(screen.getByRole('button', { name: 'Back to items' })).toBeTruthy()
+})
+
+test.each(['back', 'search', 'navigation'])('leaving the details via %s cancels auto-type', async (route) => {
+  const { rendered, props } = renderVault({ autoTypeCountdown: 3, autoTypeEntryId: 'login-a' })
+  await fireEvent.click(rowButtons(rendered.container)[0])
+  expect(props.onCancelAutoType).not.toHaveBeenCalled()
+  if (route === 'back') await fireEvent.click(screen.getByRole('button', { name: 'Back to items' }))
+  if (route === 'search') await fireEvent.focus(screen.getByLabelText('Search saved items'))
+  if (route === 'navigation') rendered.unmount()
+  expect(props.onCancelAutoType).toHaveBeenCalledOnce()
+})
+
+test('item shortcuts cannot copy a hidden login or a different row from the one in focus', async () => {
+  const { rendered, controller, stores } = renderReveal()
+  const edit = vi.fn()
+  render(WorkspaceShell, {
+    context: new Map([[APP_STORES, stores]]),
+    props: {
+      navigation: [],
+      canUseItemShortcut: (target: HTMLElement | null) => rendered.component.canUseItemShortcut(target),
+      onCopyPassword: () => void controller.copySelectedField('password'),
+      onEditSelected: edit,
+    },
+  } as never)
+  await rendered.rerender({ recentItems: [item('login-b', 'Contoso')] } as never)
+  const recent = rendered.container.querySelector<HTMLButtonElement>('.recent-chip')!
+  recent.focus()
+  await fireEvent.keyDown(recent, { key: 'c', ctrlKey: true })
+  expect(vaultApi.copyItemField).not.toHaveBeenCalled()
+  const [first, second] = rowButtons(rendered.container)
+  second.focus()
+  await fireEvent.keyDown(second, { key: 'c', ctrlKey: true })
+  expect(vaultApi.copyItemField).not.toHaveBeenCalled()
+  await fireEvent.focus(screen.getByLabelText('Search saved items'))
+  await rendered.rerender({ visibleItems: [item('login-b', 'Contoso')] } as never)
+  second.focus()
+  await fireEvent.keyDown(second, { key: 'c', ctrlKey: true })
+  await fireEvent.keyDown(document.body, { key: 'e', ctrlKey: true })
+  expect(vaultApi.copyItemField).not.toHaveBeenCalled()
+  expect(edit).not.toHaveBeenCalled()
+  expect(first.isConnected).toBe(false)
+  await rendered.rerender({ visibleItems: [item('login-a', 'Northwind')] } as never)
+  const [active] = rowButtons(rendered.container)
+  active.focus()
+  await fireEvent.keyDown(active, { key: 'c', ctrlKey: true })
+  expect(vaultApi.copyItemField).toHaveBeenCalledWith('login', 'login-a', 'password')
+})
+
+test('returning to the overview stops a running countdown before it can type', async () => {
+  vi.useFakeTimers()
+  try {
+    const { controller } = renderReveal()
+    vaultApi.checkReleasePresence.mockResolvedValue(undefined)
+    await controller.startAutoType()
+    expect(controller.state.value().autoTypeCountdown).toBe(3)
+    await fireEvent.click(screen.getByRole('button', { name: 'Back to items' }))
+    expect(controller.state.value().autoTypeCountdown).toBe(0)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(vaultApi.autoType).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
 })

@@ -391,6 +391,7 @@
   const visibleItems = itemController.visibleItems
   const allItems = itemController.allItems
   const recentItems = itemController.recentItems
+  let vaultView: VaultView | undefined
   let focusSearchToken = 0
   let historyOpenItemId: string | null = null
   let focusResultsToken = 0
@@ -806,6 +807,7 @@
   <Toast notice={$feedbackState.notice} errorMessage="" onDismissNotice={feedbackController.dismissNotice} onDismissError={feedbackController.clearError} onHold={feedbackController.holdNotice} onResume={feedbackController.resumeNotice} />
 {:else}
   <WorkspaceShell
+    canUseItemShortcut={(target) => vaultView?.canUseItemShortcut(target) ?? false}
     {navigation}
     preview={$vault.status.preview}
     vaultLabel={syncChrome ? 'Synced vault' : 'Local vault'}
@@ -834,6 +836,7 @@
   >
     {#if $selection.activeView === 'vault'}
       <VaultView
+        bind:this={vaultView}
         pendingChanges={$pendingChanges.changes}
         pendingWorking={$pendingChanges.working}
         onKeepPending={(change) => void pendingChangesController.keep(change)}

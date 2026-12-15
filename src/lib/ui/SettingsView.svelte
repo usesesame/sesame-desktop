@@ -119,7 +119,16 @@
   onMount(() => {
     const query = window.matchMedia?.('(max-width: 860px)')
     if (!query) return
-    const resize = () => (compact = query.matches)
+    const resize = async () => {
+      if (compact === query.matches) return
+      const focused = document.activeElement
+      const switching = focused && root.contains(focused) && focused.closest('.settings-sections, .settings-layout > .sort-control')
+      compact = query.matches
+      if (!switching) return
+      await tick()
+      if (!root?.isConnected || document.activeElement !== document.body) return
+      root.querySelector<HTMLElement>(compact ? '#settings-picker' : `#settings-tab-${tab}`)?.focus()
+    }
     resize()
     query.addEventListener('change', resize)
     return () => query.removeEventListener('change', resize)
@@ -152,7 +161,7 @@
   <ViewHeader title="Settings" />
   <div class="settings-layout">
   {#if compact}
-    <SelectMenu label="Settings section" value={tab} {options} onChange={selectSection} />
+    <SelectMenu id="settings-picker" label="Settings section" value={tab} {options} onChange={selectSection} />
   {:else}
   <div class="settings-sections" role="tablist" aria-label="Settings sections" aria-orientation="vertical" use:slidingSelection>
     {#each tabs as item, index (item.id)}
