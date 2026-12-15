@@ -243,7 +243,12 @@ pub fn verify_server_history(
     })
 }
 
+fn current_peer(list: &DeviceList, own_device_id: &str, signer: &str) -> bool {
+    signer != own_device_id && list.member_at(signer, list.head()).is_some()
+}
+
 pub fn oldest_revision_to_compare(
+    list: &DeviceList,
     head: Option<&Header>,
     own_device_id: &str,
     checkpoints: &[ServedCheckpoint],
@@ -251,7 +256,7 @@ pub fn oldest_revision_to_compare(
     let current = head?.revision;
     checkpoints
         .iter()
-        .filter(|served| served.checkpoint.device_id != own_device_id)
+        .filter(|served| current_peer(list, own_device_id, &served.checkpoint.device_id))
         .map(|served| served.checkpoint.header_revision)
         .filter(|revision| *revision > 0 && *revision < current)
         .min()
@@ -274,9 +279,7 @@ pub fn check_peer_checkpoints(
     let mut invalid_records = 0_usize;
     for served in view.checkpoints {
         let checkpoint = &served.checkpoint;
-        if checkpoint.device_id == own_device_id
-            || list.member_at(&checkpoint.device_id, list.head()).is_none()
-        {
+        if !current_peer(list, own_device_id, &checkpoint.device_id) {
             continue;
         }
         let Some(signer) = list.member_at(

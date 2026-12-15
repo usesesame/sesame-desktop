@@ -734,10 +734,23 @@ mod peers {
         let mut world = world();
         let phone = identity();
         world.list = with_phone(&world, &phone);
+        let first = header_by(&world, &world.laptop, None, 1);
+        let second = header_by(&world, &world.desktop, Some(&first), 2);
+        let historical = served_checkpoint(observed(&world, &phone, Some(&first), NOW));
+        let at_head = served_checkpoint(observed(&world, &world.desktop, Some(&second), NOW));
         let removed = observed(&world, &phone, None, NOW);
         let current = observed(&world, &world.desktop, None, NOW - 30);
         let removal = remove_entry(&world.laptop, &world.list, &phone.device_id).expect("remove");
         world.list.extend(&removal).expect("list head");
+        assert_eq!(
+            oldest_revision_to_compare(
+                &world.list,
+                Some(&second),
+                &world.laptop.device_id,
+                &[historical, at_head]
+            ),
+            None
+        );
         let mut checkpoints = vec![served_checkpoint(removed)];
         assert_eq!(check(&world, None, &checkpoints, &[]), Ok(None));
         checkpoints.push(served_checkpoint(current));
@@ -984,6 +997,7 @@ mod peers {
         let own = served_checkpoint(observed(&world, &world.laptop, None, NOW - 20));
         assert_eq!(
             oldest_revision_to_compare(
+                &world.list,
                 Some(&third),
                 &world.laptop.device_id,
                 &[at_second.clone(), at_first.clone(), own]
@@ -991,11 +1005,16 @@ mod peers {
             Some(1)
         );
         assert_eq!(
-            oldest_revision_to_compare(Some(&second), &world.laptop.device_id, &[at_second]),
+            oldest_revision_to_compare(
+                &world.list,
+                Some(&second),
+                &world.laptop.device_id,
+                &[at_second]
+            ),
             None
         );
         assert_eq!(
-            oldest_revision_to_compare(None, &world.laptop.device_id, &[at_first]),
+            oldest_revision_to_compare(&world.list, None, &world.laptop.device_id, &[at_first]),
             None
         );
     }

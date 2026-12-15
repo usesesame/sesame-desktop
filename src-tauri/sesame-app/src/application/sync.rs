@@ -607,8 +607,12 @@ async fn history_for_peers(
     own_device_id: &str,
     checkpoints: &[ServedCheckpoint],
 ) -> Result<(Vec<Header>, bool), SyncFailure> {
-    let Some(oldest) = oldest_revision_to_compare(update.head.as_ref(), own_device_id, checkpoints)
-    else {
+    let Some(oldest) = oldest_revision_to_compare(
+        &update.list,
+        update.head.as_ref(),
+        own_device_id,
+        checkpoints,
+    ) else {
         return Ok((Vec::new(), false));
     };
     let Ok(served) = client.headers(oldest.saturating_sub(1)).await else {

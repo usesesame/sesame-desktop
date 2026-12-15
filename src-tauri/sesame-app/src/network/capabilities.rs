@@ -232,7 +232,7 @@ mod tests {
         assert!(check("2026-10-10T12:05:00Z").is_ok());
         assert_eq!(
             check("2026-10-10T11:00:00Z").unwrap_err(),
-            CapabilityError::ClockDifference
+            CapabilityError::Unavailable(CAPABILITY_INVALID.to_string())
         );
     }
 

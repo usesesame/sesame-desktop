@@ -106,10 +106,10 @@ pub fn verify_capability_envelope(
     }
     let invalid_time = match document.issued_at {
         Some(issued) => {
-            now - issued > MAX_DOCUMENT_AGE
-                || issued - now > CLOCK_SKEW
-                || issued >= document.expires_at
-                || document.expires_at - issued > MAX_DOCUMENT_AGE
+            if issued >= document.expires_at || document.expires_at - issued > MAX_DOCUMENT_AGE {
+                return Err(unavailable(CAPABILITY_INVALID));
+            }
+            now - issued > MAX_DOCUMENT_AGE || issued - now > CLOCK_SKEW
         }
         None => document.expires_at - now > MAX_DOCUMENT_AGE + CLOCK_SKEW,
     };
@@ -245,9 +245,17 @@ mod tests {
         for (issued, expires) in [
             (Some("2025-09-26T12:00:00Z"), "2026-10-10T12:00:01Z"),
             (Some("2026-10-10T11:54:59Z"), "2026-10-10T12:00:01Z"),
-            (Some("2026-10-10T12:05:01Z"), "2026-10-10T12:06:00Z"),
             (Some("2026-10-10T12:01:00Z"), "2026-10-10T12:01:00Z"),
             (Some(NOW), "2026-10-10T12:05:01Z"),
+            (Some("2026-10-10T12:02:00Z"), "2026-10-10T12:01:00Z"),
+        ] {
+            assert_eq!(
+                check(issued, expires).unwrap_err(),
+                unavailable(CAPABILITY_INVALID)
+            );
+        }
+        for (issued, expires) in [
+            (Some("2026-10-10T12:05:01Z"), "2026-10-10T12:06:00Z"),
             (None, "2026-10-10T12:10:01Z"),
             (None, NOW),
         ] {
