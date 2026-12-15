@@ -1061,7 +1061,10 @@ impl RecordState {
         Ok(())
     }
 
-    pub fn append(&self, session: &UnlockedVault, draft: ReleaseDraft) -> Appended {
+    pub fn append(&self, session: &UnlockedVault, mut draft: ReleaseDraft) -> Appended {
+        draft
+            .vault_id
+            .get_or_insert_with(|| session_vault_id(session));
         let mut inner = recover(self.inner.lock());
         if inner.ensure_open(session).is_err() {
             let now = (inner.clock)();
@@ -1085,15 +1088,10 @@ impl RecordState {
                 inner.flush(session, true);
             }
         }
-        let now = (inner.clock)();
-        let windows: Vec<_> = inner.coalescer.windows.drain().collect();
-        for (mut draft, window) in windows {
-            if window.repeats > 0 {
-                draft.count = window.repeats;
-                draft.at = Some(window.last_at);
-                inner.enqueue(draft.locked_form(now));
-            }
+        for (draft, window) in std::mem::take(&mut inner.coalescer.windows) {
+            inner.write_out_window(draft, window);
         }
+        inner.mark_late();
         inner.open = None;
         inner.notice = None;
     }
@@ -1466,6 +1464,7 @@ impl Inner {
         let key = if refusal {
             let mut key = ReleaseDraft::new(draft.kind, draft.outcome);
             key.host = draft.host.clone();
+            key.vault_id = draft.vault_id.clone();
             key
         } else if !draft.kind.is_browser()
             && !draft.kind.is_terminal()
