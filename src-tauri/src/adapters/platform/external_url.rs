@@ -45,9 +45,14 @@ fn entry_owns_url(entry: &VaultEntry, requested: &url::Url) -> bool {
         .any(|candidate| candidate == *requested)
 }
 
+enum SavedMatch<T> {
+    Exact(T),
+    Fallback(T),
+}
+
 fn with_saved_login<T, R>(
     state: &VaultState,
-    matching: impl Fn(&VaultEntry) -> Option<T>,
+    matching: impl Fn(&VaultEntry) -> Option<SavedMatch<T>>,
     action: impl FnOnce(&UnlockedVault, T) -> VaultResult<R>,
 ) -> VaultResult<R> {
     let session = state
@@ -55,31 +60,44 @@ fn with_saved_login<T, R>(
         .lock()
         .map_err(|_| "Sesame could not read the vault session.".to_string())?;
     let session = session.as_ref().ok_or("Unlock your vault first.")?;
+    let mut fallback = None;
     for summary in &session.snapshot().entries {
         let item = session.open_item(&summary.id)?;
         let crate::vault::TaggedItem::Login(entry) = &*item else {
             return Err("That saved login no longer exists.".into());
         };
-        if let Some(value) = matching(entry) {
-            return action(session, value);
+        match matching(entry) {
+            Some(SavedMatch::Exact(value)) => return action(session, value),
+            Some(SavedMatch::Fallback(value)) => fallback = Some(value),
+            None => {}
         }
     }
-    Err("That website is not attached to a saved login.".into())
+    action(
+        session,
+        fallback.ok_or("That website is not attached to a saved login.")?,
+    )
 }
 
 pub(crate) fn saved_icon_host(state: &VaultState, site: &str) -> VaultResult<String> {
     with_saved_login(
         state,
         |entry| {
-            std::iter::once(&entry.url)
-                .chain(&entry.urls)
-                .find_map(|value| {
-                    let url = saved_url(value)?;
-                    let host = url.host_str()?;
-                    let displayed_www = host.strip_prefix("www.") == Some(site)
-                        && crate::vault::util::domain_from_url(value) == site;
-                    (host == site || displayed_www).then(|| host.to_owned())
-                })
+            let mut fallback = None;
+            for value in std::iter::once(&entry.url).chain(&entry.urls) {
+                let Some(url) = saved_url(value) else {
+                    continue;
+                };
+                let Some(host) = url.host_str() else { continue };
+                if host == site {
+                    return Some(SavedMatch::Exact(host.to_owned()));
+                }
+                if host.strip_prefix("www.") == Some(site)
+                    && crate::vault::util::domain_from_url(value) == site
+                {
+                    fallback = Some(SavedMatch::Fallback(host.to_owned()));
+                }
+            }
+            fallback
         },
         |_, host| Ok(host),
     )
@@ -92,7 +110,7 @@ fn open_saved_site(
 ) -> VaultResult<()> {
     with_saved_login(
         state,
-        |entry| entry_owns_url(entry, &requested).then_some(()),
+        |entry| entry_owns_url(entry, &requested).then_some(SavedMatch::Exact(())),
         |session, _| {
             let mut destination = requested.clone();
             destination.set_query(None);

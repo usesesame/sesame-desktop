@@ -1129,6 +1129,32 @@ mod tests {
     }
 
     #[test]
+    fn exact_saved_hosts_win_over_earlier_www_alternates() {
+        let vault =
+            sesame_app::test_support::TestVault::with_login("example", "https://first.test");
+        vault.seed(|payload| {
+            let first = &mut payload.entries[0];
+            first.urls.push("https://www.example.test".into());
+            let mut other = first.clone();
+            other.id = "later".into();
+            other.title = "Zulu".into();
+            other.url = "https://example.test".into();
+            other.urls.clear();
+            payload.entries.push(other);
+        });
+        let (host, _) = saved_icon_cache(&vault.state, "example.test", || Ok(PathBuf::new()))
+            .expect("exact host");
+        assert_eq!(host, "example.test");
+        vault.seed(|payload| {
+            payload.entries.pop();
+            payload.entries[0].urls.push("https://example.test".into());
+        });
+        let (host, _) = saved_icon_cache(&vault.state, "example.test", || Ok(PathBuf::new()))
+            .expect("exact alternate");
+        assert_eq!(host, "example.test");
+    }
+
+    #[test]
     fn only_a_saved_host_reaches_the_icon_cache() {
         let vault =
             sesame_app::test_support::TestVault::with_login("example", "https://www.example.test");
