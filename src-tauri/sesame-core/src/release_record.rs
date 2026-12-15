@@ -67,6 +67,7 @@ pub enum EntryKind {
     JsonExport,
     BackupExport,
     BackupCreated,
+    WebsiteOpened,
     RecoveryKitSaved,
     AttachmentSaved,
     DevicePaired,

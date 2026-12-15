@@ -74,9 +74,14 @@ async fn run_cache_work<T: Send + 'static>(
 }
 
 #[tauri::command]
-pub async fn get_website_icon(app: AppHandle, site: String) -> VaultResult<Option<String>> {
+pub async fn get_website_icon(
+    app: AppHandle,
+    state: tauri::State<'_, crate::vault::VaultState>,
+    site: String,
+) -> VaultResult<Option<String>> {
     desktop_settings::require_website_icons_enabled(&desktop_settings::settings_path(&app)?)?;
     let host = normalized_host(&site)?;
+    crate::adapters::platform::external_url::require_saved_icon_host(&state, &host)?;
     let cache_dir = cache_dir(&app)?;
     let (paths, mut metadata, now, cached) = {
         let cache_dir = cache_dir.clone();

@@ -207,6 +207,8 @@ export function entrySentence(entry: ReleaseEntryView, titleFor: TitleLookup): s
       return `Exported ${entry.count} ${entry.count === 1 ? 'item' : 'items'} to a readable JSON file`
     case 'backupExport':
       return 'Saved an encrypted backup to a folder you chose'
+    case 'websiteOpened':
+      return `Opened the saved website for ${title}`
     case 'backupCreated':
       return 'Made an encrypted backup on this device'
     case 'recoveryKitSaved':

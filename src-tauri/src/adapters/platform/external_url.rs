@@ -6,7 +6,8 @@ use std::collections::BTreeSet;
 use tauri::{AppHandle, State, WebviewWindow};
 use tauri_plugin_opener::OpenerExt;
 
-use crate::vault::{VaultEntry, VaultResult, VaultState};
+use crate::vault::release_record::{EntryKind, Outcome, ReleaseDraft};
+use crate::vault::{UnlockedVault, VaultEntry, VaultResult, VaultState};
 
 const SAVED_LOGIN_PURPOSE: &str = "savedLogin";
 const SUPPORT_PURPOSE: &str = "support";
@@ -42,6 +43,65 @@ fn entry_owns_url(entry: &VaultEntry, requested: &url::Url) -> bool {
         .chain(entry.urls.iter())
         .filter_map(|candidate| saved_url(candidate))
         .any(|candidate| candidate == *requested)
+}
+
+fn with_saved_login<T>(
+    state: &VaultState,
+    matches: impl Fn(&VaultEntry) -> bool,
+    action: impl FnOnce(&UnlockedVault, &VaultEntry) -> VaultResult<T>,
+) -> VaultResult<T> {
+    let session = state
+        .session
+        .lock()
+        .map_err(|_| "Sesame could not read the vault session.".to_string())?;
+    let session = session.as_ref().ok_or("Unlock your vault first.")?;
+    for summary in &session.snapshot().entries {
+        let item = session.open_item(&summary.id)?;
+        let crate::vault::TaggedItem::Login(entry) = &*item else {
+            return Err("That saved login no longer exists.".into());
+        };
+        if matches(entry) {
+            return action(session, entry);
+        }
+    }
+    Err("That website is not attached to a saved login.".into())
+}
+
+pub(crate) fn require_saved_icon_host(state: &VaultState, host: &str) -> VaultResult<()> {
+    with_saved_login(
+        state,
+        |entry| {
+            std::iter::once(&entry.url)
+                .chain(&entry.urls)
+                .filter_map(|value| saved_url(value))
+                .any(|url| url.host_str() == Some(host))
+        },
+        |_, _| Ok(()),
+    )
+}
+
+fn open_saved_site(
+    state: &VaultState,
+    requested: url::Url,
+    launch: impl FnOnce(&str) -> VaultResult<()>,
+) -> VaultResult<()> {
+    with_saved_login(
+        state,
+        |entry| entry_owns_url(entry, &requested),
+        |session, entry| {
+            let mut destination = requested.clone();
+            destination.set_query(None);
+            destination.set_fragment(None);
+            launch(destination.as_str())?;
+            state.release_record.append(
+                session,
+                ReleaseDraft::new(EntryKind::WebsiteOpened, Outcome::Noted)
+                    .item(&entry.id, "login")
+                    .host(destination.host_str().unwrap_or_default()),
+            );
+            Ok(())
+        },
+    )
 }
 
 fn safe_support_value(value: &str) -> bool {
@@ -98,29 +158,13 @@ pub fn open_external_url(
         return Err("This window cannot open external websites.".into());
     }
     let parsed = allowed_external_url(url.trim())?;
+    let launch = |address: &str| {
+        app.opener()
+            .open_url(address, None::<&str>)
+            .map_err(|_| "Sesame could not open that website.".to_string())
+    };
     match purpose.as_str() {
-        SAVED_LOGIN_PURPOSE => {
-            let session = state
-                .session
-                .lock()
-                .map_err(|_| "Sesame could not read the vault session.".to_string())?;
-            let session = session.as_ref().ok_or("Unlock your vault first.")?;
-            let index = session.snapshot();
-            let mut owned = false;
-            for summary in &index.entries {
-                let item = session.open_item(&summary.id)?;
-                let crate::vault::TaggedItem::Login(entry) = &*item else {
-                    return Err("That saved login no longer exists.".into());
-                };
-                if entry_owns_url(entry, &parsed) {
-                    owned = true;
-                    break;
-                }
-            }
-            if !owned {
-                return Err("That website is not attached to a saved login.".into());
-            }
-        }
+        SAVED_LOGIN_PURPOSE => return open_saved_site(&state, parsed, launch),
         SUPPORT_PURPOSE => {
             if !support_url_matches(&parsed, option_env!("VITE_SESAME_SITE_ORIGIN")) {
                 return Err("The Sesame support website is not configured for this build.".into());
@@ -128,9 +172,7 @@ pub fn open_external_url(
         }
         _ => return Err("That external website request is not supported.".into()),
     }
-    app.opener()
-        .open_url(parsed.as_str(), None::<&str>)
-        .map_err(|_| "Sesame could not open that website.".to_string())
+    launch(parsed.as_str())
 }
 
 const ACCOUNT_PAGES: [(&str, &str); 2] = [("account", "/account"), ("billing", "/account/billing")];
@@ -189,6 +231,59 @@ pub fn open_sesame_page(app: AppHandle, window: WebviewWindow, page: String) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_saved_address_opens_and_activity_omits_the_path_and_parameters() {
+        use sesame_app::application::release_record::{
+            release_record_page_in_state, ReleaseRecordQuery,
+        };
+        let address = "https://example.test:8443/private/path?data=fictional#fragment";
+        let vault = sesame_app::test_support::TestVault::with_login("example", address);
+        let parsed = allowed_external_url(address).expect("url");
+        assert!(allowed_external_url("https://user@example.test").is_err());
+        let mut changed = parsed.clone();
+        changed.set_query(Some("different"));
+        assert!(open_saved_site(&vault.state, changed, |_| unreachable!()).is_err());
+        assert!(
+            open_saved_site(&vault.state, parsed.clone(), |_| Err("no browser".into())).is_err()
+        );
+        open_saved_site(&vault.state, parsed.clone(), |url| {
+            assert_eq!(url, "https://example.test:8443/private/path");
+            Ok(())
+        })
+        .expect("open");
+        let page = release_record_page_in_state(&vault.state, ReleaseRecordQuery::default())
+            .expect("activity");
+        assert_eq!(page.entries.len(), 1);
+        assert_eq!(page.entries[0].kind, EntryKind::WebsiteOpened);
+        assert_eq!(page.entries[0].host.as_deref(), Some("example.test"));
+        let text = serde_json::to_string(&page.entries).expect("serialized");
+        for private in ["private/path", "fictional", "fragment"] {
+            assert!(!text.contains(private));
+        }
+        vault.state.session.lock().expect("lock").take();
+        assert!(open_saved_site(&vault.state, parsed, |_| unreachable!()).is_err());
+    }
+
+    #[test]
+    fn icon_hosts_must_belong_to_a_current_login() {
+        let vault =
+            sesame_app::test_support::TestVault::with_login("example", "https://www.example.test");
+        vault.seed(|payload| {
+            payload.entries[0]
+                .urls
+                .push("https://other.test/path".into())
+        });
+        let allowed = |host| require_saved_icon_host(&vault.state, host).is_ok();
+        assert!(allowed("www.example.test"));
+        assert!(allowed("other.test"));
+        assert!(!allowed("example.test"));
+        assert!(!allowed("example.test.example"));
+        vault.seed(|payload| payload.entries[0].urls.clear());
+        assert!(!allowed("other.test"));
+        vault.state.session.lock().expect("lock").take();
+        assert!(!allowed("www.example.test"));
+    }
 
     const SITE: &str = "https://site.example.test";
 
