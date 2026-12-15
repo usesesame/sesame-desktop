@@ -1245,3 +1245,58 @@ fn deletion_shares_the_password_limit_in_both_directions() {
         assert!(vault.path().exists());
     }
 }
+
+fn lock_while_deletion_waits(password: &str) {
+    let vault = TestVault::with_login("example", "https://example.test");
+    let effects = FakeEffects::new(vault.path().to_path_buf());
+    let state = &vault.state;
+    let before = std::fs::read(vault.path()).expect("vault");
+    let mut guard = state.password_attempts.begin().expect("checking");
+    guard.failed();
+    guard.failed();
+    let (waiting, arrived) = std::sync::mpsc::channel();
+    set_pause(&vault, move |_, point| {
+        if point == "deleteWaitingForPassword" {
+            waiting.send(()).expect("waiting");
+        }
+    });
+    let outcome = std::thread::scope(|scope| {
+        let deletion = scope.spawn(|| {
+            super::backups::delete_local_vault_in_state(state, &effects, password.into())
+        });
+        let queued = arrived.recv_timeout(std::time::Duration::from_secs(5));
+        let locked = state.lock_for_lifecycle();
+        drop(guard);
+        queued.expect("deletion reached the password gate");
+        locked.expect("lock");
+        deletion.join().expect("deletion finished")
+    });
+    clear_pause(&vault);
+    assert_eq!(outcome, Err(VAULT_CHANGED_DURING_CHECK.into()));
+    assert_eq!(
+        std::fs::read(vault.path()).expect("preserved vault"),
+        before
+    );
+    assert!(!unlocked(&vault));
+    state
+        .password_attempts
+        .begin()
+        .expect("third attempt still available")
+        .failed();
+    assert!(state
+        .password_attempts
+        .begin()
+        .err()
+        .expect("cooldown")
+        .starts_with("Too many attempts."));
+}
+
+#[test]
+fn queued_deletion_with_the_right_password_cannot_remove_a_vault_after_lock() {
+    lock_while_deletion_waits(MASTER_PASSWORD);
+}
+
+#[test]
+fn queued_deletion_with_the_wrong_password_cannot_spend_an_attempt_after_lock() {
+    lock_while_deletion_waits(WRONG_PASSWORD);
+}

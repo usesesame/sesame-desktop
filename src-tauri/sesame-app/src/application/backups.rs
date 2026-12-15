@@ -302,14 +302,18 @@ pub fn delete_local_vault_in_state(
     effects: &dyn DesktopEffects,
     master_password: String,
 ) -> VaultResult<()> {
+    let generation = state.lock_generation();
     let vault = effects.vault_path()?;
     // Re-authenticate against the vault file rather than the open session, so an
     // unattended unlocked window cannot destroy the vault and its backups, and so
     // a locked window cannot either.
     use sesame_core::loader::{Credential, LoadFailure, VaultLoader};
     let master_password = Zeroizing::new(master_password);
+    state.pause_for_test("deleteWaitingForPassword");
     let mut attempts = state.password_attempts.begin()?;
-    let generation = state.lock_generation();
+    if generation != state.lock_generation() {
+        return Err(VAULT_CHANGED_DURING_CHECK.into());
+    }
     let file = VaultLoader::read(&vault)?;
     let checked =
         VaultLoader::unwrap_key(&file, Credential::MasterPassword(&master_password)).map(drop);
