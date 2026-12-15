@@ -67,6 +67,20 @@
       "message": {
         "version": 10,
         "body": {
+          "type": "sealed",
+          "id": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+          "client": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+          "nonce": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+          "ciphertext": "AAAAAAAAAAAAAAAAAAAAAAAAA",
+          "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      }
+    },
+    {
+      "valid": false,
+      "message": {
+        "version": 10,
+        "body": {
           "type": "save"
         }
       }
