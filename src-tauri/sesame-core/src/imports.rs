@@ -510,19 +510,9 @@ pub fn import_bitwarden_json_entries(content: &str) -> VaultResult<ParsedImport>
                 legacy_fields.push(field);
             }
         }
-        let urls = login
-            .uris
-            .into_iter()
-            .filter_map(|uri| non_empty(uri.uri))
-            .map(|url| normalise_url(&url))
-            .filter(|url| usable_web_url(url))
-            .fold(Vec::new(), |mut urls, url| {
-                if !urls.iter().any(|saved| saved == &url) {
-                    urls.push(url);
-                }
-                urls
-            });
-        let url = urls.first().cloned().unwrap_or_default();
+        let mut addresses = login.uris.into_iter().map(|uri| uri.uri);
+        let url = addresses.next().unwrap_or_default();
+        let urls = usable_unique_urls(std::iter::once(url.clone()).chain(addresses))?;
         let mut entry = imported_entry(
             item_name,
             url,

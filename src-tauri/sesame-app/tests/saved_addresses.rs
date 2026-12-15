@@ -228,3 +228,27 @@ fn an_invalid_extra_is_not_a_missing_origin() {
         merged_duplicate_payload(&payload, "a", &["b".into()], &MergeChoices::default()).is_err()
     );
 }
+
+#[test]
+fn bitwarden_never_promotes_an_extra_to_the_exact_origin() {
+    use sesame_core::imports::{parse_import_entries, validate_import_entries};
+    let other = "https://other.example";
+    let origin = NormalizedOrigin::from_request(other).expect("origin");
+    for first in [
+        format!("https://first.example/{}", "é".repeat(350)),
+        "https://[".into(),
+        "https://user@first.example".into(),
+    ] {
+        let export = serde_json::json!({"items":[{"type":1,"name":"Fictional","login":{
+            "username":"fictional-user","password":"fictional","uris":[{"uri":first},{"uri":other}]
+        }}]});
+        let mut parsed =
+            parse_import_entries(&export.to_string(), "bitwarden-json").expect("import");
+        let preview = validate_import_entries(&mut parsed.entries);
+        assert_eq!(preview.invalid_urls, 1);
+        let entry = &parsed.entries[0];
+        assert!(entry.url.is_empty());
+        assert_eq!(entry.urls, [other]);
+        assert!(login_match(entry, &origin, true).is_none());
+    }
+}
