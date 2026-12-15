@@ -125,7 +125,10 @@ test('a changed server key is reported and offers to remove the link', async () 
   renderSetting({
     connection: { ...DISCONNECTED, state: 'serverKeyChanged', connected: true, online: true, deviceName: 'Linux desktop', serverAddress: 'https://sesame.example.test', serverFingerprint: FINGERPRINT },
   })
-  expect(screen.getByText(/server key changed from the pinned one/i)).toBeTruthy()
+  expect(screen.queryByText(/nothing was sent/i)).toBeNull()
+  expect(screen.getByText(/could not verify this server with the saved key/i)).toBeTruthy()
+  expect(screen.getByText(/confirm the new key before you pair again/i)).toBeTruthy()
+  expect(screen.getByText('01234567 89abcdef 01234567 89abcdef 01234567 89abcdef 01234567 89abcdef')).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Remove link' })).toBeTruthy()
 })
 

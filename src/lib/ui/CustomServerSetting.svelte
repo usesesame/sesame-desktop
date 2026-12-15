@@ -22,7 +22,7 @@
   $: canCheck = input.trim().length > 0 && (!needsCode || code.trim().length > 0) && !working
 
   const problems: Partial<Record<ServiceConnectionStatus['state'], string>> = {
-    serverKeyChanged: 'This server key changed from the pinned one, so nothing was sent. Disconnect and pair again only if expected.',
+    serverKeyChanged: 'Sesame could not verify this server with the saved key. Confirm the new key before you pair again.',
     serverClockDiffers: "This computer's clock and the server's clock differ. Fix the time on both and retry.",
     serverIncompatible: 'This server and Sesame version cannot work together. Update the older one.',
     offline: 'Sesame could not reach the server.',
