@@ -28,9 +28,9 @@ use super::browser_fill_broker::{
     ApprovalEvent, ApprovalRequest, BrowserFillState, APPROVAL_TIMEOUT,
 };
 use super::browser_replies::{
-    approval_expires_at_unix_ms, begin_refusal, credential_fields_valid, lookalike_host,
-    matching_entries, note, refused, register_approval, BrowserApproval, BrowserReply,
-    RegisterError, MAX_MATCHING_CANDIDATES,
+    approval_expires_at_unix_ms, begin_lookup, begin_refusal, credential_fields_valid,
+    lookalike_host, matching_entries, note, refused, register_approval, unavailable_for_request,
+    BrowserApproval, BrowserReply, RegisterError, MAX_MATCHING_CANDIDATES,
 };
 use super::release_record::{browser_draft, record, record_in};
 
@@ -100,6 +100,10 @@ pub fn change_response_in_state(
     if style_of(request).is_none() {
         return unavailable(request, "staleRequest").into();
     }
+    let Some(_lookup) = begin_lookup(vault, fill_state, request, ApprovalKind::Change, &origin)
+    else {
+        return unavailable_for_request(request, "approvalUnavailable").into();
+    };
     let (epoch, candidates, lookalike, waiting) = {
         let session = match vault.session.lock() {
             Ok(session) => session,
@@ -118,7 +122,16 @@ pub fn change_response_in_state(
             Ok(payload) => payload,
             Err(_) => return unavailable(request, "approvalUnavailable").into(),
         };
+        let candidates = matching_entries(&payload.entries, &origin, true);
         if never_saves(&payload.never_save_sites, &origin) {
+            if candidates.is_empty() {
+                record_in(
+                    vault,
+                    Some(session),
+                    browser_draft(ApprovalKind::Change, Outcome::NoMatch, &origin.hostname),
+                );
+                return unavailable(request, "noMatch").into();
+            }
             effects.record_browser_host_registration("change_never_site");
             record_in(
                 vault,
@@ -127,7 +140,6 @@ pub fn change_response_in_state(
             );
             return unavailable(request, "approvalDeclined").into();
         }
-        let candidates = matching_entries(&payload.entries, &origin, true);
         let only_site_candidates = candidates
             .iter()
             .all(|candidate| candidate.match_kind == "site");
@@ -420,6 +432,10 @@ pub fn create_response_in_state(
     if style_of(request).is_none() {
         return unavailable(request, "staleRequest").into();
     }
+    let Some(_lookup) = begin_lookup(vault, fill_state, request, ApprovalKind::Create, &origin)
+    else {
+        return unavailable_for_request(request, "approvalUnavailable").into();
+    };
     let (epoch, allow_username, suggestions) = {
         let session = match vault.session.lock() {
             Ok(session) => session,

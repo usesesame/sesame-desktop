@@ -1501,3 +1501,92 @@ mod totp_flow_tests {
         assert_eq!(candidates.len(), MAX_MATCHING_CANDIDATES);
     }
 }
+
+#[test]
+fn busy_approval_conceals_matches_misses_and_lookalikes_until_cancelled() {
+    let site = "https://northwind.example";
+    let vault = TestVault::with_login("example", site);
+    let state = BrowserFillState::default();
+    let effects = FakeEffects::new(vault.path().to_path_buf());
+    let BrowserReply::Approval(first) =
+        fill_response_in_state(&vault.state, &state, &effects, &fill_request(site))
+    else {
+        panic!("first approval")
+    };
+    for (i, origin) in [site, "https://other.invalid", "https://northwimd.example"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut request = fill_request(origin);
+        request.request_id = format!("second-{i}");
+        let BrowserReply::Response(answer) =
+            fill_response_in_state(&vault.state, &state, &effects, &request)
+        else {
+            panic!("unexpected approval")
+        };
+        assert_eq!(answer.reason.as_deref(), Some("approvalUnavailable"));
+        assert!(answer.lookalike.is_none());
+    }
+    assert!(state
+        .pending_subject(first.approval.approval_id())
+        .is_some());
+    state.cancel_pending();
+    let mut next = fill_request(site);
+    next.request_id = "after-cancel".into();
+    assert!(matches!(
+        fill_response_in_state(&vault.state, &state, &effects, &next),
+        BrowserReply::Approval(_)
+    ));
+}
+
+#[test]
+fn the_save_prompt_names_the_validated_title_and_refuses_invisible_characters() {
+    use super::browser_fill_broker::NativePrompt;
+    let site = "https://shop.example";
+    let vault = TestVault::with_login("example", "https://other.example");
+    let effects = FakeEffects::new(vault.path().to_path_buf());
+    for title in [
+        "Bad\nname",
+        "Bank\u{202e}",
+        "Name\u{200d}",
+        "\u{00ad}",
+        "\u{2066}Hidden",
+    ] {
+        let mut request = save_request(site);
+        request.kind = Some("new".into());
+        request.title = Some(title.into());
+        assert!(!request.validate());
+        let BrowserReply::Response(answer) = save_response_in_state(
+            &vault.state,
+            &BrowserFillState::default(),
+            &effects,
+            &mut request,
+        ) else {
+            panic!("untrusted title offered")
+        };
+        assert_eq!(answer.reason.as_deref(), Some("staleRequest"));
+    }
+    for title in [Some("Šiaurės parduotuvė"), None] {
+        let mut request = save_request(site);
+        request.kind = Some("new".into());
+        request.title = title.map(str::to_string);
+        assert!(request.validate());
+        let BrowserReply::Approval(offer) = save_response_in_state(
+            &vault.state,
+            &BrowserFillState::default(),
+            &effects,
+            &mut request,
+        ) else {
+            panic!("no offer")
+        };
+        let prompt = NativePrompt::for_request(offer.approval.event(), None).expect("prompt");
+        for text in [
+            title.unwrap_or("shop.example"),
+            "shop.example",
+            "fictional-user",
+        ] {
+            assert!(prompt.message.contains(text));
+        }
+        assert!(!prompt.message.contains(CANARY_NEW_PASSWORD));
+    }
+}

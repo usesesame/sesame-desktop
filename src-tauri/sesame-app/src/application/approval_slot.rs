@@ -24,6 +24,7 @@ impl SlotState {
 #[derive(Clone, Default)]
 pub struct ApprovalSlot {
     state: Arc<Mutex<SlotState>>,
+    browser_lookup: Arc<Mutex<()>>,
 }
 
 pub struct SlotClaim {
@@ -84,7 +85,11 @@ impl ApprovalSlot {
         self.claim_with(generation)
     }
 
-    #[cfg(test)]
+    pub(super) fn begin_lookup(&self) -> Option<MutexGuard<'_, ()>> {
+        let guard = self.browser_lookup.try_lock().ok()?;
+        (!self.held_by_browser()).then_some(guard)
+    }
+
     pub fn held_by_browser(&self) -> bool {
         matches!(lock(&self.state).holder, Some((_, Holder::Browser)))
     }
