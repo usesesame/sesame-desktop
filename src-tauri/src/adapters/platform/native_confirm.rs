@@ -540,11 +540,19 @@ mod tests {
                 let cancel =
                     gtk_widget_get_accessible(gtk_dialog_get_widget_for_response(dialog, -6));
                 assert_eq!(
-                    std::ffi::CStr::from_ptr(atk_object_get_name(approve)),
+                    {
+                        let name = atk_object_get_name(approve);
+                        assert!(!name.is_null());
+                        std::ffi::CStr::from_ptr(name)
+                    },
                     c"Fill"
                 );
                 assert_eq!(
-                    std::ffi::CStr::from_ptr(atk_object_get_name(cancel)),
+                    {
+                        let name = atk_object_get_name(cancel);
+                        assert!(!name.is_null());
+                        std::ffi::CStr::from_ptr(name)
+                    },
                     c"Cancel"
                 );
                 assert_eq!(atk_action_get_n_actions(approve), 0);
