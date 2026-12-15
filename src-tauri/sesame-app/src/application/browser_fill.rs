@@ -42,7 +42,7 @@ impl NormalizedOrigin {
     }
 
     pub fn from_saved_url(value: &str) -> Option<Self> {
-        if !value.contains("://") {
+        if !sesame_core::util::has_url_scheme(value) {
             return None;
         }
         let url = sesame_core::util::saved_web_url(value)?;

@@ -1103,6 +1103,19 @@ export async function saveLogin(input: LoginInput): Promise<SaveLoginResult> {
   return invoke<SaveLoginResult>('save_login', { input })
 }
 
+export async function markLoginRecoveryNotApplicable(id: string): Promise<VaultSnapshot> {
+  if (previewMode) {
+    const card = previewCards[id]
+    if (!card) throw new Error('That saved login no longer exists.')
+    captureHistoryPreview('login', id, card.title, card)
+    previewCards[id] = { ...card, backupCodeCount: 0, recoveryEmail: undefined, recoveryPhone: undefined, recoveryNotApplicable: true }
+    const entry = previewSnapshot.entries.find((saved) => saved.id === id)
+    if (entry) entry.issueKinds = entry.issueKinds.filter((kind) => kind !== 'recovery')
+    return previewSnapshot
+  }
+  return invoke<VaultSnapshot>('mark_login_recovery_not_applicable', { id })
+}
+
 export async function setLoginFolders(ids: string[], folder: string): Promise<VaultSnapshot> {
   const normalizedFolder = folder.trim()
   if (previewMode) {

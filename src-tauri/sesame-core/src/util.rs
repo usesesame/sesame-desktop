@@ -82,12 +82,24 @@ pub fn normalise_header(value: &str) -> String {
         .collect()
 }
 
+pub fn has_url_scheme(value: &str) -> bool {
+    value.trim().split_once("://").is_some_and(|(prefix, _)| {
+        prefix
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+            && prefix
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
+    })
+}
+
 fn parse_address(value: &str) -> Option<url::Url> {
     let value = value.trim();
     if value.is_empty() || value.chars().any(char::is_control) {
         return None;
     }
-    let parsed = if value.contains("://") {
+    let parsed = if has_url_scheme(value) {
         url::Url::parse(value)
     } else {
         url::Url::parse(&format!("https://{value}"))

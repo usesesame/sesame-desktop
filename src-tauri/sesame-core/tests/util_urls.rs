@@ -62,3 +62,16 @@ fn normalising_assumes_https_only_when_no_scheme_was_given() {
     );
     assert_eq!(normalise_url("  "), "");
 }
+
+#[test]
+fn a_nested_url_does_not_set_the_scheme_of_a_saved_address() {
+    for value in [
+        "example.test/login?next=https://other.test",
+        "example.test/path/https://other.test",
+        "example.test/#https://other.test",
+        "example.test:8443/login?next=https://other.test",
+    ] {
+        assert_eq!(normalise_url(value), format!("https://{value}"));
+    }
+    assert_eq!(domain_from_url("ftp://example.test"), "No website saved");
+}

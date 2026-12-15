@@ -72,15 +72,37 @@ fn the_same_account_saved_twice_is_reported_as_a_duplicate() {
     let payload = payload(vec![
         login("https://one.test", "person", "Tr0ub4dor&3-Xanthic-Quilt"),
         login(
-            "https://WWW.One.TEST/login",
+            "https://One.TEST:443/login",
             "PERSON",
             "Different&Secret-9182",
         ),
     ]);
     let duplicates = duplicate_key_counts(&payload);
     let passwords = password_counts(&payload);
-    assert!(
-        issue_kinds_for(&payload.entries[0], &duplicates, &passwords).contains(&"duplicate"),
-        "the same account written differently was not spotted"
-    );
+    for entry in &payload.entries {
+        assert!(
+            issue_kinds_for(entry, &duplicates, &passwords).contains(&"duplicate"),
+            "the same account written differently was not spotted for {}",
+            entry.url
+        );
+    }
+}
+
+#[test]
+fn the_same_username_on_different_origins_is_not_a_duplicate() {
+    let payload = payload(vec![
+        login("https://one.test", "person", "first-fictional"),
+        login("https://WWW.One.TEST/login", "PERSON", "second-fictional"),
+        login("http://one.test", "person", "third-fictional"),
+        login("https://one.test:8443", "person", "fourth-fictional"),
+    ]);
+    let duplicates = duplicate_key_counts(&payload);
+    let passwords = password_counts(&payload);
+    for entry in &payload.entries {
+        assert!(
+            !issue_kinds_for(entry, &duplicates, &passwords).contains(&"duplicate"),
+            "a different origin was flagged as a duplicate for {}",
+            entry.url
+        );
+    }
 }

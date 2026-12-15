@@ -2,7 +2,10 @@
 use sesame_app::application::browser_fill::{login_match, NormalizedOrigin, OriginMatchKind};
 use sesame_app::application::file_choices::{FilePurpose, FileSelectionState};
 use sesame_app::application::imports::{commit_import_in_state, preview_import_in_state};
-use sesame_app::application::logins::{duplicate_groups_in_state, merge_duplicate_logins_in_state};
+use sesame_app::application::logins::{
+    duplicate_groups_in_state, mark_login_recovery_not_applicable_in_state,
+    merge_duplicate_logins_in_state,
+};
 use sesame_app::test_support::login_input;
 use sesame_app::test_support::{grant, granted_presence, TestVault};
 use sesame_app::vault::{MergeChoices, MergeDuplicateLoginsRequest};
@@ -251,4 +254,61 @@ fn bitwarden_never_promotes_an_extra_to_the_exact_origin() {
         assert_eq!(entry.urls, [other]);
         assert!(login_match(entry, &origin, true).is_none());
     }
+}
+
+#[test]
+fn marking_recovery_preserves_legacy_addresses_and_other_fields() {
+    for (primary, extra) in [
+        ("https://[", "https://other.test"),
+        ("https://example.test", "https://bad host"),
+    ] {
+        let vault = TestVault::with_login("example", primary);
+        vault.seed(|payload| {
+            let login = &mut payload.entries[0];
+            login.urls = vec![primary.into(), extra.into()];
+            login.recovery_email = Some("fictional@example.test".into());
+            login.recovery_phone = Some("fictional phone".into());
+            login.backup_codes = vec!["fictional code".into()];
+            login.notes = Some("fictional notes".into());
+        });
+        let before = vault.stored_login("example");
+        mark_login_recovery_not_applicable_in_state(&vault.state, "example")
+            .expect("mark recovery");
+        vault.reopen();
+        let after = vault.stored_login("example");
+        assert!(after.recovery_not_applicable);
+        assert!(after.recovery_email.is_none());
+        assert!(after.recovery_phone.is_none());
+        assert!(after.backup_codes.is_empty());
+        assert_eq!(after.url, before.url);
+        assert_eq!(after.urls, before.urls);
+        assert_eq!(after.password, before.password);
+        assert_eq!(after.password_updated_at, before.password_updated_at);
+        assert_eq!(after.notes, before.notes);
+        assert_eq!(after.revision, before.revision + 1);
+    }
+}
+
+#[test]
+fn recovery_requires_an_existing_login_in_an_unlocked_vault() {
+    let vault = TestVault::with_login("example", "https://[");
+    assert!(mark_login_recovery_not_applicable_in_state(&vault.state, "missing").is_err());
+    vault.state.lock_for_lifecycle().expect("lock");
+    assert!(mark_login_recovery_not_applicable_in_state(&vault.state, "example").is_err());
+    vault.reopen();
+    let saved = vault.stored_login("example");
+    assert!(!saved.recovery_not_applicable);
+    assert_eq!(saved.revision, 7);
+}
+
+#[test]
+fn a_nested_url_does_not_make_a_raw_legacy_address_eligible_for_fill() {
+    let raw = "example.test/login?next=https://other.test";
+    assert!(NormalizedOrigin::from_saved_url(raw).is_none());
+    let saved = sesame_core::imports::entry_from_input(login_input(None, raw, "")).expect("save");
+    assert_eq!(saved.url, format!("https://{raw}"));
+    assert_eq!(
+        NormalizedOrigin::from_saved_url(&saved.url),
+        NormalizedOrigin::from_request("https://example.test")
+    );
 }

@@ -9,7 +9,7 @@ export function hostOf(input: string): string {
   if (!text || /\p{Cc}/u.test(text)) return ''
   let address: URL
   try {
-    address = new URL(text.includes('://') ? text : 'https://' + text)
+    address = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : 'https://' + text)
   } catch {
     return ''
   }

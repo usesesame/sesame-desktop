@@ -27,6 +27,19 @@ describe('reading a website the way a person types it', () => {
     expect(hostOf('example.test:8443')).toBe('example.test')
   })
 
+  it('uses the outer host when a bare website contains another URL', () => {
+    for (const address of [
+      'example.test/login?next=https://other.test',
+      'example.test/path/https://other.test',
+      'example.test/#https://other.test',
+      'example.test:8443/login?next=https://other.test',
+    ]) {
+      expect(hostOf(address)).toBe('example.test')
+      expect(nameFromUrl(address)).toBe('Example')
+    }
+    expect(hostOf('ftp://example.test')).toBe('')
+  })
+
   it('never returns a password or user name that was typed into the address', () => {
     expect(hostOf('https://fictional-user:fictional-secret@example.test/path')).toBe('')
   })
