@@ -1,12 +1,14 @@
 //! Local item history: prior versions captured before a save overwrote an item.
 //! Distinct from `vault::trash`: trash recovers a deleted item, history recovers an edited one.
 
+use crate::secret_fields::SecretSlots;
 use crate::types::{
     HistoryEntry, HistoryOperation, HistorySummary, ItemPreview, TaggedItem, VaultPayload,
 };
 use crate::util::{random_id, unix_timestamp};
 use crate::VaultResult;
-use zeroize::Zeroize;
+use std::collections::HashMap;
+use zeroize::{Zeroize, Zeroizing};
 
 pub const HISTORY_RETENTION_SECONDS: u64 = 30 * 24 * 60 * 60;
 
@@ -35,18 +37,43 @@ fn capture_history_for_operation(
     prune_expired_history(payload);
 }
 
+fn visit_history_secrets(item: &mut TaggedItem, mut visit: impl FnMut(&str, &str)) {
+    item.visit_secrets(&mut |slot, value| visit(slot, value));
+    if let TaggedItem::Login(login) = item {
+        if let Some(seed) = &login.totp {
+            visit("totp", seed);
+        }
+        for (index, code) in login.backup_codes.iter().enumerate() {
+            visit(&format!("backup:{index}"), code);
+        }
+    }
+}
+
+fn live_secrets(payload: &VaultPayload, id: &str) -> HashMap<String, Zeroizing<String>> {
+    let mut secrets = HashMap::new();
+    if let Some(mut item) = payload.active_item(id) {
+        visit_history_secrets(&mut item, |slot, value| {
+            if !value.is_empty() {
+                secrets.insert(slot.to_owned(), Zeroizing::new(value.to_owned()));
+            }
+        });
+    }
+    secrets
+}
+
 pub fn prune_expired_history(payload: &mut VaultPayload) {
     let cutoff = unix_timestamp().saturating_sub(HISTORY_RETENTION_SECONDS);
     payload.history.retain(|entry| entry.captured_at > cutoff);
 
-    let mut counts: std::collections::HashMap<(&'static str, String), usize> =
-        std::collections::HashMap::new();
+    let mut counts = HashMap::new();
+    let mut live = HashMap::new();
     // Newest first, so the entries counted past the cap are the oldest ones.
     let mut ordered: Vec<usize> = (0..payload.history.len()).collect();
     ordered.sort_by(|&left, &right| {
         payload.history[right]
             .captured_at
             .cmp(&payload.history[left].captured_at)
+            .then_with(|| right.cmp(&left))
     });
     let mut keep = vec![false; payload.history.len()];
     for index in ordered {
@@ -56,7 +83,17 @@ pub fn prune_expired_history(payload: &mut VaultPayload) {
         if *count < MAX_VERSIONS_PER_ITEM {
             keep[index] = true;
             *count += 1;
+            continue;
         }
+        let id = entry.item.id();
+        let current = live
+            .entry(id.to_owned())
+            .or_insert_with(|| live_secrets(payload, id));
+        visit_history_secrets(&mut payload.history[index].item, |slot, value| {
+            if !value.is_empty() && current.get(slot).map(|v| v.as_str()) != Some(value) {
+                keep[index] = true;
+            }
+        });
     }
     let mut kept = keep.into_iter();
     payload.history.retain(|_| kept.next().unwrap_or(false));
