@@ -292,13 +292,12 @@ impl FakeSesame {
             payload["purpose"] = "sesame-desktop-v1".into();
             payload["desktopChallenge"] = challenge.clone().into();
             payload["origin"] = format!("http://{}", request.headers["host"]).into();
-            payload["issuedAt"] = now.format(&format).unwrap().into();
-            if self.capability_expires_at == "2099-01-01T00:00:00Z" {
-                payload["expiresAt"] = (now + time::Duration::minutes(1))
-                    .format(&format)
-                    .unwrap()
-                    .into();
-            }
+            let expiry = time::OffsetDateTime::parse(&self.capability_expires_at, &format)
+                .expect("fixture expiry")
+                .min(now + time::Duration::minutes(1));
+            let issued = expiry - time::Duration::minutes(1);
+            payload["issuedAt"] = issued.format(&format).unwrap().into();
+            payload["expiresAt"] = expiry.format(&format).unwrap().into();
         }
         payload
     }
