@@ -181,25 +181,6 @@ pub fn open_sesame_page(app: AppHandle, window: WebviewWindow, page: String) -> 
 mod tests {
     use super::*;
 
-    #[test]
-    fn only_the_parsed_destination_is_owned() {
-        let mut entry = VaultEntry::default();
-        entry.url = r"https://other.test\@site.test".into();
-        assert!(entry_owns_url(
-            &entry,
-            &allowed_external_url("https://other.test/@site.test").expect("url")
-        ));
-        assert!(!entry_owns_url(
-            &entry,
-            &allowed_external_url("https://site.test").expect("url")
-        ));
-        entry.url = "https://[".into();
-        assert!(!entry_owns_url(
-            &entry,
-            &allowed_external_url("https://site.test").expect("url")
-        ));
-    }
-
     const SITE: &str = "https://site.example.test";
 
     #[test]
@@ -283,5 +264,24 @@ mod tests {
         for label in ["quick-access", "Main", "", "main "] {
             assert!(require_main_window(label).is_err(), "{label:?}");
         }
+    }
+
+    #[test]
+    fn only_the_parsed_destination_is_owned() {
+        let mut entry = VaultEntry::default();
+        entry.url = r"https://other.test\@site.test".into();
+        assert!(entry_owns_url(
+            &entry,
+            &allowed_external_url("https://other.test/@site.test").expect("url")
+        ));
+        assert!(!entry_owns_url(
+            &entry,
+            &allowed_external_url("https://site.test").expect("url")
+        ));
+        entry.url = "https://[".into();
+        assert!(!entry_owns_url(
+            &entry,
+            &allowed_external_url("https://site.test").expect("url")
+        ));
     }
 }
