@@ -1,11 +1,12 @@
-import { execFile, spawn } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 
-import { appProcessAlive, architectureName, browserHostName, chromeHostManifestMatches, evidenceStep, judgeAppStop, launchApp, linuxBrowserEnvironment, platformName, readChromeHostManifest, sha256, stopApp } from './desktop-e2e-bridge.mjs'
+import { appProcessAlive, architectureName, browserHostName, chromeHostManifestPath, chromeHostManifestMatches, evidenceStep, judgeAppStop, launchApp, linuxBrowserEnvironment, platformName, readChromeHostManifest, sha256, stopApp } from './desktop-e2e-bridge.mjs'
+import { openJourney } from './extension-journey.mjs'
 import { repositoryRoot } from './vault-compatibility-gate.mjs'
 
 const run = promisify(execFile)
@@ -299,46 +300,38 @@ async function capabilitiesRequest(repo) {
   return vectors.requestCases.find((entry) => entry.valid && entry.message.type === 'capabilities').message
 }
 
-function nativeExchange(host, args, message, environment) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(host, args, { env: { ...process.env, ...environment }, stdio: ['pipe', 'pipe', 'ignore'] })
-    const chunks = []
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL')
-      reject(new Error('The browser helper did not answer in time.'))
-    }, 10_000)
-    child.stdout.on('data', (chunk) => chunks.push(chunk))
-    child.on('error', (error) => {
-      clearTimeout(timer)
-      reject(error)
-    })
-    child.on('close', () => {
-      clearTimeout(timer)
-      const bytes = Buffer.concat(chunks)
-      if (bytes.length < 4) return reject(new Error('The browser helper closed without answering.'))
-      try {
-        resolve(JSON.parse(bytes.subarray(4, 4 + bytes.readUInt32LE(0)).toString('utf8')))
-      } catch (error) {
-        reject(error)
-      }
-    })
-    const body = Buffer.from(JSON.stringify(message))
-    const header = Buffer.alloc(4)
-    header.writeUInt32LE(body.length)
-    child.stdin.end(Buffer.concat([header, body]))
-  })
-}
-
-async function hostReachesApp(environment, request) {
+export async function hostReachesApp(environment, request) {
   const manifest = readChromeHostManifest(environment)
-  const origin = manifest.allowed_origins?.[0]
-  if (!manifest.path || !origin) return { ok: false, error: 'No Chrome native-host manifest names a browser helper to ask.' }
-  const answer = await nativeExchange(manifest.path, [origin], request, environment).catch((error) => ({ error: error.message }))
-  const ok = answer.type === 'capabilities' && answer.desktopAvailable === true
-  return {
-    ok,
-    value: { host: manifest.path, desktopAvailable: answer.desktopAvailable ?? null },
-    error: ok ? undefined : (answer.error ?? 'The registered browser helper could not reach the running app.'),
+  if (!manifest.path || !chromeHostManifestMatches(manifest, manifest.path)) {
+    return { ok: false, error: 'The desktop did not register the expected native host.' }
+  }
+  const scratch = await mkdtemp(path.join(environment.HOME, 'probe-'))
+  let journey
+  let timer
+  try {
+    journey = await openJourney({
+      extensionDirectory: process.env.SESAME_EXTENSION_DIRECTORY || path.join(repositoryRoot, 'sesame-browser-extension'),
+      scratch,
+      hostManifest: chromeHostManifestPath(environment),
+      environment: { ...process.env, ...environment },
+    })
+    const worker = journey.context.serviceWorkers()[0]
+    const answer = await Promise.race([
+      worker.evaluate(({ host, message }) => chrome.runtime.sendNativeMessage(host, message), { host: browserHostName, message: request }),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('The browser helper did not answer in time.')), 10_000)
+      }),
+    ])
+    if (answer?.type !== 'capabilities' || answer.desktopAvailable !== true || answer.requestId !== request.requestId) {
+      return { ok: false, error: 'The registered browser helper could not reach the running app.' }
+    }
+    return { ok: true, value: { host: manifest.path, desktopAvailable: true } }
+  } catch (error) {
+    return { ok: false, error: error.message }
+  } finally {
+    clearTimeout(timer)
+    await journey?.close()
+    await rm(scratch, { recursive: true, force: true })
   }
 }
 

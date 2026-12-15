@@ -763,6 +763,7 @@ pub fn refused_before_commit(error: &SyncError) -> bool {
     !matches!(
         error,
         SyncError::SyncOff { .. }
+            | SyncError::ServerProof(_)
             | SyncError::Failed(_)
             | SyncError::Busy { .. }
             | SyncError::RateLimited { .. }

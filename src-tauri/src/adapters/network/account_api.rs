@@ -408,6 +408,17 @@ pub async fn get_service_connection_status(app: AppHandle) -> VaultResult<Servic
             ))
         }
     };
+    connection_status(connection, read_service_token, || {
+        let _ = remove_service_connection(&app);
+    })
+    .await
+}
+
+async fn connection_status(
+    connection: ServiceConnectionFile,
+    read_token: impl FnOnce(&ServiceConnectionFile) -> VaultResult<String>,
+    remove: impl FnOnce(),
+) -> VaultResult<ServiceConnectionStatus> {
     let target = service_target(&connection)?;
     let client = client_for_base(target.base_url())?;
     let held = |state: &str, online: bool| {
@@ -421,20 +432,23 @@ pub async fn get_service_connection_status(app: AppHandle) -> VaultResult<Servic
             false,
         )
     };
+    let proof_status = |failure| match failure {
+        ServerFailure::Unreachable => held("offline", false),
+        ServerFailure::RateLimited { .. } => held("rateLimited", true),
+        ServerFailure::ServerError => held("serviceUnavailable", true),
+        ServerFailure::KeyChanged => held("serverKeyChanged", true),
+        ServerFailure::Incompatible(_) | ServerFailure::ServerOutdated(_) => {
+            held("serverIncompatible", true)
+        }
+        ServerFailure::ClockDifference(_) => held("serverClockDiffers", true),
+        _ => held("needsAttention", true),
+    };
     if let ServiceTarget::Custom { address, pin } = &target {
         if let Err(failure) = verify_pinned_server(&client, address, pin, APP_VERSION).await {
-            return Ok(match failure {
-                ServerFailure::Unreachable => held("offline", false),
-                ServerFailure::KeyChanged => held("serverKeyChanged", true),
-                ServerFailure::Incompatible(_) | ServerFailure::ServerOutdated(_) => {
-                    held("serverIncompatible", true)
-                }
-                ServerFailure::ClockDifference(_) => held("serverClockDiffers", true),
-                _ => held("needsAttention", true),
-            });
+            return Ok(proof_status(failure));
         }
     }
-    let mut token = read_service_token(&connection)?;
+    let mut token = read_token(&connection)?;
     let base_url = target.base_url();
     // Heartbeat reports desktop capability, not extension installation.
     let heartbeat = client
@@ -457,8 +471,16 @@ pub async fn get_service_connection_status(app: AppHandle) -> VaultResult<Servic
     );
     if matches!(heartbeat, Ok(ref response) if response.status().as_u16() == 401) {
         token.zeroize();
-        let _ = remove_service_connection(&app);
+        remove();
         return Ok(status_for(None, ended, false, true, None, false, false));
+    }
+    if let ServiceTarget::Custom { pin, .. } = &target {
+        if let Err(failure) =
+            super::server_trust::refresh_server_proof(&client, base_url, pin).await
+        {
+            token.zeroize();
+            return Ok(proof_status(failure));
+        }
     }
     let result = client
         .get(format!("{base_url}/v1/desktop/status"))
@@ -484,7 +506,7 @@ pub async fn get_service_connection_status(app: AppHandle) -> VaultResult<Servic
             ))
         }
         Ok(response) if response.status().as_u16() == 401 => {
-            let _ = remove_service_connection(&app);
+            remove();
             Ok(status_for(None, ended, false, true, None, false, false))
         }
         Ok(response) if response.status().as_u16() == 423 => Ok(held("suspended", true)),
@@ -1054,6 +1076,102 @@ mod tests {
             .into_iter()
             .filter(|request| request.method == "DELETE")
             .collect()
+    }
+
+    #[test]
+    fn account_requests_each_require_a_fresh_proof() {
+        for (valid_proofs, expected) in [
+            (0, "needsAttention"),
+            (1, "needsAttention"),
+            (1, "serverKeyChanged"),
+            (1, "serverClockDiffers"),
+            (0, "rateLimited"),
+            (1, "rateLimited"),
+            (0, "serviceUnavailable"),
+            (1, "serviceUnavailable"),
+            (2, "suspended"),
+        ] {
+            let fake = FakeSesame::new(1);
+            let captured = std::sync::OnceLock::new();
+            if valid_proofs == 0 {
+                captured
+                    .set(Reply::json(200, &fake.capabilities()))
+                    .unwrap();
+            }
+            let rotated = FakeSesame::new(2).handler();
+            let expired = FakeSesame {
+                capability_expires_at: "2001-01-01T00:00:00Z".into(),
+                ..FakeSesame::new(1)
+            }
+            .handler();
+            let inner = fake.handler();
+            let server = TestServer::start(move |request| match request.path.as_str() {
+                "/v1/capabilities" if valid_proofs < 2 => match (captured.get(), expected) {
+                    (Some(_), "rateLimited") => Reply::bytes(429, vec![]),
+                    (Some(_), "serviceUnavailable") => Reply::bytes(503, vec![]),
+                    (Some(_), "serverKeyChanged") => rotated(request),
+                    (Some(_), "serverClockDiffers") => expired(request),
+                    _ => captured.get_or_init(|| inner(request)).clone(),
+                },
+                "/v1/desktop/heartbeat" => Reply::bytes(204, vec![]),
+                "/v1/desktop/status" => Reply::bytes(423, vec![]),
+                _ => inner(request),
+            });
+            let ServiceTarget::Custom { pin, .. } = target_for(&server, &fake) else {
+                unreachable!()
+            };
+            let connection = ServiceConnectionFile {
+                api_base_url: server.base(),
+                custom_server: Some(pin),
+                ..stored(None)
+            };
+            let status = tauri::async_runtime::block_on(connection_status(
+                connection,
+                |_| {
+                    assert!(valid_proofs > 0);
+                    Ok("fictional-device-token".into())
+                },
+                || panic!("a failed proof must preserve the connection"),
+            ))
+            .unwrap();
+            assert_eq!(status.state, expected);
+            assert!(status.connected && status.online);
+            assert_eq!(
+                status.server_address.as_deref(),
+                Some(server.base().as_str())
+            );
+            if valid_proofs < 2 {
+                assert!(!server
+                    .paths()
+                    .iter()
+                    .any(|path| path == "/v1/desktop/status"));
+            }
+            let authorized: Vec<_> = server
+                .requests()
+                .into_iter()
+                .filter(|r| r.headers.contains_key("authorization"))
+                .map(|r| r.path)
+                .collect();
+            assert_eq!(
+                authorized,
+                &["/v1/desktop/heartbeat", "/v1/desktop/status"][..valid_proofs]
+            );
+        }
+    }
+
+    #[test]
+    fn replayed_capabilities_get_neither_a_pairing_code_nor_a_revocation_token() {
+        let fake = FakeSesame::new(1);
+        let captured = fake.capabilities();
+        let inner = fake.handler();
+        let server = TestServer::start(move |request| match request.path.as_str() {
+            "/v1/capabilities" => Reply::json(200, &captured),
+            _ => inner(request),
+        });
+        assert!(pair(&server, &input(&server, ""), CODE, &fake.fingerprint()).is_err());
+        assert!(!revoke(&target_for(&server, &fake)));
+        assert!(link_posts(&server).is_empty());
+        assert!(deletes(&server).is_empty());
     }
 
     #[test]

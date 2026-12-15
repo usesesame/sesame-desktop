@@ -250,8 +250,11 @@ good-faith report that turns out to be out of scope is not held against you.
   unlocked window can save a login with a guessed value and compare it with
   another login to learn whether the guess is right. Each such save counts as
   one read, so this is limited by the same count as showing a password.
-- Any program running as you can start the browser helper, check whether
-  Sesame is running and locked, or open Sesame. Unlock the vault and choose
+- The browser helper checks the extension ID. Linux requires a recognized
+  system browser as its parent. Windows checks the pipe server against
+  browser installations in Program Files. Other install locations may
+  prevent filling. Setup can check whether Sesame is running and locked
+  or open Sesame. Unlock the vault and choose
   Pair browser in Browser settings. Choose Pair with desktop in the
   extension options. Compare all three groups in both windows before you
   approve. An older extension cannot use the vault.
@@ -261,7 +264,7 @@ good-faith report that turns out to be out of scope is not held against you.
   settings removes the local list of paired browsers. Restoring an older
   copy of that encrypted file can restore those pairings.
 - Any program running as you can run the `sesame` command and ask for an
-  item, the same way it can start the browser helper. The approval in the
+  item. The approval in the
   Sesame window is the check, and a hidden value also needs the master
   password check described above. When a terminal asks for a hidden value
   while the vault is locked, the window asks for the master password again
@@ -306,11 +309,12 @@ good-faith report that turns out to be out of scope is not held against you.
   A person or program without administrator rights that runs it gets a
   refusal and no change. Anyone with administrator rights can already change
   the system Path.
-- On Linux the `sesame` command only checks that the program answering on its
-  socket runs as you. A program of yours that answers in Sesame's place, for
-  example in a shell where it changed `XDG_RUNTIME_DIR`, learns which command,
-  item and field you typed and can print values it made up, but it never gets
-  a real value from your vault that way.
+- On Linux the command and browser helper check the desktop executable
+  before sending a request. Release builds hide the running desktop from
+  inspection, so Sesame starts a child before it opens any vault. The child
+  keeps the same executable and closes its file descriptors. Both clients
+  check the child's parent and executable against the process answering on
+  the socket. If Linux hides this information the connection fails.
 - Anything the `sesame` command prints in a terminal can be read by other
   programs running as you, through the terminal's scrollback or a pipe. Use
   `--copy` to keep a value off the screen, and the clipboard is cleared after
@@ -328,6 +332,10 @@ good-faith report that turns out to be out of scope is not held against you.
 - A local program can block or relay browser messages. The extension and
   Sesame authenticate and encrypt vault requests and replies. The helper
   can see the public profile identifier, message sizes and timing.
+- Before sending a pairing code or opening a saved connection to a custom
+  server, Sesame checks a fresh challenge signed by the server key. Update
+  the server first. A recorded reply cannot answer a new challenge. A proxy
+  that terminates TLS and forwards live requests can still read the token.
 - Changing the master password or getting a new recovery kit cannot reach
   copies made before the change: exported backups, readable exports,
   operating system backups, cloud-synced folders, and data left on an SSD. A

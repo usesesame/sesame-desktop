@@ -276,11 +276,32 @@ fn finish_verb(result: Result<(), RegistrationError>, ok_code: &'static str) {
     }
 }
 
-/// Chromium passes the calling extension origin first. Firefox passes the manifest
-/// path first and the extension id second, so each browser is checked where it speaks.
-/// Chromium ids come from an explicit list of exact ids and are never widened to a wildcard.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Browser {
+    Chromium,
+    Firefox,
+}
+
 fn launcher_allowed(first: Option<&std::ffi::OsStr>, second: Option<&std::ffi::OsStr>) -> bool {
-    launcher_origin_allowed(first) || firefox_launcher_allowed(second)
+    #[cfg(target_os = "linux")]
+    let browser = linux::launching_browser();
+    #[cfg(windows)]
+    let browser = crate::browser_pipe::launching_browser();
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let browser = None;
+    allowed_arguments(browser, first, second)
+}
+
+fn allowed_arguments(
+    browser: Option<Browser>,
+    first: Option<&std::ffi::OsStr>,
+    second: Option<&std::ffi::OsStr>,
+) -> bool {
+    match browser {
+        Some(Browser::Chromium) => launcher_origin_allowed(first),
+        Some(Browser::Firefox) => firefox_launcher_allowed(second),
+        None => false,
+    }
 }
 
 fn firefox_launcher_allowed(extension_id: Option<&std::ffi::OsStr>) -> bool {
@@ -594,11 +615,43 @@ mod launcher_tests {
     use std::ffi::OsStr;
 
     #[test]
+    fn public_ids_do_not_authorize_a_non_browser_launcher() {
+        for id in TRUSTED_CHROMIUM_EXTENSION_IDS {
+            let origin = format!("chrome-extension://{id}/");
+            assert!(!launcher_allowed(Some(OsStr::new(&origin)), None));
+        }
+        assert!(!launcher_allowed(
+            Some(OsStr::new("host.json")),
+            Some(OsStr::new(PINNED_FIREFOX_EXTENSION_ID))
+        ));
+    }
+
+    #[test]
+    fn one_browser_cannot_supply_the_other_browsers_argument() {
+        let origin = format!("chrome-extension://{}/", TRUSTED_CHROMIUM_EXTENSION_IDS[0]);
+        assert!(!allowed_arguments(
+            Some(Browser::Firefox),
+            Some(OsStr::new(&origin)),
+            None
+        ));
+        assert!(!allowed_arguments(
+            Some(Browser::Chromium),
+            Some(OsStr::new("host.json")),
+            Some(OsStr::new(PINNED_FIREFOX_EXTENSION_ID))
+        ));
+    }
+
+    #[test]
     fn every_trusted_chromium_origin_is_accepted_bare_and_with_a_slash() {
         for id in TRUSTED_CHROMIUM_EXTENSION_IDS {
             let bare = format!("chrome-extension://{id}");
-            assert!(launcher_allowed(Some(OsStr::new(&bare)), None));
-            assert!(launcher_allowed(
+            assert!(allowed_arguments(
+                Some(Browser::Chromium),
+                Some(OsStr::new(&bare)),
+                None
+            ));
+            assert!(allowed_arguments(
+                Some(Browser::Chromium),
                 Some(OsStr::new(&format!("{bare}/"))),
                 None
             ));
@@ -614,8 +667,13 @@ mod launcher_tests {
         assert_eq!(TRUSTED_CHROMIUM_EXTENSION_IDS, &expected[..]);
         for id in expected {
             let bare = format!("chrome-extension://{id}");
-            assert!(launcher_allowed(Some(OsStr::new(&bare)), None));
-            assert!(launcher_allowed(
+            assert!(allowed_arguments(
+                Some(Browser::Chromium),
+                Some(OsStr::new(&bare)),
+                None
+            ));
+            assert!(allowed_arguments(
+                Some(Browser::Chromium),
                 Some(OsStr::new(&format!("{bare}/"))),
                 None
             ));
@@ -629,7 +687,8 @@ mod launcher_tests {
             "aodkkjabifjcbppgccgjidcmaiamddlb",
             "bodkkjabifjcbppgccgjidcmaiamddla",
         ] {
-            assert!(!launcher_allowed(
+            assert!(!allowed_arguments(
+                Some(Browser::Chromium),
                 Some(OsStr::new(&format!("chrome-extension://{id}"))),
                 None
             ));
@@ -677,7 +736,7 @@ mod launcher_tests {
                 empty,
             ] {
                 assert!(
-                    !launcher_allowed(Some(OsStr::new(&candidate)), None),
+                    !allowed_arguments(Some(Browser::Chromium), Some(OsStr::new(&candidate)), None),
                     "{candidate} was accepted"
                 );
             }
@@ -687,7 +746,8 @@ mod launcher_tests {
     /// Firefox passes the manifest path first and the extension id second.
     #[test]
     fn the_pinned_firefox_extension_id_is_accepted_in_the_second_argument() {
-        assert!(launcher_allowed(
+        assert!(allowed_arguments(
+            Some(Browser::Firefox),
             Some(OsStr::new(
                 r"C:\Users\someone\AppData\Local\Sesame\host.json"
             )),
@@ -697,13 +757,15 @@ mod launcher_tests {
 
     #[test]
     fn another_extension_is_refused_in_either_position() {
-        assert!(!launcher_allowed(
+        assert!(!allowed_arguments(
+            Some(Browser::Chromium),
             Some(OsStr::new(
                 "chrome-extension://aaaabbbbccccddddeeeeffffgggghhhh"
             )),
             None
         ));
-        assert!(!launcher_allowed(
+        assert!(!allowed_arguments(
+            Some(Browser::Firefox),
             Some(OsStr::new("/path/to/host.json")),
             Some(OsStr::new("someone-else@example.test")),
         ));
@@ -711,13 +773,14 @@ mod launcher_tests {
 
     #[test]
     fn a_launch_with_no_arguments_is_refused() {
-        assert!(!launcher_allowed(None, None));
+        assert!(!allowed_arguments(Some(Browser::Chromium), None, None));
     }
 
     /// The firefox id must not be honoured where Chromium states its origin.
     #[test]
     fn the_firefox_id_is_not_accepted_in_the_chromium_position() {
-        assert!(!launcher_allowed(
+        assert!(!allowed_arguments(
+            Some(Browser::Chromium),
             Some(OsStr::new(PINNED_FIREFOX_EXTENSION_ID)),
             None
         ));
@@ -803,11 +866,13 @@ mod lifecycle_tests {
 
     #[test]
     fn the_verb_words_are_never_valid_launcher_arguments() {
-        assert!(!launcher_allowed(
+        assert!(!allowed_arguments(
+            Some(Browser::Chromium),
             Some(std::ffi::OsStr::new("register")),
             None
         ));
-        assert!(!launcher_allowed(
+        assert!(!allowed_arguments(
+            Some(Browser::Chromium),
             Some(std::ffi::OsStr::new("unregister")),
             None
         ));

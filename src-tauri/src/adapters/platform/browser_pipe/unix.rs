@@ -60,7 +60,6 @@ pub const TERMINAL: Channel = Channel {
 };
 
 pub(super) enum PeerIdentity {
-    SameUser,
     Path(PathBuf),
     Contents(ExecutableIdentity),
 }
@@ -100,7 +99,12 @@ impl PipePeer {
 }
 
 pub fn request(payload: &[u8]) -> io::Result<Zeroizing<Vec<u8>>> {
-    request_at(&socket_path()?, &PeerIdentity::SameUser, payload)
+    let host = std::env::current_exe()?;
+    let desktop = match appimage::embedded_desktop(fs::File::open("/proc/self/exe")?)? {
+        Some(identity) => PeerIdentity::Contents(identity),
+        None => PeerIdentity::Path(fs::canonicalize(host.with_file_name("sesame"))?),
+    };
+    request_at(&socket_path()?, &desktop, payload)
 }
 
 fn request_at(
@@ -128,7 +132,7 @@ pub(super) fn connect_verified(
     let mut stream = UnixStream::connect(path)?;
     stream.set_write_timeout(Some(channel.request_deadline))?;
 
-    verify_peer_on(channel, &stream, expected_server)?;
+    verify_server(channel, &stream, expected_server)?;
 
     write_frame_on(channel, &mut stream, payload, channel.max_request_bytes)?;
     Ok(stream)
@@ -138,7 +142,14 @@ pub fn serve_forever<F>(expected_client: &Path, handler: F) -> io::Result<()>
 where
     F: Fn(Vec<u8>, &PipePeer) -> Zeroizing<Vec<u8>> + Send + Sync + 'static,
 {
-    let expected_client = PeerIdentity::of_executable(expected_client)?;
+    let expected_client = if appimage::running_from_appimage() {
+        PeerIdentity::Contents(appimage::staged_identity(
+            expected_client,
+            &std::env::current_exe()?,
+        )?)
+    } else {
+        PeerIdentity::of_executable(expected_client)?
+    };
     serve_at(&socket_path()?, expected_client, handler)
 }
 
@@ -183,6 +194,9 @@ where
     if stream.set_read_timeout(Some(IO_TIMEOUT)).is_err()
         || stream.set_write_timeout(Some(IO_TIMEOUT)).is_err()
     {
+        return;
+    }
+    if announce_desktop(&mut stream).is_err() {
         return;
     }
     let Ok(peer) = verify_peer(&stream, expected_client) else {
@@ -238,7 +252,9 @@ pub(super) fn bind_exclusive_on(channel: &Channel, path: &Path) -> io::Result<Un
     match UnixListener::bind(path) {
         Ok(listener) => Ok(listener),
         Err(error) if error.kind() == ErrorKind::AddrInUse => {
-            if UnixStream::connect(path).is_ok() {
+            if let Ok(stream) = UnixStream::connect(path) {
+                let desktop = PeerIdentity::of_executable(&std::env::current_exe()?)?;
+                verify_server(channel, &stream, &desktop)?;
                 channel.served_elsewhere.store(true, Ordering::Relaxed);
                 return Err(io::Error::new(
                     ErrorKind::AddrInUse,
@@ -282,6 +298,23 @@ pub(super) fn verify_peer_on(
     stream: &UnixStream,
     expected: &PeerIdentity,
 ) -> io::Result<PipePeer> {
+    verify_process(channel, stream, expected, false)
+}
+
+fn verify_server(
+    channel: &Channel,
+    stream: &UnixStream,
+    expected: &PeerIdentity,
+) -> io::Result<PipePeer> {
+    verify_process(channel, stream, expected, true)
+}
+
+fn verify_process(
+    channel: &Channel,
+    stream: &UnixStream,
+    expected: &PeerIdentity,
+    server: bool,
+) -> io::Result<PipePeer> {
     let label = channel.label;
     let (uid, pid) = peer_credentials(stream)?;
     // SAFETY: geteuid cannot fail and touches no memory.
@@ -304,18 +337,131 @@ pub(super) fn verify_peer_on(
             format!("{label} socket peer is no longer running"),
         )
     })?;
-    let accepted = match expected {
-        PeerIdentity::SameUser => true,
-        PeerIdentity::Path(path) => fs::canonicalize(format!("/proc/{pid}/exe"))? == *path,
-        PeerIdentity::Contents(identity) => contents_match(channel, identity, pid, start_time)?,
+    let accepted = match executable_matches(channel, expected, pid, start_time) {
+        Ok(true) if server => {
+            let child = desktop_announcement(stream, pid)?;
+            child == 0 || hardened_desktop_matches(expected, pid, child)
+        }
+        Err(error) if server && error.kind() == ErrorKind::PermissionDenied => {
+            let child = desktop_announcement(stream, pid)?;
+            hardened_desktop_matches(expected, pid, child)
+        }
+        Ok(matched) => matched,
+        Err(error) => return Err(error),
     };
-    if !accepted {
+    if !accepted || process_start_time(pid) != Some(start_time) {
         return Err(io::Error::new(
             ErrorKind::PermissionDenied,
             format!("{label} socket peer executable rejected"),
         ));
     }
     Ok(PipePeer { pid, start_time })
+}
+
+fn executable_matches(
+    channel: &Channel,
+    expected: &PeerIdentity,
+    pid: u32,
+    start_time: u64,
+) -> io::Result<bool> {
+    match expected {
+        PeerIdentity::Path(path) => {
+            let actual = fs::read_link(format!("/proc/{pid}/exe"))?;
+            Ok(actual == *path)
+        }
+        PeerIdentity::Contents(identity) => contents_match(channel, identity, pid, start_time),
+    }
+}
+
+fn fork_parent(pid: u32) -> Option<(u32, u64)> {
+    const PF_FORKNOEXEC: u64 = 0x40;
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+    let parent = fields.nth(1)?.parse().ok()?;
+    let flags = fields.nth(4)?.parse::<u64>().ok()?;
+    let start = fields.nth(12)?.parse().ok()?;
+    (flags & PF_FORKNOEXEC != 0).then_some((parent, start))
+}
+
+fn hardened_desktop_matches(expected: &PeerIdentity, pid: u32, child: u32) -> bool {
+    let Some((parent, start)) = fork_parent(child) else {
+        return false;
+    };
+    if parent != pid {
+        return false;
+    }
+    let exe = format!("/proc/{child}/exe");
+    let matches = match expected {
+        PeerIdentity::Path(path) => fs::read_link(exe).is_ok_and(|actual| actual == *path),
+        PeerIdentity::Contents(identity) => fs::File::open(exe)
+            .and_then(|file| identity.matches_file(file))
+            .unwrap_or(false),
+    };
+    matches && fork_parent(child) == Some((pid, start))
+}
+
+fn enable_credentials(stream: &UnixStream) -> io::Result<()> {
+    let enabled: libc::c_int = 1;
+    let status = unsafe {
+        libc::setsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PASSCRED,
+            std::ptr::from_ref(&enabled).cast(),
+            std::mem::size_of_val(&enabled) as libc::socklen_t,
+        )
+    };
+    if status != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn announce_desktop(stream: &mut UnixStream) -> io::Result<()> {
+    enable_credentials(stream)?;
+    let child = crate::crash_protection::EXECUTABLE_WITNESS
+        .get()
+        .copied()
+        .unwrap_or_default();
+    stream.write_all(&child.to_le_bytes())
+}
+
+fn desktop_announcement(stream: &UnixStream, pid: u32) -> io::Result<u32> {
+    enable_credentials(stream)?;
+    stream.set_read_timeout(Some(IO_TIMEOUT))?;
+    let mut bytes = [0u8; 4];
+    let mut vector = libc::iovec {
+        iov_base: bytes.as_mut_ptr().cast(),
+        iov_len: bytes.len(),
+    };
+    let mut control = [0usize; 8];
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    message.msg_iov = &mut vector;
+    message.msg_iovlen = 1;
+    message.msg_control = control.as_mut_ptr().cast();
+    let size = std::mem::size_of::<libc::ucred>() as u32;
+    message.msg_controllen = unsafe { libc::CMSG_SPACE(size) } as _;
+    let count = unsafe { libc::recvmsg(stream.as_raw_fd(), &mut message, libc::MSG_CMSG_CLOEXEC) };
+    if count < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let header = unsafe { libc::CMSG_FIRSTHDR(&message) };
+    if count != 4
+        || message.msg_flags & libc::MSG_CTRUNC != 0
+        || header.is_null()
+        || unsafe {
+            (*header).cmsg_level != libc::SOL_SOCKET
+                || (*header).cmsg_type != libc::SCM_CREDENTIALS
+                || (*header).cmsg_len != libc::CMSG_LEN(size) as usize
+                || (*libc::CMSG_DATA(header).cast::<libc::ucred>()).pid as u32 != pid
+        }
+    {
+        return Err(io::Error::new(
+            ErrorKind::PermissionDenied,
+            "desktop identity unavailable",
+        ));
+    }
+    Ok(u32::from_le_bytes(bytes))
 }
 
 pub struct TerminalConnection {
@@ -377,7 +523,7 @@ impl TerminalClient {
 pub fn open_terminal_request(payload: &[u8]) -> io::Result<TerminalClient> {
     open_terminal_request_at(
         &socket_path_on(&TERMINAL)?,
-        &PeerIdentity::SameUser,
+        &PeerIdentity::of_executable(&std::env::current_exe()?)?,
         payload,
     )
 }
@@ -470,6 +616,9 @@ where
             .set_write_timeout(Some(TERMINAL.request_deadline))
             .is_err()
     {
+        return;
+    }
+    if announce_desktop(&mut stream).is_err() {
         return;
     }
     let Ok(peer) = verify_peer_on(&TERMINAL, &stream, expected_client) else {
@@ -772,14 +921,55 @@ mod tests {
     }
 
     #[test]
-    fn a_same_user_server_is_trusted_without_reading_its_executable() {
-        let socket = scratch_socket("same-user");
-        let this = std::env::current_exe().expect("this test binary");
-        serve_in_background(&socket, path_identity(&this));
-
-        let response =
-            request_at(&socket, &PeerIdentity::SameUser, b"round trip").expect("a served response");
-        assert_eq!(response.as_slice(), b"round trip");
+    fn hardened_desktop_identity() {
+        const SOCKET: &str = "SESAME_TEST_HARDENED_PEER";
+        if let Some(socket) = std::env::var_os(SOCKET) {
+            crate::crash_protection::start_executable_witness().unwrap();
+            assert_eq!(unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) }, 0);
+            let listener = bind_exclusive(Path::new(&socket)).unwrap();
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = announce_desktop(&mut stream);
+                let mut byte = [0];
+                let _ = stream.read(&mut byte);
+            }
+            return;
+        }
+        let socket = scratch_socket("hardened");
+        let this = std::env::current_exe().unwrap();
+        let mut child = std::process::Command::new(&this)
+            .args([
+                "--exact",
+                "adapters::platform::browser_pipe::unix::tests::hardened_desktop_identity",
+            ])
+            .env(SOCKET, &socket)
+            .spawn()
+            .unwrap();
+        for _ in 0..200 {
+            if socket.exists() || child.try_wait().unwrap().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let result = (|| -> io::Result<()> {
+            let stream = UnixStream::connect(&socket)?;
+            verify_server(&BROWSER, &stream, &path_identity(&this))?;
+            drop(stream);
+            let stream = UnixStream::connect(&socket)?;
+            verify_server(&TERMINAL, &stream, &this_executable_contents())?;
+            drop(stream);
+            let stream = UnixStream::connect(&socket)?;
+            assert!(
+                verify_server(&BROWSER, &stream, &path_identity(Path::new("/bin/sh"))).is_err()
+            );
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = child.kill();
+        }
+        let status = child.wait().unwrap();
+        result.unwrap();
+        assert!(status.success());
     }
 
     #[test]
@@ -892,6 +1082,7 @@ mod tests {
         serve_in_background(&socket, path_identity(&this));
 
         let mut stream = UnixStream::connect(&socket).expect("a connection");
+        desktop_announcement(&stream, std::process::id()).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(4)))
             .expect("a read timeout");
@@ -1089,17 +1280,20 @@ mod terminal_tests {
         serve_echo(&socket, this_executable());
 
         let mut oversized = UnixStream::connect(&socket).expect("a connection");
+        desktop_announcement(&oversized, std::process::id()).unwrap();
         oversized
             .write_all(&((MAX_CLI_REQUEST_BYTES + 1) as u32).to_le_bytes())
             .expect("a header");
         assert!(dropped(&mut oversized));
 
         let mut empty = UnixStream::connect(&socket).expect("a connection");
+        desktop_announcement(&empty, std::process::id()).unwrap();
         empty.write_all(&0_u32.to_le_bytes()).expect("a header");
         assert!(dropped(&mut empty));
 
         let started = Instant::now();
         let mut bodiless = UnixStream::connect(&socket).expect("a connection");
+        desktop_announcement(&bodiless, std::process::id()).unwrap();
         bodiless.write_all(&8_u32.to_le_bytes()).expect("a header");
         assert!(dropped(&mut bodiless));
         assert!(started.elapsed() < Duration::from_secs(3));
@@ -1121,6 +1315,7 @@ mod terminal_tests {
         serve_echo(&socket, this_executable());
 
         let mut stream = UnixStream::connect(&socket).expect("a connection");
+        desktop_announcement(&stream, std::process::id()).unwrap();
         let mut writer = stream.try_clone().expect("a cloned stream");
         let started = Instant::now();
         let dribble = std::thread::spawn(move || {
@@ -1217,6 +1412,67 @@ mod terminal_tests {
         }
         fs::write(&file, bytes).expect("a copy");
         ExecutableCopy { directory, file }
+    }
+
+    #[test]
+    fn both_clients_refuse_an_impostor_before_writing_even_the_frame_size() {
+        const CHILD: &str = "SESAME_TEST_SOCKET_CLIENT";
+        if std::env::var_os(CHILD).is_some() {
+            assert!(request(b"fictional save").is_err());
+            assert!(open_terminal_request(b"fictional selector").is_err());
+            for channel in [&BROWSER, &TERMINAL] {
+                let path = socket_path_on(channel).unwrap();
+                let before = fs::symlink_metadata(&path).unwrap();
+                assert_eq!(
+                    bind_exclusive_on(channel, &path).unwrap_err().kind(),
+                    ErrorKind::PermissionDenied
+                );
+                assert!(!channel.served_elsewhere.load(Ordering::Relaxed));
+                assert_eq!(before.ino(), fs::symlink_metadata(&path).unwrap().ino());
+                assert!(UnixStream::connect(&path).is_ok());
+            }
+            return;
+        }
+        let client = copy_of_this_executable("clients", false);
+        fs::set_permissions(&client.file, fs::Permissions::from_mode(0o700)).unwrap();
+        let runtime = client.directory.join("runtime");
+        let directory = runtime.join("sesame");
+        fs::create_dir_all(&directory).unwrap();
+        let listeners = [&BROWSER, &TERMINAL]
+            .map(|channel| UnixListener::bind(directory.join(channel.socket_file)).unwrap());
+        let mut process = std::process::Command::new(&client.file)
+            .args(["--exact", "adapters::platform::browser_pipe::unix::terminal_tests::both_clients_refuse_an_impostor_before_writing_even_the_frame_size"])
+            .env(CHILD,"1").env("XDG_RUNTIME_DIR",runtime).env_remove("APPIMAGE").spawn().unwrap();
+        for listener in &listeners {
+            listener.set_nonblocking(true).unwrap();
+            let start = Instant::now();
+            let mut connection = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error)
+                        if error.kind() == ErrorKind::WouldBlock
+                            && start.elapsed() < Duration::from_secs(5) =>
+                    {
+                        std::thread::sleep(Duration::from_millis(10))
+                    }
+                    other => panic!("missing client connection: {other:?}"),
+                }
+            };
+            connection.set_read_timeout(Some(IO_TIMEOUT)).unwrap();
+            assert_eq!(connection.read(&mut [0u8; 1]).unwrap(), 0);
+        }
+        assert!(process.wait().unwrap().success());
+    }
+
+    #[test]
+    fn a_truncated_or_misattributed_desktop_announcement_is_refused() {
+        for (frame, pid) in [(vec![0; 3], std::process::id()), (vec![0; 4], u32::MAX)] {
+            let (mut writer, reader) = UnixStream::pair().unwrap();
+            enable_credentials(&writer).unwrap();
+            writer.write_all(&frame).unwrap();
+            drop(writer);
+            assert!(desktop_announcement(&reader, pid).is_err());
+        }
     }
 
     #[test]

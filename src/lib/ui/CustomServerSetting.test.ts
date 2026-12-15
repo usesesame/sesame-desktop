@@ -106,11 +106,29 @@ test('a connected custom server shows its address and pinned fingerprint and can
   expect(screen.queryByLabelText('Pairing link or server address')).toBeNull()
 })
 
+test.each([
+  ['rateLimited', /status checks are temporarily limited/i],
+  ['serviceUnavailable', /server is temporarily unavailable/i],
+] as const)('a %s server offers a retry without suggesting a new pairing', async (state, message) => {
+  const props = renderSetting({
+    connection: { ...DISCONNECTED, state, connected: true, online: true, serverAddress: INSPECTION.address },
+  })
+  expect(screen.getByText(message)).toBeTruthy()
+  expect(screen.getByText(/Linked to/)).toBeTruthy()
+  expect(screen.queryByText(/pair again/i)).toBeNull()
+  await fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(props.onRefresh).toHaveBeenCalledOnce()
+  expect(props.onDisconnect).not.toHaveBeenCalled()
+})
+
 test('a changed server key is reported and offers to remove the link', async () => {
   renderSetting({
     connection: { ...DISCONNECTED, state: 'serverKeyChanged', connected: true, online: true, deviceName: 'Linux desktop', serverAddress: 'https://sesame.example.test', serverFingerprint: FINGERPRINT },
   })
-  expect(screen.getByText(/server key changed from the pinned one/i)).toBeTruthy()
+  expect(screen.queryByText(/nothing was sent/i)).toBeNull()
+  expect(screen.getByText(/could not verify this server with the saved key/i)).toBeTruthy()
+  expect(screen.getByText(/confirm the new key before you pair again/i)).toBeTruthy()
+  expect(screen.getByText('01234567 89abcdef 01234567 89abcdef 01234567 89abcdef 01234567 89abcdef')).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Remove link' })).toBeTruthy()
 })
 

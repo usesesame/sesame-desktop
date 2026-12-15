@@ -658,6 +658,67 @@ pub(super) fn verified_peer(
     })
 }
 
+pub(crate) fn launching_browser() -> Option<crate::browser_host::Browser> {
+    use std::os::windows::io::AsRawHandle;
+
+    let server = |pipe| {
+        let mut pid = 0;
+        (unsafe { GetNamedPipeServerProcessId(pipe, &mut pid) } != 0 && pid != 0).then_some(pid)
+    };
+    browser_with_pipes(
+        server(io::stdin().as_raw_handle()),
+        server(io::stdout().as_raw_handle()),
+        installed_browser,
+    )
+}
+
+fn browser_with_pipes(
+    input: Option<u32>,
+    output: Option<u32>,
+    identify: impl FnOnce(u32) -> Option<(crate::browser_host::Browser, u32)>,
+) -> Option<crate::browser_host::Browser> {
+    let pid = input?;
+    if pid == 0 || output? != pid {
+        return None;
+    }
+    let (browser, wait) = identify(pid)?;
+    (wait == WAIT_TIMEOUT).then_some(browser)
+}
+
+fn installed_browser(pid: u32) -> Option<(crate::browser_host::Browser, u32)> {
+    use crate::browser_host::Browser;
+    use windows_sys::Win32::System::SystemInformation::GetWindowsDirectoryW;
+
+    let mut buffer = [0u16; 260];
+    let len = unsafe { GetWindowsDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    if len == 0 || len >= buffer.len() {
+        return None;
+    }
+    let windows = PathBuf::from(OsString::from_wide(&buffer[..len]));
+    let root = windows.parent()?;
+    for directory in ["Program Files", "Program Files (x86)"] {
+        for (relative, browser) in [
+            (r"Google\Chrome\Application\chrome.exe", Browser::Chromium),
+            (r"Chromium\Application\chrome.exe", Browser::Chromium),
+            (r"Microsoft\Edge\Application\msedge.exe", Browser::Chromium),
+            (
+                r"BraveSoftware\Brave-Browser\Application\brave.exe",
+                Browser::Chromium,
+            ),
+            (r"Vivaldi\Application\vivaldi.exe", Browser::Chromium),
+            (r"Mozilla Firefox\firefox.exe", Browser::Firefox),
+        ] {
+            let Ok(path) = fs::canonicalize(root.join(directory).join(relative)) else {
+                continue;
+            };
+            if let Ok(process) = verified_process(&BROWSER, pid, &path) {
+                return Some((browser, unsafe { WaitForSingleObject(process.raw(), 0) }));
+            }
+        }
+    }
+    None
+}
+
 fn verified_server(
     channel: &Channel,
     pipe: HANDLE,
@@ -1028,4 +1089,30 @@ fn wide(value: &str) -> Vec<u16> {
 
 pub(super) fn millis(duration: Duration) -> u32 {
     duration.as_millis().min(u32::MAX as u128) as u32
+}
+
+#[cfg(test)]
+mod launcher_tests {
+    use super::*;
+    use crate::browser_host::Browser;
+
+    #[test]
+    fn both_pipes_must_belong_to_one_live_browser() {
+        let browser = |_: u32| Some((Browser::Chromium, WAIT_TIMEOUT));
+        assert!(browser_with_pipes(Some(7), Some(7), browser).is_some());
+        for (input, output) in [
+            (None, Some(7)),
+            (Some(7), None),
+            (Some(7), Some(8)),
+            (Some(0), Some(0)),
+        ] {
+            assert!(browser_with_pipes(input, output, browser).is_none());
+        }
+        assert!(browser_with_pipes(Some(7), Some(7), |_| None).is_none());
+        for wait in [0, u32::MAX] {
+            assert!(
+                browser_with_pipes(Some(7), Some(7), |_| Some((Browser::Firefox, wait))).is_none()
+            );
+        }
+    }
 }

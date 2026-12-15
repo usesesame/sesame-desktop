@@ -9,10 +9,11 @@ use zeroize::Zeroize;
 
 use crate::network::account_service::ServiceTarget;
 use crate::network::capabilities::{
-    fetch_signed_document, official_capability_public_key, require_sync_enabled,
+    fetch_signed_document, official_capability_key, official_capability_public_key,
+    require_sync_enabled,
 };
 use crate::network::ensure_crypto_provider;
-use crate::network::server_trust::verify_pinned_server;
+use crate::network::server_trust::{refresh_server_proof, verified_pinned_document, ServerFailure};
 use crate::sync::checkpoint::Checkpoint;
 use crate::sync::devicelist::DeviceListEntry;
 use crate::sync::engine::{ServedCheckpoint, ServedHeader};
@@ -20,6 +21,7 @@ use crate::sync::failure::SyncFailure;
 use crate::sync::header::Header;
 use crate::sync::identity::DeviceIdentity;
 use crate::sync::request::KeyPackageV3;
+use crate::vault::types::CustomServerPin;
 use sesame_sync::canonical::REQUEST_NONCE_BYTES;
 use sesame_sync::wire::{
     classify, device_list_path, encode, headers_path, name_the_old_server,
@@ -100,6 +102,7 @@ pub struct SyncClient {
     token: String,
     entitlement_enforced: bool,
     instance_key: String,
+    custom_pin: Option<CustomServerPin>,
 }
 
 impl Drop for SyncClient {
@@ -111,9 +114,10 @@ impl Drop for SyncClient {
 impl SyncClient {
     pub async fn for_target(
         target: &ServiceTarget,
-        mut token: String,
+        token: String,
         build_version: &str,
     ) -> Result<Self, SyncFailure> {
+        let mut token = zeroize::Zeroizing::new(token);
         let hosted = !target.is_custom();
         let base_url = target.base_url().to_string();
         let parsed = url::Url::parse(&base_url)
@@ -127,7 +131,6 @@ impl SyncClient {
                 None => false,
             };
         if parsed.scheme() != "https" && !loopback_http {
-            token.zeroize();
             return Err(SyncFailure::local(
                 "Sesame refuses to send vault ciphertext over an insecure URL.",
             ));
@@ -140,52 +143,41 @@ impl SyncClient {
             .build()
             .map_err(|_| "Sesame could not prepare its Sync connection.".to_string())
             .map_err(SyncFailure::local)?;
-        let (key_text, key_id) = match target {
-            ServiceTarget::Official { .. } => (
-                official_capability_public_key().map_err(SyncFailure::local)?,
-                None,
-            ),
-            ServiceTarget::Custom { address, pin } => {
-                if let Err(failure) = verify_pinned_server(&http, address, pin, build_version).await
-                {
-                    token.zeroize();
-                    return Err(SyncFailure::from_server(failure));
-                }
+        let (key_text, document, custom_pin) = match target {
+            ServiceTarget::Official { .. } => {
+                let key = official_capability_key().map_err(SyncFailure::local)?;
+                let document = fetch_signed_document(&http, &base_url, &key, None)
+                    .await
+                    .map_err(|failure| SyncFailure::from_capability(failure, hosted))?;
                 (
-                    pin.capability_public_key.clone(),
-                    Some(pin.capability_key_id.clone()),
+                    official_capability_public_key().map_err(SyncFailure::local)?,
+                    document,
+                    None,
                 )
             }
-        };
-        let key_bytes: [u8; 32] = URL_SAFE_NO_PAD
-            .decode(&key_text)
-            .ok()
-            .and_then(|bytes| bytes.try_into().ok())
-            .ok_or_else(|| "The service key is invalid.".to_string())
-            .map_err(SyncFailure::local)?;
-        let verifying = ed25519_dalek::VerifyingKey::from_bytes(&key_bytes)
-            .map_err(|_| "The service key is invalid.".to_string())
-            .map_err(SyncFailure::local)?;
-        let document = fetch_signed_document(&http, &base_url, &verifying, key_id.as_deref()).await;
-        let document = match document {
-            Ok(document) => document,
-            Err(failure) => {
-                token.zeroize();
-                return Err(SyncFailure::from_capability(failure, hosted));
+            ServiceTarget::Custom { address, pin } => {
+                let (document, _) = verified_pinned_document(&http, address, pin, build_version)
+                    .await
+                    .map_err(SyncFailure::from_server)?;
+                (
+                    pin.capability_public_key.clone(),
+                    document,
+                    Some(pin.clone()),
+                )
             }
         };
         if let Err(failure) =
             require_sync_enabled(&document, build_version, sesame_sync::DESKTOP_PLATFORM)
         {
-            token.zeroize();
             return Err(SyncFailure::from_capability(failure, hosted));
         }
         Ok(Self {
             base_url,
             http,
-            token,
+            token: std::mem::take(&mut *token),
             entitlement_enforced: hosted,
             instance_key: key_text,
+            custom_pin,
         })
     }
 
@@ -208,6 +200,7 @@ impl SyncClient {
             token: token.to_string(),
             entitlement_enforced: false,
             instance_key: instance_key.to_string(),
+            custom_pin: None,
         }
     }
 
@@ -237,6 +230,22 @@ impl SyncClient {
         signature: Option<String>,
         long: bool,
     ) -> SyncResult<Vec<u8>> {
+        if let Some(pin) = &self.custom_pin {
+            let proof = refresh_server_proof(&self.http, &self.base_url, pin)
+                .await
+                .map_err(|error| match error {
+                    ServerFailure::Unreachable => SyncError::Unreachable,
+                    ServerFailure::CertificateUntrusted => SyncError::CertificateUntrusted,
+                    ServerFailure::ServerError => SyncError::ServerError,
+                    ServerFailure::RateLimited { retry_after_secs } => {
+                        SyncError::RateLimited { retry_after_secs }
+                    }
+                    failure => SyncError::ServerProof(failure),
+                })?;
+            if !crate::network::sync_offer::offers_sync(&proof) {
+                return Err(SyncError::SyncOff { hosted: false });
+            }
+        }
         let changes = method != reqwest::Method::GET;
         let mut request = self
             .http
@@ -621,12 +630,12 @@ mod tests {
 
     fn sync_enabled(fake: &FakeSesame) -> impl Fn(&Recorded) -> Reply + Send + Sync + 'static {
         let inner = fake.handler();
-        let mut payload = fake.capability_payload();
-        payload["features"]["sync"] = serde_json::json!(true);
-        let capabilities = fake.signed(&payload);
+        let fake = fake.clone();
         move |request| {
             if request.path == "/v1/capabilities" {
-                Reply::json(200, &capabilities)
+                let mut payload = fake.challenged_payload(request);
+                payload["features"]["sync"] = serde_json::json!(true);
+                Reply::json(200, &fake.signed(&payload))
             } else {
                 inner(request)
             }
@@ -870,17 +879,113 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs a self-host server with desktop challenges and a newly paired test device"]
+    fn a_real_self_host_answers_the_desktop_challenge() {
+        let base = std::env::var("SESAME_SYNC_E2E_URL").unwrap();
+        let address = ServerAddress::parse(&base).unwrap();
+        let http = crate::network::account_service::client_for_base(&base).unwrap();
+        let info = crate::test_support::block_on(crate::network::server_trust::inspect_server(
+            &http, &address, None, "0.7.1",
+        ))
+        .unwrap();
+        let pin = info.pin();
+        assert!(pin.capability_public_key == std::env::var("SESAME_SYNC_E2E_KEY").unwrap());
+        let target = ServiceTarget::Custom { address, pin };
+        let token = std::env::var("SESAME_SYNC_E2E_TOKEN_A").unwrap();
+        let client =
+            crate::test_support::block_on(SyncClient::for_target(&target, token, "0.7.1")).unwrap();
+        assert!(matches!(
+            crate::test_support::block_on(client.state()),
+            Err(SyncError::NotFound)
+        ));
+    }
+
+    #[test]
+    fn replayed_capabilities_cannot_authorize_sync() {
+        let fake = FakeSesame::new(1);
+        let mut payload = fake.capability_payload();
+        payload["features"]["sync"] = serde_json::json!(true);
+        let captured = fake.signed(&payload);
+        let inner = fake.handler();
+        let server = TestServer::start(move |request| match request.path.as_str() {
+            "/v1/capabilities" => Reply::json(200, &captured),
+            _ => inner(request),
+        });
+        if let Ok(client) = connect(&custom(&server, &fake)) {
+            let _ = crate::test_support::block_on(client.devices());
+        }
+        assert!(!sent_the_token(&server));
+    }
+
+    #[test]
+    fn renewed_proof_failures_keep_their_recovery_guidance() {
+        use crate::sync::coordinator::{Halt, Outcome, Trouble};
+        for (next, expected) in [
+            (FakeSesame::new(2), Outcome::Halt(Halt::ServerKeyChanged)),
+            (
+                FakeSesame {
+                    capability_expires_at: "2001-01-01T00:00:00Z".into(),
+                    ..FakeSesame::new(1)
+                },
+                Outcome::Transient(Trouble::ServerClock),
+            ),
+        ] {
+            let fake = FakeSesame::new(1);
+            let initial = sync_enabled(&fake);
+            let renewed = sync_enabled(&next);
+            let seen = std::sync::atomic::AtomicBool::new(false);
+            let server = TestServer::start(move |request| {
+                if request.path == "/v1/capabilities"
+                    && seen.swap(true, std::sync::atomic::Ordering::SeqCst)
+                {
+                    renewed(request)
+                } else {
+                    initial(request)
+                }
+            });
+            let client = connect(&custom(&server, &fake)).unwrap();
+            let error = crate::test_support::block_on(client.devices())
+                .err()
+                .unwrap();
+            assert_eq!(SyncFailure::from(error).outcome(), expected);
+            assert!(!sent_the_token(&server));
+        }
+    }
+
+    #[test]
+    fn replay_after_client_creation_stops_before_the_next_authorized_request() {
+        let fake = FakeSesame::new(1);
+        let first = std::sync::OnceLock::new();
+        let inner = sync_enabled(&fake);
+        let server = TestServer::start(move |request| match request.path.as_str() {
+            "/v1/capabilities" => first.get_or_init(|| inner(request)).clone(),
+            _ => inner(request),
+        });
+        let client = connect(&custom(&server, &fake)).unwrap();
+        let error = crate::test_support::block_on(client.devices())
+            .err()
+            .unwrap();
+        assert_eq!(
+            SyncFailure::from(error).outcome(),
+            crate::sync::coordinator::Outcome::Transient(
+                crate::sync::coordinator::Trouble::ServerIdentity
+            )
+        );
+        assert!(!sent_the_token(&server));
+        assert_eq!(
+            server.paths(),
+            ["/v1/instance", "/v1/capabilities", "/v1/capabilities"]
+        );
+    }
+
+    #[test]
     fn a_pinned_server_is_checked_before_it_gets_the_token() {
         let fake = FakeSesame::new(1);
         let server = TestServer::start(sync_enabled(&fake));
         let client = connect(&custom(&server, &fake)).unwrap();
         assert_eq!(
             server.paths(),
-            vec![
-                "/v1/instance".to_string(),
-                "/v1/capabilities".to_string(),
-                "/v1/capabilities".to_string()
-            ]
+            vec!["/v1/instance".to_string(), "/v1/capabilities".to_string()]
         );
         assert!(!sent_the_token(&server));
         let _ = crate::test_support::block_on(client.devices());

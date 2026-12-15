@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import process from 'node:process'
@@ -43,11 +44,11 @@ function run(command, args, environment) {
   if (result.status !== 0) throw new Error(`${command} ${args.join(' ')} failed`)
 }
 
-function buildBinaries(testRoot) {
+function buildBinaries(testRoot, browser) {
   const frontendDist = join(testRoot, 'dist')
   const wdioConfig = JSON.parse(readFileSync(join(root, 'src-tauri', 'tauri.wdio.conf.json'), 'utf8'))
   const config = stationTauriConfig({ wdioConfig, unstagedConfig: UNSTAGED_TAURI_CONFIG, frontendDist })
-  const environment = { ...process.env, TAURI_CONFIG: JSON.stringify(config), VITE_SESAME_WDIO: 'true' }
+  const environment = { ...process.env, SESAME_BROWSER_TEST_EXECUTABLE: browser, TAURI_CONFIG: JSON.stringify(config), VITE_SESAME_WDIO: 'true' }
   console.log('Building the test-featured desktop, its web interface and the browser host as directory siblings...')
   run('npm', ['run', 'desktop:build:wdio', '--', '--outDir', frontendDist, '--emptyOutDir'], environment)
   run('cargo', [
@@ -229,7 +230,9 @@ async function main() {
   }
   const evidenceDirectory = options.evidenceDirectory ?? join(testRoot, 'evidence')
   mkdirSync(evidenceDirectory, { recursive: true })
-  buildBinaries(testRoot)
+  const extensionRequire = createRequire(join(options.extensionDirectory, 'package.json'))
+  const browser = realpathSync(process.env.SESAME_BROWSER_TEST_EXECUTABLE || extensionRequire('playwright-core').chromium.executablePath())
+  buildBinaries(testRoot, browser)
 
   const desktopEnvironment = scratchEnvironment(testRoot)
   const hostManifest = writeHostManifest(testRoot, contract)
@@ -241,7 +244,7 @@ async function main() {
     SESAME_NATIVE_HOST_MANIFEST: hostManifest,
   }
   if (process.env.SESAME_MANUAL_NATIVE_FILL === '1') browserEnvironment.SESAME_MANUAL_NATIVE_FILL = '1'
-  if (process.env.SESAME_BROWSER_TEST_EXECUTABLE) browserEnvironment.SESAME_BROWSER_TEST_EXECUTABLE = process.env.SESAME_BROWSER_TEST_EXECUTABLE
+  browserEnvironment.SESAME_BROWSER_TEST_EXECUTABLE = browser
 
   const steps = []
   const log = []

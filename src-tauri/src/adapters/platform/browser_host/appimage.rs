@@ -1,5 +1,5 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -63,6 +63,40 @@ struct AppRecord {
     app_image: PathBuf,
 }
 
+const DESKTOP_MARKER: &[u8; 16] = b"sesame-peer-v1!!";
+
+fn desktop_stamp(desktop: &Path) -> io::Result<Vec<u8>> {
+    let identity = ExecutableIdentity::of_file(desktop)?;
+    let mut stamp = DESKTOP_MARKER.to_vec();
+    stamp.extend(identity.bytes.to_le_bytes());
+    stamp.extend(identity.sha256);
+    Ok(stamp)
+}
+
+pub fn embedded_desktop(mut host: File) -> io::Result<Option<ExecutableIdentity>> {
+    let mut stamp = [0u8; 56];
+    host.seek(SeekFrom::End(-(stamp.len() as i64)))?;
+    host.read_exact(&mut stamp)?;
+    if !stamp.starts_with(DESKTOP_MARKER) {
+        return Ok(None);
+    }
+    let bytes = u64::from_le_bytes(stamp[16..24].try_into().map_err(|_| invalid_record())?);
+    let sha256 = stamp[24..].try_into().map_err(|_| invalid_record())?;
+    Ok(Some(ExecutableIdentity { bytes, sha256 }))
+}
+
+pub fn staged_identity(host: &Path, desktop: &Path) -> io::Result<ExecutableIdentity> {
+    let stamp = desktop_stamp(desktop)?;
+    ExecutableIdentity::of_reader(File::open(host)?.chain(stamp.as_slice()))
+}
+
+pub(super) fn staged_host_matches(staged: &Path, desktop: &Path) -> bool {
+    staged.is_file()
+        && staged_identity(&desktop.with_file_name(HOST_FILE_NAME), desktop)
+            .and_then(|expected| expected.matches_file(File::open(staged)?))
+            .unwrap_or(false)
+}
+
 pub fn running_from_appimage() -> bool {
     std::env::var_os("APPIMAGE").is_some_and(|value| !value.is_empty())
 }
@@ -124,7 +158,9 @@ fn stage_into(
     source_host: &Path,
     app_image: &Path,
 ) -> Result<(), RegistrationError> {
-    let host_bytes = fs::read(source_host).map_err(|_| host_missing())?;
+    let mut host_bytes = fs::read(source_host).map_err(|_| host_missing())?;
+    host_bytes
+        .extend(desktop_stamp(&source_host.with_file_name("sesame")).map_err(|_| host_missing())?);
     prepare_directory(directory)?;
     replace_file(directory, HOST_FILE_NAME, &host_bytes, HOST_MODE)?;
     let record = serde_json::to_vec_pretty(&AppRecord {
@@ -238,6 +274,7 @@ mod tests {
         fs::create_dir_all(&mount).expect("a mount directory");
         let host = mount.join(HOST_FILE_NAME);
         fs::write(&host, b"fictional host").expect("a host");
+        fs::write(mount.join("sesame"), b"fictional desktop").expect("desktop");
         (host, root.join("sesame.AppImage"))
     }
 
@@ -272,10 +309,22 @@ mod tests {
         stage_into(&stage, &host, &image).expect("staged");
         drop(umask);
 
+        let staged = stage.join(HOST_FILE_NAME);
+        let desktop = host.with_file_name("sesame");
         assert_eq!(
-            fs::read(stage.join(HOST_FILE_NAME)).expect("a staged host"),
-            b"fictional host"
+            ExecutableIdentity::of_file(&staged).unwrap(),
+            staged_identity(&host, &desktop).unwrap()
         );
+        let pinned = embedded_desktop(File::open(&staged).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(pinned, ExecutableIdentity::of_file(&desktop).unwrap());
+        assert!(staged_host_matches(&staged, &desktop));
+        fs::write(&desktop, b"fictional changed").unwrap();
+        assert!(!staged_host_matches(&staged, &desktop));
+        stage_into(&stage, &host, &image).unwrap();
+        assert!(staged_host_matches(&staged, &desktop));
+        assert_ne!(pinned, ExecutableIdentity::of_file(&desktop).unwrap());
         assert_eq!(mode_of(&stage), 0o700);
         assert_eq!(mode_of(&stage.join(HOST_FILE_NAME)), 0o700);
         assert_eq!(mode_of(&stage.join(RECORD_FILE_NAME)), 0o600);
@@ -297,8 +346,8 @@ mod tests {
         stage_into(&stage, &host, &image).expect("second stage");
 
         assert_eq!(
-            fs::read(stage.join(HOST_FILE_NAME)).expect("a staged host"),
-            b"newer host"
+            ExecutableIdentity::of_file(&stage.join(HOST_FILE_NAME)).unwrap(),
+            staged_identity(&host, &host.with_file_name("sesame")).unwrap()
         );
         assert!(staged_app_image_in(&stage, &stage.join(HOST_FILE_NAME))
             .expect("a readable record")

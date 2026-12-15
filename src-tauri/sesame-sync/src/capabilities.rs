@@ -40,6 +40,9 @@ pub struct Document {
     pub expires_at: time::OffsetDateTime,
     #[serde(default)]
     pub instance_id: Option<String>,
+    pub desktop_challenge: Option<String>,
+    pub purpose: Option<String>,
+    pub origin: Option<String>,
     #[serde(default, with = "time::serde::rfc3339::option")]
     pub issued_at: Option<time::OffsetDateTime>,
 }

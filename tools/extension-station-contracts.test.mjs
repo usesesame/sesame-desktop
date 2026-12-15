@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 
+import { directLaunchRejected } from './test-browser-host-pipe.mjs'
 import { fictionalLogin, judgeApprovedFill, judgeLockedFill, judgeRefusedFill, promptCount, stationOriginPolicy } from './extension-journey.mjs'
 import {
   brokerSocketFits,
@@ -392,4 +393,33 @@ test('an approval that fails early stops looking for the native dialog', async (
   approver.allow((candidate) => candidate === origin)
   await settleApprover(approver)
   assert.ok(cancelled >= 1)
+})
+
+test('a direct launch can close stdin before the probe writes only if the host explicitly rejected it', () => {
+  const clean = { status: 0, signal: null, stdout: Buffer.alloc(0) }
+  const closed = { ...clean, error: { code: 'EPIPE' } }
+  const started = { operation: 'browser_host', code: 'host_started', session: 'probe' }
+  const rejected = { ...started, code: 'host_origin_rejected' }
+  const events = [started, rejected]
+  assert.equal(directLaunchRejected(clean, events), true)
+  assert.equal(directLaunchRejected(closed, events), true)
+  for (const result of [
+    { ...closed, stdout: Buffer.from([1]) },
+    { ...closed, status: 1 },
+    { ...closed, signal: 'SIGTERM' },
+    { ...closed, error: { code: 'ETIMEDOUT' } },
+    { ...closed, error: { code: 'ENOENT' } },
+  ]) assert.equal(directLaunchRejected(result, events), false)
+})
+
+test('silence without the matching rejection does not prove a direct launch was refused', () => {
+  const clean = { status: 0, signal: null, stdout: Buffer.alloc(0) }
+  const started = { operation: 'browser_host', code: 'host_started', session: 'probe' }
+  const rejected = { ...started, code: 'host_origin_rejected' }
+  for (const events of [
+    [], [rejected], [started, { ...rejected, session: 'other' }],
+    [started, { ...rejected, code: 'host_no_request' }],
+    [started, { ...rejected, operation: 'terminal' }],
+    [started, rejected, { ...started, code: 'host_response_sent' }],
+  ]) assert.equal(directLaunchRejected(clean, events), false)
 })

@@ -24,6 +24,8 @@ pub fn terminal_served_elsewhere() -> bool {
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
+pub(crate) use windows::launching_browser;
+#[cfg(windows)]
 pub use windows::{
     open_terminal_request, request, serve_forever, serve_terminal, PipePeer, TerminalClient,
     TerminalConnection,

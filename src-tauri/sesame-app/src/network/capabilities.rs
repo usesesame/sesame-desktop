@@ -51,18 +51,69 @@ pub(crate) async fn fetch_signed_document(
     key: &VerifyingKey,
     expected_key_id: Option<&str>,
 ) -> Result<Document, CapabilityError> {
-    let response = client
+    fetch_document(
+        client.get(format!("{base_url}/v1/capabilities")),
+        key,
+        expected_key_id,
+    )
+    .await
+}
+
+pub(super) async fn fetch_live_document(
+    client: &reqwest::Client,
+    base_url: &str,
+    key: &VerifyingKey,
+    key_id: &str,
+) -> Result<Document, CapabilityError> {
+    use rand::{rngs::SysRng, TryRng};
+    let mut random = [0u8; 32];
+    SysRng.try_fill_bytes(&mut random).map_err(|_| {
+        CapabilityError::Unavailable("Sesame could not prepare a server challenge.".into())
+    })?;
+    let challenge = URL_SAFE_NO_PAD.encode(random);
+    let origin = url::Url::parse(base_url)
+        .map_err(|_| CapabilityError::Untrusted)?
+        .origin()
+        .ascii_serialization();
+    let request = client
         .get(format!("{base_url}/v1/capabilities"))
-        .send()
-        .await
-        .map_err(
-            |error| match crate::sync::failure::transport_failure(&error) {
-                sesame_sync::wire::SyncError::CertificateUntrusted => {
-                    CapabilityError::CertificateUntrusted
-                }
-                _ => CapabilityError::Unreachable,
-            },
-        )?;
+        .header("Sesame-Desktop-Challenge", &challenge)
+        .header("Cache-Control", "no-store");
+    let document = fetch_document(request, key, Some(key_id)).await?;
+    if document.desktop_challenge.as_deref() != Some(challenge.as_str())
+        || document.purpose.as_deref() != Some("sesame-desktop-v1")
+        || document.origin.as_deref() != Some(origin.as_str())
+    {
+        return Err(CapabilityError::Unavailable(
+            "Sesame could not confirm the server's identity. Check the public address and update the server before trying again.".into()
+        ));
+    }
+    let issued = document.issued_at.ok_or(CapabilityError::ClockDifference)?;
+    let now = time::OffsetDateTime::now_utc();
+    let window = time::Duration::minutes(1);
+    if issued > now + window
+        || issued < now - window
+        || document.expires_at <= issued
+        || document.expires_at - issued > window
+    {
+        return Err(CapabilityError::ClockDifference);
+    }
+    Ok(document)
+}
+
+async fn fetch_document(
+    request: reqwest::RequestBuilder,
+    key: &VerifyingKey,
+    expected_key_id: Option<&str>,
+) -> Result<Document, CapabilityError> {
+    let response = request.send().await.map_err(|error| {
+        match crate::sync::failure::transport_failure(&error) {
+            sesame_sync::wire::SyncError::CertificateUntrusted => {
+                CapabilityError::CertificateUntrusted
+            }
+            _ => CapabilityError::Unreachable,
+        }
+    })?;
     if !response.status().is_success() {
         return Err(CapabilityError::Refused {
             status: response.status().as_u16(),
