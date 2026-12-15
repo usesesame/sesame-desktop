@@ -21,17 +21,16 @@
   $: if (!needsCode && code) code = ''
   $: canCheck = input.trim().length > 0 && (!needsCode || code.trim().length > 0) && !working
 
-  $: problem = connection.state === 'serverKeyChanged'
-    ? 'This server key changed from the pinned one, so nothing was sent. Disconnect and pair again only if expected.'
-    : connection.state === 'serverClockDiffers'
-      ? "This computer's clock and the server's clock differ. Fix the time on both and retry."
-      : connection.state === 'serverIncompatible'
-      ? 'This server and Sesame version cannot work together. Update the older one.'
-      : connection.state === 'offline'
-        ? 'Sesame could not reach the server.'
-        : connection.state === 'needsAttention'
-          ? 'The server answered unexpectedly. Retry, or disconnect and pair again.'
-          : ''
+  const problems: Partial<Record<ServiceConnectionStatus['state'], string>> = {
+    serverKeyChanged: 'This server key changed from the pinned one, so nothing was sent. Disconnect and pair again only if expected.',
+    serverClockDiffers: "This computer's clock and the server's clock differ. Fix the time on both and retry.",
+    serverIncompatible: 'This server and Sesame version cannot work together. Update the older one.',
+    offline: 'Sesame could not reach the server.',
+    rateLimited: 'Status checks are temporarily limited. Wait a moment, then try again.',
+    serviceUnavailable: 'The server is temporarily unavailable. Try again later.',
+    needsAttention: 'The server answered unexpectedly. Retry, or disconnect and pair again.',
+  }
+  $: problem = problems[connection.state]
 
   $: endedNote = connection.state === 'expired'
     ? 'The link between this desktop and the server expired. Pair again with a new code.'
@@ -65,7 +64,7 @@
   {:else if custom}
     <div class="setting-copy">
       <strong>{connection.serverName || 'Paired server'}</strong>
-      <p>Connected to <span class="server-address">{connection.serverAddress}</span> as <bdi>{vaultText(connection.deviceName) || 'this desktop'}</bdi>.</p>
+      <p>Linked to <span class="server-address">{connection.serverAddress}</span> as <bdi>{vaultText(connection.deviceName) || 'this desktop'}</bdi>.</p>
       {#if problem}<p class="server-problem">{problem}</p>{/if}
       {#if connection.serverFingerprint}
         <dl class="server-facts">

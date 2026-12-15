@@ -69,18 +69,33 @@ fn spawn_executable_witness(
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
 
-    let (mut reader, writer) = UnixStream::pair()?;
+    let (reader, writer) = UnixStream::pair()?;
     reader.set_read_timeout(Some(Duration::from_secs(2)))?;
     let fd = writer.as_raw_fd();
+    let mut inherited = Vec::new();
+    for entry in std::fs::read_dir("/proc/self/fd")? {
+        let number = entry?
+            .file_name()
+            .to_string_lossy()
+            .parse::<i32>()
+            .map_err(|_| std::io::Error::other("invalid descriptor number"))?;
+        if number > 0 {
+            inherited.push(number);
+        }
+    }
     let pid = match unsafe { libc::fork() } {
         -1 => return Err(std::io::Error::last_os_error()),
         0 => unsafe {
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0
                 || libc::getppid() as u32 != parent
                 || libc::dup2(fd, 0) != 0
-                || libc::syscall(libc::SYS_close_range, 1u32, u32::MAX, 0u32) != 0
-                || libc::send(0, b"1".as_ptr().cast(), 1, libc::MSG_NOSIGNAL) != 1
             {
+                libc::_exit(1);
+            }
+            for &number in &inherited {
+                libc::close(number);
+            }
+            if libc::send(0, b"1".as_ptr().cast(), 1, libc::MSG_NOSIGNAL) != 1 {
                 libc::_exit(1);
             }
             libc::close(0);
@@ -91,14 +106,12 @@ fn spawn_executable_witness(
         pid => pid,
     };
     drop(writer);
-    let mut ready = [0];
-    let result = reader.read_exact(&mut ready).and_then(|()| {
-        if ready != *b"1" {
+    let mut ready = Vec::new();
+    let result = reader.take(2).read_to_end(&mut ready).and_then(|_| {
+        if ready != b"1" {
             return Err(std::io::Error::other("executable witness failed to start"));
         }
-        published
-            .set(pid as u32)
-            .map_err(|_| std::io::Error::other("duplicate executable witness"))
+        publish_isolated_witness(pid as u32, published)
     });
     if result.is_err() {
         unsafe {
@@ -110,6 +123,21 @@ fn spawn_executable_witness(
         }
     }
     result
+}
+
+#[cfg(all(target_os = "linux", any(not(debug_assertions), test)))]
+fn publish_isolated_witness(pid: u32, published: &std::sync::OnceLock<u32>) -> std::io::Result<()> {
+    if std::fs::read_dir(format!("/proc/{pid}/fd"))?
+        .next()
+        .is_some()
+    {
+        return Err(std::io::Error::other(
+            "executable witness retained a descriptor",
+        ));
+    }
+    published
+        .set(pid)
+        .map_err(|_| std::io::Error::other("duplicate executable witness"))
 }
 
 #[cfg(all(target_os = "linux", debug_assertions))]
@@ -161,6 +189,14 @@ fn tracer_pid(status: &str) -> std::io::Result<u32> {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_witness_with_an_open_descriptor_cannot_be_published() {
+        let published = std::sync::OnceLock::new();
+        let _open = std::fs::File::open("/dev/null").unwrap();
+        assert!(publish_isolated_witness(std::process::id(), &published).is_err());
+        assert!(published.get().is_none());
+    }
 
     #[test]
     fn failed_witness_setup_does_not_publish_a_pid() {

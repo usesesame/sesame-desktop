@@ -434,6 +434,8 @@ async fn connection_status(
     };
     let proof_status = |failure| match failure {
         ServerFailure::Unreachable => held("offline", false),
+        ServerFailure::RateLimited { .. } => held("rateLimited", true),
+        ServerFailure::ServerError => held("serviceUnavailable", true),
         ServerFailure::KeyChanged => held("serverKeyChanged", true),
         ServerFailure::Incompatible(_) | ServerFailure::ServerOutdated(_) => {
             held("serverIncompatible", true)
@@ -1083,6 +1085,10 @@ mod tests {
             (1, "needsAttention"),
             (1, "serverKeyChanged"),
             (1, "serverClockDiffers"),
+            (0, "rateLimited"),
+            (1, "rateLimited"),
+            (0, "serviceUnavailable"),
+            (1, "serviceUnavailable"),
             (2, "suspended"),
         ] {
             let fake = FakeSesame::new(1);
@@ -1101,6 +1107,8 @@ mod tests {
             let inner = fake.handler();
             let server = TestServer::start(move |request| match request.path.as_str() {
                 "/v1/capabilities" if valid_proofs < 2 => match (captured.get(), expected) {
+                    (Some(_), "rateLimited") => Reply::bytes(429, vec![]),
+                    (Some(_), "serviceUnavailable") => Reply::bytes(503, vec![]),
                     (Some(_), "serverKeyChanged") => rotated(request),
                     (Some(_), "serverClockDiffers") => expired(request),
                     _ => captured.get_or_init(|| inner(request)).clone(),
@@ -1119,11 +1127,25 @@ mod tests {
             };
             let status = tauri::async_runtime::block_on(connection_status(
                 connection,
-                |_| Ok("fictional-device-token".into()),
+                |_| {
+                    assert!(valid_proofs > 0);
+                    Ok("fictional-device-token".into())
+                },
                 || panic!("a failed proof must preserve the connection"),
             ))
             .unwrap();
             assert_eq!(status.state, expected);
+            assert!(status.connected && status.online);
+            assert_eq!(
+                status.server_address.as_deref(),
+                Some(server.base().as_str())
+            );
+            if valid_proofs < 2 {
+                assert!(!server
+                    .paths()
+                    .iter()
+                    .any(|path| path == "/v1/desktop/status"));
+            }
             let authorized: Vec<_> = server
                 .requests()
                 .into_iter()
