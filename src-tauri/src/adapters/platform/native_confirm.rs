@@ -8,6 +8,9 @@ const ANSWER_DELAY: Duration = Duration::from_millis(700);
 const POLL: Duration = Duration::from_millis(100);
 
 #[cfg(target_os = "linux")]
+mod approval_button;
+
+#[cfg(target_os = "linux")]
 mod gtk_dialog {
     use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void, CString};
     use std::ptr::null_mut;
@@ -191,7 +194,12 @@ mod gtk_dialog {
             g_object_ref(dialog);
             gtk_window_set_title(dialog, title.as_ptr());
             gtk_dialog_add_button(dialog, cancel.as_ptr(), GTK_RESPONSE_CANCEL);
-            gtk_dialog_add_button(dialog, action.as_ptr(), GTK_RESPONSE_OK);
+            if !super::approval_button::add(dialog, &action, GTK_RESPONSE_OK) {
+                gtk_widget_destroy(dialog);
+                g_object_unref(dialog);
+                let _ = answer.send(false);
+                return;
+            }
             gtk_dialog_set_default_response(dialog, GTK_RESPONSE_CANCEL);
             gtk_dialog_set_response_sensitive(dialog, GTK_RESPONSE_OK, 0);
             gtk_window_set_keep_above(dialog, 1);
