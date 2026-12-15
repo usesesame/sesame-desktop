@@ -906,3 +906,147 @@ fn something_other_than_a_file_at_the_record_path_is_left_in_place() {
         .iter()
         .all(|copy| !copy.exists()));
 }
+
+#[test]
+fn separate_exports_preserve_item_totals_per_file() {
+    let fixture = Fixture::new();
+    let state = fixture.state();
+    for kind in [EntryKind::CsvExport, EntryKind::JsonExport] {
+        for _ in 0..2 {
+            state.append(
+                &fixture.session,
+                ReleaseDraft::new(kind, Outcome::Released).count(3),
+            );
+        }
+        let entries = state.entries(&fixture.session).expect("exports");
+        let totals: Vec<_> = entries
+            .iter()
+            .filter(|e| e.kind == kind)
+            .map(|e| e.count)
+            .collect();
+        assert_eq!(totals, [3, 3]);
+    }
+}
+
+#[test]
+fn repeated_browser_successes_change_the_visible_record_mark() {
+    let fixture = Fixture::new();
+    let state = fixture.state();
+    state.append(&fixture.session, fill("example.com", "login"));
+    let first = state.mark();
+    state.append(&fixture.session, fill("example.com", "login"));
+    assert_ne!(state.mark(), first);
+    let entries = state.entries(&fixture.session).expect("record");
+    assert_eq!(entries.iter().map(|e| e.count).sum::<u32>(), 2);
+}
+
+#[test]
+fn a_retried_first_write_shows_live_repeats_without_losing_its_late_flag() {
+    let fixture = Fixture::new();
+    let state = seeded(&fixture, 1);
+    let copy = ReleaseDraft::new(EntryKind::Copy, Outcome::Released)
+        .item("late", "login")
+        .field("totp");
+    block_record(&fixture.file());
+    assert_eq!(
+        state.append(&fixture.session, copy.clone()),
+        Appended::Deferred
+    );
+    fs::remove_dir(fixture.file()).expect("unblocked");
+    state.entries(&fixture.session).expect("retried");
+    let before = state.mark();
+    assert_eq!(state.append(&fixture.session, copy), Appended::Counted);
+    assert_ne!(before, state.mark());
+    let entries = state.entries(&fixture.session).expect("live");
+    let late = entries
+        .iter()
+        .find(|e| e.item_id.as_deref() == Some("late"))
+        .expect("copy");
+    assert!(late.late);
+    assert_eq!(late.count, 2);
+}
+
+fn failed_close(fixture: &Fixture, drafts: &[ReleaseDraft]) -> RecordState {
+    let state = fixture.state();
+    for draft in drafts {
+        assert_eq!(
+            state.append(&fixture.session, draft.clone()),
+            Appended::Written
+        );
+    }
+    for _ in 0..2 {
+        fixture.advance(1);
+        for draft in drafts {
+            assert_eq!(
+                state.append(&fixture.session, draft.clone()),
+                Appended::Counted
+            );
+        }
+    }
+    let saved = fixture.lines();
+    block_record(&fixture.file());
+    assert_eq!(
+        state.append(&fixture.session, fill("example.test", "later")),
+        Appended::Deferred
+    );
+    state.close(Some(&fixture.session));
+    fixture.advance(10);
+    assert!(fs::remove_dir(fixture.file()).is_ok());
+    fixture.write_lines(&saved);
+    state
+}
+
+#[test]
+fn failed_close_retries_each_repeat_with_its_item_field_and_time() {
+    let fixture = Fixture::new();
+    let drafts = [
+        (EntryKind::Copy, "a", "password"),
+        (EntryKind::Copy, "b", "password"),
+        (EntryKind::Copy, "a", "totp"),
+        (EntryKind::Reveal, "a", "password"),
+        (EntryKind::QuickAccess, "b", "totp"),
+    ]
+    .map(|(kind, id, field)| {
+        ReleaseDraft::new(kind, Outcome::Released)
+            .item(id, "login")
+            .field(field)
+    });
+    let state = failed_close(&fixture, &drafts);
+    assert_eq!(state.open(&fixture.session), Ok(()));
+    state.close(Some(&fixture.session));
+    let (_, entries) = fixture.reopen();
+    assert_eq!(entries.len(), drafts.len() * 2 + 1);
+    for draft in drafts {
+        let matching: Vec<_> = entries
+            .iter()
+            .filter(|entry| {
+                entry.kind == draft.kind
+                    && entry.outcome == draft.outcome
+                    && entry.item_id == draft.item_id
+                    && entry.item_kind == draft.item_kind
+                    && entry.fields == draft.fields
+            })
+            .collect();
+        assert_eq!(matching.len(), 2);
+        assert_eq!(
+            (matching[0].count, matching[0].at, matching[0].late),
+            (1, START, false)
+        );
+        assert_eq!(
+            (matching[1].count, matching[1].at, matching[1].late),
+            (2, START + 2, true)
+        );
+    }
+}
+
+#[test]
+fn failed_close_never_retries_another_vaults_activity() {
+    let fixture = Fixture::new();
+    let other = Fixture::new();
+    let copy = ReleaseDraft::new(EntryKind::Copy, Outcome::Released)
+        .item("a", "login")
+        .field("password");
+    let refusal = ReleaseDraft::new(EntryKind::BrowserFill, Outcome::NoMatch).host("example.test");
+    let state = failed_close(&fixture, &[copy, refusal]);
+    assert_eq!(state.entries(&other.session), Ok(Vec::new()));
+}

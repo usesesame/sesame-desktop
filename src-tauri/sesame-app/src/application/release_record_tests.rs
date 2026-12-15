@@ -1099,10 +1099,10 @@ fn the_approval_hint_ignores_denials_older_than_two_weeks() {
 fn clearing_the_record_needs_presence_and_leaves_one_entry() {
     let vault = TestVault::with_login("login-a", "https://example.com");
     let presence = ReleasePresence::default();
-    for _ in 0..3 {
+    for id in ["login-a", "login-b", "login-c"] {
         record(
             &vault.state,
-            ReleaseDraft::new(EntryKind::Copy, Outcome::Released).item("login-a", "login"),
+            ReleaseDraft::new(EntryKind::Copy, Outcome::Released).item(id, "login"),
         );
     }
 
@@ -1438,4 +1438,94 @@ fn an_entry_from_a_newer_version_is_listed_but_never_counted_as_a_release() {
     assert_eq!(item.last_released_at, None);
     assert_eq!(hint.denied_recently, 0);
     assert!(!hint.incomplete);
+}
+
+#[test]
+fn repeated_copies_and_backups_cannot_displace_an_earlier_reveal() {
+    let vault = canary_vault();
+    let effects = FakeEffects::new(vault.path().to_path_buf());
+    let presence = ReleasePresence::default();
+    reveal_login_secret_in_state(&vault.state, &presence, "login-a").expect("reveal");
+    for _ in 0..6 {
+        copy_totp_code_in_state(&vault.state, &effects, "login-a", None).expect("copy");
+    }
+    let made = std::thread::scope(|scope| {
+        let writers: Vec<_> = (0..4)
+            .map(|_| scope.spawn(|| create_backup_in_state(&vault.state)))
+            .collect();
+        writers
+            .into_iter()
+            .map(|w| w.join().expect("backup thread"))
+            .filter(Result::is_ok)
+            .count()
+    });
+    assert_eq!(made, 1);
+    let backup_dir = vault.path().parent().expect("parent").join("backups");
+    assert_eq!(std::fs::read_dir(backup_dir).expect("copies").count(), 1);
+    for _ in 0..3 {
+        assert!(create_backup_in_state(&vault.state).is_err());
+    }
+    vault.state.lock_for_lifecycle().expect("lock");
+    vault.reopen();
+    let found = entries(&vault.state);
+    assert_eq!(
+        found
+            .iter()
+            .filter(|e| e.kind == EntryKind::BackupCreated)
+            .count(),
+        1
+    );
+    assert_eq!(
+        found.iter().filter(|e| e.kind == EntryKind::Reveal).count(),
+        1
+    );
+    assert!(found.len() <= 4);
+    assert_eq!(
+        found
+            .iter()
+            .filter(|e| e.kind == EntryKind::Copy && e.fields == [FieldKind::TwoFactorCode])
+            .map(|e| e.count)
+            .sum::<u32>(),
+        6
+    );
+}
+
+#[test]
+fn lifecycle_changes_flush_repeated_copies_with_their_item_and_field() {
+    for replacing in [true, false] {
+        let vault = TestVault::with_login("example", "https://example.test");
+        let state = &vault.state;
+        {
+            let session = state.session.lock().expect("lock");
+            for _ in 0..2 {
+                state.release_record.append(
+                    session.as_ref().expect("session"),
+                    ReleaseDraft::new(EntryKind::Copy, Outcome::Released)
+                        .item("a", "login")
+                        .field("totp"),
+                );
+            }
+        }
+        if replacing {
+            state
+                .apply_lifecycle_replacement(|_| Ok(()))
+                .expect("restored");
+        } else {
+            drop(
+                state
+                    .begin_destructive_lifecycle_change(|_| Ok(()))
+                    .expect("closed"),
+            );
+        }
+        vault.reopen();
+        let session = state.session.lock().expect("lock");
+        let entries = state
+            .release_record
+            .entries(session.as_ref().expect("reopened"))
+            .expect("entries");
+        let copies = entries.iter().filter(|e| {
+            e.item_id.as_deref() == Some("a") && e.fields == [FieldKind::TwoFactorCode]
+        });
+        assert_eq!(copies.map(|e| e.count).sum::<u32>(), 2);
+    }
 }

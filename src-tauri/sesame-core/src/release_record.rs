@@ -380,7 +380,7 @@ fn fit_bytes(entries: &mut Vec<RecordEntry>) {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ReleaseDraft {
     pub kind: EntryKind,
     pub outcome: Outcome,
@@ -559,6 +559,7 @@ pub struct RecordStatus {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RecordMark {
+    visible_repeats: u64,
     record_id: Option<[u8; 16]>,
     next_seq: u64,
     unwritten: usize,
@@ -628,7 +629,8 @@ struct RefusalBudget {
 
 #[derive(Default)]
 struct Coalescer {
-    windows: HashMap<(EntryKind, String, Outcome), Window>,
+    visible_repeats: u64,
+    windows: HashMap<ReleaseDraft, Window>,
     browser: RefusalBudget,
     terminal: RefusalBudget,
 }
@@ -1032,6 +1034,7 @@ impl RecordState {
     pub fn mark(&self) -> RecordMark {
         let inner = recover(self.inner.lock());
         RecordMark {
+            visible_repeats: inner.coalescer.visible_repeats,
             record_id: inner.open.as_ref().map(|open| open.record_id),
             next_seq: inner.open.as_ref().map_or(0, |open| open.next_seq),
             unwritten: inner.unwritten.len(),
@@ -1059,7 +1062,10 @@ impl RecordState {
         Ok(())
     }
 
-    pub fn append(&self, session: &UnlockedVault, draft: ReleaseDraft) -> Appended {
+    pub fn append(&self, session: &UnlockedVault, mut draft: ReleaseDraft) -> Appended {
+        draft
+            .vault_id
+            .get_or_insert_with(|| session_vault_id(session));
         let mut inner = recover(self.inner.lock());
         if inner.ensure_open(session).is_err() {
             let now = (inner.clock)();
@@ -1083,16 +1089,10 @@ impl RecordState {
                 inner.flush(session, true);
             }
         }
-        let now = (inner.clock)();
-        let windows: Vec<_> = inner.coalescer.windows.drain().collect();
-        for ((kind, host, outcome), window) in windows {
-            if window.repeats > 0 {
-                let mut draft = ReleaseDraft::new(kind, outcome).count(window.repeats);
-                draft.host = Some(host).filter(|host| !host.is_empty());
-                draft.at = Some(window.last_at);
-                inner.enqueue(draft.locked_form(now));
-            }
+        for (draft, window) in std::mem::take(&mut inner.coalescer.windows) {
+            inner.write_out_window(draft, window);
         }
+        inner.mark_late();
         inner.open = None;
         inner.notice = None;
     }
@@ -1101,11 +1101,26 @@ impl RecordState {
         let mut inner = recover(self.inner.lock());
         inner.ensure_open(session)?;
         inner.flush(session, false);
-        Ok(inner
+        let mut entries = inner
             .open
             .as_ref()
             .map(|open| open.entries.clone())
-            .unwrap_or_default())
+            .unwrap_or_default();
+        for (draft, window) in &inner.coalescer.windows {
+            if window.repeats == 0 || (draft.kind.merges_refusals() && draft.outcome.is_refusal()) {
+                continue;
+            }
+            let mut first = draft.clone().into_entry(0, window.started, false);
+            if let Some(entry) = entries.iter_mut().rev().find(|entry| {
+                first.seq = entry.seq;
+                first.late = entry.late;
+                **entry == first
+            }) {
+                entry.count = entry.count.saturating_add(window.repeats);
+                entry.at = window.last_at;
+            }
+        }
+        Ok(entries)
     }
 
     pub fn status(&self) -> RecordStatus {
@@ -1232,6 +1247,7 @@ impl Inner {
         if let Some(open) = self.open.as_ref() {
             if open.path != path {
                 self.open = None;
+                self.coalescer = Coalescer::default();
             }
         }
         if let Some(open) = self.open.as_mut() {
@@ -1432,8 +1448,7 @@ impl Inner {
         let now = (self.clock)();
         let mut draft = draft;
         draft.at = Some(draft.at.unwrap_or(now));
-        if draft.kind.merges_refusals() && draft.outcome.is_refusal() && self.coalesce(&draft, now)
-        {
+        if self.coalesce(&draft, now) {
             return Appended::Counted;
         }
         self.push_unwritten(draft, false);
@@ -1446,13 +1461,37 @@ impl Inner {
     }
 
     fn coalesce(&mut self, draft: &ReleaseDraft, now: u64) -> bool {
-        let key = (
-            draft.kind,
-            draft.host.clone().unwrap_or_default(),
-            draft.outcome,
-        );
+        let refusal = draft.kind.merges_refusals() && draft.outcome.is_refusal();
+        let key = if refusal {
+            let mut key = ReleaseDraft::new(draft.kind, draft.outcome);
+            key.host = draft.host.clone();
+            key.vault_id = draft.vault_id.clone();
+            key
+        } else if !draft.kind.is_browser()
+            && !draft.kind.is_terminal()
+            && !draft.kind.marks_gap()
+            && !matches!(
+                draft.kind,
+                EntryKind::CsvExport
+                    | EntryKind::JsonExport
+                    | EntryKind::Cleared
+                    | EntryKind::RetentionShortened
+                    | EntryKind::RefusalLimit
+                    | EntryKind::Newer
+            )
+            && draft.at == Some(now)
+        {
+            let mut key = draft.clone();
+            key.at = None;
+            key
+        } else {
+            return false;
+        };
         if let Some(window) = self.coalescer.windows.get_mut(&key) {
             if now.saturating_sub(window.started) < REFUSAL_WINDOW_SECS {
+                if !refusal {
+                    self.coalescer.visible_repeats = self.coalescer.visible_repeats.wrapping_add(1);
+                }
                 window.repeats = window.repeats.saturating_add(draft.count);
                 window.last_at = now;
                 return true;
@@ -1461,22 +1500,37 @@ impl Inner {
         if let Some(expired) = self.coalescer.windows.remove(&key) {
             self.write_out_window(key.clone(), expired);
         }
-        let budget = self.coalescer.budget(draft.kind);
-        while budget
-            .written
-            .front()
-            .is_some_and(|at| now.saturating_sub(*at) >= HOUR_SECS)
-        {
-            budget.written.pop_front();
-        }
-        if budget.written.len() >= REFUSALS_PER_HOUR {
-            if budget.over_limit == 0 {
-                budget.over_limit_at = now;
+        if refusal {
+            let budget = self.coalescer.budget(draft.kind);
+            while budget
+                .written
+                .front()
+                .is_some_and(|at| now.saturating_sub(*at) >= HOUR_SECS)
+            {
+                budget.written.pop_front();
             }
-            budget.over_limit = budget.over_limit.saturating_add(draft.count);
-            return true;
+            if budget.written.len() >= REFUSALS_PER_HOUR {
+                if budget.over_limit == 0 {
+                    budget.over_limit_at = now;
+                }
+                budget.over_limit = budget.over_limit.saturating_add(draft.count);
+                return true;
+            }
+            budget.written.push_back(now);
+        } else if self.coalescer.windows.len() >= UNWRITTEN_LIMIT / 2 {
+            let oldest = self
+                .coalescer
+                .windows
+                .iter()
+                .filter(|(draft, _)| !(draft.kind.merges_refusals() && draft.outcome.is_refusal()))
+                .min_by_key(|(_, window)| window.last_at)
+                .map(|(key, _)| key.clone());
+            if let Some((key, window)) =
+                oldest.and_then(|key| self.coalescer.windows.remove_entry(&key))
+            {
+                self.write_out_window(key, window);
+            }
         }
-        budget.written.push_back(now);
         self.coalescer.windows.insert(
             key,
             Window {
@@ -1536,13 +1590,11 @@ impl Inner {
         self.write_pending(session);
     }
 
-    fn write_out_window(&mut self, key: (EntryKind, String, Outcome), window: Window) {
+    fn write_out_window(&mut self, mut draft: ReleaseDraft, window: Window) {
         if window.repeats == 0 {
             return;
         }
-        let (kind, host, outcome) = key;
-        let mut draft = ReleaseDraft::new(kind, outcome).count(window.repeats);
-        draft.host = Some(host).filter(|host| !host.is_empty());
+        draft.count = window.repeats;
         draft.at = Some(window.last_at);
         self.push_unwritten(draft, false);
     }
@@ -2642,6 +2694,62 @@ mod tests {
             .iter()
             .all(|entry| entry.outcome == Outcome::Released));
         assert_eq!(entries[0].seq, 0);
+    }
+
+    #[test]
+    fn repeated_local_actions_keep_their_identity_count_and_window() {
+        let fixture = Fixture::new();
+        let state = fixture.state();
+        let copy = ReleaseDraft::new(EntryKind::Copy, Outcome::Released)
+            .item("a", "login")
+            .field("totp");
+        let backup = ReleaseDraft::new(EntryKind::BackupCreated, Outcome::Released);
+        let mut other = copy.clone();
+        other.item_id = Some("b".into());
+        let mut outcome = copy.clone();
+        outcome.outcome = Outcome::Denied;
+        let mut field = copy.clone();
+        field.fields = vec![FieldKind::Password];
+        for draft in [other, outcome, field] {
+            assert_eq!(state.append(&fixture.session, draft), Appended::Written);
+        }
+        for i in 0..COMPACT_AT {
+            let expected = if i == 0 {
+                Appended::Written
+            } else {
+                Appended::Counted
+            };
+            assert_eq!(state.append(&fixture.session, copy.clone()), expected);
+            assert_eq!(state.append(&fixture.session, backup.clone()), expected);
+        }
+        let visible = state.entries(&fixture.session).expect("live activity");
+        assert_eq!(
+            visible
+                .iter()
+                .filter(|e| e.kind == EntryKind::BackupCreated)
+                .map(|e| e.count)
+                .sum::<u32>(),
+            COMPACT_AT as u32
+        );
+        fixture.advance(REFUSAL_WINDOW_SECS);
+        assert_eq!(state.append(&fixture.session, copy), Appended::Written);
+        state.close(Some(&fixture.session));
+        let (_, entries) = fixture.reopen();
+        assert_eq!(entries.len(), 8);
+        let copies = entries.iter().filter(|e| {
+            e.item_id.as_deref() == Some("a")
+                && e.fields == [FieldKind::TwoFactorCode]
+                && e.outcome == Outcome::Released
+        });
+        assert_eq!(copies.map(|e| e.count).sum::<u32>(), COMPACT_AT as u32 + 1);
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|e| e.kind == EntryKind::BackupCreated)
+                .map(|e| e.count)
+                .sum::<u32>(),
+            COMPACT_AT as u32
+        );
     }
 
     #[test]

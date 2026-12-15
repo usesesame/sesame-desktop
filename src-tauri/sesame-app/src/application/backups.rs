@@ -23,7 +23,16 @@ use crate::vault::{
     VaultResult, VaultState,
 };
 
+const BACKUP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
 pub fn create_backup_in_state(state: &VaultState) -> VaultResult<String> {
+    create_backup_at(state, std::time::Instant::now)
+}
+
+fn create_backup_at(
+    state: &VaultState,
+    now: impl Fn() -> std::time::Instant,
+) -> VaultResult<String> {
     let session = state
         .session
         .lock()
@@ -31,6 +40,13 @@ pub fn create_backup_in_state(state: &VaultState) -> VaultResult<String> {
     let session = session
         .as_ref()
         .ok_or("Unlock your vault before creating a backup.")?;
+    let mut last = state
+        .last_local_backup
+        .lock()
+        .map_err(|_| "Sesame could not check the last backup.".to_string())?;
+    if last.is_some_and(|then| now().saturating_duration_since(then) < BACKUP_INTERVAL) {
+        return Err("Wait one minute between local backups.".into());
+    }
     let backup_dir = session
         .path
         .parent()
@@ -40,6 +56,7 @@ pub fn create_backup_in_state(state: &VaultState) -> VaultResult<String> {
     let backup_name = format!("sesame-backup-{}-{}.sesame", unix_timestamp(), random_id());
     copy_private_file(&session.path, &backup_dir.join(&backup_name))
         .map_err(|_| "Sesame could not create the encrypted backup.".to_string())?;
+    *last = Some(now());
     state.release_record.append(
         session,
         ReleaseDraft::new(EntryKind::BackupCreated, Outcome::Released),
@@ -551,4 +568,25 @@ pub fn recovery_health_in_state(
         .transpose()?
         .and_then(|payload| payload.vault_id.clone());
     effects.recovery_health(current_id.as_deref())
+}
+
+#[cfg(test)]
+mod backup_interval_tests {
+    use super::*;
+    use crate::test_support::TestVault;
+
+    #[test]
+    fn only_a_successful_copy_starts_the_backup_interval() {
+        let vault = TestVault::with_login("example", "https://example.test");
+        let now = std::time::Instant::now();
+        let directory = vault.path().parent().expect("folder").join("backups");
+        std::fs::write(&directory, b"blocked").expect("block directory");
+        assert!(create_backup_at(&vault.state, || now).is_err());
+        std::fs::remove_file(directory).expect("unblock directory");
+        create_backup_at(&vault.state, || now).expect("retry");
+        assert!(create_backup_at(&vault.state, || now + BACKUP_INTERVAL
+            - std::time::Duration::from_nanos(1))
+        .is_err());
+        create_backup_at(&vault.state, || now + BACKUP_INTERVAL).expect("later backup");
+    }
 }
