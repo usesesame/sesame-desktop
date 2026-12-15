@@ -238,7 +238,9 @@ impl FakeSesame {
             minimum_desktop_version: "0.1.0".into(),
             name: "Home server".into(),
             desktop_linking: true,
-            capability_expires_at: "2099-01-01T00:00:00Z".into(),
+            capability_expires_at: (time::OffsetDateTime::now_utc() + time::Duration::minutes(5))
+                .format(&time::format_description::well_known::Rfc3339)
+                .expect("capability expiry"),
             date: None,
         }
     }

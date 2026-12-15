@@ -27,8 +27,21 @@ describe('reading a website the way a person types it', () => {
     expect(hostOf('example.test:8443')).toBe('example.test')
   })
 
+  it('uses the outer host when a bare website contains another URL', () => {
+    for (const address of [
+      'example.test/login?next=https://other.test',
+      'example.test/path/https://other.test',
+      'example.test/#https://other.test',
+      'example.test:8443/login?next=https://other.test',
+    ]) {
+      expect(hostOf(address)).toBe('example.test')
+      expect(nameFromUrl(address)).toBe('Example')
+    }
+    expect(hostOf('ftp://example.test')).toBe('')
+  })
+
   it('never returns a password or user name that was typed into the address', () => {
-    expect(hostOf('https://fictional-user:fictional-secret@example.test/path')).toBe('example.test')
+    expect(hostOf('https://fictional-user:fictional-secret@example.test/path')).toBe('')
   })
 
   it('returns nothing for text that is not a host yet', () => {
@@ -112,4 +125,12 @@ describe('what the vault already holds for a site', () => {
     expect(tagsToSuggest(matches, entries, ['Work'], 5)).toEqual(['mail', 'games', 'games-2'])
     expect(tagsToSuggest([], entries, [], 2)).toEqual(['work', 'mail'])
   })
+})
+
+it('uses the saved destination for the editor name and existing login hints', () => {
+  const url = 'https://other.example\\@bank.example'
+  expect(hostOf(url)).toBe('other.example')
+  expect(nameFromUrl(url)).toBe('Other')
+  expect(loginsOnSite(url, [entry({ id: 'a', site: 'bank.example' })])).toEqual([])
+  expect(hostOf('https://bаnk.example')).toMatch(/^xn--/)
 })

@@ -11,7 +11,7 @@ use support::login;
 fn the_same_account_written_differently_gets_the_same_key() {
     let plain = login("https://example.test", "Person@Example.test", "secret");
     let dressed = login(
-        "https://WWW.Example.TEST/login?next=1",
+        "https://Example.TEST/login?next=1",
         "person@example.test",
         "secret",
     );

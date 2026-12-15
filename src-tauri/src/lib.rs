@@ -82,6 +82,7 @@ macro_rules! sesame_invoke_handler {
             commands::copy_totp_code,
             commands::list_totp_codes,
             commands::save_login,
+            commands::mark_login_recovery_not_applicable,
             commands::set_login_folders,
             commands::bulk_assign_folder,
             commands::add_items_tag,

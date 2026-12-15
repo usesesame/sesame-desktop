@@ -82,39 +82,55 @@ pub fn normalise_header(value: &str) -> String {
         .collect()
 }
 
+pub fn has_url_scheme(value: &str) -> bool {
+    value.trim().split_once("://").is_some_and(|(prefix, _)| {
+        prefix
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+            && prefix
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
+    })
+}
+
+fn parse_address(value: &str) -> Option<url::Url> {
+    let value = value.trim();
+    if value.is_empty() || value.chars().any(char::is_control) {
+        return None;
+    }
+    let parsed = if has_url_scheme(value) {
+        url::Url::parse(value)
+    } else {
+        url::Url::parse(&format!("https://{value}"))
+    }
+    .ok()?;
+    (matches!(parsed.scheme(), "http" | "https") && parsed.host().is_some()).then_some(parsed)
+}
+
+pub fn saved_web_url(value: &str) -> Option<url::Url> {
+    parse_address(value).filter(|url| url.username().is_empty() && url.password().is_none())
+}
+
 pub fn normalise_url(value: &str) -> String {
     let value = value.trim();
-    if value.is_empty() {
-        return String::new();
+    let Some(url) = saved_web_url(value) else {
+        return value.into();
+    };
+    if url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && !value.ends_with('/')
+    {
+        return url[..url::Position::BeforePath].to_string();
     }
-    if value.starts_with("https://") || value.starts_with("http://") {
-        value.into()
-    } else {
-        format!("https://{value}")
-    }
+    url.into()
 }
 
 pub fn domain_from_url(value: &str) -> String {
-    let value = value.trim();
-    if value.is_empty() {
-        return "No website saved".into();
-    }
-    let without_scheme = value.split_once("://").map_or(value, |(_, rest)| rest);
-    let authority = without_scheme
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or(without_scheme);
-    // A saved URL may carry user:password@ before the host, and showing that
-    // back as the site label would put the secret on screen.
-    let host = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host)
-        .to_ascii_lowercase();
-    let host = host.strip_prefix("www.").unwrap_or(&host);
-    if host.is_empty() {
-        return "No website saved".into();
-    }
-    host.to_string()
+    saved_web_url(value)
+        .map(|url| url[url::Position::BeforeHost..url::Position::AfterPort].to_owned())
+        .unwrap_or_else(|| "No website saved".into())
 }
 
 pub fn initials_for(value: &str) -> String {

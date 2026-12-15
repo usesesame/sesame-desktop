@@ -226,7 +226,23 @@ pub fn wait_for_unlock(
     }
 }
 
-fn unavailable_for_request(request: &BrowserRequest, reason: &'static str) -> BrowserResponse {
+pub(super) fn begin_lookup<'a>(
+    vault: &VaultState,
+    fill_state: &'a BrowserFillState,
+    request: &BrowserRequest,
+    kind: ApprovalKind,
+    origin: &NormalizedOrigin,
+) -> Option<std::sync::MutexGuard<'a, ()>> {
+    fill_state
+        .begin_lookup(&request.request_id)
+        .inspect_err(|outcome| refused(vault, kind, origin, *outcome))
+        .ok()
+}
+
+pub(super) fn unavailable_for_request(
+    request: &BrowserRequest,
+    reason: &'static str,
+) -> BrowserResponse {
     match request.message_type.as_str() {
         "save" => BrowserResponse::save_unavailable(&request.request_id, reason),
         "identity" => BrowserResponse::identity_unavailable(&request.request_id, reason),
@@ -323,6 +339,10 @@ pub fn fill_response_at_epoch(
         .and_then(NormalizedOrigin::from_request)
     else {
         return BrowserResponse::unavailable(request, "staleRequest").into();
+    };
+    let Some(_lookup) = begin_lookup(vault, fill_state, request, ApprovalKind::Fill, &origin)
+    else {
+        return unavailable_for_request(request, "approvalUnavailable").into();
     };
     let (epoch, candidates, lookalike) = {
         let session = match vault.session.lock() {
@@ -615,10 +635,21 @@ pub fn save_response_at_epoch(
     else {
         return BrowserResponse::save_unavailable(&request.request_id, "staleRequest").into();
     };
+    if !request
+        .title
+        .as_deref()
+        .is_none_or(crate::browser_protocol::valid_save_title)
+    {
+        return BrowserResponse::save_unavailable(&request.request_id, "staleRequest").into();
+    }
     let Some(kind) = request.kind.as_deref().and_then(SaveKind::parse) else {
         return BrowserResponse::save_unavailable(&request.request_id, "staleRequest").into();
     };
 
+    let Some(_lookup) = begin_lookup(vault, fill_state, request, ApprovalKind::Save, &origin)
+    else {
+        return unavailable_for_request(request, "approvalUnavailable").into();
+    };
     let (epoch, candidates) = {
         let session = match vault.session.lock() {
             Ok(session) => session,
@@ -783,6 +814,10 @@ pub fn card_response_at_epoch(
     };
     let Some(requested_fields) = request.fields.as_deref().and_then(parse_card_fields) else {
         return BrowserResponse::card_unavailable(&request.request_id, "staleRequest").into();
+    };
+    let Some(_lookup) = begin_lookup(vault, fill_state, request, ApprovalKind::Card, &origin)
+    else {
+        return unavailable_for_request(request, "approvalUnavailable").into();
     };
     let (epoch, candidates) = {
         let session = match vault.session.lock() {
@@ -1023,6 +1058,10 @@ pub fn identity_response_at_epoch(
         return BrowserResponse::identity_unavailable(&request.request_id, "staleRequest").into();
     };
 
+    let Some(_lookup) = begin_lookup(vault, fill_state, request, ApprovalKind::Identity, &origin)
+    else {
+        return unavailable_for_request(request, "approvalUnavailable").into();
+    };
     let (epoch, candidates) = {
         let session = match vault.session.lock() {
             Ok(session) => session,
@@ -1292,6 +1331,10 @@ pub fn totp_response_at_epoch(
         .and_then(NormalizedOrigin::from_request)
     else {
         return BrowserResponse::totp_unavailable(&request.request_id, "staleRequest").into();
+    };
+    let Some(_lookup) = begin_lookup(vault, fill_state, request, ApprovalKind::Totp, &origin)
+    else {
+        return unavailable_for_request(request, "approvalUnavailable").into();
     };
     let (epoch, candidates) = {
         let session = match vault.session.lock() {

@@ -3,10 +3,11 @@ use tauri::State;
 use crate::application::logins::{
     add_items_tag_in_state, bulk_assign_folder_in_state, copy_totp_code_in_state,
     create_folder_in_state, delete_folder_in_state, delete_login_in_state,
-    duplicate_groups_in_state, merge_comparison_in_state, merge_duplicate_logins_in_state,
-    record_item_use_in_state, refresh_totp_in_state, rename_folder_in_state,
-    reveal_login_secret_in_state, save_login_in_state, set_item_favourite_in_state,
-    set_login_folders_in_state, totp_codes_in_state,
+    duplicate_groups_in_state, mark_login_recovery_not_applicable_in_state,
+    merge_comparison_in_state, merge_duplicate_logins_in_state, record_item_use_in_state,
+    refresh_totp_in_state, rename_folder_in_state, reveal_login_secret_in_state,
+    save_login_in_state, set_item_favourite_in_state, set_login_folders_in_state,
+    totp_codes_in_state,
 };
 use crate::application::records::{
     login_card_in_state, login_summary_in_state, vault_snapshot_in_state,
@@ -214,6 +215,14 @@ pub fn save_login(
     presence: State<'_, ReleasePresence>,
 ) -> VaultResult<SaveLoginResult> {
     save_login_in_state(&state, &presence, input)
+}
+
+#[tauri::command]
+pub fn mark_login_recovery_not_applicable(
+    id: String,
+    state: State<'_, VaultState>,
+) -> VaultResult<VaultSnapshot> {
+    mark_login_recovery_not_applicable_in_state(&state, &id)
 }
 
 #[tauri::command]

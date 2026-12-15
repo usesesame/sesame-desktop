@@ -64,6 +64,7 @@ identifier = "vault-edit"
 description = "Item and folder mutation, deletion, restoration, and duplicate merging for the main window."
 commands.allow = [
   "save_login",
+  "mark_login_recovery_not_applicable",
   "set_login_folders",
   "bulk_assign_folder",
   "add_items_tag",

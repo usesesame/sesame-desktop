@@ -229,10 +229,11 @@ good-faith report that turns out to be out of scope is not held against you.
   saving one to a file needs no check. Locked notes are left out of search,
   and a vault that holds a locked note does not open in a Sesame version that
   predates the lock.
-- Sesame keeps up to 20 earlier versions of each item for 30 days, and each
-  save of an existing item adds one. Saving an item more than 20 times can
-  remove its earlier versions without a master password check, so someone at
-  an unlocked window can clear an item's history that way.
+- Each save of an existing item adds its previous version to history. Repeated
+  saves can push a version out of the 20 most recent without a master password
+  check. Sesame keeps an older version if a secret in it has changed or is
+  missing from the same field on the current item. The 30-day age limit still
+  applies when Sesame prunes history.
 - The import preview counts the rows in a file that match a saved login
   exactly, password included. Someone at an unlocked window who can choose a
   file they wrote can put a guessed password in it and learn from that count

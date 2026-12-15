@@ -15,6 +15,7 @@ pub mod key_proof;
 pub mod loader;
 pub mod migration;
 pub mod password_analysis;
+pub mod password_attempts;
 pub mod pending_change;
 pub mod pending_import;
 pub mod platform;
@@ -134,6 +135,7 @@ pub fn payload_aad_for_file(
 pub struct VaultState {
     pub session: Mutex<Option<UnlockedVault>>,
     pub unlock_gate: Mutex<()>,
+    pub password_attempts: password_attempts::PasswordAttempts,
     /// Parsed import entries; never reach the interface, dropped on lock.
     pub pending_import: Mutex<Option<pending_import::PendingImport>>,
     pub pin_guard: Mutex<throttle::PinAttemptGuard>,
@@ -166,6 +168,7 @@ impl Default for VaultState {
         Self {
             session: Mutex::new(None),
             unlock_gate: Mutex::new(()),
+            password_attempts: password_attempts::PasswordAttempts::default(),
             pending_import: Mutex::new(None),
             pin_guard: Mutex::new(throttle::PinAttemptGuard::default()),
             pin_status_loaded: AtomicBool::new(false),
