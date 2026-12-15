@@ -906,3 +906,61 @@ fn something_other_than_a_file_at_the_record_path_is_left_in_place() {
         .iter()
         .all(|copy| !copy.exists()));
 }
+
+#[test]
+fn separate_exports_preserve_item_totals_per_file() {
+    let fixture = Fixture::new();
+    let state = fixture.state();
+    for kind in [EntryKind::CsvExport, EntryKind::JsonExport] {
+        for _ in 0..2 {
+            state.append(
+                &fixture.session,
+                ReleaseDraft::new(kind, Outcome::Released).count(3),
+            );
+        }
+        let entries = state.entries(&fixture.session).expect("exports");
+        let totals: Vec<_> = entries
+            .iter()
+            .filter(|e| e.kind == kind)
+            .map(|e| e.count)
+            .collect();
+        assert_eq!(totals, [3, 3]);
+    }
+}
+
+#[test]
+fn repeated_browser_successes_change_the_visible_record_mark() {
+    let fixture = Fixture::new();
+    let state = fixture.state();
+    state.append(&fixture.session, fill("example.com", "login"));
+    let first = state.mark();
+    state.append(&fixture.session, fill("example.com", "login"));
+    assert_ne!(state.mark(), first);
+    let entries = state.entries(&fixture.session).expect("record");
+    assert_eq!(entries.iter().map(|e| e.count).sum::<u32>(), 2);
+}
+
+#[test]
+fn a_retried_first_write_shows_live_repeats_without_losing_its_late_flag() {
+    let fixture = Fixture::new();
+    let state = seeded(&fixture, 1);
+    let copy = ReleaseDraft::new(EntryKind::Copy, Outcome::Released)
+        .item("late", "login")
+        .field("totp");
+    block_record(&fixture.file());
+    assert_eq!(
+        state.append(&fixture.session, copy.clone()),
+        Appended::Deferred
+    );
+    fs::remove_dir(fixture.file()).expect("unblocked");
+    let before = state.mark();
+    state.append(&fixture.session, copy);
+    assert_ne!(before, state.mark());
+    let entries = state.entries(&fixture.session).expect("live");
+    let late = entries
+        .iter()
+        .find(|e| e.item_id.as_deref() == Some("late"))
+        .expect("copy");
+    assert!(late.late);
+    assert_eq!(late.count, 2);
+}

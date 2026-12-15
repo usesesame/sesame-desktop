@@ -333,7 +333,7 @@ impl VaultState {
     ) -> VaultResult<std::sync::MutexGuard<'_, Option<UnlockedVault>>> {
         let mut session = self.begin_lifecycle_change()?;
         confirm(session.as_ref())?;
-        self.release_record.close(None);
+        self.release_record.close(session.as_ref());
         *session = None;
         self.discard_pending_import();
         self.mark_locked();
@@ -355,7 +355,7 @@ impl VaultState {
         let mut session = self.begin_lifecycle_change()?;
         let result = replace(session.as_ref());
         if result.is_ok() {
-            self.release_record.close(None);
+            self.release_record.close(session.as_ref());
             *session = None;
             self.discard_pending_import();
             self.mark_locked();

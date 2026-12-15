@@ -558,6 +558,7 @@ pub struct RecordStatus {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RecordMark {
+    visible_repeats: u64,
     record_id: Option<[u8; 16]>,
     next_seq: u64,
     unwritten: usize,
@@ -627,6 +628,7 @@ struct RefusalBudget {
 
 #[derive(Default)]
 struct Coalescer {
+    visible_repeats: u64,
     windows: HashMap<ReleaseDraft, Window>,
     browser: RefusalBudget,
     terminal: RefusalBudget,
@@ -1031,6 +1033,7 @@ impl RecordState {
     pub fn mark(&self) -> RecordMark {
         let inner = recover(self.inner.lock());
         RecordMark {
+            visible_repeats: inner.coalescer.visible_repeats,
             record_id: inner.open.as_ref().map(|open| open.record_id),
             next_seq: inner.open.as_ref().map_or(0, |open| open.next_seq),
             unwritten: inner.unwritten.len(),
@@ -1111,6 +1114,7 @@ impl RecordState {
             let mut first = draft.clone().into_entry(0, window.started, false);
             if let Some(entry) = entries.iter_mut().rev().find(|entry| {
                 first.seq = entry.seq;
+                first.late = entry.late;
                 **entry == first
             }) {
                 entry.count = entry.count.saturating_add(window.repeats);
@@ -1463,11 +1467,14 @@ impl Inner {
             let mut key = ReleaseDraft::new(draft.kind, draft.outcome);
             key.host = draft.host.clone();
             key
-        } else if !draft.kind.is_terminal()
+        } else if !draft.kind.is_browser()
+            && !draft.kind.is_terminal()
             && !draft.kind.marks_gap()
             && !matches!(
                 draft.kind,
-                EntryKind::Cleared
+                EntryKind::CsvExport
+                    | EntryKind::JsonExport
+                    | EntryKind::Cleared
                     | EntryKind::RetentionShortened
                     | EntryKind::RefusalLimit
                     | EntryKind::Newer
@@ -1482,6 +1489,9 @@ impl Inner {
         };
         if let Some(window) = self.coalescer.windows.get_mut(&key) {
             if now.saturating_sub(window.started) < REFUSAL_WINDOW_SECS {
+                if !refusal {
+                    self.coalescer.visible_repeats = self.coalescer.visible_repeats.wrapping_add(1);
+                }
                 window.repeats = window.repeats.saturating_add(draft.count);
                 window.last_at = now;
                 return true;

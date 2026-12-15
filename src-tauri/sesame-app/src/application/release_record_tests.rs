@@ -1489,3 +1489,43 @@ fn repeated_copies_and_backups_cannot_displace_an_earlier_reveal() {
         6
     );
 }
+
+#[test]
+fn lifecycle_changes_flush_repeated_copies_with_their_item_and_field() {
+    for replacing in [true, false] {
+        let vault = TestVault::with_login("example", "https://example.test");
+        let state = &vault.state;
+        {
+            let session = state.session.lock().expect("lock");
+            for _ in 0..2 {
+                state.release_record.append(
+                    session.as_ref().expect("session"),
+                    ReleaseDraft::new(EntryKind::Copy, Outcome::Released)
+                        .item("a", "login")
+                        .field("totp"),
+                );
+            }
+        }
+        if replacing {
+            state
+                .apply_lifecycle_replacement(|_| Ok(()))
+                .expect("restored");
+        } else {
+            drop(
+                state
+                    .begin_destructive_lifecycle_change(|_| Ok(()))
+                    .expect("closed"),
+            );
+        }
+        vault.reopen();
+        let session = state.session.lock().expect("lock");
+        let entries = state
+            .release_record
+            .entries(session.as_ref().expect("reopened"))
+            .expect("entries");
+        let copies = entries.iter().filter(|e| {
+            e.item_id.as_deref() == Some("a") && e.fields == [FieldKind::TwoFactorCode]
+        });
+        assert_eq!(copies.map(|e| e.count).sum::<u32>(), 2);
+    }
+}
