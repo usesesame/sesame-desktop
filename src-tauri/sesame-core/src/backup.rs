@@ -85,6 +85,7 @@ pub fn managed_vault_paths(vault: &Path) -> Vec<PathBuf> {
     let mut paths = vec![
         vault.to_path_buf(),
         vault.with_extension("sesame.prev"),
+        vault.with_extension("browsers"),
         vault.with_extension("sesame.tmp"),
         parent.join(crate::storage::PIN_THROTTLE_FILE),
         parent.join(RECOVERY_HEALTH_FILE),

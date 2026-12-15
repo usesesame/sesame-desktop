@@ -239,6 +239,17 @@ pub fn get_browser_integration_status() -> VaultResult<browser_host::BrowserInte
 }
 
 #[tauri::command]
+pub fn manage_browser_pairing(
+    window: WebviewWindow,
+    vault: State<'_, VaultState>,
+    pairings: State<'_, crate::browser_pairing::Pairings>,
+    action: String,
+) -> VaultResult<()> {
+    require_main_window(&window)?;
+    pairings.manage(&vault, &action)
+}
+
+#[tauri::command]
 pub fn repair_browser_integration(
     app: AppHandle,
 ) -> VaultResult<browser_host::BrowserIntegrationStatus> {

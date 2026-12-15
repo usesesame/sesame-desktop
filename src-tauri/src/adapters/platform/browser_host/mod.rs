@@ -460,7 +460,7 @@ where
             Err(error) => return Err(error),
         }
         let size = u32::from_le_bytes(size_bytes) as usize;
-        if size == 0 || size > MAX_NATIVE_MESSAGE_BYTES {
+        if size == 0 || size > crate::browser_pipe::MAX_PIPE_MESSAGE_BYTES {
             return Err(io::Error::new(
                 ErrorKind::InvalidData,
                 "invalid native message size",
@@ -468,6 +468,27 @@ where
         }
         let mut payload = Zeroizing::new(vec![0_u8; size]);
         input.read_exact(&mut payload)?;
+        if crate::browser_pairing::is_frame(&payload) {
+            let bytes = crate::browser_pipe::request(&payload)
+                .unwrap_or_else(|_| Zeroizing::new(crate::browser_pairing::offline()));
+            if !crate::browser_pairing::valid_reply(&bytes) {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidData,
+                    "invalid paired response",
+                ));
+            }
+            output.write_all(&(bytes.len() as u32).to_le_bytes())?;
+            output.write_all(&bytes)?;
+            output.flush()?;
+            response_count += 1;
+            continue;
+        }
+        if size > MAX_NATIVE_MESSAGE_BYTES {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                "invalid native message size",
+            ));
+        }
         let request = match serde_json::from_slice::<BrowserRequest>(&payload) {
             Ok(request) => request,
             Err(_) => {
@@ -508,11 +529,21 @@ where
 }
 
 fn desktop_response(request: &BrowserRequest) -> BrowserResponse {
+    public_response(request, crate::browser_pipe::request)
+}
+
+fn public_response(
+    request: &BrowserRequest,
+    send: impl FnOnce(&[u8]) -> io::Result<Zeroizing<Vec<u8>>>,
+) -> BrowserResponse {
+    if !crate::browser_pairing::public(request) {
+        return BrowserResponse::error_for(request, "Invalid browser request.");
+    }
     let request_bytes = match request.to_zeroizing_bytes() {
         Ok(bytes) if !bytes.is_empty() && bytes.len() <= MAX_NATIVE_MESSAGE_BYTES => bytes,
         _ => return unavailable_without_desktop(request),
     };
-    let response_bytes = match crate::browser_pipe::request(&request_bytes) {
+    let response_bytes = match send(&request_bytes) {
         Ok(bytes) => bytes,
         Err(_) => return unavailable_without_desktop(request),
     };
@@ -875,6 +906,14 @@ mod boundary_tests {
     }
 
     #[test]
+    fn a_legacy_save_never_reaches_the_pipe() {
+        let request = crate::browser_fill::parse_pipe_request(br#"{"version":1,"type":"save","requestId":"fictional-save","kind":"new","origin":"https://example.test","password":"fictional-secret"}"#).unwrap();
+        let response = public_response(&request, |_| panic!("plaintext save reached the pipe"));
+        assert!(response.validate_for(&request));
+        assert_eq!(response.message_type, "error");
+    }
+
+    #[test]
     fn a_version_three_fill_is_refused_by_the_host_relay() {
         let request = v3_fill_request();
         let input = frame(&serde_json::to_vec(&request).expect("the request encodes")).to_vec();
@@ -1218,7 +1257,7 @@ mod boundary_tests {
             .expect_err("a zero size frame fails");
         assert_eq!(error.kind(), ErrorKind::InvalidData);
 
-        let oversize = (MAX_NATIVE_MESSAGE_BYTES as u32 + 1).to_le_bytes();
+        let oversize = (crate::browser_pipe::MAX_PIPE_MESSAGE_BYTES as u32 + 1).to_le_bytes();
         let mut oversize_reader: &[u8] = &oversize;
         let mut output = Vec::new();
         let error = serve_with_relay(&mut oversize_reader, &mut output, |_| unreachable!())

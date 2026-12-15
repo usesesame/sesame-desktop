@@ -1,4 +1,5 @@
 <script lang="ts">
+  import BrowserPairing from './BrowserPairing.svelte'
   import type { BrowserIntegrationStatus } from '../types'
   import BrowserIntegrationSetting from './BrowserIntegrationSetting.svelte'
   import NeverSaveSitesSetting from './NeverSaveSitesSetting.svelte'
@@ -24,6 +25,9 @@
         />
       </div>
     </section>
+  {/if}
+  {#if serviceConnectionAvailable && browserIntegration?.ready && !browserIntegration.servedElsewhere}
+    <BrowserPairing />
   {/if}
   <section class="settings-group" aria-labelledby="settings-group-browser-saving">
     <h3 id="settings-group-browser-saving">Saving</h3>

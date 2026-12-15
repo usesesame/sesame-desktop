@@ -239,13 +239,33 @@ fn handle_pipe_payload(
     payload: Vec<u8>,
     peer: &PipePeer,
 ) -> zeroize::Zeroizing<Vec<u8>> {
-    let mut request = match parse_pipe_request(&payload) {
-        Ok(request) => request,
-        Err(refusal) => return refusal,
-    };
+    let vault = app.state::<VaultState>();
+    let pairings = app.state::<crate::browser_pairing::Pairings>();
+    let epoch = vault.session_epoch();
+    pairings.handle(
+        &vault,
+        &payload,
+        |prompt, wanted| {
+            crate::adapters::platform::native_confirm::confirm(app, prompt, &|| {
+                peer.is_connected() && wanted()
+            }) && peer.is_connected()
+        },
+        |request| dispatch(app, request, peer, epoch),
+    )
+}
+
+fn dispatch(
+    app: &AppHandle,
+    mut request: BrowserRequest,
+    peer: &PipePeer,
+    epoch: u64,
+) -> zeroize::Zeroizing<Vec<u8>> {
     let vault = app.state::<VaultState>();
     let fill_state = app.state::<BrowserFillState>();
     let effects = crate::adapters::desktop_effects::DesktopHostEffects::new(app);
+    if vault.session_epoch() != epoch || !peer.is_connected() {
+        return zeroize::Zeroizing::new(Vec::new());
+    }
     let record_before = vault.release_record.mark();
     if browser_replies::request_needs_unlocked_vault(&request)
         && !browser_replies::vault_is_unlocked(&vault)
@@ -256,6 +276,9 @@ fn handle_pipe_payload(
             }
             return response_bytes(response);
         }
+    }
+    if vault.session_epoch() != epoch {
+        return zeroize::Zeroizing::new(Vec::new());
     }
     let response = match request.message_type.as_str() {
         "capabilities" => browser_replies::capabilities_response(&vault, &request),
@@ -278,6 +301,22 @@ fn handle_pipe_payload(
         "change" | "create" | "pending"
     ) {
         let _ = app.emit_to("main", PENDING_CHANGES_CHANGED, ());
+    }
+    browser_reply(&request, response)
+}
+
+pub(crate) fn browser_reply(
+    request: &BrowserRequest,
+    response: BrowserResponse,
+) -> zeroize::Zeroizing<Vec<u8>> {
+    let response =
+        if response.lookalike.is_some() || response.reason.as_deref() == Some("lookalike") {
+            BrowserResponse::operation_unavailable(request, "noMatch")
+        } else {
+            response
+        };
+    if !response.validate_for(request) {
+        return zeroize::Zeroizing::new(Vec::new());
     }
     response_bytes(response)
 }

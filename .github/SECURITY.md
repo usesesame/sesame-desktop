@@ -249,16 +249,16 @@ good-faith report that turns out to be out of scope is not held against you.
   unlocked window can save a login with a guessed value and compare it with
   another login to learn whether the guess is right. Each such save counts as
   one read, so this is limited by the same count as showing a password.
-- Any program running as you can start the browser helper with the
-  extension's origin and ask for a fill, because the helper takes that origin
-  from whoever starts it and cannot check it. The approval prompt in the
-  Sesame window shows the requesting site and is the only check before a fill,
-  and it needs the vault to be unlocked. Malware that controls your browser
-  profile can do the same. Under browser protocol v9, a capabilities probe
-  answers immediately while Sesame is running with whether the vault is locked.
-  When the vault is locked and no other unlock wait is active, an eligible vault
-  action brings Sesame forward and waits up to 60 seconds for unlock, returning
-  `locked` if the wait times out.
+- Any program running as you can start the browser helper, check whether
+  Sesame is running and locked, or open Sesame. Unlock the vault and choose
+  Pair browser in Browser settings. Choose Pair with desktop in the
+  extension options. Compare all three groups in both windows before you
+  approve. An older extension cannot use the vault.
+- A paired browser can ask for a fill. Check the site in the Sesame window
+  before approving. Anyone who controls your browser profile or can operate
+  your desktop can misuse these approvals. Disconnect all in Browser
+  settings removes the local list of paired browsers. Restoring an older
+  copy of that encrypted file can restore those pairings.
 - Any program running as you can run the `sesame` command and ask for an
   item, the same way it can start the browser helper. The approval in the
   Sesame window is the check, and a hidden value also needs the master
@@ -324,11 +324,9 @@ good-faith report that turns out to be out of scope is not held against you.
 - The Activity list is an encrypted file beside the vault. A program running
   as you can change or delete it, so the list shows what Sesame recorded and
   is not proof that nothing else happened.
-- On Linux the browser helper trusts whichever program of yours owns its
-  private socket, because Sesame hides its own executable from other
-  programs. A program running as you that starts before Sesame could receive
-  what the helper relays, such as a login you ask Sesame to save. The app
-  still checks the helper's executable before it answers.
+- A local program can block or relay browser messages. The extension and
+  Sesame authenticate and encrypt vault requests and replies. The helper
+  can see the public profile identifier, message sizes and timing.
 - Changing the master password or getting a new recovery kit cannot reach
   copies made before the change: exported backups, readable exports,
   operating system backups, cloud-synced folders, and data left on an SSD. A

@@ -3636,6 +3636,7 @@ dependencies = [
  "png",
  "rand",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "sesame-app",
