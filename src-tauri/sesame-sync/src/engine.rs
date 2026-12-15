@@ -274,7 +274,9 @@ pub fn check_peer_checkpoints(
     let mut invalid_records = 0_usize;
     for served in view.checkpoints {
         let checkpoint = &served.checkpoint;
-        if checkpoint.device_id == own_device_id {
+        if checkpoint.device_id == own_device_id
+            || list.member_at(&checkpoint.device_id, list.head()).is_none()
+        {
             continue;
         }
         let Some(signer) = list.member_at(

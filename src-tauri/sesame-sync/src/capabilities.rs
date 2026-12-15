@@ -16,7 +16,8 @@ pub const CAPABILITY_UNREACHABLE: &str =
     "Sesame could not retrieve the signed capability configuration.";
 pub const CAPABILITY_REFUSED: &str =
     "Sesame capability configuration is unavailable. Desktop linking stays disabled.";
-const ISSUED_AT_TOLERANCE_SECS: i64 = 5 * 60;
+const CLOCK_SKEW: time::Duration = time::Duration::minutes(5);
+const MAX_DOCUMENT_AGE: time::Duration = time::Duration::minutes(5);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -103,11 +104,16 @@ pub fn verify_capability_envelope(
     if document.schema_version != 1 {
         return Err(unavailable("Desktop linking is currently unavailable."));
     }
-    if document.expires_at <= now
-        || document
-            .issued_at
-            .is_some_and(|issued| issued > now + time::Duration::seconds(ISSUED_AT_TOLERANCE_SECS))
-    {
+    let invalid_time = match document.issued_at {
+        Some(issued) => {
+            now - issued > MAX_DOCUMENT_AGE
+                || issued - now > CLOCK_SKEW
+                || issued >= document.expires_at
+                || document.expires_at - issued > MAX_DOCUMENT_AGE
+        }
+        None => document.expires_at - now > MAX_DOCUMENT_AGE + CLOCK_SKEW,
+    };
+    if document.expires_at <= now || invalid_time {
         return Err(CapabilityError::ClockDifference);
     }
     Ok(document)
@@ -194,7 +200,7 @@ mod tests {
             "schemaVersion": 1,
             "minimumDesktopVersion": "0.5.1",
             "features": {"desktopLinking": true, "sync": true},
-            "expiresAt": "2026-10-10T13:00:00Z",
+            "expiresAt": "2026-10-10T12:05:00Z",
             "issuedAt": NOW,
         })
     }
@@ -217,6 +223,48 @@ mod tests {
             now(),
         )
         .expect("document")
+    }
+
+    #[test]
+    fn old_or_long_lived_signed_capabilities_do_not_authorize_a_connection() {
+        let check = |issued: Option<&str>, expires: &str| {
+            let mut value = payload();
+            value["expiresAt"] = json!(expires);
+            if let Some(issued) = issued {
+                value["issuedAt"] = json!(issued);
+            } else {
+                value.as_object_mut().expect("payload").remove("issuedAt");
+            }
+            verify_capability_envelope(
+                &envelope(&value),
+                &key().verifying_key(),
+                Some(KEY_ID),
+                now(),
+            )
+        };
+        for (issued, expires) in [
+            (Some("2025-09-26T12:00:00Z"), "2026-10-10T12:00:01Z"),
+            (Some("2026-10-10T11:54:59Z"), "2026-10-10T12:00:01Z"),
+            (Some("2026-10-10T12:05:01Z"), "2026-10-10T12:06:00Z"),
+            (Some("2026-10-10T12:01:00Z"), "2026-10-10T12:01:00Z"),
+            (Some(NOW), "2026-10-10T12:05:01Z"),
+            (None, "2026-10-10T12:10:01Z"),
+            (None, NOW),
+        ] {
+            assert_eq!(
+                check(issued, expires).unwrap_err(),
+                CapabilityError::ClockDifference
+            );
+        }
+        for expires in [
+            "2026-10-10T12:04:00Z",
+            "2026-10-10T12:05:00Z",
+            "2026-10-10T12:10:00Z",
+        ] {
+            assert!(check(None, expires).is_ok());
+        }
+        assert!(check(Some(NOW), "2026-10-10T12:01:00Z").is_ok());
+        assert!(check(Some("2026-10-10T12:05:00Z"), "2026-10-10T12:06:00Z").is_ok());
     }
 
     #[test]
