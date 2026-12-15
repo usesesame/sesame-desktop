@@ -163,6 +163,24 @@ mod gtk_dialog {
         action: &str,
         answer: SyncSender<bool>,
     ) {
+        open_with(
+            stop,
+            title,
+            message,
+            action,
+            answer,
+            super::approval_button::add,
+        );
+    }
+
+    pub(super) fn open_with(
+        stop: Arc<AtomicBool>,
+        title: &str,
+        message: &str,
+        action: &str,
+        answer: SyncSender<bool>,
+        install: unsafe fn(*mut c_void, &std::ffi::CStr, c_int) -> bool,
+    ) {
         let (Ok(title), Ok(message), Ok(action), Ok(cancel)) = (
             CString::new(title),
             CString::new(message),
@@ -194,7 +212,7 @@ mod gtk_dialog {
             g_object_ref(dialog);
             gtk_window_set_title(dialog, title.as_ptr());
             gtk_dialog_add_button(dialog, cancel.as_ptr(), GTK_RESPONSE_CANCEL);
-            if !super::approval_button::add(dialog, &action, GTK_RESPONSE_OK) {
+            if !install(dialog, &action, GTK_RESPONSE_OK) {
                 gtk_widget_destroy(dialog);
                 g_object_unref(dialog);
                 let _ = answer.send(false);
@@ -382,6 +400,24 @@ mod tests {
 
     #[link(name = "gtk-3")]
     extern "C" {
+        fn gtk_window_list_toplevels() -> *mut glib::ffi::GList;
+        fn gtk_window_get_title(window: *mut c_void) -> *const c_char;
+        fn gtk_dialog_get_widget_for_response(dialog: *mut c_void, response: c_int) -> *mut c_void;
+        fn gtk_widget_get_accessible(widget: *mut c_void) -> *mut c_void;
+        fn gtk_widget_get_sensitive(widget: *mut c_void) -> c_int;
+        fn gtk_widget_get_allocated_width(widget: *mut c_void) -> c_int;
+        fn gtk_widget_get_allocated_height(widget: *mut c_void) -> c_int;
+        fn gtk_widget_translate_coordinates(
+            from: *mut c_void,
+            to: *mut c_void,
+            x: c_int,
+            y: c_int,
+            dx: *mut c_int,
+            dy: *mut c_int,
+        ) -> c_int;
+        fn atk_action_do_action(action: *mut c_void, index: c_int) -> c_int;
+        fn atk_action_get_n_actions(action: *mut c_void) -> c_int;
+        fn atk_object_get_name(accessible: *mut c_void) -> *const c_char;
         fn gtk_init_check(argc: *mut c_int, argv: *mut *mut *mut c_char) -> c_int;
         fn gtk_window_new(kind: c_int) -> *mut c_void;
         fn gtk_window_set_title(window: *mut c_void, title: *const c_char);
@@ -464,6 +500,111 @@ mod tests {
             unsafe { g_main_context_iteration(null_mut(), 0) };
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    fn dialog_window() -> *mut c_void {
+        unsafe {
+            let windows = gtk_window_list_toplevels();
+            let mut item = windows;
+            let mut window = null_mut();
+            while !item.is_null() {
+                let name = gtk_window_get_title((*item).data);
+                if !name.is_null() && std::ffi::CStr::from_ptr(name) == c"Fill a login" {
+                    window = (*item).data;
+                    break;
+                }
+                item = (*item).next;
+            }
+            glib::ffi::g_list_free(windows);
+            window
+        }
+    }
+
+    #[test]
+    #[ignore = "opens the real dialog under Xvfb"]
+    fn only_approval_loses_its_action_and_both_labels_remain_readable() {
+        init();
+        for pointer in [true, false] {
+            let receiver = open(Arc::new(AtomicBool::new(false)), "Fill a login");
+            let dialog = dialog_window();
+            assert!(!dialog.is_null());
+            unsafe {
+                let button = gtk_dialog_get_widget_for_response(dialog, -5);
+                let until = Instant::now() + Duration::from_secs(5);
+                while gtk_widget_get_sensitive(button) == 0 {
+                    assert!(Instant::now() < until);
+                    settle();
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let approve = gtk_widget_get_accessible(button);
+                let cancel =
+                    gtk_widget_get_accessible(gtk_dialog_get_widget_for_response(dialog, -6));
+                assert_eq!(
+                    std::ffi::CStr::from_ptr(atk_object_get_name(approve)),
+                    c"Fill"
+                );
+                assert_eq!(
+                    std::ffi::CStr::from_ptr(atk_object_get_name(cancel)),
+                    c"Cancel"
+                );
+                assert_eq!(atk_action_get_n_actions(approve), 0);
+                assert_eq!(atk_action_do_action(approve, 0), 0);
+                assert_eq!(atk_action_do_action(approve, 1), 0);
+                settle();
+                assert!(matches!(
+                    receiver.try_recv(),
+                    Err(std::sync::mpsc::TryRecvError::Empty)
+                ));
+                assert_eq!(atk_action_get_n_actions(cancel), 1);
+                if pointer {
+                    let (mut x, mut y) = (0, 0);
+                    assert_ne!(
+                        gtk_widget_translate_coordinates(
+                            button,
+                            dialog,
+                            gtk_widget_get_allocated_width(button) / 2,
+                            gtk_widget_get_allocated_height(button) / 2,
+                            &mut x,
+                            &mut y
+                        ),
+                        0
+                    );
+                    xdotool(&[
+                        "search",
+                        "--name",
+                        "Fill a login",
+                        "mousemove",
+                        "--window",
+                        "%1",
+                        &x.to_string(),
+                        &y.to_string(),
+                        "click",
+                        "1",
+                    ]);
+                } else {
+                    assert_eq!(atk_action_do_action(cancel, 0), 1);
+                }
+            }
+            assert_eq!(wait_for(&receiver), pointer);
+        }
+    }
+
+    #[test]
+    #[ignore = "opens the real dialog under Xvfb"]
+    fn a_failed_protected_button_refuses_and_leaves_no_window() {
+        init();
+        let (sender, receiver) = sync_channel(1);
+        gtk_dialog::open_with(
+            Arc::new(AtomicBool::new(false)),
+            "Fill a login",
+            MESSAGE,
+            "Fill",
+            sender,
+            |_, _, _| false,
+        );
+        assert_eq!(receiver.try_recv(), Ok(false));
+        settle();
+        assert!(dialog_window().is_null());
     }
 
     fn open_dialog(stop: Arc<AtomicBool>) -> bool {
