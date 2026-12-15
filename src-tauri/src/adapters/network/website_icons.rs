@@ -73,11 +73,25 @@ async fn run_cache_work<T: Send + 'static>(
         .map_err(|_| "Sesame could not complete the website icon request.".to_string())?
 }
 
+fn saved_icon_cache(
+    state: &crate::vault::VaultState,
+    site: &str,
+    cache: impl FnOnce() -> VaultResult<PathBuf>,
+) -> VaultResult<(String, PathBuf)> {
+    let site = normalized_host(site)?;
+    let host = crate::adapters::platform::external_url::saved_icon_host(state, &site)?;
+    let host = normalized_host(&host)?;
+    Ok((host, cache()?))
+}
+
 #[tauri::command]
-pub async fn get_website_icon(app: AppHandle, site: String) -> VaultResult<Option<String>> {
+pub async fn get_website_icon(
+    app: AppHandle,
+    state: tauri::State<'_, crate::vault::VaultState>,
+    site: String,
+) -> VaultResult<Option<String>> {
     desktop_settings::require_website_icons_enabled(&desktop_settings::settings_path(&app)?)?;
-    let host = normalized_host(&site)?;
-    let cache_dir = cache_dir(&app)?;
+    let (host, cache_dir) = saved_icon_cache(&state, &site, || cache_dir(&app))?;
     let (paths, mut metadata, now, cached) = {
         let cache_dir = cache_dir.clone();
         let host = host.clone();
@@ -1112,6 +1126,55 @@ mod tests {
             .into_iter()
             .map(|candidate| candidate.to_string())
             .collect()
+    }
+
+    #[test]
+    fn exact_saved_hosts_win_over_earlier_www_alternates() {
+        let vault =
+            sesame_app::test_support::TestVault::with_login("example", "https://first.test");
+        vault.seed(|payload| {
+            let first = &mut payload.entries[0];
+            first.urls.push("https://www.example.test".into());
+            let mut other = first.clone();
+            other.id = "later".into();
+            other.title = "Zulu".into();
+            other.url = "https://example.test".into();
+            other.urls.clear();
+            payload.entries.push(other);
+        });
+        let (host, _) = saved_icon_cache(&vault.state, "example.test", || Ok(PathBuf::new()))
+            .expect("exact host");
+        assert_eq!(host, "example.test");
+        vault.seed(|payload| {
+            payload.entries.pop();
+            payload.entries[0].urls.push("https://example.test".into());
+        });
+        let (host, _) = saved_icon_cache(&vault.state, "example.test", || Ok(PathBuf::new()))
+            .expect("exact alternate");
+        assert_eq!(host, "example.test");
+    }
+
+    #[test]
+    fn only_a_saved_host_reaches_the_icon_cache() {
+        let vault =
+            sesame_app::test_support::TestVault::with_login("example", "https://www.example.test");
+        let site = vault
+            .state
+            .session
+            .lock()
+            .expect("lock")
+            .as_ref()
+            .expect("session")
+            .snapshot()
+            .entries[0]
+            .site
+            .clone();
+        let (host, _) =
+            saved_icon_cache(&vault.state, &site, || Ok(PathBuf::new())).expect("saved icon");
+        assert_eq!(host, "www.example.test");
+        assert!(saved_icon_cache(&vault.state, "unsaved.test", || unreachable!()).is_err());
+        vault.state.session.lock().expect("lock").take();
+        assert!(saved_icon_cache(&vault.state, &site, || unreachable!()).is_err());
     }
 
     #[test]
