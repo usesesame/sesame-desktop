@@ -88,3 +88,10 @@ test('the export presence form blocks until the master password is entered and r
   await fireEvent.submit(input.closest('form') as HTMLFormElement)
   expect(props.onConfirmPresence).toHaveBeenCalledTimes(1)
 })
+
+test('export confirmation replaces the export action while keeping recovery options available', () => {
+  renderBackups({ exportPresenceRequired: true })
+  expect(screen.queryByRole('button', { name: 'Export backup' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Confirm and export' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Choose backup' })).toBeTruthy()
+})

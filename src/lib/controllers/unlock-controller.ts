@@ -65,7 +65,7 @@ export function createUnlockController(options: UnlockControllerOptions) {
     vault.patch({ snapshot })
     const selected = selectedId ? vaultItems(snapshot).find((item) => item.id === selectedId) : undefined
     if (selected) await options.selectItem(selected.id, selected.kind)
-    else await openFirst(snapshot)
+    else if (selectedId) await openFirst(snapshot)
     await options.refreshActiveView()
   }
 
@@ -73,8 +73,8 @@ export function createUnlockController(options: UnlockControllerOptions) {
     const selectedId = selection.value().activeItemId
     const shown = selectedId ? vaultItems(vault.value().snapshot).find((item) => item.id === selectedId) : undefined
     vault.patch({ snapshot })
-    if (modal.state.value().active === null) {
-      const selected = selectedId ? vaultItems(snapshot).find((item) => item.id === selectedId) : undefined
+    if (modal.state.value().active === null && selectedId) {
+      const selected = vaultItems(snapshot).find((item) => item.id === selectedId)
       if (!selected) await openFirst(snapshot)
       else if (selected.updatedAt !== shown?.updatedAt) await options.selectItem(selected.id, selected.kind)
     }
@@ -120,7 +120,7 @@ export function createUnlockController(options: UnlockControllerOptions) {
       return false
     }
     vault.patch({ snapshot, status })
-    await openFirst(snapshot)
+    options.clearSelection()
     return true
   }
 

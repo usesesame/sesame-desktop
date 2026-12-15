@@ -63,7 +63,8 @@ describe('showing what a sync applied', () => {
     await controller.reloadAfterSync()
     expect(vaultApi.unlockVault).toHaveBeenCalledWith({ masterPassword: '' }, true)
     expect(stores.vault.value().snapshot?.entries.map((entry) => entry.id)).toEqual(['first', 'second'])
-    expect(selectItem).toHaveBeenCalledWith('first', 'login')
+    expect(selectItem).not.toHaveBeenCalled()
+    expect(stores.selection.value().activeItemId).toBeNull()
     expect(feedback.state.value().notice).toBeNull()
   })
 
@@ -283,4 +284,15 @@ describe('an unlock answer that arrives after the vault locked again', () => {
     expect(stores.vault.value().snapshot?.entries.map((entry) => entry.id)).toEqual(['first'])
     expect(feedback.state.value().notice).not.toBeNull()
   })
+})
+
+it('opens an existing vault on the overview and refreshes it without choosing a copy target', async () => {
+  const { controller, stores, selectItem } = harness()
+  vaultApi.getVaultStatus.mockResolvedValue(stores.vault.value().status)
+  vaultApi.unlockVault.mockResolvedValue(snapshotOf(['first', 'second']))
+  await controller.loadVault()
+  expect(stores.vault.value().snapshot?.entries).toHaveLength(2)
+  await controller.refreshCurrentView()
+  expect(selectItem).not.toHaveBeenCalled()
+  expect(stores.selection.value().activeItemId).toBeNull()
 })

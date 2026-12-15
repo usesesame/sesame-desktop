@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
+  import OpeningFrame from './OpeningFrame.svelte'
   import Icon from '../Icon.svelte'
   import { platformCapabilities } from '../platform'
 
@@ -9,101 +10,51 @@
 
   let heading: HTMLHeadingElement
 
-  $: stepCount = $platformCapabilities.pinUnlock || $platformCapabilities.biometricUnlock ? 'three' : 'two'
-
   onMount(() => heading?.focus({ preventScroll: true }))
 </script>
 
-<main class="welcome-intro">
+<OpeningFrame animate={!errorMessage}>
   <section class="welcome-card" aria-labelledby="welcome-heading" aria-describedby="welcome-description">
-    <div class="brand"><img class="sesame-mark" src="/favicon.svg" alt="" width="512" height="512" /><span>Sesame</span></div>
     <h1 bind:this={heading} id="welcome-heading" tabindex="-1">Welcome to Sesame</h1>
     <p id="welcome-description" class="lede">
-      Sesame stores your passwords in an encrypted vault on this computer. Setup takes {stepCount} short steps.
+      Your passwords stay in an encrypted vault on this computer unless you turn on Sync.
     </p>
 
     <ul class="welcome-steps">
-      <li><span class="step-icon"><Icon name="vault" size={17} /></span><span>Create your vault with a master password.</span></li>
-      <li><span class="step-icon"><Icon name="file-key" size={17} /></span><span>Save a recovery kit in case you forget that password.</span></li>
+      <li><span class="step-icon"><Icon name="vault" size={17} /></span><span>Choose a master password.</span></li>
+      <li><span class="step-icon"><Icon name="file-key" size={17} /></span><span>Save your recovery kit.</span></li>
       {#if $platformCapabilities.pinUnlock || $platformCapabilities.biometricUnlock}<li><span class="step-icon"><Icon name="key" size={17} /></span><span>Pick a {$platformCapabilities.biometricUnlock ? 'PIN or Windows Hello' : 'PIN'} for everyday unlock.</span></li>{/if}
     </ul>
 
-    <button type="button" class="start-button" on:click={onStart}>Start setup</button>
-    <button type="button" class="restore-button" on:click={onRestoreBackup}>Restore from a backup</button>
+    <button type="button" class="primary-button full" on:click={onStart}>Start setup</button>
+    <button type="button" class="text-button restore-button" on:click={onRestoreBackup}>Restore from a backup</button>
     {#if errorMessage}<p class="form-error" role="alert">{errorMessage}</p>{/if}
-    <p class="tiny-note">Already sync Sesame? Finish setup, then join your synced vault under Settings, Sync to replace this vault.</p>
-    <p class="tiny-note">Your vault, master password, and recovery kit stay on this computer unless you turn on Sync.</p>
+    <p class="tiny-note">Already use Sync? Finish setup, then open Sync in Settings to replace this vault with your synced one.</p>
   </section>
-</main>
+</OpeningFrame>
 
 <style>
-  .welcome-intro {
-    position: fixed;
-    inset: 0;
-    display: grid;
-    place-items: center;
-    padding: var(--space-5);
-    background: var(--bg);
-  }
-  .welcome-card {
-    width: min(100%, 460px);
-    padding: var(--space-6);
-    border-radius: var(--radius-lg);
-    background: var(--surface);
-    box-shadow: var(--shadow-lift);
-  }
-  .brand { display: flex; align-items: center; gap: 10px; margin-bottom: var(--space-5); font-weight: var(--weight-regular); }
-  .sesame-mark { width: 28px; height: 28px; }
+  .welcome-card { min-width: 0; overflow-wrap: anywhere; }
   h1 {
-    margin: 0 0 10px;
+    margin: 0 0 var(--space-3);
     color: var(--text-heading);
     font-family: var(--font-display);
-    font-size: var(--type-5);
+    font-variation-settings: var(--font-display-settings);
+    font-weight: var(--weight-regular);
+    font-size: var(--type-6);
     line-height: 1.2;
   }
   .lede { margin: 0; color: var(--text-muted); font-size: var(--type-3); line-height: 1.55; }
-  .welcome-steps { display: grid; gap: var(--space-3); margin: var(--space-5) 0; padding: 0; list-style: none; }
+  .welcome-steps { display: grid; gap: var(--space-3); margin: var(--space-5) 0 0; padding: 0; list-style: none; }
   .welcome-steps li {
     display: grid;
-    grid-template-columns: 30px minmax(0, 1fr);
-    align-items: start;
-    gap: var(--space-3);
+    grid-template-columns: var(--space-5) minmax(0, 1fr);
+    gap: var(--space-2);
     color: var(--text);
     font-size: var(--type-3);
     line-height: 1.5;
   }
-  .step-icon {
-    display: grid;
-    place-items: center;
-    color: var(--chip-icon);
-  }
-  .start-button {
-    width: 100%;
-    border: 0;
-    border-radius: var(--radius-md);
-    padding: 13px 18px;
-    color: var(--on-accent);
-    background: var(--accent);
-    font-size: var(--type-2);
-    font-weight: var(--weight-medium);
-    cursor: pointer;
-    transition: background-color var(--t-fast) ease;
-  }
-  .start-button:hover { background: var(--accent-hover); }
-  .start-button:active { background: var(--accent-active); }
-  .restore-button {
-    width: 100%;
-    margin-top: var(--space-2);
-    border: 0;
-    border-radius: var(--radius-md);
-    padding: 11px 18px;
-    color: var(--accent-link);
-    background: var(--surface-inset);
-    font-size: var(--type-2);
-    font-weight: var(--weight-medium);
-    cursor: pointer;
-    transition: background-color var(--t-fast) ease;
-  }
-  .restore-button:hover { background: var(--tint); }
-  .tiny-note { margin: var(--space-4) 0 0; color: var(--text-faint); font-size: var(--type-2); line-height: 1.55; }
+  .step-icon { display: grid; place-items: center; height: 1.5em; color: var(--accent-link); }
+  .restore-button { width: 100%; min-height: var(--control-h-md); margin-top: var(--space-1); }
+  .tiny-note { margin: var(--space-3) 0 0; border-top: 1px solid var(--border-soft); padding-top: var(--space-4); color: var(--text-muted); font-size: var(--type-2); line-height: 1.5; }
 </style>

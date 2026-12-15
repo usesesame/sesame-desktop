@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { holdsApprovals } from '../controllers/approval-gate'
+  import type { Action } from 'svelte/action'
+  import { slidingSelection } from './sliding-selection'
+  import SelectMenu from './SelectMenu.svelte'
+  import type { SearchStatus } from '../controllers/item-controller'
   import SecretText from './SecretText.svelte'
   import { noteText, vaultText } from '../vault-text'
   import ItemReleaseSection from './ItemReleaseSection.svelte'
-  import { fly } from 'svelte/transition'
-  import { cubicOut } from 'svelte/easing'
   import { beforeUpdate, onMount, tick } from 'svelte'
   import Icon from '../Icon.svelte'
   import { issueChipLabel, issueChips, issueFilterLabel, issueKindLabels } from '../issue-kinds'
@@ -13,7 +14,7 @@
   import { useAppStores } from '../stores/app-stores'
   import type { BreachCheckResult, ItemKind, PendingChangeView, VaultPane } from '../types'
   import { FAVOURITES_FILTER, RECENT_FILTER, SORT_MODES, sortModeLabels, tagFilter, tagFromFilter } from '../vault-collections'
-  import { itemKindIcon, itemKindLabel, itemKindMeta, itemTags, uniqueTags, type VaultItem } from '../vault-items'
+  import { itemKindMeta, itemTags, uniqueTags, type VaultItem } from '../vault-items'
   import AddItemMenu from './AddItemMenu.svelte'
   import ItemFilterMenu from './ItemFilterMenu.svelte'
   import ItemDetail from './ItemDetail.svelte'
@@ -21,6 +22,7 @@
   import PanelResizer from './PanelResizer.svelte'
   import PasswordPresenceModal from './PasswordPresenceModal.svelte'
   import PendingChangesNotice from './PendingChangesNotice.svelte'
+  import VaultRow from './VaultRow.svelte'
   import WebsiteIcon from './WebsiteIcon.svelte'
   import { PANEL_WIDTH_LIMITS, readPanelWidths, storePanelWidths } from '../preferences'
   import { NARROW_LAYOUT_QUERY, paneGridTemplate } from '../vault-layout'
@@ -40,6 +42,7 @@
   export let itemLoading = false
   export let addMenuOpen = false
   export let filterMenuOpen = false
+  export let searchStatus: SearchStatus = 'idle'
   export let focusSearchToken = 0
   export let focusResultsToken = 0
   export let passwordVisible = false
@@ -157,7 +160,10 @@
   let lastActiveItemId = $selection.activeItemId
 
   let wideLayout = !window.matchMedia(NARROW_LAYOUT_QUERY).matches
-  $: layoutStyle = paneGridTemplate(panelWidths.list, wideLayout)
+  let gridPreferred = true
+  $: overview = pane === 'list'
+  $: grid = wideLayout && overview && gridPreferred
+  $: layoutStyle = paneGridTemplate(panelWidths.list, wideLayout && !overview)
 
   onMount(() => {
     const query = window.matchMedia(NARROW_LAYOUT_QUERY)
@@ -172,133 +178,66 @@
   }
 
   let searchInput: HTMLInputElement
-  let sortMenuOpen = false
-  let sortContainer: HTMLElement
-  let sortButton: HTMLButtonElement
-  let folderMenuOpen = false
-  let folderContainer: HTMLElement
-  let folderButton: HTMLButtonElement
-
-  function sortOptionButtons() {
-    return [...(sortContainer?.querySelectorAll<HTMLButtonElement>('[role="option"]') ?? [])]
-  }
-
-  function closeSortMenu(returnFocus: boolean) {
-    sortMenuOpen = false
-    if (returnFocus) sortButton?.focus()
-  }
-
-  function chooseSortMode(mode: string) {
-    onSetSortMode(mode)
-    closeSortMenu(true)
-  }
-
-  function handleSortOutside(event: MouseEvent) {
-    if (sortMenuOpen && sortContainer && !sortContainer.contains(event.target as Node)) closeSortMenu(false)
-  }
-
-  function handleSortTriggerKeydown(event: KeyboardEvent) {
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault()
-      sortMenuOpen = true
-      const options = sortOptionButtons()
-      const selected = options.find((option) => option.getAttribute('aria-selected') === 'true')
-      ;(selected ?? options[0])?.focus()
-    }
-  }
-
-  function handleSortOptionKeydown(event: KeyboardEvent) {
-    const options = sortOptionButtons()
-    const current = Math.max(0, options.indexOf(event.currentTarget as HTMLButtonElement))
-    let next: number | null = null
-    if (event.key === 'ArrowDown') next = (current + 1) % options.length
-    if (event.key === 'ArrowUp') next = (current - 1 + options.length) % options.length
-    if (event.key === 'Home') next = 0
-    if (event.key === 'End') next = options.length - 1
-    if (next !== null) {
-      event.preventDefault()
-      options[next]?.focus()
-      return
-    }
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      closeSortMenu(true)
-      return
-    }
-    if (event.key === 'Tab') closeSortMenu(false)
-  }
-
-  function folderOptionButtons() {
-    return [...(folderContainer?.querySelectorAll<HTMLButtonElement>('[role="option"]') ?? [])]
-  }
-
-  function closeFolderMenu(returnFocus: boolean) {
-    folderMenuOpen = false
-    if (returnFocus) folderButton?.focus()
-  }
-
-  function chooseBulkFolder(id: string) {
-    onSetBulkFolderId(id)
-    closeFolderMenu(true)
-  }
-
-  function handleFolderOutside(event: MouseEvent) {
-    if (folderMenuOpen && folderContainer && !folderContainer.contains(event.target as Node)) closeFolderMenu(false)
-  }
-
-  function handleFolderTriggerKeydown(event: KeyboardEvent) {
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault()
-      folderMenuOpen = true
-      const options = folderOptionButtons()
-      const selected = options.find((option) => option.getAttribute('aria-selected') === 'true')
-      ;(selected ?? options[0])?.focus()
-    }
-  }
-
-  function handleFolderOptionKeydown(event: KeyboardEvent) {
-    const options = folderOptionButtons()
-    const current = Math.max(0, options.indexOf(event.currentTarget as HTMLButtonElement))
-    let next: number | null = null
-    if (event.key === 'ArrowDown') next = (current + 1) % options.length
-    if (event.key === 'ArrowUp') next = (current - 1 + options.length) % options.length
-    if (event.key === 'Home') next = 0
-    if (event.key === 'End') next = options.length - 1
-    if (next !== null) {
-      event.preventDefault()
-      options[next]?.focus()
-      return
-    }
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      closeFolderMenu(true)
-      return
-    }
-    if (event.key === 'Tab') closeFolderMenu(false)
-  }
-
-  $: bulkFolderLabel = bulkFolderId
-    ? folders.find((folder) => folder.id === bulkFolderId)?.name ?? 'Unfiled'
-    : 'Unfiled'
+  let backButton: HTMLButtonElement
+  const sortOptions = SORT_MODES.map((value) => ({ value, label: sortModeLabels[value] }))
+  $: recentCollection = $selection.collectionFilter === RECENT_FILTER
+  $: folderOptions = [{ value: '', label: 'Unfiled' }, ...folders.map(({ id, name }) => ({ value: id, label: name }))]
 
   function revealPassword() {
     void onRevealPassword()
   }
 
-  $: if ($selection.collectionFilter === RECENT_FILTER) sortMenuOpen = false
+  function openRowActions(position: { x: number; y: number }, id: string) {
+    const index = visibleItems.findIndex((item) => item.id === id)
+    rowButtons()[index]?.focus({ preventScroll: true })
+    lastActiveItemId = id
+    onOpenContextMenu(position, id)
+  }
 
   function keyboardContextMenu(event: KeyboardEvent, item: VaultItem) {
     if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return
     event.preventDefault()
     const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect()
-    onOpenContextMenu({ x: bounds.left + 24, y: bounds.top + 24 }, item.id)
+    openRowActions({ x: bounds.left + 24, y: bounds.top + 24 }, item.id)
   }
 
   let entryList: HTMLDivElement | undefined
+  let bulkMode: 'actions' | 'move' | 'tag' = 'actions'
+  let bulkBar: HTMLElement
+  let selectAll: HTMLInputElement
+  let selectTrigger: HTMLButtonElement
+
+  $: if (selectAll) selectAll.indeterminate = !allVisibleSelected && visibleItems.some((item) => selectedSet.has(item.id))
+  $: if (!multiSelect || !selectedIds.length) bulkMode = 'actions'
+
+  async function showBulkEditor(mode: 'move' | 'tag') {
+    bulkMode = mode
+    await tick()
+    bulkBar?.querySelector<HTMLElement>('.sort-select-trigger, .bulk-tag-input')?.focus()
+  }
+
+  async function backToActions() {
+    const previous = bulkMode
+    bulkMode = 'actions'
+    await tick()
+    bulkBar?.querySelector<HTMLButtonElement>(`[data-action="${previous}"]`)?.focus()
+  }
+
+  function submitTag() {
+    if (!selectedIds.length || !bulkTag.trim()) return
+    onBulkTag()
+  }
+
   let settledMultiSelect = multiSelect
   let rowAnimationTimer: ReturnType<typeof setTimeout> | undefined
 
   beforeUpdate(() => {
+    const focused = document.activeElement
+    if (focused && entryList?.contains(focused)) {
+      void tick().then(() => {
+        if (!focused.isConnected && document.activeElement === document.body) searchInput?.focus()
+      })
+    }
     if (multiSelect === settledMultiSelect) return
     settledMultiSelect = multiSelect
     if (!entryList || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
@@ -318,7 +257,30 @@
     else {
       onSelectItem(item.id, item.kind)
       pane = 'detail'
+      void tick().then(() => backButton?.focus())
     }
+  }
+
+  async function returnToList() {
+    pane = 'list'
+    await tick()
+    const index = visibleItems.findIndex((item) => item.id === $selection.activeItemId)
+    const result = rowButtons()[index]
+    if (result) result.focus()
+    else searchInput?.focus()
+  }
+
+  const cancelOnExit: Action = () => ({ destroy: () => onCancelAutoType() })
+
+  export function canUseItemShortcut(target: HTMLElement | null) {
+    const id = $selection.activeItemId
+    if (!id || multiSelect || !visibleItems.some((item) => item.id === id)) return false
+    if ($selection.activeItemKind === 'login' && $vault.loginCard?.id !== id) return false
+    if (target?.closest('.recent-chip')) return false
+    if (target && entryList?.contains(target)) {
+      return target.closest('.entry-row-main')?.getAttribute('aria-current') === 'true'
+    }
+    return !overview
   }
 
   function rowButtons(): HTMLButtonElement[] {
@@ -327,27 +289,35 @@
 
   function focusResult(index: number) {
     const button = rowButtons()[index]
-    if (!button) return
+    if (!button) {
+      searchInput?.focus()
+      return
+    }
     button.focus()
     const item = visibleItems[index]
     if (!multiSelect && item && item.id !== $selection.activeItemId) {
+      lastActiveItemId = item.id
       onSelectItem(item.id, item.kind)
-      pane = 'detail'
     }
   }
 
   function handleRowKeydown(event: KeyboardEvent, item: VaultItem) {
     if (!multiSelect) keyboardContextMenu(event, item)
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return
-    event.preventDefault()
+    if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
     const buttons = rowButtons()
     const current = buttons.indexOf(event.currentTarget as HTMLButtonElement)
     if (current < 0) return
-    const next = event.key === 'ArrowDown'
-      ? Math.min(current + 1, buttons.length - 1)
-      : event.key === 'ArrowUp'
-        ? Math.max(current - 1, 0)
-        : event.key === 'Home' ? 0 : buttons.length - 1
+    const columns = grid ? 2 : 1
+    const last = buttons.length - 1
+    let next = current
+    if (event.key === 'Home') next = 0
+    else if (event.key === 'End') next = last
+    else if (event.key === 'ArrowDown') next = current - current % columns + columns <= last ? Math.min(current + columns, last) : current
+    else if (event.key === 'ArrowUp') next = current < columns ? current : current - columns
+    else if (grid && event.key === 'ArrowRight') next = Math.min(current + 1 - current % 2, last)
+    else if (grid && event.key === 'ArrowLeft') next = current - current % 2
+    else return
+    event.preventDefault()
     focusResult(next)
   }
 
@@ -359,21 +329,36 @@
   let lastFocusSearchToken = 0
   $: if (focusSearchToken !== lastFocusSearchToken) {
     lastFocusSearchToken = focusSearchToken
+    pane = 'list'
     void tick().then(() => {
       searchInput?.focus()
       searchInput?.select()
     })
   }
 
-  let lastFocusResultsToken = 0
+  let lastFocusResultsToken = focusResultsToken
   $: if (focusResultsToken !== lastFocusResultsToken) {
     lastFocusResultsToken = focusResultsToken
+    pane = 'list'
     void tick().then(() => focusResult(0))
+  }
+
+  function handleSearchKeydown(event: KeyboardEvent) {
+    if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !visibleItems.length) return
+    if (event.key !== 'ArrowDown' && event.key !== 'Enter') return
+    event.preventDefault()
+    if (event.key === 'Enter' && !multiSelect) activateRow(visibleItems[0])
+    else focusResult(0)
   }
 
   function handleWindowKeydown(event: KeyboardEvent) {
     const target = event.target as HTMLElement | null
-    if (target?.closest('[role="dialog"]')) return
+    if (event.defaultPrevented || target?.closest('[role="dialog"]')) return
+    if (multiSelect && bulkMode !== 'actions' && event.key === 'Escape') {
+      event.preventDefault()
+      void backToActions()
+      return
+    }
     if (target === searchInput && event.key === 'Escape' && $selection.searchQuery) {
       event.preventDefault()
       onClearSearch()
@@ -385,28 +370,50 @@
       return
     }
     const editing = target?.matches('input, textarea, select, [contenteditable="true"]')
+    if (event.key === 'Escape' && !multiSelect && !editing && !addMenuOpen && !filterMenuOpen) {
+      if (pane === 'detail') {
+        event.preventDefault()
+        void returnToList()
+      } else if (target && entryList?.contains(target) && $selection.searchQuery) {
+        event.preventDefault()
+        clearSearch()
+      }
+      return
+    }
     if (!multiSelect || editing) return
     if (event.key === 'Escape') {
       event.preventDefault()
       onCancelMultiSelect()
+      selectTrigger?.focus()
     } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
       event.preventDefault()
       onSelectVisible(allVisibleSelected ? [] : visibleItems.map((item) => item.id))
     }
   }
 
-  function clearEmptyStateFilters() {
+  $: searching = Boolean($selection.searchQuery.trim()) && searchStatus === 'searching'
+  $: incomplete = Boolean($selection.searchQuery.trim()) && searchStatus === 'partial'
+  $: filterCount = Number(Boolean(activeIssue)) + Number(Boolean($selection.categoryFilter)) + Number($selection.collectionFilter !== null)
+  $: filtered = filterCount > 0
+
+  function clearSearch() {
     onClearSearch()
+    searchInput?.focus()
+  }
+
+  function clearFilters() {
+    if (!filtered) return clearSearch()
     onClearSecurityFilter()
     onSetCategory(null)
     if ($selection.collectionFilter !== null) onShowCollection(null)
+    searchInput?.focus()
   }
 </script>
 
-<svelte:window on:keydown={handleWindowKeydown} on:mousedown={handleSortOutside} on:mousedown={handleFolderOutside} />
+<svelte:window on:keydown={handleWindowKeydown} />
 
 <header class="vault-view-header">
-  <div><h2>Vault</h2></div>
+  <h2>Vault</h2>
   <button type="button" class="security-summary-button" on:click={onGoSecurity}>
     <Icon name="shield-alert" size={15} />
     {#if ($vault.snapshot?.security.needsAttention ?? 0) > 0}
@@ -415,34 +422,54 @@
       Checkup
     {/if}
   </button>
+  {#if allItems.length}
+    <div class="search-box">
+      <Icon name="search" size={18} />
+      <input bind:this={searchInput} value={$selection.searchQuery}
+        on:input={(event) => { pane = 'list'; onSearch(event.currentTarget.value) }}
+        on:keydown={handleSearchKeydown} on:focus={() => (pane = 'list')}
+        placeholder={wideLayout ? 'Search name, username or site' : 'Search vault'} aria-label="Search saved items" aria-keyshortcuts="Control+K Meta+K /" />
+      {#if !$selection.searchQuery}
+        <kbd aria-hidden="true">/</kbd>
+      {:else}
+        <button type="button" aria-label="Clear search" on:click={clearSearch}>×</button>
+      {/if}
+    </div>
+    <AddItemMenu open={addMenuOpen} onToggle={onToggleAddMenu} onAdd={onAddItem} {onImport} />
+  {/if}
 </header>
 
 {#if !allItems.length}
   <section class="empty-workspace state-panel">
-    <img class="empty-brand size-md" src="/favicon.svg" alt="" width="512" height="512" />
+    <img class="empty-brand size-md" src="/keyhole.svg" alt="" width="512" height="512" />
     <h2>Bring in your logins</h2>
     <p>Import an export from another password manager. Sesame reads it on this device.</p>
     <button class="primary-button" on:click={onImport}>Choose export file</button>
     <button class="text-button empty-add" on:click={() => onOpenNewLogin()}>Add a login instead</button>
   </section>
 {:else}
-  <PendingChangesNotice changes={pendingChanges.filter((change) => !($vault.loginCard && $selection.activeItemKind === 'login' && change.itemId === $vault.loginCard.id))} working={pendingWorking} onKeep={onKeepPending} onGoBack={onGoBackPending} onDiscard={onDiscardPending} onCopy={onCopyPending} onEdit={onEditPending} onOpenHistory={onOpenHistoryPending} />
+  <PendingChangesNotice changes={pendingChanges.filter((change) => overview || $selection.activeItemKind !== 'login' || change.itemId !== $vault.loginCard?.id)} working={pendingWorking} onKeep={onKeepPending} onGoBack={onGoBackPending} onDiscard={onDiscardPending} onCopy={onCopyPending} onEdit={onEditPending} onOpenHistory={onOpenHistoryPending} />
   <div class="vault-layout pane-{pane}" style={layoutStyle}>
     <section class="entry-list-panel" aria-label="Saved items">
       <div class="panel-heading">
         <div>
           <h2><bdi>{vaultText(listHeading)}</bdi></h2>
-          <p>{visibleItems.length} {visibleItems.length === 1 ? 'item' : 'items'}</p>
-        </div>
-        <div class="panel-heading-actions">
-          <button type="button" class="select-logins-button" class:active={multiSelect} on:click={() => multiSelect ? onCancelMultiSelect() : onStartMultiSelect()}>{multiSelect ? 'Done' : 'Select'}</button>
-          <AddItemMenu open={addMenuOpen} onToggle={onToggleAddMenu} onAdd={onAddItem} {onImport} />
+          <p role="status">
+            {#if searching}Searching…{:else if incomplete}Partial results{:else}{visibleItems.length} {visibleItems.length === 1 ? 'item' : 'items'}{/if}
+          </p>
         </div>
       </div>
 
-      <label class="search-box"><Icon name="search" size={15} /><input bind:this={searchInput} value={$selection.searchQuery} on:input={(event) => onSearch(event.currentTarget.value)} placeholder="Search every item…" aria-label="Search every saved item" aria-keyshortcuts="Control+K Meta+K /" />{#if !$selection.searchQuery}<kbd aria-hidden="true">/</kbd>{:else}<button type="button" aria-label="Clear search" on:click={onClearSearch}>×</button>{/if}</label>
-
       <div class="vault-list-tools">
+        {#if overview && wideLayout}
+          <div use:slidingSelection class="vault-segments collections" role="group" aria-label="Collections">
+            <button type="button" aria-pressed={$selection.collectionFilter === null} on:click={() => onShowCollection(null)}>All items</button>
+            <button type="button" aria-pressed={$selection.collectionFilter === FAVOURITES_FILTER} on:click={() => onShowCollection(FAVOURITES_FILTER)}>Favourites</button>
+            {#each folders.slice(0, 2) as folder (folder.id)}
+              <button type="button" aria-pressed={$selection.collectionFilter === folder.id} on:click={() => onShowCollection(folder.id)}><bdi>{vaultText(folder.name)}</bdi></button>
+            {/each}
+          </div>
+        {/if}
         <ItemFilterMenu
           open={filterMenuOpen}
           items={allItems}
@@ -455,110 +482,102 @@
           {onShowCollection}
           {onOrganizeFolders}
         />
-        <div class="sort-control" bind:this={sortContainer}>
-          <span id="sort-control-label" class="sr-only">Sort items</span>
-          <button
-            bind:this={sortButton}
-            type="button"
-            class="sort-select-trigger"
-            aria-haspopup="listbox"
-            aria-labelledby="sort-control-label"
-            aria-controls="sort-control-options"
-            aria-expanded={sortMenuOpen}
-            disabled={$selection.collectionFilter === RECENT_FILTER}
-            on:click={() => (sortMenuOpen = !sortMenuOpen)}
-            on:keydown={handleSortTriggerKeydown}
-          >
-            <span>{sortModeLabels[$selection.sortMode]}</span>
-            <svg viewBox="0 0 12 12" aria-hidden="true"><path d="m3 4.5 3 3 3-3" /></svg>
-          </button>
-          {#if sortMenuOpen}
-            <div use:holdsApprovals id="sort-control-options" class="sort-menu" role="listbox" aria-labelledby="sort-control-label">
-              {#each SORT_MODES as mode (mode)}
-                <button type="button" class:selected={mode === $selection.sortMode} role="option" aria-selected={mode === $selection.sortMode} tabindex="-1" on:click={() => chooseSortMode(mode)} on:keydown={handleSortOptionKeydown}>{sortModeLabels[mode]}</button>
-              {/each}
-            </div>
-          {/if}
-        </div>
+        <SelectMenu
+          label="Sort items"
+          describeValue
+          options={sortOptions}
+          value={recentCollection ? 'recent' : $selection.sortMode}
+          disabled={recentCollection}
+          onChange={onSetSortMode}
+        />
+        <button type="button" bind:this={selectTrigger} class="select-logins-button" class:active={multiSelect} aria-pressed={multiSelect} on:click={() => multiSelect ? onCancelMultiSelect() : onStartMultiSelect()}>{multiSelect ? 'Done' : 'Select'}</button>
+        {#if overview && wideLayout}
+          <div use:slidingSelection class="vault-segments" role="group" aria-label="Item layout">
+            <button type="button" aria-label="Grid view" title="Grid view" aria-pressed={gridPreferred} on:click={() => (gridPreferred = true)}><Icon name="grid" /></button>
+            <button type="button" aria-label="List view" title="List view" aria-pressed={!gridPreferred} on:click={() => (gridPreferred = false)}><Icon name="list" /></button>
+          </div>
+        {/if}
       </div>
 
-      {#if activeIssue || $selection.categoryFilter || $selection.collectionFilter !== null}
-        <div class="active-filters">
-          {#if activeIssue}<button type="button" class="active-filter" on:click={onClearSecurityFilter}>{issueFilterLabel(activeIssue)} <span aria-hidden="true">×</span></button>{/if}
-          {#if $selection.categoryFilter}<button type="button" class="active-filter" on:click={() => onSetCategory(null)}>{itemKindMeta($selection.categoryFilter).plural} <span aria-hidden="true">×</span></button>{/if}
-          {#if $selection.collectionFilter !== null}<button type="button" class="active-filter" on:click={() => onShowCollection(null)}><bdi>{vaultText(collectionHeading)}</bdi> <span aria-hidden="true">×</span></button>{/if}
+      {#if filtered}
+        <div class="active-filters" role="group" aria-label="Active filters">
+          {#if activeIssue}<button type="button" class="active-filter" aria-label={`Remove ${issueFilterLabel(activeIssue)} filter`} on:click={onClearSecurityFilter}>{issueFilterLabel(activeIssue)} <span aria-hidden="true">×</span></button>{/if}
+          {#if $selection.categoryFilter}<button type="button" class="active-filter" aria-label={`Remove ${itemKindMeta($selection.categoryFilter).plural} filter`} on:click={() => onSetCategory(null)}>{itemKindMeta($selection.categoryFilter).plural} <span aria-hidden="true">×</span></button>{/if}
+          {#if $selection.collectionFilter !== null}<button type="button" class="active-filter" aria-label={`Remove ${vaultText(collectionHeading)} filter`} on:click={() => onShowCollection(null)}><bdi>{vaultText(collectionHeading)}</bdi> <span aria-hidden="true">×</span></button>{/if}
+          {#if filterCount > 1}<button type="button" class="clear-filters" on:click={clearFilters}>Clear filters</button>{/if}
         </div>
       {/if}
 
       {#if multiSelect}
-        <div class="bulk-toolbar" role="region" aria-label="Bulk item actions" transition:fly={{ y: 16, duration: 200, easing: cubicOut }}>
-          <label class="bulk-select-all"><input type="checkbox" checked={allVisibleSelected} aria-label="Select all visible items" on:change={() => onSelectVisible(allVisibleSelected ? [] : visibleItems.map((item) => item.id))} /><span>{selectedIds.length} selected</span></label>
-          <div class="bulk-toolbar-actions">
-            <div class="bulk-tag-control">
-              <input
-                type="text"
-                value={bulkTag}
-                maxlength="50"
-                placeholder="Add tag…"
-                aria-label="Tag to add to the selected items"
-                on:input={(event) => onSetBulkTag(event.currentTarget.value)}
-                on:keydown={(event) => { if (event.key === 'Enter' && selectedIds.length && bulkTag.trim()) { event.preventDefault(); onBulkTag() } }}
-              />
-              <button type="button" class="secondary-button" disabled={!selectedIds.length || !bulkTag.trim()} on:click={onBulkTag}>Tag</button>
-            </div>
-            <button type="button" class="secondary-button" disabled={!selectedIds.length} on:click={onBulkFavourite}>{allSelectedFavourite ? 'Unfavourite' : 'Favourite'}</button>
-            <button type="button" class="editor-delete" disabled={!allSelectedLogins} title={allSelectedLogins ? 'Delete the selected logins' : 'Deleting in bulk covers logins only'} on:click={onBulkDelete}>Delete</button>
-          </div>
-          <div class="bulk-destination">
-            <div class="sort-control" bind:this={folderContainer}>
-              <button
-                bind:this={folderButton}
-                type="button"
-                class="sort-select-trigger"
-                aria-haspopup="listbox"
-                aria-expanded={folderMenuOpen}
-                aria-label="Destination collection"
-                on:click={() => (folderMenuOpen = !folderMenuOpen)}
-                on:keydown={handleFolderTriggerKeydown}
-              >
-                <span><bdi>{vaultText(bulkFolderLabel)}</bdi></span>
-                <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" /></svg>
+        <div class="bulk-toolbar" bind:this={bulkBar} role="region" aria-label="Bulk item actions">
+          {#if bulkMode === 'actions'}
+            <label class="bulk-select-all" title="Select all visible items">
+              <input bind:this={selectAll} type="checkbox" checked={allVisibleSelected} disabled={!visibleItems.length} aria-label="Select all visible items" on:change={() => onSelectVisible(allVisibleSelected ? [] : visibleItems.map((item) => item.id))} />
+              <span role="status">{#if selectedIds.length}{selectedIds.length}<span class="bulk-count-suffix">&nbsp;selected</span>{:else}All{/if}</span>
+            </label>
+            <div class="bulk-toolbar-actions">
+              <button type="button" class="bulk-action" data-action="move" aria-label="Move" title="Move" disabled={!selectedIds.length} on:click={() => showBulkEditor('move')}>
+                <Icon name="folder" /><span>Move</span>
               </button>
-              {#if folderMenuOpen}
-                <div use:holdsApprovals class="sort-menu" role="listbox" aria-label="Destination collection">
-                  <button type="button" class:selected={!bulkFolderId} role="option" aria-selected={!bulkFolderId} tabindex="-1" on:click={() => chooseBulkFolder('')} on:keydown={handleFolderOptionKeydown}>Unfiled</button>
-                  {#each folders as folder (folder.id)}
-                    <button type="button" class:selected={bulkFolderId === folder.id} role="option" aria-selected={bulkFolderId === folder.id} tabindex="-1" on:click={() => chooseBulkFolder(folder.id)} on:keydown={handleFolderOptionKeydown}><bdi>{vaultText(folder.name)}</bdi></button>
-                  {/each}
-                </div>
-              {/if}
+              <button type="button" class="bulk-action" data-action="tag" aria-label="Tag" title="Tag" disabled={!selectedIds.length} on:click={() => showBulkEditor('tag')}>
+                <Icon name="tag" /><span>Tag</span>
+              </button>
+              <button type="button" class="bulk-action" aria-label={allSelectedFavourite ? 'Unfavourite' : 'Favourite'} title={allSelectedFavourite ? 'Unfavourite' : 'Favourite'} disabled={!selectedIds.length} on:click={onBulkFavourite}>
+                <Icon name={allSelectedFavourite ? 'star-filled' : 'star'} /><span>{allSelectedFavourite ? 'Unfavourite' : 'Favourite'}</span>
+              </button>
+              <button type="button" class="bulk-action danger" aria-label="Delete" disabled={!allSelectedLogins} title={allSelectedLogins ? 'Delete the selected logins' : 'Deleting in bulk covers logins only'} on:click={onBulkDelete}>
+                <Icon name="trash" /><span>Delete</span>
+              </button>
             </div>
-            <button type="button" class="secondary-button bulk-move-button" disabled={!selectedIds.length} on:click={onBulkMove}>Move</button>
-          </div>
+          {:else}
+            <button type="button" class="bulk-back" aria-label="Back to selection" title="Back to selection" on:click={backToActions}>
+              <Icon name="chevron-left" />
+            </button>
+            <span class="bulk-edit-count">{selectedIds.length} selected</span>
+            {#if bulkMode === 'move'}
+              <SelectMenu label="Destination collection" describeValue options={folderOptions} value={bulkFolderId} onChange={onSetBulkFolderId} />
+              <button type="button" class="bulk-submit bulk-move-button" aria-label="Confirm move" disabled={!selectedIds.length} on:click={onBulkMove}>Move</button>
+            {:else}
+              <form class="bulk-tag-form" on:submit|preventDefault={submitTag}>
+                <input class="bulk-tag-input" type="text" value={bulkTag} maxlength="50" placeholder="Tag name" aria-label="Tag to add to the selected items" on:input={(event) => onSetBulkTag(event.currentTarget.value)} />
+                <button type="submit" class="bulk-submit" disabled={!selectedIds.length || !bulkTag.trim()}>Add tag</button>
+              </form>
+            {/if}
+          {/if}
         </div>
       {/if}
 
       {#if visibleItems.length}
-        <div class="entry-list" class:selecting={multiSelect} bind:this={entryList} role="list" aria-label={multiSelect ? 'Select items' : 'Saved items'}>
+        <div class="entry-list" class:grid class:selecting={multiSelect} bind:this={entryList} role="list" aria-label={multiSelect ? 'Select items' : 'Saved items'}>
           {#each visibleItems as item (item.id)}
-            <div class="entry-row" class:selected={$selection.activeItemId === item.id && !multiSelect} class:multi-selected={selectedSet.has(item.id)} role="listitem" on:contextmenu|preventDefault={(event) => !multiSelect && onOpenContextMenu({ x: event.clientX, y: event.clientY }, item.id)}>
-              <input class="entry-select-box" type="checkbox" checked={selectedSet.has(item.id)} disabled={!multiSelect} aria-label={`Select ${vaultText(item.title)}`} on:change={(event) => onToggleMultiSelect(item.id, event.currentTarget.checked)} />
-              <button type="button" class="entry-row-main" aria-current={!multiSelect && $selection.activeItemId === item.id ? 'true' : undefined} aria-pressed={multiSelect ? selectedSet.has(item.id) : undefined} on:click={() => activateRow(item)} on:keydown={(event) => handleRowKeydown(event, item)}>
-                <span class="entry-avatar">
-                  {#if item.kind === 'login'}<WebsiteIcon site={item.subtitle} initials={item.initials} enabled={siteIconsEnabled} />{:else}<Icon name={itemKindIcon(item.kind)} size={15} />{/if}
-                </span>
-                <span class="entry-title"><strong><bdi>{vaultText(item.title)}</bdi></strong><small><span class="entry-subtitle"><bdi>{vaultText(item.subtitle) || itemKindLabel(item.kind)}</bdi></span>{#if item.folder}<span class="entry-folder"><bdi>{vaultText(item.folder)}</bdi></span>{/if}</small></span>
-                {#if item.securityLevel === 'needs-work'}<span class="entry-warning" role="img" aria-label="Needs attention"><span class="entry-warning-label" aria-hidden="true">Needs attention</span></span>{/if}
-              </button>
-              <button type="button" class="entry-favourite" class:active={item.favourite} aria-label={item.favourite ? `Remove ${vaultText(item.title)} from favourites` : `Add ${vaultText(item.title)} to favourites`} title={item.favourite ? "Remove from favourites" : "Add to favourites"} aria-pressed={item.favourite} on:click={() => onToggleFavourite(item.id, !item.favourite)}><Icon name={item.favourite ? 'star-filled' : 'star'} size={16} /></button>
-            </div>
+            <VaultRow
+              {item}
+              revision={$vault.status.unlocked ? $vault.snapshot?.revision : undefined}
+              current={$selection.activeItemId === item.id}
+              checked={selectedSet.has(item.id)}
+              {multiSelect}
+              {siteIconsEnabled}
+              onActivate={activateRow}
+              onKeydown={handleRowKeydown}
+              onOpenContextMenu={openRowActions}
+              {onToggleMultiSelect}
+              {onToggleFavourite}
+            />
           {/each}
         </div>
-      {:else}
-        <div class="empty-vault state-panel"><Icon name="search" size={24} /><h3>No matching items</h3><p>Try another search, category, or collection.</p><button class="secondary-button" on:click={clearEmptyStateFilters}>Show everything</button></div>
+      {:else if !searching}
+        <div class="empty-vault state-panel">
+          <Icon name="search" size={24} />
+          <h3>{incomplete ? 'Search was incomplete' : 'No matching items'}</h3>
+          {#if incomplete}<button type="button" class="text-button" on:click={() => onSearch($selection.searchQuery)}>Try again</button>{/if}
+          <button type="button" class="secondary-button" on:click={clearFilters}>
+            {#if !filtered}Clear query{:else if $selection.searchQuery.trim()}Search all items{:else}Show all items{/if}
+          </button>
+        </div>
       {/if}
     </section>
 
+    {#if !overview}
     <PanelResizer
       label="Resize the item list"
       value={panelWidths.list}
@@ -569,8 +588,8 @@
       onCommit={commitPanelWidths}
     />
 
-    <section class="login-card-area">
-      <button type="button" class="vault-back-button" on:click={() => (pane = 'list')}><Icon name="chevron-left" size={15} /> Back to items</button>
+    <section class="login-card-area" use:cancelOnExit>
+      <button type="button" class="vault-back-button" bind:this={backButton} on:click={returnToList}><Icon name="chevron-left" size={15} /> Back to items</button>
       {#if recentItems.length}
         <nav class="recent-strip" aria-label="Recently viewed items">
           <span class="recent-strip-label">Recent</span>
@@ -602,7 +621,7 @@
           />
           {#if $selection.activeItemId}<ItemReleaseSection itemId={$selection.activeItemId} itemKind={$selection.activeItemKind} onShowAll={onShowItemActivity} />{/if}
         {:else}
-          <div class="select-entry state-panel" aria-busy={itemLoading}><img class="empty-brand size-lg" src="/favicon.svg" alt="" width="512" height="512" /><h2>{itemLoading ? 'Opening…' : 'Select an item'}</h2><p>Its details will appear here.</p></div>
+          <div class="select-entry state-panel" aria-busy={itemLoading}><img class="empty-brand size-lg" src="/keyhole.svg" alt="" width="512" height="512" /><h2>{itemLoading ? 'Opening…' : 'Select an item'}</h2><p>Its details will appear here.</p></div>
         {/if}
       {:else if $vault.loginCard}
         {@const loginCard = $vault.loginCard}
@@ -712,10 +731,10 @@
         />
         <ItemReleaseSection itemId={loginCard.id} itemKind="login" onShowAll={onShowItemActivity} />
       {:else}
-        <div class="select-entry state-panel"><img class="empty-brand size-lg" src="/favicon.svg" alt="" width="512" height="512" /><h2>Select an item</h2><p>Its details will appear here.</p></div>
+        <div class="select-entry state-panel"><img class="empty-brand size-lg" src="/keyhole.svg" alt="" width="512" height="512" /><h2>Select an item</h2><p>Its details will appear here.</p></div>
       {/if}
     </section>
-
+    {/if}
   </div>
 {/if}
 

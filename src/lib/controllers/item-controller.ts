@@ -29,6 +29,8 @@ import type { LoginController } from './login-controller'
 import type { PresenceController } from './presence-controller'
 import { isolatedVaultText } from '../vault-text'
 
+export type SearchStatus = 'idle' | 'searching' | 'partial'
+
 export const SEARCH_DEBOUNCE_MS = 120
 export const SECRET_REVEAL_TIMEOUT_MS = 30_000
 
@@ -94,6 +96,7 @@ export function createItemController({ stores, feedback, login, presence, editor
     filterMenuOpen: false,
     /** Ranked ids from Rust only; which fields matched a search is never held here. */
     searchMatchIds: [] as string[],
+    searchStatus: 'idle' as SearchStatus,
   })
   const hideTimers = new Map<string, ReturnType<typeof setTimeout>>()
   let detailRequestToken = 0
@@ -111,10 +114,10 @@ export function createItemController({ stores, feedback, login, presence, editor
     try {
       const ids = await searchItems(query)
       if (requestToken !== searchRequestToken) return
-      state.patch({ searchMatchIds: ids })
+      state.patch({ searchMatchIds: ids, searchStatus: 'idle' })
     } catch {
       // A failed search narrows the results rather than emptying them.
-      if (requestToken === searchRequestToken) state.patch({ searchMatchIds: [] })
+      if (requestToken === searchRequestToken) state.patch({ searchMatchIds: [], searchStatus: 'partial' })
     }
   }
 
@@ -399,10 +402,13 @@ export function createItemController({ stores, feedback, login, presence, editor
       searchRequestToken += 1
       const requestToken = searchRequestToken
       cancelDebouncedSearch()
-      if (!query.trim()) {
-        state.patch({ searchMatchIds: [] })
-        return
-      }
+      const searching = Boolean(query.trim())
+      const { searchMatchIds } = state.value()
+      state.patch({
+        searchMatchIds: searchMatchIds.length ? [] : searchMatchIds,
+        searchStatus: searching ? 'searching' : 'idle',
+      })
+      if (!searching) return
       searchDebounceTimer = setTimeout(() => {
         searchDebounceTimer = null
         void runDebouncedSearch(query, requestToken)
@@ -412,7 +418,7 @@ export function createItemController({ stores, feedback, login, presence, editor
       searchRequestToken += 1
       cancelDebouncedSearch()
       selection.patch({ searchQuery: '' })
-      state.patch({ searchMatchIds: [] })
+      state.patch({ searchMatchIds: [], searchStatus: 'idle' })
     },
     clearSelection() {
       clearDetail()
@@ -424,7 +430,7 @@ export function createItemController({ stores, feedback, login, presence, editor
       searchRequestToken += 1
       cancelDebouncedSearch()
       hideAllFields()
-      state.set({ detail: null, revealed: {}, loading: false, addMenuOpen: false, filterMenuOpen: false, searchMatchIds: [] })
+      state.set({ detail: null, revealed: {}, loading: false, addMenuOpen: false, filterMenuOpen: false, searchMatchIds: [], searchStatus: 'idle' })
       selection.patch({ activeItemId: null, activeItemKind: null, recentItemIds: [] })
     },
   }

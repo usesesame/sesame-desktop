@@ -185,6 +185,19 @@ describe('search rank order', () => {
     expect(visibleIds(controller)).toEqual(['b', 'c'])
   })
 
+  it('removes the previous account before waiting for a new native search', async () => {
+    const { controller, stores } = harness()
+    stores.vault.patch({ snapshot: snapshotOfThree() })
+    vi.mocked(searchItems).mockResolvedValueOnce(['b'])
+    controller.runSearch('studio')
+    expect(controller.state.value().searchStatus).toBe('searching')
+    await settleDebounce()
+    expect(controller.state.value().searchStatus).toBe('idle')
+    expect(visibleIds(controller)).toEqual(['b'])
+    controller.runSearch('alpha')
+    expect(visibleIds(controller)).toEqual(['a'])
+  })
+
   it('drops a stale response that resolves after a newer search', async () => {
     const { controller, stores } = harness()
     stores.vault.patch({ snapshot: snapshotOfThree() })
@@ -244,6 +257,7 @@ describe('search debounce', () => {
     controller.clearSearch()
     await settleDebounce()
 
+    expect(controller.state.value().searchStatus).toBe('idle')
     expect(searchItems).not.toHaveBeenCalled()
     expect(controller.state.value().searchMatchIds).toEqual([])
     expect(visibleIds(controller)).toEqual(['a'])
@@ -276,6 +290,9 @@ describe('search debounce', () => {
     await settleDebounce()
 
     expect(visibleIds(controller)).toEqual(['b', 'c'])
+    expect(controller.state.value().searchStatus).toBe('partial')
+    controller.clearSecrets()
+    expect(controller.state.value().searchStatus).toBe('idle')
   })
 
   const FICTIONAL_VAULT_RECORDS = 5_000

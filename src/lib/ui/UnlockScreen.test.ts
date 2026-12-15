@@ -104,3 +104,32 @@ test('names a newer Sesame under the form only when there is one', async () => {
   await rendered.rerender({ updateLine: 'Sesame 0.7.1 is available. Update after you unlock.', status: { ...status, exists: false } })
   expect(screen.queryByText(/is available/)).toBeNull()
 })
+
+test('the opening scene leaves focus on the PIN and stays put while switching methods', async () => {
+  const { field, rendered } = renderPinUnlock()
+  await vi.waitFor(() => expect(document.activeElement).toBe(field))
+  const scene = rendered.container.querySelector('main svg[aria-hidden="true"].opening-scene')
+  expect(scene?.querySelector('.keyhole')).toBeTruthy()
+  expect(scene?.querySelector('.branch, use[href="#leaf"], use[href="#sprig"]')).toBeNull()
+  await fireEvent.click(screen.getByRole('button', { name: 'Use master password or recovery kit' }))
+  const password = screen.getByLabelText('Master password or recovery kit')
+  expect(document.activeElement).toBe(password)
+  expect(field.isConnected).toBe(false)
+  expect(scene?.isConnected).toBe(true)
+  await fireEvent.click(screen.getByRole('button', { name: 'Use PIN instead' }))
+  expect(password.isConnected).toBe(false)
+  expect(document.activeElement).toBe(rendered.container.querySelector('.pin-entry'))
+  expect(scene?.isConnected).toBe(true)
+})
+
+test('a failed attempt does not replay the opening when the user types again', async () => {
+  const { container } = render(UnlockScreen, {
+    props: { status, errorMessage: 'Try again.', onUnlockWithPin: vi.fn(), onUnlockWithHello: vi.fn(), onSubmitMasterPassword: vi.fn() },
+  } as never)
+  const scene = container.querySelector('.opening-scene')
+  expect(scene).toBeTruthy()
+  expect(scene?.classList.contains('arriving')).toBe(false)
+  await fireEvent.input(container.querySelector('.pin-entry')!, { target: { value: '1' } })
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(scene?.classList.contains('arriving')).toBe(false)
+})

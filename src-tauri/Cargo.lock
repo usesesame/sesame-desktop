@@ -3623,7 +3623,7 @@ dependencies = [
 
 [[package]]
 name = "sesame"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "arboard",
  "base64 0.23.1",

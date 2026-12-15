@@ -106,6 +106,7 @@ export function createLoginController({ stores, feedback, modal, presence, refre
   })
   let selectionRequestToken = 0
   let revealGeneration = 0
+  let autoTypeGeneration = 0
   let autoTypeTimer: ReturnType<typeof setTimeout> | null = null
   let passwordHideTimer: ReturnType<typeof setTimeout> | null = null
   const fieldHideTimers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -158,9 +159,18 @@ export function createLoginController({ stores, feedback, modal, presence, refre
   }
 
   function stopAutoTypeCountdown() {
+    autoTypeGeneration += 1
     if (autoTypeTimer) clearTimeout(autoTypeTimer)
     autoTypeTimer = null
   }
+  function cancelAutoType() {
+    stopAutoTypeCountdown()
+    state.patch({ autoTypeEntryId: '', autoTypeCountdown: 0 })
+    if (state.value().passwordPresenceIntent === 'autotype') {
+      state.patch({ passwordPresenceRequired: false, passwordPresenceFor: '', passwordPresenceSecret: '', passwordPresenceError: '', passwordPresenceIntent: 'reveal' })
+    }
+  }
+
   const folderOptions = derived(vault, ($vault) => [...($vault.snapshot?.folders ?? [])].sort((left, right) => left.name.localeCompare(right.name)))
   const contextEntry = derived([state, vault], ([$state, $vault]) => $state.entryMenu
     ? $vault.snapshot?.entries.find((entry) => entry.id === $state.entryMenu?.id) ?? null
@@ -283,15 +293,17 @@ export function createLoginController({ stores, feedback, modal, presence, refre
     const requestToken = selectionRequestToken
     totp.stop()
     hideAllFields()
+    if (vault.value().loginCard?.id !== id) {
+      vault.patch({ loginCard: null })
+      clearPasswordHideTimer()
+      state.patch({ passwordVisible: false, revealedPassword: '' })
+    }
     selection.patch({ activeItemId: id, activeItemKind: 'login' })
     feedback.clearError()
     if (state.value().breachCheckEntryId !== id) {
       state.patch({ breachCheckEntryId: id, breachCheckOpen: false, breachCheckWorking: false, breachCheckResult: null, breachCheckError: '' })
     }
-    if (state.value().autoTypeEntryId !== id) {
-      stopAutoTypeCountdown()
-      state.patch({ autoTypeEntryId: '', autoTypeCountdown: 0 })
-    }
+    if (state.value().autoTypeEntryId !== id) cancelAutoType()
     try {
       const card = await getLoginCard(id)
       if (requestToken !== selectionRequestToken || selection.value().activeItemId !== id || !vault.value().status.unlocked) return
@@ -580,14 +592,17 @@ export function createLoginController({ stores, feedback, modal, presence, refre
     async confirmPasswordPresence() {
       const { passwordPresenceSecret: secret, passwordPresenceFor: id, passwordPresenceIntent: intent } = state.value()
       if (!secret || !id) return
+      const generation = autoTypeGeneration
       state.patch({ passwordPresenceSecret: '' })
       try {
         await grantPresence(secret)
       } catch (error) {
+        if (intent === 'autotype' && generation !== autoTypeGeneration) return
         state.patch({ passwordPresenceError: messageFor(error) })
         return
       }
       if (intent === 'autotype') {
+        if (generation !== autoTypeGeneration) return
         state.patch({ passwordPresenceRequired: false, passwordPresenceFor: '', passwordPresenceError: '' })
         beginAutoTypeCountdown(id)
         return
@@ -603,6 +618,7 @@ export function createLoginController({ stores, feedback, modal, presence, refre
       }
     },
     cancelPasswordPresence() {
+      if (state.value().passwordPresenceIntent === 'autotype') return cancelAutoType()
       state.patch({ passwordPresenceRequired: false, passwordPresenceFor: '', passwordPresenceSecret: '', passwordPresenceError: '' })
     },
     toggleBreachCheck() {
@@ -631,9 +647,11 @@ export function createLoginController({ stores, feedback, modal, presence, refre
     async startAutoType() {
       const card = vault.value().loginCard
       if (!card || state.value().autoTypeCountdown > 0) return
+      const generation = ++autoTypeGeneration
       try {
         await checkReleasePresence()
       } catch (error) {
+        if (generation !== autoTypeGeneration) return
         if (error instanceof Error && error.message === PRESENCE_REQUIRED) {
           state.patch({ passwordPresenceRequired: true, passwordPresenceFor: card.id, passwordPresenceIntent: 'autotype', passwordPresenceSecret: '', passwordPresenceError: '' })
         } else {
@@ -641,12 +659,9 @@ export function createLoginController({ stores, feedback, modal, presence, refre
         }
         return
       }
-      beginAutoTypeCountdown(card.id)
+      if (generation === autoTypeGeneration) beginAutoTypeCountdown(card.id)
     },
-    cancelAutoType() {
-      stopAutoTypeCountdown()
-      state.patch({ autoTypeEntryId: '', autoTypeCountdown: 0 })
-    },
+    cancelAutoType,
     async deleteCurrent() {
       const card = vault.value().loginCard
       if (!card) return
@@ -834,6 +849,7 @@ export function createLoginController({ stores, feedback, modal, presence, refre
       }
     },
     clearSelection() {
+      cancelAutoType()
       selectionRequestToken += 1
       totp.stop()
       vault.patch({ loginCard: null })

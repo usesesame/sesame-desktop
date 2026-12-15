@@ -336,3 +336,9 @@ test('a login on a site that offers 2FA opens from the finding', async () => {
   expect(props.onOpenLogin).toHaveBeenCalledWith('login-a')
   expect(screen.getByText('and 2 more')).toBeTruthy()
 })
+
+test('Security keeps its page title and a separate heading for findings', () => {
+  renderCheckup()
+  expect(screen.getByRole('heading', { name: 'Security' })).toBeTruthy()
+  expect(screen.getByRole('heading', { name: 'Review your vault' })).toBeTruthy()
+})

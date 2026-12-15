@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { placeMenu } from '../place-menu'
   import { holdsApprovals } from '../controllers/approval-gate'
   import { tick } from 'svelte'
   import Icon from '../Icon.svelte'
@@ -24,13 +25,7 @@
     await tick()
     menuItemsIn(container).at(index)?.focus()
   }
-
-  function handleOutside(event: MouseEvent) {
-    if (open && container && !container.contains(event.target as Node)) close(false)
-  }
 </script>
-
-<svelte:window on:mousedown={handleOutside} />
 
 <div class="add-item-menu" bind:this={container}>
   <button
@@ -39,14 +34,14 @@
     class="add-login-button"
     aria-haspopup="menu"
     aria-expanded={open}
-    aria-controls="add-item-options"
-    on:click={() => onToggle()}
-    on:keydown={(event) => handleMenuTriggerKeydown(event, (index) => void openWithFocus(index))}
+    aria-controls={open ? 'add-item-options' : undefined}
+    on:click={() => open ? close(false) : openWithFocus(0)}
+    on:keydown={(event) => handleMenuTriggerKeydown(event, openWithFocus)}
   >
-    <Icon name="plus" size={15} strokeWidth={2.2} /><span>Add</span>
+    <Icon name="plus" size={15} strokeWidth={2.2} /><span>Add<span class="add-item-suffix">&nbsp;item</span></span>
   </button>
   {#if open}
-    <div use:holdsApprovals id="add-item-options" class="add-item-options" role="menu" aria-label="Add an item">
+    <div use:holdsApprovals use:placeMenu={() => close(false)} id="add-item-options" class="choice-menu add-item-options" role="menu" aria-label="Add an item">
       {#each ITEM_KINDS as kind (kind.id)}
         <button type="button" role="menuitem" tabindex="-1" on:click={() => onAdd(kind.id)} on:keydown={(event) => handleMenuItemKeydown(event, container, close)}>
           <Icon name={kind.icon} size={15} />{kind.addLabel}

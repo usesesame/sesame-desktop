@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { APP_STORES, createAppStores } from '../stores/app-stores'
-import type { LoginCard } from '../types'
+import type { LoginCard, VaultSnapshot } from '../types'
 import WorkspaceShell from './WorkspaceShell.svelte'
 
 afterEach(() => {
@@ -35,6 +35,7 @@ function renderShell(overrides: Record<string, unknown> = {}, stores = createApp
     onFocusResults: vi.fn(),
     onCopyTotp: vi.fn(),
     onOpenSelectedSite: vi.fn(),
+    canUseItemShortcut: () => true,
     onCopyPassword: vi.fn(),
     onCopyUsername: vi.fn(),
     onCopySelectedItem: vi.fn(),
@@ -154,4 +155,56 @@ test('Ctrl C on a selected login still copies the login password', async () => {
   await fireEvent.keyDown(document.body, { key: 'c', ctrlKey: true })
   expect(props.onCopyPassword).toHaveBeenCalledOnce()
   expect(props.onCopySelectedItem).not.toHaveBeenCalled()
+})
+
+test('the Security destination reports the actual finding count and keeps its action', async () => {
+  const stores = createAppStores()
+  stores.vault.patch({ snapshot: { security: { needsAttention: 2 } } as VaultSnapshot })
+  const { rendered, props } = renderShell({ navigation: [{ items: [{ id: 'security', label: 'Security', icon: 'shield-alert' }] }] }, stores)
+  await fireEvent.click(rendered.getByRole('button', { name: 'Security, 2 findings' }))
+  expect(props.onNavigate).toHaveBeenCalledWith('security')
+  stores.vault.patch({ snapshot: null })
+  expect(await rendered.findByRole('button', { name: 'Security' })).toBeTruthy()
+})
+
+test('rapid navigation updates the current button immediately and reuses one decorative highlight', async () => {
+  const stores = createAppStores()
+  const items = [
+    { id: 'vault', label: 'Vault', icon: 'vault' },
+    { id: 'tools', label: 'Tools', icon: 'key' },
+    { id: 'settings', label: 'Settings', icon: 'settings' },
+  ] as const
+  const { rendered } = renderShell({
+    navigation: [{ items }],
+    onNavigate: (activeView: typeof items[number]['id']) => stores.selection.patch({ activeView }),
+  }, stores)
+  const nav = rendered.getByRole('navigation', { name: 'Primary navigation' })
+  const marker = nav.querySelector('.segment-marker')
+  expect(marker?.getAttribute('aria-hidden')).toBe('true')
+  for (const name of ['Settings', 'Vault', 'Tools']) {
+    const button = rendered.getByRole('button', { name })
+    await fireEvent.click(button)
+    expect(nav.querySelectorAll('[aria-current="page"]')).toHaveLength(1)
+    expect(nav.querySelector('[aria-current="page"]')).toBe(button)
+    expect(button.classList.contains('active')).toBe(true)
+    expect(nav.querySelectorAll('.segment-marker')).toHaveLength(1)
+    expect(nav.querySelector('.segment-marker')).toBe(marker)
+  }
+})
+
+test('all non-vault destinations use the shared workspace, including duplicate review', async () => {
+  const { rendered, stores } = renderShell()
+  const workspace = rendered.container.querySelector('.workspace')!
+  for (const activeView of ['authenticator', 'security', 'tools', 'backups', 'activity', 'history', 'trash', 'settings'] as const) {
+    stores.selection.patch({ activeView })
+    await Promise.resolve()
+    expect(workspace.classList.contains('utility-workspace'), activeView).toBe(true)
+    expect(workspace.classList.contains('vault-workspace')).toBe(false)
+  }
+  stores.selection.patch({ activeView: 'security' })
+  await rendered.rerender({ duplicateReviewOpen: true })
+  expect(workspace.matches('.utility-workspace.cleanup-workspace')).toBe(true)
+  stores.selection.patch({ activeView: 'vault' })
+  await Promise.resolve()
+  expect(workspace.matches('.vault-workspace:not(.utility-workspace)')).toBe(true)
 })

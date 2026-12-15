@@ -395,6 +395,31 @@ describe('bulk item actions', () => {
 })
 
 describe('auto-type', () => {
+  it.each(['countdown', 'check', 'grant', 'selection', 'lock'])('leaving the login during %s cannot type later', async (step) => {
+    vi.useFakeTimers()
+    const { controller } = harness()
+    let finish!: () => void
+    const pending = new Promise<void>((resolve) => { finish = resolve })
+    if (step === 'grant') {
+      vaultApi.checkReleasePresence.mockRejectedValueOnce(new Error('presenceRequired'))
+      vaultApi.grantPresence.mockReturnValueOnce(pending)
+      await controller.startAutoType()
+      controller.state.patch({ passwordPresenceSecret: 'fictional master password' })
+    } else {
+      vaultApi.checkReleasePresence.mockReturnValueOnce(step === 'countdown' ? Promise.resolve() : pending)
+    }
+    const running = step === 'grant' ? controller.confirmPasswordPresence() : controller.startAutoType()
+    if (step === 'countdown') await running
+    if (step === 'selection') controller.clearSelection()
+    else if (step === 'lock') controller.clearSecrets()
+    else controller.cancelAutoType()
+    finish()
+    await running
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(vaultApi.autoType).not.toHaveBeenCalled()
+    expect(controller.state.value()).toMatchObject({ autoTypeCountdown: 0, passwordPresenceRequired: false })
+  })
+
   it('asks for the master password before the countdown and types after it', async () => {
     vi.useFakeTimers()
     vaultApi.checkReleasePresence.mockRejectedValueOnce(new Error('presenceRequired'))
@@ -860,3 +885,18 @@ describe('asking for the master password before a save that sets a secret', () =
   })
 })
 
+
+it('removes the previous login and copy target while the next selection loads or fails', async () => {
+  const { controller, stores } = harness()
+  await controller.togglePasswordReveal()
+  let reject!: (reason: Error) => void
+  vaultApi.getLoginCard.mockReturnValueOnce(new Promise((_, fail) => { reject = fail }))
+  const selecting = controller.selectEntry('login-b')
+  expect(stores.vault.value().loginCard).toBeNull()
+  expect(controller.state.value().revealedPassword).toBe('')
+  await controller.copySelectedField('password')
+  expect(vaultApi.copyItemField).not.toHaveBeenCalled()
+  reject(new Error('Unavailable'))
+  await selecting
+  expect(stores.vault.value().loginCard).toBeNull()
+})

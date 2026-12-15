@@ -165,7 +165,11 @@ export async function openJourney({ extensionDirectory, scratch, hostManifest, e
       await settleUntil(() => refresh.isEnabled(), Boolean, 15_000)
       const button = popup.getByRole('button', { name: 'Fill login', exact: true })
       const offered = await settleUntil(() => button.isVisible(), Boolean, 15_000)
-      if (!offered) return { offered: false, feedback: await popup.locator('body').innerText(), values: await fieldValues(fixture), page: fixture, popup }
+      if (!offered) {
+        const headings = await popup.locator('section[role="status"] > h2:visible').allInnerTexts()
+        const statusHeading = headings.length === 1 ? headings[0] : ''
+        return { offered: false, statusHeading, feedback: '', values: await fieldValues(fixture), page: fixture, popup }
+      }
       await button.click()
       const feedback = popup.locator('.fill-feedback')
       const values = await settleUntil(() => fieldValues(fixture), (current) => current.password !== '', waitMs)
@@ -212,7 +216,10 @@ export function judgeRefusedFill(attempt, promptsBefore, approver, origin) {
     return { ok: false, error: `A field was filled on ${origin}.` }
   }
   if (promptCount(approver, origin) > promptsBefore) return { ok: false, error: `The desktop asked for approval for ${origin}.` }
-  if (!/no (saved )?login/i.test(attempt.feedback)) return { ok: false, error: `The popup did not report that no login matched: ${attempt.feedback.slice(0, 200)}` }
+  const hostname = new URL(origin).hostname
+  const noMatch = attempt.feedback === `Sesame has no login it can fill on ${hostname}. In Sesame, check the login's website and its Browser filling setting.`
+    || attempt.feedback === `Check the website and Browser filling setting for ${hostname}.`
+  if (!attempt.offered || !noMatch) return { ok: false, error: `The popup did not report that no login matched: ${attempt.feedback.slice(0, 200)}` }
   return { ok: true, value: { feedback: attempt.feedback.slice(0, 160) } }
 }
 
@@ -221,7 +228,9 @@ export function judgeLockedFill(attempt, promptsBefore, approver, origin, waitin
     return { ok: false, error: `A field was filled on ${origin} while locked.` }
   }
   if (promptCount(approver, origin) > promptsBefore) return { ok: false, error: `The desktop asked for approval for ${origin} while locked.` }
-  if (waitingHostname !== null || attempt.offered || !/unlock sesame or pair this browser/i.test(attempt.feedback)) {
+  const pairingRequired = attempt.statusHeading === 'Unlock Sesame or pair this browser'
+    || attempt.statusHeading === 'Unlock or pair Sesame'
+  if (waitingHostname !== null || attempt.offered || !pairingRequired) {
     return { ok: false, error: 'The locked vault must refuse the pairing challenge before offering a login or starting an unlock wait.' }
   }
   return { ok: true }

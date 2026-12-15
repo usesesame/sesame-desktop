@@ -303,6 +303,8 @@ test('arrow keys, Home and End move between sections and focus the new one', asy
   expect(names).toEqual(['General', 'Security', 'Account', 'Sync', 'Browser', 'Extras', 'Data', 'About Sesame'])
   expect(screen.getAllByRole('tab').map((tab) => tab.textContent?.trim())).toEqual(names)
   expect(screen.getByRole('tablist').getAttribute('aria-orientation')).toBe('vertical')
+  const marker = screen.getByRole('tablist').querySelector('.segment-marker')
+  expect(marker?.getAttribute('aria-hidden')).toBe('true')
   expect(selected()).toEqual(['General'])
 
   await fireEvent.keyDown(screen.getByRole('tab', { name: 'General' }), { key: 'ArrowDown' })
@@ -322,6 +324,7 @@ test('arrow keys, Home and End move between sections and focus the new one', asy
 
   await fireEvent.keyDown(screen.getByRole('tab', { name: 'Account' }), { key: 'End' })
   expect(selected()).toEqual(['About Sesame'])
+  expect(screen.getByRole('tablist').querySelector('.segment-marker')).toBe(marker)
   expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'About Sesame' }))
   expect(screen.getByRole('heading', { name: 'Version' })).toBeTruthy()
 
@@ -427,4 +430,47 @@ test('About Sesame links to the release notes when an update waits, and to the s
   renderSettings({ tab: 'about', updateSummary: summary({ available: false, reached: true, supported: true, freshness: { state: 'confirmed', at: 1_800_000_000 } }, false) })
   expect(screen.queryByRole('button', { name: /What’s new/ })).toBeNull()
   expect(screen.getByText(/^The newest release was confirmed on /)).toBeTruthy()
+})
+
+test('compact settings keep attention labels and switch sections with the picker', async () => {
+  const original = window.matchMedia
+  window.matchMedia = vi.fn().mockReturnValue({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() })
+  try {
+    renderSettings({ tab: 'general', attention: ['about'] })
+    const trigger = await screen.findByRole('button', { name: 'Settings section: General' })
+    await fireEvent.click(trigger)
+    await fireEvent.click(screen.getByRole('option', { name: 'About Sesame, needs attention' }))
+    expect(screen.getByRole('heading', { name: 'Version' })).toBeTruthy()
+    expect(document.activeElement).toBe(trigger)
+  } finally {
+    window.matchMedia = original
+  }
+})
+
+test('resizing transfers keyboard focus between section controls without taking it from the panel', async () => {
+  const original = window.matchMedia
+  let resize: () => Promise<void> = vi.fn()
+  const query = { matches: false, addEventListener: (_: string, handler: () => Promise<void>) => { resize = handler }, removeEventListener: vi.fn() }
+  window.matchMedia = vi.fn().mockReturnValue(query)
+  try {
+    renderSettings({ tab: 'about' })
+    screen.getByRole('tab', { name: 'About Sesame' }).focus()
+    query.matches = true
+    await resize()
+    const trigger = await screen.findByRole('button', { name: 'Settings section: About Sesame' })
+    expect(document.activeElement).toBe(trigger)
+    await fireEvent.click(trigger)
+    screen.getByRole('option', { name: 'General' }).focus()
+    query.matches = false
+    await resize()
+    expect(await screen.findByRole('tab', { name: 'About Sesame' })).toBe(document.activeElement)
+    const control = screen.getByRole('tabpanel').querySelector('button')!
+    control.focus()
+    query.matches = true
+    await resize()
+    await screen.findByRole('button', { name: 'Settings section: About Sesame' })
+    expect(document.activeElement).toBe(control)
+  } finally {
+    window.matchMedia = original
+  }
 })
