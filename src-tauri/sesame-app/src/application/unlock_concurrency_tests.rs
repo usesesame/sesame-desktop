@@ -1186,3 +1186,62 @@ fn a_successful_password_unlock_resets_failures_across_commands() {
     super::sync::require_master_password_in_state(&vault.state, MASTER_PASSWORD, "locked")
         .expect("fresh attempts");
 }
+
+#[test]
+fn stale_presence_password_proofs_neither_charge_nor_reset_a_reopened_vault() {
+    let vault = TestVault::with_login("example", "https://example.test");
+    let state = &vault.state;
+    let presence = ReleasePresence::default();
+    let settings = super::lifecycle::key_settings_in_state(state, "locked").expect("settings");
+    let wrong = SecretProof::master_password(&settings, WRONG_PASSWORD).expect("wrong");
+    let right = SecretProof::master_password(&settings, MASTER_PASSWORD).expect("right");
+    for _ in 0..2 {
+        assert!(presence.grant_with_proof(state, &wrong, "locked").is_err());
+    }
+    lock_and_unlock_again(state);
+    for proof in [&wrong, &right] {
+        assert_eq!(
+            presence.grant_with_proof(state, proof, "locked"),
+            Err(VAULT_CHANGED_DURING_CHECK.to_string())
+        );
+    }
+    let check = |password| super::sync::require_master_password_in_state(state, password, "locked");
+    assert_eq!(
+        check(WRONG_PASSWORD),
+        Err(super::sync::WRONG_MASTER_PASSWORD.to_string())
+    );
+    assert!(check(MASTER_PASSWORD)
+        .expect_err("cooldown")
+        .starts_with("Too many attempts."));
+}
+
+#[test]
+fn deletion_shares_the_password_limit_in_both_directions() {
+    for deleting in [true, false] {
+        let vault = TestVault::with_login("example", "https://example.test");
+        let effects = FakeEffects::new(vault.path().to_path_buf());
+        let check = |password| {
+            super::sync::require_master_password_in_state(&vault.state, password, "locked")
+        };
+        let delete = |password: &str| {
+            super::backups::delete_local_vault_in_state(&vault.state, &effects, password.into())
+        };
+        for _ in 0..3 {
+            let error = if deleting {
+                delete(WRONG_PASSWORD)
+            } else {
+                check(WRONG_PASSWORD)
+            }
+            .expect_err("wrong");
+            assert!(error.contains("not correct"), "{error}");
+        }
+        let blocked = if deleting {
+            check(MASTER_PASSWORD)
+        } else {
+            delete(MASTER_PASSWORD)
+        }
+        .expect_err("blocked");
+        assert!(blocked.starts_with("Too many attempts."), "{blocked}");
+        assert!(vault.path().exists());
+    }
+}

@@ -496,9 +496,6 @@ pub fn master_password_proof(
         .lock()
         .map_err(|_| "Sesame could not read the unlocked vault session.".to_string())?;
     let session = session.as_ref().ok_or(locked)?;
-    if !settings.same_session(session) {
-        return Err(crate::vault::key_proof::VAULT_CHANGED_DURING_CHECK.into());
-    }
     if !proof.opens(session)? {
         attempts.failed();
         return Err(WRONG_MASTER_PASSWORD.into());

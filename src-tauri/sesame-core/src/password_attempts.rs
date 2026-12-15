@@ -24,7 +24,7 @@ impl PasswordAttempts {
         let guard = self
             .0
             .lock()
-            .map_err(|_| "Sesame could not check password attempts.".to_string())?;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.check_at(Instant::now())?;
         Ok(guard)
     }
@@ -66,6 +66,25 @@ impl Attempts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_interrupted_check_preserves_the_previous_count() {
+        let attempts = PasswordAttempts::default();
+        for _ in 0..2 {
+            attempts.begin().expect("allowed").failed();
+        }
+        assert!(std::panic::catch_unwind(|| {
+            let _guard = attempts.begin().expect("available");
+            panic!("interrupted check");
+        })
+        .is_err());
+        attempts.begin().expect("still available").failed();
+        assert!(attempts
+            .begin()
+            .err()
+            .expect("blocked")
+            .starts_with("Too many attempts."));
+    }
 
     #[test]
     fn only_a_new_failure_after_expiry_can_extend_the_wait() {
