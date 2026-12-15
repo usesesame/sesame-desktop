@@ -148,6 +148,7 @@ pub struct VaultState {
     session_epoch: AtomicU64,
     lock_generation: AtomicU64,
     new_kits: Mutex<NewKitHolds>,
+    pub last_local_backup: Mutex<Option<std::time::Instant>>,
     pub release_record: release_record::RecordState,
     #[cfg(any(test, feature = "test-util"))]
     pub test_pause: Mutex<Option<TestPause>>,
@@ -180,6 +181,7 @@ impl Default for VaultState {
             session_epoch: AtomicU64::new(1),
             lock_generation: AtomicU64::new(0),
             new_kits: Mutex::new(NewKitHolds::default()),
+            last_local_backup: Mutex::default(),
             release_record: release_record::RecordState::default(),
             #[cfg(any(test, feature = "test-util"))]
             test_pause: Mutex::new(None),
@@ -334,7 +336,7 @@ impl VaultState {
     ) -> VaultResult<std::sync::MutexGuard<'_, Option<UnlockedVault>>> {
         let mut session = self.begin_lifecycle_change()?;
         confirm(session.as_ref())?;
-        self.release_record.close(None);
+        self.release_record.close(session.as_ref());
         *session = None;
         self.discard_pending_import();
         self.mark_locked();
@@ -356,7 +358,7 @@ impl VaultState {
         let mut session = self.begin_lifecycle_change()?;
         let result = replace(session.as_ref());
         if result.is_ok() {
-            self.release_record.close(None);
+            self.release_record.close(session.as_ref());
             *session = None;
             self.discard_pending_import();
             self.mark_locked();

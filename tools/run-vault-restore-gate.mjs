@@ -31,7 +31,7 @@ function refused(result, message) {
   return { ok: result.ok === false, value: result.value, error: result.ok === false ? undefined : message }
 }
 
-async function runRestorePhase(bridge, { root, fixture, manifestEntry, currentFormat }) {
+async function runRestorePhase(bridge, { root, fixture, manifestEntry }) {
   const steps = []
   const password = manifestEntry.secrets.masterPassword
   const createdPassword = 'fictional validation password'
@@ -44,6 +44,11 @@ async function runRestorePhase(bridge, { root, fixture, manifestEntry, currentFo
   if (firstBackup.ok) {
     const backupPath = path.join(root, 'backups', firstBackup.value)
     recordStep(steps, 'backup.before_restore.exists', { ok: (await stat(backupPath).catch(() => null))?.isFile() === true })
+    const repeat = await bridge.call('create_backup', {})
+    recordStep(steps, 'backup.rapid_repeat_refused', {
+      ok: repeat.ok === false && String(repeat.error).includes('Wait one minute between local backups.'),
+      error: repeat.error ?? 'A second local backup was created during the cooldown.',
+    })
   }
 
   const beforeDigest = sha256(await readFile(fixture))
@@ -119,6 +124,14 @@ async function runRestorePhase(bridge, { root, fixture, manifestEntry, currentFo
     value: { entries: snapshot.entries?.length, folders: snapshot.folders?.length, vaultName: snapshot.vaultName },
   })
 
+  recordStep(steps, 'lock.before_backup_restart', await bridge.call('lock_vault', {}))
+  return steps
+}
+
+async function runRestoredBackupPhase(bridge, { root, manifestEntry, currentFormat }) {
+  const steps = []
+  const password = manifestEntry.secrets.masterPassword
+  recordStep(steps, 'unlock.before_backup', await bridge.call('unlock_vault', { request: { masterPassword: password } }))
   const newBackup = recordStep(steps, 'backup.restored', await bridge.call('create_backup', {}))
   if (newBackup.ok) {
     const backupPath = path.join(root, 'backups', newBackup.value)
@@ -174,7 +187,7 @@ async function runRestartPhase(bridge, { root, manifestEntry, currentFormat }) {
   return steps
 }
 
-async function runPhases({ binary, root, phase, fixture, manifestEntry, currentFormat, logPath }) {
+async function runPhase({ binary, root, phase, fixture, manifestEntry, currentFormat, logPath }) {
   const log = []
   const bridge = await openBridge(`vault-gate-${randomBytes(16).toString('hex')}`)
   const child = launchApp({ binary, root, bridge, log })
@@ -182,9 +195,7 @@ async function runPhases({ binary, root, phase, fixture, manifestEntry, currentF
     if (!(await bridge.waitForConnection())) {
       throw new Error('The app never connected to the installed-app bridge. It is missing the test bridge or failed to start.')
     }
-    return phase === 'restore'
-      ? await runRestorePhase(bridge, { root, fixture, manifestEntry, currentFormat })
-      : await runRestartPhase(bridge, { root, manifestEntry, currentFormat })
+    return await phase(bridge, { root, fixture, manifestEntry, currentFormat })
   } finally {
     await stopApp(child)
     bridge.close()
@@ -228,15 +239,14 @@ export async function runVaultRestoreGate(options) {
     const startedAt = new Date().toISOString()
     let phases
     try {
-      const restoreSteps = await runPhases({
-        binary, root, phase: 'restore', fixture, manifestEntry, currentFormat: matrix.currentFormat,
-        logPath: path.join(out, `${platform}-${fixtureId}-restore.log`),
+      const run = (name, phase) => runPhase({
+        binary, root, phase, fixture, manifestEntry, currentFormat: matrix.currentFormat,
+        logPath: path.join(out, `${platform}-${fixtureId}-${name}.log`),
       })
-      const restartSteps = await runPhases({
-        binary, root, phase: 'restart', fixture, manifestEntry, currentFormat: matrix.currentFormat,
-        logPath: path.join(out, `${platform}-${fixtureId}-restart.log`),
-      })
-      phases = { restore: await summarize(restoreSteps), restart: await summarize(restartSteps) }
+      const restoreSteps = await run('restore', runRestorePhase)
+      const backupSteps = await run('backup', runRestoredBackupPhase)
+      const restartSteps = await run('restart', runRestartPhase)
+      phases = { restore: await summarize([...restoreSteps, ...backupSteps]), restart: await summarize(restartSteps) }
     } catch (error) {
       phases = {
         restore: phases?.restore ?? { passed: 0, failed: 1, steps: [{ name: 'phase', ok: false, error: String(error.message ?? error) }] },
