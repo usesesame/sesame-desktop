@@ -1,0 +1,89 @@
+{
+  "protocolVersion": 10,
+  "fictionalDataOnly": true,
+  "id": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "exchange": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+  "commit": "eiU6Z9brdHOpD3LtK1ejrkILZ3N7hSF0J_XWBbpRQgY",
+  "frames": [
+    {
+      "valid": true,
+      "message": {
+        "version": 10,
+        "body": {
+          "type": "offer",
+          "commit": "eiU6Z9brdHOpD3LtK1ejrkILZ3N7hSF0J_XWBbpRQgY"
+        }
+      }
+    },
+    {
+      "valid": true,
+      "message": {
+        "version": 10,
+        "body": {
+          "type": "challenge",
+          "id": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+          "client": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8"
+        }
+      }
+    },
+    {
+      "valid": false,
+      "message": {
+        "version": 10,
+        "body": {
+          "type": "offer",
+          "commit": "eiU6Z9brdHOpD3LtK1ejrkILZ3N7hSF0J_XWBbpRQgY="
+        }
+      }
+    },
+    {
+      "valid": false,
+      "message": {
+        "version": 10,
+        "body": {
+          "type": "challenge",
+          "id": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+          "client": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+          "extra": ""
+        }
+      }
+    },
+    {
+      "valid": false,
+      "message": {
+        "version": 10,
+        "body": {
+          "type": "sealed",
+          "id": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+          "client": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+          "nonce": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+          "ciphertext": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+          "signature": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8"
+        }
+      }
+    },
+    {
+      "valid": false,
+      "message": {
+        "version": 10,
+        "body": {
+          "type": "sealed",
+          "id": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+          "client": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+          "nonce": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+          "ciphertext": "AAAAAAAAAAAAAAAAAAAAAAAAA",
+          "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      }
+    },
+    {
+      "valid": false,
+      "message": {
+        "version": 10,
+        "body": {
+          "type": "save"
+        }
+      }
+    }
+  ]
+}

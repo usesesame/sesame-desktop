@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "key": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$"
+    },
+    "signature": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{85}[AQgw]$"
+    },
+    "ciphertext": {
+      "type": "string",
+      "minLength": 23,
+      "maxLength": 21867,
+      "pattern": "^(?:[A-Za-z0-9_-]{4})*(?:[A-Za-z0-9_-][AQgw]|[A-Za-z0-9_-]{2}[AEIMQUYcgkosw048])?$"
+    }
+  },
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": 10
+        },
+        "result": {
+          "const": "offer"
+        },
+        "value": {
+          "$ref": "#/$defs/key"
+        }
+      },
+      "required": [
+        "version",
+        "result",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": 10
+        },
+        "result": {
+          "const": "paired"
+        },
+        "value": {
+          "$ref": "#/$defs/key"
+        }
+      },
+      "required": [
+        "version",
+        "result",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": 10
+        },
+        "result": {
+          "const": "challenge"
+        },
+        "value": {
+          "$ref": "#/$defs/signature"
+        }
+      },
+      "required": [
+        "version",
+        "result",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": 10
+        },
+        "result": {
+          "const": "sealed"
+        },
+        "value": {
+          "$ref": "#/$defs/ciphertext"
+        }
+      },
+      "required": [
+        "version",
+        "result",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": 10
+        },
+        "result": {
+          "const": "offline"
+        },
+        "value": {
+          "const": ""
+        }
+      },
+      "required": [
+        "version",
+        "result",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": 10
+        },
+        "result": {
+          "const": "refused"
+        },
+        "value": {
+          "const": ""
+        }
+      },
+      "required": [
+        "version",
+        "result",
+        "value"
+      ],
+      "additionalProperties": false
+    }
+  ]
+}

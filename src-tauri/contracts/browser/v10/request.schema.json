@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "key": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$"
+    },
+    "signature": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{85}[AQgw]$"
+    },
+    "ciphertext": {
+      "type": "string",
+      "minLength": 23,
+      "maxLength": 21867,
+      "pattern": "^(?:[A-Za-z0-9_-]{4})*(?:[A-Za-z0-9_-][AQgw]|[A-Za-z0-9_-]{2}[AEIMQUYcgkosw048])?$"
+    }
+  },
+  "type": "object",
+  "properties": {
+    "version": {
+      "const": 10
+    },
+    "body": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "offer"
+            },
+            "commit": {
+              "$ref": "#/$defs/key"
+            }
+          },
+          "required": [
+            "type",
+            "commit"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "pair"
+            },
+            "id": {
+              "$ref": "#/$defs/key"
+            },
+            "exchange": {
+              "$ref": "#/$defs/key"
+            },
+            "signature": {
+              "$ref": "#/$defs/signature"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "exchange",
+            "signature"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "challenge"
+            },
+            "id": {
+              "$ref": "#/$defs/key"
+            },
+            "client": {
+              "$ref": "#/$defs/key"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "client"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "sealed"
+            },
+            "id": {
+              "$ref": "#/$defs/key"
+            },
+            "client": {
+              "$ref": "#/$defs/key"
+            },
+            "nonce": {
+              "$ref": "#/$defs/key"
+            },
+            "ciphertext": {
+              "$ref": "#/$defs/ciphertext"
+            },
+            "signature": {
+              "$ref": "#/$defs/signature"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "client",
+            "nonce",
+            "ciphertext",
+            "signature"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  },
+  "required": [
+    "version",
+    "body"
+  ],
+  "additionalProperties": false
+}
