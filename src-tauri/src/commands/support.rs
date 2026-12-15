@@ -243,10 +243,15 @@ pub fn manage_browser_pairing(
     window: WebviewWindow,
     vault: State<'_, VaultState>,
     pairings: State<'_, crate::browser_pairing::Pairings>,
+    approvals: State<'_, browser_fill::BrowserFillState>,
     action: String,
-) -> VaultResult<()> {
+) -> VaultResult<String> {
     require_main_window(&window)?;
-    pairings.manage(&vault, &action)
+    let result = pairings.manage(&vault, &action)?;
+    if action == "forget" {
+        approvals.cancel_pending();
+    }
+    Ok(result)
 }
 
 #[tauri::command]

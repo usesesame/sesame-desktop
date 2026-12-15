@@ -3,7 +3,8 @@
   import { manageBrowserPairing } from '../vault'
   import { messageFor } from '../controllers/feedback-controller'
 
-  let waiting = false
+  let waiting = ''
+  let destroyed = false
   let removing = false
   let working = false
   let notice = ''
@@ -14,11 +15,15 @@
     notice = ''
     working = true
     try {
-      await manageBrowserPairing(action)
+      const cancel = await manageBrowserPairing(action === 'cancel' ? waiting : action)
+      if (destroyed) {
+        if (cancel) await manageBrowserPairing(cancel)
+        return
+      }
       clearTimeout(timer)
-      waiting = action === 'start'
+      waiting = cancel
       removing = false
-      if (waiting) timer = setTimeout(() => { waiting = false }, 120_000)
+      if (waiting) timer = setTimeout(() => { waiting = '' }, 120_000)
       if (action === 'forget') notice = 'All browsers have been disconnected.'
     } catch (error) {
       notice = messageFor(error)
@@ -28,8 +33,9 @@
   }
 
   onDestroy(() => {
+    destroyed = true
     clearTimeout(timer)
-    if (waiting) void manageBrowserPairing('cancel').catch(() => {})
+    if (waiting) void manageBrowserPairing(waiting).catch(() => {})
   })
 </script>
 

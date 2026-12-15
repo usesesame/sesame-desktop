@@ -1,12 +1,12 @@
 use crate::{
     application::browser_fill_broker::NativePrompt,
-    browser_protocol::{BrowserRequest, MAX_NATIVE_MESSAGE_BYTES},
+    browser_protocol::{BrowserRequest, BrowserResponse, MAX_NATIVE_MESSAGE_BYTES},
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
+use ring::digest::{digest, SHA256};
 use ring::{aead, agreement, hkdf, rand::SystemRandom, signature};
 use serde::{Deserialize, Serialize};
 use sesame_core::{UnlockedVault, VaultResult, VaultState};
-use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     sync::Mutex,
@@ -18,6 +18,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 
+pub const MAX_PIPE_MESSAGE_BYTES: usize = 24 * 1024;
 const PAIR_TTL: Duration = Duration::from_secs(120);
 const MESSAGE_TTL: Duration = Duration::from_secs(20);
 const MAX_CHALLENGES: usize = 64;
@@ -100,7 +101,7 @@ fn ciphertext(s: &str) -> Option<Vec<u8>> {
 }
 
 fn parse(data: &[u8]) -> Option<Body> {
-    if data.len() > crate::browser_pipe::MAX_PIPE_MESSAGE_BYTES {
+    if data.len() > MAX_PIPE_MESSAGE_BYTES {
         return None;
     }
     let v = serde_json::from_slice::<Frame>(data).ok()?;
@@ -143,6 +144,11 @@ pub fn is_frame(data: &[u8]) -> bool {
 }
 pub fn public(request: &BrowserRequest) -> bool {
     matches!(request.message_type.as_str(), "activate" | "capabilities")
+}
+
+fn commitment(id: &str, exchange: &str) -> String {
+    let text = format!("sesame-browser-v10/commit/{id}/{exchange}");
+    B64.encode(digest(&SHA256, text.as_bytes()).as_ref())
 }
 
 fn derive(secret: &[u8], info: &str) -> Option<Secret> {
@@ -204,8 +210,14 @@ impl Pairings {
         operation(&mut state, session, vault.session_epoch())
     }
 
-    pub fn manage(&self, vault: &VaultState, action: &str) -> VaultResult<()> {
+    pub fn manage(&self, vault: &VaultState, action: &str) -> VaultResult<String> {
         self.with_vault(vault, |state, session, epoch| {
+            if action.starts_with("cancel:") && action != format!("cancel:{}", state.revision) {
+                return Some(String::new());
+            }
+            if action == "start" && store::load(session).is_none_or(|entries| entries.len() >= store::LIMIT) {
+                return None;
+            }
             state.enrollment = None;
             state.revision = state.revision.wrapping_add(1);
             match action {
@@ -215,18 +227,24 @@ impl Pairings {
                         expires: Instant::now() + PAIR_TTL,
                         offer: None,
                         started: false,
-                    })
+                    });
+                    return Some(format!("cancel:{}", state.revision));
                 }
                 "forget" => {
-                    state.pending.clear();
                     store::save(session, &[])?;
+                    state.pending.clear();
+                    vault.advance_session_epoch();
                 }
-                "cancel" => (),
+                _ if action.starts_with("cancel:") => (),
                 _ => return None,
             }
-            Some(())
+            Some(String::new())
         })
-        .ok_or_else(|| REFUSED.into())
+        .ok_or_else(|| if action == "start" {
+            "Unlock Sesame first. If the pairing list is full or your vault key changed, choose Disconnect all and pair each browser again.".into()
+        } else {
+            REFUSED.into()
+        })
     }
 
     pub fn handle(
@@ -237,7 +255,7 @@ impl Pairings {
         dispatch: impl FnOnce(BrowserRequest) -> Bytes,
     ) -> Bytes {
         if data.len() <= MAX_NATIVE_MESSAGE_BYTES {
-            if let Ok(request) = crate::browser_fill::parse_pipe_request(data) {
+            if let Ok(request) = parse_pipe_request(data) {
                 if public(&request) {
                     return dispatch(request);
                 }
@@ -286,9 +304,7 @@ impl Pairings {
                         }
                         Some((window.offer.take()?, epoch, window.expires, state.revision))
                     })?;
-                let commitment = B64.encode(Sha256::digest(format!(
-                    "sesame-browser-v10/commit/{id}/{exchange}"
-                )));
+                let commitment = commitment(&id, &exchange);
                 if commitment != offer.commit {
                     return None;
                 }
@@ -373,17 +389,16 @@ impl Pairings {
             } => {
                 let context = format!("sesame-browser-v10/{id}/{client}/{nonce}");
                 verify(&id, &format!("{context}/{body}"), &signature)?;
-                let (secret, epoch, revision) =
-                    self.with_vault(vault, |state, session, epoch| {
-                        let challenge = state.pending.remove(&nonce)?;
-                        if challenge.epoch != epoch
-                            || challenge.context != context
-                            || Instant::now() >= challenge.expires
-                        {
-                            return None;
-                        }
-                        Some((store::lookup(session, &id)?, epoch, state.revision))
-                    })?;
+                let (secret, epoch) = self.with_vault(vault, |state, session, epoch| {
+                    let challenge = state.pending.remove(&nonce)?;
+                    if challenge.epoch != epoch
+                        || challenge.context != context
+                        || Instant::now() >= challenge.expires
+                    {
+                        return None;
+                    }
+                    Some((store::lookup(session, &id)?, epoch))
+                })?;
                 let mut bytes = Zeroizing::new(ciphertext(&body)?);
                 let clear = key(&*secret, &format!("request/{context}"))?
                     .open_in_place(
@@ -392,19 +407,24 @@ impl Pairings {
                         &mut bytes,
                     )
                     .ok()?;
-                let request = crate::browser_fill::parse_pipe_request(clear).ok()?;
+                let request = parse_pipe_request(clear).ok()?;
                 if vault.session_epoch() != epoch {
                     return None;
                 }
+                let request_id = request.request_id.clone();
+                let writes = matches!(
+                    request.message_type.as_str(),
+                    "save" | "change" | "create" | "pending"
+                );
                 let mut result = dispatch(request);
                 if result.is_empty() || result.len() > MAX_NATIVE_MESSAGE_BYTES {
                     return None;
                 }
-                self.with_vault(vault, |state, session, current| {
-                    if current != epoch
-                        || state.revision != revision
-                        || *store::lookup(session, &id)? != *secret
-                    {
+                self.with_vault(vault, |_, session, current| {
+                    let wrote = writes
+                        && epoch.checked_add(1) == Some(current)
+                        && session.browser_write_at(current, &request_id);
+                    if (current != epoch && !wrote) || *store::lookup(session, &id)? != *secret {
                         return None;
                     }
                     key(&*secret, &format!("reply/{context}"))?
@@ -418,5 +438,51 @@ impl Pairings {
                 })
             }
         }
+    }
+}
+
+pub fn parse_pipe_request(payload: &[u8]) -> Result<BrowserRequest, zeroize::Zeroizing<Vec<u8>>> {
+    match serde_json::from_slice::<BrowserRequest>(payload) {
+        Ok(request) if request.validate() => Ok(request),
+        _ => Err(response_bytes(BrowserResponse::error(
+            "invalid",
+            "Invalid browser request.",
+        ))),
+    }
+}
+
+pub fn browser_reply(
+    request: &BrowserRequest,
+    response: BrowserResponse,
+) -> zeroize::Zeroizing<Vec<u8>> {
+    let response =
+        if response.lookalike.is_some() || response.reason.as_deref() == Some("lookalike") {
+            BrowserResponse::operation_unavailable(request, "noMatch")
+        } else {
+            response
+        };
+    if !response.validate_for(request) {
+        return zeroize::Zeroizing::new(Vec::new());
+    }
+    response_bytes(response)
+}
+
+pub fn response_bytes(response: BrowserResponse) -> zeroize::Zeroizing<Vec<u8>> {
+    let version = response.version;
+    let request_id = response.request_id.clone();
+    let bytes = response
+        .to_zeroizing_bytes()
+        .unwrap_or_else(|_| zeroize::Zeroizing::new(Vec::new()));
+    if bytes.is_empty() || bytes.len() > MAX_NATIVE_MESSAGE_BYTES {
+        zeroize::Zeroizing::new(
+            serde_json::to_vec(&BrowserResponse::error_with_version(
+                version,
+                &request_id,
+                "Browser response unavailable.",
+            ))
+            .unwrap_or_default(),
+        )
+    } else {
+        bytes
     }
 }

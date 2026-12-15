@@ -1713,9 +1713,9 @@ export async function getBrowserIntegrationStatus(): Promise<BrowserIntegrationS
   return invoke<BrowserIntegrationStatus>('get_browser_integration_status')
 }
 
-export async function manageBrowserPairing(action: 'start' | 'cancel' | 'forget'): Promise<void> {
+export async function manageBrowserPairing(action: string): Promise<string> {
   if (previewMode) throw new Error('Pairing requires the installed desktop app.')
-  return invoke<void>('manage_browser_pairing', { action })
+  return invoke<string>('manage_browser_pairing', { action })
 }
 
 export async function repairBrowserIntegration(): Promise<BrowserIntegrationStatus> {

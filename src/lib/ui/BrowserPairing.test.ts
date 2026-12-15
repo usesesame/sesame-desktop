@@ -4,7 +4,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import BrowserPairing from './BrowserPairing.svelte'
 import { manageBrowserPairing } from '../vault'
 
-vi.mock('../vault', () => ({ manageBrowserPairing: vi.fn(async () => {}) }))
+vi.mock('../vault', () => ({ manageBrowserPairing: vi.fn(async (action: string) => action === 'start' ? 'cancel:1' : '') }))
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
@@ -21,7 +21,7 @@ test('pairing starts only on request and closes on leaving settings', async () =
   expect(await screen.findByText(/Compare the codes/)).toBeTruthy()
   expect(manageBrowserPairing).toHaveBeenCalledWith('start')
   view.unmount()
-  expect(manageBrowserPairing).toHaveBeenLastCalledWith('cancel')
+  expect(manageBrowserPairing).toHaveBeenLastCalledWith('cancel:1')
 })
 
 test('disconnecting all browsers takes confirmation and permits cancellation', async () => {
@@ -41,4 +41,14 @@ test('a refused attempt leaves pairing closed', async () => {
   await click('Pair browser')
   expect(await screen.findByText(/Unlock Sesame first/)).toBeTruthy()
   expect(screen.queryByText('Close pairing')).toBeNull()
+})
+
+test('leaving before start completes closes only that enrollment', async () => {
+  let finish!: (action: string) => void
+  vi.mocked(manageBrowserPairing).mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+  const view = render(BrowserPairing)
+  await click('Pair browser')
+  view.unmount()
+  finish('cancel:17')
+  await vi.waitFor(() => expect(manageBrowserPairing).toHaveBeenLastCalledWith('cancel:17'))
 })

@@ -1,4 +1,13 @@
 {
+  "contractSchemaVersion": 1,
+  "name": "Sesame browser native messaging protocol",
+  "tag": "browser-protocol-v10",
+  "compatibility": {
+    "minimumHostProtocolVersion": 10,
+    "currentHostProtocolVersion": 10,
+    "minimumExtensionProtocolVersion": 10,
+    "currentExtensionProtocolVersion": 10
+  },
   "protocolVersion": 10,
   "transport": "Length-prefixed native messaging JSON, with a 24576 byte frame limit and a 16384 byte inner limit.",
   "publicOperations": [

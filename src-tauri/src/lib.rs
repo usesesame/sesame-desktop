@@ -3,7 +3,7 @@
 
 mod adapters;
 mod browser_fill;
-mod browser_pairing;
+use sesame_app::application::browser_pairing;
 mod commands;
 #[cfg(feature = "wdio")]
 mod desktop_e2e;

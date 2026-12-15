@@ -397,6 +397,7 @@ pub struct UnlockedVault {
     format_upgrade_pending: bool,
     upgrade_digests: Option<UpgradeDigests>,
     opened_in_lock_generation: u64,
+    browser_write: Option<(u64, String)>,
     records: record_store::VaultRecordStore,
 }
 
@@ -418,6 +419,7 @@ impl UnlockedVault {
             format_upgrade_pending: opened.migration.source_format < VAULT_FORMAT_VERSION,
             upgrade_digests: None,
             opened_in_lock_generation: 0,
+            browser_write: None,
             records: record_store::VaultRecordStore::from_payload(&opened.payload)?,
         })
     }
@@ -436,6 +438,16 @@ impl UnlockedVault {
 
     pub fn forget_upgrade_digests(&mut self) {
         self.upgrade_digests = None;
+    }
+
+    pub fn record_browser_write(&mut self, state: &VaultState, request_id: &str) {
+        self.browser_write = Some((state.advance_session_epoch(), request_id.to_owned()));
+    }
+
+    pub fn browser_write_at(&self, epoch: u64, request_id: &str) -> bool {
+        self.browser_write
+            .as_ref()
+            .is_some_and(|(at, id)| *at == epoch && id == request_id)
     }
 
     pub fn opened_in_lock_generation(&self) -> u64 {

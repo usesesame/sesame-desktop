@@ -815,6 +815,7 @@ impl BrowserFillState {
             return None;
         };
         Some(SavePayload {
+            request_id: pending.request_id.clone(),
             kind: *kind,
             title: title.clone(),
             username: username.clone(),
@@ -825,7 +826,10 @@ impl BrowserFillState {
         })
     }
 
-    pub fn save_origin_if_bound(&self, approval_id: &str) -> Option<(NormalizedOrigin, u64)> {
+    pub fn save_origin_if_bound(
+        &self,
+        approval_id: &str,
+    ) -> Option<(NormalizedOrigin, u64, String)> {
         let inner = self.inner.lock().ok()?;
         let pending = inner.pending.as_ref()?;
         if pending.approval_id != approval_id
@@ -834,7 +838,11 @@ impl BrowserFillState {
         {
             return None;
         }
-        Some((pending.origin.clone(), pending.session_epoch))
+        Some((
+            pending.origin.clone(),
+            pending.session_epoch,
+            pending.request_id.clone(),
+        ))
     }
 
     pub fn publish(
