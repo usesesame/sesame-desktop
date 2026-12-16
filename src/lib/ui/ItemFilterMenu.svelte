@@ -6,7 +6,7 @@
   import Icon from '../Icon.svelte'
   import { handleMenuItemKeydown, handleMenuTriggerKeydown, menuItemsIn } from '../menu-keys'
   import type { Folder, ItemKind } from '../types'
-  import { collectionLabel, filterOptions, sameCollection } from '../vault-collections'
+  import { collectionLabel, filterOptions } from '../vault-collections'
   import { itemKindMeta, type VaultItem } from '../vault-items'
 
   export let open = false
@@ -79,7 +79,7 @@
             {#if section.options.length}
               <p class="filter-group-label">{section.title}</p>
               {#each section.options as option (option.id)}
-                <button type="button" role="menuitemradio" aria-label={`${vaultText(option.label)} ${option.count}`} aria-checked={sameCollection(collectionFilter, option.id)} tabindex="-1" on:click={() => choose(() => onShowCollection(option.id))} on:keydown={(event) => handleMenuItemKeydown(event, container, close)}>
+                <button type="button" role="menuitemradio" aria-label={`${vaultText(option.label)} ${option.count}`} aria-checked={collectionFilter === option.id} tabindex="-1" on:click={() => choose(() => onShowCollection(option.id))} on:keydown={(event) => handleMenuItemKeydown(event, container, close)}>
                   <bdi>{vaultText(option.label)}</bdi><small>{option.count}</small>
                   <span class="menu-check"><Icon name="check" size={16} /></span>
                 </button>

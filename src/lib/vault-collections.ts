@@ -25,10 +25,15 @@ function collectionFor(filter: string) {
   return collections.find(({ id }) => id === filter)
 }
 
-export function sameCollection(filter: string | null, option: string | null): boolean {
-  if (filter === option) return true
+export function displayedCollection(filter: string | null, items: VaultItem[]): string | null {
   const tag = tagFromFilter(filter)
-  return tag !== null && tag.toLowerCase() === tagFromFilter(option)?.toLowerCase()
+  if (tag === null) return filter
+  const key = tag.toLowerCase()
+  for (const item of items) {
+    const spelling = item.tags.find(candidate => candidate.toLowerCase() === key)
+    if (spelling !== undefined) return tagFilter(spelling)
+  }
+  return filter
 }
 
 export function isFolderFilter(filter: string | null): boolean {

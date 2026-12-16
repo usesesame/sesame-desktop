@@ -13,7 +13,7 @@
   import { platformCapabilities } from '../platform'
   import { useAppStores } from '../stores/app-stores'
   import type { BreachCheckResult, ItemKind, PendingChangeView, VaultPane } from '../types'
-  import { FAVOURITES_FILTER, RECENT_FILTER, SORT_MODES, sortModeLabels, tagFilter, collectionLabel } from '../vault-collections'
+  import { FAVOURITES_FILTER, RECENT_FILTER, SORT_MODES, sortModeLabels, tagFilter, collectionLabel, displayedCollection } from '../vault-collections'
   import { itemKindMeta, uniqueTags, type VaultItem } from '../vault-items'
   import AddItemMenu from './AddItemMenu.svelte'
   import ItemFilterMenu from './ItemFilterMenu.svelte'
@@ -132,7 +132,9 @@
   $: selectedItems = allItems.filter((item) => selectedSet.has(item.id))
   $: allSelectedFavourite = selectedItems.length > 0 && selectedItems.every((item) => item.favourite)
   $: allSelectedLogins = selectedItems.length > 0 && selectedItems.every((item) => item.kind === 'login')
-  $: collectionHeading = collectionLabel($selection.collectionFilter, folders) ?? 'All items'
+  $: selectedCollection = $selection.collectionFilter
+  $: activeCollection = displayedCollection(selectedCollection, allItems)
+  $: collectionHeading = collectionLabel(activeCollection, folders) ?? 'All items'
   $: listHeading = $selection.securityFilter
     ? 'Security review'
     : $selection.categoryFilter && $selection.collectionFilter === null
@@ -472,7 +474,7 @@
           items={allItems}
           {folders}
           categoryFilter={$selection.categoryFilter}
-          collectionFilter={$selection.collectionFilter}
+          collectionFilter={activeCollection}
           onToggle={onToggleFilterMenu}
           {onSetCategory}
           {onShowCollection}

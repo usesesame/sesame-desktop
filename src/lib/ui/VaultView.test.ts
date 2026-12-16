@@ -766,8 +766,13 @@ test('find selects the current query without leaving its collection or taking ov
 
 test('a tag opened from a login stays checked under the first spelling in the menu', async () => {
   const allItems = [item('a', 'Alpine', { tags: ['Work'] }), item('b', 'Brook', { tags: ['work'] })]
-  const { stores } = renderVault({ allItems, filterMenuOpen: true })
+  const { stores, rendered } = renderVault({ allItems, filterMenuOpen: true })
   stores.selection.patch({ collectionFilter: 'tag:work' })
   await tick()
   expect(screen.getByRole('menuitemradio', { name: 'Work 2' }).getAttribute('aria-checked')).toBe('true')
+  expect(screen.getByRole('button', { name: 'Remove Work filter' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Filter items, currently Work' })).toBeTruthy()
+  expect(screen.getByRole('heading', { name: 'Work' })).toBeTruthy()
+  await rendered.rerender({ allItems: [item('c', 'Coast')], visibleItems: [] } as never)
+  expect(screen.getByRole('button', { name: 'Remove work filter' })).toBeTruthy()
 })
