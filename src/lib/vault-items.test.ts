@@ -1,5 +1,6 @@
+import { filterOptions } from './vault-collections'
 import { describe, expect, it } from 'vitest'
-import { itemMatchesQuery, itemTags, parseTags, uniqueTags, type VaultItem } from './vault-items'
+import { itemMatchesQuery, parseTags, uniqueTags, type VaultItem } from './vault-items'
 
 describe('tag helpers', () => {
   it('drops blanks and case-insensitive duplicates', () => {
@@ -15,7 +16,7 @@ describe('tag helpers', () => {
       { tags: ['Work', 'home'] },
       { tags: ['work', 'travel'] },
     ] as unknown as VaultItem[]
-    expect(itemTags(items)).toEqual(['home', 'travel', 'Work'])
+    expect(filterOptions(items, [], null).sections.find(section => section.title === 'Tags')?.options.map(({ label }) => label)).toEqual(['home', 'travel', 'Work'])
   })
 })
 

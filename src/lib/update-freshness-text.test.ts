@@ -13,7 +13,7 @@ describe('the update summary', () => {
     const cases: Array<[string, Parameters<typeof summarizeUpdates>[0], string, boolean]> = [
       ['manifest update', { ...base, selfUpdates: true, status: { available: true, reached: true, supported: true, version: '0.7.1' } }, 'Update ready', true],
       ['newer on Linux', { ...base, selfUpdates: false, status: reached({ state: 'newer_exists', version: '0.7.1' }) }, 'Update available', true],
-      ['confirmed this time', { ...base, selfUpdates: false, status: reached({ state: 'confirmed', at }) }, 'Up to date', false],
+      ['confirmed this time', { ...base, selfUpdates: false, status: reached({ state: 'confirmed', at }) }, '', false],
       ['stored confirmation only', { ...base, selfUpdates: false, status: missed({ state: 'confirmed', at }) }, '', false],
       ['stored confirmation expired', { ...base, selfUpdates: false, status: missed({ state: 'unconfirmed', at }) }, 'Could not check for updates', false],
       ['never reached', { ...base, selfUpdates: false, status: missed({ state: 'unconfirmed' }) }, 'Could not check for updates', false],

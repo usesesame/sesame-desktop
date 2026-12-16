@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { appChannel, appVersion } from '../app-meta'
   import { platformCapabilities } from '../platform'
   import { vaultText } from '../vault-text'
   import Icon from '../Icon.svelte'
@@ -14,6 +15,7 @@
   export let onSetUpdateChecks: (enabled: boolean) => void
   export let onOpenPage: (page: 'releases' | 'source') => void = () => {}
 
+  $: build = $appVersion ? `Sesame v${$appVersion}${$appChannel ? ` · ${$appChannel}` : ''}` : 'Sesame'
   $: downloading = updateWorking && updateProgress
     ? `Downloading the verified update${updateProgress.totalBytes ? `, ${Math.min(100, Math.round(updateProgress.downloadedBytes / updateProgress.totalBytes * 100))}% complete.` : '…'}`
     : ''
@@ -42,7 +44,7 @@
     </div>
   </section>
   <section class="settings-group" aria-labelledby="settings-group-about-sesame">
-    <h3 id="settings-group-about-sesame">Sesame</h3>
+    <h3 id="settings-group-about-sesame">{build}</h3>
     <div class="settings-list">
       <article>
         <div class="setting-copy"><strong>Source code and licence</strong><p>Sesame is open source under the AGPL 3.0.</p></div>

@@ -25,6 +25,28 @@
   export let quickAccessShortcutWorking = false
   export let onUpdateQuickAccessShortcut: (accelerator: string) => void
 
+  const themes = [
+    { value: 'light', label: 'Light', icon: 'sun' },
+    { value: 'auto', label: 'System', icon: 'monitor' },
+    { value: 'dark', label: 'Dark', icon: 'moon' },
+  ] as const
+  const themeButtons: HTMLButtonElement[] = []
+
+  function navigateThemes(event: KeyboardEvent, index: number) {
+    if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    let next: number
+    switch (event.key) {
+      case 'ArrowLeft': next = (index + themes.length - 1) % themes.length; break
+      case 'ArrowRight': next = (index + 1) % themes.length; break
+      case 'Home': next = 0; break
+      case 'End': next = themes.length - 1; break
+      default: return
+    }
+    event.preventDefault()
+    themeButtons[next].focus()
+    onSetTheme(themes[next].value)
+  }
+
   let recordingShortcut = false
 
   function formatAccelerator(value: string): string {
@@ -85,15 +107,23 @@
     : `${websiteIconCacheIconCount} ${websiteIconCacheIconCount === 1 ? 'icon' : 'icons'} cached (${formatBytes(websiteIconCacheSizeBytes)}).`
 </script>
 
-<svelte:window on:keydown={handleShortcutKeydown} />
+<svelte:window on:keydown|capture={handleShortcutKeydown} />
 
 <div class="settings-groups">
   <section class="settings-group" aria-labelledby="settings-group-general-appearance">
     <h3 id="settings-group-general-appearance">Appearance</h3>
     <div class="settings-list">
       <article>
-        <div class="setting-copy"><strong>Theme</strong><p>Match your system, or force light or dark.</p></div>
-        <div class="theme-toggle" role="group" aria-label="Theme" use:slidingSelection><button type="button" class:active={theme === 'light'} aria-pressed={theme === 'light'} aria-label="Light" title="Light" on:click={() => onSetTheme('light')}><Icon name="sun" size={15} /><span>Light</span></button><button type="button" class:active={theme === 'auto'} aria-pressed={theme === 'auto'} aria-label="System" title="System" on:click={() => onSetTheme('auto')}><Icon name="monitor" size={15} /><span>System</span></button><button type="button" class:active={theme === 'dark'} aria-pressed={theme === 'dark'} aria-label="Dark" title="Dark" on:click={() => onSetTheme('dark')}><Icon name="moon" size={15} /><span>Dark</span></button></div>
+        <div class="setting-copy"><strong>Theme</strong><p>System follows your device's appearance.</p></div>
+        <div class="theme-toggle" role="group" aria-label="Theme" use:slidingSelection>
+          {#each themes as choice, index (choice.value)}
+            <button type="button" bind:this={themeButtons[index]} class:active={theme === choice.value}
+              aria-pressed={theme === choice.value} on:click={() => onSetTheme(choice.value)}
+              on:keydown={(event) => navigateThemes(event, index)}>
+              <Icon name={choice.icon} size={18} strokeWidth={2} /><span>{choice.label}</span>
+            </button>
+          {/each}
+        </div>
       </article>
       <article>
         <div class="setting-copy"><strong>Website icons</strong><p>Sesame fetches each site's icon once and keeps it for 30 days, so each saved site sees one request. {websiteIconCacheLabel}</p></div>

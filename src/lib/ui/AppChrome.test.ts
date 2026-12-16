@@ -43,13 +43,14 @@ test('an ordinary status stays plain text with no button', () => {
   expect(screen.queryByRole('button', { name: /Open Sync settings/ })).toBeNull()
 })
 
-test('the sidebar footer follows the same vault label', () => {
-  const props = { navigation: [], activeView: 'vault' as const, autoLockMinutes: 5, onNavigate: vi.fn(), onLock: vi.fn() }
-  const { unmount } = render(Sidebar, { ...props })
-  expect(screen.getByText('Local vault')).toBeTruthy()
-  unmount()
-  render(Sidebar, { ...props, vaultLabel: 'Synced vault' })
-  expect(screen.getByText('Synced vault')).toBeTruthy()
+test('the sidebar groups the delay with Lock vault and leaves vault and build details elsewhere', async () => {
+  const onLock = vi.fn()
+  render(Sidebar, { navigation: [], activeView: 'vault', autoLockMinutes: 15, onNavigate: vi.fn(), onLock })
+  const lock = screen.getByRole('button', { name: 'Lock vault', description: 'Auto-lock after 15 min' })
+  expect(screen.queryByText('Local vault')).toBeNull()
+  expect(screen.queryByText('Sesame desktop')).toBeNull()
+  await fireEvent.click(lock)
+  expect(onLock).toHaveBeenCalledOnce()
 })
 
 test('the sidebar footer names the update state and opens About Sesame', async () => {

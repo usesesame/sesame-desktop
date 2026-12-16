@@ -6,8 +6,6 @@
   import Toast from './Toast.svelte'
 
   export let navigation: NavigationGroup[]
-  export let preview = false
-  export let vaultLabel = 'Local vault'
   export let duplicateReviewOpen = false
   export let notice: AppNotice | null = null
   export let errorMessage = ''
@@ -44,7 +42,7 @@
 
   function handleShortcut(event: KeyboardEvent) {
     const target = event.target instanceof HTMLElement ? event.target : null
-    if (target?.closest('[role="dialog"]')) return
+    if (event.defaultPrevented || event.isComposing || target?.closest('[role="dialog"]')) return
     const typing = target?.matches('input, textarea, select, [contenteditable="true"]')
     // Without the activeView guard, Ctrl+C anywhere would overwrite the clipboard with the last open login.
     const key = event.key.toLowerCase()
@@ -59,18 +57,20 @@
       onFocusResults()
       return
     }
-    if (typing) return
     if (!$vault.status.unlocked) return
+    if (chord && key === 'k' && (!typing || target?.hasAttribute('data-vault-search'))) {
+      event.preventDefault()
+      onOpenSearch()
+      return
+    }
+    if (typing) return
     if (!chord && !event.altKey && event.key === '/') {
       event.preventDefault()
       onOpenSearch()
       return
     }
     if (!chord) return
-    if (key === 'k') {
-      event.preventDefault()
-      onOpenSearch()
-    } else if (key === 'n') {
+    if (key === 'n') {
       event.preventDefault()
       onNewLogin()
     } else if ($selection.activeView !== 'vault' || !canUseItemShortcut(target)) {
@@ -117,7 +117,7 @@
 <svelte:window on:keydown={handleShortcut} />
 
 <main class="app-shell">
-  <Sidebar {navigation} findings={$vault.snapshot?.security.needsAttention ?? 0} activeView={$selection.activeView} {preview} {vaultLabel} autoLockMinutes={$settings.autoLockMinutes} {onNavigate} {onLock} {updateFooter} {updateAttention} {onOpenAbout} {attentionViews} />
+  <Sidebar {navigation} findings={$vault.snapshot?.security.needsAttention ?? 0} activeView={$selection.activeView} autoLockMinutes={$settings.autoLockMinutes} {onNavigate} {onLock} {updateFooter} {updateAttention} {onOpenAbout} {attentionViews} />
 
   <section bind:this={workspace} class="workspace" class:vault-workspace={$selection.activeView === 'vault'} class:utility-workspace={$selection.activeView !== 'vault'} class:cleanup-workspace={$selection.activeView === 'security' && duplicateReviewOpen} aria-labelledby="workspace-heading">
     <h1 id="workspace-heading" class="sr-only">{title}</h1>

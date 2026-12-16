@@ -618,3 +618,17 @@ describe('what the item list recomputes', () => {
     stop()
   })
 })
+
+it('combines Needs attention with the existing search and type', () => {
+  const { controller, stores } = harness()
+  const snapshot = snapshotWith([{ id: 'a', title: 'Mail' }, { id: 'b', title: 'Mail' }, { id: 'c', title: 'Calendar' }])
+  snapshot.entries[0].securityLevel = snapshot.entries[2].securityLevel = 'needs-work'
+  snapshot.entries[1].securityLevel = 'good'
+  stores.vault.patch({ snapshot })
+  stores.selection.patch({ searchQuery: 'mail', categoryFilter: 'login' })
+  controller.showCollection('$attention')
+  expect(get(controller.visibleItems).map(item => item.id)).toEqual(['a'])
+  expect(stores.selection.value()).toMatchObject({ searchQuery: 'mail', categoryFilter: 'login' })
+  controller.setCategory('card')
+  expect(get(controller.visibleItems)).toEqual([])
+})

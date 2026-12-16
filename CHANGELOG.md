@@ -4,6 +4,26 @@ Every released version has a section here. The release workflow reads the
 section matching the tag and puts it at the top of the GitHub release, so a
 release cannot be published without saying what changed in it.
 
+## 0.8.1
+
+- Choose **Needs attention** in the vault filter to see logins marked for review.
+  The warning fades in on hover or keyboard focus without moving the favourite button.
+- Press **Ctrl+F** to search within your filters or **Ctrl+K** to search all
+  items, even when the search field already has focus.
+- The sidebar shows the auto-lock delay beside the lock action. You can find
+  the version and update status in Settings under About Sesame.
+- Choose Light, System or Dark with the arrow keys in Settings.
+
+### Browser fill
+
+Update the paired browser extension to 0.5.3 to open Sesame from a sign-in
+page and continue after unlocking. Check the site in Sesame before approving
+the fill. This also works with desktop 0.8.0.
+
+If you run your own Sesame server and are upgrading from before 0.8.0,
+update the server to 0.7.5 or later first. Pair each browser profile in Settings
+under Browser.
+
 ## 0.8.0
 
 ### Before you update

@@ -13,8 +13,8 @@
   import { platformCapabilities } from '../platform'
   import { useAppStores } from '../stores/app-stores'
   import type { BreachCheckResult, ItemKind, PendingChangeView, VaultPane } from '../types'
-  import { FAVOURITES_FILTER, RECENT_FILTER, SORT_MODES, sortModeLabels, tagFilter, tagFromFilter } from '../vault-collections'
-  import { itemKindMeta, itemTags, uniqueTags, type VaultItem } from '../vault-items'
+  import { FAVOURITES_FILTER, RECENT_FILTER, SORT_MODES, sortModeLabels, tagFilter, collectionLabel } from '../vault-collections'
+  import { itemKindMeta, uniqueTags, type VaultItem } from '../vault-items'
   import AddItemMenu from './AddItemMenu.svelte'
   import ItemFilterMenu from './ItemFilterMenu.svelte'
   import ItemDetail from './ItemDetail.svelte'
@@ -132,20 +132,7 @@
   $: selectedItems = allItems.filter((item) => selectedSet.has(item.id))
   $: allSelectedFavourite = selectedItems.length > 0 && selectedItems.every((item) => item.favourite)
   $: allSelectedLogins = selectedItems.length > 0 && selectedItems.every((item) => item.kind === 'login')
-  $: tags = itemTags(allItems)
-  $: activeFolder = folders.find((folder) => folder.id === $selection.collectionFilter)
-  $: activeTag = tagFromFilter($selection.collectionFilter)
-  $: collectionHeading = $selection.collectionFilter === null
-    ? 'All items'
-    : $selection.collectionFilter === FAVOURITES_FILTER
-      ? 'Favourites'
-      : $selection.collectionFilter === RECENT_FILTER
-        ? 'Recently used'
-        : activeTag !== null
-          ? activeTag
-          : $selection.collectionFilter === ''
-            ? 'Unfiled'
-            : activeFolder?.name ?? 'Collection'
+  $: collectionHeading = collectionLabel($selection.collectionFilter, folders) ?? 'All items'
   $: listHeading = $selection.securityFilter
     ? 'Security review'
     : $selection.categoryFilter && $selection.collectionFilter === null
@@ -329,6 +316,10 @@
   let lastFocusSearchToken = 0
   $: if (focusSearchToken !== lastFocusSearchToken) {
     lastFocusSearchToken = focusSearchToken
+    focusSearch()
+  }
+
+  function focusSearch() {
     pane = 'list'
     void tick().then(() => {
       searchInput?.focus()
@@ -352,7 +343,7 @@
   }
 
   function handleWindowKeydown(event: KeyboardEvent) {
-    const target = event.target as HTMLElement | null
+    const target = event.target instanceof HTMLElement ? event.target : null
     if (event.defaultPrevented || target?.closest('[role="dialog"]')) return
     if (multiSelect && bulkMode !== 'actions' && event.key === 'Escape') {
       event.preventDefault()
@@ -370,6 +361,12 @@
       return
     }
     const editing = target?.matches('input, textarea, select, [contenteditable="true"]')
+    if (searchInput && (!editing || target === searchInput) && !event.isComposing && !event.altKey && !event.shiftKey
+      && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
+      event.preventDefault()
+      focusSearch()
+      return
+    }
     if (event.key === 'Escape' && !multiSelect && !editing && !addMenuOpen && !filterMenuOpen) {
       if (pane === 'detail') {
         event.preventDefault()
@@ -425,10 +422,10 @@
   {#if allItems.length}
     <div class="search-box">
       <Icon name="search" size={18} />
-      <input bind:this={searchInput} value={$selection.searchQuery}
+      <input data-vault-search bind:this={searchInput} value={$selection.searchQuery}
         on:input={(event) => { pane = 'list'; onSearch(event.currentTarget.value) }}
         on:keydown={handleSearchKeydown} on:focus={() => (pane = 'list')}
-        placeholder={wideLayout ? 'Search name, username or site' : 'Search vault'} aria-label="Search saved items" aria-keyshortcuts="Control+K Meta+K /" />
+        placeholder={wideLayout ? 'Search name, username or site' : 'Search vault'} aria-label="Search saved items" aria-keyshortcuts="Control+F Meta+F Control+K Meta+K /" />
       {#if !$selection.searchQuery}
         <kbd aria-hidden="true">/</kbd>
       {:else}
@@ -474,7 +471,6 @@
           open={filterMenuOpen}
           items={allItems}
           {folders}
-          {tags}
           categoryFilter={$selection.categoryFilter}
           collectionFilter={$selection.collectionFilter}
           onToggle={onToggleFilterMenu}

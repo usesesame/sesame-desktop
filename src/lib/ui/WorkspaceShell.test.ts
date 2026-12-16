@@ -208,3 +208,17 @@ test('all non-vault destinations use the shared workspace, including duplicate r
   await Promise.resolve()
   expect(workspace.matches('.vault-workspace:not(.utility-workspace)')).toBe(true)
 })
+
+test('Ctrl K searches all items from the vault search field and respects key capture', async () => {
+  const onOpenSearch = vi.fn()
+  renderShell({ onOpenSearch })
+  const input = document.body.appendChild(document.createElement('input'))
+  await fireEvent.keyDown(input, { key: 'k', ctrlKey: true })
+  input.dataset.vaultSearch = ''
+  await fireEvent.keyDown(input, { key: 'k', ctrlKey: true, isComposing: true })
+  input.addEventListener('keydown', (event) => event.preventDefault(), { once: true })
+  await fireEvent.keyDown(input, { key: 'k', ctrlKey: true })
+  expect(onOpenSearch).not.toHaveBeenCalled()
+  await fireEvent.keyDown(input, { key: 'k', ctrlKey: true })
+  expect(onOpenSearch).toHaveBeenCalledOnce()
+})

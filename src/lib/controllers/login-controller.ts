@@ -26,7 +26,7 @@ import {
   setItemFavourite,
 } from '../vault'
 import { draftFields, fieldsInput, type DraftField } from '../kept-secrets'
-import { FAVOURITES_FILTER, RECENT_FILTER, rememberRecent } from '../vault-collections'
+import { isFolderFilter, rememberRecent } from '../vault-collections'
 import { uniqueTags, vaultItems } from '../vault-items'
 import { controllerStore } from './controller-store'
 import { messageFor, type FeedbackController } from './feedback-controller'
@@ -747,7 +747,7 @@ export function createLoginController({ stores, feedback, modal, presence, refre
       const folder = vault.value().snapshot?.folders.find((candidate) => candidate.id === folderId)
       if (!await assignFolder([id], folderId, folder ? `Login moved to ${folder.name}.` : 'Login moved to Unfiled.')) return
       state.patch({ entryMenu: null })
-      if (selection.value().collectionFilter !== null && ![FAVOURITES_FILTER, RECENT_FILTER].includes(selection.value().collectionFilter ?? '')) selection.patch({ collectionFilter: folderId ?? '' })
+      if (isFolderFilter(selection.value().collectionFilter)) selection.patch({ collectionFilter: folderId ?? '' })
     },
     async bulkMove(ids: string[], folderId?: string) {
       const folder = vault.value().snapshot?.folders.find((candidate) => candidate.id === folderId)
@@ -837,7 +837,7 @@ export function createLoginController({ stores, feedback, modal, presence, refre
           if (!folder) throw new Error('Sesame created the folder but could not select it.')
           snapshot = await bulkAssignFolder(action.ids, folder.id)
           vault.patch({ snapshot })
-          if (selection.value().collectionFilter !== null) selection.patch({ collectionFilter: folder.id })
+          if (isFolderFilter(selection.value().collectionFilter)) selection.patch({ collectionFilter: folder.id })
           feedback.showNotice('Folder created', `Item moved to ${isolatedVaultText(folder.name)}.`)
         }
         modal.close('folder-name')

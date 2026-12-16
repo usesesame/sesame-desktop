@@ -71,7 +71,7 @@ export function summarizeUpdates(input: {
     return { ...quiet, title: `Sesame ${installed}`, detail: `Automatic update checks are off. The newest release was confirmed on ${confirmedOn}.`, footer: off }
   }
   if (freshness?.state === 'confirmed' && status.reached && !status.problem) {
-    return { ...quiet, title: `Sesame ${installed} is up to date`, detail: confirmedOn ? `The newest release was confirmed on ${confirmedOn}.` : '', footer: off ?? 'Up to date' }
+    return { ...quiet, title: `Sesame ${installed} is up to date`, detail: confirmedOn ? `The newest release was confirmed on ${confirmedOn}.` : '', footer: '' }
   }
   if (freshness?.state === 'confirmed') {
     const why = status.problem ?? 'Sesame could not reach the update information just now.'
