@@ -341,7 +341,7 @@ test('a row that needs attention exposes a named status marker with its label', 
 
   const marker = screen.getByRole('img', { name: 'Needs attention' })
   expect(marker).toBeTruthy()
-  expect(rendered.container.querySelector('.entry-warning-label')?.textContent).toBe('Needs attention')
+  expect(marker.querySelector('.entry-warning-label')?.textContent).toBe('Needs attention')
   expect(rendered.container.querySelectorAll('.entry-warning')).toHaveLength(1)
 })
 
@@ -718,4 +718,61 @@ test('returning to the overview stops a running countdown before it can type', a
   } finally {
     vi.useRealTimers()
   }
+})
+
+test('the filter menu counts items once and uses the same label on the active filter', async () => {
+  const allItems = [
+    item('a', 'Alpine', { securityLevel: 'needs-work', tags: ['Work', 'work'], favourite: true, folderId: 'desk' }),
+    item('b', 'Brook', { securityLevel: 'good', tags: ['WORK'], lastUsedAt: 123 }),
+    item('c', 'Coast', { kind: 'card', tags: ['Travel'] }),
+  ]
+  const { stores, props } = renderVault({ allItems, visibleItems: allItems, filterMenuOpen: true })
+  stores.vault.patch({ snapshot: { folders: [{ id: 'desk', name: 'Desk' }], security: { needsAttention: 1 }, entries: [] } as unknown as VaultSnapshot })
+  await tick()
+  for (const [label, count, filter] of [
+    ['Needs attention', 1, '$attention'], ['Favourites', 1, '$favourites'], ['Recently used', 1, '$recent'],
+    ['Desk', 1, 'desk'], ['Unfiled', 2, ''], ['Work', 2, 'tag:Work'], ['Travel', 1, 'tag:Travel'],
+  ] as const) {
+    const option = screen.getByRole('menuitemradio', { name: new RegExp(label + ' ' + count) })
+    await fireEvent.click(option)
+    expect(props.onShowCollection).toHaveBeenLastCalledWith(filter)
+    stores.selection.patch({ collectionFilter: filter })
+    await tick()
+    expect(option.getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByRole('button', { name: 'Remove ' + label + ' filter' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Filter items, currently ' + label })).toBeTruthy()
+  }
+})
+
+test('find selects the current query without leaving its collection or taking over other inputs', async () => {
+  const { stores, props } = renderVault()
+  stores.selection.patch({ searchQuery: 'mail', collectionFilter: '$attention' })
+  await tick()
+  const search = screen.getByLabelText('Search saved items') as HTMLInputElement
+  const other = document.body.appendChild(document.createElement('input'))
+  other.focus()
+  await fireEvent.keyDown(other, { key: 'f', ctrlKey: true })
+  const dialog = document.body.appendChild(document.createElement('div'))
+  dialog.setAttribute('role', 'dialog')
+  await fireEvent.keyDown(dialog, { key: 'f', ctrlKey: true })
+  await fireEvent.keyDown(document.body, { key: 'f', ctrlKey: true, isComposing: true })
+  expect(document.activeElement).toBe(other)
+  await fireEvent.keyDown(document.body, { key: 'f', ctrlKey: true })
+  expect(document.activeElement).toBe(search)
+  expect([search.selectionStart, search.selectionEnd]).toEqual([0, 4])
+  expect(props.onShowCollection).not.toHaveBeenCalled()
+  expect(props.onClearSearch).not.toHaveBeenCalled()
+})
+
+test('a tag opened from a login stays checked under the first spelling in the menu', async () => {
+  const allItems = [item('a', 'Alpine', { tags: ['Work'] }), item('b', 'Brook', { tags: ['work'] })]
+  const { stores, rendered } = renderVault({ allItems, filterMenuOpen: true })
+  stores.selection.patch({ collectionFilter: 'tag:work' })
+  await tick()
+  expect(screen.getByRole('menuitemradio', { name: 'Work 2' }).getAttribute('aria-checked')).toBe('true')
+  expect(screen.getByRole('button', { name: 'Remove Work filter' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Filter items, currently Work' })).toBeTruthy()
+  expect(screen.getByRole('heading', { name: 'Work' })).toBeTruthy()
+  await rendered.rerender({ allItems: [item('c', 'Coast')], visibleItems: [] } as never)
+  expect(screen.getByRole('button', { name: 'Remove work filter' })).toBeTruthy()
 })

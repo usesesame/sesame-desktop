@@ -1,13 +1,10 @@
 <script lang="ts">
   import { slidingSelection } from './sliding-selection'
   import Icon from '../Icon.svelte'
-  import { appChannel, appVersion } from '../app-meta'
   import type { NavigationGroup, View } from '../types'
 
   export let navigation: NavigationGroup[]
   export let activeView: View
-  export let preview = false
-  export let vaultLabel = 'Local vault'
   export let findings = 0
   export let autoLockMinutes = 5
   export let onNavigate: (id: View) => void
@@ -37,14 +34,12 @@
     {/each}
   </nav>
   <div class="sidebar-bottom">
-    <div class="sidebar-footer">
-      <div class="sidebar-status">
-        <p><span class="status-dot" aria-hidden="true"></span>{preview ? 'Preview mode' : vaultLabel}</p>
-        <p>Auto-lock after {autoLockMinutes} min</p>
-      </div>
-      <p class="sidebar-build" aria-label={$appVersion ? `Sesame desktop version ${$appVersion}${$appChannel ? `, ${$appChannel}` : ''}` : 'Sesame desktop version loading'}><span>Sesame desktop</span><span>{$appVersion ? `v${$appVersion}` : 'Version loading'}{$appChannel ? ` · ${$appChannel}` : ''}</span></p>
-      {#if updateFooter}<button type="button" class="sidebar-update" class:attention={updateAttention} on:click={onOpenAbout}>{updateFooter}</button>{/if}
-    </div>
-    <button type="button" class="lock-button" aria-label="Lock vault" title="Lock vault" on:click={onLock}><span class="nav-icon" aria-hidden="true"><Icon name="lock" size={15} /></span><span class="nav-text">Lock vault</span></button>
+    {#if updateFooter}
+      <button type="button" class="sidebar-update" class:attention={updateAttention} on:click={onOpenAbout}>{updateFooter}</button>
+    {/if}
+    <button type="button" class="lock-button" aria-label="Lock vault" aria-describedby="lock-delay" title="Lock vault" on:click={onLock}>
+      <span class="nav-icon" aria-hidden="true"><Icon name="lock" size={15} /></span>
+      <span class="nav-text">Lock vault<small id="lock-delay">Auto-lock after {autoLockMinutes} min</small></span>
+    </button>
   </div>
 </aside>

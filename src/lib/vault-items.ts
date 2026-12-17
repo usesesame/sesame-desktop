@@ -88,15 +88,8 @@ export function vaultItems(snapshot: VaultSnapshot | null): VaultItem[] {
   return [...logins, ...records]
 }
 
-export function itemTags(items: VaultItem[]): string[] {
-  const seen = new Map<string, string>()
-  for (const item of items) {
-    for (const tag of item.tags) {
-      const key = tag.toLowerCase()
-      if (!seen.has(key)) seen.set(key, tag)
-    }
-  }
-  return [...seen.values()].sort((left, right) => left.localeCompare(right, undefined, { sensitivity: 'base' }))
+export function needsAttention(item: VaultItem): boolean {
+  return item.securityLevel === 'needs-work'
 }
 
 export function uniqueTags(tags: readonly string[]): string[] {

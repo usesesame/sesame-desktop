@@ -129,13 +129,13 @@
   {:else if name === 'refresh'}
     <path d="M19 8.5A7.5 7.5 0 0 0 5.7 7M5 3.5v4h4M5 15.5A7.5 7.5 0 0 0 18.3 17M19 20.5v-4h-4" />
   {:else if name === 'sun'}
-    <circle cx="12" cy="12" r="4" />
-    <path d="M12 2.5v2.5M12 19v2.5M4.6 4.6l1.8 1.8M17.6 17.6l1.8 1.8M2.5 12H5M19 12h2.5M4.6 19.4l1.8-1.8M17.6 6.4l1.8-1.8" />
+    <circle cx="12" cy="12" r="4.5" />
+    <path d="M12 1.5V4m0 16v2.5M1.5 12H4m16 0h2.5M4.6 4.6l1.7 1.7m11.4 11.4 1.7 1.7M4.6 19.4l1.7-1.7M17.7 6.3l1.7-1.7" />
   {:else if name === 'moon'}
-    <path d="M20 13.5A8 8 0 0 1 9.5 4a7 7 0 1 0 10.5 9.5Z" />
+    <path d="M21 13A9 9 0 1 1 11 3a7.5 7.5 0 0 0 10 10Z" />
   {:else if name === 'monitor'}
-    <rect x="3" y="4.5" width="18" height="12" rx="2" />
-    <path d="M8.5 20h7M12 16.5V20" />
+    <rect x="2" y="3" width="20" height="14" rx="2.5" />
+    <path d="M8 21h8m-4-4v4" />
   {:else if name === 'browser'}
     <rect x="3" y="4" width="18" height="16" rx="2.5" />
     <path d="M3 8.5h18" />

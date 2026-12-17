@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { channelForVersion } from '../app-meta'
 import { platformCapabilities } from '../platform'
 import type { DesktopUpdateProgress, DesktopUpdateStatus, PlatformCapabilities } from '../types'
 import { SETTINGS_TABS } from '../settings-tabs'
@@ -176,7 +177,7 @@ test.each([
   ['browser', ['Extension', 'Saving']],
   ['extras', ['Email aliases', 'Command line']],
   ['data', ['Your vault', 'Diagnostics']],
-  ['about', ['Version', 'Sesame']],
+  ['about', ['Version', `Sesame v${__SESAME_APP_VERSION__} · ${channelForVersion(__SESAME_APP_VERSION__)}`]],
 ])('the %s tab shows its own groups and no other tab\'s', (tab, headings) => {
   renderSettings({ tab })
 
@@ -472,5 +473,28 @@ test('resizing transfers keyboard focus between section controls without taking 
     expect(document.activeElement).toBe(control)
   } finally {
     window.matchMedia = original
+  }
+})
+
+test('the theme picker shows each icon and follows keyboard focus', async () => {
+  const { onSetTheme } = renderSettings({ tab: 'general', theme: 'auto' })
+  const group = within(screen.getByRole('group', { name: 'Theme' }))
+  const light = group.getByRole('button', { name: 'Light', pressed: false })
+  const system = group.getByRole('button', { name: 'System', pressed: true })
+  const dark = group.getByRole('button', { name: 'Dark', pressed: false })
+  expect(light.querySelector('svg circle')).toBeTruthy()
+  expect(system.querySelector('svg rect')).toBeTruthy()
+  expect(dark.querySelector('svg path')).toBeTruthy()
+  for (const button of [light, system, dark]) expect(button.querySelector('svg')?.getAttribute('width')).toBe('18')
+  system.focus()
+  await fireEvent.keyDown(system, { key: 'ArrowLeft', ctrlKey: true })
+  expect(onSetTheme).not.toHaveBeenCalled()
+  for (const [key, button, theme] of [
+    ['ArrowRight', dark, 'dark'], ['ArrowRight', light, 'light'], ['ArrowLeft', dark, 'dark'],
+    ['Home', light, 'light'], ['End', dark, 'dark'], ['ArrowLeft', system, 'auto'],
+  ] as const) {
+    await fireEvent.keyDown(document.activeElement!, { key })
+    expect(document.activeElement).toBe(button)
+    expect(onSetTheme).toHaveBeenLastCalledWith(theme)
   }
 })

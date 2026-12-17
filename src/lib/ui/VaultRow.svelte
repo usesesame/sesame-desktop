@@ -2,7 +2,7 @@
   import { onMount } from 'svelte'
   import Icon from '../Icon.svelte'
   import { getLoginSummary } from '../vault'
-  import { itemKindIcon, itemKindLabel, type VaultItem } from '../vault-items'
+  import { itemKindIcon, itemKindLabel, needsAttention, type VaultItem } from '../vault-items'
   import { vaultText } from '../vault-text'
   import WebsiteIcon from './WebsiteIcon.svelte'
 
@@ -62,17 +62,20 @@
     <span class="entry-avatar" aria-hidden="true">
       {#if item.kind === 'login'}<WebsiteIcon site={item.subtitle} initials={item.initials} enabled={siteIconsEnabled} />{:else}<Icon name={itemKindIcon(item.kind)} size={16} />{/if}
     </span>
-    <span class="entry-title">
-      <span class="entry-heading">
+    <span class="entry-details">
+      <span class="entry-title">
         <strong><bdi>{title}</bdi></strong>
-        {#if item.securityLevel === 'needs-work'}<span class="entry-warning-label" aria-hidden="true">Needs attention</span>{/if}
+        <small>
+          <span class="entry-subtitle" title={subtitle}><bdi>{subtitle}</bdi></span>
+          {#if item.folder}<span class="entry-folder"><bdi>{vaultText(item.folder)}</bdi></span>{/if}
+        </small>
       </span>
-      <small>
-        <span class="entry-subtitle" title={subtitle}><bdi>{subtitle}</bdi></span>
-        {#if item.folder}<span class="entry-folder"><bdi>{vaultText(item.folder)}</bdi></span>{/if}
-      </small>
+      {#if needsAttention(item)}
+        <span class="entry-warning" role="img" aria-label="Needs attention">
+          <span class="entry-warning-label" aria-hidden="true">Needs attention</span>
+        </span>
+      {/if}
     </span>
-    {#if item.securityLevel === 'needs-work'}<span class="entry-warning" role="img" aria-label="Needs attention"></span>{/if}
   </button>
   <button type="button" class="entry-favourite" class:active={item.favourite}
     aria-label={item.favourite ? `Remove ${label} from favourites` : `Add ${label} to favourites`}

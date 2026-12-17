@@ -809,8 +809,6 @@
   <WorkspaceShell
     canUseItemShortcut={(target) => vaultView?.canUseItemShortcut(target) ?? false}
     {navigation}
-    preview={$vault.status.preview}
-    vaultLabel={syncChrome ? 'Synced vault' : 'Local vault'}
     duplicateReviewOpen={$cleanupState.duplicateReviewOpen}
     notice={$feedbackState.notice}
     errorMessage={$feedbackState.errorMessage}

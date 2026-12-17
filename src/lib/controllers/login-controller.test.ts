@@ -900,3 +900,21 @@ it('removes the previous login and copy target while the next selection loads or
   await selecting
   expect(stores.vault.value().loginCard).toBeNull()
 })
+
+it.each(['$attention', 'tag:Work', '$recent', '$favourites', ''])('keeps non-folder filters after moving an item from %s', async (collectionFilter) => {
+  const { stores, controller } = harness()
+  const updated = snapshotWith([{ id: 'login-a', title: 'Northwind' }])
+  updated.folders = [{ id: 'desk', name: 'Desk' }]
+  vaultApi.bulkAssignFolder.mockResolvedValue(updated)
+  vaultApi.createFolder.mockResolvedValue(updated)
+  stores.selection.patch({ collectionFilter, activeItemId: 'login-a' })
+  controller.openEntryMenu({ x: 1, y: 1 }, 'login-a')
+  await controller.moveContext('desk')
+  expect(stores.selection.value().collectionFilter).toBe(collectionFilter || 'desk')
+  stores.selection.patch({ collectionFilter })
+  controller.openEntryMenu({ x: 1, y: 1 }, 'login-a')
+  controller.startNewFolderForContext()
+  controller.setFolderActionName('Desk')
+  await controller.confirmFolderAction()
+  expect(stores.selection.value().collectionFilter).toBe(collectionFilter || 'desk')
+})
