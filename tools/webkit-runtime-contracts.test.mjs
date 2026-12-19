@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { findMissingFixes } from './check-webkitgtk-advisories.mjs'
 import { containerArguments, containerName, containerState, readSource, tarballName, verifyTarball } from './build-webkit-runtime.mjs'
 
 const recipe = fileURLToPath(new URL('./webkit-runtime/', import.meta.url))
@@ -13,10 +14,18 @@ const read = (name) => readFileSync(join(recipe, name), 'utf8').replace(/\r\n/g,
 test('the pinned source names a current release, both hashes and the upstream key', () => {
   const source = readSource()
   assert.equal(source.apiVersion, '4.1')
-  assert.equal(source.signingKeyFingerprint, '013A0127AC9C65B34FFA62526C1009B693975393')
+  assert.equal(source.signingKeyFingerprint, '5AA3BC334FD7E3369E7C77B291C559DBE4C9123B')
   assert.equal(tarballName(source), `webkitgtk-${source.version}.tar.xz`)
-  assert.ok(source.url.startsWith('https://webkitgtk.org/releases/'))
+  assert.equal(source.url, `https://webkitgtk.org/releases/${tarballName(source)}`)
   assert.equal(source.signatureUrl, `${source.url}.asc`)
+})
+
+test('the pinned runtime covers WSA-2026-0008', () => {
+  const source = readSource()
+  const advisory = { id: 'WSA-2026-0008', fixed: ['2.54.3', '2.54.4'] }
+  assert.deepEqual(findMissingFixes('2.54.3', [advisory]), [{ id: advisory.id, needed: '2.54.4' }])
+  assert.deepEqual(findMissingFixes(source.version, [advisory]), [])
+  assert.ok(source.fixes.includes(advisory.id))
 })
 
 test('a tarball that differs from the pinned hashes is refused', () => {
