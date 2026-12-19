@@ -62,6 +62,7 @@ test('completion restores the controls before the pairing window expires', async
     await vi.advanceTimersByTimeAsync(1500)
     expect(screen.getByText('Pair browser')).toBeTruthy()
     expect(screen.getByText('Disconnect all')).toBeTruthy()
+    expect(screen.getByText(/Check the extension/)).toBeTruthy()
     expect(manageBrowserPairing).toHaveBeenLastCalledWith('status')
     await vi.advanceTimersByTimeAsync(120_000)
     expect(manageBrowserPairing).toHaveBeenCalledTimes(2)
@@ -91,6 +92,27 @@ test('a late status reply cannot end a newer enrollment', async () => {
   }
 })
 
+test('a pairing completed between the last poll and the deadline is not reported as expired', async () => {
+  vi.useFakeTimers()
+  try {
+    let active = true
+    vi.mocked(manageBrowserPairing).mockImplementation(action =>
+      Promise.resolve(action === 'start' || (action === 'status' && active) ? 'cancel:1' : ''))
+    render(BrowserPairing)
+    await click('Pair browser')
+    await vi.advanceTimersByTimeAsync(119_500)
+    expect(screen.getByText('Close pairing')).toBeTruthy()
+    active = false
+    await vi.advanceTimersByTimeAsync(500)
+    expect(screen.queryByText(/expired/i)).toBeNull()
+    expect(screen.getByText(/Check the extension/)).toBeTruthy()
+    expect(screen.getByText('Pair browser')).toBeTruthy()
+  } finally {
+    vi.mocked(manageBrowserPairing).mockReset()
+    vi.useRealTimers()
+  }
+})
+
 test('expiry still closes the window if a status check stalls', async () => {
   vi.useFakeTimers()
   try {
@@ -98,6 +120,10 @@ test('expiry still closes the window if a status check stalls', async () => {
     await click('Pair browser')
     vi.mocked(manageBrowserPairing).mockReturnValueOnce(new Promise(() => {}))
     await vi.advanceTimersByTimeAsync(120_000)
+    expect(screen.getByText(/Check the extension/)).toBeTruthy()
+    await click('Pair browser')
+    expect(screen.queryByText(/Check the extension/)).toBeNull()
+    await click('Close pairing')
     expect(screen.getByText('Pair browser')).toBeTruthy()
   } finally {
     vi.useRealTimers()

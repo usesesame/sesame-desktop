@@ -17,12 +17,20 @@
     waiting = ''
   }
 
+  function finishWaiting() {
+    stopWaiting()
+    notice = 'Check the extension to finish pairing or start again here.'
+  }
+
   function observe(token: string) {
     checkTimer = setTimeout(async () => {
       const current = await manageBrowserPairing('status').catch(() => token)
       if (destroyed || waiting !== token) return
-      if (current !== token) stopWaiting()
-      else observe(token)
+      if (current !== token) {
+        finishWaiting()
+      } else {
+        observe(token)
+      }
     }, 1000)
   }
 
@@ -40,7 +48,7 @@
       waiting = cancel
       removing = false
       if (waiting) {
-        expiryTimer = setTimeout(stopWaiting, 120_000)
+        expiryTimer = setTimeout(finishWaiting, 120_000)
         observe(waiting)
       }
       if (action === 'forget') notice = 'All browsers have been disconnected.'
@@ -68,7 +76,7 @@
           <p>Each browser profile will need to pair again before it can fill or save.</p>
         {:else if waiting}
           <p>Within two minutes, open the Sesame extension options and choose Pair with desktop. Compare the codes in both windows before you approve.</p>
-        {:else}
+        {:else if !notice}
           <p>Pair each browser profile once. Unlock this vault before using the extension.</p>
         {/if}
         {#if notice}<p>{notice}</p>{/if}

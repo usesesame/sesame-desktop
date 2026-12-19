@@ -8,7 +8,9 @@ use crate::application::file_choices::FilePurpose;
 pub use crate::application::file_choices::FileSelectionState;
 #[cfg(feature = "wdio")]
 use crate::application::file_choices::STALE_CHOICE;
-use crate::vault::VaultResult;
+use crate::application::release::require_release_presence;
+use crate::release::ReleasePresence;
+use crate::vault::{VaultResult, VaultState};
 
 #[derive(Serialize, ts_rs::TS)]
 #[ts(export, optional_fields)]
@@ -124,22 +126,32 @@ pub async fn choose_json_export_destination(
     )
 }
 
+fn choose_recovery_destination(
+    vault: &VaultState,
+    presence: &ReleasePresence,
+    selection: &FileSelectionState,
+    choose: impl FnOnce() -> Option<PathBuf>,
+) -> VaultResult<Option<ChosenFile>> {
+    require_release_presence(vault, presence)?;
+    chosen_file(selection, FilePurpose::RecoveryKitExport, choose())
+}
+
 #[tauri::command]
 pub async fn choose_recovery_kit_destination(
     app: AppHandle,
     state: State<'_, FileSelectionState>,
+    vault: State<'_, VaultState>,
+    presence: State<'_, ReleasePresence>,
 ) -> VaultResult<Option<ChosenFile>> {
-    chosen_file(
-        &state,
-        FilePurpose::RecoveryKitExport,
+    choose_recovery_destination(&vault, &presence, &state, || {
         app.dialog()
             .file()
             .set_title("Save the recovery kit")
             .set_file_name(dated_name("sesame-recovery-kit", "txt"))
             .add_filter("Text file", &["txt"])
             .blocking_save_file()
-            .and_then(path_from_file),
-    )
+            .and_then(path_from_file)
+    })
 }
 
 #[tauri::command]
@@ -190,6 +202,31 @@ pub fn wdio_issue_file_choice(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_picker_requires_presence_for_the_current_session() {
+        let vault = VaultState::default();
+        let selection = FileSelectionState::default();
+        let presence = ReleasePresence::default();
+        let refused = || {
+            let choice = choose_recovery_destination(&vault, &presence, &selection, || {
+                panic!("An unconfirmed export must not open the picker")
+            });
+            assert_eq!(
+                choice.err().as_deref(),
+                Some(crate::release::PRESENCE_REQUIRED)
+            );
+        };
+        refused();
+        presence.grant_after_unlock(vault.session_epoch());
+        assert!(
+            choose_recovery_destination(&vault, &presence, &selection, || None)
+                .expect("cancelled")
+                .is_none()
+        );
+        vault.advance_session_epoch();
+        refused();
+    }
 
     #[test]
     fn a_cancelled_dialog_registers_no_choice() {

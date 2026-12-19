@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte'
   import { SvelteSet } from 'svelte/reactivity'
+  import { createPresenceController } from '../controllers/presence-controller'
+  import PasswordPresenceModal from './PasswordPresenceModal.svelte'
   import SetupProgress from './SetupProgress.svelte'
 
   export let recoveryKit = ''
@@ -8,20 +10,30 @@
   export let onContinue: () => void
   export let verifyMode = false
   export let onViewKit: (() => void) | undefined = undefined
-  export let onSaveToFile: ((kit: string) => Promise<string | null>) | undefined = undefined
+  export let onSaveToFile: ((kit: string, signal: AbortSignal) => Promise<string | null>) | undefined = undefined
 
+  const presence = createPresenceController()
+  const presenceState = presence.state
+  const screen = new AbortController()
   let savingToFile = false
   let saveError = ''
   let savedFileName = ''
 
   async function handleSaveToFile() {
-    if (!onSaveToFile || savingToFile) return
+    if (!onSaveToFile || savingToFile || screen.signal.aborted || $presenceState.open) return
+    const session = presence.session()
     savingToFile = true
     saveError = ''
     try {
-      const name = await onSaveToFile(recoveryKit)
+      const name = await onSaveToFile(recoveryKit, screen.signal)
+      if (screen.signal.aborted) return
       if (name) savedFileName = name
-    } catch {
+    } catch (error) {
+      if (screen.signal.aborted) return
+      if (presence.required(error)) {
+        presence.ask('save-kit', handleSaveToFile, session)
+        return
+      }
       saveError = 'Sesame could not save the recovery kit to a file. Try again, or write it down instead.'
     } finally {
       savingToFile = false
@@ -50,6 +62,8 @@
   })
 
   onDestroy(() => {
+    screen.abort()
+    presence.clearSecrets()
     savedConfirmed = false
     verifyInputs = []
     verifyGroups = []
@@ -166,6 +180,16 @@
     <p class="tiny-note">Do not save the kit in this vault.</p>
   </section>
 </main>
+
+{#if $presenceState.open}
+  <PasswordPresenceModal
+    intent={$presenceState.intent}
+    bind:presenceSecret={$presenceState.secret}
+    errorMessage={$presenceState.error}
+    onConfirm={() => void presence.confirm()}
+    onCancel={presence.cancel}
+  />
+{/if}
 
 <style>
   .recovery-shell {
