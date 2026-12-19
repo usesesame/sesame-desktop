@@ -1,4 +1,5 @@
 import type { AppStores } from '../stores/app-stores'
+import type { ActiveModal } from './modal-controller'
 import { controllerStore } from './controller-store'
 
 export type OnboardingStep =
@@ -7,6 +8,15 @@ export type OnboardingStep =
   | 'recovery-verify'
   | 'pin-choice'
   | 'beta-warning'
+
+export function shouldShowSyncNotice(
+  step: OnboardingStep,
+  preferences: { betaOnboardingDismissed: boolean; preferenceLoaded: boolean; syncNoticeSeen: boolean },
+  active: ActiveModal | null,
+): boolean {
+  return active === null && step === 'none' && preferences.betaOnboardingDismissed
+    && preferences.preferenceLoaded && !preferences.syncNoticeSeen
+}
 
 export interface OnboardingState {
   step: OnboardingStep

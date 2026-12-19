@@ -837,3 +837,59 @@ fn locking_and_reopening_before_sealing_invalidates_a_committed_reply() {
     );
     assert_eq!(*answer, reply("refused", String::new()));
 }
+
+#[test]
+fn declined_pairing_closes_the_consumed_window_until_a_fresh_start() {
+    let vault = TestVault::with_login("example", "https://example.test");
+    let state = Pairings::default();
+    let (_, _, pair) = prepare(&state, &vault);
+    let first = state.manage(&vault.state, "status").unwrap();
+    let response = state.handle(
+        &vault.state,
+        &pair,
+        |_, wanted| {
+            assert!(wanted());
+            assert_eq!(state.manage(&vault.state, "status").unwrap(), first);
+            false
+        },
+        |_| unreachable!(),
+    );
+    assert_eq!(*response, reply("refused", String::new()));
+    assert_eq!(state.manage(&vault.state, "status").unwrap(), "");
+    assert_eq!(run(&state, &vault, &pair).result, "refused");
+    assert!(!vault.path().with_extension("browsers").exists());
+    paired(&state, &vault);
+}
+
+#[test]
+fn invalid_consumed_pairing_clears_the_waiting_status_without_a_prompt() {
+    let vault = TestVault::with_login("example", "https://example.test");
+    let state = Pairings::default();
+    let (_, _, pair) = prepare(&state, &vault);
+    let mut request: Value = serde_json::from_slice(&pair).unwrap();
+    request["body"]["signature"] = json!(B64.encode([0; 64]));
+    let invalid = serde_json::to_vec(&request).unwrap();
+    assert_eq!(run(&state, &vault, &invalid).result, "refused");
+    assert_eq!(state.manage(&vault.state, "status").unwrap(), "");
+    assert_eq!(run(&state, &vault, &pair).result, "refused");
+}
+
+#[test]
+fn a_late_decline_does_not_close_the_replacement_pairing() {
+    let vault = TestVault::with_login("example", "https://example.test");
+    let state = Pairings::default();
+    let (_, _, pair) = prepare(&state, &vault);
+    let mut replacement = String::new();
+    let response = state.handle(
+        &vault.state,
+        &pair,
+        |_, wanted| {
+            replacement = state.manage(&vault.state, "start").unwrap();
+            assert!(!wanted());
+            false
+        },
+        |_| unreachable!(),
+    );
+    assert_eq!(*response, reply("refused", String::new()));
+    assert_eq!(state.manage(&vault.state, "status").unwrap(), replacement);
+}

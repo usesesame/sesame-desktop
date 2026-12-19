@@ -4,6 +4,15 @@ Every released version has a section here. The release workflow reads the
 section matching the tag and puts it at the top of the GitHub release, so a
 release cannot be published without saying what changed in it.
 
+## 0.8.2
+
+- If you decline a browser pairing request or it expires, choose **Pair browser**
+  to try again without closing the previous request yourself.
+- When you save your recovery kit to a file, Sesame asks for your password
+  before opening the file picker if you need to confirm your identity again.
+- If you choose **Add a login** during setup, the Sync prompt waits until
+  you close the editor.
+
 ## 0.8.1
 
 - Choose **Needs attention** in the vault filter to see logins marked for review.

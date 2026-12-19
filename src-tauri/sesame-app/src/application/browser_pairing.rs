@@ -217,6 +217,21 @@ struct State {
 #[derive(Default)]
 pub struct Pairings(Mutex<State>);
 
+struct PairingAttempt<'a> {
+    pairings: &'a Pairings,
+    revision: u64,
+}
+
+impl Drop for PairingAttempt<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.pairings.0.lock() {
+            if state.revision == self.revision {
+                state.enrollment = None;
+            }
+        }
+    }
+}
+
 impl Pairings {
     fn with_vault<T>(
         &self,
@@ -337,6 +352,10 @@ impl Pairings {
                         }
                         Some((window.offer.take()?, epoch, window.expires, state.revision))
                     })?;
+                let _attempt = PairingAttempt {
+                    pairings: self,
+                    revision,
+                };
                 let commitment = commitment(&id, &exchange);
                 if commitment != offer.commit {
                     return None;

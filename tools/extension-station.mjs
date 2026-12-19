@@ -9,9 +9,12 @@ export const requiredStationSteps = [
   'vault.seed',
   'extension.suite',
   'extension.connect',
+  'extension.reconnect',
   'fill.approved',
   'fill.other-origin',
   'fill.locked',
+  'fill.navigation',
+  'fill.resumed',
   'approvals.expected',
 ]
 
@@ -88,6 +91,7 @@ export const nativeDialogTitles = ['Fill a login', 'Save a login', 'Replace a sa
 
 export function createApprover({ call, answerNativeDialog = async () => {}, intervalMs = 150, pause = (milliseconds) => new Promise((resolveWait) => setTimeout(resolveWait, milliseconds)) }) {
   let allowsOrigin = () => false
+  let beforeApproval
   let stopped = false
   let loop = null
   const approvals = []
@@ -108,6 +112,7 @@ export function createApprover({ call, answerNativeDialog = async () => {}, inte
     }
     const wait = await call('get_browser_approval_wait')
     if (wait.ok && wait.value > 0) await pause(Math.min(wait.value, 1000) + 25)
+    await beforeApproval?.()
     const answering = answerNativeDialog(kind)
     const outcome = await call(decision.command, decision.args)
     if (!outcome.ok) answering?.cancel?.()
@@ -144,8 +149,9 @@ export function createApprover({ call, answerNativeDialog = async () => {}, inte
   }
 
   return {
-    allow(predicate) {
+    allow(predicate, observe) {
       allowsOrigin = predicate
+      beforeApproval = observe
     },
     start() {
       loop = run()
