@@ -4,20 +4,20 @@ import { nextWebEngineNotice, outdatedWebEngine, WEB_ENGINE_NOTICE_TITLE, webEng
 describe('web engine notice', () => {
   it('only reports an engine below the floor', () => {
     expect(outdatedWebEngine(undefined)).toBe(false)
-    expect(outdatedWebEngine({ version: '2.54.3', floor: '2.54.3', current: true, bundled: false })).toBe(false)
-    expect(outdatedWebEngine({ version: '2.52.6', floor: '2.54.3', current: false, bundled: false })).toBe(true)
+    expect(outdatedWebEngine({ version: '2.54.4', floor: '2.54.4', current: true, bundled: false })).toBe(false)
+    expect(outdatedWebEngine({ version: '2.54.3', floor: '2.54.4', current: false, bundled: false })).toBe(true)
   })
 
   it('points a system engine at an update or the AppImage', () => {
-    expect(webEngineMessage({ version: '2.52.6', floor: '2.54.3', current: false, bundled: false })).toBe('WebKitGTK 2.52.6 is older than 2.54.3 and has known security flaws. Update your system, or use the Sesame AppImage, which has its own WebKitGTK.')
+    expect(webEngineMessage({ version: '2.54.3', floor: '2.54.4', current: false, bundled: false })).toBe('WebKitGTK 2.54.3 is older than 2.54.4 and has known security flaws. Update your system, or use the Sesame AppImage, which has its own WebKitGTK.')
   })
 
   it('points a bundled engine at a Sesame update', () => {
-    expect(webEngineMessage({ version: '2.52.6', floor: '2.54.3', current: false, bundled: true })).toBe('This copy of Sesame carries WebKitGTK 2.52.6, which is older than 2.54.3 and misses security fixes. Update Sesame.')
+    expect(webEngineMessage({ version: '2.54.3', floor: '2.54.4', current: false, bundled: true })).toBe('This copy of Sesame carries WebKitGTK 2.54.3, which is older than 2.54.4 and misses security fixes. Update Sesame.')
   })
 
   it('shows once after unlock and again if another notice replaced it before it was read', () => {
-    const engine = { version: '2.52.6', floor: '2.54.3', current: false, bundled: false }
+    const engine = { version: '2.54.3', floor: '2.54.4', current: false, bundled: false }
     const step = (stage: WebEngineNoticeStage, unlocked: boolean, noticeTitle: string | null) => nextWebEngineNotice(stage, { unlocked, noticeTitle, engine })
     expect(step('waiting', false, null)).toEqual({ stage: 'waiting', show: false })
     expect(step('waiting', true, 'Vault set up')).toEqual({ stage: 'waiting', show: false })
@@ -30,6 +30,6 @@ describe('web engine notice', () => {
 
   it('never shows for a current engine or a platform without one', () => {
     expect(nextWebEngineNotice('waiting', { unlocked: true, noticeTitle: null, engine: undefined })).toEqual({ stage: 'waiting', show: false })
-    expect(nextWebEngineNotice('waiting', { unlocked: true, noticeTitle: null, engine: { version: '2.54.3', floor: '2.54.3', current: true, bundled: false } })).toEqual({ stage: 'waiting', show: false })
+    expect(nextWebEngineNotice('waiting', { unlocked: true, noticeTitle: null, engine: { version: '2.54.4', floor: '2.54.4', current: true, bundled: false } })).toEqual({ stage: 'waiting', show: false })
   })
 })

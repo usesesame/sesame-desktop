@@ -635,7 +635,7 @@ const previewCapabilities: PlatformCapabilities = { os: 'windows', pinUnlock: tr
 export async function getPlatformCapabilities(): Promise<PlatformCapabilities> {
   if (previewMode) {
     const engine = previewQuery('previewWebEngine')
-    if (engine === 'old' || engine === 'old-bundled') return { ...previewCapabilities, os: 'linux', webEngine: { version: '2.52.6', floor: '2.54.3', current: false, bundled: engine === 'old-bundled' } }
+    if (engine === 'old' || engine === 'old-bundled') return { ...previewCapabilities, os: 'linux', webEngine: { version: '2.54.3', floor: '2.54.4', current: false, bundled: engine === 'old-bundled' } }
     return previewCapabilities
   }
   return invoke<PlatformCapabilities>('get_platform_capabilities')
