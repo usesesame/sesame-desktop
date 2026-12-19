@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-pub const WEBKITGTK_FLOOR: (u32, u32, u32) = (2, 54, 3);
+pub const WEBKITGTK_FLOOR: (u32, u32, u32) = (2, 54, 4);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
 #[ts(export)]
@@ -59,16 +59,19 @@ mod tests {
 
     #[test]
     fn an_engine_below_the_floor_is_not_current() {
-        for older in [(2, 52, 6), (2, 54, 2), (1, 99, 99), (2, 53, 92)] {
-            let engine = web_engine_for(older, (2, 54, 3), false);
+        for older in [(2, 52, 6), (2, 54, 3), (1, 99, 99), (2, 53, 92)] {
+            let engine = web_engine_for(older, WEBKITGTK_FLOOR, false);
             assert!(!engine.current, "{older:?}");
         }
     }
 
     #[test]
     fn an_engine_at_or_above_the_floor_is_current() {
-        for newer in [(2, 54, 3), (2, 54, 10), (2, 56, 0), (3, 0, 0)] {
-            assert!(web_engine_for(newer, (2, 54, 3), true).current, "{newer:?}");
+        for newer in [WEBKITGTK_FLOOR, (2, 54, 10), (2, 56, 0), (3, 0, 0)] {
+            assert!(
+                web_engine_for(newer, WEBKITGTK_FLOOR, true).current,
+                "{newer:?}"
+            );
         }
     }
 
