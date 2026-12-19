@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
@@ -47,17 +48,15 @@ function findBrowser(chromium, environment) {
   throw new Error('No Chromium executable found. Install one or set SESAME_BROWSER_TEST_EXECUTABLE.')
 }
 
-function prepareExtension(extensionDirectory, scratch) {
+function prepareExtension(extensionDirectory, copy) {
   const built = join(extensionDirectory, 'dist', 'integration')
   if (!existsSync(built)) throw new Error(`dist/integration is missing: run npm run build:integration in ${extensionDirectory}.`)
-  const copy = join(scratch, 'extension')
   cpSync(built, copy, { recursive: true })
   const shipping = JSON.parse(readFileSync(join(extensionDirectory, 'manifests', 'chrome.json'), 'utf8'))
   const manifestPath = join(copy, 'manifest.json')
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
   manifest.key = shipping.key
   writeFileSync(manifestPath, JSON.stringify(manifest, null, 2))
-  return copy
 }
 
 async function injectContentScript(worker, url) {
@@ -103,28 +102,74 @@ async function settleUntil(read, accept, timeoutMs) {
   return value
 }
 
-export async function openJourney({ extensionDirectory, scratch, hostManifest, environment }) {
-  const { chromium } = createRequire(join(extensionDirectory, 'package.json'))('playwright-core')
+export function checkUpgrade(from, to, key) {
+  if (!key || [from, to].some(manifest => manifest.key !== key)) {
+    throw new Error('Both browser packages must use the shipping extension key.')
+  }
+  const valid = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
+  if (![from, to].every(manifest => typeof manifest.version === 'string' && valid.test(manifest.version))) {
+    throw new Error('The upgrade needs two release versions.')
+  }
+  if (to.version.localeCompare(from.version, 'en', { numeric: true }) <= 0) {
+    throw new Error('The upgrade target must be newer.')
+  }
+}
+
+export function judgeReconnect(expected, actual, connection) {
+  if (actual.id !== expected.id || actual.version !== expected.version) {
+    return { ok: false, error: 'The browser loaded a different extension or version.' }
+  }
+  if (connection?.state !== 'ready' || connection?.diagnostic?.code !== 'connected' || connection?.capabilities?.desktopAvailable !== true) {
+    return { ok: false, error: 'The browser did not reconnect with its existing pairing.' }
+  }
+  return { ok: true, value: actual.version }
+}
+
+export async function openJourney(options) {
+  const { scratch, hostManifest } = options
   const profile = mkdtempSync(join(scratch, 'profile-'))
   mkdirSync(join(profile, 'NativeMessagingHosts'), { recursive: true })
   copyFileSync(hostManifest, join(profile, 'NativeMessagingHosts', 'app.usesesame.browser.json'))
-  const extensionPath = prepareExtension(extensionDirectory, scratch)
+  const extensionPath = join(scratch, 'extension')
+  if (options.unpacked) cpSync(options.unpacked, extensionPath, { recursive: true })
+  else prepareExtension(options.extensionDirectory, extensionPath)
+  return launchProfile(options, profile, extensionPath)
+}
+
+async function launchProfile(options, profile, extensionPath) {
+  const { extensionDirectory, environment } = options
+  const { chromium } = createRequire(join(extensionDirectory, 'package.json'))('playwright-core')
   const context = await chromium.launchPersistentContext(profile, {
     executablePath: findBrowser(chromium, environment),
     env: environment,
+    headless: !options.unpacked,
     args: [
-      '--headless=new',
+      options.unpacked ? '--ozone-platform=x11' : '--headless=new',
       '--no-sandbox',
       '--disable-dev-shm-usage',
       `--disable-extensions-except=${extensionPath}`,
       `--load-extension=${extensionPath}`,
     ],
   })
-  const worker = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker', { timeout: 30_000 }).catch(async (error) => {
+  let worker
+  let identity
+  try {
+    worker = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker', { timeout: 30_000 })
+    identity = await worker.evaluate(() => ({ id: chrome.runtime.id, version: chrome.runtime.getManifest().version }))
+  } catch (error) {
     await context.close().catch(() => undefined)
     throw error
-  })
-  const extensionId = new URL(worker.url()).host
+  }
+  const extensionId = identity.id
+
+  async function restart(unpacked) {
+    await context.close()
+    if (unpacked) {
+      rmSync(extensionPath, { recursive: true })
+      cpSync(unpacked, extensionPath, { recursive: true })
+    }
+    return launchProfile(options, profile, extensionPath)
+  }
 
   async function pair(accept) {
     const options = await context.newPage()
@@ -150,7 +195,23 @@ export async function openJourney({ extensionDirectory, scratch, hostManifest, e
     }
   }
 
-  async function attemptFill(url, { waitMs = 20_000 } = {}) {
+  async function openLogin(url) {
+    const page = await context.newPage()
+    await page.goto(url)
+    const title = 'SesameStation' + randomUUID()
+    await page.evaluate(value => { document.title = value }, title)
+    await page.bringToFront()
+    const press = () => {
+      const result = spawnSync('xdotool', [
+        'search', '--onlyvisible', '--sync', '--name', '^' + title,
+        'windowfocus', '--sync', 'key', '--clearmodifiers', 'alt+shift+l',
+      ], { timeout: 5000, stdio: 'ignore' })
+      if (result.status !== 0) throw new Error('Could not send the fill shortcut to the fixture window.')
+    }
+    return { page, press }
+  }
+
+  async function attemptFill(url, { waitMs = 20_000, locked = false } = {}) {
     const fixture = await context.newPage()
     const popup = await context.newPage()
     try {
@@ -164,12 +225,18 @@ export async function openJourney({ extensionDirectory, scratch, hostManifest, e
       await refresh.click()
       await settleUntil(() => refresh.isEnabled(), Boolean, 15_000)
       const button = popup.getByRole('button', { name: 'Fill login', exact: true })
-      const offered = await settleUntil(() => button.isVisible(), Boolean, 15_000)
-      if (!offered) {
-        const headings = await popup.locator('section[role="status"] > h2:visible').allInnerTexts()
-        const statusHeading = headings.length === 1 ? headings[0] : ''
-        return { offered: false, statusHeading, feedback: '', values: await fieldValues(fixture), page: fixture, popup }
+      if (locked) {
+        const unlock = popup.getByRole('button', { name: 'Unlock and fill login', exact: true })
+        await unlock.waitFor({ timeout: 15_000 })
+        const offered = await button.isVisible()
+        await unlock.click()
+        const waiting = popup.getByRole('button', { name: 'Unlock Sesame…', exact: true, disabled: true })
+        await waiting.waitFor({ timeout: 5_000 })
+        const values = await settleUntil(() => fieldValues(fixture), current => !emptyFields(current), 1_000)
+        return { offered, waitingForUnlock: await waiting.isVisible(), values, page: fixture, popup }
       }
+      const offered = await settleUntil(() => button.isVisible(), Boolean, 15_000)
+      if (!offered) return { offered: false, feedback: '', values: await fieldValues(fixture), page: fixture, popup }
       await button.click()
       const feedback = popup.locator('.fill-feedback')
       const values = await settleUntil(() => fieldValues(fixture), (current) => current.password !== '', waitMs)
@@ -187,6 +254,20 @@ export async function openJourney({ extensionDirectory, scratch, hostManifest, e
     }
   }
 
+  async function navigateWhileLocked(attempt, url, unlock) {
+    await attempt.page.goto(url)
+    const feedback = attempt.popup.locator('.fill-feedback')
+    const text = await settleUntil(async () => await feedback.count() ? feedback.innerText() : '', Boolean, 5_000)
+    const values = await fieldValues(attempt.page)
+    await unlock()
+    const afterUnlock = await settleUntil(() => fieldValues(attempt.page), current => !emptyFields(current), 5_000)
+    return { feedback: text, values, afterUnlock }
+  }
+
+  async function waitForFill(page) {
+    return settleUntil(() => fieldValues(page), values => values.username !== '' && values.password !== '', 20_000)
+  }
+
   async function release(attempt) {
     await unpinActiveTab(worker).catch(() => undefined)
     await attempt.popup.close().catch(() => undefined)
@@ -197,13 +278,21 @@ export async function openJourney({ extensionDirectory, scratch, hostManifest, e
     await attempt.page.screenshot({ path }).catch(() => undefined)
   }
 
-  return { context, pair, connect, attemptFill, release, capture, close: () => context.close() }
+  return { context, identity, restart, pair, connect, openLogin, attemptFill, navigateWhileLocked, fieldValues, waitForFill, release, capture, close: () => context.close() }
+}
+
+function emptyFields(values) {
+  return values?.username === nothingFilled.username && values.password === nothingFilled.password
 }
 
 export function judgeApprovedFill(attempt) {
   if (!attempt.offered) return { ok: false, error: 'The popup never offered Fill login.' }
-  if (attempt.values.username !== fictionalLogin.username) return { ok: false, error: 'The username field did not receive the saved username.' }
-  if (attempt.values.password !== fictionalLogin.password) return { ok: false, error: 'The password field did not receive the saved password.' }
+  return judgeFilledValues(attempt.values)
+}
+
+function judgeFilledValues(values) {
+  if (values.username !== fictionalLogin.username) return { ok: false, error: 'The username field did not receive the saved username.' }
+  if (values.password !== fictionalLogin.password) return { ok: false, error: 'The password field did not receive the saved password.' }
   return { ok: true }
 }
 
@@ -212,7 +301,7 @@ export function promptCount(approver, origin) {
 }
 
 export function judgeRefusedFill(attempt, promptsBefore, approver, origin) {
-  if (attempt.values.username !== nothingFilled.username || attempt.values.password !== nothingFilled.password) {
+  if (!emptyFields(attempt.values)) {
     return { ok: false, error: `A field was filled on ${origin}.` }
   }
   if (promptCount(approver, origin) > promptsBefore) return { ok: false, error: `The desktop asked for approval for ${origin}.` }
@@ -224,16 +313,29 @@ export function judgeRefusedFill(attempt, promptsBefore, approver, origin) {
 }
 
 export function judgeLockedFill(attempt, promptsBefore, approver, origin, waitingHostname) {
-  if (attempt.values.username !== nothingFilled.username || attempt.values.password !== nothingFilled.password) {
+  if (!emptyFields(attempt.values)) {
     return { ok: false, error: `A field was filled on ${origin} while locked.` }
   }
   if (promptCount(approver, origin) > promptsBefore) return { ok: false, error: `The desktop asked for approval for ${origin} while locked.` }
-  const pairingRequired = attempt.statusHeading === 'Unlock Sesame or pair this browser'
-    || attempt.statusHeading === 'Unlock or pair Sesame'
-  if (waitingHostname !== null || attempt.offered || !pairingRequired) {
-    return { ok: false, error: 'The locked vault must refuse the pairing challenge before offering a login or starting an unlock wait.' }
+  if (waitingHostname !== null) return { ok: false, error: 'The locked vault must have no pending hostname.' }
+  if (attempt.offered) return { ok: false, error: 'The popup offered a direct fill while locked.' }
+  if (!attempt.waitingForUnlock) return { ok: false, error: 'The paired browser stopped waiting for unlock.' }
+  return { ok: true }
+}
+
+export function judgeCancelledFill(attempt, prompts) {
+  if (attempt.feedback !== 'Fill cancelled.' || prompts !== 0 || !emptyFields(attempt.values) || !emptyFields(attempt.afterUnlock)) {
+    return { ok: false, error: 'Changing pages during unlock must cancel the request without filling or asking for approval.' }
   }
   return { ok: true }
+}
+
+export function judgeSingleApprovalFill(beforeApproval, values, approvals, origin) {
+  if (approvals.length !== 1 || approvals[0].kind !== 'fill' || approvals[0].origin !== origin) {
+    return { ok: false, error: 'Expected one fill approval for the original site.' }
+  }
+  if (!emptyFields(beforeApproval)) return { ok: false, error: 'The fields must be empty before approval.' }
+  return judgeFilledValues(values)
 }
 
 export function stationOriginPolicy(origins) {

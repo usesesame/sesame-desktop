@@ -62,6 +62,7 @@ test('completion restores the controls before the pairing window expires', async
     await vi.advanceTimersByTimeAsync(1500)
     expect(screen.getByText('Pair browser')).toBeTruthy()
     expect(screen.getByText('Disconnect all')).toBeTruthy()
+    expect(screen.getByText(/Check the extension/)).toBeTruthy()
     expect(manageBrowserPairing).toHaveBeenLastCalledWith('status')
     await vi.advanceTimersByTimeAsync(120_000)
     expect(manageBrowserPairing).toHaveBeenCalledTimes(2)
@@ -98,6 +99,10 @@ test('expiry still closes the window if a status check stalls', async () => {
     await click('Pair browser')
     vi.mocked(manageBrowserPairing).mockReturnValueOnce(new Promise(() => {}))
     await vi.advanceTimersByTimeAsync(120_000)
+    expect(screen.getByText(/Pairing expired/)).toBeTruthy()
+    await click('Pair browser')
+    expect(screen.queryByText(/Pairing expired/)).toBeNull()
+    await click('Close pairing')
     expect(screen.getByText('Pair browser')).toBeTruthy()
   } finally {
     vi.useRealTimers()

@@ -4,7 +4,18 @@ import { join, resolve } from 'node:path'
 import test from 'node:test'
 
 import { directLaunchRejected } from './test-browser-host-pipe.mjs'
-import { fictionalLogin, judgeApprovedFill, judgeLockedFill, judgeRefusedFill, promptCount, stationOriginPolicy } from './extension-journey.mjs'
+import {
+  checkUpgrade,
+  fictionalLogin,
+  judgeApprovedFill,
+  judgeCancelledFill,
+  judgeLockedFill,
+  judgeReconnect,
+  judgeRefusedFill,
+  judgeSingleApprovalFill,
+  promptCount,
+  stationOriginPolicy,
+} from './extension-journey.mjs'
 import {
   brokerSocketFits,
   createApprover,
@@ -251,7 +262,7 @@ test('the station passes only when every required step ran and passed', () => {
 })
 
 test('every journey the station promises is a required step', () => {
-  for (const name of ['extension.connect', 'fill.approved', 'fill.other-origin', 'fill.locked', 'approvals.expected']) {
+  for (const name of ['extension.connect', 'extension.reconnect', 'fill.approved', 'fill.other-origin', 'fill.locked', 'fill.navigation', 'fill.resumed', 'approvals.expected']) {
     assert.ok(requiredStationSteps.includes(name), `${name} is not required`)
   }
 })
@@ -284,35 +295,63 @@ test('a refusal counts only when nothing was filled, no approval was asked for a
   assert.equal(promptCount(asked, otherOrigin), 1)
 })
 
-test('pairing instructions in the help text cannot stand in for the locked status heading', () => {
+test('a locked profile can ask to unlock without requesting a login', () => {
   const approver = { approvals: [], refusals: [] }
-  const attempt = {
-    offered: false,
-    values: { username: '', password: '' },
-    feedback: 'Sesame\nDesktop disconnected\nUnlock or pair Sesame\nCheck again',
+  const attempt = { offered: false, waitingForUnlock: true, values: { username: '', password: '' } }
+  assert.equal(judgeLockedFill(attempt, 0, approver, origin, null).ok, true)
+  for (const change of [
+    { waitingForUnlock: false, statusHeading: 'Unlock or pair Sesame' },
+    { waitingForUnlock: undefined, feedback: 'Unlock and fill login' },
+    { offered: true },
+    { values: { username: 'filled', password: '' } },
+    { values: { username: '', password: 'filled' } },
+  ]) assert.equal(judgeLockedFill({ ...attempt, ...change }, 0, approver, origin, null).ok, false)
+  for (const pending of ['127.0.0.1', undefined]) {
+    assert.equal(judgeLockedFill(attempt, 0, approver, origin, pending).ok, false)
   }
-  for (const statusHeading of ['Desktop disconnected', undefined, 'Unlock or pair Sesame later']) {
-    assert.equal(judgeLockedFill({ ...attempt, statusHeading }, 0, approver, origin, null).ok, false)
-  }
+  approver.approvals.push({ kind: 'fill', origin })
+  assert.equal(judgeLockedFill(attempt, 0, approver, origin, null).ok, false)
+  assert.equal(judgeLockedFill(attempt, 1, approver, origin, null).ok, true)
 })
 
-test('a locked vault refuses the challenge before offering a fill or asking for approval', () => {
-  const approver = { approvals: [], refusals: [] }
-  const attempt = { offered: false, values: { username: '', password: '' }, statusHeading: 'Unlock Sesame or pair this browser' }
-  assert.equal(judgeLockedFill(attempt, 0, approver, origin, null).ok, true)
-  const updated = { ...attempt, statusHeading: 'Unlock or pair Sesame' }
-  assert.equal(judgeLockedFill(updated, 0, approver, origin, null).ok, true)
-  assert.equal(judgeLockedFill({ ...updated, statusHeading: 'Unlock Sesame' }, 0, approver, origin, null).ok, false)
-  assert.equal(judgeLockedFill({ ...updated, offered: true }, 0, approver, origin, null).ok, false)
-  assert.equal(judgeLockedFill(updated, 0, approver, origin, '127.0.0.1').ok, false)
-  assert.equal(judgeLockedFill({ ...attempt, values: { username: '', password: 'filled' } }, 0, approver, origin, null).ok, false)
-  assert.equal(judgeLockedFill({ ...attempt, values: { username: 'filled', password: '' } }, 0, approver, origin, null).ok, false)
-  assert.equal(judgeLockedFill({ ...attempt, offered: true }, 0, approver, origin, null).ok, false)
-  assert.equal(judgeLockedFill(attempt, 0, approver, origin, '127.0.0.1').ok, false)
-  assert.equal(judgeLockedFill(attempt, 0, approver, origin, undefined).ok, false)
-  assert.equal(judgeLockedFill({ ...attempt, statusHeading: 'Username and password filled.' }, 0, approver, origin, null).ok, false)
-  const asked = { approvals: [{ kind: 'fill', origin }], refusals: [] }
-  assert.equal(judgeLockedFill(attempt, 0, asked, origin, null).ok, false)
+test('navigation must cancel the pending fill and leave both fields empty', () => {
+  const empty = { username: '', password: '' }
+  const cancelled = { feedback: 'Fill cancelled.', values: empty, afterUnlock: empty }
+  assert.equal(judgeCancelledFill(cancelled, 0).ok, true)
+  assert.equal(judgeCancelledFill(cancelled, 1).ok, false)
+  for (const change of [
+    { afterUnlock: undefined }, { afterUnlock: { ...empty, password: 'filled' } }, { afterUnlock: { ...empty, username: 'filled' } },
+    { feedback: '' }, { feedback: 'Unlock Sesame…' }, { feedback: 'Desktop disconnected.' },
+    { values: { username: 'filled', password: '' } }, { values: { username: '', password: 'filled' } },
+  ]) assert.equal(judgeCancelledFill({ ...cancelled, ...change }, 0).ok, false)
+})
+
+test('a resumed login needs one new fill approval for the original page and nothing filled before approval', () => {
+  const fill = { kind: 'fill', origin }
+  const empty = { username: '', password: '' }
+  const values = { username: fictionalLogin.username, password: fictionalLogin.password }
+  assert.equal(judgeSingleApprovalFill(empty, values, [fill], origin).ok, true)
+  for (const approvals of [[], [fill, fill], [{ ...fill, origin: otherOrigin }], [{ kind: 'save', origin }]]) {
+    assert.equal(judgeSingleApprovalFill(empty, values, approvals, origin).ok, false)
+  }
+  for (const partial of [{ ...empty, username: values.username }, { ...empty, password: values.password }]) {
+    assert.equal(judgeSingleApprovalFill(partial, values, [fill], origin).ok, false)
+    assert.equal(judgeSingleApprovalFill(empty, partial, [fill], origin).ok, false)
+  }
+  assert.equal(judgeSingleApprovalFill(undefined, values, [fill], origin).ok, false)
+})
+
+test('the station observes the form before answering a pending approval', async () => {
+  const desktop = scriptedDesktop({ pending: { value: fillEvent() } })
+  const approver = createApprover({ call: desktop.call, intervalMs: 1, pause: noPause })
+  const observations = []
+  approver.allow(candidate => candidate === origin, async () => {
+    await noPause()
+    observations.push(desktop.calls.some(entry => entry.command === 'resolve_browser_fill'))
+  })
+  await settleApprover(approver)
+  assert.deepEqual(observations, [false])
+  assert.deepEqual(approver.approvals, [{ kind: 'fill', origin }])
 })
 
 test('the desktop broker socket must fit the Unix path limit', () => {
@@ -446,4 +485,27 @@ test('silence without the matching rejection does not prove a direct launch was 
     [started, { ...rejected, operation: 'terminal' }],
     [started, rejected, { ...started, code: 'host_response_sent' }],
   ]) assert.equal(directLaunchRejected(clean, events), false)
+})
+
+test('reopening a paired profile requires the expected extension, version and a ready desktop', () => {
+  const expected = { id: 'a'.repeat(32), version: '0.5.3' }
+  const ready = { state: 'ready', diagnostic: { code: 'connected' }, capabilities: { desktopAvailable: true } }
+  assert.ok(judgeReconnect(expected, expected, ready).ok)
+  for (const mismatch of [{ id: 'b'.repeat(32) }, { version: '0.5.1' }]) {
+    assert.equal(judgeReconnect(expected, { ...expected, ...mismatch }, ready).ok, false)
+  }
+  for (const connection of [null, { ...ready, state: 'offline' }, { ...ready, diagnostic: { code: 'pairing-required' } }, { ...ready, capabilities: {} }]) {
+    assert.equal(judgeReconnect(expected, expected, connection).ok, false)
+  }
+})
+
+test('an upgrade requires a newer release with the same shipping key', () => {
+  const from = { key: 'fixture', version: '0.5.9' }
+  const to = { key: 'fixture', version: '0.5.10' }
+  checkUpgrade(from, to, from.key)
+  for (const version of ['0.5.8', '0.5.9', '0.5.10-beta', '0.5.010', null]) {
+    assert.throws(() => checkUpgrade(from, { ...to, version }, from.key))
+  }
+  assert.throws(() => checkUpgrade(from, to, 'another'))
+  assert.throws(() => checkUpgrade(from, { ...to, key: undefined }, from.key))
 })

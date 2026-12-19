@@ -7,8 +7,21 @@ import process from 'node:process'
 
 import { UNSTAGED_TAURI_CONFIG, executableSuffix } from './browser-host.mjs'
 import { launchApp, openBridge, recordStep, stopApp } from './desktop-e2e-bridge.mjs'
-import { fictionalLogin, judgeApprovedFill, judgeLockedFill, judgeRefusedFill, openJourney, promptCount, startFixtureServer, stationOriginPolicy } from './extension-journey.mjs'
-import { brokerSocketFits, createApprover, createCallQueue, isLoopbackOrigin, judgeStation, nativeDialogTitles, stationTargetDirectory, stationTauriConfig } from './extension-station.mjs'
+import {
+  fictionalLogin,
+  checkUpgrade,
+  judgeApprovedFill,
+  judgeCancelledFill,
+  judgeLockedFill,
+  judgeRefusedFill,
+  judgeReconnect,
+  judgeSingleApprovalFill,
+  openJourney,
+  promptCount,
+  startFixtureServer,
+  stationOriginPolicy,
+} from './extension-journey.mjs'
+import { brokerSocketFits, createApprover, createCallQueue, isLoopbackOrigin, judgeStation, nativeDialogTitles, requiredStationSteps, stationTargetDirectory, stationTauriConfig } from './extension-station.mjs'
 
 const root = resolve('.')
 const manifest = join(root, 'src-tauri', 'Cargo.toml')
@@ -28,9 +41,14 @@ function parseArguments(argv) {
     if (argument === '--extension-directory') options.extensionDirectory = resolve(argv[++index] ?? '')
     else if (argument === '--test-name-pattern') options.testNamePattern = argv[++index]
     else if (argument === '--evidence-directory') options.evidenceDirectory = resolve(argv[++index] ?? '')
-    else if (argument === '--keep') options.keep = true
+    else if (argument === '--upgrade-from' || argument === '--upgrade-to') {
+      const path = argv[++index]
+      if (!path || path.startsWith('--')) throw new Error(`Missing unpacked directory for ${argument}`)
+      options[argument === '--upgrade-from' ? 'from' : 'to'] = resolve(path)
+    } else if (argument === '--keep') options.keep = true
     else throw new Error(`Unknown argument: ${argument}`)
   }
+  if (Boolean(options.from) !== Boolean(options.to)) throw new Error('Supply both unpacked versions for the upgrade check.')
   return options
 }
 
@@ -158,17 +176,76 @@ async function waitForBrokerSocket(environment, desktop) {
   throw new Error('The desktop broker did not create its socket within 60 seconds.')
 }
 
-async function journey({ options, steps, call, approver, answerNativeDialog, hostManifest, environment, testRoot, evidenceDirectory, fixtures }) {
-  const [home, other] = fixtures
-  const station = await openJourney({ extensionDirectory: options.extensionDirectory, scratch: testRoot, hostManifest, environment })
-  try {
-    const unpaired = await station.connect()
-    if (unpaired?.diagnostic?.code !== 'pairing-required' || unpaired?.state === 'ready') {
-      throw new Error('An unpaired browser must ask for pairing before it can fill.')
+async function pairBrowser(station, call, answerNativeDialog) {
+  const unpaired = await station.connect()
+  if (unpaired?.diagnostic?.code !== 'pairing-required' || unpaired?.state === 'ready') {
+    throw new Error('An unpaired browser must ask for pairing before it can fill.')
+  }
+  const start = await call('manage_browser_pairing', { action: 'start' })
+  if (!start.ok) throw new Error('The desktop did not open enrollment.')
+  await station.pair(() => answerNativeDialog('pair'))
+}
+
+function focusDesktop(pid) {
+  const focus = spawnSync('xdotool', [
+    'search', '--sync', '--onlyvisible', '--all', '--pid', String(pid), '--name', '^Sesame$',
+    'windowfocus', '--sync',
+  ], { timeout: 5000, stdio: 'ignore' })
+  if (focus.status !== 0) throw new Error('Could not focus the test desktop for approval.')
+}
+
+async function checkPackages({ options, steps, call, approver, answerNativeDialog, desktopPid, testRoot }, connectionOptions, origin) {
+  const expected = readHostContract(options.extensionDirectory).official_extension_id
+  const manifest = path => JSON.parse(readFileSync(join(path, 'manifest.json'), 'utf8'))
+  const shipping = JSON.parse(readFileSync(join(options.extensionDirectory, 'manifests', 'chrome.json'), 'utf8'))
+  const source = manifest(options.from)
+  const target = manifest(options.to)
+  checkUpgrade(source, target, shipping.key)
+
+  for (const upgrade of [false, true]) {
+    const scratch = mkdtempSync(join(testRoot, 'package-'))
+    const unpacked = upgrade ? options.from : options.to
+    let installed = await openJourney({ ...connectionOptions, scratch, unpacked })
+    try {
+      await pairBrowser(installed, call, answerNativeDialog)
+      const version = upgrade ? source.version : target.version
+      const initial = judgeReconnect({ id: expected, version }, installed.identity, await installed.connect())
+      if (!initial.ok) throw new Error(initial.error)
+      if (upgrade) {
+        installed = await installed.restart(options.to)
+        const result = judgeReconnect({ id: expected, version: target.version }, installed.identity, await installed.connect())
+        recordStep(steps, 'extension.upgrade', result, { from: source.version, to: target.version })
+        if (!result.ok) throw new Error(result.error)
+      }
+
+      const login = await installed.openLogin(`${origin}/login`)
+      let beforeApproval
+      const previous = approver.approvals.length
+      approver.allow(stationOriginPolicy([origin]), async () => {
+        if (beforeApproval) return
+        beforeApproval = await installed.fieldValues(login.page)
+        focusDesktop(desktopPid)
+      })
+      login.press()
+      const values = await installed.waitForFill(login.page)
+      const fill = judgeSingleApprovalFill(beforeApproval, values, approver.approvals.slice(previous), origin)
+      recordStep(steps, upgrade ? 'extension.upgrade-fill' : 'extension.fresh-fill', fill, { version: target.version })
+      if (!fill.ok) throw new Error(fill.error)
+    } finally {
+      approver.allow(() => false)
+      await installed.close()
     }
-    const start = await call('manage_browser_pairing', { action: 'start' })
-    if (!start.ok) throw new Error('The desktop did not open enrollment.')
-    await station.pair(() => answerNativeDialog('pair'))
+  }
+}
+
+async function journey(settings) {
+  const { options, steps, call, approver, answerNativeDialog, hostManifest, environment, testRoot, evidenceDirectory, fixtures } = settings
+  const [home, other] = fixtures
+  const connectionOptions = { extensionDirectory: options.extensionDirectory, hostManifest, environment }
+  if (options.from) await checkPackages(settings, connectionOptions, home.origin)
+  let station = await openJourney({ ...connectionOptions, scratch: testRoot })
+  try {
+    await pairBrowser(station, call, answerNativeDialog)
     const connection = await station.connect()
     const connected = connection?.diagnostic?.code === 'connected' && connection?.state === 'ready' && connection?.capabilities?.desktopAvailable === true
     recordStep(steps, 'extension.connect', {
@@ -176,6 +253,12 @@ async function journey({ options, steps, call, approver, answerNativeDialog, hos
       value: { state: connection?.state, code: connection?.diagnostic?.code },
       error: connected ? undefined : `The extension did not connect to a ready desktop: ${JSON.stringify({ state: connection?.state, code: connection?.diagnostic?.code })}`,
     })
+
+    if (!connected) throw new Error('The new profile failed to connect.')
+    const paired = station.identity
+    station = await station.restart()
+    const reconnected = recordStep(steps, 'extension.reconnect', judgeReconnect(paired, station.identity, await station.connect()))
+    if (!reconnected.ok) throw new Error(reconnected.error)
 
     approver.allow(stationOriginPolicy([home.origin]))
     const approved = await station.attemptFill(`${home.origin}/login`)
@@ -190,25 +273,46 @@ async function journey({ options, steps, call, approver, answerNativeDialog, hos
     if (!foreignJudgement.ok) await station.capture(foreign, join(evidenceDirectory, 'fill-other-origin.png'))
     await station.release(foreign)
 
-    const locked = await call('lock_vault')
-    if (!locked.ok) throw new Error(`The vault did not lock: ${locked.error}`)
-    const lockedBefore = promptCount(approver, home.origin)
-    const lockedAttempt = await station.attemptFill(`${home.origin}/login`, { waitMs: 3_000 })
-    const pendingUnlock = await call('get_pending_browser_unlock')
-    const lockedJudgement = judgeLockedFill(lockedAttempt, lockedBefore, approver, home.origin, pendingUnlock.ok ? pendingUnlock.value : undefined)
-    recordStep(steps, 'fill.locked', lockedJudgement)
-    if (!lockedJudgement.ok) await station.capture(lockedAttempt, join(evidenceDirectory, 'fill-locked.png'))
-    await station.release(lockedAttempt)
+    const unlock = async () => {
+      const unlocked = await call('unlock_vault', { request: { masterPassword } })
+      if (!unlocked.ok) throw new Error('The desktop did not unlock for the pending fill.')
+    }
+    const beginLockedFill = async () => {
+      const locked = await call('lock_vault')
+      if (!locked.ok) throw new Error(`The vault did not lock: ${locked.error}`)
+      const before = promptCount(approver, home.origin)
+      const attempt = await station.attemptFill(`${home.origin}/login`, { locked: true })
+      const pending = await call('get_pending_browser_unlock')
+      const result = judgeLockedFill(attempt, before, approver, home.origin, pending.ok ? pending.value : undefined)
+      if (!result.ok) throw new Error(result.error)
+      return attempt
+    }
+
+    approver.allow(() => false)
+    const promptsBefore = approver.approvals.length + approver.refusals.length
+    const interrupted = await beginLockedFill()
+    recordStep(steps, 'fill.locked', { ok: true })
+    const cancelled = await station.navigateWhileLocked(interrupted, `${home.origin}/login?next`, unlock)
+    const prompts = approver.approvals.length + approver.refusals.length - promptsBefore
+    const navigation = recordStep(steps, 'fill.navigation', judgeCancelledFill(cancelled, prompts))
+    if (!navigation.ok) throw new Error(navigation.error)
+    await station.release(interrupted)
+
+    const resumed = await beginLockedFill()
+    await resumed.popup.close()
+    let beforeApproval
+    const previous = approver.approvals.length
+    approver.allow(stationOriginPolicy([home.origin]), async () => {
+      beforeApproval ??= await station.fieldValues(resumed.page)
+    })
+    await unlock()
+    const values = await station.waitForFill(resumed.page)
+    await approver.stop()
+    recordStep(steps, 'fill.resumed', judgeSingleApprovalFill(beforeApproval, values, approver.approvals.slice(previous), home.origin))
+    await station.release(resumed)
   } finally {
     await station.close().catch(() => undefined)
   }
-  const clearDeadline = Date.now() + 2_000
-  while (Date.now() < clearDeadline) {
-    const waiting = await call('get_pending_browser_unlock')
-    if (!waiting.ok || waiting.value === null) break
-    await new Promise((resolveWait) => setTimeout(resolveWait, 100))
-  }
-  await call('unlock_vault', { request: { masterPassword } })
 }
 
 async function main() {
@@ -222,6 +326,7 @@ async function main() {
   }
 
   const options = parseArguments(process.argv.slice(2))
+  const required = options.from ? [...requiredStationSteps, 'extension.fresh-fill', 'extension.upgrade', 'extension.upgrade-fill'] : requiredStationSteps
   if (!existsSync(options.extensionDirectory)) throw new Error(`The extension checkout is missing: ${options.extensionDirectory}`)
   const contract = readHostContract(options.extensionDirectory)
   const testRoot = mkdtempSync(join(tmpdir(), 'sesame-extension-native-host-'))
@@ -288,7 +393,7 @@ async function main() {
     approver.allow((origin) => isLoopbackOrigin(origin))
     approver.start()
     recordStep(steps, 'extension.suite', await runExtensionSuite(options.extensionDirectory, browserEnvironment, options.testNamePattern, evidenceDirectory))
-    await journey({ options, steps, call, approver, answerNativeDialog, hostManifest, environment: browserEnvironment, testRoot, evidenceDirectory, fixtures })
+    await journey({ options, steps, call, approver, desktopPid: desktop.pid, answerNativeDialog, hostManifest, environment: browserEnvironment, testRoot, evidenceDirectory, fixtures })
     await approver.stop()
     const clean = approver.failures.length === 0 && approver.refusals.length === 0
     recordStep(steps, 'approvals.expected', {
@@ -307,7 +412,7 @@ async function main() {
     bridge.close()
     await Promise.all(fixtures.map((fixture) => fixture.close()))
     writeFileSync(join(evidenceDirectory, 'desktop.log'), log.join(''))
-    const verdict = judgeStation(steps)
+    const verdict = judgeStation(steps, required)
     writeFileSync(join(evidenceDirectory, 'report.json'), `${JSON.stringify({ verdict, steps, approvals: approver.approvals, refusals: approver.refusals, failures: approver.failures }, null, 2)}\n`)
     if (options.keep) console.log(`Kept the scratch environment at ${testRoot}`)
     else if (options.evidenceDirectory) rmSync(testRoot, { recursive: true, force: true })
@@ -315,7 +420,7 @@ async function main() {
     else console.log(`Kept the evidence at ${evidenceDirectory}`)
   }
 
-  const verdict = judgeStation(steps)
+  const verdict = judgeStation(steps, required)
   for (const step of steps) console.log(`${step.ok ? 'ok  ' : 'FAIL'} ${step.name}${step.error ? `: ${step.error}` : ''}`)
   if (failure || !verdict.ok) {
     throw new Error(`The extension station failed. Missing steps: ${verdict.missing.join(', ') || 'none'}. Failed steps: ${verdict.failed.join(', ') || 'none'}.`)

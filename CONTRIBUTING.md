@@ -143,15 +143,26 @@ verification described in the extension repository's
 [README](https://github.com/usesesame/sesame-browser-extension/blob/main/README.md).
 
 `npm run desktop:host:test:linux` runs the real extension in a real Chromium
-against the real native host and a live test build of the desktop. It fills a
-fictional login on a local page, checks that a page on another origin gets
-nothing and that a locked vault fills nothing, and gives the desktop approvals
-through the test bridge. It needs a display, so run it as
+against the native host and a live test build of the desktop. The test pairs a
+new profile, restarts Chromium and checks that the pairing still works. It
+fills a fictional login and checks that another origin gets nothing. With the vault
+locked, it checks that navigating to another page on the same site cancels
+the fill even after unlock. It also closes the popup and checks that the
+original page gets the login only after unlock and one desktop approval.
+The test bridge answers the prompts. It needs a display, so run it as
 `xvfb-run -a dbus-run-session -- npm run desktop:host:test:linux -- --extension-directory <checkout>`
 with an extension checkout that has its dependencies installed. Pull requests
 run it against the extension release named in
 `src-tauri/contracts/browser/extension-pin.json`, and a nightly workflow runs it
 against the extension's main branch.
+
+To test a manual update, verify the checksums and attestations of both
+Chromium release ZIPs and extract them into separate directories. Append
+`--upgrade-from <older-directory> --upgrade-to <newer-directory>` to the
+command above. Use an isolated X display. The test sends the fill shortcut
+to a fictional login page and checks the desktop approval. It tries the new
+package in a fresh profile and again after replacing the old package in a
+paired profile. It leaves both source directories alone.
 
 ## Reporting a security issue
 

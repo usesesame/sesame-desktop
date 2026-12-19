@@ -48,7 +48,7 @@
   import { createHistoryController } from './lib/controllers/history-controller'
   import { createModalController } from './lib/controllers/modal-controller'
   import { createApprovalGate, type ApprovalKind } from './lib/controllers/approval-gate'
-  import { createOnboardingController } from './lib/controllers/onboarding-controller'
+  import { createOnboardingController, shouldShowSyncNotice } from './lib/controllers/onboarding-controller'
   import AppChrome from './lib/ui/AppChrome.svelte'
   import ModalHost from './lib/ui/ModalHost.svelte'
   import PasswordPresenceModal from './lib/ui/PasswordPresenceModal.svelte'
@@ -256,14 +256,6 @@
     modal: modalController,
     held: () => approvalHeld('browserCreate'),
   })
-
-  function syncNoticeShows(onboarding: { step: string }, preferences: { betaOnboardingDismissed: boolean; preferenceLoaded: boolean; syncNoticeSeen: boolean }): boolean {
-    return onboarding.step === 'none' && preferences.betaOnboardingDismissed && preferences.preferenceLoaded && !preferences.syncNoticeSeen
-  }
-
-  function firstRunOpen(onboarding: { step: string }, preferences: { betaOnboardingDismissed: boolean; preferenceLoaded: boolean; syncNoticeSeen: boolean }): boolean {
-    return onboarding.step !== 'none' || syncNoticeShows(onboarding, preferences)
-  }
 
   const terminalApprovalController = createTerminalApprovalController({
     stores: appStores,
@@ -540,7 +532,8 @@
     [modalState, presenceState, onboardingState, settingsState, rollbackState, loginState, feedbackState],
     ([modal, presence, onboarding, preferences, rollback, login, feedback]) => modal.active !== null
       || presence.open
-      || firstRunOpen(onboarding, preferences)
+      || onboarding.step !== 'none'
+      || shouldShowSyncNotice(onboarding.step, preferences, modal.active)
       || rollback.notice !== null
       || login.entryMenu !== null
       || Boolean(feedback.notice?.action),
@@ -566,7 +559,8 @@
   $: if ($vault.status.unlocked && $settingsState.preferenceLoaded) {
     onboardingController.startIfNeeded($settingsState.betaOnboardingDismissed, $vault.status.onboardingRequired ?? false)
   }
-  $: syncNoticeOpen = syncNoticeShows($onboardingState, $settingsState)
+  $: syncNoticeOpen = shouldShowSyncNotice($onboardingState.step, $settingsState, $modalState.active)
+    && !$presenceState.open && !$rollbackState.notice
 
   const navigation: NavigationGroup[] = [
     { label: 'Workspace', items: [
@@ -778,7 +772,7 @@
       verifyMode={$onboardingState.step === 'recovery-verify'}
       onContinue={$onboardingState.step === 'recovery-verify' ? unlockController.finishRecoveryKit : unlockController.continueRecoveryKitSetup}
       onViewKit={$onboardingState.step === 'recovery-verify' ? () => onboardingController.skipTo('recovery-display') : undefined}
-      onSaveToFile={$onboardingState.step === 'recovery-verify' ? undefined : (kit) => exportRecoveryKit(kit)}
+      onSaveToFile={$onboardingState.step === 'recovery-verify' ? undefined : exportRecoveryKit}
     />
   {/key}
 {:else if !$vault.status.unlocked && !$vault.status.exists && !setupWelcomeSeen && !$unlockState.restoreMessage}

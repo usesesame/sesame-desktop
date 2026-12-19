@@ -1607,10 +1607,10 @@ export async function revealLoginSecret(id: string): Promise<string> {
   return invoke<string>('reveal_login_secret', { id })
 }
 
-export async function exportRecoveryKit(kit: string): Promise<string | null> {
+export async function exportRecoveryKit(kit: string, signal: AbortSignal): Promise<string | null> {
   if (previewMode) return 'sesame-recovery-kit-preview.txt'
   const chosen = await invoke<ChosenFile | null>('choose_recovery_kit_destination')
-  if (!chosen) return null
+  if (!chosen || signal.aborted) return null
   return invoke<string>('export_recovery_kit', { token: chosen.token, kit })
 }
 
