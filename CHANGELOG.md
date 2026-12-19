@@ -10,7 +10,8 @@ release cannot be published without saying what changed in it.
   to try again without closing the previous request yourself.
 - When you save your recovery kit to a file, Sesame asks for your password
   before opening the file picker if you need to confirm your identity again.
-- The Sync prompt now waits until you finish adding your first login.
+- If you choose **Add a login** during setup, the Sync prompt waits until
+  you close the editor.
 
 ## 0.8.1
 

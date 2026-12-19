@@ -17,13 +17,17 @@
     waiting = ''
   }
 
+  function finishWaiting() {
+    stopWaiting()
+    notice = 'Check the extension to finish pairing or start again here.'
+  }
+
   function observe(token: string) {
     checkTimer = setTimeout(async () => {
       const current = await manageBrowserPairing('status').catch(() => token)
       if (destroyed || waiting !== token) return
       if (current !== token) {
-        stopWaiting()
-        notice = 'Check the extension to finish pairing or start again here.'
+        finishWaiting()
       } else {
         observe(token)
       }
@@ -44,10 +48,7 @@
       waiting = cancel
       removing = false
       if (waiting) {
-        expiryTimer = setTimeout(() => {
-          stopWaiting()
-          notice = 'Pairing expired. Choose Pair browser to start again.'
-        }, 120_000)
+        expiryTimer = setTimeout(finishWaiting, 120_000)
         observe(waiting)
       }
       if (action === 'forget') notice = 'All browsers have been disconnected.'

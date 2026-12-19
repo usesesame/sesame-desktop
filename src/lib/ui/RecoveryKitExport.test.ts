@@ -76,3 +76,31 @@ test('a late file choice cannot export after the setup screen is closed', async 
   await new Promise(resolve => setTimeout(resolve, 0))
   expect(calls()).toEqual([choose])
 })
+
+test('cancelling during password confirmation prevents a late grant from opening the chooser', async () => {
+  let finish!: () => void
+  core.invoke.mockRejectedValueOnce(PRESENCE_REQUIRED)
+    .mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }))
+    .mockResolvedValueOnce({ token: 'fictional' })
+  await save()
+  await submission()
+  expect(calls()).toEqual([choose, grant])
+  await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  finish()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(calls()).toEqual([choose, grant])
+  expect(screen.queryByRole('status')).toBeNull()
+})
+
+test('another click while choosing a file cannot start a second export', async () => {
+  let cancel!: () => void
+  core.invoke.mockReturnValueOnce(new Promise<null>(resolve => { cancel = () => resolve(null) }))
+    .mockResolvedValueOnce({ token: 'fictional' })
+  await save()
+  const button = screen.getByRole('button', { name: /Sav/ })
+  button.click()
+  cancel()
+  await screen.findByRole('button', { name: 'Save to a file' })
+  expect(screen.queryByRole('status')).toBeNull()
+  expect(calls()).toEqual([choose])
+})
