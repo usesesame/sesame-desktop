@@ -129,3 +129,40 @@ test('expiry still closes the window if a status check stalls', async () => {
     vi.useRealTimers()
   }
 })
+
+test.each([
+  ['a status reply', 1000],
+  ['the deadline', 120_000],
+] as const)('closing pairing shows no completion prompt when %s arrives first', async (_, delay) => {
+  vi.useFakeTimers()
+  try {
+    render(BrowserPairing)
+    await click('Pair browser')
+    let finish!: (result: string) => void
+    vi.mocked(manageBrowserPairing).mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+    if (delay === 120_000) vi.mocked(manageBrowserPairing).mockReturnValueOnce(new Promise(() => {}))
+    await click('Close pairing')
+    expect(manageBrowserPairing).toHaveBeenLastCalledWith('cancel:1')
+    await vi.advanceTimersByTimeAsync(delay)
+    const promptWhileClosing = screen.queryByText(/Check the extension/)
+    finish('')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(screen.getByText('Pair browser')).toBeTruthy()
+    expect(screen.queryByText(/Check the extension/)).toBeNull()
+    expect(promptWhileClosing).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('a failed close leaves the pairing available for retry', async () => {
+  render(BrowserPairing)
+  await click('Pair browser')
+  vi.mocked(manageBrowserPairing).mockRejectedValueOnce(new Error('Unlock Sesame first.'))
+  await click('Close pairing')
+  expect(await screen.findByText(/Unlock Sesame first/)).toBeTruthy()
+  await click('Close pairing')
+  expect(manageBrowserPairing).toHaveBeenLastCalledWith('cancel:1')
+  expect(screen.getByText('Pair browser')).toBeTruthy()
+  expect(screen.queryByText(/Unlock Sesame first/)).toBeNull()
+})

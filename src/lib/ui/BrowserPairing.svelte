@@ -19,6 +19,7 @@
 
   function finishWaiting() {
     stopWaiting()
+    if (working) return
     notice = 'Check the extension to finish pairing or start again here.'
   }
 
