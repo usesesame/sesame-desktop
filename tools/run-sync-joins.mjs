@@ -19,7 +19,9 @@ function cleanEnvironment(inherited) {
 export function joinEnvironment(inherited, lines) {
   const port = lines[0]?.match(/^URL=http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/)?.[1]
   const key = lines[1]?.match(/^KEY=([A-Za-z0-9_-]{43})$/)?.[1]
-  if (!port || Number(port) > 65535 || !key) throw new Error('The local Sync test server did not start correctly.')
+  if (!port || Number(port) > 65535 || !key || Buffer.from(key, 'base64url').toString('base64url') !== key) {
+    throw new Error('The local Sync test server did not start correctly.')
+  }
   return { ...cleanEnvironment(inherited), SESAME_SYNC_E2E_URL: 'http://127.0.0.1:' + port, SESAME_SYNC_E2E_KEY: key }
 }
 
