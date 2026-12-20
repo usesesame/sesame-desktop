@@ -188,6 +188,7 @@ impl Approver {
 }
 
 struct World {
+    synced: TestVault,
     joiner: TestVault,
     store: SyncStore,
     directory: PathBuf,
@@ -273,6 +274,7 @@ fn world() -> World {
     });
 
     World {
+        synced,
         joiner,
         store,
         directory,
@@ -381,6 +383,80 @@ impl World {
         assert!(self.package_is_gone_from_the_service());
         assert_eq!(self.package_fetches_after_first_activation(), 0);
     }
+}
+
+#[test]
+#[ignore = "needs a fresh Go test server named by SESAME_SYNC_E2E_URL and SESAME_SYNC_E2E_KEY"]
+fn cancel_then_join_keeps_the_local_copy_and_reopens_the_synced_records() {
+    use crate::application::sync_join::join_preflight_in_state;
+    use crate::application::sync_pairing::cancel_pairing;
+    use crate::application::sync_recovery::list_conflict_backups_in_state;
+    use sesame_core::loader::{Credential, VaultLoader};
+
+    fn assert_record(vault: &TestVault, id: &str, url: &str) {
+        let session = vault.state.session.lock().expect("session");
+        let payload = session
+            .as_ref()
+            .expect("unlocked")
+            .open_payload()
+            .expect("payload");
+        assert_eq!(payload.entries.len(), 1);
+        assert!(payload.entries[0].id == id && payload.entries[0].url == url);
+    }
+
+    let _guard = crate::test_support::pairing_state_guard();
+    let world = world();
+    let local = &world.joiner;
+    let original = std::fs::read(local.path()).expect("original vault");
+    let preflight = || {
+        join_preflight_in_state(&local.state, &world.store, JOINER_LABEL, PASSWORD)
+            .expect("ready to join")
+    };
+    let (label, pending) = preflight();
+    let result = block_on(join_with_code_in_state(
+        &local.state,
+        &world.store,
+        &FakeEffects::new(PathBuf::new()),
+        &world.joiner_client(),
+        JoinRequest {
+            code: &world.approver.code,
+            label: &label,
+            master_password: PASSWORD,
+            pending,
+        },
+        || async { cancel_pairing().expect("cancel the offer") },
+    ));
+    assert_eq!(result.err().as_deref(), Some("Pairing was cancelled."));
+    assert_eq!(world.activations(), 0);
+    assert!(world.store.load_join_state().expect("join state").is_none());
+    assert!(!world.store.journal_path().exists());
+    assert!(!world.store.identity_path().exists());
+    assert!(std::fs::read(local.path()).expect("unchanged vault") == original);
+    local.reopen();
+    assert_record(local, "fictional-login", "https://northwind.example");
+
+    assert!(preflight().1.is_none());
+    let joined = world.join().expect("retry with a new offer");
+    world.assert_joined(&joined);
+    assert_eq!(world.activations(), 1);
+    for device in [&world.synced, local] {
+        device.reopen();
+        assert_record(device, "fictional-synced", "https://contoso.example");
+    }
+    let store = SyncStore::new(world.directory.clone());
+    let copies = list_conflict_backups_in_state(&local.state, &store).expect("recovery copies");
+    assert_eq!(copies.len(), 1);
+    assert_eq!(copies[0].side, "before-join");
+    let backup = VaultLoader::read(&store.backup_dir().join(&copies[0].name)).expect("local copy");
+    let recovered = VaultLoader::open(&backup, Credential::RecoveryKit(&local.recovery_kit))
+        .expect("recover the local copy");
+    assert_eq!(recovered.payload.entries.len(), 1);
+    let entry = &recovered.payload.entries[0];
+    assert!(entry.id == "fictional-login" && entry.url == "https://northwind.example");
+    let active = VaultLoader::read(local.path()).expect("active vault");
+    assert!(
+        VaultLoader::authenticate(&active, Credential::RecoveryKit(&local.recovery_kit)).is_err()
+    );
 }
 
 #[test]

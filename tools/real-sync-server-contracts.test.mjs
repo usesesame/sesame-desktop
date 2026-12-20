@@ -193,3 +193,25 @@ test('the runner runs one ignored test at a time against the locked app crate', 
   assert.throws(() => parseRunnerArguments([]), /Usage/)
   assert.throws(() => parseRunnerArguments(['--server', '--other']), /Usage/)
 })
+
+test('CI runs each join case with its own Go test server', async () => {
+  const { joinTests } = await import('./run-sync-joins.mjs')
+  const source = readFileSync('src-tauri/sesame-app/src/application/sync_join_e2e_tests.rs', 'utf8')
+  const tests = [...source.matchAll(/^#\[test\]\n#\[ignore[^\n]*\]\nfn (\w+)\(/gm)].map(match => match[1])
+  assert.ok(tests.includes('cancel_then_join_keeps_the_local_copy_and_reopens_the_synced_records'))
+  assert.deepEqual([...joinTests].sort(), tests.sort())
+  assert.match(readFileSync('.github/workflows/ci.yml', 'utf8'), /^ {8}run: node tools\/run-sync-joins\.mjs "\$RUNNER_TEMP\/synctestserver"$/m)
+})
+
+test('the join fixture accepts only a fresh local endpoint and drops inherited settings', async () => {
+  const { joinEnvironment } = await import('./run-sync-joins.mjs')
+  const key = 'a'.repeat(43)
+  const env = { PATH: '/bin', SESAME_SYNC_E2E_OLD_URL: 'stale', SESAME_SYNC_E2E_TOKEN_A: 'unused' }
+  const lines = ['URL=http://127.0.0.1:12345', 'KEY=' + key]
+  assert.deepEqual(joinEnvironment(env, lines), { PATH: '/bin', SESAME_SYNC_E2E_URL: 'http://127.0.0.1:12345', SESAME_SYNC_E2E_KEY: key })
+  for (const url of ['http://example.invalid:80', 'http://127.0.0.1:0', 'http://127.0.0.1:65536', 'http://127.0.0.1:80/path']) {
+    assert.throws(() => joinEnvironment(env, ['URL=' + url, lines[1]]))
+  }
+  assert.throws(() => joinEnvironment(env, []))
+  assert.throws(() => joinEnvironment(env, [lines[0], 'KEY=']))
+})
