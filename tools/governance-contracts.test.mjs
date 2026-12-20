@@ -293,7 +293,8 @@ test('only Windows lint runs the Rust checks without staging the host and CLI', 
   assert.deepEqual(runScriptBlocks(lint), ['npm ci', 'npm run desktop:build', checks])
   assert.equal(scripts['desktop:build'], 'vite build')
   assert.doesNotMatch(lint, /continue-on-error:|desktop:host:stage|stage-browser-host/)
-  assert.doesNotMatch(ci.replace(lint, ''), /TAURI_CONFIG:|desktop:lint:rust:checks/)
+  assert.doesNotMatch(ci.replace(lint, ''), /TAURI_CONFIG:/)
+  assert.doesNotMatch(ci.replace(lint, '').replace(jobBlock(ci, 'linux-rust'), ''), /desktop:lint:rust:checks/)
   assert.match(jobBlock(ci, 'windows-rust-test'), /npm run desktop:test:rust/)
   assert.match(scripts['desktop:test:rust'], /^npm run desktop:host:stage && cargo test /)
   assert.match(jobBlock(ci, 'windows-installer'), /npx tauri build --bundles nsis/)
@@ -303,4 +304,35 @@ test('only Windows lint runs the Rust checks without staging the host and CLI', 
   assert.equal(windows.build?.beforeBuildCommand, undefined)
   assert.equal(scripts['desktop:bundle:prepare'], 'npm run desktop:build && npm run desktop:host:stage')
   assert.equal(scripts['desktop:host:stage'], 'node tools/stage-browser-host.mjs')
+})
+
+test('Linux stages the development host before running all Rust checks', () => {
+  const ci = read('.github', 'workflows', 'ci.yml')
+  const linux = jobBlock(ci, 'linux-rust')
+  const { scripts } = JSON.parse(read('package.json'))
+  const commands = runScriptBlocks(linux).map(block => block.trim().split('\n').map(line => line.trim()).join('\n'))
+  const build = commands.indexOf('npm run desktop:build')
+  assert.ok(build >= 0)
+  assert.deepEqual(commands.slice(build + 1, build + 4), [
+    [
+      'npm run desktop:host:build',
+      'triple=$(rustc -vV | sed -n \'s/^host: //p\')',
+      'install -Dm755 src-tauri/target/debug/sesame-browser-host "src-tauri/binaries/sesame-browser-host-${triple:?}"',
+    ].join('\n'),
+    'npm run desktop:lint:rust:checks',
+    'cargo test --manifest-path src-tauri/Cargo.toml --locked',
+  ])
+  assert.equal(scripts['desktop:host:build'], 'node tools/build-browser-host.mjs')
+  assert.match(read('tools', 'build-browser-host.mjs'), /buildBrowserHost\(\{[^}]*release: false/)
+  assert.match(read('tools', 'stage-browser-host.mjs'), /buildBrowserHost\(\{[^}]*release: true/)
+  assert.doesNotMatch(linux, /^ +(?:- )?if:|continue-on-error:|desktop:host:stage|desktop:lint:rust\s|desktop:bundle:prepare/m)
+  assert.match(linux, /^ {4}env:\n {6}CARGO_PROFILE_DEV_DEBUG: '0'\n {6}CARGO_PROFILE_TEST_DEBUG: '0'\n {4}steps:$/m)
+  assert.match(linux, /shell: bash\n +run: \|\n +npm run desktop:host:build/)
+  assert.match(linux, /npm run types:generate/)
+  assert.match(linux, /native_confirm -- --ignored --test-threads=1/)
+  assert.match(linux, /node tools\/test-browser-host-pipe\.mjs/)
+  assert.match(linux, /node tools\/run-sync-joins\.mjs/)
+  assert.match(linux, /node tools\/run-real-sync-station\.mjs/)
+  assert.doesNotMatch(ci.replace(linux, ''), /CARGO_PROFILE_(DEV|TEST)_DEBUG:|desktop:host:build/)
+  assert.match(jobBlock(ci, 'desktop-linux'), /^ {4}needs: \[linux-rust, linux-bundles, linux-installed\]$/m)
 })

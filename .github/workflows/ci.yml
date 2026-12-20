@@ -239,6 +239,9 @@ jobs:
   linux-rust:
     needs: [lint, typecheck]
     runs-on: ubuntu-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -299,10 +302,18 @@ jobs:
       - name: Build the frontend
         run: npm run desktop:build
 
-      - name: Lint and test the vault core
+      - name: Stage the development browser host for Linux tests
+        shell: bash
         run: |
-          npm run desktop:lint:rust
-          cargo test --manifest-path src-tauri/Cargo.toml --locked
+          npm run desktop:host:build
+          triple=$(rustc -vV | sed -n 's/^host: //p')
+          install -Dm755 src-tauri/target/debug/sesame-browser-host "src-tauri/binaries/sesame-browser-host-${triple:?}"
+
+      - name: Check formatting and run Clippy
+        run: npm run desktop:lint:rust:checks
+
+      - name: Run the Rust tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
 
       - name: Prove the native approval dialog defaults to Cancel
         run: xvfb-run -a env SESAME_XDOTOOL=xdotool cargo test --manifest-path src-tauri/Cargo.toml --locked -p sesame --lib native_confirm -- --ignored --test-threads=1
