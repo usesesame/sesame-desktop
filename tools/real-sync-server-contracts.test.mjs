@@ -193,3 +193,95 @@ test('the runner runs one ignored test at a time against the locked app crate', 
   assert.throws(() => parseRunnerArguments([]), /Usage/)
   assert.throws(() => parseRunnerArguments(['--server', '--other']), /Usage/)
 })
+
+function ignoredJoinTests(source) {
+  const tests = []
+  const lines = source.split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(line => line && !line.startsWith('//'))
+    .flatMap(line => line.split(/(?<=\])[ \t]*(?=#\[|fn\b|pub\b)/))
+  const attributes = new Set()
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    const attribute = line.match(/^#\[\s*(\w+)/)
+    if (attribute) {
+      while (!/\]\s*(?:\/\/.*)?$/.test(lines[i])) {
+        i++
+        assert.ok(i < lines.length && !lines[i].startsWith('#['), 'Incomplete attribute: ' + line)
+      }
+      attributes.add(attribute[1])
+      continue
+    }
+    const name = line.match(/^(?:pub(?:\([^)]*\))?\s+)?fn\s+(\w+)\s*\(/)?.[1]
+    if (name && attributes.has('test') && attributes.has('ignore')) tests.push(name)
+    attributes.clear()
+  }
+  return tests
+}
+
+test('the join inventory includes ignored tests with other attributes in either order', () => {
+  const source = `#[test]
+#[cfg(not(feature = "wdio"))]
+#[ignore = "local service"]
+fn extra() {}
+
+#[ignore]
+#[test]
+fn retry() {}
+
+#[cfg(test)]
+fn helper() {}
+
+#[test]
+fn ordinary() {}`
+  assert.deepEqual(ignoredJoinTests(source), ['extra', 'retry'])
+})
+
+test('the join inventory reads adjacent attributes before rustfmt separates them', () => {
+  const source = `#[test] #[ignore]
+fn first() {}
+
+#[ignore = "local service"] #[test]
+fn second() {}
+
+#[test]#[ignore] fn third() {}`
+  assert.deepEqual(ignoredJoinTests(source), ['first', 'second', 'third'])
+})
+
+test('rustfmt can wrap the configuration between test and ignore in either order', () => {
+  const cfg = `#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    not(feature = "wdio")
+))]`
+  for (const [first, last] of [['#[test]', '#[ignore]'], ['#[ignore]', '#[test]']]) {
+    const source = [first, cfg, last, 'fn join_reopens_after_restart() {}'].join('\n')
+    assert.deepEqual(ignoredJoinTests(source), ['join_reopens_after_restart'])
+  }
+})
+
+test('an unfinished attribute cannot silently drop a join case', () => {
+  assert.throws(() => ignoredJoinTests('#[test]\n#[cfg(all(\n#[ignore]\nfn extra() {}'), /Incomplete attribute/)
+})
+
+test('CI runs each join case with its own Go test server', async () => {
+  const { joinTests } = await import('./run-sync-joins.mjs')
+  const source = readFileSync('src-tauri/sesame-app/src/application/sync_join_e2e_tests.rs', 'utf8')
+  const tests = ignoredJoinTests(source)
+  assert.ok(tests.includes('cancel_then_join_keeps_the_local_copy_and_reopens_the_synced_records'))
+  assert.deepEqual([...joinTests].sort(), tests.sort())
+  assert.match(readFileSync('.github/workflows/ci.yml', 'utf8'), /^ {8}run: node tools\/run-sync-joins\.mjs "\$RUNNER_TEMP\/synctestserver"$/m)
+})
+
+test('the join fixture accepts only a fresh local endpoint and drops inherited settings', async () => {
+  const { joinEnvironment } = await import('./run-sync-joins.mjs')
+  const key = Buffer.alloc(32, 1).toString('base64url')
+  const env = { PATH: '/bin', SESAME_SYNC_E2E_OLD_URL: 'stale', SESAME_SYNC_E2E_TOKEN_A: 'unused' }
+  const lines = ['URL=http://127.0.0.1:12345', 'KEY=' + key]
+  assert.deepEqual(joinEnvironment(env, lines), { PATH: '/bin', SESAME_SYNC_E2E_URL: 'http://127.0.0.1:12345', SESAME_SYNC_E2E_KEY: key })
+  for (const url of ['http://example.invalid:80', 'http://127.0.0.1:0', 'http://127.0.0.1:65536', 'http://127.0.0.1:80/path']) {
+    assert.throws(() => joinEnvironment(env, ['URL=' + url, lines[1]]))
+  }
+  assert.throws(() => joinEnvironment(env, [lines[0], 'KEY=' + 'a'.repeat(43)]))
+  assert.throws(() => joinEnvironment(env, []))
+  assert.throws(() => joinEnvironment(env, [lines[0], 'KEY=']))
+})
