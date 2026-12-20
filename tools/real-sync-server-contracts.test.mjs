@@ -196,11 +196,13 @@ test('the runner runs one ignored test at a time against the locked app crate', 
 
 function ignoredJoinTests(source) {
   const tests = []
-  const lines = source.split(/\r?\n/).map(line => line.trim())
+  const lines = source.split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(line => line && !line.startsWith('//'))
+    .flatMap(line => line.split(/(?<=\])[ \t]*(?=#\[|fn\b|pub\b)/))
   const attributes = new Set()
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
-    if (!line || line.startsWith('//')) continue
     const attribute = line.match(/^#\[\s*(\w+)/)
     if (attribute) {
       while (!/\]\s*(?:\/\/.*)?$/.test(lines[i])) {
@@ -233,6 +235,17 @@ fn helper() {}
 #[test]
 fn ordinary() {}`
   assert.deepEqual(ignoredJoinTests(source), ['extra', 'retry'])
+})
+
+test('the join inventory reads adjacent attributes before rustfmt separates them', () => {
+  const source = `#[test] #[ignore]
+fn first() {}
+
+#[ignore = "local service"] #[test]
+fn second() {}
+
+#[test]#[ignore] fn third() {}`
+  assert.deepEqual(ignoredJoinTests(source), ['first', 'second', 'third'])
 })
 
 test('rustfmt can wrap the configuration between test and ignore in either order', () => {
