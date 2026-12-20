@@ -326,10 +326,11 @@ test('Linux stages the development host before running all Rust checks', () => {
   assert.match(read('tools', 'build-browser-host.mjs'), /buildBrowserHost\(\{[^}]*release: false/)
   assert.match(read('tools', 'stage-browser-host.mjs'), /buildBrowserHost\(\{[^}]*release: true/)
   assert.doesNotMatch(linux, /^ +(?:- )?if:|continue-on-error:|stage-browser-host|--release|--profile[= ]release/m)
-  assert.deepEqual(commands.join('\n').match(/npm (?:run|run-script) (?:desktop|release|tauri):[\w:-]+/g), [
-    'npm run desktop:build',
-    'npm run desktop:host:build',
-    'npm run desktop:lint:rust:checks',
+  const scriptNames = commands.join('\n').match(/\b(?:desktop|release|tauri):[\w:-]+/g)
+  assert.deepEqual(scriptNames, [
+    'desktop:build',
+    'desktop:host:build',
+    'desktop:lint:rust:checks',
   ])
   assert.match(linux, /^ {4}env:\n {6}CARGO_PROFILE_DEV_DEBUG: '0'\n {6}CARGO_PROFILE_TEST_DEBUG: '0'\n {4}steps:$/m)
   assert.match(linux, /shell: bash\n +run: \|\n +npm run desktop:host:build/)
