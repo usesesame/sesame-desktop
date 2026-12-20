@@ -93,20 +93,26 @@ export function comparisonTable({ results, current }) {
   return rows
 }
 
+export function comparisonSummary(get, id, sha, warn) {
+  const lines = ['## Merge queue comparison', '', 'This report does not change which checks run. It compares lint and type checking.', '']
+  try {
+    const report = observe(get, id, sha)
+    const { queueId, results } = report
+    lines.push('Queue run [' + queueId + '](https://github.com/' + repository + '/actions/runs/' + queueId + ')', '')
+    lines.push(...comparisonTable(report), '', 'A match means the recorded inputs agree and both jobs passed.')
+    if (Object.values(results).includes('disagreement')) warn('Main and the merge queue disagree.')
+  } catch {
+    lines.push('No comparison is available. The run identity or evidence could not be confirmed.')
+    warn('The merge queue comparison is unavailable.')
+  }
+  return lines.join('\n') + '\n'
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const get = path => JSON.parse(execFileSync('gh', ['api', 'repos/' + repository + '/actions/' + path], {
     timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8',
   }))
-  const lines = ['## Merge queue comparison', '', 'All checks still run. Only lint and type checking are compared.', '']
-  try {
-    const report = observe(get, process.env.GITHUB_RUN_ID, process.env.GITHUB_SHA)
-    const { queueId, results } = report
-    lines.push('Queue run [' + queueId + '](https://github.com/' + repository + '/actions/runs/' + queueId + ')', '')
-    lines.push(...comparisonTable(report), '', 'A match records the same inputs and a passing result in both runs. No check is skipped.')
-    if (Object.values(results).includes('disagreement')) console.log('::warning::Main and the merge queue disagree.')
-  } catch {
-    lines.push('No comparison is available. The run identity or evidence could not be confirmed.')
-    console.log('::warning::The merge queue comparison is unavailable.')
-  }
-  appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join('\n') + '\n')
+  const warn = message => console.log('::warning::' + message)
+  const summary = comparisonSummary(get, process.env.GITHUB_RUN_ID, process.env.GITHUB_SHA, warn)
+  appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary)
 }
