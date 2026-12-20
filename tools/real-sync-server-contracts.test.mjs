@@ -196,15 +196,21 @@ test('the runner runs one ignored test at a time against the locked app crate', 
 
 function ignoredJoinTests(source) {
   const tests = []
+  const lines = source.split(/\r?\n/).map(line => line.trim())
   const attributes = new Set()
-  for (const line of source.split(/\r?\n/)) {
-    if (!line.trim() || line.trimStart().startsWith('//')) continue
-    const attribute = line.match(/^\s*#\[\s*(\w+)/)
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    if (!line || line.startsWith('//')) continue
+    const attribute = line.match(/^#\[\s*(\w+)/)
     if (attribute) {
+      while (!/\]\s*(?:\/\/.*)?$/.test(lines[i])) {
+        i++
+        assert.ok(i < lines.length && !lines[i].startsWith('#['), 'Incomplete attribute: ' + line)
+      }
       attributes.add(attribute[1])
       continue
     }
-    const name = line.match(/^\s*fn\s+(\w+)\s*\(/)?.[1]
+    const name = line.match(/^(?:pub(?:\([^)]*\))?\s+)?fn\s+(\w+)\s*\(/)?.[1]
     if (name && attributes.has('test') && attributes.has('ignore')) tests.push(name)
     attributes.clear()
   }
@@ -227,6 +233,21 @@ fn helper() {}
 #[test]
 fn ordinary() {}`
   assert.deepEqual(ignoredJoinTests(source), ['extra', 'retry'])
+})
+
+test('rustfmt can wrap the configuration between test and ignore in either order', () => {
+  const cfg = `#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    not(feature = "wdio")
+))]`
+  for (const [first, last] of [['#[test]', '#[ignore]'], ['#[ignore]', '#[test]']]) {
+    const source = [first, cfg, last, 'fn join_reopens_after_restart() {}'].join('\n')
+    assert.deepEqual(ignoredJoinTests(source), ['join_reopens_after_restart'])
+  }
+})
+
+test('an unfinished attribute cannot silently drop a join case', () => {
+  assert.throws(() => ignoredJoinTests('#[test]\n#[cfg(all(\n#[ignore]\nfn extra() {}'), /Incomplete attribute/)
 })
 
 test('CI runs each join case with its own Go test server', async () => {
