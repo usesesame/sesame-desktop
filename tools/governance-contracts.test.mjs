@@ -33,7 +33,7 @@ const runScriptBlocks = (body) => {
   const lines = body.split('\n')
   const scripts = []
   for (let index = 0; index < lines.length; index += 1) {
-    const match = lines[index].match(/^(\s*)run:\s*(.*)$/)
+    const match = lines[index].match(/^(\s*(?:- )?)run:\s*(.*)$/)
     if (!match) continue
     const [, indentation, value] = match
     if (!/^[>|][+-]?\s*$/.test(value)) {
@@ -278,4 +278,29 @@ test('private signing jobs cannot compile application code or stage sidecars', (
       }
     }
   }
+})
+
+test('only Windows lint runs the Rust checks without staging the host and CLI', async () => {
+  const { UNSTAGED_TAURI_CONFIG } = await import('./browser-host.mjs')
+  const { scripts } = JSON.parse(read('package.json'))
+  const ci = read('.github', 'workflows', 'ci.yml')
+  const lint = jobBlock(ci, 'windows-rust-lint')
+  const checks = 'npm run desktop:lint:rust:checks'
+  assert.equal(scripts['desktop:lint:rust'], 'npm run desktop:host:stage && ' + checks)
+  assert.equal(scripts['desktop:lint:rust:checks'], 'cargo fmt --manifest-path src-tauri/Cargo.toml --all --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked')
+  const config = lint.match(/^ {10}TAURI_CONFIG: '(.+)'\n {8}run: npm run desktop:lint:rust:checks$/m)
+  assert.deepEqual(JSON.parse(config?.[1] ?? 'null'), JSON.parse(UNSTAGED_TAURI_CONFIG))
+  assert.deepEqual(runScriptBlocks(lint), ['npm ci', 'npm run desktop:build', checks])
+  assert.equal(scripts['desktop:build'], 'vite build')
+  assert.doesNotMatch(lint, /continue-on-error:|desktop:host:stage|stage-browser-host/)
+  assert.doesNotMatch(ci.replace(lint, ''), /TAURI_CONFIG:|desktop:lint:rust:checks/)
+  assert.match(jobBlock(ci, 'windows-rust-test'), /npm run desktop:test:rust/)
+  assert.match(scripts['desktop:test:rust'], /^npm run desktop:host:stage && cargo test /)
+  assert.match(jobBlock(ci, 'windows-installer'), /npx tauri build --bundles nsis/)
+  const configFile = JSON.parse(read('src-tauri', 'tauri.conf.json'))
+  const windows = JSON.parse(read('src-tauri', 'tauri.windows.conf.json'))
+  assert.equal(configFile.build.beforeBuildCommand, 'npm run desktop:bundle:prepare')
+  assert.equal(windows.build?.beforeBuildCommand, undefined)
+  assert.equal(scripts['desktop:bundle:prepare'], 'npm run desktop:build && npm run desktop:host:stage')
+  assert.equal(scripts['desktop:host:stage'], 'node tools/stage-browser-host.mjs')
 })

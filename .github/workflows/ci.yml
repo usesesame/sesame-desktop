@@ -96,10 +96,6 @@ jobs:
   # regress are `deny` in src-tauri/Cargo.toml, so clippy already fails this
   # job when one appears.
   # ---------------------------------------------------------------------
-  # Every cargo command that compiles the crate needs the staged native
-  # messaging host, because tauri-build validates the externalBin sidecar
-  # declared in tauri.conf.json. The `desktop:lint:rust` and `desktop:test:*`
-  # scripts stage it themselves.
   windows-rust-lint:
     needs: [lint, typecheck]
     runs-on: windows-latest
@@ -127,7 +123,9 @@ jobs:
         run: npm run desktop:build
 
       - name: Check formatting and run clippy
-        run: npm run desktop:lint:rust
+        env:
+          TAURI_CONFIG: '{"bundle":{"externalBin":[],"resources":[]}}'
+        run: npm run desktop:lint:rust:checks
 
   windows-rust-test:
     needs: [lint, typecheck]
