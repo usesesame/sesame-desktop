@@ -325,10 +325,17 @@ test('Linux stages the development host before running all Rust checks', () => {
   assert.equal(scripts['desktop:host:build'], 'node tools/build-browser-host.mjs')
   assert.match(read('tools', 'build-browser-host.mjs'), /buildBrowserHost\(\{[^}]*release: false/)
   assert.match(read('tools', 'stage-browser-host.mjs'), /buildBrowserHost\(\{[^}]*release: true/)
-  assert.doesNotMatch(linux, /^ +(?:- )?if:|continue-on-error:|desktop:host:stage|desktop:lint:rust\s|desktop:bundle:prepare/m)
+  assert.doesNotMatch(linux, /^ +(?:- )?if:|continue-on-error:|stage-browser-host|--release|--profile[= ]release/m)
+  assert.deepEqual(commands.join('\n').match(/npm (?:run|run-script) (?:desktop|release|tauri):[\w:-]+/g), [
+    'npm run desktop:build',
+    'npm run desktop:host:build',
+    'npm run desktop:lint:rust:checks',
+  ])
   assert.match(linux, /^ {4}env:\n {6}CARGO_PROFILE_DEV_DEBUG: '0'\n {6}CARGO_PROFILE_TEST_DEBUG: '0'\n {4}steps:$/m)
   assert.match(linux, /shell: bash\n +run: \|\n +npm run desktop:host:build/)
-  assert.match(linux, /npm run types:generate/)
+  assert.match(linux, /^ +npm run types:generate$/m)
+  assert.equal(linux.match(/ -- --ignored 2>&1 \| tee "\$RUNNER_TEMP\/sync-e2e/g)?.length, 4)
+  assert.equal(linux.match(/grep -q 'test result: ok\. 1 passed' "\$RUNNER_TEMP\/sync-e2e/g)?.length, 4)
   assert.match(linux, /native_confirm -- --ignored --test-threads=1/)
   assert.match(linux, /node tools\/test-browser-host-pipe\.mjs/)
   assert.match(linux, /node tools\/run-sync-joins\.mjs/)
