@@ -279,3 +279,21 @@ test('private signing jobs cannot compile application code or stage sidecars', (
     }
   }
 })
+
+test('only Windows lint runs the Rust checks without staging the host and CLI', async () => {
+  const { UNSTAGED_TAURI_CONFIG } = await import('./browser-host.mjs')
+  const { scripts } = JSON.parse(read('package.json'))
+  const ci = read('.github', 'workflows', 'ci.yml')
+  const lint = jobBlock(ci, 'windows-rust-lint')
+  const checks = 'npm run desktop:lint:rust:checks'
+  assert.equal(scripts['desktop:lint:rust'], 'npm run desktop:host:stage && ' + checks)
+  assert.equal(scripts['desktop:lint:rust:checks'], 'cargo fmt --manifest-path src-tauri/Cargo.toml --all --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked')
+  const config = lint.match(/^ {10}TAURI_CONFIG: '(.+)'\n {8}run: npm run desktop:lint:rust:checks$/m)
+  assert.deepEqual(JSON.parse(config?.[1] ?? 'null'), JSON.parse(UNSTAGED_TAURI_CONFIG))
+  assert.doesNotMatch(lint, /desktop:host:stage|stage-browser-host/)
+  assert.doesNotMatch(ci.replace(lint, ''), /TAURI_CONFIG:|desktop:lint:rust:checks/)
+  assert.match(jobBlock(ci, 'windows-rust-test'), /npm run desktop:test:rust/)
+  assert.match(scripts['desktop:test:rust'], /^npm run desktop:host:stage && cargo test /)
+  assert.match(jobBlock(ci, 'windows-installer'), /npx tauri build --bundles nsis/)
+  assert.match(scripts['desktop:bundle:prepare'], /npm run desktop:host:stage/)
+})
