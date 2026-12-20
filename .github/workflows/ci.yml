@@ -64,6 +64,10 @@ jobs:
       - name: Lint TypeScript and Svelte
         run: npm run desktop:lint:js
 
+      - uses: ./.github/actions/record-ci-inputs
+        if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'push') }}
+        continue-on-error: true
+
   typecheck:
     runs-on: ubuntu-latest
     steps:
@@ -83,6 +87,10 @@ jobs:
 
       - name: Run the contract tests
         run: npm run desktop:contracts
+
+      - uses: ./.github/actions/record-ci-inputs
+        if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'push') }}
+        continue-on-error: true
 
   # ---------------------------------------------------------------------
   # The desktop itself: the vault core, the interface, and a production
@@ -847,3 +855,23 @@ jobs:
         run: >-
           go run github.com/zricethezav/gitleaks/v8@v8.30.1
           git --redact --verbose .
+
+  queue-comparison:
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    needs: [lint, typecheck]
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+      - name: Compare completed checks with the merge queue
+        run: node tools/compare-queue-results.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
