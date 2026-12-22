@@ -1,0 +1,54 @@
+[workspace]
+resolver = "2"
+members = ["ui"]
+default-members = [".", "ui"]
+
+[workspace.dependencies]
+latticeui = { git = "https://github.com/usesesame/lattice.git", rev = "1afd2d557a3470e5d0f2ade214005518856c16c9", default-features = false }
+
+[package]
+name = "sesame-lattice"
+version = "0.9.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-or-later"
+description = "Native Lattice desktop host for Sesame built directly on sesame-app without Tauri"
+
+[features]
+default = ["gpu"]
+gpu = ["latticeui/gpu", "sesame-native-ui/gpu"]
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "warn"
+panic = "warn"
+
+[dependencies]
+sesame-core = { path = "../src-tauri/sesame-core" }
+sesame-app = { path = "../src-tauri/sesame-app" }
+latticeui.workspace = true
+sesame-native-ui = { path = "ui", default-features = false }
+ed25519-dalek = "3"
+time = "0.3"
+tokio = { version = "=1.54.1", features = ["net", "rt", "time"] }
+zeroize = { version = "1.8", features = ["derive"] }
+
+[dev-dependencies]
+sesame-app = { path = "../src-tauri/sesame-app", features = ["test-support"] }
+
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
+[profile.test.package.argon2]
+opt-level = 3
+
+[profile.test.package.blake2]
+opt-level = 3
+
+[profile.release]
+lto = true
+strip = "symbols"
+overflow-checks = true

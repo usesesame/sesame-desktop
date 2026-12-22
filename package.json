@@ -6,6 +6,8 @@
   "type": "module",
   "scripts": {
     "desktop:dev": "vite",
+    "desktop:lattice": "cargo run --release --locked --manifest-path src-lattice/Cargo.toml --",
+    "desktop:lattice:test": "cargo test --locked --manifest-path src-lattice/Cargo.toml",
     "desktop:build": "vite build",
     "desktop:build:wdio": "vite build --mode wdio",
     "desktop:version:check": "node tools/version-contract.mjs check",

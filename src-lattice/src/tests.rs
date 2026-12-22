@@ -1,0 +1,558 @@
+use std::path::Path;
+
+use ed25519_dalek::{Signer, SigningKey};
+use sesame_app::application;
+use sesame_app::vault::random_id;
+use sesame_native_ui::backend::{
+    BulkMutation, Draft, Failure, Fields, FolderOp, Password, RecordVault, ReleaseKind, SecretField,
+};
+use sesame_native_ui::updater::{
+    MinisignAlgorithm, SignedReceiptExpectation, SignedSizeGuard, UpdateError, UpdateTransport,
+    blake2b_512, parse_minisign_signature, sha256_hex, verify_minisign_signature,
+};
+use zeroize::Zeroizing;
+
+use crate::host::{HostCore, LatticeVaultHost};
+use crate::paths::{APP_IDENTIFIER, AppPaths, VAULT_FILE, resolve_assets_dir};
+use crate::updater_bridge::{
+    DalekEd25519Verifier, PINNED_MINISIGN_PUBKEY, pinned_release_pubkey, verify_update_for_host,
+};
+
+#[path = "test_profile.rs"]
+mod test_profile;
+use test_profile::*;
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn build_real_minisign_sig(
+    signing_key: &SigningKey,
+    key_id: [u8; 8],
+    prehashed: bool,
+    payload: &[u8],
+    trusted_comment: &str,
+) -> String {
+    let algo = if prehashed { b"ED" } else { b"Ed" };
+    let data_sig = if prehashed {
+        let digest = blake2b_512(payload);
+        signing_key.sign(&digest).to_bytes()
+    } else {
+        signing_key.sign(payload).to_bytes()
+    };
+    let mut sig_line = Vec::with_capacity(74);
+    sig_line.extend_from_slice(algo);
+    sig_line.extend_from_slice(&key_id);
+    sig_line.extend_from_slice(&data_sig);
+
+    let mut global_msg = Vec::with_capacity(64 + trusted_comment.len());
+    global_msg.extend_from_slice(&data_sig);
+    global_msg.extend_from_slice(trusted_comment.as_bytes());
+    let global_sig = signing_key.sign(&global_msg).to_bytes();
+
+    let raw = format!(
+        "untrusted comment: signature from sesame test key\n{}\ntrusted comment: {trusted_comment}\n{}\n",
+        encode_base64(&sig_line),
+        encode_base64(&global_sig),
+    );
+    encode_base64(raw.as_bytes())
+}
+
+fn build_real_minisign_pubkey(signing_key: &SigningKey, key_id: [u8; 8]) -> String {
+    let mut raw_key = Vec::with_capacity(42);
+    raw_key.extend_from_slice(b"Ed");
+    raw_key.extend_from_slice(&key_id);
+    raw_key.extend_from_slice(&signing_key.verifying_key().to_bytes());
+    let text = format!(
+        "untrusted comment: minisign public key: TEST\n{}\n",
+        encode_base64(&raw_key)
+    );
+    encode_base64(text.as_bytes())
+}
+
+#[test]
+fn paths_match_tauri_app_identity_and_repo_assets_resolve() {
+    let temp = TempDataDir::new("paths");
+    let paths = AppPaths::from_data_dir(temp.0.join(APP_IDENTIFIER));
+    assert_eq!(
+        paths.vault_path(),
+        temp.0.join(APP_IDENTIFIER).join(VAULT_FILE)
+    );
+    assert_eq!(
+        paths.pin_throttle_path(),
+        temp.0
+            .join(APP_IDENTIFIER)
+            .join(sesame_core::storage::PIN_THROTTLE_FILE)
+    );
+    assert_eq!(
+        paths.recovery_health_path(),
+        temp.0
+            .join(APP_IDENTIFIER)
+            .join(sesame_core::backup::RECOVERY_HEALTH_FILE)
+    );
+    let assets = resolve_assets_dir(None).expect("resolve repository design assets");
+    assert!(assets.join("design/tokens.css").is_file());
+    assert!(assets.join("src/app.css").is_file());
+}
+
+#[test]
+fn lattice_vault_host_persists_full_lifecycle_on_disk() {
+    #[cfg(target_os = "linux")]
+    if run_in_test_wallet() {
+        return;
+    }
+    let temp = TempDataDir::new("vault-lifecycle");
+    let core = HostCore::new(AppPaths::from_data_dir(temp.0.clone()));
+    let password = Zeroizing::new(format!("fictional-master-{}", random_id()));
+    let setup =
+        application::unlock::create_vault_in_state(&core.state, core.as_ref(), password.clone())
+            .unwrap();
+    let recovery_kit = Zeroizing::new(setup.recovery_kit);
+    application::unlock::complete_recovery_setup_in_state(&core.state, recovery_kit.clone())
+        .unwrap();
+    core.state.lock_for_lifecycle().unwrap();
+
+    let mut host = LatticeVaultHost::new(core.clone());
+    assert!(matches!(
+        host.unlock("wrong-password".into(), &|| true),
+        Err(Failure::Denied)
+    ));
+    let snap = host.unlock(password.as_str().into(), &|| true).unwrap();
+    assert!(snap.records.is_empty());
+
+    let snap_with_folder = host
+        .manage_folder(FolderOp::Create("Work".into()), &|| true)
+        .unwrap();
+    let work_id = snap_with_folder
+        .folders
+        .iter()
+        .find(|f| f.name == "Work")
+        .unwrap()
+        .id
+        .clone();
+
+    for name in ["Favourites", "NO FOLDER", "all items", "A\u{202e}B", "A\nB"] {
+        for op in [
+            FolderOp::Create(name.into()),
+            FolderOp::Rename {
+                id: work_id.clone(),
+                name: name.into(),
+            },
+        ] {
+            assert!(matches!(
+                host.manage_folder(op, &|| true),
+                Err(Failure::Conflict)
+            ));
+        }
+    }
+    host.lock();
+    let reopened = host.unlock(password.as_str().into(), &|| true).unwrap();
+    assert_eq!(reopened.folders.len(), 1);
+    assert_eq!(reopened.folders[0].name, "Work");
+    let item_secret = Zeroizing::new(format!("secret-{}", random_id()));
+    assert!(matches!(
+        host.save(
+            Draft {
+                changes: Default::default(),
+                target: None,
+                fields: Fields {
+                    options: None,
+                    name: "Northwind".into(),
+                    website: "https://northwind.example".into(),
+                    username: "alex@northwind.example".into(),
+                    folder: Some(work_id.clone()),
+                    tags: "work, cloud".into(),
+                    notes: "Fictional cutover note".into(),
+                },
+                password: Password::Create(item_secret.as_str().into()),
+            },
+            None,
+            &|| true,
+        ),
+        Err(Failure::Denied)
+    ));
+    let created = host
+        .save(
+            Draft {
+                changes: Default::default(),
+                target: None,
+                fields: Fields {
+                    options: None,
+                    name: "Northwind".into(),
+                    website: "https://northwind.example".into(),
+                    username: "alex@northwind.example".into(),
+                    folder: Some(work_id.clone()),
+                    tags: "work, cloud".into(),
+                    notes: "Fictional cutover note".into(),
+                },
+                password: Password::Create(item_secret.as_str().into()),
+            },
+            Some(password.as_str().into()),
+            &|| true,
+        )
+        .unwrap();
+    assert_eq!(created.row.fields.name, "Northwind");
+    assert!(created.row.has_password);
+
+    assert_eq!(
+        host.release_secret(
+            &created.id,
+            created.row.revision,
+            SecretField::Password,
+            ReleaseKind::Reveal,
+            None,
+            &|| true,
+        ),
+        Err(Failure::Denied)
+    );
+    assert!(matches!(
+        host.release_secret(
+            &created.id,
+            created.row.revision,
+            SecretField::Password,
+            ReleaseKind::AutoType,
+            Some(password.as_str().into()),
+            &|| true
+        ),
+        Err(Failure::Denied)
+    ));
+    let revealed = host
+        .release_secret(
+            &created.id,
+            created.row.revision,
+            SecretField::Password,
+            ReleaseKind::Reveal,
+            Some(password.as_str().into()),
+            &|| true,
+        )
+        .unwrap();
+    assert_eq!(revealed.expose(), item_secret.as_str());
+
+    let fav_snap = host.set_favourite(&created.id, true, &|| true).unwrap();
+    assert!(fav_snap.records[0].row.favourite);
+
+    let tagged = host
+        .bulk_mutate(
+            BulkMutation::AddTag {
+                ids: vec![created.id.clone()],
+                tag: "verified".into(),
+            },
+            &|| true,
+        )
+        .unwrap();
+    assert!(tagged.records[0].row.fields.tags.contains("verified"));
+
+    let renamed = host
+        .manage_folder(
+            FolderOp::Rename {
+                id: work_id.clone(),
+                name: "Engineering".into(),
+            },
+            &|| true,
+        )
+        .unwrap();
+    assert!(renamed.folders.iter().any(|f| f.name == "Engineering"));
+
+    let hits = host.search("northwind").unwrap();
+    assert_eq!(hits, vec![created.id.clone()]);
+
+    let stale_edit = host.save(
+        Draft {
+            changes: Default::default(),
+            target: Some((created.id.clone(), 0)),
+            fields: Fields {
+                options: None,
+                name: "Stale".into(),
+                website: "https://northwind.example".into(),
+                username: "alex@northwind.example".into(),
+                folder: Some(work_id.clone()),
+                tags: "work".into(),
+                notes: String::new(),
+            },
+            password: Password::Unchanged,
+        },
+        None,
+        &|| true,
+    );
+    assert!(matches!(stale_edit, Err(Failure::Conflict)));
+
+    host.lock();
+    let recovered = host
+        .unlock_recovery(recovery_kit.as_str().into(), &|| true)
+        .unwrap();
+    assert_eq!(recovered.records.len(), 1);
+
+    let next_password = Zeroizing::new(format!("rotated-master-{}", random_id()));
+    host.change_master_password(
+        recovery_kit.as_str().into(),
+        next_password.as_str().into(),
+        &|| true,
+    )
+    .unwrap();
+    host.lock();
+
+    assert!(matches!(
+        host.unlock(password.as_str().into(), &|| true),
+        Err(Failure::Denied)
+    ));
+    assert!(matches!(
+        host.unlock_recovery(recovery_kit.as_str().into(), &|| true),
+        Err(Failure::Denied)
+    ));
+    let reopened = host
+        .unlock(next_password.as_str().into(), &|| true)
+        .unwrap();
+    assert_eq!(reopened.records.len(), 1);
+    assert_eq!(reopened.records[0].row.fields.name, "Northwind");
+    assert_eq!(reopened.folders[0].name, "Engineering");
+
+    host.manage_folder(FolderOp::Create("École".into()), &|| true)
+        .unwrap();
+    for op in [
+        FolderOp::Create("école".into()),
+        FolderOp::Rename {
+            id: work_id.clone(),
+            name: "école".into(),
+        },
+    ] {
+        assert!(matches!(
+            host.manage_folder(op, &|| true),
+            Err(Failure::Conflict)
+        ));
+    }
+    let after_delete = host
+        .bulk_mutate(
+            BulkMutation::Delete {
+                ids: vec![created.id],
+            },
+            &|| true,
+        )
+        .unwrap();
+    assert!(after_delete.records.is_empty());
+    let _ = host
+        .manage_folder(FolderOp::Delete(work_id), &|| true)
+        .unwrap();
+    host.lock();
+}
+
+#[test]
+fn real_ed25519_updater_verifies_ed_and_prehashed_ed_and_matches_tauri_conf_key() {
+    let tauri_conf = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../src-tauri/tauri.conf.json"),
+    )
+    .unwrap();
+    assert!(tauri_conf.contains(PINNED_MINISIGN_PUBKEY));
+    let pinned = pinned_release_pubkey().unwrap();
+    assert_eq!(
+        pinned.key_id,
+        [0xA5, 0x30, 0x9D, 0xEC, 0x80, 0x25, 0x18, 0xC4]
+    );
+
+    let signing_key = SigningKey::from_bytes(&[0x37u8; 32]);
+    let key_id = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
+    let pubkey_b64 = build_real_minisign_pubkey(&signing_key, key_id);
+    let pubkey = sesame_native_ui::updater::parse_minisign_pubkey(&pubkey_b64).unwrap();
+    let payload = b"MZ-real-cryptographic-ed25519-lattice-setup-bytes";
+    let trusted = "timestamp:1766275200\tfile:Sesame_0.9.0_x64-setup.exe";
+
+    let pure_b64 = build_real_minisign_sig(&signing_key, key_id, false, payload, trusted);
+    let parsed_pure = parse_minisign_signature(&pure_b64).unwrap();
+    assert_eq!(parsed_pure.algorithm, MinisignAlgorithm::PureEd25519);
+    assert!(
+        verify_minisign_signature(&pubkey, &parsed_pure, payload, &DalekEd25519Verifier).is_ok()
+    );
+
+    let prehashed_b64 = build_real_minisign_sig(&signing_key, key_id, true, payload, trusted);
+    let parsed_prehashed = parse_minisign_signature(&prehashed_b64).unwrap();
+    assert_eq!(
+        parsed_prehashed.algorithm,
+        MinisignAlgorithm::PrehashedBlake2bEd25519
+    );
+    assert!(
+        verify_minisign_signature(&pubkey, &parsed_prehashed, payload, &DalekEd25519Verifier)
+            .is_ok()
+    );
+
+    let mut tampered = payload.to_vec();
+    tampered[0] ^= 0x80;
+    assert_eq!(
+        verify_minisign_signature(&pubkey, &parsed_prehashed, &tampered, &DalekEd25519Verifier),
+        Err(UpdateError::SignatureVerificationFailed)
+    );
+
+    struct StaticTransport {
+        manifest: String,
+        receipt: SignedReceiptExpectation,
+        bytes: Vec<u8>,
+    }
+
+    impl UpdateTransport for StaticTransport {
+        fn fetch_manifest(&mut self) -> Result<String, UpdateError> {
+            Ok(self.manifest.clone())
+        }
+
+        fn confirm_freshness(&mut self, _: &str) -> Result<SignedReceiptExpectation, UpdateError> {
+            Ok(self.receipt.clone())
+        }
+
+        fn download_artifact(
+            &mut self,
+            _: &str,
+            guard: &mut SignedSizeGuard,
+        ) -> Result<Vec<u8>, UpdateError> {
+            guard.check_announced_length(Some(self.bytes.len() as u64))?;
+            guard.push_chunk(self.bytes.len())?;
+            Ok(self.bytes.clone())
+        }
+    }
+
+    let manifest = format!(
+        r#"{{"version":"0.9.0","notes":"Lattice desktop cutover","platforms":{{"windows-x86_64-nsis":{{"url":"https://github.com/usesesame/sesame-desktop/releases/download/v0.9.0/Sesame_0.9.0_x64-setup.exe","signature":"{prehashed_b64}"}}}}}}"#
+    );
+    let mut transport = StaticTransport {
+        manifest,
+        receipt: SignedReceiptExpectation {
+            expected_bytes: payload.len() as u64,
+            expected_sha256: sha256_hex(payload),
+        },
+        bytes: payload.to_vec(),
+    };
+    let verified = verify_update_for_host(
+        "windows",
+        "x86_64",
+        "0.8.2",
+        &pubkey,
+        &mut transport,
+        &["--minimized".into()],
+    )
+    .unwrap();
+    assert_eq!(verified.version, "0.9.0");
+    assert_eq!(
+        verified.installer_args,
+        vec!["/P", "/UPDATE", "/R", "/ARGS", "--minimized"]
+    );
+    assert!(matches!(
+        verify_update_for_host("linux", "x86_64", "0.8.2", &pubkey, &mut transport, &[]),
+        Err(UpdateError::UnsupportedPlatform(_))
+    ));
+}
+
+#[cfg(any(target_os = "linux", windows))]
+mod pin;
+
+#[test]
+fn alias_request_uses_saved_provider_and_stops_on_revocation() {
+    #[cfg(target_os = "linux")]
+    if run_in_test_wallet() {
+        return;
+    }
+    use sesame_native_ui::backend::{Change, Provider};
+    use std::cell::Cell;
+    let dir = TempDataDir::new("aliases");
+    let core = HostCore::new(AppPaths::from_data_dir(dir.0.clone()));
+    let password = Zeroizing::new(fictional_password());
+    let mut host = LatticeVaultHost::new(core.clone());
+    let kit =
+        application::unlock::create_vault_in_state(&core.state, core.as_ref(), password.clone())
+            .unwrap();
+    application::unlock::complete_recovery_setup_in_state(
+        &core.state,
+        Zeroizing::new(kit.recovery_kit),
+    )
+    .unwrap();
+    let stamp = host.services().unwrap().unwrap().stamp;
+    let token = Zeroizing::new(random_id());
+    host.change(
+        stamp,
+        Change::SaveAlias(Provider::SimpleLogin, token.as_str().into()),
+        &|| true,
+    )
+    .unwrap();
+    assert!(
+        core.alias_with(stamp, &|| true, |_| async { panic!("stale") })
+            .is_err()
+    );
+    host.lock();
+    host.unlock(password.as_str().into(), &|| true).unwrap();
+    let data = host.services().unwrap().unwrap();
+    assert_eq!(data.provider, Some(Provider::SimpleLogin));
+    let stamp = data.stamp;
+    let alias = core
+        .alias_with(stamp, &|| true, |request| async move {
+            assert!(request.token.as_str() == token.as_str());
+            assert_eq!(
+                request.service,
+                sesame_core::email_aliases::EmailAliasService::SimpleLogin
+            );
+            assert!(request.description.is_none());
+            Ok("relay@example.test".to_owned())
+        })
+        .unwrap();
+    assert_eq!(alias, "relay@example.test");
+    let active = Cell::new(true);
+    let result = core.alias_with(stamp, &|| active.get(), |_| async {
+        active.set(false);
+        std::future::pending().await
+    });
+    assert!(matches!(result, Err(Failure::Conflict)));
+    host.change(stamp, Change::RemoveAlias, &|| true).unwrap();
+    assert!(host.services().unwrap().unwrap().provider.is_none());
+    core.presence
+        .grant_with_password_in(&core.state, password.as_str())
+        .unwrap();
+    application::logins::save_login_in_state(
+        &core.state,
+        &core.presence,
+        sesame_core::LoginInput {
+            id: None,
+            title: "Harbor".into(),
+            url: "https://harbor.example".into(),
+            urls: vec![],
+            tags: vec![],
+            username: String::new(),
+            email: String::new(),
+            password: String::new(),
+            folder: String::new(),
+            folder_id: None,
+            totp: Some("JBSWY3DPEHPK3PXP".into()),
+            backup_codes: vec![],
+            keep_backup_codes: false,
+            recovery_email: String::new(),
+            recovery_phone: String::new(),
+            recovery_not_applicable: false,
+            notes: String::new(),
+            match_rule: None,
+            custom_fields: None,
+            kept_secrets: None,
+        },
+    )
+    .unwrap();
+    assert!(host.codes(stamp, &|| true).is_err());
+    let stamp = host.services().unwrap().unwrap().stamp;
+    let codes = host.codes(stamp, &|| true).unwrap();
+    assert_eq!(codes.len(), 1);
+    assert_eq!(codes[0].period, 30);
+    assert_eq!(codes[0].value.len(), 6);
+    host.lock();
+    assert!(host.codes(stamp, &|| true).is_err());
+}

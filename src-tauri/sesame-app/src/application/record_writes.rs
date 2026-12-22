@@ -14,6 +14,9 @@ use crate::vault::{
     SshKey, TaggedItem, VaultResult, VaultSnapshot, VaultState, WifiNetwork,
 };
 
+mod inputs;
+pub use inputs::*;
+
 pub const MAX_ATTACHMENT_BYTES: usize = 5 * 1024 * 1024;
 pub const MAX_ATTACHMENTS_PER_DOCUMENT: usize = 5;
 
@@ -170,6 +173,34 @@ fn supplies_a_secret<T: SecretSlots>(item: &mut T) -> bool {
         supplied |= !slot.starts_with("legacy:") && !value.is_empty();
     });
     supplied
+}
+
+pub fn secure_note_from_input(input: crate::vault::SecureNoteInput) -> VaultResult<SecureNote> {
+    let title = record_title(
+        &input.title,
+        "Give this note a title so you can find it again.",
+        "That note title is too long.",
+    )?;
+    check_note_length(&input.content, 20_000)?;
+    check_tag_lengths(&input.tags)?;
+    let now = unix_timestamp();
+    Ok(SecureNote {
+        id: input
+            .id
+            .and_then(crate::vault::util::non_empty)
+            .unwrap_or_else(random_id),
+        title: title.to_string(),
+        content: input.content.trim().to_string(),
+        locked: input.locked,
+        tags: normalised_tags(input.tags),
+        legacy_fields: Vec::new(),
+        folder_id: None,
+        favourite: false,
+        last_used_at: None,
+        created_at: now,
+        updated_at: now,
+        revision: 1,
+    })
 }
 
 pub fn save_record_in_state<I, T>(

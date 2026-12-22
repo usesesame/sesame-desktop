@@ -1,0 +1,58 @@
+@media (max-height: 320px) {
+  .workspace.vault-workspace {
+    margin-block: var(--space-1);
+    padding-block: var(--space-1);
+  }
+  .vault-view-header { padding-bottom: var(--space-1); }
+  .vault-layout .panel-heading { margin-top: 0; }
+}
+
+.entry-row-main:focus-visible { outline: none; }
+.entry-row-main:focus-visible .entry-title strong {
+  text-decoration: underline 2px var(--focus-ring);
+  text-underline-offset: 1px;
+}
+
+.windows-title-bar { z-index: 101; }
+.windows-title-bar .chrome-brand { overflow: hidden; white-space: nowrap; }
+.windows-title-bar .window-controls { flex: none; }
+.windows-title-bar .window-control svg { width: 16px; height: 16px; stroke-width: .75; }
+.window-control.native-hover { background: var(--chrome-hover); }
+.window-control.close.native-hover { background: var(--danger-strong); }
+
+.login-credentials .credential-row { grid-template-columns: 132px minmax(0, 1fr) auto; }
+.copy-status {
+  width: min(100%, 960px);
+  min-height: var(--space-5);
+  margin: var(--space-2) auto 0;
+  color: var(--text-muted);
+  font-size: var(--type-2);
+}
+.copy-status + .details-section { margin-top: var(--space-2); }
+
+@media (max-width: 364px) {
+  .vault-view-header .security-summary-button span { display: none; }
+  .vault-view-header .security-summary-button { min-width: 36px; justify-content: center; }
+  .app-chrome .chrome-context { white-space: nowrap; }
+}
+
+@container (max-width: 21rem) {
+  .entry-row-main:is(:hover, :focus-visible) .needs-attention :is(.entry-subtitle, .entry-folder) { opacity: 0; }
+}
+.recent-strip .recent-chip { max-width: 100%; }
+.recent-chip bdi { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.empty-workspace .add-item-menu { display: flex; justify-content: center; }
+.login-title-row h2, .login-meta bdi { overflow-wrap: anywhere; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .sidebar nav button, .sort-select-trigger, .card-favourite {
+    transition: background-color var(--t-fast) ease, color var(--t-fast) ease;
+  }
+}
+
+.workflow-field.note-text-panel { display: grid; min-width: 0; gap: var(--space-2); margin: var(--space-3) var(--space-1); }
+.workflow-field.note-text-panel textarea { min-height: 9rem; }
+.note-text-panel input, .note-text-panel textarea { width: 100%; min-width: 0; }
+.note-text-panel p { margin: 0; font-size: var(--type-2); }
+.note-text-panel .muted { color: var(--text-muted); }
+.note-text-panel .workflow-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }

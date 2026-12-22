@@ -1,50 +1,8 @@
-use crate::application::record_writes::{
-    check_note_length, check_tag_lengths, normalised_tags, record_title, MAX_RECORD_NOTE_CHARS,
-};
+use crate::application::record_writes::wifi_network_from_input;
 use crate::commands::record_commands::impl_record_commands;
 use crate::vault::types::{
     DeleteWifiNetworkResult, SaveWifiNetworkResult, WifiNetwork, WifiNetworkInput,
 };
-use crate::vault::util::{random_id, unix_timestamp};
-use crate::vault::VaultResult;
-
-fn wifi_network_from_input(input: WifiNetworkInput) -> VaultResult<WifiNetwork> {
-    let title = record_title(
-        &input.title,
-        "Give this network a name so you can find it again.",
-        "That network name is too long.",
-    )?;
-    for (value, limit, message) in [
-        (&input.ssid, 64, "That network's SSID is too long."),
-        (&input.password, 256, "That network password is too long."),
-        (&input.security_type, 32, "That security type is too long."),
-    ] {
-        if value.chars().count() > limit {
-            return Err(message.into());
-        }
-    }
-    check_note_length(&input.notes, MAX_RECORD_NOTE_CHARS)?;
-    check_tag_lengths(&input.tags)?;
-    let now = unix_timestamp();
-    Ok(WifiNetwork {
-        id: input
-            .id
-            .and_then(crate::vault::util::non_empty)
-            .unwrap_or_else(random_id),
-        title: title.to_string(),
-        ssid: input.ssid.trim().to_string(),
-        password: input.password.trim().to_string(),
-        security_type: input.security_type.trim().to_string(),
-        notes: input.notes.trim().to_string(),
-        tags: normalised_tags(input.tags),
-        folder_id: None,
-        favourite: false,
-        last_used_at: None,
-        created_at: now,
-        updated_at: now,
-        revision: 1,
-    })
-}
 
 impl_record_commands! {
     item: WifiNetwork,

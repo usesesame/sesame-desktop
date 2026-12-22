@@ -2,68 +2,14 @@ use tauri::{AppHandle, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::application::document_attachments::attachment_for_save;
-use crate::application::record_writes::{
-    check_note_length, check_tag_lengths, normalised_tags, record_title, MAX_RECORD_NOTE_CHARS,
-};
+use crate::application::record_writes::document_from_input;
 use crate::commands::file_selection::path_from_file;
 use crate::commands::record_commands::impl_record_commands;
 use crate::vault::types::{
     DeleteDocumentMetadataResult, DocumentMetadata, DocumentMetadataInput,
     SaveDocumentMetadataResult,
 };
-use crate::vault::util::{random_id, unix_timestamp};
 use crate::vault::{VaultResult, VaultState};
-
-fn document_from_input(input: DocumentMetadataInput) -> VaultResult<DocumentMetadata> {
-    let title = record_title(
-        &input.title,
-        "Give this document a name so you can find it again.",
-        "That document name is too long.",
-    )?;
-    for (value, limit, message) in [
-        (&input.document_type, 64, "That document type is too long."),
-        (
-            &input.document_number,
-            128,
-            "That document number is too long.",
-        ),
-        (
-            &input.issuing_authority,
-            256,
-            "That issuing authority is too long.",
-        ),
-        (&input.issue_date, 32, "That issue date is too long."),
-        (&input.expiry_date, 32, "That expiry date is too long."),
-    ] {
-        if value.chars().count() > limit {
-            return Err(message.into());
-        }
-    }
-    check_note_length(&input.notes, MAX_RECORD_NOTE_CHARS)?;
-    check_tag_lengths(&input.tags)?;
-    let now = unix_timestamp();
-    Ok(DocumentMetadata {
-        id: input
-            .id
-            .and_then(crate::vault::util::non_empty)
-            .unwrap_or_else(random_id),
-        title: title.to_string(),
-        document_type: input.document_type.trim().to_string(),
-        document_number: input.document_number.trim().to_string(),
-        issuing_authority: input.issuing_authority.trim().to_string(),
-        issue_date: input.issue_date.trim().to_string(),
-        expiry_date: input.expiry_date.trim().to_string(),
-        notes: input.notes.trim().to_string(),
-        tags: normalised_tags(input.tags),
-        folder_id: None,
-        favourite: false,
-        last_used_at: None,
-        created_at: now,
-        updated_at: now,
-        revision: 1,
-        attachments: Vec::new(),
-    })
-}
 
 impl_record_commands! {
     item: DocumentMetadata,

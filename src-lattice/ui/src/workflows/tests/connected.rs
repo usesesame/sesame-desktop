@@ -1,0 +1,561 @@
+use super::*;
+use crate::backend::*;
+struct Attached {
+    events: std::sync::mpsc::Sender<&'static str>,
+    fail_refresh: bool,
+    pause: Option<mpsc::Receiver<()>>,
+    revision: u64,
+    pause_write: Option<mpsc::Receiver<()>>,
+    expired: bool,
+    create_notes: bool,
+}
+impl RecordVault for Attached {
+    fn capabilities(&self) -> VaultCapabilities {
+        VaultCapabilities {
+            secret_release: true,
+            extended_records: true,
+            create_notes: self.create_notes,
+            ..Default::default()
+        }
+    }
+    fn codes(
+        &mut self,
+        stamp: Stamp,
+        live: &dyn Fn() -> bool,
+    ) -> Result<Vec<CurrentCode>, Failure> {
+        assert!(live() && stamp.revision == self.revision);
+        let _ = self.events.send("codes");
+        Ok(vec![CurrentCode {
+            title: "Harbor".into(),
+            site: "harbor.example".into(),
+            value: "123456".into(),
+            period: 30,
+            expires_at: if self.expired {
+                0
+            } else {
+                current_unix_secs() + 15
+            },
+        }])
+    }
+    fn services(&self) -> Result<Option<Services>, Failure> {
+        Ok(Some(Services {
+            stamp: Stamp {
+                epoch: 3,
+                revision: self.revision,
+            },
+            history: vec![SavedVersion {
+                version: Version::History("v1".into()),
+                title: "Harbor".into(),
+                when: "2026-12-20 15:23 UTC".into(),
+                changed: "Name, website".into(),
+            }],
+            trash: vec![SavedVersion {
+                version: Version::Trash("v2".into()),
+                title: "Login".into(),
+                when: "2026-12-20 15:23 UTC".into(),
+                changed: String::new(),
+            }],
+            excluded: vec!["https://harbor.example".into()],
+            provider: Some(Provider::SimpleLogin),
+            terminals: Vec::new(),
+        }))
+    }
+    fn save(
+        &mut self,
+        _: Draft<String, String>,
+        _: Option<latticeui::secret::Secret>,
+        _: &dyn Fn() -> bool,
+    ) -> Result<Record, Failure> {
+        Err(Failure::Unsupported)
+    }
+    fn search(&mut self, _: &str) -> Result<Vec<String>, Failure> {
+        Ok(vec![])
+    }
+    fn refresh(&mut self) -> Result<Snapshot, Failure> {
+        if self.fail_refresh {
+            Err(Failure::Storage)
+        } else {
+            Ok(Snapshot::default())
+        }
+    }
+    fn preview(
+        &mut self,
+        stamp: Stamp,
+        version: Version,
+        live: &dyn Fn() -> bool,
+    ) -> Result<Preview, Failure> {
+        assert!(
+            live() && stamp.revision == self.revision && version == Version::History("v1".into())
+        );
+        let _ = self.events.send("preview");
+        if let Some(pause) = self.pause.take() {
+            pause.recv_timeout(Duration::from_secs(3)).unwrap();
+            return Err(Failure::Conflict);
+        }
+        Ok(Preview {
+            title: "Harbor account".into(),
+            detail: "alex@example.test".into(),
+        })
+    }
+    fn change(
+        &mut self,
+        stamp: Stamp,
+        change: Change,
+        live: &dyn Fn() -> bool,
+    ) -> Result<(), Failure> {
+        assert!(live() && stamp.revision == self.revision);
+        let label = match change {
+            Change::Restore(Version::History(id)) if id == "v1" => "restore",
+            Change::RemoveAlias => "remove",
+            Change::CreateNote { title, body, proof }
+                if self.create_notes
+                    && title == "Harbor"
+                    && !body.is_empty()
+                    && !proof.is_empty() =>
+            {
+                "created"
+            }
+            _ => return Err(Failure::Unsupported),
+        };
+        let _ = self.events.send(label);
+        if let Some(pause) = self.pause_write.take() {
+            pause.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        self.revision += 1;
+        Ok(())
+    }
+    fn create_alias(&mut self, stamp: Stamp, live: &dyn Fn() -> bool) -> Result<String, Failure> {
+        assert!(live() && stamp.revision == self.revision);
+        let _ = self.events.send("alias");
+        Ok("relay@example.test".into())
+    }
+    fn lock(&mut self) {}
+}
+
+fn setup(fail_refresh: bool) -> (TestRt, mpsc::Receiver<&'static str>) {
+    let (events, rx) = mpsc::channel();
+    (
+        make_runtime(
+            Desktop::with_records(
+                false,
+                Snapshot::default(),
+                Attached {
+                    events,
+                    fail_refresh,
+                    pause: None,
+                    pause_write: None,
+                    expired: false,
+                    create_notes: false,
+                    revision: 1,
+                },
+            )
+            .unwrap(),
+        ),
+        rx,
+    )
+}
+#[test]
+fn stored_history_rejects_late_previews_and_repeated_restores() {
+    let (mut rt, events) = setup(true);
+    click(&mut rt, "nav-history");
+    assert!(input::node(&rt, "history-restore-0").is_none());
+    click(&mut rt, "history-preview-0");
+    assert_eq!(
+        events.recv_timeout(Duration::from_secs(3)).unwrap(),
+        "preview"
+    );
+    click(&mut rt, "nav-trash");
+    pump_worker(&mut rt);
+    assert!(rt.program.store.connected.preview.is_none());
+    assert!(input::node(&rt, "trash-restore-0").is_none());
+    click(&mut rt, "nav-history");
+    click(&mut rt, "history-preview-0");
+    pump_worker(&mut rt);
+    assert_eq!(events.try_recv(), Ok("preview"));
+    let message = rt.program.store.connected.msg(ServiceAction::Restore(0));
+    rt.sender().send(message).unwrap();
+    pump_worker(&mut rt);
+    assert!(events.try_recv().is_err());
+    click(&mut rt, "history-restore-0");
+    pump_worker(&mut rt);
+    assert_eq!(events.try_recv(), Ok("restore"));
+    assert!(rt.program.store.refresh_required);
+    assert!(input::node(&rt, "service-refresh").is_some());
+    assert!(input::node(&rt, "history-restore-0").is_none());
+    click(&mut rt, "history-preview-0");
+    pump_worker(&mut rt);
+    assert!(events.try_recv().is_err());
+    rt.sender().send(Msg::Lock).unwrap();
+    rt.advance(Duration::ZERO);
+    assert!(rt.program.store.connected.data.is_none());
+}
+
+#[test]
+fn attached_alias_only_fills_a_pending_empty_login() {
+    let (mut rt, events) = setup(false);
+    click(&mut rt, "add-login");
+    type_into(&mut rt, "login-username", "harbor");
+    click(&mut rt, "login-create-alias");
+    click(&mut rt, "login-create-alias");
+    pump_worker(&mut rt);
+    assert_eq!(events.try_recv(), Ok("alias"));
+    assert!(events.try_recv().is_err());
+    assert!(input::node(&rt, "login-create-alias").is_none());
+    let user = input::node(&rt, "login-username").unwrap();
+    assert_eq!(
+        rt.view().doc.element(user).unwrap().get_attr("value"),
+        Some("harbor")
+    );
+    let email = input::node(&rt, "login-email").unwrap();
+    assert_eq!(
+        rt.view().doc.element(email).unwrap().get_attr("value"),
+        Some("relay@example.test")
+    );
+    let (mut rt, _) = setup(false);
+    click(&mut rt, "add-login");
+    click(&mut rt, "login-create-alias");
+    rt.sender().send(Msg::Lock).unwrap();
+    pump_worker(&mut rt);
+    assert!(!rt.program.editing());
+    assert!(rt.program.store.connected.data.is_none());
+}
+
+#[test]
+fn attached_settings_forget_unsaved_tokens_on_cancel_navigation_and_lock() {
+    let (mut rt, _) = setup(false);
+    rt.program.store.connected.data.as_mut().unwrap().provider = None;
+    click(&mut rt, "nav-settings");
+    for leave in [
+        "alias-cancel",
+        "settings-tab-browser",
+        "nav-history",
+        "nav-lock",
+    ] {
+        if rt.program.page() != Some(Page::Settings) {
+            click(&mut rt, "nav-settings")
+        }
+        click(&mut rt, "settings-tab-extras");
+        click(&mut rt, "alias-simplelogin");
+        type_secret(&mut rt, "alias-token", "fictional");
+        assert!(!rt.program.store.connected.token.is_empty());
+        if leave == "nav-lock" {
+            rt.sender().send(Msg::Lock).unwrap();
+            rt.advance(Duration::ZERO);
+        } else {
+            click(&mut rt, leave);
+        }
+        assert!(rt.program.store.connected.token.is_empty());
+        assert!(rt.program.store.connected.provider.is_none());
+    }
+}
+
+#[test]
+fn current_codes_require_an_active_page_and_unexpired_click() {
+    let (mut rt, events) = setup(false);
+    assert!(events.try_recv().is_err());
+    click(&mut rt, "nav-authenticator");
+    pump_worker(&mut rt);
+    assert_eq!(events.try_recv(), Ok("codes"));
+    assert_eq!(vault_nodes(&rt, "code-countdown").len(), 1);
+    let request = rt.program.store.connected.msg(ServiceAction::CopyCode(0));
+    rt.sender().send(request).unwrap();
+    rt.advance(Duration::ZERO);
+    assert!(rt.clipboard().is_empty());
+    click(&mut rt, "totp-copy-0");
+    assert!(
+        matches!(rt.clipboard().as_slice(),[ClipboardRequest::Copy{text,sensitive:true,clear_after:Some(ttl)}] if text.expose()=="123456" && *ttl<=Duration::from_secs(15))
+    );
+    let result = rt.program.copy.result(false).unwrap();
+    rt.sender().send(result).unwrap();
+    rt.advance(Duration::ZERO);
+    rt.view_mut().update().unwrap();
+    assert!(input::node(&rt, "utility-copy-feedback").is_some());
+    assert!(screen_text(&rt, "Couldn't copy. Try again."));
+    click(&mut rt, "totp-copy-0");
+    rt.clipboard();
+    rt.sender()
+        .send(rt.program.copy.result(true).unwrap())
+        .unwrap();
+    rt.advance(Duration::ZERO);
+    rt.view_mut().update().unwrap();
+    assert!(screen_text(&rt, "Authenticator code copied"));
+    rt.program.store.connected.codes.as_mut().unwrap()[0].expires_at = 0;
+    click(&mut rt, "totp-copy-0");
+    assert!(rt.clipboard().is_empty());
+    rt.advance(Duration::from_secs(1));
+    pump_worker(&mut rt);
+    assert_eq!(events.try_recv(), Ok("codes"));
+    click(&mut rt, "nav-history");
+    assert!(rt.program.store.connected.codes.is_none());
+    click(&mut rt, "nav-authenticator");
+    click(&mut rt, "nav-vault");
+    pump_worker(&mut rt);
+    assert!(rt.program.store.connected.codes.is_none());
+}
+
+fn paused_preview() -> (TestRt, mpsc::Sender<()>, mpsc::Receiver<&'static str>) {
+    let (events, rx) = mpsc::channel();
+    let (go, pause) = mpsc::channel();
+    let mut rt = make_runtime(
+        Desktop::with_records(
+            false,
+            Snapshot::default(),
+            Attached {
+                events,
+                fail_refresh: false,
+                revision: 1,
+                pause: Some(pause),
+                pause_write: None,
+                expired: false,
+                create_notes: false,
+            },
+        )
+        .unwrap(),
+    );
+    click(&mut rt, "nav-history");
+    click(&mut rt, "history-preview-0");
+    assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), "preview");
+    (rt, go, rx)
+}
+
+#[test]
+fn leaving_authenticator_revokes_a_queued_read_before_host_access() {
+    let (mut rt, go, events) = paused_preview();
+    click(&mut rt, "nav-authenticator");
+    assert!(rt.program.store.connected.reading.is_some());
+    click(&mut rt, "nav-history");
+    go.send(()).unwrap();
+    pump_worker(&mut rt);
+    assert!(events.try_recv().is_err());
+    assert!(rt.program.store.connected.codes.is_none());
+}
+
+#[test]
+fn a_history_conflict_can_refresh_before_previewing_again() {
+    let (mut rt, go, _) = paused_preview();
+    go.send(()).unwrap();
+    pump_worker(&mut rt);
+    assert!(input::node(&rt, "service-error").is_some());
+    click(&mut rt, "service-refresh");
+    pump_worker(&mut rt);
+    assert!(input::node(&rt, "service-error").is_none());
+    click(&mut rt, "history-preview-0");
+    pump_worker(&mut rt);
+    assert!(input::node(&rt, "history-restore-0").is_some());
+}
+
+fn paused_restore() -> (TestRt, mpsc::Sender<()>, mpsc::Receiver<&'static str>) {
+    let (events, rx) = mpsc::channel();
+    let (go, pause) = mpsc::channel();
+    let snap = Snapshot {
+        folders: vec![],
+        records: vec![Record {
+            id: "r1".into(),
+            row: Row {
+                has_password: false,
+                favourite: false,
+                revision: 1,
+                fields: Fields {
+                    name: "Harbor".into(),
+                    ..Default::default()
+                },
+            },
+        }],
+    };
+    let mut rt = make_runtime(
+        Desktop::with_records(
+            false,
+            snap,
+            Attached {
+                events,
+                fail_refresh: false,
+                revision: 1,
+                pause: None,
+                pause_write: Some(pause),
+                expired: false,
+                create_notes: false,
+            },
+        )
+        .unwrap(),
+    );
+    click(&mut rt, "nav-history");
+    click(&mut rt, "history-preview-0");
+    pump_worker(&mut rt);
+    assert_eq!(rx.try_recv(), Ok("preview"));
+    click(&mut rt, "history-restore-0");
+    assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), "restore");
+    (rt, go, rx)
+}
+
+#[test]
+fn submitted_restore_cannot_be_cancelled() {
+    let (mut rt, go, _) = paused_restore();
+    let cancel = input::node(&rt, "preview-cancel").unwrap();
+    assert!(
+        rt.view()
+            .doc
+            .element(cancel)
+            .unwrap()
+            .get_attr("disabled")
+            .is_some()
+    );
+    assert!(screen_text(&rt, "Saving changes…"));
+    rt.apply(vec![Action::Click(cancel)]);
+    rt.advance(Duration::ZERO);
+    go.send(()).unwrap();
+    pump_worker(&mut rt);
+    assert!(screen_text(&rt, "Sesame restored this item."));
+}
+
+#[test]
+fn stale_editor_cannot_request_an_alias_after_a_restore() {
+    let (mut rt, go, rx) = paused_restore();
+    click(&mut rt, "nav-vault");
+    click(&mut rt, "account-0");
+    click(&mut rt, "edit-login");
+    assert!(input::node(&rt, "login-create-alias").is_some());
+    go.send(()).unwrap();
+    pump_worker(&mut rt);
+    if input::node(&rt, "login-create-alias").is_some() {
+        click(&mut rt, "login-create-alias");
+    }
+    pump_worker(&mut rt);
+    assert!(rx.try_recv().is_err());
+    assert!(input::node(&rt, "login-create-alias").is_none());
+}
+
+#[test]
+fn expired_worker_reply_does_not_install_codes() {
+    let (events, rx) = mpsc::channel();
+    let mut rt = make_runtime(
+        Desktop::with_records(
+            false,
+            Snapshot::default(),
+            Attached {
+                events,
+                fail_refresh: false,
+                revision: 1,
+                pause: None,
+                pause_write: None,
+                expired: true,
+                create_notes: false,
+            },
+        )
+        .unwrap(),
+    );
+    click(&mut rt, "nav-authenticator");
+    pump_worker(&mut rt);
+    assert_eq!(rx.try_recv(), Ok("codes"));
+    assert!(rt.program.store.connected.codes.is_none());
+    assert!(input::node(&rt, "totp-copy-0").is_none());
+}
+
+#[test]
+fn login_editor_preserves_the_chosen_name_and_protects_unsaved_secrets() {
+    let (mut rt, events) = setup(false);
+    click(&mut rt, "add-login");
+    type_into(&mut rt, "login-url", "https://www.harbor.example");
+    let title = input::node(&rt, "login-title").unwrap();
+    assert_eq!(
+        rt.view().doc.element(title).unwrap().get_attr("value"),
+        Some("Harbor")
+    );
+    type_into(&mut rt, "login-title", "My boats");
+    type_into(&mut rt, "login-url", "https://dock.example");
+    let title = input::node(&rt, "login-title").unwrap();
+    assert_eq!(
+        rt.view().doc.element(title).unwrap().get_attr("value"),
+        Some("My boats")
+    );
+    click(&mut rt, "login-generator-options");
+    click(&mut rt, "login-longer");
+    click(&mut rt, "login-reveal");
+    let field = input::node(&rt, "login-password").unwrap();
+    assert_eq!(
+        rt.view().doc.element(field).unwrap().get_attr("type"),
+        Some("text")
+    );
+    assert!(
+        rt.view()
+            .doc
+            .element(field)
+            .unwrap()
+            .get_attr("value")
+            .unwrap_or_default()
+            .is_empty()
+    );
+    rt.advance(Duration::from_secs(31));
+    rt.view_mut().update().unwrap();
+    let field = input::node(&rt, "login-password").unwrap();
+    assert_eq!(
+        rt.view().doc.element(field).unwrap().get_attr("type"),
+        Some("password")
+    );
+    type_into(&mut rt, "login-backup-codes", "fictional");
+    click(&mut rt, "login-no-recovery");
+    assert!(rt.program.editor_error());
+    assert!(input::node(&rt, "login-backup-codes").is_some());
+    type_into(&mut rt, "login-backup-codes", "");
+    click(&mut rt, "login-no-recovery");
+    assert!(input::node(&rt, "login-backup-codes").is_none());
+    click(&mut rt, "login-add-field");
+    click(&mut rt, "save-login");
+    assert!(rt.program.editor_error());
+    click(&mut rt, "extra-remove-0");
+    click(&mut rt, "save-login");
+    assert!(input::node(&rt, "confirm-password").is_some());
+    click(&mut rt, "cancel-confirm");
+    click(&mut rt, "cancel-login");
+    click(&mut rt, "discard");
+    assert!(!rt.program.editing());
+    assert!(events.try_recv().is_err());
+}
+
+#[test]
+fn note_creation_is_optional_and_a_committed_save_is_not_replayed_when_refresh_fails() {
+    let (rt, _) = setup(false);
+    assert!(input::node(&rt, "add-item").is_none());
+    let (events, rx) = mpsc::channel();
+    let (resume, pause) = mpsc::channel();
+    let mut rt = make_runtime(
+        Desktop::with_records(
+            false,
+            Snapshot::default(),
+            Attached {
+                events,
+                fail_refresh: true,
+                pause: None,
+                revision: 1,
+                pause_write: Some(pause),
+                expired: false,
+                create_notes: true,
+            },
+        )
+        .unwrap(),
+    );
+    click(&mut rt, "add-item");
+    click(&mut rt, "add-secure-note");
+    type_into(&mut rt, "typed-title", "Harbor");
+    type_into(&mut rt, "typed-note", "Fictional note");
+    type_into(&mut rt, "typed-proof", "fictional");
+    click(&mut rt, "typed-save");
+    assert_eq!(rx.recv_timeout(Duration::from_secs(3)), Ok("created"));
+    for id in ["typed-save", "typed-cancel"] {
+        let control = input::node(&rt, id).unwrap();
+        assert!(
+            rt.view()
+                .doc
+                .element(control)
+                .unwrap()
+                .get_attr("disabled")
+                .is_some()
+        );
+        click(&mut rt, id);
+    }
+    assert!(rt.program.workflows.typed_create.is_some());
+    resume.send(()).unwrap();
+    pump_worker(&mut rt);
+    assert!(rt.program.workflows.typed_create.is_none());
+    assert!(rt.program.store.refresh_required);
+    assert!(rx.try_recv().is_err());
+}

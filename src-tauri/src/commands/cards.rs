@@ -1,59 +1,6 @@
-use crate::application::record_writes::{
-    check_note_length, check_tag_lengths, normalised_tags, record_title, MAX_RECORD_NOTE_CHARS,
-};
+use crate::application::record_writes::card_from_input;
 use crate::commands::record_commands::impl_record_commands;
 use crate::vault::types::{Card, CardInput, DeleteCardResult, SaveCardResult};
-use crate::vault::util::{random_id, unix_timestamp};
-use crate::vault::VaultResult;
-
-fn card_from_input(input: CardInput) -> VaultResult<Card> {
-    let title = record_title(
-        &input.title,
-        "Give this card a name so you can find it again.",
-        "That card name is too long.",
-    )?;
-    for (value, limit, message) in [
-        (
-            &input.cardholder_name,
-            256,
-            "The cardholder name is too long.",
-        ),
-        (&input.number, 32, "That card number is too long."),
-        (&input.expiry_month, 8, "That expiry month is too long."),
-        (&input.expiry_year, 8, "That expiry year is too long."),
-        (&input.security_code, 8, "That security code is too long."),
-        (&input.brand, 64, "The card network is too long."),
-    ] {
-        if value.chars().count() > limit {
-            return Err(message.into());
-        }
-    }
-    check_note_length(&input.notes, MAX_RECORD_NOTE_CHARS)?;
-    check_tag_lengths(&input.tags)?;
-    let now = unix_timestamp();
-    Ok(Card {
-        id: input
-            .id
-            .and_then(crate::vault::util::non_empty)
-            .unwrap_or_else(random_id),
-        title: title.to_string(),
-        cardholder_name: input.cardholder_name.trim().to_string(),
-        number: input.number.trim().to_string(),
-        expiry_month: input.expiry_month.trim().to_string(),
-        expiry_year: input.expiry_year.trim().to_string(),
-        security_code: input.security_code.trim().to_string(),
-        brand: input.brand.trim().to_string(),
-        notes: input.notes.trim().to_string(),
-        tags: normalised_tags(input.tags),
-        legacy_fields: Vec::new(),
-        folder_id: None,
-        favourite: false,
-        last_used_at: None,
-        created_at: now,
-        updated_at: now,
-        revision: 1,
-    })
-}
 
 impl_record_commands! {
     item: Card,
