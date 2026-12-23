@@ -169,7 +169,7 @@ impl Desktop {
             )
         };
         let description = format!(
-            "Turn this on to let Sesame contact saved sites for icons until you lock the vault. Sesame keeps icons for 30 days. {status}"
+            "Sesame fetches each site's icon once and keeps it for 30 days, so each saved site sees one request. {status}"
         );
         let mut row = el("article")
             .class("settings-row-expandable")
@@ -427,13 +427,17 @@ impl Desktop {
                                             .class("setting-copy")
                                             .child(el("strong").text("Automatic lock"))
                                             .child(el("p").text(format!(
-                                                "Locks after {} minutes of inactivity.",
-                                                prefs.auto_lock_minutes
+                                                "Locks after {} of inactivity.",
+                                                if prefs.auto_lock_minutes == 1 {
+                                                    "1 minute".into()
+                                                } else {
+                                                    format!("{} minutes", prefs.auto_lock_minutes)
+                                                }
                                             ))),
                                     )
                                     .child(
                                         el("div").class("auto-lock-options").child(marker()).children(
-                                            [5u32, 15, 30].into_iter().map(|m| {
+                                            [1u32, 5, 15, 30].into_iter().map(|m| {
                                                 el("button")
                                                     .key(m)
                                                     .id(&format!("autolock-{m}"))
@@ -461,7 +465,7 @@ impl Desktop {
                                     )
                                     .child(
                                         el("div").class("clipboard-clear-options").child(marker()).children(
-                                            [15u32, 30, 60].into_iter().map(|s| {
+                                            [10u32, 30, 60].into_iter().map(|s| {
                                                 el("button")
                                                     .key(s)
                                                     .id(&format!("clipboard-{s}"))

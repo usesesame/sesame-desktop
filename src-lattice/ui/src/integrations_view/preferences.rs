@@ -80,7 +80,7 @@ impl Desktop {
                 if no_tray {
                     "The system tray is unavailable."
                 } else if attached {
-                    "Use the window close button to hide Sesame until you quit from the tray."
+                    "Closing the window keeps Sesame running. Turn off to quit on close."
                 } else {
                     "Closing this window still quits the preview."
                 },
@@ -168,7 +168,7 @@ impl Desktop {
                 if no_shortcut {
                     "Quick access is unavailable for this vault."
                 } else if self.shell_host.is_some() {
-                    "Save a shortcut to open Sesame until you quit."
+                    "Opens quick access from anywhere, even while Sesame is in the tray."
                 } else {
                     "Try a shortcut without registering it on your desktop."
                 },

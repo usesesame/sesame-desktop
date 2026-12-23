@@ -15,6 +15,7 @@ mod browser;
 pub mod browser_host;
 pub mod diagnostics;
 mod preferences;
+pub mod profile;
 mod website_icons;
 pub fn protect_helper() -> std::io::Result<()> {
     dll_search::harden_process()?;

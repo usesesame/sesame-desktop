@@ -12,7 +12,7 @@ use std::time::Duration;
 
 type TestRt = Runtime<Desktop, latticeui::layout::FixedAdvance>;
 
-fn make_runtime(model: Desktop) -> TestRt {
+pub(crate) fn make_runtime(model: Desktop) -> TestRt {
     let mut rt = Application::new(model).into_runtime(
         stylist(Stylesheet::parse(""), 1120., 760., false),
         latticeui::layout::FixedAdvance,
@@ -31,7 +31,7 @@ fn make_monitored_runtime(model: Desktop) -> (TestRt, HostSession) {
     (rt, host)
 }
 
-fn click(rt: &mut TestRt, id: &str) {
+pub(crate) fn click(rt: &mut TestRt, id: &str) {
     rt.view_mut().update().unwrap();
     let node = input::node(rt, id).unwrap_or_else(|| panic!("missing node id `{id}`"));
     rt.apply(vec![Action::Click(node)]);

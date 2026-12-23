@@ -626,7 +626,99 @@ fn website_icons_require_a_current_password_before_contacting_sites() {
     host.change(stamp, enable(), &|| true).unwrap();
     assert!(core.icon_snapshot(stamp.epoch).enabled);
     assert!(core.presence.require(stamp.epoch).is_err());
+    host.lock();
+    assert!(!core.icon_snapshot(stamp.epoch).enabled);
+    host.unlock(password.as_str().into(), &|| true).unwrap();
+    let services = host.services().unwrap().unwrap();
+    assert!(services.desktop.icons.enabled);
+    let stamp = services.stamp;
     host.change(stamp, Change::StopWebsiteIcons { clear: true }, &|| true)
         .unwrap();
     assert!(!core.icon_snapshot(stamp.epoch).enabled);
+    host.lock();
+    host.unlock(password.as_str().into(), &|| true).unwrap();
+    assert!(!host.services().unwrap().unwrap().desktop.icons.enabled);
+}
+
+#[test]
+fn a_profile_moves_to_the_native_app_and_back() {
+    #[cfg(target_os = "linux")]
+    if run_in_test_wallet() {
+        return;
+    }
+    use crate::profile::OpenProfile;
+    use sesame_app::carried_preferences::{CARRIED_PREFERENCES_FILE, CarriedPreferences};
+    use sesame_core::profile_lock::{PROFILE_IN_USE, ProfileLock};
+
+    let dir = TempDataDir::new("switch-rehearsal");
+    let paths = AppPaths::from_data_dir(dir.0.clone());
+    let password = Zeroizing::new(fictional_password());
+    let folder_names = |core: &std::sync::Arc<HostCore>| {
+        let mut host = LatticeVaultHost::new(core.clone());
+        let snapshot = host.unlock(password.as_str().into(), &|| true).unwrap();
+        host.lock();
+        let mut names: Vec<_> = snapshot.folders.into_iter().map(|f| f.name).collect();
+        names.sort();
+        names
+    };
+    let add_folder = |core: &std::sync::Arc<HostCore>, name: &str| {
+        let mut host = LatticeVaultHost::new(core.clone());
+        host.unlock(password.as_str().into(), &|| true).unwrap();
+        host.manage_folder(FolderOp::Create(name.into()), &|| true)
+            .unwrap();
+        host.lock();
+    };
+
+    let current_app = ProfileLock::acquire(&dir.0).unwrap();
+    let core = HostCore::new(paths.clone());
+    let kit =
+        application::unlock::create_vault_in_state(&core.state, core.as_ref(), password.clone())
+            .unwrap();
+    application::unlock::complete_recovery_setup_in_state(
+        &core.state,
+        Zeroizing::new(kit.recovery_kit),
+    )
+    .unwrap();
+    core.state.lock_for_lifecycle().unwrap();
+    add_folder(&core, "Before");
+    CarriedPreferences {
+        auto_lock_minutes: 1,
+        ..Default::default()
+    }
+    .write_at(&dir.0.join(CARRIED_PREFERENCES_FILE))
+    .unwrap();
+    let before = std::fs::read(paths.vault_path()).unwrap();
+    assert_eq!(OpenProfile::open(&paths).unwrap_err(), PROFILE_IN_USE);
+    drop((current_app, core));
+
+    let native = OpenProfile::open(&paths).unwrap();
+    assert!(ProfileLock::acquire(&dir.0).is_err());
+    let core = HostCore::new(paths.clone());
+    assert_eq!(core.timeouts().0, 1);
+    add_folder(&core, "Native");
+    drop((native, core));
+
+    let current_app = ProfileLock::acquire(&dir.0).unwrap();
+    let core = HostCore::new(paths.clone());
+    assert_eq!(folder_names(&core), ["Before", "Native"]);
+    add_folder(&core, "Back");
+    drop((current_app, core));
+
+    let native = OpenProfile::open(&paths).unwrap();
+    let core = HostCore::new(paths.clone());
+    assert_eq!(folder_names(&core), ["Back", "Before", "Native"]);
+    drop((native, core));
+
+    let copies: Vec<_> = std::fs::read_dir(dir.0.join("backups"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_string_lossy().contains("before-switch"))
+        .collect();
+    assert_eq!(copies.len(), 2);
+    let oldest = copies
+        .iter()
+        .find(|path| std::fs::read(path).unwrap() == before)
+        .unwrap();
+    std::fs::copy(oldest, paths.vault_path()).unwrap();
+    assert_eq!(folder_names(&HostCore::new(paths)), ["Before"]);
 }

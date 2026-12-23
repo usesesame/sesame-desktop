@@ -5,7 +5,10 @@ use latticeui::platform::{self, WindowOptions};
 #[cfg(any(target_os = "linux", windows))]
 use sesame_lattice::host::HostCore;
 use sesame_lattice::paths::AppPaths;
+#[cfg(any(target_os = "linux", windows))]
+use sesame_lattice::profile::OpenProfile;
 
+use sesame_native_ui::remembered::Theme;
 use sesame_native_ui::{Application, Desktop, load, stylist};
 
 #[cfg(any(target_os = "linux", windows))]
@@ -15,7 +18,7 @@ const PREVIEW_ID: &str = "app.usesesame.desktop.preview";
 
 struct LaunchConfig {
     data_dir: Option<PathBuf>,
-    theme: ThemeChoice,
+    theme: Option<Theme>,
     demo: bool,
     trial: bool,
     integrations: bool,
@@ -23,17 +26,10 @@ struct LaunchConfig {
     start_minimized: bool,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum ThemeChoice {
-    System,
-    Light,
-    Dark,
-}
-
 fn parse_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<LaunchConfig, String> {
     let mut config = LaunchConfig {
         data_dir: None,
-        theme: ThemeChoice::System,
+        theme: None,
         demo: false,
         trial: false,
         integrations: false,
@@ -63,9 +59,9 @@ fn parse_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Laun
                     .next()
                     .ok_or_else(|| "Expected light, dark, or system after --theme.".to_string())?;
                 config.theme = match value.to_str() {
-                    Some("light") => ThemeChoice::Light,
-                    Some("dark") => ThemeChoice::Dark,
-                    Some("system") => ThemeChoice::System,
+                    Some("light") => Some(Theme::Light),
+                    Some("dark") => Some(Theme::Dark),
+                    Some("system") => Some(Theme::System),
                     _ => return Err("Theme must be light, dark, or system.".into()),
                 };
             }
@@ -110,13 +106,15 @@ pub fn run() -> Result<(), String> {
     }
     let config = parse_args(env::args_os().skip(1))?;
     let loaded = load();
-    let dark = config.theme == ThemeChoice::Dark;
+    let mut theme = config.theme.unwrap_or_default();
     let width = 1280u32;
     let height = 820u32;
-    let stylist = stylist(loaded.sheet, width as f32, height as f32, dark);
+    let styled = |dark| stylist(loaded.sheet, width as f32, height as f32, dark);
 
     #[cfg(any(target_os = "linux", windows))]
     let trial;
+    #[cfg(any(target_os = "linux", windows))]
+    let _profile;
     let mut window = if !config.demo {
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         return Err("OS session monitoring requires Windows or Linux.".into());
@@ -142,16 +140,22 @@ pub fn run() -> Result<(), String> {
                 }
                 (paths, config.create)
             };
+            _profile = OpenProfile::open(&paths)?;
             sesame_lattice::diagnostics::start(&paths);
             let core = HostCore::new(paths);
-            let mut app = super::connect(dark, core.clone(), monitor, create);
+            let remembered = core.remembered();
+            theme = config.theme.unwrap_or(remembered.theme);
+            let dark = theme == Theme::Dark;
+            let keeper = core.clone();
+            let mut app = super::connect(dark, core.clone(), monitor, create)
+                .remembering(remembered, move |choice| keeper.remember(choice));
             if config.trial {
                 app = app.with_shell_host(sesame_native_ui::shell_bridge::TrialShell::new(
                     PREVIEW_ID,
                     config.start_minimized,
                 )?);
             }
-            let mut window = app.window(stylist, loaded.text);
+            let mut window = app.window(styled(dark), loaded.text);
             window.bind_broker(core.clone());
             if config.integrations {
                 core.start_integrations(window.runtime.sender())?;
@@ -159,10 +163,11 @@ pub fn run() -> Result<(), String> {
             window
         }
     } else {
-        Application::new(Desktop::new(dark)).window(stylist, loaded.text)
+        let dark = theme == Theme::Dark;
+        Application::new(Desktop::new(dark)).window(styled(dark), loaded.text)
     };
 
-    window.follow_system = config.theme == ThemeChoice::System;
+    window.follow_system = theme == Theme::System;
     window.frame_log = env::var_os("LATTICE_FRAME_LOG").is_some();
     window.runtime.view_mut().accessibility("Sesame", true);
 

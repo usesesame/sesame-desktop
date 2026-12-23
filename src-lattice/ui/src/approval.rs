@@ -392,17 +392,22 @@ impl Desktop {
                 let prefs = &mut self.integrations.shell;
                 prefs.tray_enabled = enabled;
                 prefs.registration_pending = false;
-                prefs.shortcut_error = (!ok).then_some("Sesame could not update the tray icon.");
+                if ok {
+                    self.remember(|choice| choice.keep_in_tray = enabled);
+                } else {
+                    prefs.shortcut_error = Some("Sesame could not update the tray icon.");
+                }
             }
             Event::Shortcut(label) if !input => {
                 let prefs = &mut self.integrations.shell;
+                let restored = std::mem::take(&mut prefs.restoring_shortcut);
                 prefs.registration_pending = false;
                 prefs.notice = None;
-                prefs.shortcut_error = None;
                 if let Some(label) = label {
-                    prefs.notice = Some(format!("{label} opens Sesame until you quit."));
-                    prefs.quick_access_shortcut = label.clone();
-                    prefs.shortcut_input = label;
+                    prefs.notice = (!restored).then(|| format!("{label} opens quick access."));
+                    prefs.quick_access_shortcut.clone_from(&label);
+                    prefs.shortcut_input.clone_from(&label);
+                    self.remember(|choice| choice.shortcut = label);
                 } else {
                     prefs.shortcut_error = Some("The desktop could not register that shortcut.");
                 }

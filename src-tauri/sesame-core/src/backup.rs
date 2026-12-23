@@ -4,6 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::{encrypt_bytes, serialize_payload};
@@ -414,7 +415,7 @@ pub fn preserve_vault_before_upgrade(vault: &Path) -> VaultResult<Option<String>
         return Ok(None);
     }
     let backup_dir = vault.parent().ok_or(UPGRADE_BACKUP_FAILED)?.join("backups");
-    if let Some(existing) = matching_upgrade_backup(&backup_dir, &original) {
+    if let Some(existing) = matching_backup(&backup_dir, UPGRADE_BACKUP_PREFIX, &original) {
         return Ok(Some(existing));
     }
     let name = snapshot_vault_revision(vault, "upgrade")
@@ -430,17 +431,88 @@ pub fn preserve_vault_before_upgrade(vault: &Path) -> VaultResult<Option<String>
     Ok(Some(name))
 }
 
-fn matching_upgrade_backup(backup_dir: &Path, original: &[u8]) -> Option<String> {
+fn matching_backup(backup_dir: &Path, prefix: &str, original: &[u8]) -> Option<String> {
     fs::read_dir(backup_dir)
         .ok()?
         .flatten()
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
         .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| name.starts_with(UPGRADE_BACKUP_PREFIX) && name.ends_with(".sesame"))
+        .filter(|name| name.starts_with(prefix) && name.ends_with(".sesame"))
         .find(|name| {
             VaultLoader::read_bytes(&backup_dir.join(name))
                 .is_ok_and(|bytes| bytes.as_slice() == original)
         })
+}
+
+const SWITCH_BACKUP_LABEL: &str = "switch";
+pub const SWITCH_BACKUP_FAILED: &str =
+    "Sesame could not save a copy of your vault before opening it, so it stopped. Your vault has not changed. Check your free disk space and open Sesame again.";
+
+pub fn digest_of_vault_at(vault: &Path) -> Option<[u8; 32]> {
+    VaultLoader::read_bytes(vault)
+        .ok()
+        .map(|bytes| Sha256::digest(bytes.as_slice()).into())
+}
+
+pub fn preserve_vault_before_switch(
+    vault: &Path,
+    left_by_this_app: Option<[u8; 32]>,
+) -> VaultResult<Option<String>> {
+    preserve_vault_before_switch_with(vault, left_by_this_app, |bytes, copy| {
+        crate::storage::atomic_replace(copy, bytes)
+    })
+}
+
+fn preserve_vault_before_switch_with(
+    vault: &Path,
+    left_by_this_app: Option<[u8; 32]>,
+    write_copy: impl FnOnce(&[u8], &Path) -> VaultResult<()>,
+) -> VaultResult<Option<String>> {
+    if fs::symlink_metadata(vault).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Ok(None);
+    }
+    let failed = || SWITCH_BACKUP_FAILED.to_string();
+    let original = VaultLoader::read_bytes(vault).map_err(|_| failed())?;
+    let digest: [u8; 32] = Sha256::digest(original.as_slice()).into();
+    if left_by_this_app == Some(digest) {
+        return Ok(None);
+    }
+    let backup_dir = vault.parent().ok_or_else(failed)?.join("backups");
+    let prefix = format!("sesame-before-{SWITCH_BACKUP_LABEL}-");
+    if let Some(existing) = matching_backup(&backup_dir, &prefix, &original) {
+        return Ok(Some(existing));
+    }
+    create_private_dir(&backup_dir).map_err(|_| failed())?;
+    let name = format!("{prefix}{}-{}.sesame", unix_timestamp(), random_id());
+    let copy = backup_dir.join(&name);
+    let verified = write_copy(&original, &copy).is_ok()
+        && VaultLoader::read_bytes(&copy)
+            .is_ok_and(|copied| copied.as_slice() == original.as_slice());
+    if !verified {
+        let _ = fs::remove_file(&copy);
+        return Err(failed());
+    }
+    prune_switch_backups(&backup_dir, &name);
+    Ok(Some(name))
+}
+
+fn prune_switch_backups(backup_dir: &Path, written: &str) {
+    let Ok(entries) = fs::read_dir(backup_dir) else {
+        return;
+    };
+    let mut copies: Vec<(u64, String)> = entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name != written)
+        .filter_map(|name| revision_stamp(&name, SWITCH_BACKUP_LABEL).map(|stamp| (stamp, name)))
+        .collect();
+    copies.sort();
+    let spare = (copies.len() + 1).saturating_sub(KEPT_REVISIONS_PER_LABEL);
+    for (_, name) in copies.into_iter().skip(1).take(spare) {
+        let _ = fs::remove_file(backup_dir.join(name));
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1596,5 +1668,148 @@ mod tests {
             & 0o777;
         assert_eq!(directory_mode, 0o700);
         assert_eq!(file_mode, 0o600);
+    }
+}
+
+#[cfg(test)]
+mod switch_backup_tests {
+    use super::*;
+
+    const VAULT: &[u8] = b"fictional encrypted vault";
+
+    struct Profile(PathBuf);
+
+    impl Profile {
+        fn new() -> Self {
+            let folder = std::env::temp_dir().join(format!("sesame-switch-{}", random_id()));
+            fs::create_dir_all(&folder).expect("profile");
+            fs::write(folder.join("vault.sesame"), VAULT).expect("vault");
+            Self(folder)
+        }
+
+        fn vault(&self) -> PathBuf {
+            self.0.join("vault.sesame")
+        }
+
+        fn copies(&self) -> Vec<String> {
+            let mut names: Vec<String> = fs::read_dir(self.0.join("backups"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|entry| entry.file_name().into_string().ok())
+                .collect();
+            names.sort();
+            names
+        }
+    }
+
+    impl Drop for Profile {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn the_vault_another_app_left_is_copied_once_byte_for_byte() {
+        let profile = Profile::new();
+        let name = preserve_vault_before_switch(&profile.vault(), None)
+            .expect("copied")
+            .expect("a copy");
+        assert_eq!(
+            fs::read(profile.0.join("backups").join(&name)).expect("copy"),
+            VAULT
+        );
+        assert_eq!(
+            preserve_vault_before_switch(&profile.vault(), None),
+            Ok(Some(name.clone()))
+        );
+        assert_eq!(profile.copies(), [name]);
+        assert_eq!(fs::read(profile.vault()).expect("vault"), VAULT);
+    }
+
+    #[test]
+    fn a_vault_this_app_saved_last_needs_no_copy_until_another_app_changes_it() {
+        let profile = Profile::new();
+        let ours = digest_of_vault_at(&profile.vault());
+        assert!(ours.is_some());
+        assert_eq!(
+            preserve_vault_before_switch(&profile.vault(), ours),
+            Ok(None)
+        );
+        assert!(profile.copies().is_empty());
+        fs::write(profile.vault(), b"fictional vault another app saved").expect("vault");
+        assert!(preserve_vault_before_switch(&profile.vault(), ours)
+            .expect("copied")
+            .is_some());
+        assert_eq!(profile.copies().len(), 1);
+    }
+
+    #[test]
+    fn a_new_profile_has_nothing_to_copy() {
+        let profile = Profile::new();
+        fs::remove_file(profile.vault()).expect("removed");
+        assert_eq!(
+            preserve_vault_before_switch(&profile.vault(), None),
+            Ok(None)
+        );
+        assert_eq!(digest_of_vault_at(&profile.vault()), None);
+        assert!(!profile.0.join("backups").exists());
+    }
+
+    #[test]
+    fn a_copy_that_cannot_be_written_whole_stops_the_switch_and_leaves_no_file() {
+        let profile = Profile::new();
+        for write in [
+            (|bytes: &[u8], copy: &Path| {
+                fs::write(copy, &bytes[..bytes.len() / 2]).map_err(|_| String::new())
+            }) as fn(&[u8], &Path) -> VaultResult<()>,
+            |_, _| Err("no space left".into()),
+            |_, _| Ok(()),
+        ] {
+            assert_eq!(
+                preserve_vault_before_switch_with(&profile.vault(), None, write),
+                Err(SWITCH_BACKUP_FAILED.into())
+            );
+            assert!(profile.copies().is_empty());
+        }
+        fs::remove_dir_all(profile.0.join("backups")).expect("folder");
+        fs::write(profile.0.join("backups"), b"in the way").expect("file");
+        assert_eq!(
+            preserve_vault_before_switch(&profile.vault(), None),
+            Err(SWITCH_BACKUP_FAILED.into())
+        );
+        assert_eq!(fs::read(profile.vault()).expect("vault"), VAULT);
+    }
+
+    #[test]
+    fn the_first_copy_and_the_newest_ones_are_kept() {
+        let profile = Profile::new();
+        let backups = profile.0.join("backups");
+        fs::create_dir_all(&backups).expect("folder");
+        for stamp in 1..=7 {
+            fs::write(
+                backups.join(format!("sesame-before-switch-{stamp}-fictional.sesame")),
+                [stamp],
+            )
+            .expect("copy");
+        }
+        fs::write(
+            backups.join("sesame-before-upgrade-1-other.sesame"),
+            b"other",
+        )
+        .expect("other");
+        let name = preserve_vault_before_switch(&profile.vault(), None)
+            .expect("copied")
+            .expect("a copy");
+        let mut expected = vec![
+            "sesame-before-switch-1-fictional.sesame".to_string(),
+            "sesame-before-switch-5-fictional.sesame".to_string(),
+            "sesame-before-switch-6-fictional.sesame".to_string(),
+            "sesame-before-switch-7-fictional.sesame".to_string(),
+            name,
+            "sesame-before-upgrade-1-other.sesame".to_string(),
+        ];
+        expected.sort();
+        assert_eq!(profile.copies(), expected);
     }
 }

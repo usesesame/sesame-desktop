@@ -41,7 +41,7 @@ pub struct HostCore {
     paths: AppPaths,
     pub state: VaultState,
     writers: Mutex<()>,
-    pub(crate) timeouts: Mutex<(u32, u32)>,
+    pub(crate) preferences: Mutex<sesame_app::carried_preferences::CarriedPreferences>,
     pub presence: ReleasePresence,
     pub terminal: TerminalAllowances,
     pub(crate) icons: crate::website_icons::Icons,
@@ -83,7 +83,7 @@ impl HostCore {
             devices: Default::default(),
             sync_copies: Default::default(),
             coordinator: sesame_app::sync::coordinator::Coordinator::new(),
-            timeouts: Mutex::new(crate::preferences::load(paths.data_dir())),
+            preferences: Mutex::new(crate::preferences::load(paths.data_dir())),
             paths,
             state,
             writers: Mutex::new(()),
@@ -760,6 +760,7 @@ impl RecordVault for LatticeVaultHost {
     }
     fn services(&self) -> Result<Option<Services>, Failure> {
         self.core.write_session(&|| true, |core| {
+            self.core.resume_icons();
             let mut data = core.services()?;
             if let Some(file) = self
                 .picked
@@ -829,18 +830,19 @@ impl RecordVault for LatticeVaultHost {
             Change::EnableWebsiteIcons(proof) => {
                 return self
                     .core
-                    .write_session(live, |_| self.core.enable_icons(stamp, proof, live));
+                    .write_session(live, |_| self.core.enable_icons(stamp, proof, live))
+                    .and_then(|()| self.core.change_preferences(|next| next.site_icons = true));
             }
             Change::StopWebsiteIcons { clear } => {
                 return self.core.write_session(live, |core| {
                     if core.current()?.0 != stamp || !live() {
                         return Err(Failure::Conflict);
                     }
-                    if clear {
-                        return core.remove_icon_cache();
-                    }
                     core.icons.stop();
-                    Ok(())
+                    if clear {
+                        core.remove_icon_cache()?;
+                    }
+                    core.change_preferences(|next| next.site_icons = false)
                 });
             }
             Change::BreachCheck(proof) => {

@@ -52,6 +52,15 @@ impl Application {
         self
     }
 
+    pub fn remembering(
+        mut self,
+        choice: crate::remembered::Remembered,
+        save: impl Fn(&crate::remembered::Remembered) + 'static,
+    ) -> Self {
+        self.model = self.model.remembering(choice, save);
+        self
+    }
+
     pub fn into_runtime<M: TextMeasure>(self, stylist: Stylist, text: M) -> Runtime<Desktop, M> {
         let mut runtime = Runtime::new(self.model, stylist, text);
         if let Some(monitor) = self.monitor {
@@ -89,6 +98,7 @@ impl Window {
         self.runtime.program.quick_host = Some(std::sync::Arc::downgrade(&broker));
         self.broker = Some(broker);
         self.bind_senders();
+        self.runtime.program.restore_registrations();
     }
     fn rebound(&mut self, reply: Reply) -> Reply {
         if reply.session_reset {

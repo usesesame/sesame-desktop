@@ -62,6 +62,23 @@ impl HostCore {
         self.confirm_change(stamp, proof, live, || self.start_icon_worker(stamp, live))
     }
 
+    pub(crate) fn resume_icons(self: &Arc<Self>) {
+        if !self.preferences().site_icons {
+            return;
+        }
+        let Ok((stamp, _)) = self.current() else {
+            return;
+        };
+        let started = self
+            .icons
+            .current
+            .lock()
+            .is_ok_and(|state| state.0 == stamp.epoch && state.1.enabled);
+        if !started {
+            let _ = self.start_icon_worker(stamp, &|| true);
+        }
+    }
+
     fn start_icon_worker(
         self: &Arc<Self>,
         stamp: Stamp,

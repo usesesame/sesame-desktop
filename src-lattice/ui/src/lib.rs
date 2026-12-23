@@ -33,6 +33,7 @@ mod opening;
 mod pages;
 mod program;
 mod quick;
+pub mod remembered;
 pub use quick::QuickAction;
 mod sample;
 mod security;
@@ -192,6 +193,7 @@ pub struct Desktop {
     workflows: workflows::Workflows,
     integrations: integrations::Integrations,
     shell_host: Option<Box<dyn shell_bridge::ShellHost>>,
+    memory: Option<remembered::Memory>,
     system_dark: bool,
     follow_system: bool,
     pub dark: bool,
@@ -238,6 +240,7 @@ impl Desktop {
             integrations: Default::default(),
             approval: Default::default(),
             shell_host: None,
+            memory: None,
             system_dark: dark,
             follow_system: false,
             dark,

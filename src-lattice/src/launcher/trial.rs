@@ -1,4 +1,7 @@
 use super::{AppPaths, create_profile};
+use sesame_app::carried_preferences::CARRIED_PREFERENCES_FILE;
+use sesame_core::profile_lock::PROFILE_LOCK_FILE;
+use sesame_lattice::profile::LAST_VAULT_FILE;
 use std::fs::{File, OpenOptions};
 use std::path::Path;
 
@@ -67,13 +70,13 @@ impl Trial {
                     };
                     match entry.file_name().to_str() {
                         Some(
-                            "update-freshness.json" | "native-timeouts.json" | "sync-floor.json",
+                            "update-freshness.json"
+                            | "sync-floor.json"
+                            | PROFILE_LOCK_FILE
+                            | CARRIED_PREFERENCES_FILE
+                            | LAST_VAULT_FILE,
                         ) => !kind.is_file(),
-                        Some(
-                            "update-freshness.json.tag"
-                            | "native-timeouts.json.tag"
-                            | "sync-floor.json.tag",
-                        ) => {
+                        Some("update-freshness.json.tag" | "sync-floor.json.tag") => {
                             let value = entry.path().with_extension("");
                             !kind.is_file() || !value.is_file() || value.is_symlink()
                         }
@@ -171,18 +174,15 @@ mod tests {
             )
             .unwrap();
         }
-        let retained = [
-            "native-timeouts.json",
-            "update-freshness.json",
-            "sync-floor.json",
-        ]
-        .into_iter()
-        .flat_map(|file| [file.to_owned(), format!("{file}.tag")])
-        .map(|name| {
-            let bytes = std::fs::read(directory.join(&name)).unwrap();
-            (name, bytes)
-        })
-        .collect::<Vec<_>>();
+        let retained = ["update-freshness.json", "sync-floor.json"]
+            .into_iter()
+            .flat_map(|file| [file.to_owned(), format!("{file}.tag")])
+            .chain([CARRIED_PREFERENCES_FILE.to_owned()])
+            .map(|name| {
+                let bytes = std::fs::read(directory.join(&name)).unwrap();
+                (name, bytes)
+            })
+            .collect::<Vec<_>>();
         let vault = trial.paths.vault_path();
         let before = std::fs::read(&vault).unwrap();
         let backup_dir = trial.paths.data_dir().join("backups");
@@ -232,7 +232,9 @@ mod tests {
         let logs = trial.paths.data_dir().join("logs");
         std::fs::create_dir(&logs).unwrap();
         File::create_new(logs.join("sesame-diagnostics.jsonl")).unwrap();
-        File::create_new(trial.paths.data_dir().join("native-timeouts.json")).unwrap();
+        for file in [PROFILE_LOCK_FILE, CARRIED_PREFERENCES_FILE, LAST_VAULT_FILE] {
+            File::create_new(trial.paths.data_dir().join(file)).unwrap();
+        }
         drop(trial);
         assert!(Trial::reserve(&root).unwrap().create);
         let tag = logs.parent().unwrap().join("sync-floor.json.tag");

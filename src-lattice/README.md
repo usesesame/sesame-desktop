@@ -50,6 +50,14 @@ Activity lets you choose how long to keep local records. Shortening that time re
 
 Settings has a Data section for imports and exports. CSV and JSON exports can contain readable passwords. Choose an encrypted backup to keep a protected copy.
 
+## Share a profile with the desktop app
+
+Only one Sesame app can open a profile at a time. The native app and the desktop app take the same lock, so the second one asks you to quit the first. Releases of the desktop app up to 0.8.1 do not know about the lock. Quit them yourself before you open the same profile here.
+
+Before the native app opens a vault that another app saved last, it copies the file to `backups/sesame-before-switch-*.sesame` and compares the copy with the original. If the copy fails, the app stops and leaves the vault alone. It keeps the first copy and the four newest ones.
+
+Both apps keep the theme, timeouts, tray, sort order, shortcut and website icon choices in `desktop-preferences.json`. The desktop app writes that file from its own settings, so a choice made in the native app does not carry back.
+
 ## Native integrations under development
 
 Use a disposable account and fictional vault data. The trial can contact real services. Sync requires the same account and signed update configuration as the desktop app. Settings has controls to link an account, create or join a synced vault, approve a device and compare conflicting copies. Joining replaces the trial items. Save the new recovery kit when Sesame shows it. Automatic Sync runs while the vault list is open and stops at lock.
@@ -66,7 +74,7 @@ The trial stages native messaging manifests in the `browser` folder next to its 
 
 On Linux, Sesame looks for existing Firefox, Chromium, Chrome, Edge, Brave, Helium and Vivaldi profile directories under your home folder. On Windows, the trial offers per-user registration for Chrome, Edge and Firefox.
 
-Tray and quick access registrations last until you quit. Start at sign-in uses a separate trial startup entry and opens the trial without browser or terminal listeners. Turn it off before moving or deleting the trial executable.
+Sesame registers the tray icon and the quick access shortcut each time it starts, unless you turn off the tray in General. Start at sign-in uses a separate trial startup entry and opens the trial without browser or terminal listeners. Turn it off before moving or deleting the trial executable.
 
 Run `npm run desktop:lattice:test` from the repository root to exercise the host. The Linux profile tests start an isolated session with `dbus-run-session` and `gnome-keyring-daemon`.
 
@@ -74,7 +82,7 @@ Run `npm run desktop:lattice:test` from the repository root to exercise the host
 
 Open Quick access from the tray or the global shortcut. The separate picker searches the unlocked vault. Use the arrow keys to select a result and press Enter for its first action. Click the title to open the item. Choose More to see additional actions. Confirm copies in the main window. The picker receives display labels and search results. The main window handles vault secrets and the clipboard.
 
-In General, Website icons lets Sesame contact up to 500 distinct saved sites during this session. The switch starts off each time you unlock. Clear cache removes the trial icon cache and turns off requests. In Security, you can start or stop a password breach check. That check uses the Have I Been Pwned range service.
+In General, Website icons lets Sesame contact up to 500 distinct saved sites each time you unlock. Sesame remembers the switch. Clear cache removes the trial icon cache and turns off requests. In Security, you can start or stop a password breach check. That check uses the Have I Been Pwned range service.
 
 On Windows, Security also offers Windows Hello on supported devices. For Auto-type, open a login, choose Auto-type login and enter your master password. Start the countdown only when you can switch to the intended field within four seconds. Sesame types the username, a Tab and the password when both fields are present. Cancel the countdown or press Escape in Sesame to stop.
 

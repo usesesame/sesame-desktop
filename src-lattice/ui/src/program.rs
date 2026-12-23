@@ -1,4 +1,5 @@
 use super::*;
+use remembered::Theme;
 
 pub(super) fn demo_password(login: &Login) -> Secret {
     let mut s = Secret::with_capacity(32);
@@ -608,7 +609,11 @@ impl Program for Desktop {
                         self.list.kind_filter = None;
                         self.list.collection = Collection::All;
                     }
-                    Msg::Sort(i) => self.list.sort = i.min(SORT_MODES.len() - 1),
+                    Msg::Sort(i) => {
+                        let sort = i.min(SORT_MODES.len() - 1);
+                        self.list.sort = sort;
+                        self.remember(|choice| choice.sort = sort);
+                    }
                     _ => unreachable!(),
                 }
                 self.list.detail = self.list.pinned_list;
@@ -794,10 +799,14 @@ impl Program for Desktop {
             Msg::Theme(dark) => {
                 self.follow_system = false;
                 self.dark = dark;
+                self.remember(|choice| {
+                    choice.theme = if dark { Theme::Dark } else { Theme::Light };
+                });
             }
             Msg::FollowSystem => {
                 self.follow_system = true;
                 self.dark = self.system_dark;
+                self.remember(|choice| choice.theme = Theme::System);
             }
             Msg::DataTab(data) => {
                 self.store.connected.leave();
