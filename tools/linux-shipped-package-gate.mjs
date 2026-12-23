@@ -137,10 +137,12 @@ function parseArguments(argv) {
     else if (argument === '--launch-seconds') options.launchSeconds = Number(argv[++index])
     else if (argument === '--repo') options.repo = argv[++index]
     else if (argument === '--keep') options.keep = true
+    else if (argument === '--switch') options.switch = true
+    else if (argument === '--native') options.native = true
     else throw new Error(`Unknown argument: ${argument}`)
   }
   if (!options.package || !options.out) {
-    throw new Error('Usage: node tools/linux-shipped-package-gate.mjs --package <deb|rpm|AppImage> --out <report-directory> [--format deb|rpm|appimage] [--previous <deb> --previous-sums <SHA256SUMS file>] [--install dpkg|extracted] [--launch-seconds 8] [--repo <directory>] [--keep]')
+    throw new Error('Usage: node tools/linux-shipped-package-gate.mjs --package <deb|rpm|AppImage> --out <report-directory> [--format deb|rpm|appimage] [--previous <deb> --previous-sums <SHA256SUMS file> [--switch]] [--native] [--install dpkg|extracted] [--launch-seconds 8] [--repo <directory>] [--keep]')
   }
   options.format = options.format ?? formatForPackage(options.package)
   if (!Object.hasOwn(evidenceFilenameByFormat, options.format)) throw new Error(`Unknown Linux package format: ${options.format}`)
@@ -150,6 +152,7 @@ function parseArguments(argv) {
   if (options.previous && options.installKind !== 'dpkg') throw new Error('The upgrade check only runs against a real install.')
   if (options.previous && !options.previousSums) throw new Error('The upgrade check needs --previous-sums, the SHA256SUMS file published with the previous release.')
   if (options.previousSums && !options.previous) throw new Error('--previous-sums only applies together with --previous.')
+  if (options.switch && !options.previous) throw new Error('--switch only applies together with --previous.')
   if (!Number.isFinite(options.launchSeconds) || options.launchSeconds < 3) throw new Error('The launch window must be at least 3 seconds.')
   return options
 }
@@ -192,7 +195,12 @@ export function judgePreviousDigest({ filename, bytes, checksums }) {
     : { ok: false, error: `The previous package ${filename} has digest ${actual}, but the previous release checksums list ${listed}.` }
 }
 
-export function judgeVersionOrder({ previous, candidate, older }) {
+export function judgeVersionOrder({ previous, candidate, older, switching = false }) {
+  if (switching) {
+    return previous === candidate
+      ? { ok: true, value: { previous, candidate, switching } }
+      : { ok: false, error: `The two apps carry different versions, ${previous} and ${candidate}, so nobody could switch back.` }
+  }
   return older === true
     ? { ok: true, value: { previous, candidate } }
     : { ok: false, error: `The previous package ${previous} is not older than the candidate ${candidate}, so installing the candidate would not be an upgrade.` }
@@ -380,6 +388,7 @@ async function installPreviousRelease(context, metadata) {
   const order = judgeVersionOrder({
     previous: previousMetadata.version,
     candidate: metadata.version,
+    switching: options.switch === true,
     older: await command('dpkg', ['--compare-versions', previousMetadata.version, 'lt', metadata.version]).then(() => true, () => false),
   })
   record(steps, 'upgrade.version_order', order.ok, order.value, order.error)
@@ -575,8 +584,8 @@ async function runAppImageGate(context) {
   const hooksDirectory = path.join(appDir, 'apprun-hooks')
   const hookNames = await readdir(hooksDirectory).catch(() => [])
   const hookContents = await Promise.all(hookNames.map((name) => readFile(path.join(hooksDirectory, name), 'utf8').catch(() => '')))
-  const displayBackendPinned = apprunHooksForceX11(hookContents)
-  record(steps, 'package.display_backend', displayBackendPinned, { hooks: hookNames }, displayBackendPinned ? undefined : 'The AppImage apprun-hooks no longer export GDK_BACKEND=x11; update README.md and .github/SECURITY.md or drop the documented trade.')
+  const displayBackendPinned = context.options.native ? hookNames.length === 0 : apprunHooksForceX11(hookContents)
+  record(steps, 'package.display_backend', displayBackendPinned, { hooks: hookNames }, displayBackendPinned ? undefined : context.options.native ? 'The native AppImage carries launch hooks it does not need.' : 'The AppImage apprun-hooks no longer export GDK_BACKEND=x11; update README.md and .github/SECURITY.md or drop the documented trade.')
   const binarySha256 = sha256(binaryBytes)
   await checkTerminalVerbs(steps, packagePath, environment, { APPIMAGE_EXTRACT_AND_RUN: '1' })
 

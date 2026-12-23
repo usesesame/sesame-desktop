@@ -82,6 +82,9 @@ Var SesameTerminalPathLeft
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
+  !ifdef SESAME_NATIVE_DESKTOP
+    Delete "$INSTDIR\verify-updater-artifact.exe"
+  !endif
   !insertmacro SESAME_ADD_TERMINAL_PATH
 !macroend
 

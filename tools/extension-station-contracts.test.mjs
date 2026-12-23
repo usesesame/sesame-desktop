@@ -32,7 +32,7 @@ import {
 const read = (...parts) => readFileSync(join(process.cwd(), ...parts), 'utf8')
 const ci = read('.github', 'workflows', 'ci.yml')
 const nightly = read('.github', 'workflows', 'extension-nightly.yml')
-const stationJob = ci.slice(ci.indexOf('\n  extension-station:'), ci.indexOf('\n  desktop-linux:'))
+const stationJob = ci.match(/\n {2}extension-station:\n[\s\S]*?(?=\n {2}[a-z-]+:\n)/)?.[0] ?? ''
 const origin = 'http://127.0.0.1:41000'
 const otherOrigin = 'http://127.0.0.1:41001'
 const noPause = () => new Promise((resolveWait) => setImmediate(resolveWait))
