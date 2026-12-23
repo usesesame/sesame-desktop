@@ -51,6 +51,7 @@
     "release:update-manifest": "node tools/create-static-update-manifest.mjs",
     "release:publish": "node tools/publish-release-candidate.mjs",
     "supply-chain:sbom": "node tools/create-sbom.mjs",
+    "supply-chain:sbom:native": "node tools/create-sbom.mjs --native",
     "supply-chain:sbom:audit": "node tools/audit-sbom.mjs",
     "supply-chain:sbom:appimage": "node tools/create-appimage-sbom.mjs",
     "tauri": "tauri",

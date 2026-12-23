@@ -4,16 +4,24 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const admissionFile = 'src-tauri/dependency-admission.json'
-const cargoLockFile = 'src-tauri/Cargo.lock'
-const cargoManifest = 'src-tauri/Cargo.toml'
+const graphAt = (directory, coversNpm) => ({
+  admissionFile: `${directory}/dependency-admission.json`,
+  cargoLockFile: `${directory}/Cargo.lock`,
+  cargoManifest: `${directory}/Cargo.toml`,
+  coversNpm,
+})
+export const desktopGraph = graphAt('src-tauri', true)
+export const nativeGraph = graphAt('src-lattice', false)
+export const dependencyGraphs = [desktopGraph, nativeGraph]
 const npmLockFile = 'package-lock.json'
 const npmRegistryHost = 'registry.npmjs.org'
 const cratesIoSources = new Set([
   'registry+https://github.com/rust-lang/crates.io-index',
   'registry+https://index.crates.io/',
 ])
-const admissionSources = new Set(['crates.io', 'npm', 'path'])
+const admissionSources = new Set(['crates.io', 'npm', 'path', 'git'])
+const gitRevision = /^[0-9a-f]{40}$/
+const gitRepository = /^https:\/\/github\.com\/usesesame\/[a-z0-9-]+\.git$/
 const admittedVersion = /^\d+(\.\d+){0,2}$/
 const cargoChecksum = /^[0-9a-f]{64}$/
 
@@ -141,10 +149,13 @@ function validateAdmission(admission) {
     if (typeof entry?.reason !== 'string' || !entry.reason.trim()) {
       throw new Error(`Admission for ${entry.name} is missing a reason.`)
     }
+    if (source === 'git' && (!gitRepository.test(entry.repository ?? '') || !gitRevision.test(entry.revision ?? ''))) {
+      throw new Error(`Admission for ${entry.name} needs a Sesame repository and a full commit revision.`)
+    }
     const key = `${source}\u0000${entry.name}`
     if (seen.has(key)) throw new Error(`Package ${entry.name} is admitted more than once for ${source}.`)
     seen.add(key)
-    return { name: entry.name, version: entry.version, source }
+    return { name: entry.name, version: entry.version, source, repository: entry.repository, revision: entry.revision }
   })
 }
 
@@ -167,10 +178,17 @@ function registryTarballMatches(name, version, url) {
   return file.startsWith(`${base}-`) && file.endsWith('.tgz')
 }
 
-export function checkAdmission({ cargoLock, npmLock, metadata, admission }) {
+const noNpmPackages = { packages: [], direct: [], overrides: [] }
+
+function admittedRevision(pkg, entry) {
+  return Boolean(entry) && pkg.source === `git+${entry.repository}?rev=${entry.revision}#${entry.revision}`
+}
+
+export function checkAdmission({ cargoLock, npmLock = null, metadata, admission, graph = desktopGraph }) {
+  const { admissionFile, cargoLockFile, cargoManifest } = graph
   const entries = validateAdmission(admission)
   const cargoPackages = parseCargoLock(cargoLock)
-  const npm = parsePackageLock(npmLock)
+  const npm = npmLock === null ? noNpmPackages : parsePackageLock(npmLock)
   const directCargo = directDependenciesFromMetadata(metadata)
   const admitted = new Map([...admissionSources].map((source) => [source, new Map()]))
   for (const entry of entries) admitted.get(entry.source).set(entry.name, entry)
@@ -202,6 +220,13 @@ export function checkAdmission({ cargoLock, npmLock, metadata, admission }) {
       continue
     }
     if (!cratesIoSources.has(pkg.source)) {
+      const entry = admitted.get('git').get(pkg.name)
+      if (admittedRevision(pkg, entry)) {
+        if (!matchesVersion(pkg.version, entry.version)) {
+          mismatched.push(`${cargoLockFile}: ${pkg.name} ${pkg.version} does not match the admitted git version ${entry.version}`)
+        }
+        continue
+      }
       foreignSources.push(`${cargoLockFile}: ${pkg.name} ${pkg.version} comes from ${pkg.source}`)
       continue
     }
@@ -266,6 +291,7 @@ export function checkAdmission({ cargoLock, npmLock, metadata, admission }) {
   for (const entry of entries) {
     let used = false
     if (entry.source === 'npm') used = npm.direct.some((dep) => dep.realName === entry.name)
+    else if (entry.source === 'git') used = cargoPackages.some((pkg) => pkg.name === entry.name && pkg.source?.startsWith('git+'))
     else if (entry.source === 'path') used = cargoPackages.some((pkg) => !pkg.source && pkg.name === entry.name)
     else used = directCargo.some((dep) => dep.name === entry.name && dep.source && cratesIoSources.has(dep.source))
     if (!used) stale.push(`${entry.name} is admitted for ${entry.source} but nothing in the lockfiles uses it`)
@@ -274,7 +300,7 @@ export function checkAdmission({ cargoLock, npmLock, metadata, admission }) {
   return { foreignSources, missingChecksums, missingIntegrity, unadmitted, mismatched, stale }
 }
 
-export function readCargoMetadata(manifestRoot) {
+export function readCargoMetadata(manifestRoot, { cargoManifest, cargoLockFile } = desktopGraph) {
   try {
     const output = execFileSync(
       'cargo',
@@ -291,32 +317,35 @@ export function readCargoMetadata(manifestRoot) {
   }
 }
 
-export function checkWorkspace({ manifestRoot = repoRoot, metadata = null } = {}) {
-  const admission = JSON.parse(readFileSync(join(manifestRoot, admissionFile), 'utf8'))
-  const cargoLock = readFileSync(join(manifestRoot, cargoLockFile), 'utf8')
-  const npmLock = readFileSync(join(manifestRoot, npmLockFile), 'utf8')
+export function checkWorkspace({ manifestRoot = repoRoot, metadata = null, graph = desktopGraph } = {}) {
+  const admission = JSON.parse(readFileSync(join(manifestRoot, graph.admissionFile), 'utf8'))
+  const cargoLock = readFileSync(join(manifestRoot, graph.cargoLockFile), 'utf8')
+  const npmLock = graph.coversNpm ? readFileSync(join(manifestRoot, npmLockFile), 'utf8') : null
   return checkAdmission({
     cargoLock,
     npmLock,
-    metadata: metadata ?? readCargoMetadata(manifestRoot),
+    metadata: metadata ?? readCargoMetadata(manifestRoot, graph),
     admission,
+    graph,
   })
 }
 
 function main() {
   try {
-    const result = checkWorkspace()
-    const problems = [
-      ...result.foreignSources,
-      ...result.missingChecksums,
-      ...result.missingIntegrity,
-      ...result.unadmitted,
-      ...result.mismatched,
-      ...result.stale,
-    ]
+    const problems = dependencyGraphs.flatMap((graph) => {
+      const result = checkWorkspace({ graph })
+      return [
+        ...result.foreignSources,
+        ...result.missingChecksums,
+        ...result.missingIntegrity,
+        ...result.unadmitted,
+        ...result.mismatched,
+        ...result.stale,
+      ]
+    })
     if (problems.length > 0) {
       process.stderr.write(`Dependency admission failed:\n${problems.map((line) => `  ${line}`).join('\n')}\n`)
-      process.stderr.write('Every locked package must come from crates.io or registry.npmjs.org, carry a checksum or integrity hash, and every direct dependency must be recorded in src-tauri/dependency-admission.json with a reason. New dependencies need review before they are added.\n')
+      process.stderr.write('Every locked package must come from crates.io or registry.npmjs.org, carry a checksum or integrity hash, and every direct dependency must be recorded with a reason in the dependency-admission.json next to its lockfile. New dependencies need review before they are added.\n')
       process.exitCode = 1
       return
     }

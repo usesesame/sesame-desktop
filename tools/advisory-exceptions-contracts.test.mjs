@@ -6,6 +6,7 @@ import test from 'node:test'
 import {
   auditRetryDelaysMs,
   cargoFindings,
+  cargoLockFindings,
   evaluateFindings,
   loadExceptions,
   npmFindings,
@@ -243,4 +244,25 @@ test('resource exhaustion with confidentiality or integrity impact, or without a
   assert.equal(evaluateFindings(npmFindings(globReport(['CWE-1333'], 'example-glob', v4)), [], { ships: buildOnly }).buildTools.length, 1)
   const v4Subsequent = { score: 8.7, vectorString: 'CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:H/SC:N/SI:H/SA:N' }
   assert.equal(evaluateFindings(npmFindings(globReport(['CWE-1333'], 'example-glob', v4Subsequent)), [], { ships: buildOnly }).blocking.length, 1)
+})
+
+test('a Rust advisory in either lockfile is reported once with the lockfiles it affects', async () => {
+  const report = (...names) => ({
+    vulnerabilities: { list: names.map((name) => ({ advisory: { id: 'RUSTSEC-2026-0001', title: 'Example' }, package: { name } })) },
+  })
+  const reports = {
+    'src-tauri/Cargo.lock': report('shared-crate'),
+    'src-lattice/Cargo.lock': report('shared-crate', 'native-crate'),
+  }
+  const read = []
+  const findings = await cargoLockFindings(async (lockfile) => {
+    read.push(lockfile)
+    return reports[lockfile]
+  })
+  assert.deepEqual(read, Object.keys(reports))
+  assert.deepEqual(findings.map(({ package: name, lockfiles }) => [name, lockfiles]), [
+    ['shared-crate', ['src-tauri/Cargo.lock', 'src-lattice/Cargo.lock']],
+    ['native-crate', ['src-lattice/Cargo.lock']],
+  ])
+  assert.equal(evaluateFindings(findings, []).blocking.length, 2)
 })

@@ -164,6 +164,34 @@ jobs:
       - name: Run the vault core tests
         run: npm run desktop:test:rust
 
+  windows-native:
+    needs: [lint, typecheck]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - uses: dtolnay/rust-toolchain@f8be11a05b1d4f3fcebe6410cc16743212b999b0 # 1.98.0
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: src-lattice
+          key: windows-native
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Run Clippy on the native app
+        run: cargo clippy --manifest-path src-lattice/Cargo.toml --locked --all-targets -- -D warnings
+
+      - name: Test the native app
+        env:
+          RUST_TEST_THREADS: '2'
+        run: cargo test --manifest-path src-lattice/Cargo.toml --locked --no-fail-fast
+
   windows-installer:
     needs: [lint, typecheck]
     runs-on: windows-latest
@@ -223,7 +251,7 @@ jobs:
           retention-days: 30
 
   desktop:
-    needs: [windows-rust-lint, windows-rust-test, windows-installer]
+    needs: [windows-rust-lint, windows-rust-test, windows-native, windows-installer]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -859,6 +887,12 @@ jobs:
         run: |
           version=$(node -p "require('./package.json').version")
           npm run supply-chain:sbom:audit -- --sbom "release-evidence/sesame-$version.cdx.json"
+
+      - name: Generate and audit the native app SBOM
+        run: |
+          version=$(node -p "require('./package.json').version")
+          npm run supply-chain:sbom:native
+          npm run supply-chain:sbom:audit -- --sbom "release-evidence/sesame-native-$version.cdx.json"
 
       - name: Verify the vendored glib tree
         run: node tools/verify-glib-vendor.mjs

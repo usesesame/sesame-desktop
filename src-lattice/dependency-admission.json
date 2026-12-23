@@ -1,0 +1,84 @@
+{
+  "schemaVersion": 1,
+  "packages": [
+    {
+      "name": "ed25519-dalek",
+      "version": "3",
+      "reason": "Already admitted for the shared Sesame libraries."
+    },
+    {
+      "name": "latticeui",
+      "version": "0.1",
+      "source": "git",
+      "repository": "https://github.com/usesesame/lattice.git",
+      "revision": "1afd2d557a3470e5d0f2ade214005518856c16c9",
+      "reason": "The native window toolkit, maintained by Sesame and pinned to one commit."
+    },
+    {
+      "name": "libc",
+      "version": "0.2",
+      "reason": "Already admitted for the shared Sesame libraries."
+    },
+    {
+      "name": "serde",
+      "version": "1",
+      "reason": "Already admitted for the shared Sesame libraries."
+    },
+    {
+      "name": "serde_json",
+      "version": "1",
+      "reason": "Already admitted for the shared Sesame libraries."
+    },
+    {
+      "name": "sesame-app",
+      "version": "0.1",
+      "source": "path",
+      "reason": "Shared Sesame library in this repository."
+    },
+    {
+      "name": "sesame-core",
+      "version": "0.1",
+      "source": "path",
+      "reason": "Shared Sesame library in this repository."
+    },
+    {
+      "name": "sesame-sync",
+      "version": "0.1",
+      "source": "path",
+      "reason": "Shared Sesame library in this repository."
+    },
+    {
+      "name": "sha2",
+      "version": "0.11",
+      "reason": "Already admitted for the shared Sesame libraries."
+    },
+    {
+      "name": "taffy",
+      "version": "*",
+      "source": "git",
+      "repository": "https://github.com/usesesame/lattice.git",
+      "revision": "1afd2d557a3470e5d0f2ade214005518856c16c9",
+      "reason": "The layout engine Lattice carries with its own changes at the same commit."
+    },
+    {
+      "name": "time",
+      "version": "0.3",
+      "reason": "Already admitted for the shared Sesame libraries."
+    },
+    {
+      "name": "tokio",
+      "version": "1.54",
+      "reason": "Already admitted for the shared Sesame libraries."
+    },
+    {
+      "name": "windows-sys",
+      "version": "0.101",
+      "reason": "Already admitted for the shared Sesame libraries."
+    },
+    {
+      "name": "zeroize",
+      "version": "1.9",
+      "reason": "Already admitted for the shared Sesame libraries."
+    }
+  ]
+}
