@@ -271,6 +271,10 @@ jobs:
             libdbus-1-dev \
             libayatana-appindicator3-dev \
             librsvg2-dev \
+            gnome-keyring \
+            libfontconfig1-dev \
+            libxkbcommon0 \
+            xkb-data \
             libsecret-tools \
             patchelf \
             xdg-utils \
@@ -314,6 +318,14 @@ jobs:
 
       - name: Run the Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+
+      - name: Check the native vault window with disposable profiles
+        env:
+          RUST_TEST_THREADS: '2'
+        run: |
+          cargo fmt --manifest-path src-lattice/Cargo.toml --check
+          cargo clippy --manifest-path src-lattice/Cargo.toml --locked --all-targets -- -D warnings
+          cargo test --manifest-path src-lattice/Cargo.toml --locked
 
       - name: Prove the native approval dialog defaults to Cancel
         run: xvfb-run -a env SESAME_XDOTOOL=xdotool cargo test --manifest-path src-tauri/Cargo.toml --locked -p sesame --lib native_confirm -- --ignored --test-threads=1

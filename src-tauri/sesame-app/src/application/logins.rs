@@ -23,7 +23,7 @@ use crate::vault::util::unix_timestamp;
 use crate::vault::{
     DeleteLoginResult, DuplicateGroup, LoginInput, MergeComparison, MergeDuplicateLoginsRequest,
     MergeDuplicateLoginsResult, SaveLoginResult, TaggedItem, TotpCodeEntry, TotpRefresh,
-    UnlockedVault, VaultPayload, VaultResult, VaultSnapshot, VaultState,
+    UnlockedVault, VaultResult, VaultSnapshot, VaultState,
 };
 
 fn supplies_a_secret(input: &LoginInput) -> bool {
@@ -220,10 +220,18 @@ pub fn set_login_folders_in_state(
     Ok(session.snapshot())
 }
 
-pub fn bulk_assign_folder_in_state(
+pub enum BulkItemChange<'a> {
+    Favourite(bool),
+    Trash,
+    MoveFolder(Option<&'a str>),
+    AddTag(&'a str),
+}
+
+pub fn change_items_in_state(
     state: &VaultState,
     ids: Vec<String>,
-    folder_id: Option<&str>,
+    change: BulkItemChange<'_>,
+    live: &dyn Fn() -> bool,
 ) -> VaultResult<VaultSnapshot> {
     let ids = checked_item_ids(ids)?;
     let mut session = state
@@ -233,11 +241,59 @@ pub fn bulk_assign_folder_in_state(
     let session = session
         .as_mut()
         .ok_or("Unlock your vault before organizing items.")?;
-    let payload = session.open_payload()?;
-    let next_payload = payload_with_item_folder_id(&payload, &ids, folder_id)?;
-    commit_payload_change(session, next_payload)?;
+    let current = || {
+        if live() {
+            Ok(())
+        } else {
+            Err("The vault changed. Select the items again.".to_string())
+        }
+    };
+    current()?;
+    let next = {
+        let payload = session.open_payload()?;
+        match change {
+            BulkItemChange::MoveFolder(folder) => {
+                payload_with_item_folder_id(&payload, &ids, folder)?
+            }
+            BulkItemChange::AddTag(tag) => payload_with_added_item_tag(&payload, &ids, tag)?,
+            BulkItemChange::Favourite(favourite) => {
+                let mut next = payload.clone();
+                let now = unix_timestamp();
+                for id in ids {
+                    current()?;
+                    let item = next
+                        .item_metadata_mut(&id)
+                        .ok_or("That saved item no longer exists.")?;
+                    item.set_item_favourite(favourite);
+                    item.mark_item_changed(now);
+                }
+                next
+            }
+            BulkItemChange::Trash => {
+                let mut next = payload.clone();
+                for id in ids {
+                    current()?;
+                    let tagged = next
+                        .take_active_item(&id)
+                        .ok_or("That saved item no longer exists.")?;
+                    trash_item(&mut next, tagged);
+                }
+                next
+            }
+        }
+    };
+    current()?;
+    commit_payload_change(session, next)?;
     state.advance_session_epoch();
     Ok(session.snapshot())
+}
+
+pub fn bulk_assign_folder_in_state(
+    state: &VaultState,
+    ids: Vec<String>,
+    folder_id: Option<&str>,
+) -> VaultResult<VaultSnapshot> {
+    change_items_in_state(state, ids, BulkItemChange::MoveFolder(folder_id), &|| true)
 }
 
 pub fn add_items_tag_in_state(
@@ -245,23 +301,11 @@ pub fn add_items_tag_in_state(
     ids: Vec<String>,
     tag: &str,
 ) -> VaultResult<VaultSnapshot> {
-    let ids = checked_item_ids(ids)?;
-    let mut session = state
-        .session
-        .lock()
-        .map_err(|_| "Sesame could not read the vault session.".to_string())?;
-    let session = session
-        .as_mut()
-        .ok_or("Unlock your vault before organizing items.")?;
-    let payload = session.open_payload()?;
-    let next_payload = payload_with_added_item_tag(&payload, &ids, tag)?;
-    commit_payload_change(session, next_payload)?;
-    state.advance_session_epoch();
-    Ok(session.snapshot())
+    change_items_in_state(state, ids, BulkItemChange::AddTag(tag), &|| true)
 }
 
 pub fn create_folder_in_state(state: &VaultState, name: &str) -> VaultResult<VaultSnapshot> {
-    change_folders_in_state(state, |payload| create_folder_in_payload(payload, name))
+    change_folder_in_state(state, FolderChange::Create(name), &|| true)
 }
 
 pub fn rename_folder_in_state(
@@ -269,20 +313,23 @@ pub fn rename_folder_in_state(
     folder_id: &str,
     name: &str,
 ) -> VaultResult<VaultSnapshot> {
-    change_folders_in_state(state, |payload| {
-        rename_folder_in_payload(payload, folder_id.trim(), name)
-    })
+    change_folder_in_state(state, FolderChange::Rename(folder_id, name), &|| true)
 }
 
 pub fn delete_folder_in_state(state: &VaultState, folder_id: &str) -> VaultResult<VaultSnapshot> {
-    change_folders_in_state(state, |payload| {
-        delete_folder_from_payload(payload, folder_id.trim())
-    })
+    change_folder_in_state(state, FolderChange::Delete(folder_id), &|| true)
 }
 
-fn change_folders_in_state(
+pub enum FolderChange<'a> {
+    Create(&'a str),
+    Rename(&'a str, &'a str),
+    Delete(&'a str),
+}
+
+pub fn change_folder_in_state(
     state: &VaultState,
-    change: impl FnOnce(&VaultPayload) -> VaultResult<VaultPayload>,
+    change: FolderChange<'_>,
+    live: &dyn Fn() -> bool,
 ) -> VaultResult<VaultSnapshot> {
     let mut session = state
         .session
@@ -291,8 +338,18 @@ fn change_folders_in_state(
     let session = session
         .as_mut()
         .ok_or("Unlock your vault before organizing folders.")?;
+    if !live() {
+        return Err("The vault changed. Choose the folder again.".into());
+    }
     let payload = session.open_payload()?;
-    let next_payload = change(&payload)?;
+    let next_payload = match change {
+        FolderChange::Create(name) => create_folder_in_payload(&payload, name),
+        FolderChange::Rename(id, name) => rename_folder_in_payload(&payload, id.trim(), name),
+        FolderChange::Delete(id) => delete_folder_from_payload(&payload, id.trim()),
+    }?;
+    if !live() {
+        return Err("The vault changed. Choose the folder again.".into());
+    }
     commit_payload_change(session, next_payload)?;
     state.advance_session_epoch();
     Ok(session.snapshot())

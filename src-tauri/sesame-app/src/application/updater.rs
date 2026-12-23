@@ -38,6 +38,17 @@ pub struct UpdaterTrust {
     candidate_key_id: &'static str,
 }
 
+#[cfg(test)]
+impl UpdaterTrust {
+    pub(crate) fn fictional_windows(public_key: &'static str) -> Self {
+        Self {
+            platform: "windows",
+            candidate_public_key: public_key,
+            candidate_key_id: "fictional-candidate-key",
+        }
+    }
+}
+
 pub struct UpdateRelease {
     pub version: String,
     pub body: Option<String>,
@@ -340,4 +351,16 @@ pub fn valid_base64url_sha256(value: &str) -> bool {
     URL_SAFE_NO_PAD
         .decode(value)
         .is_ok_and(|decoded| decoded.len() == 32)
+}
+
+#[cfg(windows)]
+pub fn staging_name(suffix: &str) -> String {
+    use rand::Rng;
+    let mut bytes = [0_u8; 16];
+    rand::rng().fill_bytes(&mut bytes);
+    let name = bytes
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    format!("sesame-update-{name}{suffix}")
 }

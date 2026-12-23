@@ -1,5 +1,5 @@
-//! Small local transport between the browser native host and the running app.
-//! The pipe rejects remote clients; its DACL grants access only to LocalSystem and the current Windows account.
+// Small local transport between the browser native host and the running app.
+// The pipe rejects remote clients; its DACL grants access only to LocalSystem and the current Windows account.
 
 #[cfg(not(any(windows, target_os = "linux")))]
 use std::{io, path::Path};
@@ -7,6 +7,16 @@ use std::{io, path::Path};
 use zeroize::Zeroizing;
 
 pub use crate::browser_pairing::MAX_PIPE_MESSAGE_BYTES;
+
+static LISTENING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn listening() -> bool {
+    LISTENING.load(std::sync::atomic::Ordering::Acquire)
+}
+
+fn trial() -> bool {
+    env!("CARGO_PKG_NAME") == "sesame-lattice"
+}
 
 static SERVED_ELSEWHERE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static TERMINAL_SERVED_ELSEWHERE: std::sync::atomic::AtomicBool =

@@ -1,4 +1,4 @@
-//! Windows process-wide DLL search-order hardening: never load from CWD or PATH.
+// Windows process-wide DLL search-order hardening: never load from CWD or PATH.
 
 #[cfg(windows)]
 pub fn harden_process() -> std::io::Result<()> {

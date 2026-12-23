@@ -1,0 +1,382 @@
+use super::*;
+use crate::{
+    host::LatticeVaultHost,
+    paths::AppPaths,
+    tests::{test_profile::*, test_window::*},
+};
+use latticeui::platform::{
+    App, Event as PlatformEvent,
+    session::{HostSession, HostState, Monitor},
+    shell::ShellEvent,
+};
+use sesame_app::{
+    application::{
+        cli_broker::{CliApprovalRequestEvent, CliUnlockRequestEvent},
+        cli_requests::{self, CliContext, CliHost},
+        terminal_allowances::TerminalOrigin,
+        unlock,
+    },
+    cli_protocol::{CliErrorCode, CliReply},
+    release::ReleasePresence,
+};
+use sesame_native_ui::{
+    Application, Window as NativeWindow,
+    backend::{Draft, Fields, Password, RecordVault},
+    load, stylist,
+};
+use std::sync::{Mutex, atomic::AtomicBool};
+
+fn focused(window: &mut NativeWindow, active: bool) {
+    window.event(&PlatformEvent::Focus(active));
+    window.runtime.advance(Duration::ZERO);
+    window.runtime.view_mut().update().unwrap();
+}
+
+fn allow(window: &mut NativeWindow) {
+    std::thread::sleep(Duration::from_millis(780));
+    window.runtime.advance(Duration::from_millis(780));
+    click(window, "live-choice-0");
+}
+
+#[track_caller]
+fn sign_in(window: &mut NativeWindow, password: &str) {
+    enter(window, "master-password", password);
+    click(window, "unlock-vault");
+    wait_for(window, |w| w.runtime.program.page().is_some());
+}
+
+struct Opened {
+    core: Arc<HostCore>,
+    row: String,
+    window: NativeWindow,
+    session: HostSession,
+    password: zeroize::Zeroizing<String>,
+}
+
+fn unlocked_window(dir: &TempDataDir) -> Opened {
+    let core = HostCore::new(AppPaths::from_data_dir(dir.0.clone()));
+    let password = zeroize::Zeroizing::new(fictional_password());
+    let setup =
+        unlock::create_vault_in_state(&core.state, core.as_ref(), password.clone()).unwrap();
+    unlock::complete_recovery_setup_in_state(
+        &core.state,
+        zeroize::Zeroizing::new(setup.recovery_kit),
+    )
+    .unwrap();
+    let mut host = LatticeVaultHost::new(core.clone());
+    let row = host
+        .save(
+            Draft {
+                target: None,
+                changes: Default::default(),
+                fields: Fields {
+                    name: "Orchard".into(),
+                    username: "reader@example.invalid".into(),
+                    ..Default::default()
+                },
+                password: Password::Create(latticeui::secret::Secret::new()),
+            },
+            None,
+            &|| true,
+        )
+        .unwrap();
+    host.lock();
+    let assets = load(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap(),
+    )
+    .unwrap();
+    let (monitor, session) = Monitor::from_host(HostState::Active);
+    let mut window = Application::locked_records(false, host, monitor)
+        .window(stylist(assets.sheet, 1100., 820., false), assets.text);
+    window.bind_broker(core.clone());
+    window.runtime.view_mut().update().unwrap();
+    focused(&mut window, true);
+    sign_in(&mut window, &password);
+    Opened {
+        core,
+        row: row.id.to_string(),
+        window,
+        session,
+        password,
+    }
+}
+
+#[test]
+fn native_approvals_need_focus_and_quick_access_records_only_a_delivered_copy() {
+    #[cfg(target_os = "linux")]
+    if run_in_test_wallet() {
+        return;
+    }
+    let dir = TempDataDir::new("picker-approvals");
+    let Opened {
+        core,
+        row,
+        mut window,
+        session: _session,
+        ..
+    } = unlocked_window(&dir);
+    let stamp = core.current().unwrap().0;
+    let keys = Keys::from([(Arc::from(row.as_str()), 0)]);
+    let search = || quick::search_quick_access_items_in_state(&core.state, "Orchard").unwrap();
+    for (serial, id, index, choice) in [
+        (0, 0, 0, None),
+        (7, 6, 0, Some(0)),
+        (7, 7, 1, None),
+        (7, 7, 0, Some(99)),
+    ] {
+        assert!(selected_row(search(), serial, id, index, choice).is_err());
+    }
+    let (item, choice) = selected_row(search(), 7, 7, 0, Some(0)).unwrap();
+    assert_eq!(item.actions[0].field, "username");
+    assert!(finish_selection(&core, stamp, &Keys::new(), &item, choice, &|| true).is_err());
+    let mut stale = stamp;
+    stale.revision += 1;
+    assert!(finish_selection(&core, stale, &keys, &item, choice, &|| true).is_err());
+    let releases = || {
+        core.activity_page(stamp, 0, false)
+            .unwrap()
+            .rows
+            .iter()
+            .filter(|r| r.action == "Quick access" && r.outcome == "Released")
+            .count()
+    };
+    let before = releases();
+    let pending = std::sync::atomic::AtomicBool::new(true);
+    std::thread::scope(|scope| {
+        let prompt = scope.spawn(|| {
+            core.bridge.ask(
+                "Browser",
+                "Fictional page".into(),
+                vec!["Allow".into()],
+                false,
+                &|| true,
+            )
+        });
+        wait_for(&mut window, |w| node(w, "live-choice-0").is_some());
+        click(&mut window, "live-choice-0");
+        assert!(node(&window, "live-decline").is_some());
+        focused(&mut window, false);
+        allow(&mut window);
+        assert!(node(&window, "live-decline").is_some());
+        focused(&mut window, true);
+        allow(&mut window);
+        assert_eq!(prompt.join().unwrap().unwrap().index, 0);
+
+        let terminal = scope.spawn(|| {
+            core.bridge.ask(
+                "Terminal",
+                "Fictional request".into(),
+                vec!["Allow".into()],
+                true,
+                &|| pending.load(Ordering::Acquire),
+            )
+        });
+        wait_for(&mut window, |w| node(w, "live-proof").is_some());
+        enter(&mut window, "live-proof", "fictional");
+        focused(&mut window, false);
+        focused(&mut window, true);
+        allow(&mut window);
+        assert!(node(&window, "live-decline").is_some());
+        pending.store(false, Ordering::Release);
+        wait_for(&mut window, |w| node(w, "live-decline").is_none());
+        assert!(terminal.join().unwrap().is_none());
+
+        for result in [None, Some(false), Some(true)] {
+            let copy =
+                scope.spawn(|| finish_selection(&core, stamp, &keys, &item, choice, &|| true));
+            wait_for(&mut window, |w| node(w, "live-choice-0").is_some());
+            if let Some(ok) = result {
+                allow(&mut window);
+                let until = Instant::now() + Duration::from_secs(3);
+                loop {
+                    window.runtime.advance(Duration::from_millis(5));
+                    let jobs = window.clipboard();
+                    if !jobs.is_empty() {
+                        assert_eq!(jobs.len(), 1);
+                        window.clipboard_written(ok);
+                        break;
+                    }
+                    assert!(
+                        !copy.is_finished() && Instant::now() < until,
+                        "missing clipboard job"
+                    );
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            } else {
+                click(&mut window, "live-decline");
+                assert!(window.clipboard().is_empty());
+            }
+            assert_eq!(copy.join().unwrap().is_ok(), result != Some(false));
+            assert_eq!(releases(), before + usize::from(result == Some(true)));
+        }
+    });
+}
+
+struct Caller<'a> {
+    core: &'a HostCore,
+    presence: &'a ReleasePresence,
+    connected: &'a AtomicBool,
+    sent: Mutex<Vec<CliReply>>,
+}
+
+impl CliHost for Caller<'_> {
+    fn peer_connected(&self) -> bool {
+        self.connected.load(Ordering::Acquire)
+    }
+    fn send(&self, reply: &CliReply) -> bool {
+        self.sent.lock().unwrap().push(reply.clone());
+        self.peer_connected()
+    }
+    fn unlock_requested(&self, _: &CliUnlockRequestEvent) {}
+    fn unlock_ended(&self, _: &'static str) {}
+    fn approval_requested(&self, event: &CliApprovalRequestEvent) {
+        crate::live::answer_terminal_request(
+            self.core,
+            self.presence,
+            &|| self.peer_connected(),
+            event,
+        );
+    }
+    fn approval_cancelled(&self, _: &str, _: &'static str) {}
+    fn allowances_changed(&self) {}
+}
+
+#[derive(Debug, PartialEq)]
+enum Ending {
+    Listed,
+    Silent,
+    Refused(CliErrorCode),
+}
+
+fn request_list(core: &HostCore, serial: usize, connected: &AtomicBool) -> Ending {
+    let presence = ReleasePresence::default();
+    presence.set_strict_secret_presence(true);
+    let host = Caller {
+        core,
+        presence: &presence,
+        connected,
+        sent: Mutex::default(),
+    };
+    let context = CliContext::new(
+        &core.state,
+        &presence,
+        core,
+        &core.cli,
+        &core.terminal,
+        &host,
+    );
+    let payload = format!(r#"{{"type":"list","version":1,"requestId":"{serial:032x}"}}"#);
+    cli_requests::serve_cli_request(&context, payload.as_bytes(), &TerminalOrigin::default());
+    let sent = host.sent.into_inner().unwrap();
+    let last = sent.last().unwrap();
+    if let Some(code) = last.error_code() {
+        Ending::Refused(code)
+    } else if String::from_utf8_lossy(&last.to_bytes().unwrap()).contains(r#""type":"waiting""#) {
+        Ending::Silent
+    } else {
+        Ending::Listed
+    }
+}
+
+fn shows(window: &NativeWindow, text: &str) -> bool {
+    let doc = &window.runtime.view().doc;
+    doc.descendants(doc.root())
+        .into_iter()
+        .filter_map(|n| doc.text(n))
+        .any(|value| value.contains(text))
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    Ignore,
+    Decline,
+    Disconnect,
+    TrayLock,
+    SessionLock,
+    Allow,
+}
+
+#[test]
+fn terminal_requests_report_how_they_ended_and_back_off_unless_allowed() {
+    #[cfg(target_os = "linux")]
+    if run_in_test_wallet() {
+        return;
+    }
+    let dir = TempDataDir::new("terminal-endings");
+    let Opened {
+        core,
+        mut window,
+        mut session,
+        password,
+        ..
+    } = unlocked_window(&dir);
+    let refused = Ending::Refused;
+    let cases = [
+        (false, Step::Ignore, refused(CliErrorCode::Timeout), true),
+        (false, Step::Decline, refused(CliErrorCode::Cancelled), true),
+        (false, Step::Disconnect, Ending::Silent, true),
+        (true, Step::Ignore, refused(CliErrorCode::Timeout), true),
+        (true, Step::Decline, refused(CliErrorCode::Cancelled), true),
+        (true, Step::Disconnect, Ending::Silent, true),
+        (true, Step::Allow, Ending::Listed, false),
+        (false, Step::TrayLock, refused(CliErrorCode::Stale), false),
+        (true, Step::TrayLock, refused(CliErrorCode::Stale), false),
+        (
+            false,
+            Step::SessionLock,
+            refused(CliErrorCode::Stale),
+            false,
+        ),
+        (true, Step::SessionLock, refused(CliErrorCode::Stale), false),
+    ];
+    let mut wrong = Vec::new();
+    for (index, (second, step, expected, backs_off)) in cases.into_iter().enumerate() {
+        let serial = index * 2 + 1;
+        core.cli.note_approved();
+        core.cli.shorten_approval_timeout(match step {
+            Step::Ignore => Duration::from_secs(5),
+            _ => Duration::from_secs(20),
+        });
+        let connected = AtomicBool::new(true);
+        let ending = std::thread::scope(|scope| {
+            let request = scope.spawn(|| request_list(&core, serial, &connected));
+            wait_for(&mut window, |w| shows(w, "List vault items"));
+            if second {
+                allow(&mut window);
+                wait_for(&mut window, |w| shows(w, "Answer a terminal request"));
+            }
+            match step {
+                Step::Ignore => {}
+                Step::Decline => click(&mut window, "live-decline"),
+                Step::Disconnect => connected.store(false, Ordering::Release),
+                Step::TrayLock => {
+                    window.event(&PlatformEvent::Shell(ShellEvent::TrayLock));
+                }
+                Step::SessionLock => {
+                    session.notify(HostState::Blocked);
+                    assert!(window.runtime.advance(Duration::ZERO).session_reset);
+                    session.notify(HostState::Active);
+                    window.bind_broker(core.clone());
+                    focused(&mut window, true);
+                }
+                Step::Allow => allow(&mut window),
+            }
+            wait_for(&mut window, |w| {
+                request.is_finished() && node(w, "live-decline").is_none()
+            });
+            request.join().unwrap()
+        });
+        let blocked = core.cli.start(&format!("{:032x}", serial + 1)).is_err();
+        if window.runtime.program.page().is_none() {
+            sign_in(&mut window, &password);
+        }
+        if ending != expected || blocked != backs_off {
+            wrong.push(format!(
+                "second dialog {second}, {step:?}: {ending:?}, backs off {blocked}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

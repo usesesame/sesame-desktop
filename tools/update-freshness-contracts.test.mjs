@@ -81,6 +81,10 @@ test('the Windows build forwards the freshness settings and refuses to build wit
     assert.match(build, new RegExp(`rerun-if-env-changed=${name}`))
   }
   const updates = read('src-tauri', 'src', 'adapters', 'network', 'public_updates.rs')
-  assert.match(updates, /pub\(crate\) fn freshness_trust\(\) -> Option</)
+  assert.ok(updates.includes('include!("../../../sesame-app/src/network/update_transport.rs")'))
+  const transport = read('src-tauri', 'sesame-app', 'src', 'network', 'update_transport.rs')
+  assert.ok(transport.includes('include!("update_config.rs")'))
+  const config = read('src-tauri', 'sesame-app', 'src', 'network', 'update_config.rs')
+  assert.match(config, /pub\(crate\) fn freshness_trust\(\) -> Option</)
 })
 

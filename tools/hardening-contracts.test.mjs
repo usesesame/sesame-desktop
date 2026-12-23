@@ -753,10 +753,12 @@ function locationOf(text, index) {
 }
 
 test('every diagnostic code the app can emit stays on the diagnostics allowlist', () => {
-  const diagnostics = read('src-tauri', 'src', 'diagnostics.rs')
+  const diagnostics = read('src-tauri', 'sesame-app', 'src', 'diagnostics', 'mod.rs')
   const allowedOperation = allowlistOf(diagnostics, 'allowed_operation')
   const allowedCode = allowlistOf(diagnostics, 'allowed_code')
   const allowedBrowserHost = allowlistOf(diagnostics, 'allowed_browser_host_code')
+  const allowedTerminal = allowlistOf(diagnostics, 'allowed_terminal_code')
+  assert.ok(allowedOperation.size && allowedCode.size && allowedBrowserHost.size && allowedTerminal.size)
   const offenders = []
 
   for (const path of filesMatching(/\.(ts|svelte)$/, join(root, 'src'))) {
@@ -778,8 +780,18 @@ test('every diagnostic code the app can emit stays on the diagnostics allowlist'
     if (!allowedCode.has(code)) offenders.push(`settings-controller.ts dynamic mapping code ${code}`)
   }
 
-  for (const path of [...filesMatching(/\.rs$/, join(root, 'src-tauri', 'src')), ...filesMatching(/\.rs$/, join(root, 'src-tauri', 'sesame-app', 'src'))]) {
+  for (const path of [...filesMatching(/\.rs$/, join(root, 'src-tauri', 'src')), ...filesMatching(/\.rs$/, join(root, 'src-tauri', 'sesame-app', 'src')), ...filesMatching(/\.rs$/, join(root, 'src-lattice', 'src'))]) {
     const text = readFileSync(path, 'utf8')
+    for (const site of callSites(text, 'record_event', false)) {
+      if (/\bfn\s+$/.test(text.slice(0, site.index))) continue
+      const [operation, code] = stringLiterals(site.slice, false)
+      const where = relative(root, path) + ':' + locationOf(text, site.index)
+      if (operation === 'browser_host') {
+        if (code && !allowedBrowserHost.has(code)) offenders.push(where + ' emits code ' + code)
+      } else if (operation === 'terminal' ? !allowedTerminal.has(code) : !allowedOperation.has(operation) || !allowedCode.has(code)) {
+        offenders.push(where + ' emits ' + operation + ' ' + code)
+      }
+    }
     for (const name of ['record_browser_host_registration', 'record_browser_host_process']) {
       for (const site of callSites(text, name, false)) {
         const where = `${relative(root, path)}:${locationOf(text, site.index)}`
@@ -807,12 +819,13 @@ test('every diagnostic code the app can emit stays on the diagnostics allowlist'
 
 
 test('every allowlisted diagnostic code has an explicit severity classification', () => {
-  const diagnostics = read('src-tauri', 'src', 'diagnostics.rs')
+  const diagnostics = read('src-tauri', 'sesame-app', 'src', 'diagnostics', 'mod.rs')
   const allowed = new Set([
     ...allowlistOf(diagnostics, 'allowed_code'),
     ...allowlistOf(diagnostics, 'allowed_browser_host_code'),
   ])
   const classified = severityCodes(diagnostics)
+  assert.ok(allowed.size && classified.size, 'diagnostic codes and severity must be present')
   const missing = [...allowed].filter((code) => !classified.has(code)).sort()
   assert.deepEqual(missing, [], `allowlisted codes with no explicit severity default to info and are pruned after a day:\n  ${missing.join('\n  ')}`)
 })

@@ -102,7 +102,11 @@ pub fn request(payload: &[u8]) -> io::Result<Zeroizing<Vec<u8>>> {
     let host = std::env::current_exe()?;
     let desktop = match appimage::embedded_desktop(fs::File::open("/proc/self/exe")?)? {
         Some(identity) => PeerIdentity::Contents(identity),
-        None => PeerIdentity::Path(fs::canonicalize(host.with_file_name("sesame"))?),
+        None => PeerIdentity::Path(fs::canonicalize(host.with_file_name(if super::trial() {
+            "sesame-lattice"
+        } else {
+            "sesame"
+        }))?),
     };
     request_at(&socket_path()?, &desktop, payload)
 }
@@ -160,6 +164,7 @@ where
     let listener = bind_exclusive(path)?;
     fs::set_permissions(path, fs::Permissions::from_mode(SOCKET_MODE))?;
     let expected_client = std::sync::Arc::new(expected_client);
+    super::LISTENING.store(true, Ordering::Release);
     let handler = std::sync::Arc::new(handler);
     let open = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
@@ -286,7 +291,13 @@ pub(super) fn socket_path_on(channel: &Channel) -> io::Result<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
         .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "no per-user runtime directory"))?;
-    Ok(base.join("sesame").join(channel.socket_file))
+    Ok(base
+        .join(if super::trial() {
+            "sesame-lattice-trial"
+        } else {
+            "sesame"
+        })
+        .join(channel.socket_file))
 }
 
 fn verify_peer(stream: &UnixStream, expected: &PeerIdentity) -> io::Result<PipePeer> {
@@ -789,6 +800,15 @@ fn read_exact_until(
 }
 
 #[cfg(test)]
+fn expected_installation() -> (&'static str, &'static str) {
+    match env!("CARGO_PKG_NAME") {
+        "sesame" => ("sesame", "sesame"),
+        "sesame-lattice" => ("sesame-lattice-trial", "sesame-lattice"),
+        _ => panic!("unknown desktop package"),
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -815,7 +835,7 @@ mod tests {
     #[test]
     fn the_socket_lives_under_the_per_user_runtime_directory() {
         let path = socket_path().expect("a runtime directory");
-        assert!(path.ends_with("sesame/browser.sock"));
+        assert!(path.ends_with(Path::new(expected_installation().0).join("browser.sock")));
     }
 
     fn scratch_socket(name: &str) -> PathBuf {
@@ -940,7 +960,10 @@ mod tests {
         let mut child = std::process::Command::new(&this)
             .args([
                 "--exact",
-                "adapters::platform::browser_pipe::unix::tests::hardened_desktop_identity",
+                &format!(
+                    "{}::hardened_desktop_identity",
+                    module_path!().split_once("::").unwrap().1
+                ),
             ])
             .env(SOCKET, &socket)
             .spawn()
@@ -1234,7 +1257,7 @@ mod terminal_tests {
     fn the_terminal_socket_is_separate_from_the_browser_socket() {
         let terminal = socket_path_on(&TERMINAL).expect("a runtime directory");
         let browser = socket_path_on(&BROWSER).expect("a runtime directory");
-        assert!(terminal.ends_with("sesame/cli.sock"));
+        assert!(terminal.ends_with(Path::new(expected_installation().0).join("cli.sock")));
         assert_ne!(terminal, browser);
         assert_eq!(TERMINAL.max_request_bytes, 4 * 1024);
         assert_eq!(TERMINAL.max_reply_bytes, 64 * 1024);
@@ -1404,7 +1427,7 @@ mod terminal_tests {
             std::process::id()
         ));
         fs::create_dir_all(&directory).expect("a scratch directory");
-        let file = directory.join("sesame");
+        let file = directory.join(expected_installation().1);
         let mut bytes = fs::read("/proc/self/exe").expect("this test binary");
         if change_one_byte {
             let middle = bytes.len() / 2;
@@ -1436,13 +1459,23 @@ mod terminal_tests {
         let client = copy_of_this_executable("clients", false);
         fs::set_permissions(&client.file, fs::Permissions::from_mode(0o700)).unwrap();
         let runtime = client.directory.join("runtime");
-        let directory = runtime.join("sesame");
+        let directory = runtime.join(expected_installation().0);
         fs::create_dir_all(&directory).unwrap();
         let listeners = [&BROWSER, &TERMINAL]
             .map(|channel| UnixListener::bind(directory.join(channel.socket_file)).unwrap());
         let mut process = std::process::Command::new(&client.file)
-            .args(["--exact", "adapters::platform::browser_pipe::unix::terminal_tests::both_clients_refuse_an_impostor_before_writing_even_the_frame_size"])
-            .env(CHILD,"1").env("XDG_RUNTIME_DIR",runtime).env_remove("APPIMAGE").spawn().unwrap();
+            .args([
+                "--exact",
+                &format!(
+                    "{}::both_clients_refuse_an_impostor_before_writing_even_the_frame_size",
+                    module_path!().split_once("::").unwrap().1
+                ),
+            ])
+            .env(CHILD, "1")
+            .env("XDG_RUNTIME_DIR", runtime)
+            .env_remove("APPIMAGE")
+            .spawn()
+            .unwrap();
         for listener in &listeners {
             listener.set_nonblocking(true).unwrap();
             let start = Instant::now();

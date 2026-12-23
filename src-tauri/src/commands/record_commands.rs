@@ -1,13 +1,3 @@
-//! Shared get/save/delete command bodies for the item kinds that store one
-//! `Vec<T>` in `VaultPayload` and carry the same folder/favourite/last-used/
-//! revision metadata across a save. Field validation stays hand-written per
-//! kind (`*_from_input` in each kind's own file) because those rules are
-//! genuinely different from one kind to the next.
-//!
-//! Kinds with extra commands beyond get/save/delete (documents' attachments)
-//! or storage outside `VaultPayload`'s tagged-item collections (logins) don't
-//! use this macro.
-
 /// `extra_carry` is a `|item: &mut T, existing: &T| { .. }` closure run right
 /// after the shared metadata carry-forward in `save`. Use it for a field the
 /// shared list does not cover, such as a legacy-import artifact or an

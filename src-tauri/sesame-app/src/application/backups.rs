@@ -259,6 +259,50 @@ pub fn export_recovery_kit_in_state(
     token: Option<&str>,
     destination: Option<&str>,
 ) -> VaultResult<String> {
+    write_kit(
+        state,
+        presence,
+        selection,
+        Zeroizing::new(kit),
+        token,
+        destination,
+        write_export_file,
+    )
+}
+
+pub fn save_new_recovery_kit_in_state(
+    state: &VaultState,
+    presence: &ReleasePresence,
+    selection: &FileSelectionState,
+    kit: Zeroizing<String>,
+    token: &str,
+) -> VaultResult<String> {
+    write_kit(
+        state,
+        presence,
+        selection,
+        kit,
+        Some(token),
+        None,
+        |path, bytes| {
+            use std::io::Write;
+            let mut file = sesame_core::open_private_file(path)?;
+            file.write_all(bytes)
+                .and_then(|_| file.sync_all())
+                .map_err(|_| "Sesame could not save the recovery kit.".to_string())
+        },
+    )
+}
+
+fn write_kit(
+    state: &VaultState,
+    presence: &ReleasePresence,
+    selection: &FileSelectionState,
+    kit: Zeroizing<String>,
+    token: Option<&str>,
+    destination: Option<&str>,
+    write: impl FnOnce(&Path, &[u8]) -> VaultResult<()>,
+) -> VaultResult<String> {
     require_release_presence(state, presence)?;
     let session = state
         .session
@@ -290,12 +334,13 @@ pub fn export_recovery_kit_in_state(
     if !parent.exists() {
         return Err("The selected folder no longer exists.".into());
     }
-    let body = format!(
+    let kit = kit.as_str();
+    let body = Zeroizing::new(format!(
         "Sesame recovery kit\n\n{kit}\n\nKeep this file somewhere Sesame cannot reach: a password \
          manager entry elsewhere, printed and stored safely, or an encrypted drive Sesame does not \
          have access to. Anyone who has this kit and your device can open your vault.\n"
-    );
-    write_export_file(&destination, body.as_bytes())?;
+    ));
+    write(&destination, body.as_bytes())?;
     if let Some(session) = session.as_ref() {
         state.release_record.append(
             session,
@@ -319,6 +364,15 @@ pub fn delete_local_vault_in_state(
     effects: &dyn DesktopEffects,
     master_password: String,
 ) -> VaultResult<()> {
+    delete_checked_local_vault_in_state(state, effects, master_password, |_| true)
+}
+
+pub fn delete_checked_local_vault_in_state(
+    state: &VaultState,
+    effects: &dyn DesktopEffects,
+    master_password: String,
+    authorized: impl FnOnce(Option<&UnlockedVault>) -> bool,
+) -> VaultResult<()> {
     let generation = state.lock_generation();
     let vault = effects.vault_path()?;
     // Re-authenticate against the vault file rather than the open session, so an
@@ -341,8 +395,11 @@ pub fn delete_local_vault_in_state(
 
     state.pause_for_test("deleteAuthenticated");
     // Guard held through staging so a racing save can never recreate the vault.
-    let session = state.begin_destructive_lifecycle_change(|_| {
+    let session = state.begin_destructive_lifecycle_change(|session| {
         let current = VaultLoader::read(&vault)?;
+        if !authorized(session) {
+            return Err(VAULT_CHANGED_DURING_CHECK.into());
+        }
         if generation != state.lock_generation()
             || !crate::application::lifecycle::same_key_settings(&file, &current)
         {
@@ -455,6 +512,17 @@ pub fn restore_backup_in_state(
     selection: &FileSelectionState,
     request: RestoreBackupRequest,
 ) -> VaultResult<RestoreBackupResult> {
+    restore_checked_backup_in_state(state, presence, effects, selection, request, |_, _, _| true)
+}
+
+pub fn restore_checked_backup_in_state(
+    state: &VaultState,
+    presence: &ReleasePresence,
+    effects: &dyn DesktopEffects,
+    selection: &FileSelectionState,
+    request: RestoreBackupRequest,
+    authorized: impl FnOnce(Option<&str>, u64, Option<u64>) -> bool,
+) -> VaultResult<RestoreBackupResult> {
     let destination = effects.vault_path()?;
     let claim = request
         .token
@@ -516,7 +584,14 @@ pub fn restore_backup_in_state(
                     _ => return Err(VAULT_CHANGED_DURING_CHECK.into()),
                 };
                 require_older_confirmation(restored_revision, replaced_revision, confirm_older)?;
-                let installed = apply_restored_vault_file(&destination, &prepared)?;
+                if !authorized(prepared.vault_id(), restored_revision, replaced_revision) {
+                    return Err(VAULT_CHANGED_DURING_CHECK.into());
+                }
+                let installed = if replaced_revision.is_none() {
+                    sesame_core::backup::install_restored_vault_if_absent(&destination, &prepared)?
+                } else {
+                    apply_restored_vault_file(&destination, &prepared)?
+                };
                 Ok((installed, restored_revision, replaced_revision))
             })?;
         effects.reset_rollback_after_restore(prepared.vault_id(), restored_revision);

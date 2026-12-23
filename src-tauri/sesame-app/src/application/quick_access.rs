@@ -30,25 +30,25 @@ pub struct QuickAccessStatus {
 #[ts(export, optional_fields)]
 #[serde(rename_all = "camelCase")]
 pub struct QuickAccessAction {
-    pub(super) field: &'static str,
-    pub(super) label: &'static str,
-    pub(super) guarded: bool,
+    pub field: &'static str,
+    pub label: &'static str,
+    pub guarded: bool,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq, ts_rs::TS)]
 #[ts(export, optional_fields)]
 #[serde(rename_all = "camelCase")]
 pub struct QuickAccessItem {
-    pub(super) id: String,
+    pub id: String,
     #[ts(
         type = "'login' | 'identity' | 'secure_note' | 'card' | 'wifi_network' | 'ssh_key' | 'software_license' | 'document' | 'custom_record'"
     )]
-    pub(super) kind: &'static str,
-    pub(super) title: String,
+    pub kind: &'static str,
+    pub title: String,
     /// Never a stored secret: a domain, an SSID, a card brand, a product name.
-    pub(super) subtitle: String,
-    pub(super) initials: String,
-    pub(super) actions: Vec<QuickAccessAction>,
+    pub subtitle: String,
+    pub initials: String,
+    pub actions: Vec<QuickAccessAction>,
 }
 
 pub fn require_quick_access(window_label: &str) -> VaultResult<()> {
@@ -124,6 +124,28 @@ pub fn quick_access_field_in_state(
     id: &str,
     field: &str,
 ) -> VaultResult<Zeroizing<String>> {
+    authorized_value(state, presence, id, field).map(|(value, _)| value)
+}
+
+pub fn copy_quick_access_with(
+    state: &VaultState,
+    presence: &ReleasePresence,
+    id: &str,
+    field: &str,
+    copy: impl FnOnce(&str, Option<std::time::Instant>) -> VaultResult<u64>,
+) -> VaultResult<u64> {
+    let (value, expiry) = authorized_value(state, presence, id, field)?;
+    let copied = copy(&value, expiry)?;
+    record_quick_access(state, id, field);
+    Ok(copied)
+}
+
+fn authorized_value(
+    state: &VaultState,
+    presence: &ReleasePresence,
+    id: &str,
+    field: &str,
+) -> VaultResult<(Zeroizing<String>, Option<std::time::Instant>)> {
     let session = state
         .session
         .lock()
@@ -139,8 +161,18 @@ pub fn quick_access_field_in_state(
     if action.guarded {
         require_secret_read_presence_in_session(state, session, presence)?;
     }
+    if let (TaggedItem::Login(entry), "totp") = (&*item, action.field) {
+        let start = std::time::Instant::now();
+        let (code, remaining, _) = entry
+            .totp
+            .as_deref()
+            .and_then(current_totp)
+            .ok_or("This login has no current code.")?;
+        let expires = start + std::time::Duration::from_secs(remaining.saturating_sub(1));
+        return Ok((Zeroizing::new(code), Some(expires)));
+    }
     quick_access_value(&item, action.field)
-        .map(Zeroizing::new)
+        .map(|value| (Zeroizing::new(value), None))
         .ok_or_else(|| "Nothing is saved in that field for this item.".to_string())
 }
 
@@ -327,11 +359,6 @@ fn quick_access_value(item: &TaggedItem, field: &str) -> Option<String> {
     let value = match (item, field) {
         (TaggedItem::Login(entry), "password") => entry.password.clone(),
         (TaggedItem::Login(entry), "username") => entry.username.clone(),
-        (TaggedItem::Login(entry), "totp") => entry
-            .totp
-            .as_deref()
-            .and_then(current_totp)
-            .map(|(code, _, _)| code)?,
         (TaggedItem::Card(card), "number") => card.number.clone(),
         (TaggedItem::Card(card), "expiry") => {
             format!("{}/{}", card.expiry_month.trim(), card.expiry_year.trim())

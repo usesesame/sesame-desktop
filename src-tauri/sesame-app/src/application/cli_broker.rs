@@ -754,7 +754,7 @@ impl CliApprovalState {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn shorten_approval_timeout(&self, timeout: Duration) {
         self.lock().approval_timeout = timeout;
     }

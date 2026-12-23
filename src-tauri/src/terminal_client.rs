@@ -508,10 +508,11 @@ fn finish(reply: &CliReply, streams: &mut Streams<'_>) -> i32 {
                 streams.out.write_all(code.as_bytes())
             };
             let exit = streams.delivered(written);
-            if exit == EXIT_OK && streams.err_terminal {
-                if let Some(seconds) = reply.remaining_seconds {
-                    streams.say(&format!("The code changes in {seconds} seconds."));
-                }
+            if let Some(seconds) = reply
+                .remaining_seconds
+                .filter(|_| exit == EXIT_OK && streams.err_terminal)
+            {
+                streams.say(&format!("The code changes in {seconds} seconds."));
             }
             exit
         }
@@ -1107,7 +1108,7 @@ mod tests {
                 value: Some(value.to_string()),
             }],
         );
-        let (code, piped, _) = talk(&get(None, false), &[item.clone()], false);
+        let (code, piped, _) = talk(&get(None, false), std::slice::from_ref(&item), false);
         assert_eq!(code, EXIT_OK);
         assert!(
             piped.contains(&format!("username\tvisible\t{value}\n")),
@@ -1121,7 +1122,11 @@ mod tests {
     fn a_requested_secret_with_stacked_marks_reaches_a_pipe_exactly() {
         let secret = format!("{}\u{301}\u{301}\u{301}\u{301}e\u{301}", "fictional");
         let reply = CliReply::value(ID, &secret, true);
-        let (code, out, _) = talk(&get(Some("password"), false), &[reply.clone()], false);
+        let (code, out, _) = talk(
+            &get(Some("password"), false),
+            std::slice::from_ref(&reply),
+            false,
+        );
         assert_eq!(code, EXIT_OK);
         assert_eq!(out, secret);
         let (code, out, _) = talk(&get(Some("password"), false), &[reply], true);

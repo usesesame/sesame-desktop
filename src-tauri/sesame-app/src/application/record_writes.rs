@@ -14,6 +14,9 @@ use crate::vault::{
     SshKey, TaggedItem, VaultResult, VaultSnapshot, VaultState, WifiNetwork,
 };
 
+mod inputs;
+pub use inputs::*;
+
 pub const MAX_ATTACHMENT_BYTES: usize = 5 * 1024 * 1024;
 pub const MAX_ATTACHMENTS_PER_DOCUMENT: usize = 5;
 
@@ -172,6 +175,34 @@ fn supplies_a_secret<T: SecretSlots>(item: &mut T) -> bool {
     supplied
 }
 
+pub fn secure_note_from_input(input: crate::vault::SecureNoteInput) -> VaultResult<SecureNote> {
+    let title = record_title(
+        &input.title,
+        "Give this note a title so you can find it again.",
+        "That note title is too long.",
+    )?;
+    check_note_length(&input.content, 20_000)?;
+    check_tag_lengths(&input.tags)?;
+    let now = unix_timestamp();
+    Ok(SecureNote {
+        id: input
+            .id
+            .and_then(crate::vault::util::non_empty)
+            .unwrap_or_else(random_id),
+        title: title.to_string(),
+        content: input.content.trim().to_string(),
+        locked: input.locked,
+        tags: normalised_tags(input.tags),
+        legacy_fields: Vec::new(),
+        folder_id: None,
+        favourite: false,
+        last_used_at: None,
+        created_at: now,
+        updated_at: now,
+        revision: 1,
+    })
+}
+
 pub fn save_record_in_state<I, T>(
     input: I,
     state: &VaultState,
@@ -273,6 +304,17 @@ fn attachment_from_input(
     content_type: &str,
     data: &str,
 ) -> VaultResult<Attachment> {
+    let bytes = URL_SAFE_NO_PAD
+        .decode(data.as_bytes())
+        .map_err(|_| "That file could not be read.".to_string())?;
+    attachment_from_bytes(filename, content_type, bytes)
+}
+
+fn attachment_from_bytes(
+    filename: &str,
+    content_type: &str,
+    bytes: Vec<u8>,
+) -> VaultResult<Attachment> {
     let filename = filename.trim();
     if filename.is_empty() {
         return Err("Name this attachment before adding it.".into());
@@ -284,9 +326,6 @@ fn attachment_from_input(
     if content_type.chars().count() > 128 {
         return Err("That attachment's type is too long.".into());
     }
-    let bytes = URL_SAFE_NO_PAD
-        .decode(data.as_bytes())
-        .map_err(|_| "That file could not be read.".to_string())?;
     if bytes.is_empty() {
         return Err("Choose a file to attach.".into());
     }
@@ -313,7 +352,27 @@ pub fn add_document_attachment_in_state(
     data: &str,
 ) -> VaultResult<SavedRecord> {
     let attachment = attachment_from_input(filename, content_type, data)?;
+    insert_attachment(state, document_id, attachment)
+}
 
+pub fn attach_document_bytes_in_state(
+    state: &VaultState,
+    document_id: &str,
+    filename: &str,
+    bytes: &[u8],
+) -> VaultResult<SavedRecord> {
+    if bytes.is_empty() || bytes.len() > MAX_ATTACHMENT_BYTES {
+        return Err("Choose a nonempty file within the attachment size limit.".into());
+    }
+    let attachment = attachment_from_bytes(filename, "application/octet-stream", bytes.to_vec())?;
+    insert_attachment(state, document_id, attachment)
+}
+
+fn insert_attachment(
+    state: &VaultState,
+    document_id: &str,
+    attachment: Attachment,
+) -> VaultResult<SavedRecord> {
     let mut session = state
         .session
         .lock()

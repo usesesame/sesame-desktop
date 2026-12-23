@@ -1,0 +1,142 @@
+.opening-frame {
+  position: fixed;
+  inset: 36px 0 0;
+  display: flex;
+  overflow: auto;
+  padding: var(--space-5);
+  --text-heading: var(--vault-ink);
+  --text-muted: var(--vault-muted);
+  --text: var(--vault-ink);
+  --text-2: var(--vault-muted);
+  --field-bg: var(--vault-control);
+  --field-bg-focus: var(--vault-control);
+  color: var(--vault-ink);
+  background: var(--vault-backdrop);
+}
+.opening-panel {
+  display: grid;
+  grid-template-columns: minmax(0, .9fr) minmax(0, 1fr);
+  gap: var(--space-7);
+  align-items: center;
+  width: min(100%, 56rem);
+  min-height: min(28rem, calc(100dvh - 36px - 2 * var(--space-5)));
+  flex: none;
+  margin: auto;
+  padding: var(--space-7);
+  background: var(--vault-panel);
+  border-radius: var(--radius-2xl);
+  box-shadow: var(--shadow-btn);
+}
+.illustration { width: 100%; max-width: 23rem; justify-self: center; }
+.opening-panel .tiny-note { margin-bottom: 1em; }
+.opening-panel #cancel-unlock {
+  width: 100%;
+  min-height: var(--control-h-lg);
+  margin-top: var(--space-5);
+}
+.opening-panel .primary-button.full {
+  color: var(--gold-mark-text);
+  background: var(--gold);
+  font-size: var(--type-3);
+  box-shadow: none;
+}
+.opening-panel .primary-button.full:not(:disabled):hover { filter: brightness(.96); }
+@media (max-width: 48rem) {
+  .opening-frame { padding: var(--space-3); }
+  .opening-panel {
+    max-width: 29rem;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-5);
+    padding: var(--space-5);
+  }
+  .illustration { width: min(100%, 13rem, 24vh); flex: none; }
+  .unlock-card { width: 100%; }
+}
+@media (max-width: 48rem) and (max-height: 42rem) {
+  .illustration { display: none; }
+  .opening-panel { padding: var(--space-4); }
+}
+
+.opening-scene { position: relative; aspect-ratio: 360 / 276; }
+.opening-scene div, .opening-scene svg {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.opening-scene :is(.keyhole, .river, .trace-down, .trace-up) { overflow: hidden; }
+.opening-scene :is(.river, .trace-up), .opening-scene :is(.river, .trace-up) svg { top: auto; }
+.opening-scene :is(.river, .trace-down, .trace-up) svg { height: auto; aspect-ratio: 360 / 276; }
+.opening-scene {
+  --ridge: #b6b989;
+  --rock: #8c9f79;
+  --snow: #fff0bc;
+  --meadow: #a4b86e;
+}
+:root[data-theme="dark"] .opening-scene {
+  --ridge: #718877;
+  --rock: #526e64;
+  --snow: #b4cab0;
+  --meadow: #81975c;
+}
+.opening-scene .night, .opening-scene .rim, :root[data-theme="dark"] .opening-scene .day { display: none; }
+:root[data-theme="dark"] .opening-scene .night { display: block; }
+@media (prefers-reduced-motion: no-preference) {
+  .arriving .keyhole {
+    transform-origin: 50% 49.64%;
+    animation: open-keyhole var(--t-slow) var(--ease-out) backwards;
+  }
+  .arriving .rim {
+    display: block;
+    animation: trace var(--t-slow) var(--ease-inout) both;
+  }
+  .arriving .trace-down { animation: trace-down var(--t-slow) linear both; }
+  .arriving .trace-up { animation: trace-up var(--t-slow) linear both; }
+  .arriving .orb { animation: sunrise var(--t-slow) var(--ease-out) backwards; }
+  .arriving .clouds { animation: drift var(--t-slow) var(--ease-out) backwards; }
+  .arriving .peaks { animation: rise var(--t-mid) var(--ease-out) backwards; }
+  .arriving .hills, .arriving .valley, .arriving .trees { animation: rise var(--t-slow) var(--ease-out) backwards; }
+  .arriving .river { animation: follow-river var(--t-slow) var(--ease-inout) backwards; }
+  .arriving .sparkles, .arriving .stars, .arriving .birds {
+    animation: appear var(--t-mid) var(--ease-out) var(--t-mid) backwards;
+  }
+  .arriving .birds { animation-name: glide; animation-duration: calc(2 * var(--t-mid)); }
+}
+@keyframes open-keyhole { from { opacity: .55; transform: scale(.9); } }
+@keyframes trace {
+  65% { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes trace-down {
+  from { height: 0%; }
+  50%, to { height: 100%; }
+}
+@keyframes trace-up {
+  from, 50% { height: 0%; }
+  to { height: 100%; }
+}
+@keyframes sunrise { from { transform: translateY(21%); } }
+@keyframes drift { from { transform: translateX(-4.44%); } }
+@keyframes rise { from { transform: translateY(3.62%); } }
+@keyframes follow-river {
+  from { height: 0%; }
+  to { height: 100%; }
+}
+@keyframes appear { from { opacity: 0; } }
+@keyframes glide { from { opacity: 0; transform: translate(-10px, 5px); } }
+
+.setup-kit {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  margin: var(--space-5) 0;
+  font-family: var(--font-mono, monospace);
+  font-size: var(--type-3);
+  color: var(--text);
+}
+.setup-kit code { display: flex; }
+.unlock-card #setup-resume-recovery { margin-top: var(--space-3); width: 100%; }

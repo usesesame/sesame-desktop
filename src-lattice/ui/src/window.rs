@@ -1,0 +1,630 @@
+use latticeui::platform::{self, App, ClipboardRequest, Event, Reply};
+use latticeui::raster::{Canvas, PixelRect};
+use latticeui::text::SystemText;
+use latticeui::ui::Runtime;
+
+use crate::Desktop;
+use latticeui::{layout::TextMeasure, style::cascade::Stylist};
+
+pub struct Application {
+    model: Desktop,
+    monitor: Option<platform::session::Monitor>,
+}
+
+impl Application {
+    pub fn new(model: Desktop) -> Self {
+        Self {
+            model,
+            monitor: None,
+        }
+    }
+
+    pub fn locked_records(
+        dark: bool,
+        vault: impl crate::backend::RecordVault,
+        monitor: platform::session::Monitor,
+    ) -> Self {
+        Self::new(Desktop::locked_records(dark, vault)).watch_session(monitor)
+    }
+
+    pub fn with_sign_in(
+        dark: bool,
+        vault: impl crate::backend::RecordVault,
+        sign_in: impl crate::backend::SignIn,
+        notes: Option<Box<dyn crate::backend::SecureNotes>>,
+        create: bool,
+        monitor: platform::session::Monitor,
+    ) -> Self {
+        let mut model = Desktop::locked_with_access(dark, vault, Some(Box::new(sign_in)), notes);
+        if create {
+            model.workflows.setup.stage = crate::workflows::SetupStage::CreatePassword;
+        }
+        Self::new(model).watch_session(monitor)
+    }
+
+    pub fn watch_session(mut self, monitor: platform::session::Monitor) -> Self {
+        self.monitor = Some(monitor);
+        self
+    }
+
+    pub fn with_shell_host(mut self, host: impl crate::shell_bridge::ShellHost) -> Self {
+        self.model = self.model.with_shell_host(host);
+        self
+    }
+
+    pub fn into_runtime<M: TextMeasure>(self, stylist: Stylist, text: M) -> Runtime<Desktop, M> {
+        let mut runtime = Runtime::new(self.model, stylist, text);
+        if let Some(monitor) = self.monitor {
+            runtime.program.store.bind_session(&monitor);
+            runtime.watch_session(monitor, || crate::Msg::Lock);
+        }
+        crate::start(&mut runtime);
+        runtime
+    }
+
+    pub fn window(mut self, stylist: Stylist, text: SystemText) -> Window {
+        self.model.wide = stylist.env.width > 960.;
+        self.model.compact_settings = stylist.env.width <= 860.;
+        let reduce_motion = stylist.env.reduced_motion;
+        Window {
+            runtime: self.into_runtime(stylist, text),
+            reduce_motion,
+            broker: None,
+            frame_log: false,
+            follow_system: false,
+        }
+    }
+}
+
+pub struct Window {
+    pub runtime: Runtime<Desktop, SystemText>,
+    pub follow_system: bool,
+    pub frame_log: bool,
+    pub broker: Option<std::sync::Arc<dyn crate::approval::Bridge>>,
+    reduce_motion: bool,
+}
+
+impl Window {
+    pub fn bind_broker(&mut self, broker: std::sync::Arc<dyn crate::approval::Bridge>) {
+        self.runtime.program.quick_host = Some(std::sync::Arc::downgrade(&broker));
+        self.broker = Some(broker);
+        self.bind_senders();
+    }
+    fn bind_senders(&mut self) {
+        let sender = self.runtime.sender();
+        if let Some(host) = self.runtime.program.shell_host.as_mut() {
+            host.bind(sender.clone());
+        }
+        if let Some(broker) = &self.broker {
+            broker.bind(sender);
+            broker.bind_reset(self.runtime.reset_sender());
+        }
+    }
+}
+
+impl App for Window {
+    fn windows_icon_resource(&self) -> Option<u16> {
+        Some(1)
+    }
+
+    fn windows_title_bar(&self) -> Option<platform::TitleBar> {
+        Some(crate::shell::TITLE_BAR)
+    }
+
+    fn title_bar_changed(&mut self, state: platform::TitleBarState) {
+        if self.runtime.program.title_bar != state {
+            let _ = self.runtime.sender().send(crate::Msg::TitleBar(state));
+        }
+    }
+
+    fn take_window_command(&mut self) -> Option<platform::WindowCommand> {
+        self.runtime.program.window_command.take()
+    }
+
+    fn system_theme_changed(&mut self, dark: bool) -> Reply {
+        let model = &mut self.runtime.program;
+        model.system_dark = dark;
+        model.follow_system = self.follow_system;
+        if !self.follow_system {
+            return Reply::default();
+        }
+        if self.runtime.sender().send(crate::Msg::Theme(dark)).is_err() {
+            return Reply::default();
+        }
+        let mut reply = self.runtime.pump(std::time::Instant::now());
+        crate::apply_theme(&mut self.runtime);
+        reply.redraw = true;
+        reply
+    }
+
+    fn event(&mut self, event: &Event) -> Reply {
+        if let Some(broker) = &self.broker
+            && let Event::Focus(active) = event
+        {
+            broker.focus(*active);
+            let _ = self
+                .runtime
+                .sender()
+                .send(crate::Msg::Live(crate::approval::Event::Focus(*active)));
+        }
+        if let Event::Shell(shell_event) = event {
+            let now = std::time::Instant::now();
+            match shell_event {
+                platform::shell::ShellEvent::TrayLock => {
+                    let _ = self.runtime.sender().send(crate::Msg::Lock);
+                    let mut reply = self.runtime.pump(now);
+                    if reply.session_reset {
+                        self.bind_senders();
+                    }
+                    reply.redraw = true;
+                    return reply;
+                }
+                platform::shell::ShellEvent::TrayQuit => {
+                    let _ = self.runtime.sender().send(crate::Msg::Lock);
+                    let mut reply = self.runtime.pump(now);
+                    reply.close = true;
+                    reply.redraw = true;
+                    return reply;
+                }
+                platform::shell::ShellEvent::QuickAccess => {
+                    let mut reply = crate::dispatch(&mut self.runtime, event);
+                    if !reply.session_reset && self.runtime.program.page.is_some() {
+                        let _ = self.runtime.sender().send(crate::Msg::OpenQuick);
+                        let follow = self.runtime.pump(now);
+                        reply.redraw |= follow.redraw;
+                        reply.close |= follow.close;
+                        reply.session_reset |= follow.session_reset;
+                    }
+                    reply.redraw = true;
+                    return reply;
+                }
+                platform::shell::ShellEvent::Activate => {
+                    let mut reply = self.runtime.pump(now);
+                    if reply.session_reset {
+                        self.bind_senders();
+                    }
+                    reply.redraw = true;
+                    return reply;
+                }
+            }
+        }
+        if self.reduce_motion
+            && let Event::Settings(settings) = event
+        {
+            return crate::dispatch(
+                &mut self.runtime,
+                &Event::Settings(platform::Settings {
+                    reduced_motion: true,
+                    ..*settings
+                }),
+            );
+        }
+        let reply = crate::dispatch(&mut self.runtime, event);
+        if reply.session_reset {
+            self.bind_senders();
+        }
+        self.follow_system = self.runtime.program.follow_system;
+        reply
+    }
+
+    fn cut_selection(
+        &mut self,
+        key: &platform::KeyEvent,
+        write: &mut dyn FnMut(&latticeui::secret::Secret) -> bool,
+    ) -> Reply {
+        self.runtime.cut_selection(key, write)
+    }
+
+    fn clipboard_written(&mut self, success: bool) {
+        if self.runtime.program.approval.clipboard_result(success) {
+            return;
+        }
+        if let Some(result) = self.runtime.program.copy.result(success) {
+            let _ = self.runtime.sender().send(result);
+        }
+    }
+
+    fn clipboard(&mut self) -> Vec<ClipboardRequest> {
+        let mut requests = self.runtime.clipboard();
+        let panel = &mut self.runtime.program.approval;
+        if let Some(job) = panel.clipboard.as_ref() {
+            let [
+                ClipboardRequest::Copy {
+                    text,
+                    sensitive: true,
+                    clear_after: Some(time),
+                },
+            ] = requests.as_mut_slice()
+            else {
+                panel.clipboard_result(false);
+                return vec![];
+            };
+            if !job.active.load(std::sync::atomic::Ordering::Acquire)
+                || *time != job.lifetime
+                || text.expose() != job.value.expose()
+            {
+                panel.clipboard_result(false);
+                return vec![];
+            }
+            if let Some(expires) = job.expires {
+                *time = (*time).min(expires.saturating_duration_since(std::time::Instant::now()));
+                if *time < std::time::Duration::from_millis(250) {
+                    panel.clipboard_result(false);
+                    return vec![];
+                }
+            }
+        }
+        requests
+    }
+
+    fn accessibility(&mut self, title: &str, full: bool) -> latticeui::accesskit::TreeUpdate {
+        self.runtime.accessibility(title, full)
+    }
+
+    fn text_input(&mut self) -> Option<platform::ime::TextInput> {
+        self.runtime.text_input()
+    }
+
+    fn session_monitor(&self) -> Option<&platform::session::Monitor> {
+        self.runtime.session_monitor()
+    }
+
+    fn connect(&mut self, waker: platform::Waker) {
+        self.runtime.connect(waker);
+        self.system_theme_changed(self.runtime.program.system_dark);
+    }
+
+    fn shutdown(&mut self) {
+        self.runtime.shutdown()
+    }
+
+    fn frame_deadline(&mut self) -> Option<std::time::Instant> {
+        self.runtime.frame_deadline()
+    }
+    fn task_deadline(&self) -> Option<std::time::Instant> {
+        self.runtime.task_deadline()
+    }
+
+    fn tick(&mut self, now: std::time::Instant) -> Reply {
+        let mut reply = self.runtime.tick(now);
+        if reply.session_reset {
+            self.bind_senders();
+        }
+        if self.runtime.view().stylist.env.dark != self.runtime.program.dark {
+            crate::apply_theme(&mut self.runtime);
+            reply.redraw = true;
+        }
+        reply
+    }
+
+    fn wake(&mut self) -> Option<std::time::Instant> {
+        self.runtime.wake()
+    }
+
+    fn presented(&mut self, backend: platform::FrameBackend) {
+        if self.frame_log {
+            eprintln!("frame presented {backend:?}");
+        }
+    }
+
+    fn draw(&mut self, canvas: &mut Canvas) -> Vec<PixelRect> {
+        let started = std::time::Instant::now();
+        crate::selection::place_markers(&mut self.runtime);
+        let areas = self.runtime.draw(canvas);
+        let spent = started.elapsed().as_secs_f64() * 1000.0;
+        if self.frame_log {
+            let pixels: usize = areas.iter().map(|a| a.width * a.height).sum();
+            let wall = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0.0, |d| d.as_secs_f64());
+            let view = self.runtime.view();
+            eprintln!(
+                "frame clock {:.4} wall {wall:.4} draw_ms {spent:.3} areas {} pixels {pixels} caret {:.3}",
+                view.clock(),
+                areas.len(),
+                view.caret_alpha()
+            );
+        }
+        areas
+    }
+
+    fn prepare(
+        &mut self,
+        surface: latticeui::raster::SurfaceInfo,
+    ) -> Option<latticeui::view::PreparedFrame<'_>> {
+        crate::selection::place_markers(&mut self.runtime);
+        self.runtime.prepare(surface)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use latticeui::css::sheet::Stylesheet;
+    use latticeui::layout::FixedAdvance;
+
+    fn preview(model: Desktop) -> Runtime<Desktop, FixedAdvance> {
+        let style = crate::stylist(Stylesheet::parse(""), 390., 800., false);
+        Application::new(model).into_runtime(style, FixedAdvance)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn control(runtime: &Runtime<Desktop, FixedAdvance>, name: &str) -> usize {
+        let doc = &runtime.view().doc;
+        doc.descendants(doc.root())
+            .into_iter()
+            .find(|&node| {
+                doc.element(node).is_some_and(|el| {
+                    el.has_class("window-control") && el.get_attr("aria-label") == Some(name)
+                })
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn only_windows_provides_its_own_controls_on_native_desktops() {
+        let runtime = preview(Desktop::new(false));
+        let doc = &runtime.view().doc;
+        let count = doc
+            .descendants(doc.root())
+            .into_iter()
+            .filter(|&n| {
+                doc.element(n)
+                    .is_some_and(|e| e.has_class("window-control"))
+            })
+            .count();
+        assert_eq!(count, if cfg!(target_os = "macos") { 0 } else { 3 });
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn native_title_bar_tracks_restore_and_ignores_queued_window_actions() {
+        use crate::Msg;
+        use platform::{TitleBarState, WindowCommand};
+        let mut runtime = preview(Desktop::new(false));
+        control(&runtime, "Maximize");
+        let sender = runtime.sender();
+        sender
+            .send(Msg::TitleBar(TitleBarState {
+                maximized: true,
+                hovered: Some(WindowCommand::ToggleMaximize),
+            }))
+            .unwrap();
+        sender.send(Msg::Window(WindowCommand::Close)).unwrap();
+        let reply = runtime.tick(std::time::Instant::now());
+        assert!(!reply.close);
+        assert!(runtime.program.window_command.is_none());
+        let restore = control(&runtime, "Restore");
+        assert!(
+            runtime
+                .view()
+                .doc
+                .element(restore)
+                .unwrap()
+                .has_class("native-hover")
+        );
+        sender
+            .send(Msg::TitleBar(TitleBarState::default()))
+            .unwrap();
+        runtime.tick(std::time::Instant::now());
+        let maximize = control(&runtime, "Maximize");
+        assert!(
+            !runtime
+                .view()
+                .doc
+                .element(maximize)
+                .unwrap()
+                .has_class("native-hover")
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn window_buttons_work_while_locked_and_respect_modals() {
+        use latticeui::view::Action;
+        use platform::WindowCommand::*;
+        let mut runtime = preview(Desktop::new(false));
+        assert!(runtime.program.page.is_none());
+        for (label, action) in [
+            ("Minimize", Minimize),
+            ("Maximize", ToggleMaximize),
+            ("Close Sesame", Close),
+        ] {
+            let node = control(&runtime, label);
+            runtime.apply(vec![Action::Click(node)]);
+            assert_eq!(runtime.program.window_command.take(), Some(action));
+        }
+        let mut desktop = Desktop::overview(false, true, 100);
+        desktop.begin_edit(None);
+        let mut runtime = preview(desktop);
+        let node = control(&runtime, "Close Sesame");
+        runtime.apply(vec![Action::Click(node)]);
+        assert!(runtime.program.window_command.is_none());
+        assert!(!runtime.event(&Event::CloseRequested).close);
+    }
+
+    #[test]
+    fn native_theme_updates_the_editor_and_respects_a_pinned_theme() {
+        let mut desktop = Desktop::overview(false, true, 100);
+        desktop.begin_edit(None);
+        let style = crate::stylist(Stylesheet::parse(""), 1100., 800., false);
+        let mut window = Application::new(desktop).window(style, SystemText::new());
+        window.follow_system = true;
+        assert!(window.system_theme_changed(true).redraw);
+        assert!(window.runtime.program.dark && window.runtime.program.editing());
+        assert!(window.runtime.view().stylist.env.dark);
+        window.follow_system = false;
+        assert!(!window.system_theme_changed(false).redraw);
+        assert!(window.runtime.program.dark);
+    }
+
+    #[test]
+    fn lock_and_retirement_wipe_entered_passwords_and_reset_findings() {
+        use crate::backend::{Fields, Row};
+        use latticeui::secret::Secret;
+        use latticeui::ui::Program;
+
+        let mut desktop = Desktop::overview(false, true, 10);
+        desktop
+            .passwords
+            .insert(0, Secret::from("fictional-edited-secret"));
+        assert!(!desktop.passwords.is_empty());
+
+        let style = crate::stylist(Stylesheet::parse(""), 1100., 800., false);
+        let mut rt = Application::new(desktop).into_runtime(style, FixedAdvance);
+        rt.sender().send(crate::Msg::Lock).unwrap();
+        rt.tick(std::time::Instant::now());
+        assert!(rt.program.passwords.is_empty());
+
+        rt.program
+            .passwords
+            .insert(0, Secret::from("fictional-retired-secret"));
+        rt.program.findings_count = 999;
+        let _ = rt.program.checkup();
+        rt.program.document_retired();
+        assert!(rt.program.passwords.is_empty());
+
+        struct MemoryVault;
+        impl crate::backend::Vault for MemoryVault {
+            fn save(
+                &mut self,
+                _: crate::backend::Draft,
+                _: Option<Secret>,
+                _: &dyn Fn() -> bool,
+            ) -> Result<Row, crate::backend::Failure> {
+                Err(crate::backend::Failure::Conflict)
+            }
+            fn reopen(&mut self) -> Result<Vec<Row>, crate::backend::Failure> {
+                Ok(vec![Row {
+                    has_password: false,
+                    favourite: false,
+                    revision: 1,
+                    fields: Fields {
+                        name: "Weak entry".into(),
+                        ..Default::default()
+                    },
+                }])
+            }
+            fn search(&mut self, _: &str) -> Result<Vec<usize>, crate::backend::Failure> {
+                Ok(Vec::new())
+            }
+            fn lock(&mut self) {}
+        }
+
+        let mut vaulted = Desktop::with_vault(false, Vec::new(), MemoryVault);
+        vaulted.findings_count = 5;
+        let _ = vaulted.checkup();
+        vaulted.document_retired();
+        assert_eq!(vaulted.findings_count, 0);
+    }
+
+    #[test]
+    fn window_tick_applies_queued_theme_updates_beyond_batch_size() {
+        let desktop = Desktop::overview(false, true, 10);
+        let style = crate::stylist(Stylesheet::parse(""), 1100., 800., false);
+        let mut window = Application::new(desktop).window(style, SystemText::new());
+        let sender = window.runtime.sender();
+        for _ in 0..40 {
+            sender
+                .send(crate::Msg::TitleBar(platform::TitleBarState::default()))
+                .unwrap();
+        }
+        sender.send(crate::Msg::Theme(true)).unwrap();
+        let now = std::time::Instant::now();
+        let _ = window.tick(now);
+        let reply = window.tick(now);
+        assert!(reply.redraw);
+        assert!(window.runtime.program.dark);
+        assert!(window.runtime.view().stylist.env.dark);
+        let root = window.runtime.view().doc.root();
+        assert_eq!(
+            window
+                .runtime
+                .view()
+                .doc
+                .element(root)
+                .and_then(|e| e.get_attr("data-theme")),
+            Some("dark")
+        );
+    }
+
+    #[test]
+    fn snapshot_refresh_recomputes_findings_count() {
+        use crate::backend::{Fields, Record, Snapshot};
+        use latticeui::secret::Secret;
+
+        struct StaticVault;
+        impl crate::backend::RecordVault for StaticVault {
+            fn unlock(
+                &mut self,
+                _: Secret,
+                _: &dyn Fn() -> bool,
+            ) -> Result<Snapshot, crate::backend::Failure> {
+                Err(crate::backend::Failure::Denied)
+            }
+            fn refresh(&mut self) -> Result<Snapshot, crate::backend::Failure> {
+                use crate::backend::Row;
+                Ok(Snapshot {
+                    folders: Vec::new(),
+                    records: vec![
+                        Record {
+                            id: "r1".into(),
+                            row: Row {
+                                revision: 1,
+                                has_password: false,
+                                favourite: false,
+                                fields: Fields {
+                                    name: "Alpha".into(),
+                                    ..Default::default()
+                                },
+                            },
+                        },
+                        Record {
+                            id: "r2".into(),
+                            row: Row {
+                                revision: 1,
+                                has_password: true,
+                                favourite: false,
+                                fields: Fields {
+                                    name: "Beta".into(),
+                                    ..Default::default()
+                                },
+                            },
+                        },
+                    ],
+                })
+            }
+            fn save(
+                &mut self,
+                _: crate::backend::Draft<String, String>,
+                _: Option<Secret>,
+                _: &dyn Fn() -> bool,
+            ) -> Result<Record, crate::backend::Failure> {
+                Err(crate::backend::Failure::Conflict)
+            }
+            fn search(&mut self, _: &str) -> Result<Vec<String>, crate::backend::Failure> {
+                Ok(Vec::new())
+            }
+            fn lock(&mut self) {}
+        }
+
+        let initial = Snapshot {
+            folders: Vec::new(),
+            records: Vec::new(),
+        };
+        let model = Desktop::with_records(false, initial, StaticVault).unwrap();
+        let style = crate::stylist(Stylesheet::parse(""), 1100., 800., false);
+        let mut rt = Application::new(model).into_runtime(style, FixedAdvance);
+        rt.program.findings_count = 7;
+        rt.sender().send(crate::Msg::Refresh).unwrap();
+        for _ in 0..50 {
+            rt.tick(std::time::Instant::now());
+            if rt.program.entry_count() == 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(rt.program.entry_count(), 2);
+        assert_eq!(rt.program.findings_count, 0);
+    }
+}

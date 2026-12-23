@@ -18,6 +18,11 @@ use crate::vault::{
 };
 
 mod report;
+use report::{
+    allowed_browser_host_code, allowed_code, allowed_operation, allowed_terminal_code,
+    ensure_not_link, severity,
+};
+include!("../sesame-app/src/diagnostics/log.rs");
 #[cfg(test)]
 pub(crate) mod report_tests;
 
@@ -26,11 +31,6 @@ pub use report::{
 };
 
 const MAX_EXPORT_EVENTS: usize = report::MAX_REPORT_EVENTS;
-
-const DIAGNOSTIC_FILE: &str = "sesame-diagnostics.jsonl";
-const MAX_DIAGNOSTIC_BYTES: u64 = 1024 * 1024;
-// Routine events expire; error events stay until exported or cleared.
-const DIAGNOSTIC_RETENTION_SECS: u64 = 24 * 60 * 60;
 
 type DiagnosticResult<T> = Result<T, String>;
 
@@ -83,176 +83,6 @@ pub struct RecentEvent {
     level: String,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct DiagnosticEvent<'a> {
-    timestamp: u64,
-    version: &'a str,
-    platform: &'a str,
-    session: &'a str,
-    operation: &'a str,
-    code: &'a str,
-    level: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    crash_site: Option<u64>,
-}
-
-/// Parsed loosely so current and older log lines classify the same way.
-#[derive(Deserialize)]
-struct StoredEvent {
-    #[serde(default)]
-    timestamp: u64,
-    #[serde(default)]
-    operation: String,
-    #[serde(default)]
-    code: String,
-    #[serde(default)]
-    level: Option<String>,
-}
-
-impl StoredEvent {
-    fn is_error(&self) -> bool {
-        self.level
-            .as_deref()
-            .map(|level| level == "error")
-            .unwrap_or_else(|| severity(&self.code) == "error")
-    }
-}
-
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-
-/// Per-process correlation tag, never an identifier of machine, user, or vault.
-fn session_id() -> &'static str {
-    static SESSION_ID: OnceLock<String> = OnceLock::new();
-    SESSION_ID.get_or_init(new_session_id)
-}
-
-fn new_session_id() -> String {
-    loop {
-        let candidate = crate::vault::util::random_id();
-        if report::server_accepts_session(&candidate) {
-            return candidate;
-        }
-    }
-}
-
-fn severity(code: &str) -> &'static str {
-    match code {
-        "panic"
-        | "unhandled_exception"
-        | "unhandled_rejection"
-        | "handled_error"
-        | "failed"
-        | "invalid_file"
-        | "io_error"
-        | "registration_host_missing"
-        | "registration_manifest_failed"
-        | "registration_registry_failed"
-        | "registration_status_failed"
-        | "registration_cleanup_failed"
-        | "platform_capabilities_failed"
-        | "host_protocol_error"
-        | "host_io_error"
-        | "host_origin_rejected"
-        | "pipe_server_failed"
-        | "pipe_handler_panicked"
-        | "fill_listener_failed"
-        | "change_listener_failed"
-        | "create_listener_failed"
-        | "pending_listener_failed"
-        | "save_listener_failed"
-        | "identity_fill_listener_failed"
-        | "vault_lock_listener_failed"
-        | "idle_warning_listener_failed"
-        | "quick_access_listener_failed"
-        | "release_record_listener_failed"
-        | "breach_scan_listener_failed"
-        | "card_fill_listener_failed"
-        | "totp_fill_listener_failed"
-        | "terminal_listener_failed"
-        | "web_process_terminated" => "error",
-        "key_page_fallback" => "warn",
-        "fill_locked"
-        | "fill_no_match"
-        | "fill_denied"
-        | "fill_timeout"
-        | "fill_connection_closed"
-        | "fill_vault_changed"
-        | "save_locked"
-        | "save_update_no_match"
-        | "save_never_site"
-        | "save_denied"
-        | "save_timeout"
-        | "save_connection_closed"
-        | "save_vault_changed"
-        | "identity_locked"
-        | "identity_no_match"
-        | "identity_denied"
-        | "identity_timeout"
-        | "identity_connection_closed"
-        | "identity_vault_changed"
-        | "registration_unsupported"
-        | "host_no_request"
-        | "picker_cancelled"
-        | "modal_refused"
-        | "card_locked"
-        | "card_no_match"
-        | "card_denied"
-        | "card_timeout"
-        | "card_connection_closed"
-        | "card_vault_changed"
-        | "totp_locked"
-        | "totp_no_match"
-        | "totp_denied"
-        | "totp_timeout"
-        | "totp_connection_closed"
-        | "totp_vault_changed"
-        | "change_denied"
-        | "change_locked"
-        | "change_no_match"
-        | "change_never_site"
-        | "change_timeout"
-        | "change_connection_closed"
-        | "change_vault_changed"
-        | "create_denied"
-        | "create_locked"
-        | "create_never_site"
-        | "create_timeout"
-        | "create_connection_closed"
-        | "create_vault_changed"
-        | "pipe_served_elsewhere" => "warn",
-        "started"
-        | "registration_ok"
-        | "host_started"
-        | "host_response_sent"
-        | "pipe_server_started"
-        | "fill_requested"
-        | "fill_approved"
-        | "save_requested"
-        | "save_approved"
-        | "identity_requested"
-        | "identity_approved"
-        | "picker_opened"
-        | "selection_verified"
-        | "unregister_ok"
-        | "card_requested"
-        | "card_approved"
-        | "totp_requested"
-        | "totp_approved"
-        | "change_requested"
-        | "change_approved"
-        | "create_requested"
-        | "create_approved" => "info",
-        // Unknown or retired codes are routine, never misclassified failures.
-        _ => "info",
-    }
-}
-
 pub fn install_panic_hook(app: AppHandle) {
     let Ok(path) = diagnostic_path(&app) else {
         return;
@@ -261,19 +91,6 @@ pub fn install_panic_hook(app: AppHandle) {
     // Each launch prunes routine events; failures are retained for support.
     let _ = prune_stale_at(&path, unix_now());
     let _ = append_event(&path, "app", "started");
-}
-
-fn install_panic_hook_at(panic_path: PathBuf) {
-    std::panic::set_hook(Box::new(move |info| {
-        let crash_site = info.location().map(|location| {
-            let mut hasher = DefaultHasher::new();
-            location.file().hash(&mut hasher);
-            location.line().hash(&mut hasher);
-            location.column().hash(&mut hasher);
-            hasher.finish()
-        });
-        let _ = append_event_with_site(&panic_path, "runtime", "panic", crash_site);
-    }));
 }
 
 pub fn record_browser_host_registration(app: &AppHandle, code: &'static str) {
@@ -397,6 +214,14 @@ pub fn status(app: &AppHandle) -> DiagnosticResult<DiagnosticStatus> {
     })
 }
 
+#[derive(Deserialize)]
+struct OperationEvent {
+    #[serde(default)]
+    operation: String,
+    #[serde(flatten)]
+    event: StoredEvent,
+}
+
 fn summarise(
     content: &str,
 ) -> (
@@ -416,7 +241,11 @@ fn summarise(
         if trimmed.is_empty() {
             continue;
         }
-        let Ok(event) = serde_json::from_str::<StoredEvent>(trimmed) else {
+        let Ok(OperationEvent {
+            event,
+            operation: recorded,
+        }) = serde_json::from_str::<OperationEvent>(trimmed)
+        else {
             continue;
         };
         event_count += 1;
@@ -428,10 +257,10 @@ fn summarise(
         if is_error {
             error_count += 1;
         }
-        let operation = if event.operation.is_empty() {
+        let operation = if recorded.is_empty() {
             "unknown"
         } else {
-            event.operation.as_str()
+            recorded.as_str()
         };
         let operation_entry = by_operation.entry(operation.to_string()).or_insert((0, 0));
         operation_entry.0 += 1;
@@ -444,7 +273,7 @@ fn summarise(
         code_entry.0 += 1;
         all.push(RecentEvent {
             timestamp: event.timestamp,
-            operation: event.operation,
+            operation: recorded,
             code: event.code,
             level,
         });
@@ -470,41 +299,6 @@ fn summarise(
     all.reverse();
     all.truncate(10);
     (event_count, error_count, operations, codes, all)
-}
-
-fn prune_stale_at(path: &Path, now: u64) -> DiagnosticResult<()> {
-    ensure_not_link(path)?;
-    let content = match fs::read_to_string(path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(_) => return Err("Sesame could not read its local diagnostic log.".into()),
-    };
-    let cutoff = now.saturating_sub(DIAGNOSTIC_RETENTION_SECS);
-    let mut kept = String::new();
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let keep = match serde_json::from_str::<StoredEvent>(trimmed) {
-            Ok(event) => event.is_error() || event.timestamp >= cutoff,
-            // Keep anything that cannot be parsed rather than lose a record.
-            Err(_) => true,
-        };
-        if keep {
-            kept.push_str(line);
-            kept.push('\n');
-        }
-    }
-    if kept.is_empty() {
-        return match fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(_) => Err("Sesame could not clear the local diagnostic log.".into()),
-        };
-    }
-    rewrite_log(path, &kept)
-        .map_err(|_| "Sesame could not tidy its local diagnostic log.".to_string())
 }
 
 pub fn export(
@@ -538,255 +332,6 @@ fn diagnostic_path(app: &AppHandle) -> DiagnosticResult<PathBuf> {
         .map_err(|_| "Sesame could not open its local diagnostic folder.".to_string())?;
     prepare_directory(&directory)?;
     Ok(directory.join(DIAGNOSTIC_FILE))
-}
-
-fn prepare_directory(directory: &Path) -> DiagnosticResult<()> {
-    create_private_dir(directory)
-        .map_err(|_| "Sesame could not create its local diagnostic folder.".to_string())
-}
-
-fn ensure_not_link(path: &Path) -> DiagnosticResult<()> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => Err(
-            "Sesame found a link where its local diagnostic log belongs and did not use it.".into(),
-        ),
-        _ => Ok(()),
-    }
-}
-
-fn rewrite_log(path: &Path, content: &str) -> DiagnosticResult<()> {
-    let directory = path
-        .parent()
-        .ok_or_else(|| "Sesame could not find its local diagnostic folder.".to_string())?;
-    let temporary = directory.join(format!(".{DIAGNOSTIC_FILE}.{}.tmp", random_id()));
-    let written = open_private_file(&temporary).and_then(|mut file| {
-        file.write_all(content.as_bytes())
-            .and_then(|_| file.sync_all())
-            .map_err(|_| "Sesame could not write its local diagnostic log.".to_string())
-    });
-    let replaced = written.and_then(|_| replace_file(&temporary, path));
-    if replaced.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    replaced
-}
-
-fn append_event(path: &Path, operation: &str, code: &str) -> DiagnosticResult<()> {
-    append_event_with_site(path, operation, code, None)
-}
-
-fn append_event_with_site(
-    path: &Path,
-    operation: &str,
-    code: &str,
-    crash_site: Option<u64>,
-) -> DiagnosticResult<()> {
-    ensure_not_link(path)?;
-    if fs::metadata(path)
-        .map(|metadata| metadata.len())
-        .unwrap_or(0)
-        >= MAX_DIAGNOSTIC_BYTES
-    {
-        // Keep the most recent half rather than discarding all history at the cap.
-        if let Ok(content) = fs::read_to_string(path) {
-            let lines: Vec<&str> = content
-                .lines()
-                .filter(|line| !line.trim().is_empty())
-                .collect();
-            let tail: String = lines[lines.len() / 2..]
-                .iter()
-                .map(|line| format!("{line}\n"))
-                .collect();
-            rewrite_log(path, &tail)
-                .map_err(|_| "Sesame could not rotate its local diagnostic log.".to_string())?;
-        }
-    }
-    let event = DiagnosticEvent {
-        timestamp: unix_now(),
-        version: env!("CARGO_PKG_VERSION"),
-        platform: std::env::consts::OS,
-        session: session_id(),
-        operation,
-        code,
-        level: severity(code),
-        crash_site,
-    };
-    let line = serde_json::to_string(&event)
-        .map_err(|_| "Sesame could not prepare a diagnostic event.".to_string())?;
-    let mut file = open_private_append(path)
-        .map_err(|_| "Sesame could not write its local diagnostic log.".to_string())?;
-    writeln!(file, "{line}")
-        .map_err(|_| "Sesame could not write its local diagnostic log.".to_string())
-}
-
-fn allowed_terminal_code(value: &str) -> bool {
-    matches!(
-        value,
-        "pipe_server_started" | "pipe_server_failed" | "pipe_served_elsewhere"
-    )
-}
-
-fn allowed_operation(value: &str) -> bool {
-    matches!(
-        value,
-        "app"
-            | "runtime"
-            | "renderer"
-            | "ui"
-            | "import_preview"
-            | "import_commit"
-            | "totp_refresh"
-            | "vault_open"
-            | "vault_save"
-            | "backup"
-            | "restore"
-            | "export"
-            | "clipboard"
-            | "browser_host"
-    )
-}
-
-fn allowed_code(value: &str) -> bool {
-    matches!(
-        value,
-        "started"
-            | "panic"
-            | "unhandled_exception"
-            | "unhandled_rejection"
-            | "handled_error"
-            | "failed"
-            | "invalid_file"
-            | "io_error"
-            | "registration_ok"
-            | "registration_host_missing"
-            | "registration_manifest_failed"
-            | "registration_registry_failed"
-            | "registration_status_failed"
-            | "registration_unsupported"
-            | "host_started"
-            | "host_response_sent"
-            | "host_no_request"
-            | "host_protocol_error"
-            | "host_io_error"
-            | "host_origin_rejected"
-            | "pipe_server_started"
-            | "pipe_server_failed"
-            | "pipe_handler_panicked"
-            | "fill_requested"
-            | "fill_locked"
-            | "fill_no_match"
-            | "fill_approved"
-            | "fill_denied"
-            | "fill_timeout"
-            | "fill_connection_closed"
-            | "fill_vault_changed"
-            | "fill_listener_failed"
-            | "change_listener_failed"
-            | "create_listener_failed"
-            | "pending_listener_failed"
-            | "save_listener_failed"
-            | "identity_fill_listener_failed"
-            | "vault_lock_listener_failed"
-            | "idle_warning_listener_failed"
-            | "quick_access_listener_failed"
-            | "release_record_listener_failed"
-            | "breach_scan_listener_failed"
-            | "card_fill_listener_failed"
-            | "totp_fill_listener_failed"
-            | "terminal_listener_failed"
-            | "platform_capabilities_failed"
-            | "picker_opened"
-            | "picker_cancelled"
-            | "selection_verified"
-            | "modal_refused"
-            | "key_page_fallback"
-            | "web_process_terminated"
-    )
-}
-
-fn allowed_browser_host_code(value: &str) -> bool {
-    matches!(
-        value,
-        "registration_ok"
-            | "registration_host_missing"
-            | "registration_manifest_failed"
-            | "registration_registry_failed"
-            | "registration_status_failed"
-            | "registration_unsupported"
-            | "registration_cleanup_failed"
-            | "unregister_ok"
-            | "host_started"
-            | "host_response_sent"
-            | "host_no_request"
-            | "host_protocol_error"
-            | "host_io_error"
-            | "host_origin_rejected"
-            | "pipe_server_started"
-            | "pipe_server_failed"
-            | "pipe_handler_panicked"
-            | "fill_requested"
-            | "fill_locked"
-            | "fill_no_match"
-            | "fill_approved"
-            | "fill_denied"
-            | "fill_timeout"
-            | "fill_connection_closed"
-            | "fill_vault_changed"
-            | "fill_listener_failed"
-            | "change_listener_failed"
-            | "create_listener_failed"
-            | "pending_listener_failed"
-            | "save_requested"
-            | "save_approved"
-            | "save_denied"
-            | "save_locked"
-            | "save_update_no_match"
-            | "save_never_site"
-            | "save_timeout"
-            | "save_connection_closed"
-            | "save_vault_changed"
-            | "identity_requested"
-            | "identity_approved"
-            | "identity_denied"
-            | "identity_locked"
-            | "identity_no_match"
-            | "identity_timeout"
-            | "identity_connection_closed"
-            | "identity_vault_changed"
-            | "card_requested"
-            | "card_approved"
-            | "card_denied"
-            | "card_locked"
-            | "card_no_match"
-            | "card_timeout"
-            | "card_connection_closed"
-            | "card_vault_changed"
-            | "totp_requested"
-            | "totp_approved"
-            | "totp_denied"
-            | "totp_locked"
-            | "totp_no_match"
-            | "totp_timeout"
-            | "totp_connection_closed"
-            | "totp_vault_changed"
-            | "change_requested"
-            | "change_approved"
-            | "change_denied"
-            | "change_locked"
-            | "change_no_match"
-            | "change_never_site"
-            | "change_timeout"
-            | "change_connection_closed"
-            | "change_vault_changed"
-            | "create_requested"
-            | "create_approved"
-            | "create_denied"
-            | "create_locked"
-            | "create_never_site"
-            | "create_timeout"
-            | "create_connection_closed"
-            | "create_vault_changed"
-    )
 }
 
 #[cfg(test)]

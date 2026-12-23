@@ -1,44 +1,12 @@
 use tauri::State;
 
-use crate::application::record_writes::{
-    check_note_length, check_tag_lengths, normalised_tags, record_title,
-    set_secure_note_lock_in_state,
-};
+use crate::application::record_writes::{secure_note_from_input, set_secure_note_lock_in_state};
 use crate::commands::record_commands::impl_record_commands;
 use crate::release::ReleasePresence;
 use crate::vault::types::{
     DeleteSecureNoteResult, SaveSecureNoteResult, SecureNote, SecureNoteInput,
 };
-use crate::vault::util::{random_id, unix_timestamp};
 use crate::vault::{VaultResult, VaultState};
-
-fn secure_note_from_input(input: SecureNoteInput) -> VaultResult<SecureNote> {
-    let title = record_title(
-        &input.title,
-        "Give this note a title so you can find it again.",
-        "That note title is too long.",
-    )?;
-    check_note_length(&input.content, 20_000)?;
-    check_tag_lengths(&input.tags)?;
-    let now = unix_timestamp();
-    Ok(SecureNote {
-        id: input
-            .id
-            .and_then(crate::vault::util::non_empty)
-            .unwrap_or_else(random_id),
-        title: title.to_string(),
-        content: input.content.trim().to_string(),
-        locked: input.locked,
-        tags: normalised_tags(input.tags),
-        legacy_fields: Vec::new(),
-        folder_id: None,
-        favourite: false,
-        last_used_at: None,
-        created_at: now,
-        updated_at: now,
-        revision: 1,
-    })
-}
 
 impl_record_commands! {
     item: SecureNote,

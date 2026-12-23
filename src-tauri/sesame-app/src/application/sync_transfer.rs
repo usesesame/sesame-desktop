@@ -1139,8 +1139,20 @@ pub async fn resolve_conflict_in_state(
     client: &SyncClient,
     keep: String,
 ) -> Result<SyncResolutionResult, String> {
+    resolve_displayed_conflict(state, presence, store, effects, client, keep, None).await
+}
+
+pub async fn resolve_displayed_conflict(
+    state: &VaultState,
+    presence: &crate::release::ReleasePresence,
+    store: &SyncStore,
+    effects: &dyn DesktopEffects,
+    client: &SyncClient,
+    keep: String,
+    displayed: Option<(u64, i64)>,
+) -> Result<SyncResolutionResult, String> {
     store.require_no_fork_alarm()?;
-    let result = resolve_checked(state, presence, store, effects, client, keep).await;
+    let result = resolve_checked(state, presence, store, effects, client, keep, displayed).await;
     if let Err(message) = &result {
         if let Some(fork) = message.strip_prefix(FORK_PREFIX) {
             store.note_fork(&SyncFailure::Fork(fork.to_string()));
@@ -1156,6 +1168,7 @@ async fn resolve_checked(
     effects: &dyn DesktopEffects,
     client: &SyncClient,
     keep: String,
+    displayed: Option<(u64, i64)>,
 ) -> Result<SyncResolutionResult, String> {
     let keep_this = conflict_choice(&keep)?;
     if keep_this && state.new_kit_on_screen() {
@@ -1186,6 +1199,11 @@ async fn resolve_checked(
             .lock()
             .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
         let unlocked = session.as_ref().ok_or("Unlock Sesame before syncing.")?;
+        if displayed.is_some_and(|(epoch, revision)| {
+            epoch != state.session_epoch() || revision != signed_revision(remote.header.revision)
+        }) {
+            return Err("The vault changed. Compare the copies again.".into());
+        }
         if remote.header.revision == local.head_revision()
             || !crate::application::sync::vault_has_local_changes(&local, unlocked)?
         {
