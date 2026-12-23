@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use ed25519_dalek::{Signer, SigningKey};
 use sesame_app::application;
 use sesame_app::vault::random_id;
@@ -13,10 +11,8 @@ use sesame_native_ui::updater::{
 use zeroize::Zeroizing;
 
 use crate::host::{HostCore, LatticeVaultHost};
-use crate::paths::{APP_IDENTIFIER, AppPaths, VAULT_FILE, resolve_assets_dir};
-use crate::updater_bridge::{
-    DalekEd25519Verifier, PINNED_MINISIGN_PUBKEY, pinned_release_pubkey, verify_update_for_host,
-};
+use crate::paths::{APP_IDENTIFIER, AppPaths, VAULT_FILE};
+use crate::updater_bridge::{DalekEd25519Verifier, pinned_release_pubkey, verify_update_for_host};
 
 #[path = "test_profile.rs"]
 pub(crate) mod test_profile;
@@ -112,9 +108,6 @@ fn paths_match_tauri_app_identity_and_repo_assets_resolve() {
             .join(APP_IDENTIFIER)
             .join(sesame_core::backup::RECOVERY_HEALTH_FILE)
     );
-    let assets = resolve_assets_dir(None).expect("resolve repository design assets");
-    assert!(assets.join("design/tokens.css").is_file());
-    assert!(assets.join("src/app.css").is_file());
 }
 
 #[test]
@@ -387,12 +380,7 @@ fn lattice_vault_host_persists_full_lifecycle_on_disk() {
 }
 
 #[test]
-fn real_ed25519_updater_verifies_ed_and_prehashed_ed_and_matches_tauri_conf_key() {
-    let tauri_conf = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../src-tauri/tauri.conf.json"),
-    )
-    .unwrap();
-    assert!(tauri_conf.contains(PINNED_MINISIGN_PUBKEY));
+fn real_ed25519_updater_verifies_ed_and_prehashed_ed() {
     let pinned = pinned_release_pubkey().unwrap();
     assert_eq!(
         pinned.key_id,

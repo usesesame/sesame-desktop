@@ -10,12 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 fn open_window(dir: &TempDataDir, create: bool) -> (Window, HostSession, Arc<HostCore>) {
-    let assets = load(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap(),
-    )
-    .unwrap();
+    let assets = load();
     let core = HostCore::new(AppPaths::from_data_dir(dir.0.clone()));
     let (monitor, session) = Monitor::from_host(HostState::Active);
     let mut window = connect(false, core.clone(), monitor, create)

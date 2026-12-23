@@ -160,13 +160,7 @@ fn native_window_edits_locks_and_reopens_a_pin_vault() {
         .unwrap();
     let saved =
         application::logins::save_login_in_state(&core.state, &core.presence, login).unwrap();
-    let assets = load(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap(),
-    )
-    .unwrap();
-    assert!(assets.font_warnings.is_empty());
+    let assets = load();
     let (monitor, mut session) = Monitor::from_host(HostState::Active);
     let mut window = Application::locked_records(false, host, monitor)
         .window(stylist(assets.sheet, 1100., 750., false), assets.text);

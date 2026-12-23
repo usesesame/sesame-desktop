@@ -272,7 +272,7 @@ pub fn run() -> Result<(), String> {
     let mut input = std::io::stdin();
     send(&mut pipe, &Request::Search(1, String::new())).map_err(|_| error)?;
     let first: Screen = receive(&mut input, 65536).map_err(|_| error)?;
-    let assets = load(&crate::paths::resolve_assets_dir(None)?)?;
+    let assets = load();
     let style = stylist(assets.sheet, 580., 540., first.dark);
     let (tx, rx) = std::sync::mpsc::sync_channel::<Request>(4);
     let picker = Picker {

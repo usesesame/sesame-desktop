@@ -1928,10 +1928,9 @@ fn all_workflow_views_render_at_desktop_and_phone_in_light_and_dark() {
         "settings-data",
     ];
     let sizes = [(1120usize, 760usize), (390usize, 800usize)];
-    let ui_dir = std::env::var_os("SESAME_UI").map(std::path::PathBuf::from);
     let out_dir = std::env::var_os("SESAME_RENDER_OUT").map(std::path::PathBuf::from);
 
-    if let (Some(ui), Some(out)) = (ui_dir, out_dir) {
+    if let Some(out) = out_dir {
         std::fs::create_dir_all(&out).unwrap();
         let capture_scenes = [
             "icons",
@@ -1947,7 +1946,7 @@ fn all_workflow_views_render_at_desktop_and_phone_in_light_and_dark() {
         for scene in capture_scenes {
             for dark in [false, true] {
                 for (w, h) in sizes {
-                    let loaded = crate::load(&ui).unwrap();
+                    let loaded = crate::load();
                     let model = if scene == "icons" {
                         connected::icon_prompt(dark, w > 960)
                     } else {
@@ -1990,7 +1989,7 @@ fn all_workflow_views_render_at_desktop_and_phone_in_light_and_dark() {
         for dark in [false, true] {
             for (w, h) in sizes {
                 let model = Desktop::scene(dark, w > 960, scene);
-                let sheet = Stylesheet::parse(include_str!("../workflows.css"));
+                let sheet = Stylesheet::parse(include_str!("../../design/workflows.css"));
                 let stylist = crate::stylist(sheet, w as f32, h as f32, dark);
                 let mut rt =
                     Application::new(model).into_runtime(stylist, latticeui::layout::FixedAdvance);
@@ -2300,7 +2299,7 @@ fn vault_design_warning_replaces_only_the_narrow_flagged_subtitle() {
     ",
     );
     let mut style = stylist(sheet, 390., 800., false);
-    style.add_stylesheet(Stylesheet::parse(include_str!("../compact.css")));
+    style.add_stylesheet(Stylesheet::parse(include_str!("../../design/compact.css")));
     let mut rt = Application::new(model).into_runtime(style, latticeui::layout::FixedAdvance);
     rt.view_mut().update().unwrap();
     let opacity = |rt: &TestRt, index| {
@@ -2369,7 +2368,7 @@ fn vault_design_sidebar_hover_follows_motion_preference() {
         ",
         );
         let mut style = stylist(sheet, 1120., 760., false);
-        style.add_stylesheet(Stylesheet::parse(include_str!("../compact.css")));
+        style.add_stylesheet(Stylesheet::parse(include_str!("../../design/compact.css")));
         style.env.reduced_motion = reduced;
         let mut rt = Application::new(Desktop::scene(false, true, "list"))
             .into_runtime(style, latticeui::layout::FixedAdvance);
@@ -2417,7 +2416,7 @@ fn vault_design_long_title_wraps_before_the_detail_actions() {
         .login-title-actions{display:flex;flex:none}
         .login-title-actions button{width:32px;height:32px}
     "),320.,600.,false);
-    style.add_stylesheet(Stylesheet::parse(include_str!("../compact.css")));
+    style.add_stylesheet(Stylesheet::parse(include_str!("../../design/compact.css")));
     let mut rt = Application::new(model).into_runtime(style, latticeui::text::SystemText::new());
     rt.view_mut().update().unwrap();
     let view = rt.view();
@@ -3256,10 +3255,10 @@ fn native_pages_slider_paints_and_handles_keys_in_both_modes() {
         let css = concat!(
             ".tools-view .length-range {appearance:none}",
             "@media (min-width:1040px) { .tools-view :is(.generator-view, .passphrase-view) .generator-panel {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr)} }",
-            include_str!("../pages.css")
+            include_str!("../../design/pages.css")
         );
-        let sheet = if let Some(ui) = std::env::var_os("SESAME_UI") {
-            crate::load(std::path::Path::new(&ui)).unwrap().sheet
+        let sheet = if std::env::var_os("SESAME_RENDER_OUT").is_some() {
+            crate::load().sheet
         } else {
             Stylesheet::parse(css)
         };
@@ -3783,7 +3782,7 @@ fn screens_ring_paints_the_remaining_fraction() {
             ":root{--accent-link:red;--warn-text:blue;--border-soft:white;--surface:white}
              .sidebar,.app-chrome,.view-header,.workflow-actions{display:none}
              .authenticator-list {width:600px}",
-            include_str!("../pages.css")
+            include_str!("../../design/pages.css")
         ));
         let mut rt = Application::new(model).into_runtime(
             stylist(sheet, 900., 600., false),
@@ -3928,7 +3927,7 @@ fn screens_history_hover_covers_the_indent_only_on_the_active_row() {
         .history-group-header:hover,.history-row:hover{background:red}
         .history-row-detail{flex:1}
         .history-row-actions button{width:32px;height:32px}",
-        include_str!("../pages.css")
+        include_str!("../../design/pages.css")
     ));
     let mut rt = Application::new(Desktop::scene(false, true, "history")).into_runtime(
         stylist(sheet, 900., 600., false),
@@ -3986,7 +3985,7 @@ fn screens_unlock_uses_the_filled_field() {
     let sheet=Stylesheet::parse(concat!(
         ":root{--field-bg:green;--field-border:transparent;--surface-inset:white;--border-input:red}
         .unlock-card input:not([type=checkbox]){background:var(--field-bg);border:1px solid var(--field-border)}",
-        include_str!("../workflows.css")));
+        include_str!("../../design/workflows.css")));
     let mut rt = Application::new(Desktop::scene(false, true, "locked")).into_runtime(
         stylist(sheet, 900., 600., false),
         latticeui::layout::FixedAdvance,
@@ -4115,7 +4114,7 @@ fn screens_settings_preserves_keyboard_focus_after_a_pointer_selection() {
     let style = stylist(
         Stylesheet::parse(concat!(
             ":root{--focus-ring:green}.sidebar,.app-chrome,.settings-panel,.view-header{display:none}.settings-sections{display:flex;flex-direction:column}button{width:160px;height:40px}svg{width:14px;height:14px}",
-            include_str!("../pages.css")
+            include_str!("../../design/pages.css")
         )),
         1120.,
         760.,

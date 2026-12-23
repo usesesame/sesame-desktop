@@ -60,10 +60,8 @@ try {
     if (!executables.has(source)) throw new Error('Cargo did not build ' + file + ' for this host.')
     add(source, file, true)
   }
-  for (const file of ['src/app.css', 'design/tokens.css', 'design/fonts/fraunces-latin-full-normal.woff2',
-    'design/fonts/schibsted-grotesk-latin-wght-normal.woff2', 'design/fonts/spline-sans-mono-latin-wght-normal.woff2',
-    'design/fonts/OFL-Fraunces.txt', 'design/fonts/OFL-SchibstedGrotesk.txt', 'design/fonts/OFL-SplineSansMono.txt']) {
-    add(join(root, file), 'assets/' + file)
+  for (const file of ['OFL-Fraunces.txt', 'OFL-SchibstedGrotesk.txt', 'OFL-SplineSansMono.txt']) {
+    add(join(root, 'src-lattice', 'ui', 'design', 'fonts', file), 'licenses/' + file)
   }
   add(join(root, 'LICENSE'), 'LICENSE')
   add(join(root, 'src-lattice', 'README.md'), 'README.md')

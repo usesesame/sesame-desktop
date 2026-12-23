@@ -81,12 +81,7 @@ fn unlocked_window(dir: &TempDataDir) -> Opened {
         )
         .unwrap();
     host.lock();
-    let assets = load(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap(),
-    )
-    .unwrap();
+    let assets = load();
     let (monitor, session) = Monitor::from_host(HostState::Active);
     let mut window = Application::locked_records(false, host, monitor)
         .window(stylist(assets.sheet, 1100., 820., false), assets.text);

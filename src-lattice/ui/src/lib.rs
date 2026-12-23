@@ -9,7 +9,6 @@ use latticeui::ui::{
     Child, Choice, Context, El, Picker, PickerEvent, Program, RowHeight, Runtime, el, memo,
     virtual_list,
 };
-use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -256,7 +255,6 @@ fn focus_account(cx: &mut Context<Msg>, i: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use assets::fetch_font;
     use input::node;
 
     #[test]
@@ -324,38 +322,5 @@ mod tests {
         assert_eq!(rt.program.selected_index(), Some(1));
         assert!(rt.program.detail_open());
         assert!(rt.take_clipboard().is_empty());
-    }
-
-    #[test]
-    fn fonts_load_only_from_inside_the_design_folder() {
-        struct Scratch(std::path::PathBuf);
-        impl Drop for Scratch {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let scratch =
-            Scratch(std::env::temp_dir().join(format!("lattice-fetch-{}", std::process::id())));
-        let base = &scratch.0;
-        let design = base.join("design");
-        std::fs::create_dir_all(design.join("fonts")).unwrap();
-        std::fs::write(design.join("fonts/inside.woff2"), b"inside").unwrap();
-        std::fs::write(base.join("outside.woff2"), b"outside").unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(base.join("outside.woff2"), design.join("fonts/link.woff2"))
-            .unwrap();
-        assert_eq!(
-            fetch_font(&design, "./fonts/inside.woff2").as_deref(),
-            Some(&b"inside"[..])
-        );
-        assert_eq!(fetch_font(&design, r"fonts\inside.woff2"), None);
-        assert_eq!(
-            fetch_font(&design, r"\\example.invalid\share\outside.woff2"),
-            None
-        );
-        #[cfg(unix)]
-        assert_eq!(fetch_font(&design, "./fonts/link.woff2"), None);
-        assert_eq!(fetch_font(&design, "../outside.woff2"), None);
-        assert_eq!(fetch_font(&design, "/etc/hostname"), None);
     }
 }

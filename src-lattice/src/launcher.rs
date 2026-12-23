@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use latticeui::platform::{self, WindowOptions};
 #[cfg(any(target_os = "linux", windows))]
 use sesame_lattice::host::HostCore;
-use sesame_lattice::paths::{AppPaths, resolve_assets_dir};
+use sesame_lattice::paths::AppPaths;
 
 use sesame_native_ui::{Application, Desktop, load, stylist};
 
@@ -15,7 +15,6 @@ const PREVIEW_ID: &str = "app.usesesame.desktop.preview";
 
 struct LaunchConfig {
     data_dir: Option<PathBuf>,
-    assets_dir: Option<PathBuf>,
     theme: ThemeChoice,
     demo: bool,
     trial: bool,
@@ -34,7 +33,6 @@ enum ThemeChoice {
 fn parse_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<LaunchConfig, String> {
     let mut config = LaunchConfig {
         data_dir: None,
-        assets_dir: None,
         theme: ThemeChoice::System,
         demo: false,
         trial: false,
@@ -59,12 +57,6 @@ fn parse_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Laun
                     return Err("Supply one profile directory.".into());
                 }
                 config.data_dir = Some(PathBuf::from(value));
-            }
-            "--assets" => {
-                let value = args
-                    .next()
-                    .ok_or_else(|| "Expected a directory after --assets.".to_string())?;
-                config.assets_dir = Some(PathBuf::from(value));
             }
             "--theme" => {
                 let value = args
@@ -117,8 +109,7 @@ pub fn run() -> Result<(), String> {
         return sesame_lattice::quick_window::run();
     }
     let config = parse_args(env::args_os().skip(1))?;
-    let assets_dir = resolve_assets_dir(config.assets_dir.as_deref())?;
-    let loaded = load(&assets_dir)?;
+    let loaded = load();
     let dark = config.theme == ThemeChoice::Dark;
     let width = 1280u32;
     let height = 820u32;
