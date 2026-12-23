@@ -15,7 +15,7 @@ pub fn listening() -> bool {
 }
 
 fn trial() -> bool {
-    env!("CARGO_PKG_NAME") == "sesame-lattice"
+    cfg!(feature = "trial")
 }
 
 static SERVED_ELSEWHERE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -34,7 +34,7 @@ pub fn terminal_served_elsewhere() -> bool {
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(crate) use windows::launching_browser;
+pub use windows::launching_browser;
 #[cfg(windows)]
 pub use windows::{
     open_terminal_request, request, serve_forever, serve_terminal, PipePeer, TerminalClient,

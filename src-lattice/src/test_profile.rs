@@ -12,6 +12,7 @@ pub(crate) struct TempDataDir(pub(crate) std::path::PathBuf);
 impl TempDataDir {
     pub(crate) fn new(label: &str) -> Self {
         let path = std::env::temp_dir().join(format!("sesame-{label}-{}", random_id()));
+        #[cfg_attr(windows, allow(unused_mut))]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {

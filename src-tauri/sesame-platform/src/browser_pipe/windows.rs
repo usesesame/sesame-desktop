@@ -668,7 +668,7 @@ pub(super) fn verified_peer(
     })
 }
 
-pub(crate) fn launching_browser() -> Option<crate::browser_host::Browser> {
+pub fn launching_browser() -> Option<crate::browser_host::Browser> {
     use std::os::windows::io::AsRawHandle;
 
     let server = |pipe| {

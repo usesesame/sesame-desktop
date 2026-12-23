@@ -128,7 +128,7 @@ test('the installer only runs a pre-existing uninstaller from an administrator-o
 test('Windows executables use a safe DLL search order and install per-machine', () => {
   const cargo = read('src-tauri', 'Cargo.toml')
   const desktop = read('src-tauri', 'src', 'lib.rs')
-  const policy = read('src-tauri', 'src', 'adapters', 'platform', 'dll_search.rs')
+  const policy = read('src-tauri', 'sesame-platform', 'src', 'dll_search.rs')
   const config = JSON.parse(read('src-tauri', 'tauri.conf.json'))
   const template = read('src-tauri', 'nsis', 'installer.nsi')
 

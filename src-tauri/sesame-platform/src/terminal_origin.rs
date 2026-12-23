@@ -69,7 +69,7 @@ mod platform {
         command.is_some_and(|name| name.starts_with("sshd"))
     }
 
-    pub(crate) fn origin_of(pid: u32, verified_started: u64) -> TerminalOrigin {
+    pub fn origin_of(pid: u32, verified_started: u64) -> TerminalOrigin {
         origin_from(pid, verified_started, &stat_of, &command_of)
     }
 
@@ -196,7 +196,7 @@ mod platform {
         Some((u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime))
     }
 
-    pub(crate) fn origin_of(pid: u32) -> TerminalOrigin {
+    pub fn origin_of(pid: u32) -> TerminalOrigin {
         let Some(parent) = entries(&[pid])
             .into_iter()
             .find(|(found, _)| *found == pid)
@@ -221,7 +221,7 @@ mod platform {
 }
 
 #[cfg(any(target_os = "linux", windows))]
-pub(crate) use platform::origin_of;
+pub use platform::origin_of;
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {

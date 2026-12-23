@@ -5,9 +5,7 @@ use crate::application::release::check_secret_read_presence;
 use crate::release::ReleasePresence;
 use crate::vault::{VaultResult, VaultState};
 
-pub(crate) use crate::application::release::{
-    require_release_presence, require_secret_read_presence_in_session,
-};
+pub(crate) use crate::application::release::require_release_presence;
 
 #[tauri::command(async)]
 pub fn grant_presence(

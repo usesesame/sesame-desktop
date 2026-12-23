@@ -42,15 +42,16 @@
       "reason": "Shared Sesame library in this repository."
     },
     {
-      "name": "sesame-sync",
+      "name": "sesame-platform",
       "version": "0.1",
       "source": "path",
       "reason": "Shared Sesame library in this repository."
     },
     {
-      "name": "sha2",
-      "version": "0.11",
-      "reason": "Already admitted for the shared Sesame libraries."
+      "name": "sesame-sync",
+      "version": "0.1",
+      "source": "path",
+      "reason": "Shared Sesame library in this repository."
     },
     {
       "name": "taffy",

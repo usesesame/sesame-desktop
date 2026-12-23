@@ -1,28 +1,22 @@
 use std::{
-    collections::{hash_map::DefaultHasher, HashMap},
+    collections::HashMap,
     fs,
-    hash::{Hash, Hasher},
-    io::Write,
     path::{Path, PathBuf},
-    sync::OnceLock,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
-use crate::app_identity::APP_IDENTIFIER;
-use crate::vault::{
-    platform::{create_private_dir, open_private_append, open_private_file, replace_file},
-    random_id,
-};
+use crate::app_identity::{APP_IDENTIFIER, APP_VERSION};
 
 mod report;
 use report::{
     allowed_browser_host_code, allowed_code, allowed_operation, allowed_terminal_code,
     ensure_not_link, severity,
 };
-include!("../sesame-app/src/diagnostics/log.rs");
+use sesame_app::diagnostics::log::{
+    self, prepare_directory, prune_stale_at, unix_now, StoredEvent, DIAGNOSTIC_FILE,
+};
 #[cfg(test)]
 pub(crate) mod report_tests;
 
@@ -33,6 +27,14 @@ pub use report::{
 const MAX_EXPORT_EVENTS: usize = report::MAX_REPORT_EVENTS;
 
 type DiagnosticResult<T> = Result<T, String>;
+
+fn install_panic_hook_at(path: PathBuf) {
+    log::install_panic_hook_at(path, APP_VERSION);
+}
+
+fn append_event(path: &Path, operation: &str, code: &str) -> DiagnosticResult<()> {
+    log::append_event(path, APP_VERSION, operation, code)
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -337,6 +339,9 @@ fn diagnostic_path(app: &AppHandle) -> DiagnosticResult<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use sesame_app::diagnostics::log::{rewrite_log, MAX_DIAGNOSTIC_BYTES};
+    use sesame_core::random_id;
 
     fn test_directory(name: &str) -> PathBuf {
         let directory =

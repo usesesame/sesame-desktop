@@ -638,7 +638,7 @@ test('the installed-app test bridge is excluded from normal desktop builds', () 
   const rust = read('src-tauri', 'src', 'lib.rs')
   const frontend = read('src', 'main.ts')
 
-  assert.match(cargo, /^wdio = \["sesame-app\/wdio"\]$/m, 'the test-only Rust feature is missing')
+  assert.match(cargo, /^wdio = \["sesame-app\/wdio", "sesame-platform\/wdio"\]$/m, 'the test-only Rust feature is missing')
   assert.match(rust, /#\[cfg\(feature = "wdio"\)\]\s*mod desktop_e2e;/)
   assert.match(
     rust,

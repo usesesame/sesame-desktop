@@ -3130,7 +3130,7 @@ dependencies = [
  "sesame-app",
  "sesame-core",
  "sesame-native-ui",
- "sha2",
+ "sesame-platform",
  "time",
  "tokio",
  "windows-sys 0.101.0",
@@ -3143,6 +3143,20 @@ version = "0.1.0"
 dependencies = [
  "latticeui",
  "sesame-core",
+]
+
+[[package]]
+name = "sesame-platform"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "sesame-app",
+ "sesame-core",
+ "sha2",
+ "windows-sys 0.101.0",
+ "zeroize",
 ]
 
 [[package]]

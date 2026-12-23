@@ -51,9 +51,7 @@ use sesame_native_ui::approval::Event;
 use std::sync::{Arc, Weak, atomic::Ordering};
 
 #[cfg(windows)]
-mod installer {
-    include!("../../src-tauri/src/adapters/platform/update_install/held.rs");
-}
+use sesame_platform::held_installer as installer;
 
 pub(crate) fn start(core: Arc<HostCore>, epoch: u64, token: Weak<()>) -> bool {
     if core.bridge.update_active.swap(true, Ordering::AcqRel) {

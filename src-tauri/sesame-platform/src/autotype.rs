@@ -1,30 +1,34 @@
-#[cfg(any(windows, test))]
-const CHUNK_CHARS: usize = 8;
+use sesame_app::application::release::require_secret_read_presence_in_session;
+use sesame_app::application::release_record;
+use sesame_app::release::ReleasePresence;
+use sesame_app::vault::{
+    release_record::{EntryKind, Outcome, ReleaseDraft},
+    TaggedItem, VaultResult, VaultState,
+};
+use zeroize::Zeroizing;
 
-#[cfg(any(windows, test))]
-const NO_WINDOW_MESSAGE: &str =
+pub const CHUNK_CHARS: usize = 8;
+
+pub const NO_WINDOW_MESSAGE: &str =
     "Sesame could not find a focused window to type into. Click the target field first.";
-#[cfg(any(windows, test))]
-const OWN_WINDOW_MESSAGE: &str =
+pub const OWN_WINDOW_MESSAGE: &str =
     "Switch to the window you want to fill in, then try auto-type again.";
-#[cfg(any(windows, test))]
-const FOCUS_MOVED_MESSAGE: &str =
+pub const FOCUS_MOVED_MESSAGE: &str =
     "Typing stopped because the focused window changed. Click the target field and try again.";
-#[cfg(any(windows, test))]
-const SEND_FAILED_MESSAGE: &str =
+pub const SEND_FAILED_MESSAGE: &str =
     "Sesame could not finish typing. The target window may be running with higher privileges.";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Typed {
-    username: bool,
-    password: bool,
+pub struct Typed {
+    pub username: bool,
+    pub password: bool,
 }
 
-fn record_auto_type(state: &VaultState, id: &str, typed: Typed) -> bool {
+pub fn record_auto_type(state: &VaultState, id: &str, typed: Typed) -> bool {
     if !typed.username && !typed.password {
         return false;
     }
-    crate::application::release_record::record(
+    release_record::record(
         state,
         ReleaseDraft::new(EntryKind::AutoType, Outcome::Released)
             .item(id, "login")
@@ -40,7 +44,7 @@ fn record_auto_type(state: &VaultState, id: &str, typed: Typed) -> bool {
     true
 }
 
-fn login_credentials(
+pub fn login_credentials(
     state: &VaultState,
     presence: &ReleasePresence,
     id: &str,
@@ -64,32 +68,20 @@ fn login_credentials(
     ))
 }
 
-#[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ForegroundWindow {
-    window: isize,
-    process_id: u32,
+pub struct ForegroundWindow {
+    pub window: isize,
+    pub process_id: u32,
 }
 
-#[cfg(any(windows, test))]
-trait TypingTarget {
+pub trait TypingTarget {
     fn foreground(&self) -> Option<ForegroundWindow>;
     fn own_process_id(&self) -> u32;
     fn type_text(&mut self, text: &[char], reached: &mut bool) -> VaultResult<()>;
     fn press_tab(&mut self) -> VaultResult<()>;
 }
 
-#[cfg(test)]
-fn type_credentials(
-    target: &mut impl TypingTarget,
-    username: &str,
-    password: &str,
-) -> VaultResult<()> {
-    type_tracked(target, username, password, &mut Typed::default())
-}
-
-#[cfg(any(windows, test))]
-fn type_tracked(
+pub fn type_tracked(
     target: &mut impl TypingTarget,
     username: &str,
     password: &str,
@@ -118,8 +110,10 @@ fn type_tracked(
     Ok(())
 }
 
-#[cfg(any(windows, test))]
-fn ensure_still_focused(target: &impl TypingTarget, window: ForegroundWindow) -> VaultResult<()> {
+pub fn ensure_still_focused(
+    target: &impl TypingTarget,
+    window: ForegroundWindow,
+) -> VaultResult<()> {
     if target.foreground() == Some(window) {
         Ok(())
     } else {
@@ -128,7 +122,7 @@ fn ensure_still_focused(target: &impl TypingTarget, window: ForegroundWindow) ->
 }
 
 #[cfg(windows)]
-struct WindowsKeyboard;
+pub struct WindowsKeyboard;
 
 #[cfg(windows)]
 impl WindowsKeyboard {

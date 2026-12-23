@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import vectors from '../../src-tauri/contracts/cli/v1/vectors.json'
-import source from '../../src-tauri/src/terminal_text_tables.rs?raw'
+import source from '../../src-tauri/sesame-platform/src/terminal_text_tables.rs?raw'
 import { MAX_MARKS_PER_CHARACTER, UNREADABLE_NAME, hidesCharacter, isMark, allowedRequestWords, approvalHeading, approvalSummary, cancelledLine, remainingWords, shownText, unlockLine } from './terminal-text'
 
 const plainProse = /[—–()]/

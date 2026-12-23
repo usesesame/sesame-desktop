@@ -222,8 +222,6 @@ pub fn pending_create(state: State<'_, BrowserFillState>) -> Option<BrowserCreat
     state.pending_create_request()
 }
 
-#[cfg(test)]
-pub(crate) use crate::browser_pairing::parse_pipe_request;
 use crate::browser_pairing::{browser_reply, response_bytes};
 
 fn handle_pipe_payload(

@@ -3640,6 +3640,7 @@ dependencies = [
  "serde_json",
  "sesame-app",
  "sesame-core",
+ "sesame-platform",
  "sha2",
  "tauri",
  "tauri-build",
@@ -3709,6 +3710,21 @@ dependencies = [
  "ts-rs",
  "unicode-normalization",
  "url",
+ "windows-sys 0.101.0",
+ "zeroize",
+]
+
+[[package]]
+name = "sesame-platform"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rand",
+ "serde",
+ "serde_json",
+ "sesame-app",
+ "sesame-core",
+ "sha2",
  "windows-sys 0.101.0",
  "zeroize",
 ]

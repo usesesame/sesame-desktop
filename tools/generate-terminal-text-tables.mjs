@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
-const output = join(root, 'src-tauri', 'src', 'terminal_text_tables.rs')
+const output = join(root, 'src-tauri', 'sesame-platform', 'src', 'terminal_text_tables.rs')
 
 const HIDDEN_FORMATTING = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cs}\p{Cn}\p{Default_Ignorable_Code_Point}]/u
 const MARK = /\p{M}/u

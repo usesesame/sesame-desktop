@@ -7,6 +7,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+pub mod log;
+
 pub type DiagnosticResult<T> = Result<T, String>;
 
 pub fn severity(code: &str) -> &'static str {

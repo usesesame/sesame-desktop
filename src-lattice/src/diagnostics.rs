@@ -1,21 +1,13 @@
 use crate::{host::HostCore, paths::AppPaths};
-use serde::{Deserialize, Serialize};
-use sesame_app::diagnostics::{self as report, DiagnosticResult, ensure_not_link, severity};
-use sesame_core::{
-    create_private_dir, open_private_append, open_private_file, random_id, replace_file,
+use sesame_app::diagnostics::{
+    self as report, DiagnosticResult, ensure_not_link,
+    log::{self, DIAGNOSTIC_FILE, prepare_directory, prune_stale_at, unix_now},
 };
+use sesame_core::open_private_file;
 use sesame_native_ui::backend::{Failure, Stamp};
-use std::{
-    collections::hash_map::DefaultHasher,
-    fs,
-    hash::{Hash, Hasher},
-    io::Write,
-    path::{Path, PathBuf},
-    sync::OnceLock,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{fs, io::Write, path::PathBuf};
 
-include!("../../src-tauri/sesame-app/src/diagnostics/log.rs");
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn log_path(paths: &AppPaths) -> DiagnosticResult<PathBuf> {
     let dir = paths.data_dir().join("logs");
@@ -32,13 +24,13 @@ fn log_path(paths: &AppPaths) -> DiagnosticResult<PathBuf> {
 
 pub fn start(paths: &AppPaths) {
     if !paths.vault_path().is_file() {
-        install_panic_hook_at(paths.data_dir().join("logs").join(DIAGNOSTIC_FILE));
+        log::install_panic_hook_at(paths.data_dir().join("logs").join(DIAGNOSTIC_FILE), VERSION);
         return;
     }
     if let Ok(path) = log_path(paths) {
-        install_panic_hook_at(path.clone());
+        log::install_panic_hook_at(path.clone(), VERSION);
         let _ = prune_stale_at(&path, unix_now());
-        let _ = append_event(&path, "app", "started");
+        let _ = log::append_event(&path, VERSION, "app", "started");
     }
 }
 
@@ -50,7 +42,7 @@ impl HostCore {
         if report::reportable(operation, code)
             && let Ok(path) = log_path(self.paths())
         {
-            let _ = append_event(&path, operation, code);
+            let _ = log::append_event(&path, VERSION, operation, code);
         }
     }
 

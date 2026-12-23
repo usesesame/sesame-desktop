@@ -597,14 +597,14 @@ fn send_request(_command: &CliCommand, streams: &mut Streams<'_>) -> i32 {
     EXIT_FAILED
 }
 
-pub fn run_with(arguments: &[OsString], streams: &mut Streams<'_>) -> i32 {
+pub fn run_with(arguments: &[OsString], version: &str, streams: &mut Streams<'_>) -> i32 {
     match parse_arguments(arguments) {
         Ok(Invocation::Help) => {
             let written = streams.out.write_all(usage().as_bytes());
             streams.delivered(written)
         }
         Ok(Invocation::Version) => {
-            let written = writeln!(streams.out, "sesame {}", env!("CARGO_PKG_VERSION"));
+            let written = writeln!(streams.out, "sesame {version}");
             streams.delivered(written)
         }
         Ok(Invocation::Run(command)) => send_request(&command, streams),
@@ -616,7 +616,7 @@ pub fn run_with(arguments: &[OsString], streams: &mut Streams<'_>) -> i32 {
     }
 }
 
-pub fn run_from_environment(arguments: &[OsString]) -> i32 {
+pub fn run_from_environment(arguments: &[OsString], version: &str) -> i32 {
     let stdout = io::stdout();
     let stderr = io::stderr();
     let out_terminal = stdout.is_terminal();
@@ -629,7 +629,7 @@ pub fn run_from_environment(arguments: &[OsString]) -> i32 {
         out_terminal,
         err_terminal,
     };
-    let code = run_with(arguments, &mut streams);
+    let code = run_with(arguments, version, &mut streams);
     match streams.out.flush() {
         Err(_) if code == EXIT_OK => {
             streams.say(OUTPUT_FAILED);
@@ -806,7 +806,7 @@ mod tests {
             out_terminal: false,
             err_terminal: false,
         };
-        assert_eq!(run_with(&args(&["--help"]), &mut streams), EXIT_OK);
+        assert_eq!(run_with(&args(&["--help"]), "0.0.0", &mut streams), EXIT_OK);
         let help = String::from_utf8(out).expect("help is text");
         assert!(err.is_empty());
         assert!(help.contains("sesame get <item> [field] [--copy]"));
@@ -870,7 +870,7 @@ mod tests {
                 err_terminal: false,
             };
             assert_eq!(
-                run_with(&args(&words), &mut streams),
+                run_with(&args(&words), "0.0.0", &mut streams),
                 EXIT_USAGE,
                 "{words:?}"
             );
@@ -971,7 +971,7 @@ mod tests {
     #[test]
     fn the_terminal_and_the_window_replace_the_same_characters() {
         let vectors: serde_json::Value =
-            serde_json::from_str(include_str!("../contracts/cli/v1/vectors.json"))
+            serde_json::from_str(include_str!("../../contracts/cli/v1/vectors.json"))
                 .expect("vectors");
         let cases = &vectors["shownTextCases"];
         for (group, expected) in [
@@ -1001,7 +1001,7 @@ mod tests {
     #[test]
     fn stacked_marks_are_capped_the_way_the_window_caps_them() {
         let vectors: serde_json::Value =
-            serde_json::from_str(include_str!("../contracts/cli/v1/vectors.json"))
+            serde_json::from_str(include_str!("../../contracts/cli/v1/vectors.json"))
                 .expect("vectors");
         let cases = vectors["shownTextCases"]["marks"]
             .as_array()
@@ -1416,7 +1416,7 @@ mod tests {
                 out_terminal: false,
                 err_terminal: false,
             };
-            assert_eq!(run_with(&args(words), &mut streams), EXIT_FAILED);
+            assert_eq!(run_with(&args(words), "0.0.0", &mut streams), EXIT_FAILED);
         }
 
         let mut roomy = ShortWrite {

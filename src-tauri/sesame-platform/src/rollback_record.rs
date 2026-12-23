@@ -1,3 +1,9 @@
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use sesame_app::sync::state::{read_tagged, write_tagged};
+use sesame_core::VaultResult;
+
 const FILE_NAME: &str = "vault-high-water.json";
 const TAG_LABEL: &[u8] = b"sesame-vault-high-water-tag-v1";
 
@@ -46,7 +52,7 @@ pub fn judge(record: Option<&HighWater>, vault_id: &str, revision: u64) -> Verdi
     }
 }
 
-fn record_path(data_dir: &Path) -> PathBuf {
+pub fn record_path(data_dir: &Path) -> PathBuf {
     data_dir.join(FILE_NAME)
 }
 

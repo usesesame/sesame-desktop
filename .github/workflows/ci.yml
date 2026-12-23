@@ -190,7 +190,9 @@ jobs:
       - name: Test the native app
         env:
           RUST_TEST_THREADS: '2'
-        run: cargo test --manifest-path src-lattice/Cargo.toml --locked --no-fail-fast
+        run: |
+          cargo test --manifest-path src-lattice/Cargo.toml --locked --no-fail-fast
+          cargo test --manifest-path src-tauri/Cargo.toml --locked -p sesame-platform --features trial
 
   windows-installer:
     needs: [lint, typecheck]
@@ -354,6 +356,7 @@ jobs:
           cargo fmt --manifest-path src-lattice/Cargo.toml --check
           cargo clippy --manifest-path src-lattice/Cargo.toml --locked --all-targets -- -D warnings
           cargo test --manifest-path src-lattice/Cargo.toml --locked
+          cargo test --manifest-path src-tauri/Cargo.toml --locked -p sesame-platform --features trial
 
       - name: Prove the native approval dialog defaults to Cancel
         run: xvfb-run -a env SESAME_XDOTOOL=xdotool cargo test --manifest-path src-tauri/Cargo.toml --locked -p sesame --lib native_confirm -- --ignored --test-threads=1

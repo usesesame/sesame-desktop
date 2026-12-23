@@ -27,6 +27,7 @@ panic = "warn"
 [dependencies]
 sesame-core = { path = "../src-tauri/sesame-core" }
 sesame-app = { path = "../src-tauri/sesame-app" }
+sesame-platform = { path = "../src-tauri/sesame-platform", features = ["trial"] }
 latticeui.workspace = true
 sesame-native-ui = { path = "ui", default-features = false }
 ed25519-dalek = "3"
@@ -34,7 +35,6 @@ time = "0.3"
 tokio = { version = "=1.54.1", features = ["net", "rt", "time"] }
 zeroize = { version = "1.8", features = ["derive"] }
 
-sha2 = "=0.11.3"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 

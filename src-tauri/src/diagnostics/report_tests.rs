@@ -8,6 +8,8 @@ use super::report::{
     REPORT_FUTURE_MARGIN_SECS, REPORT_WINDOW_SECS,
 };
 use super::*;
+use sesame_app::diagnostics::log::{new_session_id, session_id};
+use sesame_core::random_id;
 
 pub(crate) const NOW: u64 = 1_795_300_000;
 

@@ -1,3 +1,9 @@
+use std::fs::File;
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
+use std::path::Path;
+
+use sha2::{Digest, Sha256};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExecutableIdentity {
     bytes: u64,
@@ -43,7 +49,7 @@ impl ExecutableIdentity {
 
 const DESKTOP_MARKER: &[u8; 16] = b"sesame-peer-v1!!";
 
-fn desktop_stamp(desktop: &Path) -> io::Result<Vec<u8>> {
+pub fn desktop_stamp(desktop: &Path) -> io::Result<Vec<u8>> {
     let identity = ExecutableIdentity::of_file(desktop)?;
     let mut stamp = DESKTOP_MARKER.to_vec();
     stamp.extend(identity.bytes.to_le_bytes());
@@ -72,6 +78,31 @@ pub fn running_from_appimage() -> bool {
     std::env::var_os("APPIMAGE").is_some_and(|value| !value.is_empty())
 }
 
-fn invalid_record() -> io::Error {
+pub fn invalid_record() -> io::Error {
     io::Error::new(ErrorKind::InvalidData, "browser helper record rejected")
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_identity_matches_only_the_same_length_and_contents() {
+        let this = std::env::current_exe().expect("this test binary");
+        let identity = ExecutableIdentity::of_file(&this).expect("an identity");
+        let running = || File::open("/proc/self/exe").expect("this process's executable");
+        assert!(identity.matches_file(running()).expect("a check"));
+
+        let shorter = ExecutableIdentity {
+            bytes: identity.bytes - 1,
+            sha256: identity.sha256,
+        };
+        assert!(!shorter.matches_file(running()).expect("a check"));
+
+        let altered = ExecutableIdentity {
+            bytes: identity.bytes,
+            sha256: [0_u8; 32],
+        };
+        assert!(!altered.matches_file(running()).expect("a check"));
+    }
 }

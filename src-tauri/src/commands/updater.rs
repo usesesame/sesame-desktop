@@ -333,7 +333,7 @@ async fn install_verified(
     verified: VerifiedDesktopUpdate,
     bytes: Vec<u8>,
 ) -> VaultResult<()> {
-    use crate::adapters::platform::update_install::{
+    use sesame_platform::held_installer::{
         handoff_result, installer_parameters, refusal_message, stage_installer,
     };
 
@@ -354,7 +354,7 @@ async fn install_verified(
         let held = stage_installer(&std::env::temp_dir(), &bytes)?.hold(&artifact)?;
         let started = held.launch(&parameters)?;
         handoff_result(started.hand_off(INSTALLER_HOLD))?;
-        Ok::<_, crate::adapters::platform::update_install::InstallerRefusal>(held)
+        Ok::<_, sesame_platform::held_installer::InstallerRefusal>(held)
     })
     .await
     .map_err(|_| "Sesame could not start the verified update.".to_string())?

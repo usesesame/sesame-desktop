@@ -100,6 +100,7 @@ fn parse_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Laun
 
 #[cfg(any(target_os = "linux", windows))]
 fn create_profile(path: &std::path::Path) -> Result<(), String> {
+    #[cfg_attr(windows, allow(unused_mut))]
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {

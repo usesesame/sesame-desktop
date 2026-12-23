@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 use super::{MAX_PIPE_MESSAGE_BYTES, SERVED_ELSEWHERE, TERMINAL_SERVED_ELSEWHERE};
-use crate::browser_host::appimage::{self, ExecutableIdentity};
+use crate::browser_host::identity::{self, ExecutableIdentity};
 use crate::cli_protocol::{MAX_CLI_REPLY_BYTES, MAX_CLI_REQUEST_BYTES};
 
 const IO_TIMEOUT: Duration = Duration::from_millis(1_500);
@@ -66,7 +66,7 @@ pub(super) enum PeerIdentity {
 
 impl PeerIdentity {
     pub(super) fn of_executable(path: &Path) -> io::Result<Self> {
-        if appimage::running_from_appimage() {
+        if identity::running_from_appimage() {
             Ok(Self::Contents(ExecutableIdentity::of_file(path)?))
         } else {
             Ok(Self::Path(fs::canonicalize(path)?))
@@ -100,7 +100,7 @@ impl PipePeer {
 
 pub fn request(payload: &[u8]) -> io::Result<Zeroizing<Vec<u8>>> {
     let host = std::env::current_exe()?;
-    let desktop = match appimage::embedded_desktop(fs::File::open("/proc/self/exe")?)? {
+    let desktop = match identity::embedded_desktop(fs::File::open("/proc/self/exe")?)? {
         Some(identity) => PeerIdentity::Contents(identity),
         None => PeerIdentity::Path(fs::canonicalize(host.with_file_name(if super::trial() {
             "sesame-lattice"
@@ -146,8 +146,8 @@ pub fn serve_forever<F>(expected_client: &Path, handler: F) -> io::Result<()>
 where
     F: Fn(Vec<u8>, &PipePeer) -> Zeroizing<Vec<u8>> + Send + Sync + 'static,
 {
-    let expected_client = if appimage::running_from_appimage() {
-        PeerIdentity::Contents(appimage::staged_identity(
+    let expected_client = if identity::running_from_appimage() {
+        PeerIdentity::Contents(identity::staged_identity(
             expected_client,
             &std::env::current_exe()?,
         )?)
@@ -801,10 +801,10 @@ fn read_exact_until(
 
 #[cfg(test)]
 fn expected_installation() -> (&'static str, &'static str) {
-    match env!("CARGO_PKG_NAME") {
-        "sesame" => ("sesame", "sesame"),
-        "sesame-lattice" => ("sesame-lattice-trial", "sesame-lattice"),
-        _ => panic!("unknown desktop package"),
+    if cfg!(feature = "trial") {
+        ("sesame-lattice-trial", "sesame-lattice")
+    } else {
+        ("sesame", "sesame")
     }
 }
 
@@ -1585,7 +1585,7 @@ mod terminal_tests {
         let served = socket.clone();
         std::thread::spawn(move || {
             let _ = serve_at(&served, this_executable(), |payload, _peer| {
-                match crate::browser_fill::parse_pipe_request(&payload) {
+                match crate::browser_pairing::parse_pipe_request(&payload) {
                     Ok(_) => Zeroizing::new(b"accepted".to_vec()),
                     Err(refusal) => refusal,
                 }
@@ -1645,7 +1645,7 @@ mod terminal_tests {
             ),
         ] {
             let bytes = serde_json::to_vec(&browser_request).expect("encodes");
-            assert!(crate::browser_fill::parse_pipe_request(&bytes).is_ok());
+            assert!(crate::browser_pairing::parse_pipe_request(&bytes).is_ok());
             let mut client = open_terminal_request_at(&socket, &this_executable(), &bytes)
                 .expect("the request is written");
             let reply = crate::cli_protocol::parse_reply(&client.next_frame().expect("a reply"))

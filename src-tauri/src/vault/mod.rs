@@ -16,6 +16,7 @@ pub use sesame_core::util;
 
 pub use sesame_core::password_analysis::*;
 pub use sesame_core::types::*;
+#[allow(unused_imports)]
 pub use sesame_core::util::*;
 
 pub use sesame_core::{UnlockedVault, VaultResult, VaultState, SERVICE_CONNECTION_FORMAT_VERSION};

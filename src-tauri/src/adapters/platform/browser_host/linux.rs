@@ -6,24 +6,6 @@ use super::{
 
 pub const HOST_FILE_NAME: &str = "sesame-browser-host";
 
-fn launcher_candidate(
-    path: &std::path::Path,
-    browser: Option<super::Browser>,
-) -> Option<super::Browser> {
-    #[cfg(not(all(feature = "wdio", debug_assertions)))]
-    let _ = path;
-    #[cfg(all(feature = "wdio", debug_assertions))]
-    let browser = if option_env!("SESAME_BROWSER_TEST_EXECUTABLE")
-        .is_some_and(|p| path == std::path::Path::new(p))
-    {
-        Some(super::Browser::Chromium)
-    } else {
-        browser
-    };
-    browser
-}
-include!("linux_launcher.rs");
-
 pub fn is_supported() -> bool {
     true
 }
@@ -129,51 +111,6 @@ mod tests {
     use std::fs;
 
     use super::super::{manifest_matches, write_plan_manifests};
-
-    #[test]
-    fn a_browser_filename_outside_an_installation_is_not_a_browser() {
-        assert!(installed_browser(std::path::Path::new("/tmp/chrome")).is_none());
-        assert!(installed_browser(std::path::Path::new("/tmp/usr/lib/firefox/firefox")).is_none());
-        assert!(matches!(
-            installed_browser(std::path::Path::new("/opt/google/chrome/chrome")),
-            Some(super::super::Browser::Chromium)
-        ));
-    }
-
-    #[test]
-    fn recognized_browser_must_keep_both_pipes_and_its_identity() {
-        let browser = installed_browser(std::path::Path::new("/usr/lib/firefox/firefox")).unwrap();
-        let original = (23, 10, 52);
-        let check = |input: &str, output: &str, current| {
-            browser_with_pipes(
-                browser,
-                input.into(),
-                output.into(),
-                ["pipe:[1]", "pipe:[2]", "/dev/null"]
-                    .into_iter()
-                    .map(PathBuf::from),
-                original,
-                || current,
-            )
-        };
-        assert!(check("pipe:[1]", "pipe:[2]", Some(original)).is_some());
-        for (input, output) in [
-            ("pipe:[1]", "pipe:[1]"),
-            ("pipe:[1]", "pipe:[3]"),
-            ("pipe:[4]", "pipe:[2]"),
-            ("/dev/null", "pipe:[2]"),
-        ] {
-            assert!(check(input, output, Some(original)).is_none());
-        }
-        for current in [
-            None,
-            Some((1, 10, 52)),
-            Some((23, 11, 52)),
-            Some((23, 10, 53)),
-        ] {
-            assert!(check("pipe:[1]", "pipe:[2]", current).is_none());
-        }
-    }
 
     fn scratch_plan(name: &str, host_file: &str) -> RegistrationPlan {
         let root =

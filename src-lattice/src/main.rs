@@ -43,9 +43,7 @@ fn main() -> std::process::ExitCode {
         .first()
         .is_some_and(sesame_lattice::terminal_client::is_terminal_verb)
     {
-        return std::process::ExitCode::from(
-            sesame_lattice::terminal_client::run_from_environment(&args) as u8,
-        );
+        return std::process::ExitCode::from(sesame_lattice::run_terminal_command(&args) as u8);
     }
     if sesame_lattice::crash_protection::harden_process().is_err() {
         eprintln!("Sesame could not start process protection.");

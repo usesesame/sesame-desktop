@@ -1,10 +1,11 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+pub use sesame_platform::browser_host::identity::running_from_appimage;
+use sesame_platform::browser_host::identity::{desktop_stamp, invalid_record, staged_identity};
 
 use super::{RegistrationError, HOST_FILE_NAME};
 
@@ -13,8 +14,6 @@ const MAX_RECORD_BYTES: u64 = 4096;
 const DIRECTORY_MODE: u32 = 0o700;
 const HOST_MODE: u32 = 0o700;
 const RECORD_MODE: u32 = 0o600;
-
-include!("identity.rs");
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -182,6 +181,7 @@ fn stage_failed() -> RegistrationError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sesame_platform::browser_host::identity::{embedded_desktop, ExecutableIdentity};
 
     fn scratch(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!(
@@ -348,25 +348,5 @@ mod tests {
         }
         fs::remove_file(&record).expect("a removed record");
         assert!(staged_app_image_in(&stage, &staged_host).is_err());
-    }
-
-    #[test]
-    fn an_identity_matches_only_the_same_length_and_contents() {
-        let this = std::env::current_exe().expect("this test binary");
-        let identity = ExecutableIdentity::of_file(&this).expect("an identity");
-        let running = || File::open("/proc/self/exe").expect("this process's executable");
-        assert!(identity.matches_file(running()).expect("a check"));
-
-        let shorter = ExecutableIdentity {
-            bytes: identity.bytes - 1,
-            sha256: identity.sha256,
-        };
-        assert!(!shorter.matches_file(running()).expect("a check"));
-
-        let altered = ExecutableIdentity {
-            bytes: identity.bytes,
-            sha256: [0_u8; 32],
-        };
-        assert!(!altered.matches_file(running()).expect("a check"));
     }
 }

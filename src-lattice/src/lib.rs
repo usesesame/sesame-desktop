@@ -2,10 +2,9 @@
 
 pub use sesame_app::application::browser_pairing;
 pub use sesame_app::{application, browser_protocol, cli_protocol};
-#[cfg(test)]
-mod browser_fill {
-    pub use sesame_app::application::browser_pairing::parse_pipe_request;
-}
+use sesame_platform::rollback_record as rollback;
+use sesame_platform::{browser_pipe, terminal_origin};
+pub use sesame_platform::{crash_protection, dll_search, terminal_client};
 mod activity;
 mod attachments;
 #[cfg(windows)]
@@ -14,16 +13,7 @@ mod backups;
 mod breach;
 mod browser;
 pub mod browser_host;
-pub mod browser_pipe {
-    include!("../../src-tauri/src/adapters/platform/browser_pipe/mod.rs");
-}
-pub mod crash_protection {
-    include!("../../src-tauri/src/adapters/platform/crash_protection.rs");
-}
 pub mod diagnostics;
-pub mod dll_search {
-    include!("../../src-tauri/src/adapters/platform/dll_search.rs");
-}
 mod preferences;
 mod website_icons;
 pub fn protect_helper() -> std::io::Result<()> {
@@ -38,17 +28,10 @@ pub mod items;
 mod live;
 pub mod paths;
 pub mod quick_window;
-mod rollback;
 mod services;
 mod syncing;
-pub mod terminal_client {
-    include!("../../src-tauri/src/terminal_client.rs");
-}
-mod terminal_origin {
-    include!("../../src-tauri/src/adapters/platform/terminal_origin.rs");
-}
-mod terminal_text_tables {
-    include!("../../src-tauri/src/terminal_text_tables.rs");
+pub fn run_terminal_command(arguments: &[std::ffi::OsString]) -> i32 {
+    terminal_client::run_from_environment(arguments, env!("CARGO_PKG_VERSION"))
 }
 pub mod updater_bridge;
 

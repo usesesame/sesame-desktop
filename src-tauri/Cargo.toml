@@ -1,13 +1,13 @@
 [workspace]
 resolver = "2"
-members = ["sesame-core", "sesame-sync", "sesame-app"]
+members = ["sesame-core", "sesame-sync", "sesame-app", "sesame-platform"]
 # Every existing `cargo test`/`clippy`/`check` invocation in this repo's npm
 # scripts and CI passes `--manifest-path src-tauri/Cargo.toml` without
 # `--workspace`, because that predates this workspace existing. Cargo's
 # default scope for that invocation is `default-members`, not `members`, so
 # without this, `sesame-core` would silently stop being tested/linted by
 # every one of those existing commands the moment it was extracted.
-default-members = [".", "sesame-core", "sesame-sync", "sesame-app"]
+default-members = [".", "sesame-core", "sesame-sync", "sesame-app", "sesame-platform"]
 
 [patch.crates-io]
 glib = { path = "vendor/glib" }
@@ -38,7 +38,7 @@ edition = "2021"
 [features]
 browser-helper-dev = []
 terminal-client = []
-wdio = ["sesame-app/wdio"]
+wdio = ["sesame-app/wdio", "sesame-platform/wdio"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
@@ -77,6 +77,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 sesame-core = { path = "sesame-core" }
 sesame-app = { path = "sesame-app" }
+sesame-platform = { path = "sesame-platform" }
 base64 = "0.23"
 ed25519-dalek = "3"
 time = "0.3"
