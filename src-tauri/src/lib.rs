@@ -230,6 +230,7 @@ macro_rules! sesame_invoke_handler {
             desktop_settings::set_screen_capture_allowed,
             desktop_settings::get_require_password_for_secrets,
             desktop_settings::set_require_password_for_secrets,
+            desktop_settings::save_desktop_preferences,
             website_icons::get_website_icon,
             website_icons::clear_website_icon_cache,
             website_icons::get_website_icon_cache_status,

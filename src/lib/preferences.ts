@@ -24,6 +24,12 @@ const DEFAULT_AUTO_LOCK = 5
 export const clipboardClearOptions = [10, 30, 60]
 const DEFAULT_CLIPBOARD_CLEAR_SECONDS = 30
 
+let preferencesChanged: (() => void) | null = null
+
+export function onPreferencesChanged(listener: (() => void) | null): void {
+  preferencesChanged = listener
+}
+
 function read(key: string): string | null {
   try {
     return localStorage.getItem(key)
@@ -38,6 +44,7 @@ function write(key: string, value: string): void {
   } catch {
     /* storage unavailable */
   }
+  preferencesChanged?.()
 }
 
 function remove(key: string): void {
@@ -46,6 +53,7 @@ function remove(key: string): void {
   } catch {
     /* storage unavailable */
   }
+  preferencesChanged?.()
 }
 
 export function readTheme(): Theme | null {
@@ -189,3 +197,22 @@ export function readUpdateChecks(): boolean {
 export function storeUpdateChecks(enabled: boolean): void {
   write(KEYS.updateChecks, enabled ? 'enabled' : 'disabled')
 }
+
+export function readCarriedPreferences() {
+  return {
+    theme: readTheme() ?? 'auto',
+    autoLockMinutes: readAutoLock(),
+    clipboardClearSeconds: readClipboardClearSeconds(),
+    keepInTray: readKeepInTray(),
+    updateChecks: readUpdateChecks(),
+    siteIcons: readSiteIcons(),
+    sortMode: readSortMode(),
+    quickAccessShortcut: readQuickAccessShortcut(),
+    listWidth: readPanelWidths().list,
+    syncNoticeSeen: readSyncNoticeSeen(),
+    onboardingDismissed: readBetaOnboardingDismissed(),
+    recoveryVerified: readRecoveryVerified(),
+  }
+}
+
+export type CarriedPreferences = ReturnType<typeof readCarriedPreferences>

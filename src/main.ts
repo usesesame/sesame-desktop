@@ -2,9 +2,12 @@ import { mount } from 'svelte'
 import '../design/tokens.css'
 import './app.css'
 import App from './App.svelte'
+import { startCarryingPreferences } from './lib/carry-preferences'
 import { disableDefaultContextMenu } from './lib/production-webview'
 
 if (import.meta.env.PROD) disableDefaultContextMenu()
+
+startCarryingPreferences()
 
 const app = mount(App, {
   target: document.getElementById('app')!,
