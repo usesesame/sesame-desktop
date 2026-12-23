@@ -607,6 +607,7 @@ impl Default for ShellPrefs {
 pub(super) struct AboutState {
     pub(super) checking: Option<Arc<()>>,
     pub(super) update_message: Option<String>,
+    pub(super) available: Option<String>,
     pub(super) updates_supported: bool,
     pub(super) update_status: UpdateStatus,
     pub(super) last_opened_url: Option<String>,
@@ -620,6 +621,7 @@ impl Default for AboutState {
             updates_supported,
             checking: None,
             update_message: None,
+            available: None,
             update_status: if updates_supported {
                 UpdateStatus::Idle
             } else {

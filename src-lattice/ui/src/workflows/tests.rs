@@ -4330,6 +4330,7 @@ fn screens_user_theme_shortcut_still_cancels_pending_copy() {
     assert!(rt.program.copy.result(true).is_none());
 }
 mod connected;
+mod sync;
 mod vault_key;
 
 #[test]

@@ -103,8 +103,14 @@ pub fn dispatch<M: TextMeasure>(rt: &mut Runtime<Desktop, M>, event: &Event) -> 
             }));
     let dark = rt.program.dark;
     rt.program.pointer_action = pointer;
+    if notices::deliberate(event) {
+        rt.program.idle.active(std::time::Instant::now());
+    }
     let mut reply = rt.dispatch(event);
     rt.program.pointer_action = false;
+    if let Some((wait, message)) = rt.program.plan_idle_warning(std::time::Instant::now()) {
+        let _ = rt.context().after(wait, message);
+    }
     if dark != rt.program.dark {
         apply_theme(rt);
     }

@@ -1210,7 +1210,7 @@ fn release(
                     context
                         .effects
                         .copy_secret(value.clone(), Some(seconds * 1_000))
-                        .map_err(|_| Stop::Reply(CliErrorCode::Unavailable))?;
+                        .map_err(|error| release_error(&error))?;
                     record_terminal_release_in(context.vault, session, released);
                     return Ok(Picked::Frames(vec![CliReply::copied(
                         request_id,
@@ -1242,7 +1242,7 @@ fn release(
                     context
                         .effects
                         .copy_secret(code, Some(seconds * 1_000))
-                        .map_err(|_| Stop::Reply(CliErrorCode::Unavailable))?;
+                        .map_err(|error| release_error(&error))?;
                     record_terminal_release_in(
                         context.vault,
                         session,

@@ -31,6 +31,7 @@ impl Desktop {
             && self.quick.is_none()
             && !self.approval.visible()
             && !self.key_dialog_open()
+            && self.older_vault().is_none()
             && !self.editing()
             && self.bulk.is_none()
             && self.account_menu.is_none()
@@ -102,6 +103,9 @@ impl Program for Desktop {
         if let Some(dialog) = self.approval.view() {
             return root.child(dialog);
         }
+        if let Some(dialog) = self.older_vault_dialog() {
+            return root.child(dialog);
+        }
         if let Some(dialog) = self.key_dialog() {
             return root.child(dialog);
         }
@@ -160,6 +164,7 @@ impl Program for Desktop {
         self.approval.dismiss();
         self.approval.clipboard_result(false);
         self.approval.stop_sync();
+        self.idle.stop();
         self.copy = Default::default();
         if self.window_command != Some(WindowCommand::Close) {
             self.window_command = None;
@@ -275,6 +280,8 @@ impl Program for Desktop {
         self.workflows.release_armed = false;
         if let Msg::Finished(reply) = msg {
             self.finish_request(reply, cx);
+            self.arm_idle_warning(cx);
+            self.tell_editing();
             self.markers_dirty = true;
             return;
         }
@@ -307,6 +314,15 @@ impl Program for Desktop {
             return;
         }
         if self.approval.visible() && cx.from_input() && !matches!(msg, Msg::Lock) {
+            return;
+        }
+        if self.older_vault().is_some()
+            && cx.from_input()
+            && !matches!(
+                msg,
+                Msg::Lock | Msg::Theme(_) | Msg::Service(_, ServiceAction::KeepOlderVault)
+            )
+        {
             return;
         }
         if self.store.backed_by_vault() {
@@ -566,6 +582,11 @@ impl Program for Desktop {
             Msg::Unlock if self.store.requires_password => self.reopen_vault(cx),
             Msg::Unlock => self.enter_vault(cx),
             Msg::Lock => self.lock(cx),
+            Msg::OpenSync => self.open_sync_settings(cx),
+            Msg::OpenAbout => {
+                self.update(Msg::Navigate(Page::Settings), cx);
+                self.handle_workflow(WorkflowMsg::SelectSettingsTab(SettingsTab::About), cx);
+            }
             Msg::ShellQuickAccess => self.focus_all_items(cx),
             Msg::Navigate(view) => {
                 self.workflows.clear_settings_inputs();
@@ -907,5 +928,6 @@ impl Program for Desktop {
             }
         }
         self.markers_dirty |= was_detail != self.list.detail;
+        self.tell_editing();
     }
 }

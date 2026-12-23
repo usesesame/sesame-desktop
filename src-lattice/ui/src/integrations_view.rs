@@ -1,4 +1,5 @@
 use super::*;
+use crate::{pages::setting, settings::switch};
 mod preferences;
 use crate::integrations::{
     ApprovalDecision, BrowserApprovalKind, ForkChoice, IntegrationMsg, KeyRotationStage,
@@ -738,17 +739,22 @@ impl Desktop {
         };
         let native = self.store.backed_by_vault();
         let checking = about.checking.is_some();
+        let available = about
+            .available
+            .as_ref()
+            .map(|version| format!("Sesame {version} is available."));
         let unavailable = native && self.store.connected.data.is_none();
         let update_copy = if unavailable {
             "Update checks are unavailable for this vault."
         } else if native {
             if checking {
-                "Checking for a signed native release…"
+                "Checking for updates…"
             } else {
                 about
                     .update_message
                     .as_deref()
-                    .unwrap_or("Check whether a newer native version of Sesame is available.")
+                    .or(available.as_deref())
+                    .unwrap_or("Check whether a newer version of Sesame is available.")
             }
         } else {
             update_copy
@@ -779,7 +785,11 @@ impl Desktop {
                             .attr("type", "button")
                             .class("secondary-button")
                             .on_click(imsg(IntegrationMsg::UpdateCheck))
-                            .text("Check for updates"),
+                            .text(if cfg!(windows) && available.is_some() {
+                                "Install update"
+                            } else {
+                                "Check for updates"
+                            }),
                     )
                     .child(
                         el("button")
@@ -792,6 +802,27 @@ impl Desktop {
                     ),
             );
         }
+        let checks = self
+            .store
+            .connected
+            .data
+            .as_ref()
+            .and_then(|data| data.desktop.update_checks)
+            .map(|enabled| {
+                el("article")
+                    .child(setting(
+                        "Check automatically",
+                        "Sesame looks for a new version once a day.",
+                    ))
+                    .child(switch(
+                        "automatic-updates",
+                        "Check automatically",
+                        enabled,
+                        self.store
+                            .connected
+                            .msg(ServiceAction::UpdateChecks(!enabled)),
+                    ))
+            });
         group.child(
             el("section")
                 .class("settings-group")
@@ -805,10 +836,12 @@ impl Desktop {
                                     el("div")
                                         .class("setting-copy")
                                         .child(el("strong").text("Sesame"))
-                                        .child(el("p").text(concat!(
-                                            "Native desktop ",
-                                            env!("CARGO_PKG_VERSION")
-                                        ))),
+                                        .child(
+                                            el("p").text(concat!(
+                                                "Version ",
+                                                env!("CARGO_PKG_VERSION")
+                                            )),
+                                        ),
                                 )
                                 .child(
                                     el("button")
@@ -821,7 +854,8 @@ impl Desktop {
                                         .text("Open website"),
                                 ),
                         )
-                        .child(update_row),
+                        .child(update_row)
+                        .children(checks),
                 ),
         )
     }

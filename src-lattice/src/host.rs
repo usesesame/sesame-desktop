@@ -41,6 +41,7 @@ pub struct HostCore {
     pub(crate) new_kit: Mutex<Option<crate::vault_key::HeldKit>>,
     pub(crate) kit_clock: crate::vault_key::KitClock,
     pub(crate) coordinator: sesame_app::sync::coordinator::Coordinator,
+    pub(crate) background: crate::syncing::background::Background,
     paths: AppPaths,
     pub state: VaultState,
     writers: Mutex<()>,
@@ -82,17 +83,21 @@ impl HostCore {
         let slot = application::approval_slot::ApprovalSlot::default();
         let state = VaultState::default();
         crate::activity::load_retention(&state, paths.data_dir());
+        let preferences = crate::preferences::load(paths.data_dir());
+        let cli = application::cli_broker::CliApprovalState::sharing(slot.clone());
+        cli.set_clear_after_seconds(u64::from(preferences.clipboard_clear_seconds));
         Arc::new(Self {
             bridge: Default::default(),
             pairings: Default::default(),
-            cli: application::cli_broker::CliApprovalState::sharing(slot.clone()),
+            cli,
             rollback: Default::default(),
             devices: Default::default(),
             sync_copies: Default::default(),
             new_kit: Default::default(),
             kit_clock: Default::default(),
             coordinator: sesame_app::sync::coordinator::Coordinator::new(),
-            preferences: Mutex::new(crate::preferences::load(paths.data_dir())),
+            background: Default::default(),
+            preferences: Mutex::new(preferences),
             paths,
             state,
             writers: Mutex::new(()),
@@ -148,11 +153,22 @@ impl HostCore {
     }
 
     pub fn revoke_access(&self) {
+        self.stop_releases();
+        self.cli.cancel_pending();
+    }
+
+    fn stop_releases(&self) {
         self.revoke_presence();
-        self.cancel_pending_approvals();
+        self.withdraw_prompts();
         self.forget_terminal_allowances();
         self.icons.stop();
         self.cancel_breach_scan();
+    }
+
+    fn withdraw_prompts(&self) {
+        let _ = application::sync_pairing::cancel_pairing();
+        self.approvals.cancel_pending();
+        self.bridge.revoke();
     }
 }
 
@@ -200,7 +216,7 @@ impl DesktopEffects for HostCore {
         {
             self.observe_unlock(&snapshot);
         }
-        self.cancel_pending_approvals();
+        self.withdraw_prompts();
     }
 
     fn clear_armed_clipboard(&self) -> VaultResult<()> {
@@ -224,6 +240,7 @@ impl DesktopEffects for HostCore {
     }
 
     fn emit_vault_locked(&self) -> Result<(), ()> {
+        self.cli.cancel_pending();
         let window = ASKED_BY
             .with_borrow(Clone::clone)
             .unwrap_or_else(|| self.reset.lock().ok().and_then(|guard| guard.clone()));
@@ -287,10 +304,8 @@ impl DesktopEffects for HostCore {
     }
 
     fn cancel_pending_approvals(&self) {
-        let _ = application::sync_pairing::cancel_pairing();
-        self.approvals.cancel_pending();
+        self.withdraw_prompts();
         self.cli.cancel_pending();
-        self.bridge.revoke();
     }
 
     fn report_backup_io_error(&self) {
@@ -937,7 +952,7 @@ impl RecordVault for LatticeVaultHost {
 
     fn session_revoker(&self) -> Option<Box<dyn Fn() + Send>> {
         let core = self.core.clone();
-        Some(Box::new(move || core.revoke_access()))
+        Some(Box::new(move || core.stop_releases()))
     }
 
     fn lock(&mut self) {

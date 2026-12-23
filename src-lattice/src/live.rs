@@ -1,10 +1,9 @@
 use crate::{edition, host::HostCore};
 use latticeui::ui::Sender;
 use sesame_app::application::{
-    cli_broker::*,
-    cli_requests::{self, CliContext, CliHost},
+    cli_broker::CLEAR_AFTER_CHOICES,
+    cli_requests::{self, CliContext},
 };
-use sesame_app::cli_protocol::CliReply;
 use sesame_app::release::ReleasePresence;
 use sesame_native_ui::{
     Msg,
@@ -31,7 +30,18 @@ pub(crate) struct DesktopBridge {
 }
 
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(60);
-const SHOWN_CODE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const SYNC_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+#[derive(Default)]
+struct Request<'a> {
+    title: &'a str,
+    detail: String,
+    choices: Vec<String>,
+    proof: bool,
+    sync: bool,
+    display: Option<latticeui::secret::Secret>,
+    remember: Option<&'static str>,
+}
 
 impl Bridge for HostCore {
     fn check_updates(self: Arc<Self>, epoch: u64, token: std::sync::Weak<()>) -> bool {
@@ -59,7 +69,14 @@ impl Bridge for HostCore {
         self.approvals.window_focus_changed(active);
         if active {
             self.protect_windows();
+            self.background.focused();
         }
+    }
+    fn sync_soon(&self) {
+        self.background.soon(true);
+    }
+    fn editing(&self, editing: bool) {
+        self.background.editing(editing);
     }
 }
 
@@ -125,6 +142,8 @@ impl DesktopBridge {
         job.active.store(false, Ordering::Release);
         if copied && current() {
             Ok(ms)
+        } else if self.generation.load(Ordering::Acquire) != generation {
+            Err("Unlock your vault first.".into())
         } else {
             Err(error.into())
         }
@@ -138,6 +157,27 @@ impl DesktopBridge {
         wanted: &dyn Fn() -> bool,
     ) -> Option<Answer> {
         self.prompt(title, detail, choices, proof, false, None, wanted)
+    }
+    pub fn ask_terminal(
+        &self,
+        title: &str,
+        detail: String,
+        choices: Vec<String>,
+        proof: bool,
+        remember: bool,
+        wanted: &dyn Fn() -> bool,
+    ) -> Option<Answer> {
+        self.show(
+            Request {
+                title,
+                detail,
+                choices,
+                proof,
+                remember: remember.then_some("Allow this terminal for five minutes"),
+                ..Default::default()
+            },
+            wanted,
+        )
     }
     pub fn sync_prompt(
         &self,
@@ -169,6 +209,30 @@ impl DesktopBridge {
         display: Option<latticeui::secret::Secret>,
         wanted: &dyn Fn() -> bool,
     ) -> Option<Answer> {
+        self.show(
+            Request {
+                title,
+                detail,
+                choices,
+                proof,
+                sync,
+                display,
+                remember: None,
+            },
+            wanted,
+        )
+    }
+
+    fn show(&self, request: Request<'_>, wanted: &dyn Fn() -> bool) -> Option<Answer> {
+        let Request {
+            title,
+            detail,
+            choices,
+            proof,
+            sync,
+            display,
+            remember,
+        } = request;
         let generation = self.generation.load(Ordering::Acquire);
         let id = self.serial.fetch_add(1, Ordering::Relaxed);
         let (reply, rx) = mpsc::sync_channel(1);
@@ -179,7 +243,9 @@ impl DesktopBridge {
             choices,
             proof,
             sync,
+            decline: if sync { "Not now" } else { "Decline" },
             display,
+            remember,
             active: AtomicBool::new(true),
             reply,
         });
@@ -187,8 +253,8 @@ impl DesktopBridge {
             return None;
         }
         let deadline = Instant::now()
-            + if offer.display.is_some() {
-                SHOWN_CODE_TIMEOUT
+            + if offer.sync {
+                SYNC_TIMEOUT
             } else {
                 PROMPT_TIMEOUT
             };
@@ -223,6 +289,8 @@ impl DesktopBridge {
 impl HostCore {
     pub fn start_integrations(self: &Arc<Self>, sender: Sender<Msg>) -> Result<(), String> {
         self.bind(sender);
+        crate::syncing::background::start(self)?;
+        crate::updater_bridge::watch(self);
         let executable =
             std::env::current_exe().map_err(|_| "Sesame could not locate its executable.")?;
         let helper = edition::browser_helper(&executable);
@@ -262,7 +330,7 @@ impl HostCore {
                             let origin = crate::terminal_origin::origin_of(connection.peer().pid());
                             let presence = ReleasePresence::default();
                             presence.set_strict_secret_presence(true);
-                            let host = Terminal {
+                            let host = crate::terminal::Terminal {
                                 core: &server,
                                 connection,
                                 presence: &presence,
@@ -301,159 +369,5 @@ impl HostCore {
                 .map_err(|_| "Sesame could not start the browser listener.")?;
         }
         Ok(())
-    }
-}
-
-#[cfg(any(target_os = "linux", windows))]
-struct Terminal<'a> {
-    core: &'a HostCore,
-    connection: &'a crate::browser_pipe::TerminalConnection,
-    presence: &'a ReleasePresence,
-}
-
-#[cfg(any(target_os = "linux", windows))]
-impl CliHost for Terminal<'_> {
-    fn peer_connected(&self) -> bool {
-        self.connection.is_connected()
-    }
-    fn send(&self, reply: &CliReply) -> bool {
-        reply
-            .to_bytes()
-            .is_ok_and(|bytes| self.connection.send(&bytes).is_ok())
-    }
-    fn unlock_requested(&self, _: &CliUnlockRequestEvent) {
-        self.core.bridge.send(Event::Activate);
-    }
-    fn unlock_ended(&self, _: &'static str) {}
-    fn approval_cancelled(&self, _: &str, _: &'static str) {}
-    fn allowances_changed(&self) {
-        self.core.bridge.send(Event::Refresh);
-    }
-    fn approval_requested(&self, event: &CliApprovalRequestEvent) {
-        answer_terminal_request(self.core, self.presence, &|| self.peer_connected(), event);
-    }
-}
-
-#[cfg(any(target_os = "linux", windows))]
-pub(crate) fn answer_terminal_request(
-    core: &HostCore,
-    presence: &ReleasePresence,
-    connected: &dyn Fn() -> bool,
-    event: &CliApprovalRequestEvent,
-) {
-    let epoch = core.state.session_epoch();
-    let id = &event.approval_id;
-    let wanted = || connected() && core.state.session_epoch() == epoch && core.cli.is_open(id);
-    let terminal = event.terminal.as_deref().unwrap_or("Unknown terminal");
-    let target = if event.remote {
-        "Remote terminal"
-    } else {
-        "Terminal"
-    };
-    let action = match event.command {
-        CliCommandKind::List => "List vault items",
-        CliCommandKind::Get if event.copy => "Copy a field to the clipboard",
-        CliCommandKind::Get => "Print a field in the terminal",
-        CliCommandKind::Totp if event.copy => "Copy a one-time code",
-        CliCommandKind::Totp => "Print a one-time code in the terminal",
-    };
-    let mut options: Vec<_> = event
-        .candidates
-        .iter()
-        .map(|v| {
-            let label = format!(
-                "{} · {}",
-                v.title,
-                v.field_name.as_deref().unwrap_or(&v.kind)
-            );
-            (label, Some(v.id.clone()))
-        })
-        .collect();
-    if event.command == CliCommandKind::List {
-        options.push(("Allow once".into(), None));
-    }
-    let remember = event.can_allow_terminal && !event.allowed && options.len() == 1;
-    if remember {
-        let item = options[0].1.clone();
-        options.push(("Allow this terminal for five minutes".into(), item));
-    }
-    let needs_presence =
-        event.needs_presence || event.candidates.iter().any(|item| item.field_hidden);
-    let unavailable = event.missing_field || event.not_found.is_some();
-    let detail = format!(
-        "{target} · {terminal}. {}",
-        if unavailable {
-            "No matching item or field."
-        } else {
-            event.field.as_deref().unwrap_or(if remember {
-                "Choose whether to allow one request or this terminal for five minutes."
-            } else {
-                "This permission applies to one request."
-            })
-        }
-    );
-    let answer = core.bridge.ask(
-        action,
-        detail,
-        if unavailable {
-            vec!["Dismiss".into()]
-        } else {
-            options.iter().map(|o| o.0.clone()).collect()
-        },
-        needs_presence && !unavailable,
-        &wanted,
-    );
-    if !wanted() {
-        return;
-    }
-    let selected = answer
-        .as_ref()
-        .and_then(|response| options.get(response.index));
-    let proven = !needs_presence
-        || answer.as_ref().is_some_and(|a| {
-            !a.proof.is_empty()
-                && wanted()
-                && presence
-                    .grant_with_password_in(&core.state, a.proof.expose())
-                    .is_ok()
-        });
-    let allow = selected.is_some() && proven && wanted() && !unavailable;
-    let decision = CliDecisionInput {
-        approval_id: id.clone(),
-        decision: if unavailable {
-            CliDecisionKind::Dismiss
-        } else if allow {
-            CliDecisionKind::Allow
-        } else {
-            CliDecisionKind::Deny
-        },
-        item_id: selected.and_then(|v| v.1.clone()),
-        allow_terminal: Some(
-            allow && remember && answer.as_ref().is_some_and(|answer| answer.index == 1),
-        ),
-        clear_after_seconds: None,
-    };
-    let result = cli_requests::resolve_connected_request(
-        &core.cli,
-        core,
-        decision,
-        &|| core.terminal.revision(),
-        &|| wanted() && presence.require(epoch).is_ok(),
-        &|| connected() && core.state.session_epoch() == epoch,
-    );
-    let settled = matches!(
-        result,
-        Ok(sesame_app::application::browser_fill::ApprovalAnswer::Sent
-            | sesame_app::application::browser_fill::ApprovalAnswer::Declined)
-    );
-    if !settled && wanted() {
-        let refusal = CliDecisionInput {
-            approval_id: id.clone(),
-            decision: CliDecisionKind::Deny,
-            item_id: None,
-            allow_terminal: None,
-            clear_after_seconds: None,
-        };
-        let _ = core.cli.decide(refusal, core.terminal.revision(), false);
     }
 }

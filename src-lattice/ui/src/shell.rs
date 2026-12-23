@@ -9,6 +9,7 @@ pub(super) const TITLE_BAR: latticeui::platform::TitleBar = latticeui::platform:
 pub(super) struct Unlock {
     pub(super) password: Secret,
     pub(super) error: Option<std::borrow::Cow<'static, str>>,
+    pub(super) waiting: Option<String>,
 }
 
 pub(super) fn on_enter(msg: Msg) -> impl Fn(&KeyEvent) -> Option<Msg> + 'static {
@@ -49,16 +50,11 @@ impl Desktop {
                     .child(brand_mark("chrome-mark"))
                     .child(el("span").text("Sesame"))
                     .child(el("span").class("chrome-separator").text("/"))
-                    .child(el("span").class("chrome-context").text(
-                        if self.blocked.is_some() || self.store.backed_by_vault() {
-                            "Local vault"
-                        } else {
-                            "Preview mode"
-                        },
-                    )),
+                    .child(self.chrome_context()),
             )
             .child(el("div").class("chrome-drag-space"))
-            .children(self.kit_request_alert());
+            .children(self.kit_request_alert())
+            .children(self.idle_alert());
         if cfg!(target_os = "macos") {
             return header;
         }
@@ -330,8 +326,21 @@ impl Desktop {
                 .class("unlock-card")
                 .attr("aria-labelledby", "unlock-heading")
                 .child(el("h1").id("unlock-heading").text(heading))
-                .children(hint.map(|text| el("p").text(text)))
+                .children(match &self.unlock.waiting {
+                    Some(reason) => Some(
+                        el("p")
+                            .id("unlock-waiting")
+                            .attr("role", "status")
+                            .text(vault_text(reason)),
+                    ),
+                    None => hint.map(|text| el("p").text(text)),
+                })
                 .child(form)
+                .children(self.integrations.about.available.as_ref().map(|version| {
+                    el("p").class("tiny-note").text(format!(
+                        "Sesame {version} is available. Unlock to see it in Settings."
+                    ))
+                }))
                 .children((!self.store.requires_password).then(|| {
                     el("p")
                         .class("tiny-note")
@@ -398,42 +407,45 @@ impl Desktop {
             )
             .child(nav)
             .child(
-                el("div").class("sidebar-bottom").child(
-                    el("button")
-                        .attr("type", "button")
-                        .class("lock-button")
-                        .attr("aria-label", "Lock vault")
-                        .attr(
-                            "title",
-                            if cfg!(target_os = "macos") {
-                                "Lock vault (Cmd+L)"
-                            } else {
-                                "Lock vault (Ctrl+L)"
-                            },
-                        )
-                        .attr(
-                            "aria-keyshortcuts",
-                            if cfg!(target_os = "macos") {
-                                "Meta+L"
-                            } else {
-                                "Control+L"
-                            },
-                        )
-                        .on_click(Msg::Lock)
-                        .child(
-                            el("span")
-                                .class("nav-icon")
-                                .attr("aria-hidden", "true")
-                                .child(icon("lock", 15, 1.8)),
-                        )
-                        .attr("aria-describedby", "lock-delay")
-                        .child(el("span").class("nav-text").text("Lock vault").child(
-                            el("small").id("lock-delay").text(format!(
-                                "Auto-lock after {} min",
-                                self.workflows.security_prefs.auto_lock_minutes
+                el("div")
+                    .class("sidebar-bottom")
+                    .children(self.update_notice("sidebar-update"))
+                    .child(
+                        el("button")
+                            .attr("type", "button")
+                            .class("lock-button")
+                            .attr("aria-label", "Lock vault")
+                            .attr(
+                                "title",
+                                if cfg!(target_os = "macos") {
+                                    "Lock vault (Cmd+L)"
+                                } else {
+                                    "Lock vault (Ctrl+L)"
+                                },
+                            )
+                            .attr(
+                                "aria-keyshortcuts",
+                                if cfg!(target_os = "macos") {
+                                    "Meta+L"
+                                } else {
+                                    "Control+L"
+                                },
+                            )
+                            .on_click(Msg::Lock)
+                            .child(
+                                el("span")
+                                    .class("nav-icon")
+                                    .attr("aria-hidden", "true")
+                                    .child(icon("lock", 15, 1.8)),
+                            )
+                            .attr("aria-describedby", "lock-delay")
+                            .child(el("span").class("nav-text").text("Lock vault").child(
+                                el("small").id("lock-delay").text(format!(
+                                    "Auto-lock after {} min",
+                                    self.workflows.security_prefs.auto_lock_minutes
+                                )),
                             )),
-                        )),
-                ),
+                    ),
             )
     }
 }

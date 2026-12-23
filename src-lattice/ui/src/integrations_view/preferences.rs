@@ -487,10 +487,7 @@ impl Desktop {
                 .child(el("p").text("Sesame could not read this profile's Sync settings."))
                 .child(s.button("sync-refresh", "Refresh", "secondary-button", Refresh));
         };
-        if let Some((found, previous)) = info.rollback {
-            panel=panel.child(el("p").class("workflow-notice danger").text(format!("This vault is at revision {found}. This device previously opened revision {previous}. Check your backups before syncing.")));
-        }
-        if let Some(message) = info.problem {
+        if let Some(message) = &info.problem {
             panel = panel.child(el("p").class("workflow-notice danger").text(message));
         }
         if let Some(action) = s.sync_form {
@@ -524,6 +521,16 @@ impl Desktop {
                     "Stop joining",
                     "Sesame will forget the pending join here. If your other device approved this one, remove it there too.",
                     "Stop joining",
+                ),
+                TurnOff => (
+                    "Turn Sync off on this device",
+                    "Sesame forgets its Sync keys here and keeps your local vault.",
+                    "Turn Sync off",
+                ),
+                ResetRemote if info.older_keys => (
+                    "Set Sync up again",
+                    "This deletes the synced copy on the server and keeps your local vault. If another device already did this, turn Sync off here instead.",
+                    "Delete and start again",
                 ),
                 ResetRemote => (
                     "Delete the synced vault",
@@ -719,7 +726,7 @@ impl Desktop {
                 el("article")
                     .child(setting(
                         &vault_text(device),
-                        if info.enrolled || info.pairing {
+                        if info.holds_records {
                             "Leave Sync before disconnecting this account."
                         } else {
                             "This desktop is linked."
@@ -732,16 +739,35 @@ impl Desktop {
                             "secondary-button",
                             SyncForm(Unlink),
                         )
-                        .attr_if(
-                            "disabled",
-                            "",
-                            info.enrolled || info.pairing,
-                        ),
+                        .attr_if("disabled", "", info.holds_records),
                     ),
             );
             return panel.child(group("Account", rows));
         }
-        if info.enrolled || info.pairing {
+        if let Some(reason) = info.forget {
+            rows = rows.child(
+                el("article")
+                    .child(setting("Sync is stopped here", reason))
+                    .child(
+                        el("div")
+                            .class("workflow-actions")
+                            .children(info.older_keys.then(|| {
+                                s.button(
+                                    "sync-again",
+                                    "Set Sync up again",
+                                    "secondary-button",
+                                    SyncForm(ResetRemote),
+                                )
+                            }))
+                            .child(s.button(
+                                "sync-forget",
+                                "Turn Sync off here",
+                                "secondary-button",
+                                SyncForm(TurnOff),
+                            )),
+                    ),
+            );
+        } else if info.enrolled || info.pairing {
             let status = if info.pairing {
                 "Waiting for approval".to_string()
             } else if info.unsynced {
@@ -754,13 +780,23 @@ impl Desktop {
                     el("article")
                         .child(setting(&vault_text(device), &status))
                         .children(info.enrolled.then(|| {
-                            if info.conflict{s.button("sync-resolve","Compare copies","primary-button",SubmitSync(Resolve))}
-                            else{s.button("sync-run", "Sync now", "primary-button", SubmitSync(Run))}
-                                .attr_if("disabled", "", info.rollback.is_some())
+                            if info.conflict.is_some() {
+                                s.button(
+                                    "sync-resolve",
+                                    "Compare copies",
+                                    "primary-button",
+                                    SubmitSync(Resolve),
+                                )
+                            } else {
+                                s.button("sync-run", "Sync now", "primary-button", SubmitSync(Run))
+                            }
+                            .attr_if(
+                                "disabled",
+                                "",
+                                info.rollback.is_some(),
+                            )
                         })),
                 )
-                .children(info.enrolled.then(||el("article").child(setting("Automatic Sync","Check for changes every minute while the vault list is open. Locking Sesame turns this off."))
-                    .child(switch("sync-automatic","Automatic Sync",self.approval.automatic,s.msg(AutoSync)).attr_if("disabled","",s.writing || info.rollback.is_some()))))
                 .child(
                     el("article")
                         .child(setting(
@@ -794,23 +830,120 @@ impl Desktop {
                             ),
                         )
                 }))
-                .children(info.devices.iter().map(|device|{
-                    let status=if !device.approved{"Removed"}else if device.local{"This device"}else{"Approved"};
-                    let mut row=el("article").key(device.index).child(setting(&vault_text(&device.label),&format!("{status} · Device {}",device.index)));
-                    if device.approved && info.verified_devices && !info.needs_key && !info.fork && info.rollback.is_none(){
-                        if !device.local{
-                            row=row.child(s.button(&format!("remove-device-{}",device.index),"Remove","text-button",SyncForm(RemoveDevice(device.index))));
-                        }else if !device.upgraded{
-                            row=row.child(s.button("upgrade-device","Upgrade key","secondary-button",SyncForm(UpgradeKey)));
+                .children(info.devices.iter().map(|device| {
+                    let status = if !device.approved {
+                        "Removed"
+                    } else if device.local {
+                        "This device"
+                    } else {
+                        "Approved"
+                    };
+                    let mut row = el("article").key(device.index).child(setting(
+                        &vault_text(&device.label),
+                        &format!("{status} · Device {}", device.index),
+                    ));
+                    if device.approved
+                        && info.verified_devices
+                        && !info.needs_key
+                        && !info.fork
+                        && info.rollback.is_none()
+                    {
+                        if !device.local {
+                            row = row.child(s.button(
+                                &format!("remove-device-{}", device.index),
+                                "Remove",
+                                "text-button",
+                                SyncForm(RemoveDevice(device.index)),
+                            ));
+                        } else if !device.upgraded {
+                            row = row.child(s.button(
+                                "upgrade-device",
+                                "Upgrade key",
+                                "secondary-button",
+                                SyncForm(UpgradeKey),
+                            ));
                         }
                     }
                     row
                 }))
-                .children(info.pairing.then(||el("article").child(setting("Pending device","Clear the local pairing if you no longer want to join.")).child(s.button("sync-cancel-join","Stop joining","text-button",SyncForm(StopJoining)))))
-                .children(info.fork.then(||el("article").child(setting("History warning","Resolve the discrepancy before you resume Sync.")).child(s.button("sync-recheck","Check again","secondary-button",SyncForm(RecheckHistory)))))
-                .children((info.verified_devices && info.needs_key).then(||el("article").child(setting("New vault key","Another device changed the vault key.")).child(s.button("sync-take","Get new key","secondary-button",SyncForm(TakeKey)))))
-                .children((info.verified_devices && !info.needs_key && !info.devices.is_empty() && info.devices.iter().all(|d|!d.approved || d.upgraded)).then(||el("article").child(setting("Vault key","Replace the vault key and recovery kit for this vault.")).child(s.button("sync-rotate","Change key","secondary-button",SyncForm(RotateKey)))))
-                .children((info.enrolled && !info.fork).then(||el("article").child(setting("Delete the synced vault","Remove the server copy for every device.")).child(s.button("sync-delete","Delete synced vault","text-button",SyncForm(ResetRemote)).attr_if("disabled","",info.rollback.is_some()))))
+                .children(info.pairing.then(|| {
+                    el("article")
+                        .child(setting(
+                            "Pending device",
+                            "Clear the local pairing if you no longer want to join.",
+                        ))
+                        .child(s.button(
+                            "sync-cancel-join",
+                            "Stop joining",
+                            "text-button",
+                            SyncForm(StopJoining),
+                        ))
+                }))
+                .children(info.fork.then(|| {
+                    el("article")
+                        .child(setting(
+                            "History warning",
+                            "Resolve the discrepancy before you resume Sync.",
+                        ))
+                        .child(s.button(
+                            "sync-recheck",
+                            "Check again",
+                            "secondary-button",
+                            SyncForm(RecheckHistory),
+                        ))
+                }))
+                .children((info.verified_devices && info.needs_key).then(|| {
+                    el("article")
+                        .child(setting(
+                            "New vault key",
+                            "Another device changed the vault key.",
+                        ))
+                        .child(s.button(
+                            "sync-take",
+                            "Get new key",
+                            "secondary-button",
+                            SyncForm(TakeKey),
+                        ))
+                }))
+                .children(
+                    (info.verified_devices
+                        && !info.needs_key
+                        && !info.devices.is_empty()
+                        && info.devices.iter().all(|d| !d.approved || d.upgraded))
+                    .then(|| {
+                        el("article")
+                            .child(setting(
+                                "Vault key",
+                                "Replace the vault key and recovery kit for this vault.",
+                            ))
+                            .child(s.button(
+                                "sync-rotate",
+                                "Change key",
+                                "secondary-button",
+                                SyncForm(RotateKey),
+                            ))
+                    }),
+                )
+                .children((info.enrolled && !info.fork).then(|| {
+                    el("article")
+                        .child(setting(
+                            "Delete the synced vault",
+                            "Remove the server copy for every device.",
+                        ))
+                        .child(
+                            s.button(
+                                "sync-delete",
+                                "Delete synced vault",
+                                "text-button",
+                                SyncForm(ResetRemote),
+                            )
+                            .attr_if(
+                                "disabled",
+                                "",
+                                info.rollback.is_some(),
+                            ),
+                        )
+                }))
                 .children(info.enrolled.then(|| {
                     el("article")
                         .child(setting(
@@ -822,7 +955,7 @@ impl Desktop {
                                 .attr_if("disabled", "", info.unsynced || info.rollback.is_some()),
                         )
                 }));
-        } else {
+        } else if !info.holds_records {
             rows = rows.child(
                 el("article")
                     .child(setting(
@@ -837,7 +970,7 @@ impl Desktop {
                     )),
             );
         }
-        if !info.enrolled {
+        if !info.enrolled && info.forget.is_none() {
             rows = rows.child(
                 el("article")
                     .child(setting(
@@ -874,6 +1007,17 @@ impl Desktop {
                     )),
             );
         }
+        rows = rows
+            .children(
+                info.checks
+                    .iter()
+                    .enumerate()
+                    .map(|(index, line)| el("article").key(index).child(el("p").text(line))),
+            )
+            .child(el("article").child(setting(
+                "Not independently reviewed",
+                "Sync has not had an independent security review. Keep backups while you use it.",
+            )));
         panel.child(group("Sync", rows))
     }
 
@@ -1102,29 +1246,6 @@ impl Desktop {
                     "The terminal listener is not running for this profile."
                 },
             )))
-            .children(data.desktop.cli_ready.then(|| {
-                el("article")
-                    .child(setting(
-                        "Clear clipboard",
-                        "Clear copied terminal values after this delay.",
-                    ))
-                    .children([10u64, 30, 60].into_iter().map(|v| {
-                        s.button(
-                            &format!("terminal-clear-{v}"),
-                            &format!("{v} s"),
-                            "secondary-button",
-                            TerminalTimeout(v),
-                        )
-                        .attr(
-                            "aria-pressed",
-                            if data.desktop.clear_seconds == v {
-                                "true"
-                            } else {
-                                "false"
-                            },
-                        )
-                    }))
-            }))
             .child(
                 el("article")
                     .child(setting(

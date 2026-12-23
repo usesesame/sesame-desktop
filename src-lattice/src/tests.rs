@@ -488,6 +488,7 @@ fn real_ed25519_updater_verifies_ed_and_prehashed_ed() {
 
 #[cfg(any(target_os = "linux", windows))]
 mod pin;
+mod sync;
 mod vault_key;
 
 #[test]

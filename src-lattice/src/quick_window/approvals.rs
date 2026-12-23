@@ -227,12 +227,7 @@ impl CliHost for Caller<'_> {
     fn unlock_requested(&self, _: &CliUnlockRequestEvent) {}
     fn unlock_ended(&self, _: &'static str) {}
     fn approval_requested(&self, event: &CliApprovalRequestEvent) {
-        crate::live::answer_terminal_request(
-            self.core,
-            self.presence,
-            &|| self.peer_connected(),
-            event,
-        );
+        crate::terminal::answer(self.core, self.presence, &|| self.peer_connected(), event);
     }
     fn approval_cancelled(&self, _: &str, _: &'static str) {}
     fn allowances_changed(&self) {}
@@ -337,7 +332,9 @@ fn terminal_requests_report_how_they_ended_and_back_off_unless_allowed() {
         let connected = AtomicBool::new(true);
         let ending = std::thread::scope(|scope| {
             let request = scope.spawn(|| request_list(&core, serial, &connected));
-            wait_for(&mut window, |w| shows(w, "List vault items"));
+            wait_for(&mut window, |w| {
+                shows(w, "A terminal wants the names of all your items")
+            });
             if second {
                 allow(&mut window);
                 wait_for(&mut window, |w| shows(w, "Answer a terminal request"));
@@ -366,6 +363,18 @@ fn terminal_requests_report_how_they_ended_and_back_off_unless_allowed() {
         let blocked = core.cli.start(&format!("{:032x}", serial + 1)).is_err();
         if window.runtime.program.page().is_none() {
             sign_in(&mut window, &password);
+        }
+        if matches!(step, Step::TrayLock | Step::SessionLock) {
+            let last = sesame_app::application::release_record::release_record_page_in_state(
+                &core.state,
+                Default::default(),
+            )
+            .unwrap()
+            .entries
+            .remove(0);
+            if last.outcome != sesame_core::release_record::Outcome::Locked {
+                wrong.push(format!("{step:?} was recorded as {:?}", last.outcome));
+            }
         }
         if ending != expected || blocked != backs_off {
             wrong.push(format!(

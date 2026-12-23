@@ -54,7 +54,9 @@ impl HostCore {
         self.change_preferences(|next| {
             next.auto_lock_minutes = minutes;
             next.clipboard_clear_seconds = seconds;
-        })
+        })?;
+        self.cli.set_clear_after_seconds(u64::from(seconds));
+        Ok(())
     }
 
     pub fn remembered(&self) -> Remembered {

@@ -88,6 +88,53 @@ pub(crate) fn start(core: Arc<HostCore>, epoch: u64, token: Weak<()>) -> bool {
     true
 }
 
+const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+const HOUR: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+pub(crate) fn configured() -> bool {
+    native_updates::configured()
+}
+
+pub(crate) fn watch(core: &Arc<HostCore>) {
+    if !configured() {
+        return;
+    }
+    let core = Arc::downgrade(core);
+    let _ = std::thread::Builder::new()
+        .name("update-watch".into())
+        .spawn(move || {
+            while let Some(host) = core.upgrade() {
+                let wait = if host.preferences().update_checks && look(&host) {
+                    DAY
+                } else {
+                    HOUR
+                };
+                drop(host);
+                std::thread::sleep(wait);
+            }
+        });
+}
+
+fn look(core: &HostCore) -> bool {
+    let installed = env!("CARGO_PKG_VERSION");
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return false;
+    };
+    let Ok(found) = runtime.block_on(native_updates::latest(core.paths().data_dir(), installed))
+    else {
+        return false;
+    };
+    if let Some(version) = found
+        && updater::is_newer_version(installed, &version).unwrap_or(false)
+    {
+        core.bridge.send(Event::UpdateReady(version));
+    }
+    true
+}
+
 async fn check(core: &HostCore, live: &dyn Fn() -> bool) -> Result<String, String> {
     if !live() {
         return Err("Update check cancelled.".into());

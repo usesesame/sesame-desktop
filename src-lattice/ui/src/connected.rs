@@ -3,6 +3,9 @@ use backend::{Change, Preview, Provider, Services, Version};
 use store::MutationKind;
 use worker::{Outcome, Request, ResultData};
 
+pub(super) const RESOLVED: &str =
+    "Sesame kept the version you chose. Copies of both are in Sync settings.";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocumentAction {
     Attach,
@@ -18,7 +21,8 @@ pub enum ServiceAction {
     SyncCode(Secret),
     SyncLabel(String),
     SubmitSync(backend::SyncAction),
-    AutoSync,
+    KeepOlderVault,
+    UpdateChecks(bool),
     RegisterBrowser(backend::BrowserFamily, bool),
     WebsiteIcons(Option<bool>),
     ConfigureHello(bool),
@@ -30,7 +34,6 @@ pub enum ServiceAction {
     StopPairing,
     ForgetBrowsers,
     ConfirmForgetBrowsers,
-    TerminalTimeout(u64),
     File(usize, DocumentAction),
     Proof(Secret),
     ConfirmFile(usize),
@@ -268,19 +271,16 @@ impl Desktop {
         s.error = None;
         s.success = None;
         let (request, success) = match action {
-            AutoSync
-                if sync
-                    && s.sync_form.is_none()
-                    && data
-                        .desktop
-                        .sync
-                        .as_ref()
-                        .is_some_and(|info| info.enrolled && info.rollback.is_none()) =>
-            {
-                self.approval.toggle_sync(cx);
-                return;
+            KeepOlderVault if data.desktop.rollback.is_some() => {
+                (Request::Change(stamp, Change::KeepOlderVault), "")
             }
-            SubmitSync(backend::SyncAction::Scheduled) => return,
+            UpdateChecks(enabled)
+                if settings
+                    && self.workflows.settings_tab == SettingsTab::About
+                    && data.desktop.update_checks == Some(!enabled) =>
+            {
+                (Request::Change(stamp, Change::UpdateChecks(enabled)), "")
+            }
             SyncForm(action) if sync && data.desktop.sync.is_some() => {
                 s.leave();
                 s.sync_form = Some(action);
@@ -383,7 +383,9 @@ impl Desktop {
                             "Sesame deleted the server copy. Your local vault is unchanged."
                         }
                         RestoreCopy(_) => "Sesame restored the selected Sync copy.",
-                        Run | Devices | Resolve | Scheduled | ListCopies => "",
+                        TurnOff => "Sync is off on this device. Your local vault is unchanged.",
+                        Resolve => RESOLVED,
+                        Run | Devices | ListCopies => "",
                     },
                 )
             }
@@ -438,14 +440,6 @@ impl Desktop {
                 (
                     Request::Change(stamp, Change::ForgetBrowsers(std::mem::take(&mut s.proof))),
                     "Sesame disconnected all browsers.",
-                )
-            }
-            TerminalTimeout(seconds)
-                if extras && data.desktop.cli_ready && [10, 30, 60].contains(&seconds) =>
-            {
-                (
-                    Request::Change(stamp, Change::TerminalTimeout(seconds)),
-                    "Clipboard timeout updated for this session.",
                 )
             }
             WebsiteIcons(value)
@@ -1205,7 +1199,10 @@ impl Desktop {
                     }
                 }
                 if current {
-                    self.store.connected.success = (!message.is_empty()).then_some(message)
+                    self.store.connected.success = (!message.is_empty()).then_some(message);
+                    if message == RESOLVED && self.page != Some(Page::Settings) {
+                        self.store.notice = Some(message);
+                    }
                 }
             }
             Ok(ResultData::Activity(page)) if current => {
@@ -1228,6 +1225,9 @@ impl Desktop {
                 let exporting = self.store.connected.export.is_some();
                 let saving_diagnostics = self.store.connected.saving_diagnostics;
                 self.store.connected.leave();
+                if message == RESOLVED && self.page != Some(Page::Settings) {
+                    self.open_sync_settings(cx);
+                }
                 if let Err(backend::Failure::Said(reason)) = &result {
                     self.store.connected.error = Some(reason.to_string().into());
                     return;

@@ -2,14 +2,14 @@ use super::*;
 use crate::backend::*;
 
 #[derive(Default)]
-struct Held {
-    desktop: DesktopServices,
-    revision: u64,
-    sent: Vec<&'static str>,
-    refuse: Option<Failure>,
+pub(super) struct Held {
+    pub desktop: DesktopServices,
+    pub revision: u64,
+    pub sent: Vec<&'static str>,
+    pub refuse: Option<Failure>,
 }
 
-struct KeyVault(Arc<Mutex<Held>>);
+pub(super) struct KeyVault(pub Arc<Mutex<Held>>);
 
 fn stamp(revision: u64) -> Stamp {
     Stamp { epoch: 3, revision }
@@ -92,6 +92,22 @@ impl RecordVault for KeyVault {
                 held.desktop.asks_password = on;
                 if on { "ask" } else { "stop" }
             }
+            Change::KeepOlderVault => {
+                held.desktop.rollback = None;
+                "keep"
+            }
+            Change::Sync {
+                action: SyncAction::Resolve,
+                ..
+            } => "resolve",
+            Change::Sync {
+                action: SyncAction::TurnOff,
+                proof,
+                ..
+            } => {
+                assert!(proof.expose() == "fictional");
+                "off"
+            }
             Change::SaveKit(kit, proof) => {
                 assert!(kit.expose().len() == 29 && proof.expose() == "fictional");
                 "file"
@@ -137,11 +153,11 @@ fn security() -> (TestRt, Arc<Mutex<Held>>) {
     (rt, held)
 }
 
-fn sent(held: &Arc<Mutex<Held>>) -> Vec<&'static str> {
+pub(super) fn sent(held: &Arc<Mutex<Held>>) -> Vec<&'static str> {
     std::mem::take(&mut held.lock().unwrap().sent)
 }
 
-fn text(rt: &TestRt, id: &str) -> String {
+pub(super) fn text(rt: &TestRt, id: &str) -> String {
     let doc = &rt.view().doc;
     doc.descendants(input::node(rt, id).unwrap())
         .into_iter()

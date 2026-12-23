@@ -42,7 +42,10 @@ impl HostCore {
                 name: row.name,
                 description: format!(
                     "{} · {} items · revision {} · {}",
-                    row.side, row.entry_count, row.revision, row.created_at
+                    row.side,
+                    row.entry_count,
+                    row.revision,
+                    stored_date(&row.created_at)
                 ),
             })
             .collect())
@@ -115,7 +118,7 @@ impl HostCore {
                     &self.coordinator,
                     proof.expose(),
                 )
-                .map_err(|_| Failure::Denied)?;
+                .map_err(said)?;
                 self.invalidate_membership();
                 return Ok(());
             }
@@ -127,13 +130,19 @@ impl HostCore {
                 {
                     return Err(Failure::Conflict);
                 }
-                sync::forget_sync_in_state(&self.state, store, proof.expose())
-                    .map_err(|_| Failure::Denied)?;
+                sync::forget_sync_in_state(&self.state, store, proof.expose()).map_err(said)?;
                 self.invalidate_membership();
                 self.coordinator.resume();
                 return Ok(());
             }
-            ResetRemote if details.enrolled && !details.fork => {
+            TurnOff if details.forget.is_some() => {
+                sync::forget_sync_in_state(&self.state, store, proof.expose()).map_err(said)?;
+                self.invalidate_membership();
+                self.coordinator.resume();
+                self.coordinator.clear_fork();
+                return Ok(());
+            }
+            ResetRemote if (details.enrolled || details.older_keys) && !details.fork => {
                 if !self.bridge.sync_prompt("Delete the synced vault?","All devices will lose access to the server copy. Your local items will stay here.","Delete synced vault",None,current){return Err(Failure::Cancelled)}
                 sync::reset_vault_in_state(&self.state, store, proof.expose(), || async {
                     let client = account::connect(directory, VERSION)
@@ -145,7 +154,7 @@ impl HostCore {
                     Ok(client)
                 })
                 .await
-                .map_err(|_| Failure::Storage)?;
+                .map_err(said)?;
                 self.invalidate_membership();
                 self.coordinator.resume();
                 return Ok(());
@@ -156,9 +165,7 @@ impl HostCore {
         store
             .require_no_fork_alarm()
             .map_err(|_| Failure::Conflict)?;
-        let client = account::connect(directory, VERSION)
-            .await
-            .map_err(|_| Failure::Storage)?;
+        let client = account::connect(directory, VERSION).await.map_err(said)?;
         if !current() {
             return Err(Failure::Conflict);
         }
@@ -188,7 +195,7 @@ impl HostCore {
                 proof.expose().to_owned(),
             )
             .await
-            .map_err(|_| Failure::Storage)?;
+            .map_err(said)?;
             self.coordinator.key_taken();
             self.invalidate_membership();
             self.revoke_access();
@@ -220,7 +227,7 @@ impl HostCore {
             }
             sync::upgrade_device_key_in_state(&self.state, store, &client)
                 .await
-                .map_err(|_| Failure::Storage)?;
+                .map_err(said)?;
             self.invalidate_membership();
             return Ok(());
         }
@@ -236,7 +243,7 @@ impl HostCore {
         };
         let prepared = PreparedKeyChange::default();
         let kit = sync::prepare_key_change_in_state(&self.state, store, &prepared, proof.expose())
-            .map_err(|_| Failure::Denied)?;
+            .map_err(said)?;
         let kit = Secret::from(kit.recovery_kit);
         let saved = self.bridge.sync_prompt(
             "Save the replacement recovery kit",
@@ -261,7 +268,8 @@ impl HostCore {
         prepared.discard();
         self.invalidate_membership();
         self.revoke_access();
-        result.map_err(|_| Failure::RefreshRequired)
+        self.background.soon(true);
+        result.map(|_| ()).map_err(said)
     }
 }
 
@@ -287,6 +295,8 @@ fn sync_targets_reject_replaced_copies_changed_devices_and_self_removal() {
     let mut fresh = Membership {
         epoch: 3,
         devices: details.devices.clone(),
+        standing: "approved".into(),
+        checks: Vec::new(),
         warning: None,
         verified: true,
         needs_key: false,
@@ -343,6 +353,12 @@ fn sync_host_rejects_stale_targets_before_requesting_a_password() {
     .unwrap();
     unlock::complete_recovery_setup_in_state(&core.state, Zeroizing::new(kit.recovery_kit))
         .unwrap();
+    SyncStore::new(dir.0.clone())
+        .save_state(&sesame_app::sync::state::SyncState::new(
+            "fictionalVault00000001",
+            "fictionalDevice00001",
+        ))
+        .unwrap();
     let stamp = host.services().unwrap().unwrap().stamp;
     *core.sync_copies.lock().unwrap() = Some((
         stamp,
@@ -353,6 +369,8 @@ fn sync_host_rejects_stale_targets_before_requesting_a_password() {
     ));
     *core.devices.lock().unwrap() = Some(Membership {
         epoch: stamp.epoch,
+        standing: "approved".into(),
+        checks: Vec::new(),
         warning: None,
         verified: true,
         needs_key: false,
@@ -382,10 +400,8 @@ fn sync_host_rejects_stale_targets_before_requesting_a_password() {
                 Err(Failure::RefreshRequired)
             ));
         }
-        assert!(matches!(
-            host.change(stamp, request(action.target(&screen)), &|| true),
-            Err(Failure::Denied)
-        ));
+        let refused = host.change(stamp, request(action.target(&screen)), &|| true);
+        assert!(matches!(refused, Err(Failure::Denied)), "{refused:?}");
     }
     assert!(core.current().unwrap().0 == stamp);
 }

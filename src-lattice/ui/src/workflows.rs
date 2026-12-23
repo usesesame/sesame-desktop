@@ -2563,6 +2563,9 @@ impl Desktop {
                 }
                 self.workflows.settings_tab = tab;
                 self.preferences.data_tab = tab == SettingsTab::Data;
+                if tab == SettingsTab::Sync {
+                    self.sync_soon();
+                }
                 if self.compact_settings {
                     cx.focus("settings-picker");
                 } else if !self.pointer_action {

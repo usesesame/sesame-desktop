@@ -68,7 +68,7 @@ pub enum SyncAction {
     Join,
     AddDevice,
     Resolve,
-    Scheduled,
+    TurnOff,
     RemoveDevice(u64),
     RotateKey,
     UpgradeKey,
@@ -114,23 +114,47 @@ pub struct SyncCopy {
     pub description: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncTone {
+    Fine,
+    Busy,
+    Trouble,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyncHeadline {
+    pub label: String,
+    pub tone: SyncTone,
+    pub needs_attention: bool,
+}
+
 #[derive(Clone, Default)]
 pub struct SyncDetails {
     pub linked: Option<String>,
     pub enrolled: bool,
+    pub holds_records: bool,
     pub resume_join: bool,
-    pub conflict: bool,
-    pub can_schedule: bool,
+    pub conflict: Option<i64>,
     pub pairing: bool,
     pub revision: u64,
     pub unsynced: bool,
-    pub problem: Option<&'static str>,
+    pub headline: Option<SyncHeadline>,
+    pub problem: Option<String>,
+    pub forget: Option<&'static str>,
+    pub older_keys: bool,
+    pub checks: Vec<String>,
     pub devices: Vec<SyncDevice>,
     pub copies: Option<Vec<SyncCopy>>,
     pub needs_key: bool,
     pub fork: bool,
     pub verified_devices: bool,
     pub rollback: Option<(u64, u64)>,
+}
+
+impl std::fmt::Debug for SyncDetails {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SyncDetails")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -233,6 +257,8 @@ pub enum KeyChange {
 
 #[derive(Clone, Default)]
 pub struct DesktopServices {
+    pub rollback: Option<(u64, u64)>,
+    pub update_checks: Option<bool>,
     pub new_kit: Option<NewKit>,
     pub kit_request: Option<KitRequest>,
     pub asks_password: bool,
@@ -251,7 +277,6 @@ pub struct DesktopServices {
     pub pairing: Option<String>,
     pub pairing_expires: Option<std::time::Instant>,
     pub cli_ready: bool,
-    pub clear_seconds: u64,
 }
 
 #[derive(Clone)]
@@ -342,6 +367,8 @@ pub enum ExportFormat {
 
 pub enum Change {
     SaveTimeouts(u32, u32),
+    KeepOlderVault,
+    UpdateChecks(bool),
     DeleteLocalVault(Secret),
     SaveKit(Secret, Secret),
     Key(KeyChange),
@@ -364,7 +391,6 @@ pub enum Change {
     StartPairing,
     CancelPairing(String),
     ForgetBrowsers(Secret),
-    TerminalTimeout(u64),
     Export(ExportFormat, Secret),
     SetRetention(u32, Secret),
     NoteLock(String, bool, Secret),

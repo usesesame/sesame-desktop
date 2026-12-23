@@ -18,6 +18,8 @@ pub trait Bridge: Send + Sync {
     ) -> bool {
         false
     }
+    fn sync_soon(&self) {}
+    fn editing(&self, _editing: bool) {}
     fn bind(&self, sender: latticeui::ui::Sender<Msg>);
     fn focus(&self, focused: bool);
     fn bind_reset(&self, sender: latticeui::ui::ResetSender<Msg>);
@@ -26,6 +28,7 @@ pub trait Bridge: Send + Sync {
 pub struct Answer {
     pub index: usize,
     pub proof: Secret,
+    pub remember: bool,
 }
 
 pub struct ClipboardJob {
@@ -56,7 +59,9 @@ pub struct Offer {
     pub choices: Vec<String>,
     pub proof: bool,
     pub sync: bool,
+    pub decline: &'static str,
     pub display: Option<Secret>,
+    pub remember: Option<&'static str>,
     pub active: AtomicBool,
     pub reply: SyncSender<Option<Answer>>,
 }
@@ -69,7 +74,10 @@ pub enum Event {
     Icons(u64, backend::SiteIcons),
     ScanProgress(u64, usize, usize),
     ScanFinished(u64, backend::BreachSummary),
-    Scheduled(u64),
+    Sync(u64, Box<backend::SyncDetails>),
+    UpdateReady(String),
+    IdleCheck(u64),
+    StayUnlocked,
     PairingExpired(String),
     Tray(bool, bool),
     Shortcut(Option<String>),
@@ -79,6 +87,8 @@ pub enum Event {
     Close(u64),
     Choose(u64, usize),
     Proof(u64, Secret),
+    Remember(u64),
+    Waiting(Option<String>),
     Decline(u64),
     Ready(u64),
     Focus(bool),
@@ -89,10 +99,10 @@ pub enum Event {
 #[derive(Default)]
 pub(super) struct Panel {
     current: Option<Arc<Offer>>,
-    sync_generation: u64,
-    pub automatic: bool,
+    pub(super) offered_conflict: Option<i64>,
     pub clipboard: Option<Arc<ClipboardJob>>,
     proof: Secret,
+    remember: bool,
     pub(super) focused: bool,
     pub(super) pending_icons: Option<(u64, backend::SiteIcons)>,
     ready: Option<Instant>,
@@ -100,22 +110,8 @@ pub(super) struct Panel {
 
 impl Panel {
     pub fn stop_sync(&mut self) {
-        self.sync_generation = self.sync_generation.wrapping_add(1);
         self.pending_icons = None;
-        self.automatic = false;
-    }
-    pub fn toggle_sync(&mut self, cx: &mut Context<Msg>) {
-        if self.automatic {
-            self.stop_sync();
-            return;
-        }
-        self.sync_generation = self.sync_generation.wrapping_add(1);
-        self.automatic = cx
-            .after(
-                Duration::from_secs(60),
-                Msg::Live(Event::Scheduled(self.sync_generation)),
-            )
-            .is_ok();
+        self.offered_conflict = None;
     }
     pub fn clipboard_result(&mut self, success: bool) -> bool {
         if let Some(job) = self.clipboard.take() {
@@ -133,6 +129,7 @@ impl Panel {
         }
         self.ready = None;
         self.proof = Secret::new();
+        self.remember = false;
     }
     fn arm(&mut self, cx: &mut Context<Msg>) {
         self.ready = None;
@@ -151,9 +148,13 @@ impl Panel {
         let offer = self.current.as_ref()?;
         let id = offer.id;
         let cancel = Msg::Live(Event::Decline(id));
-        let mut fields = el("div")
-            .class("editor-fields")
-            .child(el("p").text(vault_text(&offer.detail)));
+        let mut fields = el("div").class("editor-fields").children(
+            offer
+                .detail
+                .lines()
+                .enumerate()
+                .map(|(index, line)| el("p").key(index).text(vault_text(line))),
+        );
         if let Some(value) = &offer.display {
             fields = fields.child(
                 el("input")
@@ -176,6 +177,20 @@ impl Panel {
                             .secret_value(&self.proof)
                             .on_secret_input(move |s| Msg::Live(Event::Proof(id, s))),
                     ),
+            );
+        }
+        if let Some(label) = offer.remember {
+            fields = fields.child(
+                el("label")
+                    .class("recovery-confirm")
+                    .child(
+                        el("input")
+                            .id("live-remember")
+                            .attr("type", "checkbox")
+                            .checkbox(self.remember, false)
+                            .on_click(Msg::Live(Event::Remember(id))),
+                    )
+                    .child(el("span").text(label)),
             );
         }
         let ready = self.ready()
@@ -216,7 +231,7 @@ impl Panel {
                                     .attr("type", "button")
                                     .class("text-button")
                                     .on_click(cancel)
-                                    .text("Decline"),
+                                    .text(offer.decline),
                             ),
                         ),
                 ),
@@ -274,48 +289,11 @@ impl Desktop {
                     self.store.connected.success = None;
                 }
             }
-            Event::Scheduled(token)
-                if !input && self.approval.automatic && token == self.approval.sync_generation =>
-            {
-                let Some(data) = self.store.connected.data.as_ref() else {
-                    self.approval.stop_sync();
-                    return;
-                };
-                let Some(info) = data
-                    .desktop
-                    .sync
-                    .as_ref()
-                    .filter(|s| s.enrolled && s.rollback.is_none())
-                else {
-                    self.approval.stop_sync();
-                    return;
-                };
-                self.approval.automatic = cx
-                    .after(Duration::from_secs(60), Msg::Live(Event::Scheduled(token)))
-                    .is_ok();
-                if !info.can_schedule
-                    || self.page != Some(Page::Vault)
-                    || !self.can_focus_search()
-                    || self.store.mutation_blocked()
-                    || self.store.connected.writing
-                    || self.store.connected.reading.is_some()
-                    || self.approval.clipboard.is_some()
-                {
-                    return;
-                }
-                let change = backend::Change::Sync {
-                    action: backend::SyncAction::Scheduled,
-                    target: None,
-                    proof: Secret::new(),
-                    code: Secret::new(),
-                    label: String::new(),
-                    server: String::new(),
-                    fingerprint: String::new(),
-                };
-                let request = worker::Request::Change(data.stamp, change);
-                let kind = store::MutationKind::Service(self.store.connected.serial, "");
-                let _ = self.store.submit_mutation(request, kind, cx);
+            Event::Sync(epoch, details) if !input => self.sync_changed(epoch, *details, cx),
+            Event::UpdateReady(version) if !input => {
+                self.integrations.about.available = Some(version);
             }
+            Event::IdleCheck(serial) if !input => self.check_idle(serial, cx),
             Event::Icons(epoch, icons) if !input => {
                 if let Some(data) = self.store.connected.data.as_mut().filter(|d| {
                     d.stamp.epoch == epoch
@@ -456,6 +434,10 @@ impl Desktop {
                 cx.focus("live-decline");
             }
             Event::Proof(id, value) if same(id) && input => self.approval.proof = value,
+            Event::Remember(id) if same(id) && input => {
+                self.approval.remember = !self.approval.remember;
+            }
+            Event::Waiting(reason) if !input => self.unlock.waiting = reason,
             Event::Choose(id, index) if input && same(id) && self.approval.ready() => {
                 if let Some(offer) = &self.approval.current
                     && offer.active.load(Ordering::Acquire)
@@ -465,6 +447,7 @@ impl Desktop {
                     let _ = offer.reply.try_send(Some(Answer {
                         index,
                         proof: std::mem::take(&mut self.approval.proof),
+                        remember: self.approval.remember && offer.remember.is_some(),
                     }));
                     self.approval.dismiss();
                 }

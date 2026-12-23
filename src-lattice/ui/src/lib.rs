@@ -29,6 +29,7 @@ pub mod integrations;
 mod integrations_view;
 pub mod item_form;
 mod navigation;
+mod notices;
 mod opening;
 mod pages;
 mod program;
@@ -118,6 +119,8 @@ pub enum Msg {
     Password(Secret),
     Unlock,
     Lock,
+    OpenSync,
+    OpenAbout,
     Navigate(Page),
     Search(String),
     ClearSearch,
@@ -199,6 +202,8 @@ pub struct Desktop {
     memory: Option<remembered::Memory>,
     blocked: Option<String>,
     hide_into_tray: bool,
+    idle: notices::Idle,
+    told_editing: bool,
     system_dark: bool,
     follow_system: bool,
     pub dark: bool,
@@ -255,6 +260,8 @@ impl Desktop {
             memory: None,
             blocked: None,
             hide_into_tray: false,
+            idle: Default::default(),
+            told_editing: false,
             system_dark: dark,
             follow_system: false,
             dark,

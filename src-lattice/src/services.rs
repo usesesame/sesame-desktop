@@ -228,6 +228,7 @@ impl HostCore {
 
     pub(crate) fn services(&self) -> Result<Services, Failure> {
         let (stamp, snapshot) = self.current()?;
+        self.background.vault_is(stamp);
         let aliases = email_aliases::email_alias_status_in_state(&self.state)
             .map_err(|_| Failure::Storage)?;
         let excluded =
@@ -315,7 +316,26 @@ impl HostCore {
                 )
             })
             .collect();
-        let terminals = access.allowances.into_iter().map(|v| v.terminal).collect();
+        let terminals = access
+            .allowances
+            .into_iter()
+            .map(|allowed| {
+                let program = allowed
+                    .program
+                    .map(|program| format!(" · {}", program.reported_name))
+                    .unwrap_or_default();
+                let remote = if allowed.remote {
+                    " · Remote session"
+                } else {
+                    ""
+                };
+                format!(
+                    "{}{program}{remote} · {} left",
+                    allowed.terminal,
+                    crate::terminal::time_left(allowed.expires_in_ms)
+                )
+            })
+            .collect();
         if self.state.session_epoch() != stamp.epoch {
             return Err(Failure::Conflict);
         }
@@ -370,6 +390,13 @@ impl HostCore {
             return Err(Failure::Conflict);
         }
         match change {
+            Change::KeepOlderVault => {
+                sesame_app::application::unlock::accept_rollback_in_state(&self.state, self)
+                    .map_err(told)?
+            }
+            Change::UpdateChecks(enabled) => {
+                self.change_preferences(|next| next.update_checks = enabled)?
+            }
             Change::SaveTimeouts(minutes, seconds) => self.save_timeouts((minutes, seconds))?,
             Change::Sync {
                 action,
@@ -428,17 +455,7 @@ impl HostCore {
                 })?;
                 self.revoke_access();
             }
-            Change::TerminalTimeout(seconds)
-                if self
-                    .bridge
-                    .cli_ready
-                    .load(std::sync::atomic::Ordering::Acquire) =>
-            {
-                if !self.cli.set_clear_after_seconds(seconds) {
-                    return Err(Failure::Conflict);
-                }
-            }
-            Change::StartPairing | Change::CancelPairing(_) | Change::TerminalTimeout(_) => {
+            Change::StartPairing | Change::CancelPairing(_) => {
                 return Err(Failure::Unsupported);
             }
             Change::EnableWebsiteIcons(_)

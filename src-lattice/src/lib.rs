@@ -32,6 +32,8 @@ pub mod paths;
 pub mod quick_window;
 pub mod services;
 mod syncing;
+#[cfg(any(target_os = "linux", windows))]
+mod terminal;
 pub fn run_terminal_client(arguments: &[std::ffi::OsString]) -> i32 {
     #[cfg(windows)]
     if let Some(request) = sesame_platform::machine_path::requested(arguments)
