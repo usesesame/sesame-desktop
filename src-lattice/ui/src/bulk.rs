@@ -94,7 +94,7 @@ impl Desktop {
                 .children(
                     (count > 0).then(|| el("span").class("bulk-count-suffix").text(" selected")),
                 );
-            let has_notes = self.store.backed_by_vault()
+            let has_notes = !self.store.allows_login_options()
                 && selection
                     .keys()
                     .iter()
@@ -152,11 +152,11 @@ impl Desktop {
                         .attr("role", "status")
                         .style("flex:1;font-size:var(--type-2);overflow-wrap:anywhere")
                         .text(format!(
-                            "Delete {count} {}?",
-                            if count == 1 { "login" } else { "logins" }
+                            "Move {count} {} to Trash?",
+                            if count == 1 { "item" } else { "items" }
                         )),
                 )
-                .child(submit("Confirm deletion").text("Delete"));
+                .child(submit("Confirm deletion").text("Move to Trash"));
         }
         let bar = bar.child(
             el("span")
@@ -355,12 +355,11 @@ impl Desktop {
         if self.store.mutation_blocked() || !self.store.allows_bulk_and_favourite() {
             return false;
         }
+        let Some(order) = latticeui::ui::CollectionOrder::new(self.list.revision, vec![key]) else {
+            return false;
+        };
         let mut selection = Selection::default();
-        selection.apply(
-            &self.list.order,
-            self.list.revision,
-            SelectionChange::Replace(key),
-        );
+        selection.apply(&order, self.list.revision, SelectionChange::Replace(key));
         if !selection.keys().contains(&key)
             || !self.dispatch_bulk(&selection, &Editor::Delete(selection.clone()), cx)
         {

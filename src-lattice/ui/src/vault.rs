@@ -167,7 +167,7 @@ fn build_entry_row(login: &Login, i: usize, selected: bool, checked: Option<bool
 
 impl Desktop {
     fn entry_row(login: Rc<Login>, i: usize, selected: bool, checked: Option<bool>) -> Child<Msg> {
-        let dep = (i, selected, login.rev, checked);
+        let dep = (i, selected, (login.rev, login.icon_generation), checked);
         memo(i, dep, move || {
             build_entry_row(&login, i, selected, checked)
         })
@@ -315,7 +315,7 @@ impl Desktop {
                 row_indices.keys().get(pos).map(|&i| {
                     (
                         i,
-                        data[i].rev,
+                        (data[i].rev, data[i].icon_generation),
                         selected == Some(i),
                         marks.as_ref().map(|s| s.keys().contains(&i)),
                     )

@@ -12,6 +12,9 @@ fn imsg(msg: IntegrationMsg) -> Msg {
 
 impl Desktop {
     pub(super) fn account_panel(&self) -> El<Msg> {
+        if let Some(data) = &self.store.connected.data {
+            return self.connected_sync(data, true);
+        }
         let acct = &self.integrations.account;
         let status_text = if acct.linked {
             acct.account_label
@@ -125,6 +128,9 @@ impl Desktop {
     }
 
     pub(super) fn sync_panel(&self) -> El<Msg> {
+        if let Some(data) = &self.store.connected.data {
+            return self.connected_sync(data, false);
+        }
         let sync = &self.integrations.sync;
         let mut group = el("div").class("settings-groups").key("sync");
         if let Some(notice) = &sync.notice {
@@ -730,6 +736,23 @@ impl Desktop {
             } => "Update receipt verification is required before install.",
             UpdateStatus::Cancelled => "Update check cancelled.",
         };
+        let native = self.store.backed_by_vault();
+        let checking = about.checking.is_some();
+        let unavailable = native && self.store.connected.data.is_none();
+        let update_copy = if unavailable {
+            "Update checks are unavailable for this vault."
+        } else if native {
+            if checking {
+                "Checking for a signed native release…"
+            } else {
+                about
+                    .update_message
+                    .as_deref()
+                    .unwrap_or("Check whether a newer native version of Sesame is available.")
+            }
+        } else {
+            update_copy
+        };
         let mut group = el("div").class("settings-groups").key("about");
         if let Some(err) = about.link_error {
             group = group.child(
@@ -745,13 +768,14 @@ impl Desktop {
                 .child(el("strong").text("Desktop updates"))
                 .child(el("p").text(update_copy)),
         );
-        if about.updates_supported {
+        if !unavailable && (native || about.updates_supported) {
             update_row = update_row.child(
                 el("div")
                     .class("workflow-actions")
                     .child(
                         el("button")
                             .id("about-check-update")
+                            .attr_if("disabled", "", checking)
                             .attr("type", "button")
                             .class("secondary-button")
                             .on_click(imsg(IntegrationMsg::UpdateCheck))
@@ -760,6 +784,7 @@ impl Desktop {
                     .child(
                         el("button")
                             .id("about-cancel-update")
+                            .attr_if("hidden", "", native && !checking)
                             .attr("type", "button")
                             .class("text-button")
                             .on_click(imsg(IntegrationMsg::UpdateCancel))
@@ -780,9 +805,10 @@ impl Desktop {
                                     el("div")
                                         .class("setting-copy")
                                         .child(el("strong").text("Sesame"))
-                                        .child(el("p").text(
-                                            "This preview uses the native desktop interface.",
-                                        )),
+                                        .child(el("p").text(concat!(
+                                            "Native desktop ",
+                                            env!("CARGO_PKG_VERSION")
+                                        ))),
                                 )
                                 .child(
                                     el("button")

@@ -68,9 +68,59 @@ impl Desktop {
         let panel = page(
             Page::Authenticator,
             "Select an account to copy its current code.",
-            None,
+            self.store.allows_login_options().then(|| {
+                state.button(
+                    "auth-choose",
+                    if state.choose_account {
+                        "Cancel"
+                    } else {
+                        "Add code"
+                    },
+                    "primary-button",
+                    ServiceAction::ChooseAccount(!state.choose_account),
+                )
+            }),
         )
         .children(self.copy.status());
+        if state.choose_account {
+            let accounts = self.logins.iter().enumerate().filter(|(_, l)| {
+                !l.deleted
+                    && l.kind == backend::RecordKind::Login
+                    && l.options.as_ref().is_some_and(|o| !o.has_totp)
+            });
+            return workspace(
+                panel.child(
+                    el("section")
+                        .class("workflow-form")
+                        .child(el("h3").text("Choose a login"))
+                        .child(state.button(
+                            "code-new-login",
+                            "New login",
+                            "secondary-button",
+                            ServiceAction::AddCode(None),
+                        ))
+                        .child(el("ul").class("checkup-logins").children(accounts.map(
+                            |(i, row)| {
+                                el("li").key(i).child(
+                                    el("button")
+                                        .class("checkup-login")
+                                        .attr("type", "button")
+                                        .on_click(state.msg(ServiceAction::AddCode(Some(i))))
+                                        .child(
+                                            el("span")
+                                                .class("checkup-login-text")
+                                                .child(el("strong").text(vault_text(&row.title)))
+                                                .child(el("small").text(vault_text(&format!(
+                                                    "{} {}",
+                                                    row.username, row.site
+                                                )))),
+                                        ),
+                                )
+                            },
+                        ))),
+                ),
+            );
+        }
         if state.error.is_some() {
             return workspace(panel.child(state.status(true)));
         }
@@ -93,41 +143,67 @@ impl Desktop {
                     let progress = remaining as f64 * 100.0 / entry.period.max(1) as f64;
                     let issuer = vault_text(&entry.title);
                     let time = format!("{} left", quantity(remaining as usize, "second"));
-                    el("li").key(i).child(
-                        el("button")
-                            .class("authenticator-row")
-                            .id(&format!("totp-copy-{i}"))
-                            .attr("type", "button")
-                            .attr_if("disabled", "", expired)
-                            .attr("aria-label", &format!("Copy code for {issuer}"))
-                            .on_click(state.msg(ServiceAction::CopyCode(i)))
-                            .child(
-                                el("span")
-                                    .class("authenticator-names")
-                                    .child(el("strong").text(&issuer))
-                                    .child(el("small").text(vault_text(&entry.site))),
-                            )
-                            .child(
-                                el("code")
-                                    .class("authenticator-code")
-                                    .class_if("expiring", remaining <= 5)
-                                    .text(if expired {
-                                        "------"
-                                    } else {
-                                        entry.value.expose()
-                                    }),
-                            )
-                            .child(
-                                el("span")
-                                    .class("code-countdown")
-                                    .style(&format!("--totp-progress:{progress}%"))
-                                    .attr("role", "img")
-                                    .attr("aria-label", &time)
-                                    .class_if("expiring", remaining <= 5)
-                                    .child(el("small").text(remaining.to_string())),
-                            )
-                            .child(el("span").class("copy-state").child(icon("copy", 16, 1.8))),
-                    )
+                    el("li")
+                        .key(i)
+                        .child(
+                            el("button")
+                                .class("authenticator-row")
+                                .id(&format!("totp-copy-{i}"))
+                                .attr("type", "button")
+                                .attr_if("disabled", "", expired)
+                                .attr("aria-label", &format!("Copy code for {issuer}"))
+                                .on_click(state.msg(ServiceAction::CopyCode(i)))
+                                .child(
+                                    el("span")
+                                        .class("authenticator-names")
+                                        .child(el("strong").text(&issuer))
+                                        .child(el("small").text(vault_text(&entry.site))),
+                                )
+                                .child(
+                                    el("code")
+                                        .class("authenticator-code")
+                                        .class_if("expiring", remaining <= 5)
+                                        .text(if expired {
+                                            "------"
+                                        } else {
+                                            entry.value.expose()
+                                        }),
+                                )
+                                .child(
+                                    el("span")
+                                        .class("code-countdown")
+                                        .style(&format!("--totp-progress:{progress}%"))
+                                        .attr("role", "img")
+                                        .attr("aria-label", &time)
+                                        .class_if("expiring", remaining <= 5)
+                                        .child(el("small").text(remaining.to_string())),
+                                )
+                                .child(el("span").class("copy-state").child(icon("copy", 16, 1.8))),
+                        )
+                        .children(self.store.allows_login_options().then(|| {
+                            el("div")
+                                .class("code-actions")
+                                .child(
+                                    state
+                                        .button(
+                                            &format!("code-edit-{i}"),
+                                            "Edit",
+                                            "text-button",
+                                            ServiceAction::ManageCode(i, false),
+                                        )
+                                        .attr("aria-label", &format!("Edit code for {issuer}")),
+                                )
+                                .child(
+                                    state
+                                        .button(
+                                            &format!("code-remove-{i}"),
+                                            "Remove",
+                                            "text-button",
+                                            ServiceAction::ManageCode(i, true),
+                                        )
+                                        .attr("aria-label", &format!("Remove code for {issuer}")),
+                                )
+                        }))
                 }),
             )),
         )

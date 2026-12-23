@@ -636,9 +636,18 @@ impl<'a> JsonScanner<'a> {
                         let hex = self.rest().get(..4)?;
                         let code = u16::from_str_radix(hex, 16).ok()?;
                         self.pos += 4;
-                        if let Some(decoded) = char::from_u32(u32::from(code)) {
-                            out.push(decoded);
-                        }
+                        let scalar = if (0xD800..=0xDBFF).contains(&code) {
+                            let low = self.rest().strip_prefix("\\u")?.get(..4)?;
+                            let low = u16::from_str_radix(low, 16).ok()?;
+                            if !(0xDC00..=0xDFFF).contains(&low) {
+                                return None;
+                            }
+                            self.pos += 6;
+                            0x10000 + ((u32::from(code) - 0xD800) << 10) + u32::from(low) - 0xDC00
+                        } else {
+                            u32::from(code)
+                        };
+                        out.push(char::from_u32(scalar)?);
                     }
                     _ => return None,
                 }

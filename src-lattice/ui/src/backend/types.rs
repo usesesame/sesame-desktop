@@ -98,6 +98,8 @@ pub struct AttachmentMeta {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredField {
+    pub key: Option<&'static str>,
+    pub date: bool,
     pub label: String,
     pub value: String,
     pub slot: Option<String>,
@@ -106,6 +108,8 @@ pub struct StoredField {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ItemPayload {
     Stored {
+        attachments: Vec<AttachmentMeta>,
+        id: String,
         kind: RecordKind,
         fields: Vec<StoredField>,
     },

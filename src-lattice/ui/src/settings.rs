@@ -30,6 +30,46 @@ pub(super) fn switch(id: &str, title: &str, enabled: bool, message: Msg) -> El<M
 
 impl Desktop {
     fn diagnostics(&self) -> El<Msg> {
+        if self.store.backed_by_vault() {
+            use ServiceAction::*;
+            let s = &self.store.connected;
+            let section = el("section")
+                .class("settings-group")
+                .child(el("h3").text("Local diagnostics"));
+            let Some(data) = s.data.as_ref() else {
+                return section;
+            };
+            let count = data.desktop.diagnostics;
+            let mut row = el("article")
+                .class("workflow-form")
+                .child(el("p").text(match count {
+                    Some(1) => "One event is available to export.".to_owned(),
+                    Some(n) => format!("{n} events are available to export."),
+                    None => "Sesame couldn't read the local log.".to_owned(),
+                }));
+            if s.clearing_diagnostics {
+                row = row
+                    .child(el("strong").text("Clear the diagnostic log on this device?"))
+                    .child(el("p").text("Your vault activity stays in Activity."))
+                    .child(
+                        el("div")
+                            .class("workflow-actions")
+                            .child(s.button(
+                                "diagnostics-confirm",
+                                "Clear log",
+                                "secondary-button",
+                                ConfirmDiagnostics,
+                            ))
+                            .child(s.button("cancel-diagnostics", "Cancel", "text-button", Cancel)),
+                    );
+            } else {
+                row=row.child(el("p").text("The report contains event codes, times and app details. Sesame saves it to a file you choose."))
+                .child(el("div").class("workflow-actions").child(s.button("diagnostics-export","Save report","secondary-button",ExportDiagnostics).attr_if("disabled","",count.is_none_or(|n|n==0)))
+                .child(s.button("diagnostics-clear","Clear log","text-button",ClearDiagnostics)));
+            }
+            return section.child(row);
+        }
+
         let mut detail = el("details")
             .class("diagnostics-detail")
             .attr_if("open", "", self.preferences.diagnostics_open)
@@ -39,7 +79,7 @@ impl Desktop {
                     .child(icon("chevron-right", 14, 1.8))
                     .text("Recent activity"),
             );
-        if self.preferences.diagnostics_open {
+        if self.preferences.diagnostics_open && self.workflows.data.diagnostics_count > 0 {
             let breakdown = |title: &str, rows: &[(&str, &str)]| {
                 el("div")
                     .class("diagnostics-breakdown")
@@ -110,6 +150,84 @@ impl Desktop {
             )
     }
 
+    fn website_icon_settings(&self) -> El<Msg> {
+        let connected = &self.store.connected;
+        let Some(data) = connected.data.as_ref() else {
+            return el("article").child(pages::setting(
+                "Website icons",
+                "Website icons are unavailable for this vault.",
+            ));
+        };
+        let icons = &data.desktop.icons;
+        let status = if icons.loading {
+            "Loading icons.".to_owned()
+        } else {
+            format!(
+                "{} cached icons, {:.1} KB.",
+                icons.count,
+                icons.bytes as f64 / 1024.
+            )
+        };
+        let description = format!(
+            "Turn this on to let Sesame contact saved sites for icons until you lock the vault. Sesame keeps icons for 30 days. {status}"
+        );
+        let mut row = el("article")
+            .class("settings-row-expandable")
+            .child(pages::setting("Website icons", &description));
+        if connected.confirm_icons {
+            row = row.child(
+                el("div")
+                    .class("workflow-form workflow-field")
+                    .child(connected.proof_input("icons-proof", "Master password"))
+                    .child(
+                        el("div")
+                            .class("workflow-actions")
+                            .child(connected.button(
+                                "icons-cancel",
+                                "Cancel",
+                                "text-button",
+                                ServiceAction::Cancel,
+                            ))
+                            .child(connected.button(
+                                "icons-enable",
+                                "Turn on icons",
+                                "primary-button",
+                                ServiceAction::WebsiteIcons(Some(true)),
+                            )),
+                    ),
+            );
+        } else {
+            row = row.child(
+                el("div")
+                    .class("website-icon-actions")
+                    .child(
+                        connected
+                            .button(
+                                "clear-icon-cache",
+                                "Clear cache",
+                                "text-button",
+                                ServiceAction::WebsiteIcons(None),
+                            )
+                            .attr_if("disabled", "", icons.bytes == 0 && !icons.loading),
+                    )
+                    .child(switch(
+                        "toggle-website-icons",
+                        "Website icons",
+                        icons.enabled,
+                        connected.msg(ServiceAction::WebsiteIcons(Some(!icons.enabled))),
+                    )),
+            );
+        }
+        if connected.writing
+            || connected.error.is_some()
+            || connected.success.is_some()
+            || self.store.refresh_required
+        {
+            row = row.child(connected.status(self.store.refresh_required));
+        }
+        row
+    }
+
     fn general_panel(&self) -> El<Msg> {
         let prefs = &self.workflows.security_prefs;
         let themes = el("div")
@@ -167,10 +285,7 @@ impl Desktop {
                     .child(themes),
             )
             .child(if self.store.backed_by_vault() {
-                el("article").child(pages::setting(
-                    "Website icons",
-                    "Website icons are unavailable for this vault.",
-                ))
+                self.website_icon_settings()
             } else {
                 let count = prefs.icon_cache_count;
                 let description = match count {
@@ -221,6 +336,20 @@ impl Desktop {
                     .text(notice),
             );
         }
+        if self.store.backed_by_vault()
+            && !prefs.recovery_kit.is_empty()
+            && self.store.connected.hello_form.is_none()
+        {
+            group = group.child(el("div").class("workflow-form")
+                .child(el("strong").text("Save your new recovery kit"))
+                .child(el("p").text("Your old kit no longer works. Keep this one somewhere safe before locking Sesame."))
+                .child(el("input").id("replacement-kit").attr("aria-label","New recovery kit")
+                    .attr("readonly","").secret_value(&prefs.recovery_kit))
+                .child(el("p").text("Confirm your master password to save a readable text file."))
+                .child(self.store.connected.proof_input("save-kit-proof","Master password"))
+                .child(self.store.connected.button("save-kit","Save kit to a file","secondary-button",ServiceAction::SaveKit))
+                );
+        }
         if let Some(err) = prefs.error {
             group = group.child(
                 el("p")
@@ -229,11 +358,65 @@ impl Desktop {
                     .text(err),
             );
         }
+        let connected = &self.store.connected;
+        if let Some(enabled) = connected
+            .data
+            .as_ref()
+            .and_then(|s| s.desktop.hello_enabled)
+        {
+            let label = if enabled {
+                "Turn off Windows Hello"
+            } else {
+                "Turn on Windows Hello"
+            };
+            let body = if connected.hello_form.is_some() {
+                el("div")
+                    .class("workflow-form")
+                    .child(connected.proof_input("hello-password", "Master password"))
+                    .child(
+                        el("div")
+                            .class("workflow-actions")
+                            .child(connected.button(
+                                "cancel-hello",
+                                "Cancel",
+                                "text-button",
+                                ServiceAction::Cancel,
+                            ))
+                            .child(connected.button(
+                                "save-hello",
+                                label,
+                                "primary-button",
+                                ServiceAction::SaveHello,
+                            )),
+                    )
+            } else {
+                el("div").class("settings-list").child(
+                    el("article")
+                        .child(crate::pages::setting(
+                            "Unlock with Windows Hello",
+                            "Use Windows Hello to open this vault on this device.",
+                        ))
+                        .child(switch(
+                            "toggle-hello",
+                            label,
+                            enabled,
+                            connected.msg(ServiceAction::ConfigureHello(!enabled)),
+                        )),
+                )
+            };
+            group = group.child(
+                el("section")
+                    .class("settings-group")
+                    .child(el("h3").text("Windows Hello"))
+                    .child(body),
+            );
+        }
         group = group
             .child(
                 el("section")
                     .class("settings-group")
                     .child(el("h3").text("This device"))
+                    .children(self.store.connected.data.as_ref().map(|_|self.store.connected.status(self.store.refresh_required)))
                     .child(
                         el("div")
                             .class("settings-list")
@@ -537,6 +720,116 @@ impl Desktop {
                 .text(if busy { "Saving…" } else if prefs.pin_enabled { "Remove PIN" } else { "Set PIN" })))
     }
 
+    fn export_panel(&self) -> El<Msg> {
+        use ServiceAction::{BeginExport, Cancel, ConfirmExport};
+        use backend::ExportFormat::*;
+        let s = &self.store.connected;
+        let section = el("section")
+            .class("settings-group")
+            .child(el("h3").text("Export"));
+        if let Some(format) = s.export {
+            let warning = match format {
+                Backup => {
+                    "This encrypted backup needs your vault password or recovery kit to open."
+                }
+                Csv => {
+                    "Anyone with these files can read your login passwords. Sesame also saves identities in a separate CSV file if you have any."
+                }
+                Json => {
+                    "Anyone with this file can read the exported vault data, including passwords."
+                }
+            };
+            section.child(
+                el("div")
+                    .class("workflow-form")
+                    .child(s.status(self.store.refresh_required))
+                    .child(
+                        el("p")
+                            .class_if("workflow-notice danger", format != Backup)
+                            .text(warning),
+                    )
+                    .child(s.proof_input("export-proof", "Master password"))
+                    .child(
+                        el("div")
+                            .class("workflow-actions")
+                            .child(s.button("export-cancel", "Cancel", "text-button", Cancel))
+                            .child(s.button(
+                                "export-save",
+                                "Choose destination",
+                                "primary-button",
+                                ConfirmExport,
+                            )),
+                    ),
+            )
+        } else {
+            section.child(el("p").class("workflow-meta").text("Use an encrypted backup to keep a copy of your vault. CSV and JSON files are readable without a password."))
+                .child(el("div").class("workflow-actions").children([(Backup,"Encrypted backup"),(Csv,"Export CSV"),(Json,"Export JSON")].into_iter().enumerate().map(|(i,(format,label))|s.button(&format!("export-file-{i}"),label,"secondary-button",BeginExport(format)))))
+        }
+    }
+
+    fn import_panel(&self) -> El<Msg> {
+        use ServiceAction::*;
+        let s = &self.store.connected;
+        let mut group = el("section")
+            .class("settings-group")
+            .child(el("h3").text("Import"))
+            .child(s.status(self.store.refresh_required));
+        if let Some(plan) = &s.import_plan {
+            let count = if s.include_duplicates {
+                plan.total
+            } else {
+                plan.total.saturating_sub(plan.duplicates)
+            };
+            let mut list =
+                el("div")
+                    .class("settings-list")
+                    .child(el("article").child(el("strong").text(plan.source)))
+                    .children(plan.counts.iter().filter(|(_, count)| *count > 0).map(
+                        |&(label, n)| {
+                            el("article")
+                                .key(label)
+                                .child(el("span").text(label))
+                                .child(el("strong").text(n.to_string()))
+                        },
+                    ));
+            if plan.duplicates > 0 {
+                list = list.child(
+                    el("article").child(el("span").text("Exact matches")).child(
+                        s.button(
+                            "include-matches",
+                            if s.include_duplicates {
+                                "Include copies"
+                            } else {
+                                "Skip copies"
+                            },
+                            "secondary-button",
+                            ToggleDuplicates,
+                        )
+                        .attr(
+                            "aria-pressed",
+                            if s.include_duplicates {
+                                "true"
+                            } else {
+                                "false"
+                            },
+                        ),
+                    ),
+                );
+            }
+            group=group.child(list).child(el("div").class("workflow-form")
+                .child(el("p").class("workflow-meta").text("Conflicting logins will be saved as separate items. Check the counts before importing."))
+                .child(s.proof_input("import-proof","Master password"))
+                .child(el("div").class("workflow-actions")
+                .child(s.button("import-cancel","Cancel","text-button",Cancel))
+                .child(s.button("import-commit",&format!("Import {count} {}",if count==1{"item"}else{"items"}),"primary-button",ConfirmImport).attr_if("disabled","",count==0))));
+        } else {
+            group=group.child(el("p").class("workflow-meta").text("Choose your export format, then select the file. Sesame will show what it can import before saving anything."))
+            .child(el("div").class("workflow-actions").children(backend::IMPORT_SOURCES.iter().enumerate().map(|(i,&(_,label))|
+                s.button(&format!("import-source-{i}"),label,"secondary-button",ChooseImport(i)))));
+        }
+        group
+    }
+
     fn data_panel(&self) -> El<Msg> {
         let data = &self.workflows.data;
         let mut group = el("div").class("settings-groups").key("data");
@@ -547,6 +840,34 @@ impl Desktop {
                     .attr("role", "status")
                     .text(notice),
             );
+        }
+        if !self.store.backed_by_vault() {
+            for (id, name, content) in [
+                (
+                    "data-export-output",
+                    "Exported items",
+                    data.last_export.as_ref(),
+                ),
+                (
+                    "diagnostics-output",
+                    "Exported diagnostics",
+                    data.diagnostics_export.as_ref(),
+                ),
+            ] {
+                if let Some(content) = content {
+                    group = group.child(
+                        el("label")
+                            .class("workflow-field")
+                            .child(el("span").text(name))
+                            .child(
+                                el("textarea")
+                                    .id(id)
+                                    .attr("readonly", "")
+                                    .attr("value", content),
+                            ),
+                    );
+                }
+            }
         }
         let mut import_section = el("div")
             .class("workflow-form")
@@ -613,10 +934,20 @@ impl Desktop {
                         .text("Delete local vault"),
                 ),
             );
+        if let Some(err) = data.delete_error.filter(|_| !data.delete_confirm) {
+            group = group.child(
+                el("p")
+                    .class("workflow-notice danger")
+                    .attr("role", "alert")
+                    .text(err),
+            );
+        }
         if data.delete_confirm {
             let mut box_el = el("div")
                 .class("workflow-confirm")
-                .child(el("strong").text("Confirm local vault deletion"))
+                .child(el("strong").text("Delete this vault and its local backups?"))
+                .child(el("p").text("This removes every item, the history, saved browser pairings and backups in this profile. Copies you exported elsewhere stay on disk."))
+                .child(el("label").attr("for","delete-vault-proof").text("Master password"))
                 .child(
                     el("input")
                         .id("delete-vault-proof")
@@ -652,6 +983,20 @@ impl Desktop {
                     ),
             );
             danger_section = danger_section.child(box_el);
+        }
+        if self.store.connected.data.is_some() {
+            let s = &self.store.connected;
+            if s.export.is_some() {
+                return group.child(self.export_panel());
+            }
+            if s.import_plan.is_some() {
+                return group.child(self.import_panel());
+            }
+            return group
+                .child(self.export_panel())
+                .child(self.import_panel())
+                .child(self.diagnostics())
+                .child(danger_section);
         }
         group
             .child(

@@ -26,6 +26,7 @@ impl RecordVault for Attached {
         assert!(live() && stamp.revision == self.revision);
         let _ = self.events.send("codes");
         Ok(vec![CurrentCode {
+            id: "sample-login".into(),
             title: "Harbor".into(),
             site: "harbor.example".into(),
             value: "123456".into(),
@@ -39,23 +40,38 @@ impl RecordVault for Attached {
     }
     fn services(&self) -> Result<Option<Services>, Failure> {
         Ok(Some(Services {
+            desktop: Default::default(),
+            pending: None,
+            terminal_requests: vec![],
+            backups: None,
+            verified: None,
             stamp: Stamp {
                 epoch: 3,
                 revision: self.revision,
             },
             history: vec![SavedVersion {
+                item_id: "sample-login".into(),
+                kind: Some(RecordKind::Login),
+                restored: false,
+                deleted_at: None,
                 version: Version::History("v1".into()),
                 title: "Harbor".into(),
                 when: "2026-12-20 15:23 UTC".into(),
                 changed: "Name, website".into(),
             }],
             trash: vec![SavedVersion {
+                item_id: "v2".into(),
+                kind: Some(RecordKind::Login),
+                restored: false,
+                deleted_at: Some(1),
                 version: Version::Trash("v2".into()),
                 title: "Login".into(),
                 when: "2026-12-20 15:23 UTC".into(),
                 changed: String::new(),
             }],
             excluded: vec!["https://harbor.example".into()],
+            alias_domain: String::new(),
+            name_site: false,
             provider: Some(Provider::SimpleLogin),
             terminals: Vec::new(),
         }))
@@ -107,6 +123,7 @@ impl RecordVault for Attached {
         let label = match change {
             Change::Restore(Version::History(id)) if id == "v1" => "restore",
             Change::RemoveAlias => "remove",
+            Change::EnableWebsiteIcons(proof) if !proof.is_empty() => "enable-icons",
             Change::CreateNote { title, body, proof }
                 if self.create_notes
                     && title == "Harbor"
@@ -124,7 +141,12 @@ impl RecordVault for Attached {
         self.revision += 1;
         Ok(())
     }
-    fn create_alias(&mut self, stamp: Stamp, live: &dyn Fn() -> bool) -> Result<String, Failure> {
+    fn create_alias(
+        &mut self,
+        stamp: Stamp,
+        _site: Option<String>,
+        live: &dyn Fn() -> bool,
+    ) -> Result<String, Failure> {
         assert!(live() && stamp.revision == self.revision);
         let _ = self.events.send("alias");
         Ok("relay@example.test".into())
@@ -132,27 +154,39 @@ impl RecordVault for Attached {
     fn lock(&mut self) {}
 }
 
-fn setup(fail_refresh: bool) -> (TestRt, mpsc::Receiver<&'static str>) {
+fn attached_model(dark: bool, fail_refresh: bool) -> (Desktop, mpsc::Receiver<&'static str>) {
     let (events, rx) = mpsc::channel();
     (
-        make_runtime(
-            Desktop::with_records(
-                false,
-                Snapshot::default(),
-                Attached {
-                    events,
-                    fail_refresh,
-                    pause: None,
-                    pause_write: None,
-                    expired: false,
-                    create_notes: false,
-                    revision: 1,
-                },
-            )
-            .unwrap(),
-        ),
+        Desktop::with_records(
+            dark,
+            Snapshot::default(),
+            Attached {
+                events,
+                fail_refresh,
+                pause: None,
+                pause_write: None,
+                expired: false,
+                create_notes: false,
+                revision: 1,
+            },
+        )
+        .unwrap(),
         rx,
     )
+}
+
+fn setup(fail_refresh: bool) -> (TestRt, mpsc::Receiver<&'static str>) {
+    let (model, rx) = attached_model(false, fail_refresh);
+    (make_runtime(model), rx)
+}
+
+pub(super) fn icon_prompt(dark: bool, wide: bool) -> Desktop {
+    let (mut model, _) = attached_model(dark, false);
+    model.wide = wide;
+    model.page = Some(Page::Settings);
+    model.workflows.settings_tab = SettingsTab::General;
+    model.store.connected.confirm_icons = true;
+    model
 }
 #[test]
 fn stored_history_rejects_late_previews_and_repeated_restores() {
@@ -558,4 +592,22 @@ fn note_creation_is_optional_and_a_committed_save_is_not_replayed_when_refresh_f
     assert!(rt.program.workflows.typed_create.is_none());
     assert!(rt.program.store.refresh_required);
     assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn connected_icons_require_confirmation_and_cancel_forgets_the_password() {
+    let (mut rt, events) = setup(false);
+    click(&mut rt, "nav-settings");
+    click(&mut rt, "toggle-website-icons");
+    type_into(&mut rt, "icons-proof", "fictional");
+    click(&mut rt, "icons-cancel");
+    assert!(rt.program.store.connected.proof.is_empty());
+    click(&mut rt, "toggle-website-icons");
+    click(&mut rt, "icons-enable");
+    assert!(events.try_recv().is_err());
+    type_into(&mut rt, "icons-proof", "fictional");
+    click(&mut rt, "icons-enable");
+    pump_worker(&mut rt);
+    assert_eq!(events.try_recv(), Ok("enable-icons"));
+    assert!(rt.program.store.connected.proof.is_empty());
 }

@@ -304,6 +304,17 @@ fn attachment_from_input(
     content_type: &str,
     data: &str,
 ) -> VaultResult<Attachment> {
+    let bytes = URL_SAFE_NO_PAD
+        .decode(data.as_bytes())
+        .map_err(|_| "That file could not be read.".to_string())?;
+    attachment_from_bytes(filename, content_type, bytes)
+}
+
+fn attachment_from_bytes(
+    filename: &str,
+    content_type: &str,
+    bytes: Vec<u8>,
+) -> VaultResult<Attachment> {
     let filename = filename.trim();
     if filename.is_empty() {
         return Err("Name this attachment before adding it.".into());
@@ -315,9 +326,6 @@ fn attachment_from_input(
     if content_type.chars().count() > 128 {
         return Err("That attachment's type is too long.".into());
     }
-    let bytes = URL_SAFE_NO_PAD
-        .decode(data.as_bytes())
-        .map_err(|_| "That file could not be read.".to_string())?;
     if bytes.is_empty() {
         return Err("Choose a file to attach.".into());
     }
@@ -344,7 +352,27 @@ pub fn add_document_attachment_in_state(
     data: &str,
 ) -> VaultResult<SavedRecord> {
     let attachment = attachment_from_input(filename, content_type, data)?;
+    insert_attachment(state, document_id, attachment)
+}
 
+pub fn attach_document_bytes_in_state(
+    state: &VaultState,
+    document_id: &str,
+    filename: &str,
+    bytes: &[u8],
+) -> VaultResult<SavedRecord> {
+    if bytes.is_empty() || bytes.len() > MAX_ATTACHMENT_BYTES {
+        return Err("Choose a nonempty file within the attachment size limit.".into());
+    }
+    let attachment = attachment_from_bytes(filename, "application/octet-stream", bytes.to_vec())?;
+    insert_attachment(state, document_id, attachment)
+}
+
+fn insert_attachment(
+    state: &VaultState,
+    document_id: &str,
+    attachment: Attachment,
+) -> VaultResult<SavedRecord> {
     let mut session = state
         .session
         .lock()

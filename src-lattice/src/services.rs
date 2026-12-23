@@ -1,12 +1,13 @@
 use crate::host::HostCore;
+use sesame_app::application::pending_changes;
 use sesame_app::application::{backups, browser_fill, email_aliases, history};
 use sesame_core::{VaultSnapshot, email_aliases::EmailAliasService};
 use sesame_native_ui::backend::{
-    Change, Failure, Preview, Provider, SavedVersion, Services, Stamp, Version,
+    BrowserChange, Change, Failure, Preview, Provider, SavedVersion, Services, Stamp, Version,
 };
 use time::OffsetDateTime;
 
-fn when(seconds: u64) -> String {
+pub(crate) fn when(seconds: u64) -> String {
     let Some(date) = i64::try_from(seconds)
         .ok()
         .and_then(|ts| OffsetDateTime::from_unix_timestamp(ts).ok())
@@ -21,10 +22,27 @@ fn when(seconds: u64) -> String {
     )
 }
 
+fn record_kind(name: &str) -> Option<sesame_native_ui::backend::RecordKind> {
+    use sesame_native_ui::backend::RecordKind::*;
+    Some(match name {
+        "login" => Login,
+        "secure_note" => SecureNote,
+        "card" => Card,
+        "wifi_network" => Wifi,
+        "identity" => Identity,
+        "ssh_key" => SshKey,
+        "document" => Document,
+        "software_license" => SoftwareLicense,
+        "custom_record" => CustomRecord,
+        _ => return None,
+    })
+}
+
 impl HostCore {
     pub(crate) fn alias_with<F, Fut>(
         &self,
         stamp: Stamp,
+        site: Option<String>,
         live: &dyn Fn() -> bool,
         send: F,
     ) -> Result<String, Failure>
@@ -42,7 +60,7 @@ impl HostCore {
         runtime.block_on(async {
             let mut work = std::pin::pin!(email_aliases::create_email_alias_in_state(
                 &self.state,
-                None,
+                site,
                 send
             ));
             loop {
@@ -75,6 +93,7 @@ impl HostCore {
         Ok(codes
             .into_iter()
             .map(|code| sesame_native_ui::backend::CurrentCode {
+                id: code.id,
                 title: code.title,
                 site: code.site,
                 value: code.code.into(),
@@ -84,7 +103,37 @@ impl HostCore {
             .collect())
     }
 
-    fn current(&self) -> Result<(Stamp, VaultSnapshot), Failure> {
+    pub(crate) fn confirm_change<T>(
+        &self,
+        stamp: Stamp,
+        proof: latticeui::secret::Secret,
+        live: &dyn Fn() -> bool,
+        apply: impl FnOnce() -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        self.presence.revoke();
+        if !live() || self.current()?.0 != stamp {
+            return Err(Failure::Conflict);
+        }
+        if proof.is_empty()
+            || self
+                .presence
+                .grant_with_password_in(&self.state, proof.expose())
+                .is_err()
+        {
+            self.presence.revoke();
+            return Err(Failure::Denied);
+        }
+        drop(proof);
+        let result = if live() && self.current().is_ok_and(|(now, _)| now == stamp) {
+            apply()
+        } else {
+            Err(Failure::Conflict)
+        };
+        self.presence.revoke();
+        result
+    }
+
+    pub(crate) fn current(&self) -> Result<(Stamp, VaultSnapshot), Failure> {
         let guard = self.state.session.lock().map_err(|_| Failure::Storage)?;
         let session = guard
             .as_ref()
@@ -100,6 +149,32 @@ impl HostCore {
         ))
     }
 
+    fn pending_changes(&self) -> Result<Vec<BrowserChange>, Failure> {
+        let list = pending_changes::list_pending_changes_in_state(&self.state)
+            .map_err(|_| Failure::Storage)?;
+        Ok(list
+            .changes
+            .into_iter()
+            .map(|offer| BrowserChange {
+                id: offer.id,
+                title: offer.title,
+                host: offer.host,
+                new_login: offer.kind == sesame_core::pending_change::PendingKind::New,
+                can_revert: offer.can_go_back,
+                superseded: offer.superseded,
+            })
+            .collect())
+    }
+
+    pub(crate) fn hello_enabled(&self) -> Option<bool> {
+        if !cfg!(windows) {
+            return None;
+        }
+        sesame_app::application::unlock::get_vault_status_in_state(&self.state, self)
+            .ok()
+            .map(|status| status.hello_unlock_available)
+    }
+
     pub(crate) fn services(&self) -> Result<Services, Failure> {
         let (stamp, snapshot) = self.current()?;
         let aliases = email_aliases::email_alias_status_in_state(&self.state)
@@ -112,12 +187,40 @@ impl HostCore {
             .map(|item| (&item.id, &item.title))
             .chain(snapshot.items.iter().map(|item| (&item.id, &item.title)))
             .collect();
+        let mut desktop = self.desktop_services(stamp);
+        desktop.backup_health = sesame_app::application::DesktopEffects::recovery_health(
+            self,
+            snapshot.vault_id.as_deref(),
+        )
+        .ok()
+        .map(|h| (h.last_exported_revision, h.last_verified_revision));
+        desktop.breach = self.breach_summary(stamp.epoch, &snapshot);
+        if snapshot.security.duplicate_candidates > 0 {
+            use sesame_app::application::logins;
+            let groups =
+                logins::duplicate_groups_in_state(&self.state).map_err(|_| Failure::Storage)?;
+            for group in groups {
+                let ids = group
+                    .entries
+                    .into_iter()
+                    .take(16)
+                    .map(|entry| entry.id)
+                    .collect();
+                let comparison = logins::merge_comparison_in_state(&self.state, ids)
+                    .map_err(|_| Failure::Conflict)?;
+                desktop.duplicates.push(std::sync::Arc::new(comparison));
+            }
+        }
         let history = snapshot
             .history
             .into_iter()
             .filter_map(|row| {
                 let title = titles.get(&row.item_id)?;
                 Some(SavedVersion {
+                    item_id: row.item_id,
+                    kind: record_kind(&row.kind),
+                    restored: matches!(row.operation, sesame_core::HistoryOperation::Restore),
+                    deleted_at: None,
                     version: Version::History(row.id),
                     title: title.to_string(),
                     changed: row.changed.join(", "),
@@ -129,35 +232,55 @@ impl HostCore {
             .trash
             .into_iter()
             .map(|item| SavedVersion {
+                item_id: item.id.clone(),
+                kind: record_kind(&item.kind),
+                restored: false,
+                deleted_at: Some(item.deleted_at),
                 version: Version::Trash(item.id),
-                title: match item.kind.as_str() {
-                    "login" => "Login",
-                    "secure_note" => "Secure note",
-                    "identity" => "Identity",
-                    "card" => "Card",
-                    _ => "Deleted item",
-                }
-                .into(),
+                title: record_kind(&item.kind)
+                    .map_or("Deleted item", |k| k.label())
+                    .into(),
                 changed: String::new(),
                 when: when(item.deleted_at),
             })
             .collect();
-        let terminals = self
-            .terminal
-            .list(stamp.epoch)
-            .allowances
+        let pending = self.pending_changes().ok();
+        let access = self.terminal.list(stamp.epoch);
+        let terminal_requests = access
+            .requests
             .into_iter()
-            .map(|v| v.terminal)
+            .map(|request| {
+                let title = request
+                    .item_id
+                    .as_ref()
+                    .and_then(|id| titles.get(id))
+                    .map(|name| format!(" · {name}"))
+                    .unwrap_or_default();
+                format!(
+                    "{} · {} · {}{title}",
+                    when(request.at),
+                    request.terminal,
+                    request.command
+                )
+            })
             .collect();
+        let terminals = access.allowances.into_iter().map(|v| v.terminal).collect();
         if self.state.session_epoch() != stamp.epoch {
             return Err(Failure::Conflict);
         }
         Ok(Services {
+            desktop,
+            pending,
+            terminal_requests,
+            backups: self.local_backups().ok(),
+            verified: None,
             stamp,
             history,
             trash,
             excluded,
             terminals,
+            alias_domain: aliases.domain.unwrap_or_default(),
+            name_site: aliases.name_site,
             provider: aliases.service.map(|p| match p {
                 EmailAliasService::Addy => Provider::Addy,
                 EmailAliasService::SimpleLogin => Provider::SimpleLogin,
@@ -196,7 +319,91 @@ impl HostCore {
             return Err(Failure::Conflict);
         }
         match change {
-            Change::CreateItem {
+            Change::SaveTimeouts(minutes, seconds) => self.save_timeouts((minutes, seconds))?,
+            Change::Sync {
+                action,
+                target,
+                proof,
+                code,
+                server,
+                fingerprint,
+                label,
+            } => {
+                return self.sync_change(
+                    stamp,
+                    action,
+                    target.as_deref(),
+                    proof,
+                    code,
+                    server,
+                    fingerprint,
+                    label,
+                    live,
+                );
+            }
+            Change::SetHello(enabled, password) => {
+                if self.hello_enabled() != Some(!enabled) || password.is_empty() || !live() {
+                    return Err(Failure::Conflict);
+                }
+                let request = sesame_app::vault::MasterPasswordRequest {
+                    master_password: password.expose().to_owned(),
+                };
+                let update = if enabled {
+                    sesame_app::application::unlock::enable_windows_hello_in_state
+                } else {
+                    sesame_app::application::unlock::disable_windows_hello_in_state
+                };
+                let result = update(&self.state, &self.presence, request);
+                self.presence.revoke();
+                result.map_err(|_| Failure::Denied)?;
+            }
+            Change::RegisterBrowser(family, enabled) => self.register_browser(family, enabled)?,
+            Change::StartPairing if self.bridge.browser_ready() => {
+                self.pairings
+                    .manage(&self.state, "start")
+                    .map_err(|_| Failure::Denied)?;
+            }
+            Change::CancelPairing(revision) if revision.starts_with("cancel:") => {
+                self.pairings
+                    .manage(&self.state, &revision)
+                    .map_err(|_| Failure::Conflict)?;
+            }
+            Change::ForgetBrowsers(proof) => {
+                self.confirm_change(stamp, proof, live, || {
+                    self.pairings
+                        .manage(&self.state, "forget")
+                        .map(|_| ())
+                        .map_err(|_| Failure::Storage)
+                })?;
+                self.revoke_access();
+            }
+            Change::TerminalTimeout(seconds)
+                if self
+                    .bridge
+                    .cli_ready
+                    .load(std::sync::atomic::Ordering::Acquire) =>
+            {
+                if !self.cli.set_clear_after_seconds(seconds) {
+                    return Err(Failure::Conflict);
+                }
+            }
+            Change::StartPairing | Change::CancelPairing(_) | Change::TerminalTimeout(_) => {
+                return Err(Failure::Unsupported);
+            }
+            Change::EnableWebsiteIcons(_)
+            | Change::StopWebsiteIcons { .. }
+            | Change::BreachCheck(_)
+            | Change::Export(..)
+            | Change::Import { .. }
+            | Change::Document { .. }
+            | Change::DeleteLocalVault(_)
+            | Change::SaveKit(..)
+            | Change::Diagnostics { .. }
+            | Change::PickBackup
+            | Change::VerifyBackup(..)
+            | Change::RestoreBackup { .. } => return Err(Failure::Unsupported),
+            Change::SaveItem {
+                target,
                 kind,
                 title,
                 fields,
@@ -221,7 +428,7 @@ impl HostCore {
                 }
                 drop(proof);
                 let result = if live() && self.current().is_ok_and(|(now, _)| now == stamp) {
-                    self.create_item(kind, title, fields)
+                    self.save_item(target, kind, title, fields, live)
                 } else {
                     Err(Failure::Conflict)
                 };
@@ -275,6 +482,126 @@ impl HostCore {
                 self.presence.revoke();
                 result?;
             }
+            Change::SetRetention(days, proof) => self.set_retention(stamp, days, proof, live)?,
+            Change::NoteLock(id, locked, proof) => {
+                let apply = || {
+                    {
+                        let guard = self.state.session.lock().map_err(|_| Failure::Storage)?;
+                        let session = guard.as_ref().ok_or(Failure::Denied)?;
+                        let item = session.open_item(&id).map_err(|_| Failure::Conflict)?;
+                        if !matches!(&*item,sesame_app::vault::TaggedItem::SecureNote(note) if note.locked!=locked)
+                        {
+                            return Err(Failure::Conflict);
+                        }
+                    }
+                    if !live() {
+                        return Err(Failure::Conflict);
+                    }
+                    sesame_app::application::record_writes::set_secure_note_lock_in_state(
+                        &id,
+                        locked,
+                        &self.state,
+                        &self.presence,
+                    )
+                    .map(|_| ())
+                    .map_err(|_| Failure::Storage)
+                };
+                if locked {
+                    apply()?
+                } else {
+                    self.confirm_change(stamp, proof, live, apply)?
+                }
+            }
+            Change::MergeLogins(request, proof) => {
+                self.confirm_change(stamp, proof, live, || {
+                    use sesame_app::application::logins;
+                    let group = logins::duplicate_groups_in_state(&self.state)
+                        .map_err(|_| Failure::Storage)?
+                        .into_iter()
+                        .find(|g| g.entries.iter().any(|entry| entry.id == request.keep_id))
+                        .ok_or(Failure::Conflict)?;
+                    let expected: std::collections::BTreeSet<_> =
+                        group.entries.iter().take(16).map(|r| &r.id).collect();
+                    let supplied: std::collections::BTreeSet<_> = std::iter::once(&request.keep_id)
+                        .chain(&request.remove_ids)
+                        .collect();
+                    if !live()
+                        || supplied != expected
+                        || supplied.len() != request.remove_ids.len() + 1
+                    {
+                        return Err(Failure::Conflict);
+                    }
+                    logins::merge_duplicate_logins_in_state(&self.state, &self.presence, *request)
+                        .map(|_| ())
+                        .map_err(|_| Failure::Conflict)
+                })?;
+            }
+            Change::ClearActivity(proof) => {
+                self.confirm_change(stamp, proof, live, || {
+                    sesame_app::application::release_record::clear_release_record_in_state(
+                        &self.state,
+                        &self.presence,
+                    )
+                    .map(|_| ())
+                    .map_err(|_| Failure::Storage)
+                })?;
+            }
+            Change::Purge { shown, all, proof } => {
+                if shown.is_empty() || (!all && shown.len() != 1) {
+                    return Err(Failure::Conflict);
+                }
+                self.confirm_change(stamp, proof, live, || {
+                    let (_, snapshot) = self.current()?;
+                    if (all && shown.len() != snapshot.trash.len())
+                        || shown.iter().any(|(id, at)| {
+                            !snapshot
+                                .trash
+                                .iter()
+                                .any(|item| item.id == *id && item.deleted_at == *at)
+                        })
+                    {
+                        return Err(Failure::Conflict);
+                    }
+                    if !live() {
+                        return Err(Failure::Conflict);
+                    }
+                    if all {
+                        history::empty_trash_in_state(&self.state, &self.presence, &shown)
+                    } else {
+                        history::delete_trashed_item_in_state(
+                            &self.state,
+                            &self.presence,
+                            &shown[0].0,
+                            shown[0].1,
+                        )
+                    }
+                    .map(|_| ())
+                    .map_err(|_| Failure::Storage)
+                })?;
+                self.terminal.forget_all();
+            }
+            Change::ResolveBrowser { offer, undo } => {
+                if !self.pending_changes()?.contains(&offer)
+                    || !live()
+                    || self.current()?.0 != stamp
+                {
+                    return Err(Failure::Conflict);
+                }
+                let result = if !undo {
+                    pending_changes::keep_pending_change_in_state(&self.state, &offer.id)
+                } else if offer.new_login {
+                    pending_changes::discard_pending_login_in_state(&self.state, &offer.id)
+                } else if offer.can_revert && !offer.superseded {
+                    pending_changes::go_back_pending_change_in_state(&self.state, &offer.id)
+                } else {
+                    return Err(Failure::Conflict);
+                };
+                if self.state.session_epoch() != stamp.epoch {
+                    self.presence.revoke();
+                    self.terminal.forget_all();
+                }
+                result.map_err(|_| Failure::RefreshRequired)?;
+            }
             Change::Restore(version) => {
                 self.preview(stamp, &version)?;
                 if !live() {
@@ -312,23 +639,23 @@ impl HostCore {
                 browser_fill::remove_never_save_site_in_state(&self.state, &origin)
                     .map_err(|_| Failure::Storage)?;
             }
-            Change::SaveAlias(provider, token) => {
-                if token.is_empty()
-                    || email_aliases::email_alias_status_in_state(&self.state)
-                        .map_err(|_| Failure::Storage)?
-                        .service
-                        .is_some()
+            Change::SaveAlias(provider, token, domain, name_site) => {
+                let current = email_aliases::email_alias_status_in_state(&self.state)
+                    .map_err(|_| Failure::Storage)?;
+                let service = match provider {
+                    Provider::Addy => EmailAliasService::Addy,
+                    Provider::SimpleLogin => EmailAliasService::SimpleLogin,
+                };
+                if current.service.is_some_and(|saved| saved != service)
+                    || (current.service.is_none() && token.is_empty())
                 {
                     return Err(Failure::Denied);
                 }
                 let input = email_aliases::EmailAliasSettingsInput {
-                    service: match provider {
-                        Provider::Addy => EmailAliasService::Addy,
-                        Provider::SimpleLogin => EmailAliasService::SimpleLogin,
-                    },
-                    token: Some(token.expose().to_owned()),
-                    domain: None,
-                    name_site: false,
+                    service,
+                    token: (!token.is_empty()).then(|| token.expose().to_owned()),
+                    domain: Some(domain),
+                    name_site,
                 };
                 email_aliases::save_email_alias_settings_in_state(&self.state, input)
                     .map_err(|_| Failure::Storage)?;

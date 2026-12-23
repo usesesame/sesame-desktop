@@ -103,3 +103,11 @@ regexes = [
   '''^013A0127AC9C65B34FFA62526C1009B693975393$''',
   '''^5AA3BC334FD7E3369E7C77B291C559DBE4C9123B$''',
 ]
+
+[[allowlists]]
+description = "Fictional password in the native setup test"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^src-lattice/ui/src/workflows/tests\.rs$''']
+regexes = ['''^fictional-orchard-valley-393$''']

@@ -17,7 +17,7 @@ pub(super) enum MutationKind {
     ChangePassword,
     Pin,
     RenameNote,
-    CreateItem,
+    SaveItem,
     NoteText(u64),
     DeleteVault,
 }
@@ -39,6 +39,7 @@ pub(super) struct Store {
     search_again: bool,
     pub(super) matches: Option<Vec<usize>>,
     pub(super) supports_notes: bool,
+    pub(super) typing: Option<(u64, usize, std::time::Instant, Arc<()>)>,
     releasing: Option<(u64, usize, SecretField, ReleaseKind, bool)>,
     mutating: Option<(u64, MutationKind)>,
 }
@@ -181,21 +182,26 @@ impl Store {
         Ok(ticket)
     }
 
-    pub(super) fn request_alias(&mut self, cx: &mut Context<Msg>) -> Result<u64, Failure> {
+    pub(super) fn request_alias(
+        &mut self,
+        website: &str,
+        cx: &mut Context<Msg>,
+    ) -> Result<u64, Failure> {
         if self.mutation_blocked() {
             return Err(Failure::Busy);
         }
-        let stamp = self
+        let data = self
             .connected
             .data
             .as_ref()
             .filter(|data| data.provider.is_some())
-            .ok_or(Failure::Denied)?
-            .stamp;
+            .ok_or(Failure::Denied)?;
+        let stamp = data.stamp;
+        let site = data.name_site.then(|| website.to_owned());
         let ticket = self.ticket();
         self.worker.as_mut().ok_or(Failure::Denied)?.submit(
             ticket,
-            Request::Alias(stamp),
+            Request::Alias(stamp, site),
             cx.sender(),
         )?;
         Ok(ticket)
@@ -235,7 +241,7 @@ impl Store {
     pub(super) fn saving_note_form(&self) -> bool {
         matches!(
             self.mutating,
-            Some((_, MutationKind::RenameNote | MutationKind::CreateItem))
+            Some((_, MutationKind::RenameNote | MutationKind::SaveItem))
         )
     }
 
@@ -378,7 +384,12 @@ impl Store {
         }
         let ticket = self.ticket();
         if let Some(worker) = self.worker.as_mut() {
-            worker.submit(ticket, Request::DeleteLocalVault(proof), cx.sender())?;
+            let request = if let Some(data) = self.connected.data.as_ref() {
+                Request::Change(data.stamp, backend::Change::DeleteLocalVault(proof))
+            } else {
+                Request::DeleteLocalVault(proof)
+            };
+            worker.submit(ticket, request, cx.sender())?;
             self.mutating = Some((ticket, MutationKind::DeleteVault));
             Ok(())
         } else {
@@ -407,6 +418,7 @@ impl Store {
         self.refreshing = None;
         self.refresh_again = false;
         self.refresh_required = false;
+        self.typing = None;
         self.releasing = None;
         self.mutating = None;
         if let Some(worker) = &mut self.worker {
@@ -469,6 +481,7 @@ impl Desktop {
         p.workflows.attach_vault();
         p.store.worker = Some(worker);
         p.store.connected.reset(loaded.services);
+        p.apply_icons();
         p.store.folders = loaded.folders;
         p
     }
@@ -535,21 +548,66 @@ impl Desktop {
     }
 
     pub(super) fn retire_release(&mut self, cx: &mut Context<Msg>) {
+        self.store.typing = None;
         self.store.releasing = None;
         self.workflows.revealed.clear(Some(cx));
         self.workflows.presence.clear();
     }
 
     pub(super) fn apply_snapshot(&mut self, loaded: Loaded, cx: &mut Context<Msg>) {
+        self.quick = None;
         self.retire_release(cx);
         cx.cancel_press();
         self.account_menu = None;
         let Loaded {
-            services,
+            mut services,
             folders,
             rows,
             mut notes,
         } = loaded;
+        if let Some(data) = services.as_mut() {
+            let epoch = data.stamp.epoch;
+            let next = &mut data.desktop.icons;
+            let stored = self
+                .store
+                .connected
+                .data
+                .as_ref()
+                .filter(|d| d.stamp.epoch == epoch)
+                .map(|d| &d.desktop.icons);
+            let pending = self.approval.pending_icons.take();
+            let pending = pending
+                .as_ref()
+                .filter(|(pending_epoch, _)| *pending_epoch == epoch)
+                .map(|(_, view)| view);
+            for current in stored.into_iter().chain(pending) {
+                if next.enabled
+                    && next.loading
+                    && next.generation == current.generation
+                    && (!current.loading || current.images.len() > next.images.len())
+                {
+                    *next = current.clone();
+                }
+            }
+        }
+        if let Some(data) = services.as_ref()
+            && let (Some(revision), Some(expires)) =
+                (&data.desktop.pairing, data.desktop.pairing_expires)
+        {
+            let delay = expires.saturating_duration_since(std::time::Instant::now());
+            let _ = cx.after(
+                delay,
+                Msg::Live(crate::approval::Event::PairingExpired(revision.clone())),
+            );
+        }
+        if let Some(enabled) = services.as_ref().and_then(|s| s.desktop.hello_enabled) {
+            self.workflows.security_prefs.windows_hello_available = enabled;
+        }
+        if let Some((minutes, seconds)) = services.as_ref().and_then(|data| data.desktop.timeouts) {
+            let prefs = &mut self.workflows.security_prefs;
+            prefs.auto_lock_minutes = minutes;
+            prefs.clipboard_seconds = seconds;
+        }
         self.store.connected.reset(services);
         self.store.refresh_required = false;
         if folders.is_none() {
@@ -595,7 +653,9 @@ impl Desktop {
                 })
                 .collect(),
         );
+        self.apply_icons();
         self.recompute_findings();
+        self.load_activity(cx);
         if self
             .list
             .selected
@@ -811,6 +871,49 @@ impl Desktop {
                 self.workflows.security_prefs.pin_attempts = 0;
                 self.apply_snapshot(Arc::unwrap_or_clone(rows), cx);
                 self.enter_vault(cx);
+            } else if self.workflows.setup.stage == workflows::SetupStage::RecoveryKit {
+                let setup = &mut self.workflows.setup;
+                match result {
+                    Ok(ResultData::KitSaved) => {
+                        setup.kit_saved = true;
+                        cx.focus("setup-saved");
+                    }
+                    Err(Failure::Cancelled) => cx.focus("kit-save-proof"),
+                    Err(Failure::InvalidFile) => {
+                        setup.error = Some("Choose a new .txt file outside your vault folder.")
+                    }
+                    Err(Failure::Denied) => {
+                        setup.error = Some("Check your master password and try again.")
+                    }
+                    _ => {
+                        setup.error = Some(
+                            "Sesame couldn't save the recovery kit. Keep a private copy before continuing.",
+                        )
+                    }
+                }
+            } else if self.workflows.setup.restoring {
+                match result {
+                    Ok(ResultData::BackupRestored) => {
+                        self.workflows.setup = Default::default();
+                        self.workflows.unlock_method = UnlockMethod::Password;
+                        self.unlock.error = None;
+                        cx.focus(PASSWORD_ID);
+                    }
+                    Err(Failure::Cancelled) => cx.focus("setup-password"),
+                    Err(Failure::InvalidFile) => {
+                        self.workflows.setup.error =
+                            Some("Choose an encrypted Sesame backup with a .sesame extension.")
+                    }
+                    Err(Failure::Conflict) => {
+                        self.workflows.setup.error =
+                            Some("This profile changed. Reopen Sesame before restoring.")
+                    }
+                    _ => {
+                        self.workflows.setup.error = Some(
+                            "Sesame couldn't restore the backup. Check its password or recovery kit and the profile folder.",
+                        )
+                    }
+                }
             } else if matches!(result, Ok(ResultData::Pending)) {
                 self.workflows.setup = workflows::SetupState {
                     stage: workflows::SetupStage::RecoveryInterrupted,
@@ -876,6 +979,9 @@ impl Desktop {
         if let Some((pending, key, field, kind, had_proof)) = self.store.releasing
             && pending == ticket
         {
+            if self.store.typing.take().is_some() {
+                self.workflows.presence.clear();
+            }
             self.store.releasing = None;
             if self.page != Some(Page::Vault)
                 || !self.list.detail
@@ -894,7 +1000,9 @@ impl Desktop {
                         ReleaseKind::Copy => {
                             self.deliver_clipboard_release(key, field, reply.secret, cx);
                         }
-                        ReleaseKind::AutoType => {}
+                        ReleaseKind::AutoType => {
+                            self.store.notice = Some("Sesame typed the login.")
+                        }
                     }
                 }
                 Err(Failure::Denied) => {
@@ -911,7 +1019,11 @@ impl Desktop {
                     cx.focus("presence-proof");
                 }
                 _ => {
-                    self.store.notice = Some("Couldn't release secret. Try again.");
+                    self.store.notice = Some(if kind == ReleaseKind::AutoType {
+                        "Auto-type stopped. Check the target window before trying again."
+                    } else {
+                        "Couldn't release secret. Try again."
+                    });
                 }
             }
             return;
@@ -948,14 +1060,25 @@ impl Desktop {
                 }
                 return;
             }
-            if kind == MutationKind::CreateItem {
+            if kind == MutationKind::SaveItem {
                 match result {
                     Ok(ResultData::Changed(rows)) => {
-                        self.workflows.typed_create = None;
+                        let edited = self
+                            .workflows
+                            .typed_create
+                            .take()
+                            .and_then(|form| form.editing);
                         match rows {
                             Ok(rows) => {
                                 self.apply_snapshot(Arc::unwrap_or_clone(rows), cx);
-                                cx.focus(SEARCH_ID);
+                                if edited.is_some()
+                                    && self.list.detail
+                                    && self.list.selected == edited
+                                {
+                                    cx.focus("edit-item");
+                                } else {
+                                    cx.focus(SEARCH_ID);
+                                }
                             }
                             Err(_) => self.refresh_failed(cx),
                         }
@@ -999,7 +1122,8 @@ impl Desktop {
                 Ok(ResultData::Refreshed(rows)) => {
                     self.apply_snapshot(Arc::unwrap_or_clone(rows), cx);
                 }
-                Ok(ResultData::PasswordChanged) => {
+                Ok(ResultData::PasswordChanged(kit)) => {
+                    self.workflows.security_prefs.recovery_kit = kit;
                     self.workflows.security_prefs.error = None;
                     self.workflows.security_prefs.notice = Some("Master password updated.".into());
                 }
@@ -1007,6 +1131,24 @@ impl Desktop {
                     self.workflows.data.vault_deleted = true;
                     self.logins = Rc::new(Vec::new());
                     self.lock(cx);
+                    if self.store.has_sign_in() {
+                        self.workflows.setup = workflows::SetupState {
+                            stage: workflows::SetupStage::CreatePassword,
+                            ..Default::default()
+                        };
+                        cx.focus("setup-password");
+                    }
+                }
+                Err(Failure::Unsupported) if kind == MutationKind::DeleteVault => {
+                    self.workflows.data.delete_error = Some(
+                        "Turn off Sync and unlink this device before deleting the local vault.",
+                    );
+                }
+                Err(Failure::RefreshRequired) if kind == MutationKind::DeleteVault => {
+                    self.lock(cx);
+                    self.unlock.error = Some(
+                        "Sesame couldn't finish local removal. Check the profile folder before starting again.",
+                    );
                 }
                 Err(Failure::Denied) => match kind {
                     MutationKind::ChangePassword => {
@@ -1021,7 +1163,7 @@ impl Desktop {
                     | MutationKind::Pin
                     | MutationKind::NoteText(_)
                     | MutationKind::RenameNote
-                    | MutationKind::CreateItem
+                    | MutationKind::SaveItem
                     | MutationKind::Folder
                     | MutationKind::Favourite
                     | MutationKind::Bulk => {
@@ -1029,7 +1171,16 @@ impl Desktop {
                     }
                 },
                 _ => {
-                    self.store.notice = Some("That vault change couldn't be saved. Try again.");
+                    if matches!(
+                        kind,
+                        MutationKind::Bulk | MutationKind::Folder | MutationKind::Favourite
+                    ) {
+                        self.retire_release(cx);
+                        self.refresh_vault(cx);
+                    }
+                    self.store.notice = Some(
+                        "Sesame couldn't confirm the change. Check the vault before trying again.",
+                    );
                 }
             }
             return;
@@ -1080,6 +1231,70 @@ fn preview_website(site: &str) -> bool {
         && !host.ends_with(':')
         && !host.contains('@')
         && !site.chars().any(char::is_whitespace)
+}
+
+impl Desktop {
+    pub(super) fn finish_countdown(&mut self, ticket: u64, cx: &mut Context<Msg>) {
+        let Some((id, key, due, permit)) = self.store.typing.as_ref() else {
+            return;
+        };
+        if *id != ticket || self.store.releasing.is_some() {
+            return;
+        }
+        let (key, due, permit) = (*key, *due, Arc::downgrade(permit));
+        let now = std::time::Instant::now();
+        if !cfg!(windows)
+            || self.store.mutation_blocked()
+            || self.page != Some(Page::Vault)
+            || self.list.selected != Some(key)
+            || !self.list.detail
+            || self.workflows.presence.kind != Some(ReleaseKind::AutoType)
+            || self.workflows.presence.key != key
+            || self.approval.visible()
+            || self.editor.active()
+            || self.quick.is_some()
+        {
+            self.retire_release(cx);
+            return;
+        }
+        if now < due {
+            if cx
+                .after(
+                    (due - now).min(Duration::from_secs(1)),
+                    Msg::TypeAfter(ticket),
+                )
+                .is_err()
+            {
+                self.retire_release(cx);
+            }
+            return;
+        }
+        if self.approval.focused || now.duration_since(due) > Duration::from_millis(400) {
+            self.retire_release(cx);
+            self.store.notice =
+                Some("Auto-type stopped. Switch to the target window and try again.");
+            return;
+        }
+        let proof = std::mem::take(&mut self.workflows.presence.proof);
+        let request = Request::TypeLogin(key, proof, permit, due + Duration::from_secs(3));
+        if self
+            .store
+            .worker
+            .as_mut()
+            .is_some_and(|worker| worker.submit(ticket, request, cx.sender()).is_ok())
+        {
+            self.store.releasing = Some((
+                ticket,
+                key,
+                SecretField::Password,
+                ReleaseKind::AutoType,
+                true,
+            ));
+        } else {
+            self.retire_release(cx);
+            self.store.notice = Some("The vault is busy. Try again.");
+        }
+    }
 }
 
 #[cfg(test)]

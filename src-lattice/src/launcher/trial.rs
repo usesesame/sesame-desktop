@@ -5,7 +5,13 @@ use std::path::Path;
 pub(super) struct Trial {
     pub paths: AppPaths,
     pub create: bool,
-    _lease: File,
+    lease: File,
+}
+
+impl Drop for Trial {
+    fn drop(&mut self) {
+        let _ = self.lease.unlock();
+    }
 }
 
 impl Trial {
@@ -54,8 +60,35 @@ impl Trial {
         if create
             && std::fs::read_dir(dir)
                 .map_err(|_| unavailable)?
-                .next()
-                .is_some()
+                .any(|entry| {
+                    let Ok(entry) = entry else { return true };
+                    let Ok(kind) = entry.file_type() else {
+                        return true;
+                    };
+                    match entry.file_name().to_str() {
+                        Some(
+                            "update-freshness.json" | "native-timeouts.json" | "sync-floor.json",
+                        ) => !kind.is_file(),
+                        Some(
+                            "update-freshness.json.tag"
+                            | "native-timeouts.json.tag"
+                            | "sync-floor.json.tag",
+                        ) => {
+                            let value = entry.path().with_extension("");
+                            !kind.is_file() || !value.is_file() || value.is_symlink()
+                        }
+                        Some("logs") if kind.is_dir() => !std::fs::read_dir(entry.path())
+                            .is_ok_and(|mut log| {
+                                log.all(|item| {
+                                    item.is_ok_and(|file| {
+                                        file.file_name() == "sesame-diagnostics.jsonl"
+                                            && file.file_type().is_ok_and(|ty| ty.is_file())
+                                    })
+                                })
+                            }),
+                        _ => true,
+                    }
+                })
         {
             return Err(
                 "The trial folder contains files but no vault. Sesame left them untouched.".into(),
@@ -64,7 +97,7 @@ impl Trial {
         Ok(Self {
             paths,
             create,
-            _lease: lease,
+            lease,
         })
     }
 }
@@ -104,6 +137,110 @@ mod tests {
         drop(first);
         assert!(Trial::reserve(&root).is_err());
         assert_eq!(std::fs::read(other).unwrap(), b"unfinished");
+    }
+
+    #[test]
+    fn deleting_an_unlocked_vault_keeps_the_trial_reusable() {
+        #[cfg(target_os = "linux")]
+        if crate::test_profile::run_in_test_wallet() {
+            return;
+        }
+        use crate::sign_in::NativeSignIn;
+        use sesame_lattice::host::{HostCore, LatticeVaultHost};
+        use sesame_native_ui::backend::{Change, RecordVault, SignIn};
+        let temp = TempDataDir::new("remove-trial");
+        let root = temp.0.join("trial");
+        let trial = Trial::reserve(&root).unwrap();
+        let core = HostCore::new(trial.paths.clone());
+        let mut sign_in = NativeSignIn(core.clone());
+        let password = crate::test_profile::fictional_password();
+        let kit = sign_in.create(password.as_str().into(), &|| true).unwrap();
+        sign_in.confirm(kit, &|| true).unwrap();
+        let mut host = LatticeVaultHost::new(core);
+        host.lock();
+        host.unlock(password.as_str().into(), &|| true).unwrap();
+        let stamp = host.services().unwrap().unwrap().stamp;
+        host.change(stamp, Change::SaveTimeouts(15, 60), &|| true)
+            .unwrap();
+        let directory = trial.paths.data_dir();
+        for file in ["update-freshness.json", "sync-floor.json"] {
+            sesame_app::sync::state::write_tagged(
+                &directory.join(file),
+                b"fictional-metadata",
+                br#"{"version":"1.0.0"}"#,
+            )
+            .unwrap();
+        }
+        let retained = [
+            "native-timeouts.json",
+            "update-freshness.json",
+            "sync-floor.json",
+        ]
+        .into_iter()
+        .flat_map(|file| [file.to_owned(), format!("{file}.tag")])
+        .map(|name| {
+            let bytes = std::fs::read(directory.join(&name)).unwrap();
+            (name, bytes)
+        })
+        .collect::<Vec<_>>();
+        let vault = trial.paths.vault_path();
+        let before = std::fs::read(&vault).unwrap();
+        let backup_dir = trial.paths.data_dir().join("backups");
+        std::fs::create_dir_all(&backup_dir).unwrap();
+        let backup = backup_dir.join("sesame-backup-123-456.sesame");
+        std::fs::copy(&vault, &backup).unwrap();
+        let remove = || Change::DeleteLocalVault(password.as_str().into());
+        let checks = std::cell::Cell::new(0);
+        assert!(
+            host.change(stamp, remove(), &|| {
+                checks.set(checks.get() + 1);
+                checks.get() <= 2
+            })
+            .is_err()
+        );
+        assert!(checks.get() >= 3);
+        assert!(std::fs::read(&vault).unwrap() == before);
+        assert!(std::fs::read(&backup).unwrap() == before);
+        host.unlock(password.as_str().into(), &|| true).unwrap();
+        let stamp = host.services().unwrap().unwrap().stamp;
+        host.change(stamp, remove(), &|| true).unwrap();
+        assert!(!vault.exists());
+        assert!(!backup.exists());
+        drop((host, sign_in, trial));
+        let next = Trial::reserve(&root).unwrap();
+        assert!(next.create);
+        for (name, original) in retained {
+            assert!(
+                std::fs::read(next.paths.data_dir().join(&name)).unwrap() == original,
+                "changed {name}"
+            );
+        }
+        assert!(
+            !next
+                .paths
+                .data_dir()
+                .join("vault-high-water.json.tag")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn trial_reopens_after_removal_only_with_recognized_metadata() {
+        let temp = TempDataDir::new("trial-after-removal");
+        let root = temp.0.join("trial");
+        let trial = Trial::reserve(&root).unwrap();
+        let logs = trial.paths.data_dir().join("logs");
+        std::fs::create_dir(&logs).unwrap();
+        File::create_new(logs.join("sesame-diagnostics.jsonl")).unwrap();
+        File::create_new(trial.paths.data_dir().join("native-timeouts.json")).unwrap();
+        drop(trial);
+        assert!(Trial::reserve(&root).unwrap().create);
+        let tag = logs.parent().unwrap().join("sync-floor.json.tag");
+        File::create_new(&tag).unwrap();
+        assert!(Trial::reserve(&root).is_err());
+        std::fs::remove_file(tag).unwrap();
+        File::create_new(logs.join("unexpected")).unwrap();
+        assert!(Trial::reserve(&root).is_err());
     }
 
     #[cfg(unix)]

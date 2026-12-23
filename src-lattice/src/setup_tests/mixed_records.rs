@@ -114,7 +114,10 @@ fn ranked_search_and_rename_survive_reopen() {
     assert!(!contains(&w, "Fictional hidden text"));
     assert!(!contains(&w, "Fictional imported text"));
     assert!(!contains(&w, "No notes saved for this account."));
-    assert!(node(&w, "toggle-note-lock").is_none());
+    click(&mut w, "toggle-note-lock");
+    assert!(node(&w, "unlock-note-proof").is_some());
+    assert!(!contains(&w, "Fictional hidden text"));
+    click(&mut w, "note-lock-cancel");
     click(&mut w, "edit-login");
     assert!(node(&w, "typed-secret").is_none());
     assert!(node(&w, "typed-primary").is_none());
@@ -959,7 +962,7 @@ fn login_intent_revision_and_restore_approval_are_bound_to_this_session() {
 }
 
 #[test]
-fn revoked_batch_stops_before_the_next_item() {
+fn revoked_batch_leaves_every_item_unchanged() {
     #[cfg(target_os = "linux")]
     if run_in_test_wallet() {
         return;
@@ -989,23 +992,76 @@ fn revoked_batch_stops_before_the_next_item() {
         .unwrap()
         .id
     });
+    use sesame_native_ui::backend::{BulkMutation, FolderOp};
+    let folders = host
+        .manage_folder(FolderOp::Create("Work".into()), &|| true)
+        .unwrap()
+        .folders;
+    let folder_id = folders
+        .iter()
+        .find(|f| f.name == "Work")
+        .unwrap()
+        .id
+        .clone();
     let initial = host.services().unwrap().unwrap().stamp.revision;
-    let live = || {
-        sesame_app::application::records::vault_snapshot_in_state(&core.state)
-            .unwrap()
-            .revision
-            == initial
-    };
-    assert!(
-        host.bulk_mutate(
-            sesame_native_ui::backend::BulkMutation::Delete { ids: ids.to_vec() },
-            &live
-        )
-        .is_err()
-    );
+    let before = std::fs::read(core.paths().vault_path()).unwrap();
+    for allowed in [1, 2] {
+        for op in [
+            BulkMutation::Delete { ids: ids.to_vec() },
+            BulkMutation::SetFavourite {
+                ids: ids.to_vec(),
+                favourite: true,
+            },
+            BulkMutation::AddTag {
+                ids: ids.to_vec(),
+                tag: "travel".into(),
+            },
+            BulkMutation::MoveFolder {
+                ids: ids.to_vec(),
+                folder_id: Some(folder_id.clone()),
+            },
+        ] {
+            let checks = std::cell::Cell::new(0);
+            let live = || {
+                checks.set(checks.get() + 1);
+                checks.get() <= allowed
+            };
+            assert!(host.bulk_mutate(op, &live).is_err());
+            assert_eq!(checks.get(), allowed + 1);
+            assert!(std::fs::read(core.paths().vault_path()).unwrap() == before);
+            assert_eq!(host.services().unwrap().unwrap().stamp.revision, initial);
+        }
+        for op in [
+            Some(FolderOp::Create("New".into())),
+            Some(FolderOp::Rename {
+                id: folder_id.clone(),
+                name: "Other".into(),
+            }),
+            Some(FolderOp::Delete(folder_id.clone())),
+            None,
+        ] {
+            let checks = std::cell::Cell::new(0);
+            let live = || {
+                checks.set(checks.get() + 1);
+                checks.get() <= allowed
+            };
+            let result = match op {
+                Some(op) => host.manage_folder(op, &live),
+                None => host.set_favourite(&ids[0], true, &live),
+            };
+            assert!(result.is_err());
+            assert_eq!(checks.get(), allowed + 1);
+            assert!(std::fs::read(core.paths().vault_path()).unwrap() == before);
+            assert_eq!(host.services().unwrap().unwrap().stamp.revision, initial);
+        }
+    }
     let remaining = host.refresh().unwrap();
-    assert_eq!(remaining.records.len(), 1);
-    assert_eq!(remaining.records[0].id, ids[1]);
+    assert_eq!(remaining.records.len(), 2);
+    assert!(
+        ids.iter()
+            .all(|id| remaining.records.iter().any(|row| row.id == *id))
+    );
+    assert_eq!(host.services().unwrap().unwrap().stamp.revision, initial);
 }
 
 #[test]
@@ -1115,7 +1171,8 @@ fn create_every_item_kind_and_reopen_the_vault() {
     let (mut w, mut session, core) = unlock(&dir, &password);
     let mut host = LatticeVaultHost::new(core);
     let stamp = host.services().unwrap().unwrap().stamp;
-    let request = |kind| Change::CreateItem {
+    let request = |kind| Change::SaveItem {
+        target: None,
         kind,
         title: "Example".into(),
         fields: Default::default(),
@@ -1157,6 +1214,14 @@ fn create_every_item_kind_and_reopen_the_vault() {
         click(&mut w, "add-item");
         click(&mut w, &format!("add-{menu}"));
         enter(&mut w, "typed-title", title);
+        if menu == "wifi" {
+            enter(&mut w, "item-ssid", " Cabin ");
+        }
+        if menu == "card" {
+            enter(&mut w, "item-number", "5555");
+            enter(&mut w, "item-security_code", "123");
+            enter(&mut w, "item-expiry_month", "9");
+        }
         if menu == "custom-record" {
             click(&mut w, "typed-save");
             assert!(contains(&w, "Give each field a name"));
@@ -1165,6 +1230,13 @@ fn create_every_item_kind_and_reopen_the_vault() {
             click(&mut w, "item-add-field");
             enter(&mut w, "item-label-1", "Location");
             enter(&mut w, "item-value-1", "Upstairs");
+            click(&mut w, "item-add-field");
+            enter(&mut w, "item-label-2", "Second");
+            click(&mut w, "item-secret-2");
+            enter(&mut w, "item-value-2", "Fictional second");
+            click(&mut w, "item-add-field");
+            enter(&mut w, "item-label-3", "Renewal");
+            click(&mut w, "item-date-3");
         }
         let input = format!("item-{key}");
         enter(
@@ -1210,7 +1282,7 @@ fn create_every_item_kind_and_reopen_the_vault() {
         host.core().state.session.lock().unwrap().is_none()
     });
     drop(w);
-    let (mut w, _session, core) = unlock(&dir, &password);
+    let (mut w, mut session, core) = unlock(&dir, &password);
     let mut host = LatticeVaultHost::new(core.clone());
     let snapshot = sesame_app::application::records::vault_snapshot_in_state(&core.state).unwrap();
     assert_eq!(snapshot.items.len(), 7);
@@ -1230,7 +1302,7 @@ fn create_every_item_kind_and_reopen_the_vault() {
         if item.kind == "identity" {
             assert!(contains(&w, "River North"));
         } else {
-            let field = SecretField::CustomField(0);
+            let field = SecretField::CustomField(if item.kind == "wifi_network" { 1 } else { 0 });
             assert!(
                 host.release_secret(
                     &item.id,
@@ -1268,5 +1340,112 @@ fn create_every_item_kind_and_reopen_the_vault() {
             }
         }
         click(&mut w, "back");
+    }
+
+    let before = host.services().unwrap().unwrap().stamp;
+    let card = snapshot.items.iter().find(|i| i.kind == "card").unwrap();
+    let update = |id: &str, kind| Change::SaveItem {
+        target: Some(id.to_owned()),
+        kind,
+        title: "Wrong".into(),
+        fields: Default::default(),
+        proof: password.clone(),
+    };
+    for bad in [
+        update("missing", RecordKind::Card),
+        update(&card.id, RecordKind::Identity),
+        update("", RecordKind::Card),
+    ] {
+        assert!(matches!(
+            host.change(before, bad, &|| true),
+            Err(Failure::Conflict)
+        ));
+    }
+    assert!(host.services().unwrap().unwrap().stamp == before);
+
+    for item in &snapshot.items {
+        let index = (0..7)
+            .find(|i| w.runtime.program.entry_title(*i) == Some(&item.title))
+            .unwrap();
+        click(&mut w, &format!("account-{index}"));
+        click(&mut w, "edit-item");
+        let title = format!("Edited {}", item.title);
+        assert!(!contains(&w, &hidden));
+        assert!(!contains(&w, "4242424242424242"));
+        if item.kind == "card" {
+            enter(&mut w, "typed-title", "Cancel this");
+            click(&mut w, "typed-cancel");
+            assert_eq!(
+                w.runtime.program.entry_title(index),
+                Some(item.title.as_str())
+            );
+            click(&mut w, "edit-item");
+            click(&mut w, "item-clear-security_code");
+            enter(&mut w, "typed-proof", &random_id());
+            click(&mut w, "typed-save");
+            wait_for(&mut w, |w| contains(w, "Check your master password"));
+        }
+        if item.kind == "custom_record" {
+            click(&mut w, "item-remove-0");
+        }
+        if item.kind == "wifi_network" {
+            enter(&mut w, "item-password", " updated fiction ");
+        }
+        enter(&mut w, "typed-title", &title);
+        enter(&mut w, "typed-proof", password.expose());
+        click(&mut w, "typed-save");
+        click(&mut w, "typed-save");
+        wait_for(&mut w, |w| node(w, "typed-save").is_none());
+        assert_eq!(w.runtime.program.entry_title(index), Some(title.as_str()));
+        click(&mut w, "back");
+    }
+    assert!(matches!(
+        host.change(before, update(&card.id, RecordKind::Card), &|| true),
+        Err(Failure::Conflict)
+    ));
+    session.notify(HostState::Blocked);
+    assert!(w.runtime.advance(Duration::ZERO).session_reset);
+    wait_for(&mut w, |_| core.state.session.lock().unwrap().is_none());
+    drop(w);
+    let (_window, _session, core) = unlock(&dir, &password);
+    let reopened = sesame_app::application::records::vault_snapshot_in_state(&core.state).unwrap();
+    assert_eq!(reopened.items.len(), 7);
+    let guard = core.state.session.lock().unwrap();
+    let vault = guard.as_ref().unwrap();
+    use sesame_core::TaggedItem;
+    for original in &snapshot.items {
+        let edited = reopened.items.iter().find(|i| i.id == original.id).unwrap();
+        assert_eq!(edited.title, format!("Edited {}", original.title));
+        assert_eq!(edited.tags, original.tags);
+        assert_eq!(
+            reopened
+                .history
+                .iter()
+                .filter(|v| v.item_id == original.id)
+                .count(),
+            1
+        );
+        let saved = vault.open_item(&edited.id).unwrap();
+        match &*saved {
+            TaggedItem::Card(c) => {
+                assert!(c.number == "4242424242424242" && c.security_code.is_empty());
+                assert_eq!(c.expiry_month, "09");
+                assert_eq!(c.brand, "Visa");
+            }
+            TaggedItem::Identity(i) => assert_eq!(i.full_name, "River North"),
+            TaggedItem::WifiNetwork(n) => {
+                assert!(n.ssid == " Cabin " && n.password == " updated fiction ")
+            }
+            TaggedItem::SshKey(k) => assert!(k.private_key == hidden),
+            TaggedItem::SoftwareLicense(l) => assert!(l.license_key == hidden),
+            TaggedItem::Document(d) => assert!(d.document_number == hidden),
+            TaggedItem::CustomRecord(r) => {
+                assert_eq!(r.fields.len(), 3);
+                assert!(r.fields[0].value == "Upstairs");
+                assert!(r.fields[1].kind == "secret" && r.fields[1].value == "Fictional second");
+                assert!(r.fields[2].kind == "date" && r.fields[2].value.is_empty());
+            }
+            _ => panic!("unexpected item"),
+        }
     }
 }

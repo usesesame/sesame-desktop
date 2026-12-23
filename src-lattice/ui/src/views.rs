@@ -16,6 +16,17 @@ impl Desktop {
     pub(super) fn setup_screen(&self) -> El<Msg> {
         let setup = &self.workflows.setup;
         let card = match setup.stage {
+            SetupStage::CreatePassword if setup.restoring => el("section").class("unlock-card")
+                .child(el("h1").text("Restore a backup"))
+                .child(el("p").text("Enter the password or recovery kit for the backup, then choose its .sesame file. Sesame will restore it in this empty profile."))
+                .child(el("form")
+                    .child(el("label").attr("for","setup-password").text("Backup password or recovery kit"))
+                    .child(el("input").id("setup-password").attr("type","password").secret_value(&setup.password)
+                        .on_secret_input(|s|Msg::Workflow(WorkflowMsg::SetupPassword(s))))
+                    .children(setup.error.map(|err|el("p").class("form-error").attr("role","alert").text(err)))
+                    .child(el("button").id("setup-restore").class("primary-button full").attr("type","submit")
+                        .on_click(Msg::Workflow(WorkflowMsg::SetupRestore)).text("Choose file and restore"))
+                    .child(el("button").class("text-button").attr("type","button").on_click(Msg::Workflow(WorkflowMsg::SetupRestoreMode(false))).text("Back to setup"))),
             SetupStage::CreatePassword => {
                 let (strength, _) = self.strength_label_for(setup.password.expose());
                 let mut form = el("form")
@@ -65,6 +76,8 @@ impl Desktop {
                         "Choose a master password of at least 12 characters. You will save a recovery kit next.",
                     ))
                     .child(form)
+                    .children(self.store.backed_by_vault().then(||el("button").id("setup-restore-mode").class("text-button").attr("type","button")
+                        .on_click(Msg::Workflow(WorkflowMsg::SetupRestoreMode(true))).text("Restore a backup")))
             }
             SetupStage::RecoveryKit if self.store.backed_by_vault() => el("section")
                 .class("unlock-card")
@@ -76,6 +89,15 @@ impl Desktop {
                 .children(self.can_copy_setup_kit().then(|| {
                     let keys = if cfg!(target_os = "macos") { "Command+Shift+C" } else { "Ctrl+Shift+C" };
                     el("p").id("kit-shortcut").text(format!("To use a private reader, press {keys} on the button below to copy the kit. Your clipboard history may keep it."))
+                }))
+                .children(self.can_copy_setup_kit().then(||if setup.kit_saved{
+                    el("p").attr("role","status").text("Sesame saved the recovery kit.")
+                }else{el("div").class("workflow-form")
+                    .child(el("p").text("To save a readable text file, confirm your master password. Store the file somewhere private."))
+                    .child(el("input").id("kit-save-proof").attr("type","password").attr("aria-label","Master password").attr("placeholder","Master password").secret_value(&setup.password)
+                        .on_secret_input(|s|Msg::Workflow(WorkflowMsg::SetupPassword(s))))
+                    .child(el("button").class("secondary-button").attr("type","button").on_click(Msg::Workflow(WorkflowMsg::SetupSaveKit)).text("Save kit to a file"))
+                    .children(setup.error.map(|err|el("p").class("form-error").attr("role","alert").text(err)))
                 }))
                 .child(el("button").id("setup-saved").class("primary-button full")
                     .attr_if("aria-describedby", "kit-shortcut", self.can_copy_setup_kit())
@@ -156,7 +178,7 @@ impl Desktop {
     pub(super) fn typed_create_dialog(&self) -> Option<El<Msg>> {
         let form = self.workflows.typed_create.as_ref()?;
         let attached = self.store.backed_by_vault();
-        let rename = attached && form.editing.is_some();
+        let rename = attached && form.editing.is_some() && form.kind == RecordKind::SecureNote;
         let item = attached && form.kind != RecordKind::SecureNote;
         let pending = self.store.saving_note_form();
         let (p_label, s_label, e_label, sec_label) = match form.kind {
@@ -309,7 +331,9 @@ impl Desktop {
         } else {
             format!("New {}", form.kind.label())
         };
-        let return_focus = if form.editing.is_some() {
+        let return_focus = if item && form.editing.is_some() {
+            "edit-item"
+        } else if form.editing.is_some() {
             "edit-login"
         } else {
             SEARCH_ID
@@ -372,6 +396,8 @@ impl Desktop {
                                             "Saving…"
                                         } else if rename {
                                             "Save title"
+                                        } else if item && form.editing.is_some() {
+                                            "Save changes"
                                         } else if item {
                                             form.save_label()
                                         } else if attached {

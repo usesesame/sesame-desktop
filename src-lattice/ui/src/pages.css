@@ -60,6 +60,11 @@
 .code-countdown.expiring small { color: var(--warn-text); }
 .authenticator-list li { display: flex; align-items: center; padding-right: var(--space-3); }
 .authenticator-list .authenticator-row { flex: 1; min-width: 0; }
+.code-actions { display: flex; gap: var(--space-2); }
+@media (max-width: 600px) {
+  .authenticator-list li { flex-wrap: wrap; }
+  .authenticator-list .code-actions { width: 100%; justify-content: flex-end; padding-bottom: var(--space-2); }
+}
 .history-group .history-list { padding: 0; }
 .history-list .history-row {
   padding-left: calc(var(--space-6) + var(--space-4));

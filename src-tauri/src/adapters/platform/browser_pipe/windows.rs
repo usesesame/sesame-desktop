@@ -170,7 +170,12 @@ impl PipePeer {
 }
 
 pub fn request(payload: &[u8]) -> io::Result<Zeroizing<Vec<u8>>> {
-    let expected_server = fs::canonicalize(std::env::current_exe()?.with_file_name("sesame.exe"))?;
+    let expected_server =
+        fs::canonicalize(std::env::current_exe()?.with_file_name(if super::trial() {
+            "sesame-lattice.exe"
+        } else {
+            "sesame.exe"
+        }))?;
     let (pipe, _server) = connect_verified(&BROWSER, &expected_server, payload)?;
     read_frame_on(
         &BROWSER,
@@ -327,6 +332,7 @@ where
     let handler = std::sync::Arc::new(handler);
     let open = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
     let mut waiting = Some(first_browser_instance(&identity)?);
+    super::LISTENING.store(true, std::sync::atomic::Ordering::Release);
     let mut create_failures = 0_u32;
     let mut connect_errors = 0_u32;
     loop {
@@ -460,7 +466,11 @@ pub fn open_terminal_request(payload: &[u8]) -> io::Result<TerminalClient> {
         .parent()
         .and_then(Path::parent)
         .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "no Sesame install folder"))?;
-    let expected_server = fs::canonicalize(install.join("sesame.exe"))?;
+    let expected_server = if super::trial() {
+        fs::canonicalize(console.with_file_name("sesame-lattice.exe"))?
+    } else {
+        fs::canonicalize(install.join("sesame.exe"))?
+    };
     let (pipe, server) = connect_verified_with(&TERMINAL, &expected_server, payload, true)?;
     Ok(TerminalClient {
         pipe,
@@ -1059,7 +1069,8 @@ pub(super) fn current_user_identity(channel: &Channel) -> io::Result<UserIdentit
 
     let session_id = current_session_id()?;
     let pipe_name = wide(&format!(
-        r"\\.\pipe\{}.{sid}.{session_id}",
+        r"\\.\pipe\{}{}.{sid}.{session_id}",
+        if super::trial() { "SesameTrial." } else { "" },
         channel.pipe_prefix
     ));
     Ok(UserIdentity { sid, pipe_name })

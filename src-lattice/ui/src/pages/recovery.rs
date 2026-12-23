@@ -90,6 +90,50 @@ impl Desktop {
             ),
         )
         .child(state.status(self.store.refresh_required));
+        if trash && let Some(index) = state.purge {
+            let warning = if index.is_none() {
+                format!("Permanently delete all {} items in Trash?", rows.len())
+            } else {
+                "Permanently delete this item?".into()
+            };
+            return workspace(
+                panel.child(
+                    el("div")
+                        .class("workflow-confirm")
+                        .child(el("strong").text(warning))
+                        .child(
+                            el("p").text(
+                                "You cannot undo this. Copies in existing backups will remain.",
+                            ),
+                        )
+                        .child(state.proof_input("purge-proof", "Master password"))
+                        .child(
+                            el("div")
+                                .class("workflow-actions")
+                                .child(state.button(
+                                    "purge-cancel",
+                                    "Cancel",
+                                    "text-button",
+                                    ServiceAction::Cancel,
+                                ))
+                                .child(state.button(
+                                    "purge-confirm",
+                                    "Delete permanently",
+                                    "secondary-button danger",
+                                    ServiceAction::ConfirmPurge,
+                                )),
+                        ),
+                ),
+            );
+        }
+        if trash && !rows.is_empty() {
+            panel = panel.child(el("div").class("workflow-actions").child(state.button(
+                "empty-trash",
+                "Empty Trash",
+                "text-button",
+                ServiceAction::Purge(None),
+            )));
+        }
         if rows.is_empty() {
             panel = panel.child(if trash {
                 empty("trash", "Trash is empty", "Deleted items appear here.")
@@ -101,61 +145,128 @@ impl Desktop {
                 )
             });
         } else {
-            panel = panel.child(
-                el("ul")
-                    .class("history-list stored-versions utility-list")
-                    .children(rows.iter().enumerate().map(|(i, row)| {
-                        let selected = state.selection == Some(i);
-                        let mut actions = el("div").class("history-row-actions");
-                        let prefix = if trash { "trash" } else { "history" };
-                        let mut copy = details("history-row-detail", &row.title, &row.when);
-                        if selected {
+            let version = |i: usize| {
+                let row = &rows[i];
+                let selected = state.selection == Some(i);
+                let mut actions = el("div").class("history-row-actions");
+                let prefix = if trash { "trash" } else { "history" };
+                let heading = if trash {
+                    row.title.as_str()
+                } else if row.restored {
+                    "Before restore"
+                } else {
+                    "Before edit"
+                };
+                let mut copy = details("history-row-detail", heading, &row.when);
+                if selected {
+                    actions = actions.child(state.button(
+                        "preview-cancel",
+                        "Cancel",
+                        "secondary-button",
+                        ServiceAction::Cancel,
+                    ));
+                    if let Some(preview) = &state.preview {
+                        copy = details("history-row-detail", &preview.title, &preview.detail)
+                            .child(el("small").text(if trash {
+                                "Return this item to the vault."
+                            } else {
+                                "This replaces the current item, including any saved password."
+                            }));
+                        if trash {
                             actions = actions.child(state.button(
-                                "preview-cancel",
-                                "Cancel",
-                                "secondary-button",
-                                ServiceAction::Cancel,
+                                &format!("trash-purge-{i}"),
+                                "Delete permanently",
+                                "text-button",
+                                ServiceAction::Purge(Some(i)),
                             ));
-                            if let Some(preview) = &state.preview {
-                                copy = details(
-                                    "history-row-detail",
-                                    &preview.title,
-                                    &preview.detail,
-                                )
-                                .child(el("small").text(if trash {
-                                    "Return this item to the vault."
-                                } else {
-                                    "This replaces the current item, including any saved password."
-                                }));
-                                actions = actions.child(state.button(
-                                    &format!("{prefix}-restore-{i}"),
-                                    "Restore",
-                                    "primary-button",
-                                    ServiceAction::Restore(i),
-                                ));
-                            }
-                        } else {
-                            if !row.changed.is_empty() {
-                                copy = copy.child(el("small").text(vault_text(&row.changed)));
-                            }
-                            actions = actions.child(
-                                el("button")
-                                    .class("icon-button")
-                                    .attr("type", "button")
-                                    .id(&format!("{prefix}-preview-{i}"))
-                                    .attr_if("disabled", "", state.writing)
-                                    .attr("aria-label", "Preview item")
-                                    .on_click(state.msg(ServiceAction::Preview(i)))
-                                    .child(icon("eye", 17, 1.8)),
-                            );
                         }
+                        actions = actions.child(state.button(
+                            &format!("{prefix}-restore-{i}"),
+                            "Restore",
+                            "primary-button",
+                            ServiceAction::Restore(i),
+                        ));
+                    }
+                } else {
+                    if !row.changed.is_empty() {
+                        copy = copy.child(el("small").text(vault_text(&row.changed)));
+                    }
+                    actions = actions.child(
+                        el("button")
+                            .class("icon-button")
+                            .attr("type", "button")
+                            .id(&format!("{prefix}-preview-{i}"))
+                            .attr_if("disabled", "", state.writing)
+                            .attr("aria-label", "Preview item")
+                            .on_click(state.msg(ServiceAction::Preview(i)))
+                            .child(icon("eye", 17, 1.8)),
+                    );
+                }
+                el("li")
+                    .key(i)
+                    .class("history-row")
+                    .child(copy)
+                    .child(actions)
+            };
+            if trash {
+                panel = panel.child(
+                    el("ul")
+                        .class("history-list stored-versions utility-list")
+                        .children((0..rows.len()).map(version)),
+                );
+            } else {
+                let mut groups = Vec::<Vec<usize>>::new();
+                let mut slots = std::collections::HashMap::new();
+                for (i, row) in rows.iter().enumerate() {
+                    let slot = *slots.entry(&row.item_id).or_insert_with(|| {
+                        groups.push(Vec::new());
+                        groups.len() - 1
+                    });
+                    groups[slot].push(i);
+                }
+                let single = groups.len() == 1;
+                panel = panel.child(el("ul").class("history-groups utility-list").children(
+                    groups.into_iter().map(|indices| {
+                        let first = indices[0];
+                        let row = &rows[first];
+                        let open = !state.history_collapsed
+                            && state.history_group.map_or(single, |i| i == first);
+                        let kind = row.kind.map_or("Item", |k| k.label());
+                        let header = el("button")
+                            .class("history-group-header")
+                            .attr("type", "button")
+                            .id(&format!("history-group-{first}"))
+                            .attr("aria-expanded", if open { "true" } else { "false" })
+                            .attr_if("disabled", "", state.writing)
+                            .on_click(state.msg(ServiceAction::HistoryGroup(first, !open)))
+                            .child(el("span").class("item-symbol").child(icon(
+                                row.kind.map_or("refresh", |k| k.icon()),
+                                20,
+                                1.8,
+                            )))
+                            .child(details(
+                                "history-row-detail",
+                                &row.title,
+                                &format!("{kind} · {}", quantity(indices.len(), "saved version")),
+                            ))
+                            .child(
+                                el("span")
+                                    .class("history-group-chevron")
+                                    .class_if("expanded", open)
+                                    .child(icon("chevron-right", 16, 1.8)),
+                            );
                         el("li")
-                            .key(i)
-                            .class("history-row")
-                            .child(copy)
-                            .child(actions)
-                    })),
-            );
+                            .key(first)
+                            .class("history-group")
+                            .child(header)
+                            .children(open.then(|| {
+                                el("ul")
+                                    .class("history-list")
+                                    .children(indices.into_iter().map(&version))
+                            }))
+                    }),
+                ));
+            }
         }
         workspace(panel)
     }
@@ -395,21 +506,8 @@ impl Desktop {
 
     pub(crate) fn backups_view(&self) -> El<Msg> {
         let state = &self.store.connected;
-        if state.data.is_some() {
-            return workspace(
-                page(
-                    Page::Backups,
-                    "Save an encrypted copy in the backups folder beside your vault.",
-                    Some(state.button(
-                        "backup-create",
-                        "Create backup",
-                        "primary-button",
-                        ServiceAction::Backup,
-                    )),
-                )
-                .child(state.status(self.store.refresh_required))
-                .child(el("p").text("Use the desktop app to verify or restore a backup.")),
-            );
+        if let Some(data) = &state.data {
+            return self.local_backups_view(data);
         }
         if self.store.backed_by_vault() {
             return workspace(page(Page::Backups, "", None).child(empty(
@@ -429,7 +527,7 @@ impl Desktop {
             let older = state
                 .backups
                 .iter()
-                .any(|b| &b.id == id && b.older_than_current);
+                .any(|b| &b.id == id && self.backup_needs_confirmation(b));
             panel = panel.child(
                 el("div")
                     .class("workflow-confirm")
@@ -527,5 +625,173 @@ impl Desktop {
                     )
             }));
         workspace(panel.child(list))
+    }
+}
+
+impl Desktop {
+    fn local_backups_view(&self, data: &backend::Services) -> El<Msg> {
+        use ServiceAction::*;
+        let s = &self.store.connected;
+        let serial = s.serial;
+        let mut panel = page(
+            Page::Backups,
+            "Save an encrypted copy in the backups folder beside your vault.",
+            Some(s.button("backup-create", "Create backup", "primary-button", Backup)),
+        )
+        .child(s.status(self.store.refresh_required));
+        if let Some((exported, verified)) = data.desktop.backup_health {
+            let summary = match (exported, verified) {
+                (Some(rev), Some(checked)) if rev == checked && rev == data.stamp.revision => {
+                    format!("You exported and verified the current revision, {rev}.")
+                }
+                (Some(rev), Some(checked)) if rev == checked => format!(
+                    "You verified revision {rev}. Export a new copy to include recent changes."
+                ),
+                (Some(rev), _) => {
+                    format!("You exported revision {rev}. Choose that file to verify it.")
+                }
+                _ => "Save a copy on another device with Export in Settings.".to_owned(),
+            };
+            panel = panel.child(el("p").class("workflow-notice").text(summary));
+        }
+        if s.backup.is_none() {
+            panel = panel.child(s.button(
+                "backup-open",
+                "Choose a backup file",
+                "secondary-button",
+                PickBackup,
+            ));
+        }
+        if let Some((i, restore)) = s.backup
+            && let Some(file) = data.backups.as_ref().and_then(|files| files.get(i))
+        {
+            let older = restore
+                && data
+                    .verified
+                    .as_ref()
+                    .is_some_and(|v| v.revision < data.stamp.revision);
+            let mut form = el("section")
+                .class("workflow-confirm")
+                .child(el("strong").text(if restore {
+                    "Replace this vault with the backup?"
+                } else {
+                    "Verify this backup"
+                }))
+                .child(el("p").text(format!("{} · {} KB", file.when, file.bytes.div_ceil(1024))))
+                .child(
+                    el("label")
+                        .class("workflow-field")
+                        .child(el("span").text("Backup password or recovery kit"))
+                        .child(
+                            el("input")
+                                .id("backup-secret")
+                                .attr("type", "password")
+                                .attr_if("disabled", "", s.writing)
+                                .secret_value(&s.backup_secret)
+                                .on_secret_input(move |v| Msg::Service(serial, BackupSecret(v))),
+                        ),
+                );
+            if restore {
+                form=form.child(el("p").text("Sesame will save a safety copy, replace the current vault and lock it. Unlock with the password for the backup."))
+                    .child(el("label").class("workflow-field").child(el("span").text("Current master password")).child(s.proof_input("backup-proof","Current master password")));
+                if older {
+                    form = form
+                        .child(el("p").class("workflow-notice danger").text(
+                            "This copy is older. Restoring it will replace your newer changes.",
+                        ))
+                        .child(
+                            s.button(
+                                "backup-accept-rollback",
+                                if s.accept_rollback {
+                                    "Replacement accepted"
+                                } else {
+                                    "I accept losing newer changes"
+                                },
+                                "secondary-button",
+                                AcceptRollback,
+                            )
+                            .attr(
+                                "aria-pressed",
+                                if s.accept_rollback { "true" } else { "false" },
+                            ),
+                        );
+                }
+            }
+            panel = panel.child(
+                form.child(
+                    el("div")
+                        .class("workflow-actions")
+                        .child(
+                            s.button(
+                                "backup-submit",
+                                if restore {
+                                    "Replace vault"
+                                } else {
+                                    "Verify backup"
+                                },
+                                "primary-button",
+                                ConfirmBackup,
+                            )
+                            .attr_if(
+                                "disabled",
+                                "",
+                                s.writing || (older && !s.accept_rollback),
+                            ),
+                        )
+                        .child(s.button("backup-cancel", "Cancel", "text-button", Cancel)),
+                ),
+            );
+        }
+        let Some(files) = &data.backups else {
+            return workspace(panel.child(notice("Sesame couldn't read your backups folder.")));
+        };
+        if files.is_empty() {
+            return workspace(panel.child(empty(
+                "archive",
+                "No backups yet",
+                "Create a backup to save a copy of this vault.",
+            )));
+        }
+        workspace(
+            panel.child(
+                el("div")
+                    .class("settings-list")
+                    .children(files.iter().enumerate().map(|(i, file)| {
+                        let verified = data.verified.as_ref().filter(|v| &v.file == file);
+                        let summary = if let Some(v) = verified {
+                            format!(
+                                "Verified · {} · Revision {}",
+                                quantity(v.logins, "login"),
+                                v.revision
+                            )
+                        } else {
+                            format!(
+                                "{} KB · {}",
+                                file.bytes.div_ceil(1024),
+                                vault_text(&file.name)
+                            )
+                        };
+                        el("article")
+                            .key(i)
+                            .child(details("setting-copy", &file.when, &summary))
+                            .children((!file.external || verified.is_none()).then(|| {
+                                s.button(
+                                    &format!("backup-verify-{i}"),
+                                    "Verify",
+                                    "text-button",
+                                    ChooseBackup(i, false),
+                                )
+                            }))
+                            .children(verified.map(|_| {
+                                s.button(
+                                    &format!("backup-restore-{i}"),
+                                    "Restore…",
+                                    "secondary-button",
+                                    ChooseBackup(i, true),
+                                )
+                            }))
+                    })),
+            ),
+        )
     }
 }

@@ -134,8 +134,12 @@ impl SecureNotes for NativeNotes {
         let mut notes = Vec::new();
         for item in snapshot.items {
             let payload = if item.kind == "secure_note" {
+                let record = session.open_item(&item.id).map_err(|_| Failure::Storage)?;
+                let TaggedItem::SecureNote(note) = &*record else {
+                    return Err(Failure::Conflict);
+                };
                 sesame_native_ui::backend::ItemPayload::SecureNote {
-                    locked: true,
+                    locked: note.locked,
                     body: String::new(),
                 }
             } else {

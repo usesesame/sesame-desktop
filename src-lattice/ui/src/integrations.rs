@@ -576,6 +576,7 @@ impl Default for TerminalState {
 
 pub(super) struct ShellPrefs {
     pub(super) tray_enabled: bool,
+    pub(super) registration_pending: bool,
     pub(super) autostart_enabled: bool,
     pub(super) start_minimized: bool,
     pub(super) quick_access_shortcut: String,
@@ -589,6 +590,7 @@ impl Default for ShellPrefs {
     fn default() -> Self {
         Self {
             tray_enabled: true,
+            registration_pending: false,
             autostart_enabled: false,
             start_minimized: false,
             quick_access_shortcut: DEFAULT_QUICK_ACCESS_SHORTCUT.into(),
@@ -601,6 +603,8 @@ impl Default for ShellPrefs {
 }
 
 pub(super) struct AboutState {
+    pub(super) checking: Option<Arc<()>>,
+    pub(super) update_message: Option<String>,
     pub(super) updates_supported: bool,
     pub(super) update_status: UpdateStatus,
     pub(super) last_opened_url: Option<String>,
@@ -612,6 +616,8 @@ impl Default for AboutState {
         let updates_supported = !cfg!(target_os = "linux");
         Self {
             updates_supported,
+            checking: None,
+            update_message: None,
             update_status: if updates_supported {
                 UpdateStatus::Idle
             } else {
@@ -665,6 +671,8 @@ impl Integrations {
     }
 
     pub(super) fn wipe_transient(&mut self) {
+        self.about.checking = None;
+        self.about.update_message = None;
         self.close_settings_forms();
         self.browser.pending_approval = None;
         self.terminal.pending_request = None;
@@ -765,7 +773,10 @@ impl Desktop {
                 | IntegrationMsg::ShellToggleMinimized
                 | IntegrationMsg::ShellEditShortcut(_)
                 | IntegrationMsg::ShellApplyShortcut
-                    if self.shell_host.is_none() =>
+                    if self.shell_host.as_ref().is_none_or(|host| {
+                        let caps = host.capabilities();
+                        !(caps.autostart || caps.system_tray || caps.global_shortcuts)
+                    }) =>
                 {
                     self.integrations.shell.shortcut_error =
                         Some("Desktop shell integration is not connected to this vault yet.");
@@ -777,8 +788,39 @@ impl Desktop {
                     return;
                 }
                 IntegrationMsg::UpdateCheck => {
-                    self.integrations.about.link_error =
-                        Some("Desktop update checks are not connected to this vault yet.");
+                    if self.page != Some(Page::Settings)
+                        || self.workflows.settings_tab != SettingsTab::About
+                        || self.store.mutation_blocked()
+                    {
+                        return;
+                    }
+                    let about = &mut self.integrations.about;
+                    if about.checking.is_some() {
+                        return;
+                    }
+                    let Some(data) = self.store.connected.data.as_ref() else {
+                        return;
+                    };
+                    let token = Arc::new(());
+                    if self
+                        .quick_host
+                        .as_ref()
+                        .and_then(|b| b.upgrade())
+                        .is_some_and(|host| {
+                            host.check_updates(data.stamp.epoch, Arc::downgrade(&token))
+                        })
+                    {
+                        about.update_message = None;
+                        about.checking = Some(token);
+                    } else {
+                        about.update_message =
+                            Some("Sesame could not start the update check.".into());
+                    }
+                    return;
+                }
+                IntegrationMsg::UpdateCancel => {
+                    self.integrations.about.checking = None;
+                    self.integrations.about.update_message = Some("Update check cancelled.".into());
                     return;
                 }
                 _ => {}
@@ -913,6 +955,7 @@ impl Desktop {
                 {
                     new_kit.wipe();
                 }
+                self.integrations.sync.error = None;
                 self.integrations.sync.notice = Some("Preview: Sync state reset.".into());
             }
             IntegrationMsg::SyncGeneratePairing => {
@@ -931,6 +974,7 @@ impl Desktop {
                     code.wipe();
                 }
                 self.integrations.sync.join_code_input.wipe();
+                self.integrations.sync.error = None;
                 self.integrations.sync.notice = Some("Device pairing cancelled.".into());
             }
             IntegrationMsg::SyncJoinCodeInput(v) => {
@@ -1339,6 +1383,20 @@ impl Desktop {
                 self.integrations.terminal.notice = Some("Removed all sample approvals.".into());
             }
             IntegrationMsg::ShellToggleTray => {
+                if let Some(host) = self.shell_host.as_mut() {
+                    let prefs = &mut self.integrations.shell;
+                    if prefs.registration_pending {
+                        return;
+                    }
+                    prefs.notice = None;
+                    if host.set_tray(!prefs.tray_enabled).is_err() {
+                        prefs.shortcut_error = Some("Sesame could not change the tray icon.");
+                    } else {
+                        prefs.registration_pending = true;
+                        prefs.shortcut_error = None;
+                    }
+                    return;
+                }
                 self.integrations.shell.tray_enabled = !self.integrations.shell.tray_enabled;
                 self.integrations.shell.notice = Some(if self.integrations.shell.tray_enabled {
                     "The preview tray setting is on.".into()
@@ -1408,6 +1466,9 @@ impl Desktop {
                 self.integrations.shell.shortcut_error = None;
             }
             IntegrationMsg::ShellApplyShortcut => {
+                if self.integrations.shell.registration_pending {
+                    return;
+                }
                 match validate_quick_access_shortcut(&self.integrations.shell.shortcut_input) {
                     Ok(shortcut) => {
                         if let Some(host) = self.shell_host.as_mut()
@@ -1415,6 +1476,18 @@ impl Desktop {
                         {
                             self.integrations.shell.shortcut_error =
                                 Some("Desktop shell rejected the Quick Access shortcut.");
+                            return;
+                        }
+                        if self
+                            .shell_host
+                            .as_ref()
+                            .is_some_and(|host| host.registers_in_background())
+                        {
+                            self.integrations.shell.registration_pending = true;
+                            self.integrations.shell.shortcut_editing = false;
+                            self.integrations.shell.notice =
+                                Some("Waiting for your desktop to register the shortcut.".into());
+                            cx.focus("shell-edit-shortcut");
                             return;
                         }
                         self.integrations.shell.shortcut_editing = false;

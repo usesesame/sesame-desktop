@@ -494,14 +494,23 @@ pub struct ImportedLoginRow {
 }
 
 pub fn export_csv_rows(rows: &[ImportedLoginRow]) -> String {
-    let mut out = String::from("name,website,username,folder,tags,notes\n");
+    let structured = rows
+        .iter()
+        .flat_map(|row| &row.tags)
+        .any(|tag| tag.contains([',', ';']));
+    let column = if structured { "tags_json" } else { "tags" };
+    let mut out = format!("name,website,username,folder,{column},notes\n");
     for row in rows {
         let fields = [
             sanitize_csv_cell(&row.name),
             sanitize_csv_cell(&row.website),
             sanitize_csv_cell(&row.username),
             sanitize_csv_cell(row.folder.as_deref().unwrap_or("")),
-            sanitize_csv_cell(&row.tags.join(";")),
+            if structured {
+                sanitize_csv_cell(&json_tags(&row.tags))
+            } else {
+                sanitize_csv_cell(&row.tags.join(";"))
+            },
             sanitize_csv_cell(&row.notes),
         ];
         out.push_str(&fields.join(","));
@@ -528,6 +537,14 @@ fn escape_json_str(value: &str) -> String {
     out
 }
 
+fn json_tags(tags: &[String]) -> String {
+    let values = tags
+        .iter()
+        .map(|tag| escape_json_str(tag))
+        .collect::<Vec<_>>();
+    format!("[{}]", values.join(","))
+}
+
 pub fn export_json_rows(rows: &[ImportedLoginRow]) -> String {
     let mut out = String::from("{\"version\":1,\"items\":[");
     for (idx, row) in rows.iter().enumerate() {
@@ -545,14 +562,9 @@ pub fn export_json_rows(rows: &[ImportedLoginRow]) -> String {
             Some(f) => out.push_str(&escape_json_str(f)),
             None => out.push_str("null"),
         }
-        out.push_str(",\"tags\":[");
-        for (ti, tag) in row.tags.iter().enumerate() {
-            if ti > 0 {
-                out.push(',');
-            }
-            out.push_str(&escape_json_str(tag));
-        }
-        out.push_str("],\"notes\":");
+        out.push_str(",\"tags\":");
+        out.push_str(&json_tags(&row.tags));
+        out.push_str(",\"notes\":");
         out.push_str(&escape_json_str(&row.notes));
         out.push('}');
     }
@@ -629,6 +641,7 @@ pub fn parse_csv_import(raw: &str) -> Result<Vec<ImportedLoginRow>, &'static str
     let user_col = col(&["username", "login_username", "user"]);
     let folder_col = col(&["folder", "group"]);
     let tags_col = col(&["tags"]);
+    let structured = col(&["tags_json"]);
     let notes_col = col(&["notes", "note"]);
 
     let mut rows = Vec::new();
@@ -646,13 +659,31 @@ pub fn parse_csv_import(raw: &str) -> Result<Vec<ImportedLoginRow>, &'static str
             continue;
         }
         let folder_raw = get(folder_col);
-        let tags_raw = get(tags_col);
-        let tags = tags_raw
-            .split([';', ','])
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .collect();
+        let tags = if structured.is_some() {
+            let raw = get(structured);
+            let mut cursor = JsonCursor::new(&raw);
+            let JsonVal::Arr(values) = cursor.parse_value(0)? else {
+                return Err("Expected a list of tags.");
+            };
+            cursor.skip_ws();
+            if cursor.pos != raw.len() {
+                return Err("Unexpected data after the tags.");
+            }
+            values
+                .into_iter()
+                .map(|value| match value {
+                    JsonVal::Str(tag) => Ok(tag),
+                    _ => Err("Expected a text tag."),
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
+            get(tags_col)
+                .split([';', ','])
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        };
         rows.push(ImportedLoginRow {
             name,
             website: get(site_col),
@@ -678,6 +709,7 @@ enum JsonVal {
 }
 
 struct JsonCursor<'a> {
+    raw: &'a str,
     bytes: &'a [u8],
     pos: usize,
 }
@@ -685,6 +717,7 @@ struct JsonCursor<'a> {
 impl<'a> JsonCursor<'a> {
     fn new(raw: &'a str) -> Self {
         Self {
+            raw,
             bytes: raw.as_bytes(),
             pos: 0,
         }
@@ -827,8 +860,10 @@ impl<'a> JsonCursor<'a> {
             } else if b < 0x20 {
                 return Err("Unescaped control character in JSON string.");
             } else {
-                let tail = std::str::from_utf8(&self.bytes[self.pos..])
-                    .map_err(|_| "Invalid UTF-8 in JSON string.")?;
+                let tail = self
+                    .raw
+                    .get(self.pos..)
+                    .ok_or("Invalid UTF-8 in JSON string.")?;
                 let ch = tail
                     .chars()
                     .next()
@@ -1079,6 +1114,19 @@ mod tests {
         let parsed = parse_csv_import(&csv).unwrap();
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].username, "alex@studio.test");
+        let mut special = rows;
+        special[0].tags = vec!["ops;dev".into(), "red,blue".into()];
+        assert_eq!(
+            parse_csv_import(&export_csv_rows(&special)).unwrap()[0].tags,
+            special[0].tags
+        );
+        assert!(parse_csv_import("name,tags_json\nTeam,[true]").is_err());
+        let notes = "é".repeat(262144);
+        special[0].notes.clone_from(&notes);
+        assert_eq!(
+            parse_json_import(&export_json_rows(&special)).unwrap()[0].notes,
+            notes
+        );
         assert!(parse_csv_import("bad,header\n1,2").is_err());
         assert!(parse_csv_import("name,url\n\"unclosed,https://example.test").is_err());
     }

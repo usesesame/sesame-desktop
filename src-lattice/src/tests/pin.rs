@@ -131,9 +131,7 @@ fn cancelled_unlocks_leave_no_readable_session() {
     }
 }
 
-#[path = "../test_window.rs"]
-mod test_window;
-use test_window::*;
+use super::test_window::*;
 
 fn submit_pin(window: &mut Window, pin: &str) {
     click(window, "unlock-method-pin");

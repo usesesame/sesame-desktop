@@ -458,7 +458,7 @@ impl RecordVault for CapableVault {
         current: Secret,
         next: Secret,
         live: &dyn Fn() -> bool,
-    ) -> Result<(), Failure> {
+    ) -> Result<Secret, Failure> {
         if !live() {
             return Err(Failure::Conflict);
         }
@@ -468,7 +468,7 @@ impl RecordVault for CapableVault {
         }
         st.master_password = next.expose().to_owned();
         st.password_changed = true;
-        Ok(())
+        Ok(Secret::new())
     }
 
     fn delete_local_vault(
@@ -1073,7 +1073,10 @@ fn activity_history_trash_and_backups_workflows() {
     click(&mut rt, &format!("backup-verify-{created_id}"));
     assert!(rt.program.workflows.backups[0].verified);
 
-    rt.program.workflows.backups[0].older_than_current = true;
+    assert!(
+        rt.program
+            .backup_needs_confirmation(&rt.program.workflows.backups[0])
+    );
     click(&mut rt, &format!("backup-restore-{created_id}"));
     click(&mut rt, "backup-confirm-restore");
     assert!(rt.program.workflows.backup_restore_id.is_some());
@@ -1215,8 +1218,16 @@ fn settings_all_eight_tabs_security_and_data_lifecycle() {
     type_into(
         &mut rt,
         "import-csv-input",
+        "name,website\nOld,example.test\n",
+    );
+    click(&mut rt, "import-preview");
+    assert!(rt.program.workflows.data.import_preview.is_some());
+    type_into(
+        &mut rt,
+        "import-csv-input",
         "name,website,username,tags\n=Danger,danger.test,alex@danger.test,ops\n",
     );
+    assert!(rt.program.workflows.data.import_preview.is_none());
     click(&mut rt, "import-preview");
     assert!(rt.program.workflows.data.import_preview.is_some());
     click(&mut rt, "import-commit");
@@ -1225,6 +1236,7 @@ fn settings_all_eight_tabs_security_and_data_lifecycle() {
     click(&mut rt, "export-csv");
     let csv = rt.program.workflows.data.last_export.clone().unwrap();
     assert!(csv.contains("'=Danger"));
+    assert!(input::node(&rt, "data-export-output").is_some());
 
     click(&mut rt, "export-json");
     let json = rt.program.workflows.data.last_export.clone().unwrap();
@@ -1237,6 +1249,7 @@ fn settings_all_eight_tabs_security_and_data_lifecycle() {
 
     click(&mut rt, "diagnostics-export");
     assert!(rt.program.workflows.data.diagnostics_export.is_some());
+    assert!(input::node(&rt, "diagnostics-output").is_some());
     click(&mut rt, "diagnostics-clear");
     assert_eq!(rt.program.workflows.data.diagnostics_count, 0);
 
@@ -1921,6 +1934,7 @@ fn all_workflow_views_render_at_desktop_and_phone_in_light_and_dark() {
     if let (Some(ui), Some(out)) = (ui_dir, out_dir) {
         std::fs::create_dir_all(&out).unwrap();
         let capture_scenes = [
+            "icons",
             "setup",
             "locked",
             "detail",
@@ -1934,7 +1948,11 @@ fn all_workflow_views_render_at_desktop_and_phone_in_light_and_dark() {
             for dark in [false, true] {
                 for (w, h) in sizes {
                     let loaded = crate::load(&ui).unwrap();
-                    let model = Desktop::scene(dark, w > 960, scene);
+                    let model = if scene == "icons" {
+                        connected::icon_prompt(dark, w > 960)
+                    } else {
+                        Desktop::scene(dark, w > 960, scene)
+                    };
                     let sheet = crate::stylist(loaded.sheet, w as f32, h as f32, dark);
                     let mut rt = Runtime::new(model, sheet, loaded.text);
                     crate::start(&mut rt);
@@ -2821,6 +2839,7 @@ fn unified_recent_forgets_reused_slots_after_restoring_a_backup() {
     assert_eq!(rt.program.list.recent, [1]);
     click(&mut rt, "nav-backups");
     click(&mut rt, &format!("backup-restore-{id}"));
+    click(&mut rt, "backup-accept-rollback");
     click(&mut rt, "backup-confirm-restore");
     assert_eq!(rt.program.entry_count(), 1);
     click(&mut rt, "nav-settings");
@@ -4204,7 +4223,7 @@ fn screens_review_system_startup_marks_system_when_light_already_matches() {
 }
 
 #[test]
-fn screens_review_website_icons_are_sample_only() {
+fn website_icons_distinguish_unsupported_vaults_from_sample_data() {
     let (vault, mut snap, state) = CapableVault::new();
     state.lock().unwrap().records.clear();
     snap.records.clear();

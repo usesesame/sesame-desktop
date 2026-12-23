@@ -61,7 +61,7 @@ fn line(value: &serde_json::Value) -> String {
 }
 
 fn listed(function: &str) -> Vec<&'static str> {
-    let source = include_str!("../diagnostics.rs");
+    let source = include_str!("../../sesame-app/src/diagnostics/mod.rs");
     let start = source.find(&format!("fn {function}(")).unwrap();
     let open = source[start..].find('{').unwrap() + start;
     let close = source[open..].find("\n}\n").unwrap() + open;

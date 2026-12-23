@@ -19,7 +19,9 @@ use crate::updater_bridge::{
 };
 
 #[path = "test_profile.rs"]
-mod test_profile;
+pub(crate) mod test_profile;
+#[path = "test_window.rs"]
+pub(crate) mod test_window;
 use test_profile::*;
 
 fn encode_base64(input: &[u8]) -> String {
@@ -123,7 +125,7 @@ fn lattice_vault_host_persists_full_lifecycle_on_disk() {
     }
     let temp = TempDataDir::new("vault-lifecycle");
     let core = HostCore::new(AppPaths::from_data_dir(temp.0.clone()));
-    let password = Zeroizing::new(format!("fictional-master-{}", random_id()));
+    let password = Zeroizing::new(fictional_password());
     let setup =
         application::unlock::create_vault_in_state(&core.state, core.as_ref(), password.clone())
             .unwrap();
@@ -140,9 +142,19 @@ fn lattice_vault_host_persists_full_lifecycle_on_disk() {
     let snap = host.unlock(password.as_str().into(), &|| true).unwrap();
     assert!(snap.records.is_empty());
 
+    let initial_stamp = core.current().unwrap().0;
+    assert!(matches!(
+        core.remove_local_vault(initial_stamp, password.as_str().into(), &|| false),
+        Err(Failure::Conflict)
+    ));
     let snap_with_folder = host
         .manage_folder(FolderOp::Create("Work".into()), &|| true)
         .unwrap();
+    assert!(matches!(
+        core.remove_local_vault(initial_stamp, password.as_str().into(), &|| true),
+        Err(Failure::Conflict)
+    ));
+    assert!(core.paths().vault_path().is_file());
     let work_id = snap_with_folder
         .folders
         .iter()
@@ -302,13 +314,14 @@ fn lattice_vault_host_persists_full_lifecycle_on_disk() {
         .unwrap();
     assert_eq!(recovered.records.len(), 1);
 
-    let next_password = Zeroizing::new(format!("rotated-master-{}", random_id()));
-    host.change_master_password(
-        recovery_kit.as_str().into(),
-        next_password.as_str().into(),
-        &|| true,
-    )
-    .unwrap();
+    let next_password = Zeroizing::new(fictional_password());
+    let replacement = host
+        .change_master_password(
+            recovery_kit.as_str().into(),
+            next_password.as_str().into(),
+            &|| true,
+        )
+        .unwrap();
     host.lock();
 
     assert!(matches!(
@@ -319,6 +332,15 @@ fn lattice_vault_host_persists_full_lifecycle_on_disk() {
         host.unlock_recovery(recovery_kit.as_str().into(), &|| true),
         Err(Failure::Denied)
     ));
+    assert!(!replacement.is_empty());
+    assert_eq!(
+        host.unlock_recovery(replacement, &|| true)
+            .unwrap()
+            .records
+            .len(),
+        1
+    );
+    host.lock();
     let reopened = host
         .unlock(next_password.as_str().into(), &|| true)
         .unwrap();
@@ -340,6 +362,15 @@ fn lattice_vault_host_persists_full_lifecycle_on_disk() {
             Err(Failure::Conflict)
         ));
     }
+    let old = application::logins::create_folder_in_state(&core.state, "Favourites").unwrap();
+    let stored = old.folders.iter().find(|f| f.name == "Favourites").unwrap();
+    let refreshed = host.refresh().unwrap();
+    assert!(
+        refreshed
+            .folders
+            .iter()
+            .any(|f| f.id == stored.id && f.name == "Folder · Favourites")
+    );
     let after_delete = host
         .bulk_mutate(
             BulkMutation::Delete {
@@ -484,12 +515,17 @@ fn alias_request_uses_saved_provider_and_stops_on_revocation() {
     let token = Zeroizing::new(random_id());
     host.change(
         stamp,
-        Change::SaveAlias(Provider::SimpleLogin, token.as_str().into()),
+        Change::SaveAlias(
+            Provider::SimpleLogin,
+            token.as_str().into(),
+            String::new(),
+            false,
+        ),
         &|| true,
     )
     .unwrap();
     assert!(
-        core.alias_with(stamp, &|| true, |_| async { panic!("stale") })
+        core.alias_with(stamp, None, &|| true, |_| async { panic!("stale") })
             .is_err()
     );
     host.lock();
@@ -498,7 +534,7 @@ fn alias_request_uses_saved_provider_and_stops_on_revocation() {
     assert_eq!(data.provider, Some(Provider::SimpleLogin));
     let stamp = data.stamp;
     let alias = core
-        .alias_with(stamp, &|| true, |request| async move {
+        .alias_with(stamp, None, &|| true, |request| async move {
             assert!(request.token.as_str() == token.as_str());
             assert_eq!(
                 request.service,
@@ -510,7 +546,7 @@ fn alias_request_uses_saved_provider_and_stops_on_revocation() {
         .unwrap();
     assert_eq!(alias, "relay@example.test");
     let active = Cell::new(true);
-    let result = core.alias_with(stamp, &|| active.get(), |_| async {
+    let result = core.alias_with(stamp, None, &|| active.get(), |_| async {
         active.set(false);
         std::future::pending().await
     });
@@ -555,4 +591,54 @@ fn alias_request_uses_saved_provider_and_stops_on_revocation() {
     assert_eq!(codes[0].value.len(), 6);
     host.lock();
     assert!(host.codes(stamp, &|| true).is_err());
+}
+
+#[test]
+fn website_icons_require_a_current_password_before_contacting_sites() {
+    #[cfg(target_os = "linux")]
+    if run_in_test_wallet() {
+        return;
+    }
+    use sesame_native_ui::backend::Change;
+    let dir = TempDataDir::new("website-icons");
+    let core = HostCore::new(AppPaths::from_data_dir(dir.0.clone()));
+    let password = Zeroizing::new(fictional_password());
+    let mut host = LatticeVaultHost::new(core.clone());
+    let kit =
+        application::unlock::create_vault_in_state(&core.state, core.as_ref(), password.clone())
+            .unwrap();
+    application::unlock::complete_recovery_setup_in_state(
+        &core.state,
+        Zeroizing::new(kit.recovery_kit),
+    )
+    .unwrap();
+    let stamp = host.services().unwrap().unwrap().stamp;
+    core.presence.revoke();
+    assert!(core.presence.require(stamp.epoch).is_err());
+    host.change(stamp, Change::StopWebsiteIcons { clear: false }, &|| true)
+        .unwrap();
+    for proof in ["", "wrong"] {
+        assert!(matches!(
+            host.change(stamp, Change::EnableWebsiteIcons(proof.into()), &|| true),
+            Err(Failure::Denied)
+        ));
+    }
+    let enable = || Change::EnableWebsiteIcons(password.as_str().into());
+    let mut stale = stamp;
+    stale.revision += 1;
+    assert!(matches!(
+        host.change(stale, enable(), &|| true),
+        Err(Failure::Conflict)
+    ));
+    assert!(matches!(
+        host.change(stamp, enable(), &|| false),
+        Err(Failure::Conflict)
+    ));
+    assert!(!core.icon_snapshot(stamp.epoch).enabled);
+    host.change(stamp, enable(), &|| true).unwrap();
+    assert!(core.icon_snapshot(stamp.epoch).enabled);
+    assert!(core.presence.require(stamp.epoch).is_err());
+    host.change(stamp, Change::StopWebsiteIcons { clear: true }, &|| true)
+        .unwrap();
+    assert!(!core.icon_snapshot(stamp.epoch).enabled);
 }

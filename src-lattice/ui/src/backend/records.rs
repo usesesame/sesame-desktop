@@ -9,15 +9,29 @@ pub struct Folder {
 }
 
 impl Folder {
-    pub fn valid_name(name: &str) -> bool {
+    fn readable_name(name: &str) -> bool {
         !name.is_empty()
             && name.trim() == name
             && !name.chars().any(char::is_control)
             && crate::vault_text(name) == name
-            && !matches!(
-                name.to_lowercase().as_str(),
-                "no folder" | "all items" | "favourites"
-            )
+    }
+
+    fn reserved(name: &str) -> bool {
+        matches!(
+            name.to_lowercase().as_str(),
+            "no folder" | "all items" | "favourites"
+        )
+    }
+
+    pub fn valid_name(name: &str) -> bool {
+        Self::readable_name(name) && !Self::reserved(name)
+    }
+
+    pub fn from_stored(id: String, mut name: String) -> Self {
+        if Self::reserved(&name) || name.to_lowercase().starts_with("folder · ") {
+            name.insert_str(0, "Folder · ");
+        }
+        Self { id, name }
     }
 }
 
@@ -110,7 +124,29 @@ pub trait RecordVault: Send + 'static {
     ) -> Result<Vec<CurrentCode>, Failure> {
         Err(Failure::Unsupported)
     }
-    fn create_alias(&mut self, _stamp: Stamp, _live: &dyn Fn() -> bool) -> Result<String, Failure> {
+    fn create_alias(
+        &mut self,
+        _stamp: Stamp,
+        _site: Option<String>,
+        _live: &dyn Fn() -> bool,
+    ) -> Result<String, Failure> {
+        Err(Failure::Unsupported)
+    }
+    fn activity(
+        &mut self,
+        _stamp: Stamp,
+        _offset: u32,
+        _refused: bool,
+        _live: &dyn Fn() -> bool,
+    ) -> Result<ActivityPage, Failure> {
+        Err(Failure::Unsupported)
+    }
+    fn import_file(
+        &mut self,
+        _stamp: Stamp,
+        _source: usize,
+        _live: &dyn Fn() -> bool,
+    ) -> Result<Arc<ImportPlan>, Failure> {
         Err(Failure::Unsupported)
     }
     fn preview(
@@ -200,7 +236,7 @@ pub trait RecordVault: Send + 'static {
         _current: Secret,
         _next: Secret,
         _live: &dyn Fn() -> bool,
-    ) -> Result<(), Failure> {
+    ) -> Result<Secret, Failure> {
         Err(Failure::Unsupported)
     }
     fn delete_local_vault(
@@ -244,8 +280,15 @@ pub(crate) struct Loaded {
 }
 
 impl Loaded {
-    fn attach(&mut self, vault: &impl RecordVault) -> Result<(), Failure> {
+    fn attach(&mut self, vault: &impl RecordVault, index: &Index) -> Result<(), Failure> {
         self.services = vault.services()?;
+        if let Some(data) = self.services.as_mut() {
+            data.desktop.row_keys = index
+                .keys
+                .iter()
+                .map(|(id, (key, _))| (id.clone(), *key))
+                .collect();
+        }
         if let Some(services) = &self.services
             && self
                 .rows
@@ -281,7 +324,29 @@ pub(crate) trait Source: Send + 'static {
     ) -> Result<Vec<CurrentCode>, Failure> {
         Err(Failure::Unsupported)
     }
-    fn create_alias(&mut self, _stamp: Stamp, _live: &dyn Fn() -> bool) -> Result<String, Failure> {
+    fn create_alias(
+        &mut self,
+        _stamp: Stamp,
+        _site: Option<String>,
+        _live: &dyn Fn() -> bool,
+    ) -> Result<String, Failure> {
+        Err(Failure::Unsupported)
+    }
+    fn activity(
+        &mut self,
+        _stamp: Stamp,
+        _offset: u32,
+        _refused: bool,
+        _live: &dyn Fn() -> bool,
+    ) -> Result<ActivityPage, Failure> {
+        Err(Failure::Unsupported)
+    }
+    fn import_file(
+        &mut self,
+        _stamp: Stamp,
+        _source: usize,
+        _live: &dyn Fn() -> bool,
+    ) -> Result<Arc<ImportPlan>, Failure> {
         Err(Failure::Unsupported)
     }
     fn preview(
@@ -389,7 +454,7 @@ pub(crate) trait Source: Send + 'static {
         _current: Secret,
         _next: Secret,
         _live: &dyn Fn() -> bool,
-    ) -> Result<(), Failure> {
+    ) -> Result<Secret, Failure> {
         Err(Failure::Unsupported)
     }
     fn delete_local_vault(
@@ -576,7 +641,9 @@ impl<V: RecordVault> Indexed<V> {
         let (next, mut loaded) = records
             .and_then(|snapshot| Index::default().snapshot(snapshot, self.notes.as_deref()))
             .inspect_err(|_| self.lock())?;
-        loaded.attach(&self.vault).inspect_err(|_| self.lock())?;
+        loaded
+            .attach(&self.vault, &next)
+            .inspect_err(|_| self.lock())?;
         self.index = next;
         Ok(loaded)
     }
@@ -594,7 +661,9 @@ impl<V: RecordVault> Indexed<V> {
         let (index, mut loaded) = Index::default()
             .snapshot(snapshot, None)
             .inspect_err(|_| vault.lock())?;
-        loaded.attach(&vault).inspect_err(|_| vault.lock())?;
+        loaded
+            .attach(&vault, &index)
+            .inspect_err(|_| vault.lock())?;
         Ok((
             Self {
                 vault,
@@ -630,7 +699,7 @@ impl<V: RecordVault> Indexed<V> {
 
     fn update(&mut self, snapshot: Snapshot) -> Result<Loaded, Failure> {
         let (next, mut loaded) = self.index.snapshot(snapshot, self.notes.as_deref())?;
-        loaded.attach(&self.vault)?;
+        loaded.attach(&self.vault, &next)?;
         self.index = next;
         Ok(loaded)
     }
@@ -644,8 +713,30 @@ impl<V: RecordVault> Source for Indexed<V> {
     ) -> Result<Vec<CurrentCode>, Failure> {
         self.vault.codes(stamp, live)
     }
-    fn create_alias(&mut self, stamp: Stamp, live: &dyn Fn() -> bool) -> Result<String, Failure> {
-        self.vault.create_alias(stamp, live)
+    fn create_alias(
+        &mut self,
+        stamp: Stamp,
+        site: Option<String>,
+        live: &dyn Fn() -> bool,
+    ) -> Result<String, Failure> {
+        self.vault.create_alias(stamp, site, live)
+    }
+    fn activity(
+        &mut self,
+        stamp: Stamp,
+        offset: u32,
+        refused: bool,
+        live: &dyn Fn() -> bool,
+    ) -> Result<ActivityPage, Failure> {
+        self.vault.activity(stamp, offset, refused, live)
+    }
+    fn import_file(
+        &mut self,
+        stamp: Stamp,
+        source: usize,
+        live: &dyn Fn() -> bool,
+    ) -> Result<Arc<ImportPlan>, Failure> {
+        self.vault.import_file(stamp, source, live)
     }
     fn preview(
         &mut self,
@@ -866,7 +957,8 @@ impl<V: RecordVault> Source for Indexed<V> {
                 tag,
             },
             BulkRequest::Delete { ref keys }
-                if keys.iter().any(|key| self.index.notes.contains_key(key)) =>
+                if !self.vault.capabilities().extended_records
+                    && keys.iter().any(|key| self.index.notes.contains_key(key)) =>
             {
                 return Err(Failure::Unsupported);
             }
@@ -947,7 +1039,7 @@ impl<V: RecordVault> Source for Indexed<V> {
         current: Secret,
         next: Secret,
         live: &dyn Fn() -> bool,
-    ) -> Result<(), Failure> {
+    ) -> Result<Secret, Failure> {
         if !live() {
             return Err(Failure::Conflict);
         }

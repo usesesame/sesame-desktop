@@ -40,10 +40,22 @@ impl SignIn for NativeSignIn {
                 .map_err(|_| Failure::Denied)?;
             let setup = unlock::create_vault_in_state(&core.state, core, owned(password))
                 .map_err(|_| Failure::Storage)?;
+            core.record_profile_created();
             Ok(setup.recovery_kit.into())
         })
     }
 
+    fn save_kit(
+        &mut self,
+        kit: Secret,
+        password: Secret,
+        live: &dyn Fn() -> bool,
+    ) -> Result<(), Failure> {
+        self.0.save_kit(None, kit, password, live)
+    }
+    fn restore_new(&mut self, secret: Secret, live: &dyn Fn() -> bool) -> Result<(), Failure> {
+        self.0.restore_new_profile(secret, live)
+    }
     fn replace_pending_kit(&mut self, live: &dyn Fn() -> bool) -> Result<Secret, Failure> {
         self.0.write_session(live, |core| {
             unlock::resume_recovery_setup_in_state(&core.state)

@@ -11,7 +11,9 @@ use std::time::Duration;
 
 pub(super) enum Request {
     Codes(Stamp, std::sync::Weak<()>),
-    Alias(Stamp),
+    Alias(Stamp, Option<String>),
+    Activity(Stamp, u32, bool, std::sync::Weak<()>),
+    ImportFile(Stamp, usize, std::sync::Weak<()>),
     Preview(Stamp, Version, std::sync::Weak<()>),
     Change(Stamp, Change),
     Save(Box<Draft<usize, Destination>>, Option<Secret>),
@@ -29,6 +31,7 @@ pub(super) enum Request {
     ManageFolder(FolderOp),
     SetFavourite(usize, bool),
     BulkMutate(BulkRequest),
+    TypeLogin(usize, Secret, std::sync::Weak<()>, std::time::Instant),
     ReleaseSecret(usize, SecretField, ReleaseKind, Option<Secret>),
     ChangeMasterPassword(Secret, Secret),
     DeleteLocalVault(Secret),
@@ -38,6 +41,8 @@ pub(super) enum Request {
 pub(super) enum ResultData {
     Codes(Vec<CurrentCode>),
     Alias(String),
+    Activity(Arc<ActivityPage>),
+    ImportPlan(Arc<ImportPlan>),
     Preview(Preview),
     Changed(Result<Arc<Loaded>, Failure>),
     Memory,
@@ -49,8 +54,10 @@ pub(super) enum ResultData {
     Refreshed(Arc<Loaded>),
     Matches(Vec<usize>),
     Released(ReleaseReply),
-    PasswordChanged,
+    PasswordChanged(Secret),
     VaultDeleted,
+    KitSaved,
+    BackupRestored,
 }
 
 pub(super) type Outcome = Result<ResultData, Failure>;
@@ -141,6 +148,12 @@ impl Worker {
                     Request::Setup(request) => match access.as_mut() {
                         None => Err(Failure::Unsupported),
                         Some(host) => match request {
+                            SetupRequest::SaveKit(kit, proof) => host
+                                .save_kit(kit, proof, &live)
+                                .map(|_| ResultData::KitSaved),
+                            SetupRequest::RestoreNew(secret) => host
+                                .restore_new(secret, &live)
+                                .map(|_| ResultData::BackupRestored),
                             SetupRequest::Create(password) => {
                                 host.create(password, &live).map(ResultData::Kit)
                             }
@@ -179,12 +192,26 @@ impl Worker {
                         Err(Failure::Conflict)
                     }
                     Request::Codes(stamp, _) => vault.codes(stamp, &live).map(ResultData::Codes),
-                    Request::Alias(stamp) => {
-                        vault.create_alias(stamp, &live).map(ResultData::Alias)
-                    }
+                    Request::Alias(stamp, site) => vault
+                        .create_alias(stamp, site, &live)
+                        .map(ResultData::Alias),
+                    Request::Activity(stamp, offset, refused, page) => vault
+                        .activity(stamp, offset, refused, &|| {
+                            live() && page.strong_count() > 0
+                        })
+                        .map(|p| ResultData::Activity(Arc::new(p))),
+                    Request::ImportFile(stamp, source, page) => vault
+                        .import_file(stamp, source, &|| live() && page.strong_count() > 0)
+                        .map(ResultData::ImportPlan),
                     Request::Preview(stamp, version, _) => vault
                         .preview(stamp, version, &live)
                         .map(ResultData::Preview),
+                    Request::Change(stamp, change @ Change::DeleteLocalVault(_)) => vault
+                        .change(stamp, change, &live)
+                        .map(|()| ResultData::VaultDeleted),
+                    Request::Change(stamp, change @ Change::RestoreBackup { .. }) => vault
+                        .change(stamp, change, &live)
+                        .map(|()| ResultData::BackupRestored),
                     Request::Change(stamp, change) => vault
                         .change(stamp, change, &live)
                         .map(|()| ResultData::Changed(vault.refresh().map(Arc::new))),
@@ -230,6 +257,33 @@ impl Worker {
                         .bulk_mutate(op, &live)
                         .map(Arc::new)
                         .map(ResultData::Refreshed),
+                    Request::TypeLogin(key, proof, permit, deadline) => {
+                        let current = || {
+                            live()
+                                && permit.strong_count() > 0
+                                && std::time::Instant::now() < deadline
+                        };
+                        if !current()
+                            || deadline.saturating_duration_since(std::time::Instant::now())
+                                < Duration::from_millis(2500)
+                        {
+                            Err(Failure::Conflict)
+                        } else {
+                            let field = SecretField::Password;
+                            let kind = ReleaseKind::AutoType;
+                            vault
+                                .release_secret(key, field, kind, Some(proof), &current)
+                                .map(|secret| {
+                                    ResultData::Released(ReleaseReply {
+                                        key,
+                                        field,
+                                        kind,
+                                        secret,
+                                    })
+                                })
+                        }
+                    }
+                    Request::ReleaseSecret(_, _, ReleaseKind::AutoType, _) => Err(Failure::Denied),
                     Request::ReleaseSecret(key, field, kind, proof) => vault
                         .release_secret(key, field, kind, proof, &live)
                         .map(|secret| {
@@ -242,7 +296,7 @@ impl Worker {
                         }),
                     Request::ChangeMasterPassword(current, next) => vault
                         .change_master_password(current, next, &live)
-                        .map(|()| ResultData::PasswordChanged),
+                        .map(ResultData::PasswordChanged),
                     Request::DeleteLocalVault(proof) => vault
                         .delete_local_vault(proof, &live)
                         .map(|()| ResultData::VaultDeleted),
@@ -294,6 +348,7 @@ impl Worker {
                 | Request::Unlock(_)
                 | Request::UnlockPin(_)
                 | Request::UnlockRecovery(_)
+                | Request::TypeLogin(..)
                 | Request::UnlockWindowsHello
         );
         let permit = match &self.gate {

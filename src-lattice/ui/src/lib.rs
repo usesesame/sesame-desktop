@@ -14,6 +14,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 mod account_menu;
+pub mod approval;
 mod assets;
 pub mod backend;
 mod bulk;
@@ -32,6 +33,8 @@ mod navigation;
 mod opening;
 mod pages;
 mod program;
+mod quick;
+pub use quick::QuickAction;
 mod sample;
 mod security;
 pub mod selection;
@@ -44,6 +47,7 @@ mod vault;
 pub use vault::VaultMenu;
 mod views;
 mod widgets;
+pub use widgets::site_graphic;
 mod window;
 mod worker;
 pub mod workflows;
@@ -71,6 +75,8 @@ pub use workflows::{SettingsTab, WorkflowMsg};
 
 #[derive(Clone, Default)]
 struct Login {
+    icon: Option<Arc<Graphic>>,
+    icon_generation: u64,
     kind: backend::RecordKind,
     payload: backend::ItemPayload,
     options: Option<Box<backend::LoginOptions>>,
@@ -98,6 +104,7 @@ const PASSWORD_ID: &str = "master-password";
 
 #[derive(Clone, Debug)]
 pub enum Msg {
+    Live(approval::Event),
     TitleBar(TitleBarState),
     Window(WindowCommand),
     BeginEdit(Option<usize>),
@@ -141,6 +148,9 @@ pub enum Msg {
     Theme(bool),
     FollowSystem,
     ShellQuickAccess,
+    OpenQuick,
+    TypeAfter(u64),
+    Quick(u64, QuickAction),
     Service(u64, ServiceAction),
     Workflow(WorkflowMsg),
 }
@@ -156,6 +166,7 @@ fn plain(event: &KeyEvent) -> bool {
 }
 
 pub struct Desktop {
+    approval: approval::Panel,
     copy: details::CopyFeedback,
     title_bar: TitleBarState,
     window_command: Option<WindowCommand>,
@@ -169,6 +180,8 @@ pub struct Desktop {
     shift_click: bool,
     account_menu: Option<AccountMenu>,
     menu_serial: u64,
+    quick: Option<quick::PickerState>,
+    quick_host: Option<std::sync::Weak<dyn approval::Bridge>>,
     page: Option<Page>,
     folders: [&'static str; 2],
     pointer_action: bool,
@@ -189,6 +202,9 @@ pub struct Desktop {
 
 impl Desktop {
     pub fn with_shell_host(mut self, host: impl shell_bridge::ShellHost) -> Self {
+        let prefs = &mut self.integrations.shell;
+        prefs.tray_enabled = false;
+        (prefs.autostart_enabled, prefs.start_minimized) = host.startup();
         self.shell_host = Some(Box::new(host));
         self
     }
@@ -209,6 +225,8 @@ impl Desktop {
             shift_click: false,
             account_menu: None,
             menu_serial: 0,
+            quick: None,
+            quick_host: None,
             page: None,
             folders,
             pointer_action: false,
@@ -219,6 +237,7 @@ impl Desktop {
             findings_count,
             workflows: Default::default(),
             integrations: Default::default(),
+            approval: Default::default(),
             shell_host: None,
             system_dark: dark,
             follow_system: false,

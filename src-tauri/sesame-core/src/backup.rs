@@ -618,7 +618,22 @@ pub fn apply_restored_vault_file(
     destination: &Path,
     prepared: &PreparedRestore,
 ) -> VaultResult<RestoreInstall> {
-    apply_restored_vault_file_with_storage(destination, prepared, &mut FileRestoreStorage)
+    apply_restored_vault_file_with_storage(
+        destination,
+        prepared,
+        &mut FileRestoreStorage { new_only: false },
+    )
+}
+
+pub fn install_restored_vault_if_absent(
+    destination: &Path,
+    prepared: &PreparedRestore,
+) -> VaultResult<RestoreInstall> {
+    apply_restored_vault_file_with_storage(
+        destination,
+        prepared,
+        &mut FileRestoreStorage { new_only: true },
+    )
 }
 
 fn apply_restored_vault_file_with_storage<S: RestoreStorage>(
@@ -838,7 +853,9 @@ trait RestoreStorage {
     fn remove(&mut self, path: &Path);
 }
 
-struct FileRestoreStorage;
+struct FileRestoreStorage {
+    new_only: bool,
+}
 
 impl RestoreStorage for FileRestoreStorage {
     fn exists(&self, path: &Path) -> bool {
@@ -850,6 +867,9 @@ impl RestoreStorage for FileRestoreStorage {
     }
 
     fn copy_safety(&mut self, source: &Path, destination: &Path) -> VaultResult<()> {
+        if self.new_only {
+            return Err("The profile already contains a vault.".into());
+        }
         copy_private_file(source, destination)
             .map_err(|_| "Sesame could not create the safety backup. The active vault was not changed. Check available disk space and try again.".to_string())
     }
@@ -879,6 +899,14 @@ impl RestoreStorage for FileRestoreStorage {
     }
 
     fn replace(&mut self, source: &Path, destination: &Path) -> VaultResult<()> {
+        if self.new_only {
+            fs::hard_link(source, destination).map_err(|_| {
+                "Sesame could not install a new vault without replacing an existing file."
+                    .to_string()
+            })?;
+            self.remove(source);
+            return Ok(());
+        }
         replace_file(source, destination).map_err(|_| {
             "Sesame could not replace the active vault. The active vault was not changed. Check local storage and try again."
                 .to_string()
@@ -1036,6 +1064,26 @@ mod restore_fault_tests {
     }
 
     #[test]
+    fn restoring_into_an_empty_profile_does_not_replace_a_racing_vault() {
+        let directory = TestDirectory::new();
+        let source = directory.0.join("source.sesame");
+        let destination = directory.0.join("active.sesame");
+        fs::write(&source, SOURCE).expect("source");
+        let prepared =
+            prepare_backup_for_restore(&source, &destination, PASSWORD).expect("prepare");
+        fs::write(&destination, ACTIVE).expect("second writer");
+        assert!(install_restored_vault_if_absent(&destination, &prepared).is_err());
+        assert_eq!(fs::read(&destination).expect("existing vault"), ACTIVE);
+        fs::remove_file(&destination).expect("empty test profile");
+        let installed =
+            install_restored_vault_if_absent(&destination, &prepared).expect("new vault");
+        assert!(installed.safety_backup_name.is_none());
+        assert!(verify_backup_file(&destination, PASSWORD).is_ok());
+        assert!(install_restored_vault_if_absent(&destination, &prepared).is_err());
+        assert_eq!(fs::read(&source).expect("unchanged backup"), SOURCE);
+    }
+
+    #[test]
     fn every_failed_write_phase_preserves_the_source_and_active_vault() {
         let directory = TestDirectory::new();
         let source = directory.0.join("source.sesame");
@@ -1055,7 +1103,7 @@ mod restore_fault_tests {
             Fault::Replacement,
         ] {
             let mut storage = FaultStorage {
-                filesystem: FileRestoreStorage,
+                filesystem: FileRestoreStorage { new_only: false },
                 fault,
             };
             assert!(

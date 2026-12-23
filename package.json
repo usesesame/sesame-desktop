@@ -7,6 +7,9 @@
   "scripts": {
     "desktop:dev": "vite",
     "desktop:lattice": "cargo run --release --locked --manifest-path src-lattice/Cargo.toml --",
+    "desktop:lattice:trial": "cargo build --release --locked --manifest-path src-lattice/Cargo.toml --bins && npm run desktop:lattice -- --trial --integrations",
+    "desktop:lattice:package": "node tools/package-native-desktop.mjs",
+    "desktop:lattice:installer": "node tools/package-native-desktop.mjs --installer",
     "desktop:lattice:test": "cargo test --locked --manifest-path src-lattice/Cargo.toml",
     "desktop:build": "vite build",
     "desktop:build:wdio": "vite build --mode wdio",

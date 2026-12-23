@@ -525,7 +525,15 @@ fn standalone_packaging_kit_preserves_security_and_upgrade_contracts() {
                 "expected .AppImage in {outputs:?}"
             );
         }
-        if tool_exists("makensis") {
+        if tool_exists("makensis")
+            && std::process::Command::new("makensis")
+                .args(["-V4", "-"])
+                .output()
+                .expect("query NSIS plugins")
+                .stdout
+                .windows(b"ShellExecAsUser::ShellExecAsUser".len())
+                .any(|plugin| plugin == b"ShellExecAsUser::ShellExecAsUser")
+        {
             let win_bin = scratch.join("win-bin");
             std::fs::create_dir_all(&win_bin).unwrap();
             std::fs::write(win_bin.join("sesame.exe"), b"MZ-fictional-sesame").unwrap();
@@ -555,5 +563,18 @@ fn standalone_packaging_kit_preserves_security_and_upgrade_contracts() {
             assert!(setup_bytes.len() > 32_768);
         }
         let _ = std::fs::remove_dir_all(&scratch);
+    }
+}
+
+#[test]
+fn manifest_unicode_escapes_preserve_pairs_and_reject_unpaired_surrogates() {
+    assert_eq!(
+        JsonScanner::new(r#""Launch \uD83D\uDE80""#)
+            .parse_string()
+            .as_deref(),
+        Some("Launch 🚀")
+    );
+    for raw in [r#""\uD83D""#, r#""\uDE80""#, r#""\uD83D\u0041""#] {
+        assert!(JsonScanner::new(raw).parse_string().is_none());
     }
 }

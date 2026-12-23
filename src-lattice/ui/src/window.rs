@@ -69,6 +69,7 @@ impl Application {
         Window {
             runtime: self.into_runtime(stylist, text),
             reduce_motion,
+            broker: None,
             frame_log: false,
             follow_system: false,
         }
@@ -79,7 +80,26 @@ pub struct Window {
     pub runtime: Runtime<Desktop, SystemText>,
     pub follow_system: bool,
     pub frame_log: bool,
+    pub broker: Option<std::sync::Arc<dyn crate::approval::Bridge>>,
     reduce_motion: bool,
+}
+
+impl Window {
+    pub fn bind_broker(&mut self, broker: std::sync::Arc<dyn crate::approval::Bridge>) {
+        self.runtime.program.quick_host = Some(std::sync::Arc::downgrade(&broker));
+        self.broker = Some(broker);
+        self.bind_senders();
+    }
+    fn bind_senders(&mut self) {
+        let sender = self.runtime.sender();
+        if let Some(host) = self.runtime.program.shell_host.as_mut() {
+            host.bind(sender.clone());
+        }
+        if let Some(broker) = &self.broker {
+            broker.bind(sender);
+            broker.bind_reset(self.runtime.reset_sender());
+        }
+    }
 }
 
 impl App for Window {
@@ -118,12 +138,24 @@ impl App for Window {
     }
 
     fn event(&mut self, event: &Event) -> Reply {
+        if let Some(broker) = &self.broker
+            && let Event::Focus(active) = event
+        {
+            broker.focus(*active);
+            let _ = self
+                .runtime
+                .sender()
+                .send(crate::Msg::Live(crate::approval::Event::Focus(*active)));
+        }
         if let Event::Shell(shell_event) = event {
             let now = std::time::Instant::now();
             match shell_event {
                 platform::shell::ShellEvent::TrayLock => {
                     let _ = self.runtime.sender().send(crate::Msg::Lock);
                     let mut reply = self.runtime.pump(now);
+                    if reply.session_reset {
+                        self.bind_senders();
+                    }
                     reply.redraw = true;
                     return reply;
                 }
@@ -137,7 +169,7 @@ impl App for Window {
                 platform::shell::ShellEvent::QuickAccess => {
                     let mut reply = crate::dispatch(&mut self.runtime, event);
                     if !reply.session_reset && self.runtime.program.page.is_some() {
-                        let _ = self.runtime.sender().send(crate::Msg::ShellQuickAccess);
+                        let _ = self.runtime.sender().send(crate::Msg::OpenQuick);
                         let follow = self.runtime.pump(now);
                         reply.redraw |= follow.redraw;
                         reply.close |= follow.close;
@@ -148,6 +180,9 @@ impl App for Window {
                 }
                 platform::shell::ShellEvent::Activate => {
                     let mut reply = self.runtime.pump(now);
+                    if reply.session_reset {
+                        self.bind_senders();
+                    }
                     reply.redraw = true;
                     return reply;
                 }
@@ -165,6 +200,9 @@ impl App for Window {
             );
         }
         let reply = crate::dispatch(&mut self.runtime, event);
+        if reply.session_reset {
+            self.bind_senders();
+        }
         self.follow_system = self.runtime.program.follow_system;
         reply
     }
@@ -178,13 +216,45 @@ impl App for Window {
     }
 
     fn clipboard_written(&mut self, success: bool) {
+        if self.runtime.program.approval.clipboard_result(success) {
+            return;
+        }
         if let Some(result) = self.runtime.program.copy.result(success) {
             let _ = self.runtime.sender().send(result);
         }
     }
 
     fn clipboard(&mut self) -> Vec<ClipboardRequest> {
-        self.runtime.clipboard()
+        let mut requests = self.runtime.clipboard();
+        let panel = &mut self.runtime.program.approval;
+        if let Some(job) = panel.clipboard.as_ref() {
+            let [
+                ClipboardRequest::Copy {
+                    text,
+                    sensitive: true,
+                    clear_after: Some(time),
+                },
+            ] = requests.as_mut_slice()
+            else {
+                panel.clipboard_result(false);
+                return vec![];
+            };
+            if !job.active.load(std::sync::atomic::Ordering::Acquire)
+                || *time != job.lifetime
+                || text.expose() != job.value.expose()
+            {
+                panel.clipboard_result(false);
+                return vec![];
+            }
+            if let Some(expires) = job.expires {
+                *time = (*time).min(expires.saturating_duration_since(std::time::Instant::now()));
+                if *time < std::time::Duration::from_millis(250) {
+                    panel.clipboard_result(false);
+                    return vec![];
+                }
+            }
+        }
+        requests
     }
 
     fn accessibility(&mut self, title: &str, full: bool) -> latticeui::accesskit::TreeUpdate {
@@ -217,6 +287,9 @@ impl App for Window {
 
     fn tick(&mut self, now: std::time::Instant) -> Reply {
         let mut reply = self.runtime.tick(now);
+        if reply.session_reset {
+            self.bind_senders();
+        }
         if self.runtime.view().stylist.env.dark != self.runtime.program.dark {
             crate::apply_theme(&mut self.runtime);
             reply.redraw = true;

@@ -30,11 +30,20 @@ use zeroize::Zeroizing;
 use crate::paths::AppPaths;
 
 pub struct HostCore {
+    pub(crate) bridge: crate::live::DesktopBridge,
+    pub(crate) pairings: application::browser_pairing::Pairings,
+    pub(crate) cli: application::cli_broker::CliApprovalState,
+    pub(crate) rollback: Mutex<Option<crate::rollback::RollbackNotice>>,
+    pub(crate) devices: Mutex<Option<crate::syncing::Membership>>,
+    pub(crate) sync_copies: Mutex<Option<(Stamp, Vec<sesame_native_ui::backend::SyncCopy>)>>,
+    pub(crate) coordinator: sesame_app::sync::coordinator::Coordinator,
     paths: AppPaths,
     pub state: VaultState,
     writers: Mutex<()>,
+    pub(crate) timeouts: Mutex<(u32, u32)>,
     pub presence: ReleasePresence,
     pub terminal: TerminalAllowances,
+    pub(crate) icons: crate::website_icons::Icons,
     pub scan: BreachScanState,
     pub approvals: BrowserFillState,
     reset: Mutex<Option<ResetSender<sesame_native_ui::Msg>>>,
@@ -44,14 +53,26 @@ impl HostCore {
     pub fn new(paths: AppPaths) -> Arc<Self> {
         let presence = ReleasePresence::default();
         presence.set_strict_secret_presence(true);
+        let slot = application::approval_slot::ApprovalSlot::default();
+        let state = VaultState::default();
+        crate::activity::load_retention(&state, paths.data_dir());
         Arc::new(Self {
+            bridge: Default::default(),
+            pairings: Default::default(),
+            cli: application::cli_broker::CliApprovalState::sharing(slot.clone()),
+            rollback: Default::default(),
+            devices: Default::default(),
+            sync_copies: Default::default(),
+            coordinator: sesame_app::sync::coordinator::Coordinator::new(),
+            timeouts: Mutex::new(crate::preferences::load(paths.data_dir())),
             paths,
-            state: VaultState::default(),
+            state,
             writers: Mutex::new(()),
             presence,
             terminal: TerminalAllowances::default(),
+            icons: Default::default(),
             scan: BreachScanState::default(),
-            approvals: BrowserFillState::default(),
+            approvals: BrowserFillState::sharing(slot),
             reset: Mutex::new(None),
         })
     }
@@ -88,6 +109,7 @@ impl HostCore {
         self.revoke_presence();
         self.cancel_pending_approvals();
         self.forget_terminal_allowances();
+        self.icons.stop();
         self.cancel_breach_scan();
     }
 }
@@ -97,19 +119,44 @@ impl DesktopEffects for HostCore {
         Ok(self.paths.vault_path())
     }
 
-    fn report_key_page_fallback(&self, _: &UnlockedVault) {}
+    fn report_key_page_fallback(&self, vault: &UnlockedVault) {
+        if vault.key_uses_page_fallback() {
+            self.record_event("vault_open", "key_page_fallback")
+        }
+    }
 
-    fn observe_unlock(&self, _: &VaultSnapshot) {}
+    fn observe_unlock(&self, snapshot: &VaultSnapshot) {
+        if let Ok(mut notice) = self.rollback.lock() {
+            *notice = snapshot.vault_id.as_deref().and_then(|id| {
+                crate::rollback::observe(self.paths.data_dir(), id, snapshot.revision)
+            });
+        }
+    }
 
     fn claim_idle_sync_store(&self) -> Option<(SyncStore, ManualRun)> {
-        None
+        Some((self.sync_store()?, self.coordinator.begin_manual()?))
     }
 
     fn sync_store(&self) -> Option<SyncStore> {
         Some(SyncStore::new(self.paths.data_dir().to_path_buf()))
     }
 
-    fn observe_lock(&self, _: &VaultState) {
+    fn observe_lock(&self, state: &VaultState) {
+        self.icons.stop();
+        if let Ok(mut copies) = self.sync_copies.lock() {
+            *copies = None;
+        }
+        if let Ok(mut cache) = self.devices.lock() {
+            *cache = None;
+        }
+        if let Some(snapshot) = state
+            .session
+            .lock()
+            .ok()
+            .and_then(|s| s.as_ref().map(|v| v.snapshot()))
+        {
+            self.observe_unlock(&snapshot);
+        }
         self.cancel_pending_approvals();
     }
 
@@ -117,8 +164,8 @@ impl DesktopEffects for HostCore {
         Ok(())
     }
 
-    fn copy_secret(&self, _: Zeroizing<String>, _: Option<u64>) -> VaultResult<u64> {
-        Err("Clipboard copies flow through the Lattice window host.".into())
+    fn copy_secret(&self, value: Zeroizing<String>, clear_after: Option<u64>) -> VaultResult<u64> {
+        self.bridge.copy(&value, clear_after.unwrap_or_default())
     }
 
     fn revoke_presence(&self) {
@@ -188,13 +235,22 @@ impl DesktopEffects for HostCore {
         }
     }
 
-    fn reset_rollback_after_restore(&self, _: Option<&str>, _: u64) {}
-
-    fn cancel_pending_approvals(&self) {
-        self.approvals.cancel_pending();
+    fn reset_rollback_after_restore(&self, id: Option<&str>, revision: u64) {
+        if let Some(id) = id {
+            let _ = self.reset_rollback_record(id, revision);
+        }
     }
 
-    fn report_backup_io_error(&self) {}
+    fn cancel_pending_approvals(&self) {
+        let _ = application::sync_pairing::cancel_pairing();
+        self.approvals.cancel_pending();
+        self.cli.cancel_pending();
+        self.bridge.revoke();
+    }
+
+    fn report_backup_io_error(&self) {
+        self.record_event("backup", "io_error")
+    }
 
     fn read_pin_throttle_state(&self) -> VaultResult<Option<PersistedPinThrottle>> {
         storage::read_pin_throttle_state_at(&self.paths.pin_throttle_path())
@@ -218,24 +274,51 @@ impl DesktopEffects for HostCore {
         }
     }
 
-    fn reset_rollback_record(&self, _: &str, _: u64) -> VaultResult<()> {
+    fn reset_rollback_record(&self, id: &str, revision: u64) -> VaultResult<()> {
+        crate::rollback::reset(self.paths.data_dir(), id, revision)?;
+        if let Ok(mut notice) = self.rollback.lock() {
+            *notice = None;
+        }
         Ok(())
     }
 
-    fn record_browser_host_registration(&self, _: &'static str) {}
+    fn record_browser_host_registration(&self, code: &'static str) {
+        if sesame_app::diagnostics::allowed_browser_host_code(code) {
+            self.record_event("browser_host", code)
+        }
+    }
 
-    fn confirm_natively(&self, _: &NativePrompt, _: &dyn Fn() -> bool) -> bool {
-        false
+    fn confirm_natively(&self, prompt: &NativePrompt, wanted: &dyn Fn() -> bool) -> bool {
+        self.bridge
+            .ask(
+                &prompt.title,
+                prompt.message.clone(),
+                vec![prompt.action.clone()],
+                false,
+                wanted,
+            )
+            .is_some()
+            && wanted()
     }
 
     fn emit_browser_approval_cancelled(&self, _: ApprovalKind, _: &str, _: &'static str) {}
 
-    fn emit_breach_scan_progress(&self, _: usize, _: usize) {}
+    fn emit_breach_scan_progress(&self, checked: usize, total: usize) {
+        self.bridge
+            .send(sesame_native_ui::approval::Event::ScanProgress(
+                self.state.session_epoch(),
+                checked,
+                total,
+            ));
+    }
 
     fn emit_breach_scan_finished(&self) {}
 }
 
 pub struct LatticeVaultHost {
+    import: Option<crate::imports::Pending>,
+    verified: Option<crate::backups::Verified>,
+    picked: Option<crate::backups::Selection>,
     previewed: Option<(Stamp, Version)>,
     core: Arc<HostCore>,
 }
@@ -245,6 +328,9 @@ impl LatticeVaultHost {
         Self {
             core,
             previewed: None,
+            import: None,
+            verified: None,
+            picked: None,
         }
     }
 
@@ -277,7 +363,12 @@ impl LatticeVaultHost {
         result
     }
 
-    fn record(state: &VaultState, id: &str, revision: u64) -> Result<Record, Failure> {
+    fn record(
+        state: &VaultState,
+        entry: &sesame_core::VaultEntrySummary,
+        revision: u64,
+    ) -> Result<Record, Failure> {
+        let id = &entry.id;
         let card = login_card_in_state(state, id).map_err(|_| Failure::Conflict)?;
         Ok(Record {
             id: card.id,
@@ -287,6 +378,9 @@ impl LatticeVaultHost {
                 has_password: card.has_password,
                 fields: Fields {
                     options: Some(Box::new(LoginOptions {
+                        record_id: entry.id.clone(),
+                        issue_kinds: entry.issue_kinds.clone(),
+                        password_score: entry.password_score,
                         custom: card
                             .custom_fields
                             .into_iter()
@@ -350,15 +444,12 @@ impl LatticeVaultHost {
             folders: snapshot
                 .folders
                 .iter()
-                .map(|folder| Folder {
-                    id: folder.id.clone(),
-                    name: folder.name.clone(),
-                })
+                .map(|folder| Folder::from_stored(folder.id.clone(), folder.name.clone()))
                 .collect(),
             records: snapshot
                 .entries
                 .iter()
-                .map(|entry| Self::record(state, &entry.id, snapshot.revision))
+                .map(|entry| Self::record(state, entry, snapshot.revision))
                 .collect::<Result<_, _>>()?,
         })
     }
@@ -599,7 +690,13 @@ impl LatticeVaultHost {
                 "Enter a valid http or https website address." => Failure::InvalidSite,
                 _ => Failure::Storage,
             })?;
-        Self::record(state, &saved.id, saved.snapshot.revision)
+        let entry = saved
+            .snapshot
+            .entries
+            .iter()
+            .find(|row| row.id == saved.id)
+            .ok_or(Failure::Conflict)?;
+        Self::record(state, entry, saved.snapshot.revision)
     }
 }
 
@@ -611,16 +708,56 @@ impl RecordVault for LatticeVaultHost {
     ) -> Result<Vec<sesame_native_ui::backend::CurrentCode>, Failure> {
         self.core.write_session(live, |core| core.codes(stamp))
     }
-    fn create_alias(&mut self, stamp: Stamp, live: &dyn Fn() -> bool) -> Result<String, Failure> {
+    fn create_alias(
+        &mut self,
+        stamp: Stamp,
+        site: Option<String>,
+        live: &dyn Fn() -> bool,
+    ) -> Result<String, Failure> {
         self.core.write_session(live, |core| {
-            core.alias_with(stamp, live, |request| async move {
+            core.alias_with(stamp, site, live, |request| async move {
                 sesame_app::network::email_alias::create_alias(&request).await
             })
         })
     }
     fn services(&self) -> Result<Option<Services>, Failure> {
+        self.core.write_session(&|| true, |core| {
+            let mut data = core.services()?;
+            if let Some(file) = self
+                .picked
+                .as_ref()
+                .and_then(|s| s.current(data.stamp))
+                .or_else(|| self.verified.as_ref().and_then(|v| v.external(data.stamp)))
+            {
+                data.backups.get_or_insert_with(Vec::new).insert(0, file);
+            }
+            if let Some(saved) = &self.verified
+                && saved.current(&data)
+            {
+                data.verified = Some(saved.info.clone());
+            }
+            Ok(Some(data))
+        })
+    }
+    fn activity(
+        &mut self,
+        stamp: Stamp,
+        offset: u32,
+        refused: bool,
+        live: &dyn Fn() -> bool,
+    ) -> Result<sesame_native_ui::backend::ActivityPage, Failure> {
         self.core
-            .write_session(&|| true, |core| core.services().map(Some))
+            .write_session(live, |core| core.activity_page(stamp, offset, refused))
+    }
+    fn import_file(
+        &mut self,
+        stamp: Stamp,
+        source: usize,
+        live: &dyn Fn() -> bool,
+    ) -> Result<Arc<sesame_native_ui::backend::ImportPlan>, Failure> {
+        let (pending, plan) = crate::imports::choose(&self.core, stamp, source, live)?;
+        self.import = Some(pending);
+        Ok(plan)
     }
     fn preview(
         &mut self,
@@ -642,6 +779,86 @@ impl RecordVault for LatticeVaultHost {
         live: &dyn Fn() -> bool,
     ) -> Result<(), Failure> {
         let preview = self.previewed.take();
+        let verified = self.verified.take();
+        let picked = self.picked.take();
+        let pending = self.import.take();
+        match change {
+            Change::DeleteLocalVault(password) => {
+                return self
+                    .core
+                    .write_session(live, |core| core.remove_local_vault(stamp, password, live));
+            }
+            Change::EnableWebsiteIcons(proof) => {
+                return self
+                    .core
+                    .write_session(live, |_| self.core.enable_icons(stamp, proof, live));
+            }
+            Change::StopWebsiteIcons { clear } => {
+                return self.core.write_session(live, |core| {
+                    if core.current()?.0 != stamp || !live() {
+                        return Err(Failure::Conflict);
+                    }
+                    if clear {
+                        return core.remove_icon_cache();
+                    }
+                    core.icons.stop();
+                    Ok(())
+                });
+            }
+            Change::BreachCheck(proof) => {
+                return self
+                    .core
+                    .write_session(live, |_| self.core.breach_check(stamp, proof, live));
+            }
+            Change::Export(format, proof) => return self.core.export(stamp, format, proof, live),
+            Change::Import {
+                plan,
+                proof,
+                include_duplicates,
+            } => {
+                let pending = pending.ok_or(Failure::Conflict)?;
+                return self.core.write_session(live, |core| {
+                    core.confirm_change(stamp, proof, live, || {
+                        pending.commit(core, stamp, &plan, include_duplicates)
+                    })
+                });
+            }
+            Change::SaveKit(kit, proof) => {
+                return self.core.save_kit(Some(stamp), kit, proof, live);
+            }
+            Change::Diagnostics { clear } => return self.core.diagnostics(stamp, clear, live),
+            Change::PickBackup => {
+                self.picked = Some(crate::backups::Selection::pick(&self.core, stamp, live)?);
+                return Ok(());
+            }
+            Change::VerifyBackup(file, secret) => {
+                let result = self.core.write_session(live, |core| {
+                    core.verify_selected(stamp, file, picked.as_ref(), secret, live)
+                });
+                if matches!(&result, Err(Failure::Denied)) {
+                    self.picked = picked;
+                }
+                self.verified = Some(result?);
+                return Ok(());
+            }
+            Change::RestoreBackup {
+                file,
+                proof,
+                secret,
+                allow_older,
+            } => {
+                let saved = verified.ok_or(Failure::Conflict)?;
+                return self.core.write_session(live, |core| {
+                    core.confirm_change(stamp, proof, live, || {
+                        saved.restore(core, stamp, file, secret, allow_older, live)
+                    })
+                });
+            }
+            _ => {}
+        }
+        if let Change::Document { id, action, proof } = change {
+            return self.core.document_file(stamp, &id, action, proof, live);
+        }
         if let Change::Restore(version) = &change
             && preview.as_ref() != Some(&(stamp, version.clone()))
         {
@@ -668,6 +885,9 @@ impl RecordVault for LatticeVaultHost {
     }
 
     fn lock(&mut self) {
+        self.import = None;
+        self.verified = None;
+        self.picked = None;
         self.previewed = None;
         if !matches!(
             application::lifecycle::lock_if_unlocked(&self.core.state, self.core.as_ref()),
@@ -688,6 +908,23 @@ impl RecordVault for LatticeVaultHost {
                 password,
             )
             .map_err(|_| Failure::Denied)
+        })
+    }
+
+    fn supports_windows_hello(&self) -> bool {
+        self.core.hello_enabled().unwrap_or(false)
+    }
+
+    fn unlock_windows_hello(&mut self, live: &dyn Fn() -> bool) -> Result<Snapshot, Failure> {
+        if !cfg!(windows) {
+            return Err(Failure::Unsupported);
+        }
+        self.authenticate(live, |core| {
+            if core.hello_enabled() != Some(true) {
+                return Err(Failure::Denied);
+            }
+            application::unlock::unlock_with_windows_hello_in_state(&core.state, core)
+                .map_err(|_| Failure::Denied)
         })
     }
 
@@ -772,14 +1009,14 @@ impl RecordVault for LatticeVaultHost {
                 return Err(Failure::Conflict);
             }
         }
-        let snapshot = match op {
-            FolderOp::Create(name) => application::logins::create_folder_in_state(state, &name),
-            FolderOp::Rename { id, name } => {
-                application::logins::rename_folder_in_state(state, &id, &name)
-            }
-            FolderOp::Delete(id) => application::logins::delete_folder_in_state(state, &id),
-        }
-        .map_err(|_| Failure::Storage)?;
+        use application::logins::FolderChange;
+        let change = match &op {
+            FolderOp::Create(name) => FolderChange::Create(name),
+            FolderOp::Rename { id, name } => FolderChange::Rename(id, name),
+            FolderOp::Delete(id) => FolderChange::Delete(id),
+        };
+        let snapshot = application::logins::change_folder_in_state(state, change, live)
+            .map_err(|_| Failure::Storage)?;
         if !live() {
             return Err(Failure::Conflict);
         }
@@ -792,18 +1029,13 @@ impl RecordVault for LatticeVaultHost {
         favourite: bool,
         live: &dyn Fn() -> bool,
     ) -> Result<Snapshot, Failure> {
-        let _writer = self.core.writers.lock().map_err(|_| Failure::Storage)?;
-        Self::require_complete(&self.core.state)?;
-        if !live() {
-            return Err(Failure::Conflict);
-        }
-        let snapshot =
-            application::logins::set_item_favourite_in_state(&self.core.state, id, favourite)
-                .map_err(|_| Failure::Storage)?;
-        if !live() {
-            return Err(Failure::Conflict);
-        }
-        Self::snapshot(&self.core.state, snapshot)
+        self.bulk_mutate(
+            BulkMutation::SetFavourite {
+                ids: vec![id.to_owned()],
+                favourite,
+            },
+            live,
+        )
     }
 
     fn bulk_mutate(
@@ -817,43 +1049,19 @@ impl RecordVault for LatticeVaultHost {
             return Err(Failure::Conflict);
         }
         let state = &self.core.state;
-        let snapshot = match op {
+        use application::logins::BulkItemChange;
+        let (ids, change) = match op {
             BulkMutation::SetFavourite { ids, favourite } => {
-                let mut latest = None;
-                for id in ids {
-                    if !live() {
-                        return Err(Failure::Conflict);
-                    }
-                    latest = Some(
-                        application::logins::set_item_favourite_in_state(state, &id, favourite)
-                            .map_err(|_| Failure::Storage)?,
-                    );
-                }
-                latest.ok_or(Failure::Conflict)?
+                (ids, BulkItemChange::Favourite(favourite))
             }
-            BulkMutation::MoveFolder { ids, folder_id } => {
-                application::logins::bulk_assign_folder_in_state(state, ids, folder_id.as_deref())
-                    .map_err(|_| Failure::Storage)?
+            BulkMutation::MoveFolder { ids, ref folder_id } => {
+                (ids, BulkItemChange::MoveFolder(folder_id.as_deref()))
             }
-            BulkMutation::AddTag { ids, tag } => {
-                application::logins::add_items_tag_in_state(state, ids, &tag)
-                    .map_err(|_| Failure::Storage)?
-            }
-            BulkMutation::Delete { ids } => {
-                let mut latest = None;
-                for id in ids {
-                    if !live() {
-                        return Err(Failure::Conflict);
-                    }
-                    latest = Some(
-                        application::logins::delete_login_in_state(state, &id)
-                            .map_err(|_| Failure::Storage)?
-                            .snapshot,
-                    );
-                }
-                latest.ok_or(Failure::Conflict)?
-            }
+            BulkMutation::AddTag { ids, ref tag } => (ids, BulkItemChange::AddTag(tag)),
+            BulkMutation::Delete { ids } => (ids, BulkItemChange::Trash),
         };
+        let snapshot = application::logins::change_items_in_state(state, ids, change, live)
+            .map_err(|_| Failure::Storage)?;
         if !live() {
             return Err(Failure::Conflict);
         }
@@ -875,12 +1083,18 @@ impl RecordVault for LatticeVaultHost {
             return Err(Failure::Conflict);
         }
         let state = &self.core.state;
-        if kind == ReleaseKind::AutoType {
-            return Err(Failure::Denied);
-        }
         let snapshot = vault_snapshot_in_state(state).map_err(|_| Failure::Denied)?;
         if snapshot.revision != revision {
             return Err(Failure::Conflict);
+        }
+        if kind == ReleaseKind::AutoType {
+            #[cfg(windows)]
+            if field == SecretField::Password
+                && let Some(proof) = proof.filter(|v| !v.is_empty())
+            {
+                return crate::autotype::fill(state, &self.core.presence, id, proof, live);
+            }
+            return Err(Failure::Denied);
         }
         match field {
             SecretField::Username | SecretField::Website => {
@@ -960,7 +1174,7 @@ impl RecordVault for LatticeVaultHost {
         current: Secret,
         next: Secret,
         live: &dyn Fn() -> bool,
-    ) -> Result<(), Failure> {
+    ) -> Result<Secret, Failure> {
         let _writer = self.core.writers.lock().map_err(|_| Failure::Storage)?;
         self.core.presence.revoke();
         Self::require_complete(&self.core.state)?;
@@ -995,9 +1209,24 @@ impl RecordVault for LatticeVaultHost {
             self.core.as_ref(),
             request,
         )
-        .map(|_| ())
+        .map(|rotation| Secret::from(rotation.recovery_kit))
         .map_err(|_| Failure::Denied);
         self.core.presence.revoke();
         result
+    }
+}
+
+#[cfg(windows)]
+impl HostCore {
+    pub(crate) fn lock_for_update(&self, live: &dyn Fn() -> bool) -> VaultResult<()> {
+        let _guard = self
+            .writers
+            .lock()
+            .map_err(|_| "Sesame could not lock the vault.")?;
+        if !live() {
+            return Err("Update cancelled.".into());
+        }
+        self.revoke_access();
+        application::lifecycle::lock_and_notify(&self.state, self)
     }
 }

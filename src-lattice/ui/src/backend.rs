@@ -35,6 +35,9 @@ impl LoginField {
 
 #[derive(Clone, Default, PartialEq)]
 pub struct LoginOptions {
+    pub record_id: String,
+    pub issue_kinds: Vec<&'static str>,
+    pub password_score: u8,
     pub email: String,
     pub websites: String,
     pub recovery_email: String,
@@ -158,6 +161,9 @@ pub struct Row<F = &'static str> {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Failure {
+    RefreshRequired,
+    Cancelled,
+    InvalidFile,
     Busy,
     InvalidSite,
     InvalidTotp,
@@ -214,6 +220,8 @@ impl<F> Row<F> {
 }
 
 pub enum SetupRequest {
+    SaveKit(Secret, Secret),
+    RestoreNew(Secret),
     Create(Secret),
     ReplaceKit,
     Confirm(Secret),
@@ -241,6 +249,17 @@ pub enum Admission {
 pub trait SignIn: Send + 'static {
     fn open(&mut self, password: Secret, live: &dyn Fn() -> bool) -> Result<Admission, Failure>;
     fn create(&mut self, password: Secret, live: &dyn Fn() -> bool) -> Result<Secret, Failure>;
+    fn save_kit(
+        &mut self,
+        _kit: Secret,
+        _password: Secret,
+        _live: &dyn Fn() -> bool,
+    ) -> Result<(), Failure> {
+        Err(Failure::Unsupported)
+    }
+    fn restore_new(&mut self, _secret: Secret, _live: &dyn Fn() -> bool) -> Result<(), Failure> {
+        Err(Failure::Unsupported)
+    }
     fn replace_pending_kit(&mut self, live: &dyn Fn() -> bool) -> Result<Secret, Failure>;
     fn confirm(&mut self, kit: Secret, live: &dyn Fn() -> bool) -> Result<(), Failure>;
     fn pin_enabled(&self) -> Result<bool, Failure>;

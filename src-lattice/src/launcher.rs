@@ -19,6 +19,7 @@ struct LaunchConfig {
     theme: ThemeChoice,
     demo: bool,
     trial: bool,
+    integrations: bool,
     create: bool,
     start_minimized: bool,
 }
@@ -37,6 +38,7 @@ fn parse_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Laun
         theme: ThemeChoice::System,
         demo: false,
         trial: false,
+        integrations: false,
         create: false,
         start_minimized: false,
     };
@@ -75,6 +77,7 @@ fn parse_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Laun
                     _ => return Err("Theme must be light, dark, or system.".into()),
                 };
             }
+            "--integrations" => config.integrations = true,
             "--demo" => config.demo = true,
             "--trial" if !config.trial => config.trial = true,
             "--minimized" => config.start_minimized = true,
@@ -88,6 +91,9 @@ fn parse_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Laun
         != 1
     {
         return Err("Choose --demo, --trial, --new-profile or --data-dir.".into());
+    }
+    if config.integrations && !config.trial {
+        return Err("Use --integrations with --trial.".into());
     }
     Ok(config)
 }
@@ -106,6 +112,9 @@ fn create_profile(path: &std::path::Path) -> Result<(), String> {
 }
 
 pub fn run() -> Result<(), String> {
+    if env::args_os().len() == 2 && env::args_os().nth(1).is_some_and(|a| a == "--quick-window") {
+        return sesame_lattice::quick_window::run();
+    }
     let config = parse_args(env::args_os().skip(1))?;
     let assets_dir = resolve_assets_dir(config.assets_dir.as_deref())?;
     let loaded = load(&assets_dir)?;
@@ -141,10 +150,20 @@ pub fn run() -> Result<(), String> {
                 }
                 (paths, config.create)
             };
+            sesame_lattice::diagnostics::start(&paths);
             let core = HostCore::new(paths);
-            let window =
-                super::connect(dark, core.clone(), monitor, create).window(stylist, loaded.text);
-            core.bind_reset_sender(window.runtime.reset_sender());
+            let mut app = super::connect(dark, core.clone(), monitor, create);
+            if config.trial {
+                app = app.with_shell_host(sesame_native_ui::shell_bridge::TrialShell::new(
+                    PREVIEW_ID,
+                    config.start_minimized,
+                )?);
+            }
+            let mut window = app.window(stylist, loaded.text);
+            window.bind_broker(core.clone());
+            if config.integrations {
+                core.start_integrations(window.runtime.sender())?;
+            }
             window
         }
     } else {

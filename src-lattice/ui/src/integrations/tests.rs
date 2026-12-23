@@ -508,7 +508,9 @@ fn sync_pairing_key_rotation_fork_resolution_and_reset_confirmation() {
 
     click(&mut rt, "sync-generate-pairing");
     assert!(rt.program.integrations.sync.pairing_code.is_some());
+    rt.program.integrations.sync.error = Some("Invalid code");
     click(&mut rt, "sync-cancel-pairing");
+    assert!(rt.program.integrations.sync.error.is_none());
     assert!(rt.program.integrations.sync.pairing_code.is_none());
 
     type_into(&mut rt, "sync-join-code", "SHORT");
@@ -989,7 +991,22 @@ fn shell_events_and_shell_host_bridge_enforce_lock_and_round2_followups() {
             .last_opened_url
             .is_none()
     );
-    assert!(attached_rt.program.integrations.about.link_error.is_some());
+    assert!(attached_rt.program.integrations.about.checking.is_none());
+    assert!(
+        attached_rt
+            .program
+            .integrations
+            .about
+            .update_message
+            .is_none()
+    );
+    click(&mut attached_rt, "nav-settings");
+    click(&mut attached_rt, "settings-tab-about");
+    assert!(crate::input::node(&attached_rt, "about-check-update").is_none());
+    attached_rt
+        .program
+        .handle_integration(IntegrationMsg::UpdateCheck, &mut cx);
+    assert!(attached_rt.program.integrations.about.checking.is_none());
 }
 
 #[test]
@@ -1068,7 +1085,22 @@ fn round1_regressions_attached_guards_reveal_timer_during_modal_and_retirement()
     attached_rt
         .program
         .handle_integration(IntegrationMsg::UpdateCheck, &mut cx);
-    assert!(attached_rt.program.integrations.about.link_error.is_some());
+    assert!(attached_rt.program.integrations.about.checking.is_none());
+    assert!(
+        attached_rt
+            .program
+            .integrations
+            .about
+            .update_message
+            .is_none()
+    );
+    click(&mut attached_rt, "nav-settings");
+    click(&mut attached_rt, "settings-tab-about");
+    assert!(crate::input::node(&attached_rt, "about-check-update").is_none());
+    attached_rt
+        .program
+        .handle_integration(IntegrationMsg::UpdateCheck, &mut cx);
+    assert!(attached_rt.program.integrations.about.checking.is_none());
 
     attached_rt.program.document_retired();
     assert!(!attached_rt.program.integrations.has_active_approval());

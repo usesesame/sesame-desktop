@@ -101,6 +101,7 @@ pub enum WorkflowMsg {
     SaveNote(u64),
     CopyField(usize, SecretField),
     PresenceProof(Secret),
+    AutoType(usize),
     SubmitPresence,
     CancelPresence,
     ToggleNoteLock(usize),
@@ -215,6 +216,9 @@ pub enum WorkflowMsg {
     SetupProof(Secret),
     SetupPassword(Secret),
     SetupConfirm(Secret),
+    SetupSaveKit,
+    SetupRestoreMode(bool),
+    SetupRestore,
     SetupCreateVault,
     SetupInterruptRecovery,
     SetupResumeRecovery,
@@ -290,6 +294,9 @@ impl PresenceChallenge {
 }
 
 pub(super) struct TypedCreateForm {
+    target: Option<String>,
+    pub(super) saved_hidden: std::collections::BTreeSet<&'static str>,
+    pub(super) inferred: bool,
     pub(super) fields: backend::ItemDraft,
     stamp: Option<backend::Stamp>,
     pub(super) proof: Secret,
@@ -313,6 +320,9 @@ impl TypedCreateForm {
         }
         Self {
             fields,
+            target: None,
+            saved_hidden: Default::default(),
+            inferred: true,
             editing: None,
             revision: 0,
             stamp: None,
@@ -397,7 +407,10 @@ impl TypedCreateForm {
                     form.primary = body.clone();
                 }
             }
-            ItemPayload::Stored { .. } => {}
+            ItemPayload::Stored { id, fields, .. } => {
+                form.target = Some(id.clone());
+                form.load_stored(fields, &login.tags);
+            }
             ItemPayload::Document {
                 description,
                 attachments,
@@ -549,6 +562,8 @@ pub(super) enum SetupStage {
 
 #[derive(Default)]
 pub(super) struct SetupState {
+    pub(super) restoring: bool,
+    pub(super) kit_saved: bool,
     pub(super) stage: SetupStage,
     pub(super) password: Secret,
     pub(super) confirm: Secret,
@@ -1003,6 +1018,24 @@ impl Desktop {
         self.workflows.auth.entries.len()
     }
 
+    pub(super) fn backup_needs_confirmation(&self, backup: &backend::BackupRecord) -> bool {
+        backup.older_than_current
+            || self
+                .workflows
+                .backup_snapshots
+                .get(&backup.id)
+                .is_some_and(|snapshot| {
+                    self.logins.len() != snapshot.logins.len()
+                        || self
+                            .logins
+                            .iter()
+                            .zip(&snapshot.logins)
+                            .any(|(now, then)| !Rc::ptr_eq(now, then))
+                        || self.passwords != snapshot.passwords
+                        || self.workflows.field_secrets != snapshot.field_secrets
+                })
+    }
+
     pub fn backup_count(&self) -> usize {
         self.workflows.backups.len()
     }
@@ -1084,6 +1117,12 @@ impl Desktop {
                 if self.bulk.is_some() {
                     return;
                 }
+                if kind == RecordKind::Login && !self.store.backed_by_vault() {
+                    self.workflows.typed_create = None;
+                    self.list.menu = None;
+                    self.begin_edit(None);
+                    return;
+                }
                 let mut form = TypedCreateForm::new(kind);
                 if self.store.backed_by_vault() {
                     if kind == RecordKind::Login
@@ -1103,11 +1142,29 @@ impl Desktop {
             WorkflowMsg::OpenTypedEdit(idx) => {
                 if let Some(login) = self.logins.get(idx).filter(|l| !l.deleted)
                     && (!self.store.backed_by_vault()
-                        || (login.kind == RecordKind::SecureNote
+                        || (self.page == Some(Page::Vault)
+                            && self.bulk.is_none()
+                            && !self.store.mutation_blocked()
                             && self.list.detail
-                            && self.list.selected == Some(idx)))
+                            && self.list.selected == Some(idx)
+                            && (login.kind == RecordKind::SecureNote
+                                || (matches!(login.payload, ItemPayload::Stored { .. })
+                                    && self.store.can_add_items()))))
                 {
-                    self.workflows.typed_create = Some(TypedCreateForm::for_edit(idx, login));
+                    let mut form = TypedCreateForm::for_edit(idx, login);
+                    if form.target.is_some() {
+                        let Some(data) = self
+                            .store
+                            .connected
+                            .data
+                            .as_ref()
+                            .filter(|data| data.stamp.revision == login.rev)
+                        else {
+                            return;
+                        };
+                        form.stamp = Some(data.stamp);
+                    }
+                    self.workflows.typed_create = Some(form);
                 }
             }
             WorkflowMsg::TypedTitle(_)
@@ -1182,7 +1239,17 @@ impl Desktop {
                 let title = form.title.trim().to_owned();
                 if self.store.backed_by_vault() {
                     if let Some(stamp) = form.stamp {
-                        form.error = if !self.store.can_create(form.kind)
+                        let stale = match (form.editing, &form.target) {
+                            (None, None) => false,
+                            (Some(index), Some(target)) => self.list.selected != Some(index)
+                                || !self.list.detail || self.logins.get(index).is_none_or(|row| {
+                                    row.deleted || row.rev != form.revision || row.kind != form.kind ||
+                                    !matches!(&row.payload, ItemPayload::Stored {id,..} if id == target)
+                                }),
+                            _ => true,
+                        };
+                        form.error = if stale
+                            || !self.store.can_create(form.kind)
                             || self
                                 .store
                                 .connected
@@ -1203,7 +1270,8 @@ impl Desktop {
                                 cx.focus("typed-proof");
                                 Some("Enter your master password to save this item.")
                             } else {
-                                let change = backend::Change::CreateItem {
+                                let change = backend::Change::SaveItem {
+                                    target: form.target.clone(),
                                     kind: form.kind,
                                     title,
                                     fields: form.fields.clone(),
@@ -1212,7 +1280,7 @@ impl Desktop {
                                 self.store
                                     .submit_mutation(
                                         worker::Request::Change(stamp, change),
-                                        store::MutationKind::CreateItem,
+                                        store::MutationKind::SaveItem,
                                         cx,
                                     )
                                     .err()
@@ -1233,7 +1301,7 @@ impl Desktop {
                             self.store
                                 .submit_mutation(
                                     worker::Request::Change(stamp, change),
-                                    store::MutationKind::CreateItem,
+                                    store::MutationKind::SaveItem,
                                     cx,
                                 )
                                 .err()
@@ -1683,6 +1751,28 @@ impl Desktop {
             WorkflowMsg::CancelPresence => {
                 self.retire_release(cx);
             }
+            WorkflowMsg::AutoType(key) => {
+                if !cfg!(windows)
+                    || !self.approval.focused
+                    || !self.store.backed_by_vault()
+                    || !self.store.allows_secret_release()
+                    || self.store.mutation_blocked()
+                    || self.page != Some(Page::Vault)
+                    || !self.list.detail
+                    || self.list.selected != Some(key)
+                    || self.logins.get(key).is_none_or(|item| {
+                        item.deleted || item.kind != RecordKind::Login || !item.has_password
+                    })
+                {
+                    return;
+                }
+                self.retire_release(cx);
+                let prompt = &mut self.workflows.presence;
+                prompt.key = key;
+                prompt.field = Some(SecretField::Password);
+                prompt.kind = Some(ReleaseKind::AutoType);
+                cx.focus("presence-proof");
+            }
             WorkflowMsg::SubmitPresence => {
                 if self.workflows.presence.proof.is_empty() {
                     self.workflows.presence.error = Some("Enter your master password to continue.");
@@ -1695,6 +1785,31 @@ impl Desktop {
                     return;
                 };
                 let key = self.workflows.presence.key;
+                if kind == ReleaseKind::AutoType {
+                    if !cfg!(windows)
+                        || !self.approval.focused
+                        || self.store.typing.is_some()
+                        || self.store.mutation_blocked()
+                        || self.list.selected != Some(key)
+                        || !self.list.detail
+                        || self.page != Some(Page::Vault)
+                    {
+                        return;
+                    }
+                    let ticket = self.store.ticket();
+                    let delay = Duration::from_secs(4);
+                    let due = std::time::Instant::now() + delay;
+                    if cx
+                        .after(Duration::from_secs(1), Msg::TypeAfter(ticket))
+                        .is_ok()
+                    {
+                        self.store.typing = Some((ticket, key, due, Arc::new(())));
+                        cx.focus("presence-cancel");
+                    } else {
+                        self.retire_release(cx)
+                    }
+                    return;
+                }
                 let proof = std::mem::take(&mut self.workflows.presence.proof);
                 self.workflows.presence.clear();
                 if self.store.backed_by_vault() {
@@ -1755,7 +1870,14 @@ impl Desktop {
                 if let Some(slot) = Rc::make_mut(&mut self.logins).get_mut(i) {
                     let login = Rc::make_mut(slot);
                     if let ItemPayload::Document { attachments, .. } = &mut login.payload {
-                        let id = format!("att-{i}-{}", attachments.len() + 1);
+                        let mut next = attachments.len() + 1;
+                        while attachments
+                            .iter()
+                            .any(|a| a.id == format!("att-{i}-{next}"))
+                        {
+                            next += 1;
+                        }
+                        let id = format!("att-{i}-{next}");
                         attachments.push(AttachmentMeta {
                             id,
                             file_name: name.to_owned(),
@@ -2245,7 +2367,9 @@ impl Desktop {
                 let Some(backup) = self.workflows.backups.iter().find(|b| b.id == id) else {
                     return;
                 };
-                if backup.older_than_current && !self.workflows.backup_rollback_accepted {
+                if self.backup_needs_confirmation(backup)
+                    && !self.workflows.backup_rollback_accepted
+                {
                     self.workflows.backup_notice = Some(
                         "Accept the rollback warning before restoring an older backup.".into(),
                     );
@@ -2390,6 +2514,20 @@ impl Desktop {
                     cx.focus(tab.id());
                 }
             }
+            WorkflowMsg::SetAutoLockMinutes(mins) if self.store.connected.data.is_some() => {
+                self.service_action(
+                    self.store.connected.serial,
+                    ServiceAction::Timeouts(mins, self.workflows.security_prefs.clipboard_seconds),
+                    cx,
+                );
+            }
+            WorkflowMsg::SetClipboardSeconds(secs) if self.store.connected.data.is_some() => {
+                self.service_action(
+                    self.store.connected.serial,
+                    ServiceAction::Timeouts(self.workflows.security_prefs.auto_lock_minutes, secs),
+                    cx,
+                );
+            }
             WorkflowMsg::SetAutoLockMinutes(mins) => {
                 self.workflows.security_prefs.auto_lock_minutes = mins.clamp(1, 60);
             }
@@ -2517,6 +2655,7 @@ impl Desktop {
                 }
             }
             WorkflowMsg::ImportInput(raw) => {
+                self.workflows.data.import_preview = None;
                 self.workflows.data.import_input = raw;
                 self.workflows.data.import_error = None;
             }
@@ -2792,8 +2931,50 @@ impl Desktop {
                 self.workflows.setup.confirm = v;
                 self.workflows.setup.error = None;
             }
+            WorkflowMsg::SetupSaveKit => {
+                if !self.can_copy_setup_kit() {
+                    return;
+                }
+                let setup = &mut self.workflows.setup;
+                if setup.password.is_empty() {
+                    cx.focus("kit-save-proof");
+                    return;
+                }
+                let password = std::mem::take(&mut setup.password);
+                let kit = setup.recovery_kit.clone();
+                self.submit_setup(backend::SetupRequest::SaveKit(kit, password), cx);
+            }
+            WorkflowMsg::SetupRestoreMode(restoring) => {
+                if !self.store.backed_by_vault()
+                    || self.workflows.setup.stage != SetupStage::CreatePassword
+                {
+                    return;
+                }
+                self.workflows.setup = SetupState {
+                    stage: SetupStage::CreatePassword,
+                    restoring,
+                    ..Default::default()
+                };
+                cx.focus("setup-password");
+            }
+            WorkflowMsg::SetupRestore => {
+                if !self.store.backed_by_vault()
+                    || !self.workflows.setup.restoring
+                    || self.workflows.setup.stage != SetupStage::CreatePassword
+                {
+                    return;
+                }
+                let secret = std::mem::take(&mut self.workflows.setup.password);
+                if secret.is_empty() {
+                    cx.focus("setup-password");
+                    return;
+                }
+                self.submit_setup(backend::SetupRequest::RestoreNew(secret), cx);
+            }
             WorkflowMsg::SetupCreateVault => {
-                if self.workflows.setup.stage != SetupStage::CreatePassword {
+                if self.workflows.setup.stage != SetupStage::CreatePassword
+                    || self.workflows.setup.restoring
+                {
                     return;
                 }
                 let pwd = self.workflows.setup.password.expose();
@@ -2832,6 +3013,7 @@ impl Desktop {
                 match setup.stage {
                     SetupStage::RecoveryKit => {
                         setup.recovery_kit.wipe();
+                        setup.wipe_inputs();
                         setup.stage = SetupStage::RecoveryInterrupted;
                         cx.focus("setup-proof");
                     }
@@ -3156,6 +3338,25 @@ impl Desktop {
     }
 
     pub(super) fn recompute_findings(&mut self) {
+        if self.store.backed_by_vault() {
+            self.findings_count = 0;
+            for login in Rc::make_mut(&mut self.logins)
+                .iter_mut()
+                .filter(|row| !row.deleted && row.kind == RecordKind::Login)
+            {
+                let Some(options) = login.options.as_ref() else {
+                    continue;
+                };
+                let (flag, score) = (!options.issue_kinds.is_empty(), options.password_score);
+                self.findings_count += usize::from(flag);
+                if login.needs_work != flag || login.score != score {
+                    let row = Rc::make_mut(login);
+                    row.needs_work = flag;
+                    row.score = score;
+                }
+            }
+            return;
+        }
         let (weak, _) = self.password_audit();
         let weak_set: std::collections::HashSet<usize> = weak.iter().copied().collect();
         let logins = Rc::make_mut(&mut self.logins);

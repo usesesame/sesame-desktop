@@ -107,12 +107,14 @@ impl RecordKind {
 
 #[derive(Clone, Default)]
 pub struct ItemDraft {
+    pub clear: std::collections::BTreeSet<&'static str>,
     pub values: BTreeMap<&'static str, Secret>,
     pub custom: Vec<ExtraField>,
 }
 
 #[derive(Clone, Default)]
 pub struct ExtraField {
+    pub kept_from: Option<usize>,
     pub label: String,
     pub value: Secret,
     pub hidden: bool,
@@ -125,7 +127,9 @@ impl ItemDraft {
     }
 
     pub fn validate(&self, kind: RecordKind) -> Result<(), &'static str> {
-        if kind.fields().is_empty()
+        if self.clear.iter().any(|key| {
+            !kind.fields().iter().any(|f| f.key == *key && f.hidden) || !self.value(key).is_empty()
+        }) || kind.fields().is_empty()
             || self.values.iter().any(|(key, v)| {
                 !kind
                     .fields()
@@ -145,6 +149,7 @@ impl ItemDraft {
                     || f.label.chars().count() > 160
                     || f.value.expose().chars().count() > limits.max_value_chars
                     || (f.date && f.hidden)
+                    || (f.kept_from.is_some() && !f.hidden)
             }) {
                 return Err("Give each field a name and use up to 4,000 characters for its value.");
             }

@@ -244,17 +244,23 @@ impl Pairings {
         operation(&mut state, session, vault.session_epoch())
     }
 
+    pub fn enrollment(&self, vault: &VaultState) -> VaultResult<Option<(String, Instant)>> {
+        let state = self.0.lock().map_err(|_| REFUSED.to_string())?;
+        Ok(state
+            .enrollment
+            .as_ref()
+            .filter(|window| {
+                window.epoch == vault.session_epoch() && Instant::now() < window.expires
+            })
+            .map(|window| (format!("cancel:{}", state.revision), window.expires)))
+    }
+
     pub fn manage(&self, vault: &VaultState, action: &str) -> VaultResult<String> {
         if action == "status" {
-            let state = self.0.lock().map_err(|_| REFUSED.to_string())?;
-            let active = state.enrollment.as_ref().is_some_and(|window| {
-                window.epoch == vault.session_epoch() && Instant::now() < window.expires
-            });
-            return Ok(if active {
-                format!("cancel:{}", state.revision)
-            } else {
-                String::new()
-            });
+            return Ok(self
+                .enrollment(vault)?
+                .map(|(cancel, _)| cancel)
+                .unwrap_or_default());
         }
         self.with_vault(vault, |state, session, epoch| {
             match action {

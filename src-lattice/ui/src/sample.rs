@@ -217,6 +217,8 @@ pub(super) fn seeded() -> Vec<Rc<Login>> {
                         70 + i as u8
                     },
                     rev: 0,
+                    icon: None,
+                    icon_generation: 0,
                 })
             },
         )
@@ -264,6 +266,8 @@ pub(super) fn fictional_list(count: usize) -> Vec<Rc<Login>> {
                 changed: ((i * 104729) % 2011) as u32,
                 score: ((i * 37) % 100) as u8,
                 rev: 0,
+                icon: None,
+                icon_generation: 0,
             })
         })
         .collect()

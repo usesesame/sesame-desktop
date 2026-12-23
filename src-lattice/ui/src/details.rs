@@ -11,19 +11,59 @@ impl Desktop {
             .class("workflow-field note-text-panel")
             .attr("aria-label", "Secure note");
         if shown.key != i || shown.field != Some(SecretField::SecureNoteBody) {
-            return panel.child(
-                el("button")
-                    .id("show-note")
-                    .attr("type", "button")
-                    .class("secondary-button")
-                    .attr_if(
-                        "disabled",
-                        "",
-                        pending || !self.store.allows_secret_release(),
-                    )
-                    .on_click(toggle)
-                    .text("Show note"),
+            let s = &self.store.connected;
+            let locked = matches!(
+                &self.logins[i].payload,
+                ItemPayload::SecureNote { locked: true, .. }
             );
+            let panel = panel.child(s.status(self.store.refresh_required));
+            if s.note_lock == Some((i, !locked)) {
+                return panel
+                    .child(el("strong").text(if locked {
+                        "Remove the extra lock from this note?"
+                    } else {
+                        "Lock this note?"
+                    }))
+                    .children(locked.then(|| s.proof_input("unlock-note-proof", "Master password")))
+                    .child(
+                        el("div")
+                            .class("workflow-actions")
+                            .child(s.button(
+                                "note-lock-cancel",
+                                "Cancel",
+                                "text-button",
+                                ServiceAction::Cancel,
+                            ))
+                            .child(s.button(
+                                "note-lock-confirm",
+                                if locked { "Unlock note" } else { "Lock note" },
+                                "primary-button",
+                                ServiceAction::ConfirmNoteLock,
+                            )),
+                    );
+            }
+            return panel
+                .children(s.data.as_ref().map(|_| {
+                    s.button(
+                        "toggle-note-lock",
+                        if locked { "Unlock note" } else { "Lock note" },
+                        "text-button",
+                        ServiceAction::NoteLock(i, !locked),
+                    )
+                }))
+                .child(
+                    el("button")
+                        .id("show-note")
+                        .attr("type", "button")
+                        .class("secondary-button")
+                        .attr_if(
+                            "disabled",
+                            "",
+                            pending || !self.store.allows_secret_release(),
+                        )
+                        .on_click(toggle)
+                        .text("Show note"),
+                );
         }
         let serial = shown.serial;
         let timeout =
@@ -126,7 +166,7 @@ impl Desktop {
                 el("span")
                     .class("issue-chip")
                     .child(icon("alert", 11, 1.8))
-                    .text("weak password"),
+                    .text(super::security::issue_label(login.options.as_deref())),
             );
         }
         for tag in &login.tags {
@@ -181,10 +221,16 @@ impl Desktop {
                             )),
                     )
                     .children(
-                        (!matches!(&login.payload, ItemPayload::Stored { .. })).then(|| {
+                        (!matches!(&login.payload, ItemPayload::Stored { .. })
+                            || self.store.can_add_items())
+                        .then(|| {
                             el("button")
                                 .class("more-button")
-                                .id("edit-login")
+                                .id(if matches!(&login.payload, ItemPayload::Stored { .. }) {
+                                    "edit-item"
+                                } else {
+                                    "edit-login"
+                                })
                                 .on_click(if login.kind == backend::RecordKind::Login {
                                     Msg::BeginEdit(Some(i))
                                 } else {
@@ -726,12 +772,64 @@ impl Desktop {
             title_row.key(format!("title-{i}")),
             credentials.key(format!("credentials-{i}")),
         ];
-        if self.workflows.presence.active() && self.workflows.presence.key == i {
+        if let ItemPayload::Stored {
+            kind: backend::RecordKind::Document,
+            attachments,
+            ..
+        } = &login.payload
+        {
+            cards.push(self.document_files(i, attachments));
+        }
+        if cfg!(windows)
+            && self.store.backed_by_vault()
+            && self.store.allows_secret_release()
+            && login.kind == backend::RecordKind::Login
+            && login.has_password
+            && !self.workflows.presence.active()
+        {
+            cards.push(
+                el("button")
+                    .key("auto-type")
+                    .id("auto-type")
+                    .attr("type", "button")
+                    .class("secondary-button")
+                    .on_click(Msg::Workflow(WorkflowMsg::AutoType(i)))
+                    .text("Auto-type login"),
+            );
+        }
+        if let Some((_, key, due, _)) = &self.store.typing
+            && *key == i
+        {
+            let seconds = due
+                .saturating_duration_since(std::time::Instant::now())
+                .as_secs_f32()
+                .ceil() as u32;
+            let message = if seconds == 0 {
+                "Waiting for the target window.".into()
+            } else {
+                format!("Switch to the target field. Sesame will type in {seconds} s.")
+            };
+            cards.push(
+                el("div")
+                    .key("presence-prompt")
+                    .class("presence-prompt")
+                    .child(el("strong").attr("role", "status").text(message))
+                    .child(
+                        el("button")
+                            .id("presence-cancel")
+                            .attr("type", "button")
+                            .class("secondary-button")
+                            .on_click(Msg::Workflow(WorkflowMsg::CancelPresence))
+                            .text("Cancel auto-type"),
+                    ),
+            );
+        } else if self.workflows.presence.active() && self.workflows.presence.key == i {
+            let auto_type = self.workflows.presence.kind == Some(backend::ReleaseKind::AutoType);
             let mut prompt = el("div")
                 .key("presence-prompt")
                 .id("presence-prompt")
                 .class("presence-prompt")
-                .child(el("strong").text("Confirm your master password to continue"))
+                .child(el("strong").text(if auto_type{"Confirm your master password. In four seconds, Sesame will type this login into the focused window."}else{"Confirm your master password to continue"}))
                 .child(
                     el("div")
                         .class("workflow-form-row")
@@ -750,7 +848,7 @@ impl Desktop {
                                 .attr("type", "button")
                                 .class("primary-button")
                                 .on_click(Msg::Workflow(WorkflowMsg::SubmitPresence))
-                                .text("Verify"),
+                                .text(if auto_type{"Start countdown"}else{"Verify"}),
                         )
                         .child(
                             el("button")
@@ -869,6 +967,116 @@ impl CopyFeedback {
         self.pending = None;
         self.activity = None;
         self.notice = None;
+    }
+}
+
+impl Desktop {
+    fn document_files(&self, index: usize, files: &[backend::AttachmentMeta]) -> El<Msg> {
+        use crate::connected::{DocumentAction as File, ServiceAction as Action};
+        let s = &self.store.connected;
+        let mut section = el("section")
+            .key("document-files")
+            .class("details-section")
+            .child(
+                el("div")
+                    .class("section-heading")
+                    .child(el("h3").text("Attachments"))
+                    .child(
+                        s.button(
+                            "attachment-add",
+                            "Attach file",
+                            "secondary-button",
+                            Action::File(index, File::Attach),
+                        )
+                        .attr_if(
+                            "disabled",
+                            "",
+                            s.writing || files.len() >= 5,
+                        ),
+                    ),
+            )
+            .child(s.status(self.store.refresh_required));
+        if files.is_empty() {
+            section = section.child(
+                el("p")
+                    .class("item-notes")
+                    .text("Add up to five files, each up to 5 MB."),
+            );
+        }
+        for (i, file) in files.iter().enumerate() {
+            section = section.child(
+                el("div")
+                    .key(i)
+                    .class("workflow-row")
+                    .child(
+                        el("div")
+                            .class("workflow-row-main")
+                            .child(el("strong").text(vault_text(&file.file_name)))
+                            .child(
+                                el("small").text(format!("{} KB", file.size_bytes.div_ceil(1024))),
+                            ),
+                    )
+                    .child(s.button(
+                        &format!("attachment-save-{i}"),
+                        "Save as…",
+                        "text-button",
+                        Action::File(index, File::Save(i)),
+                    ))
+                    .child(s.button(
+                        &format!("attachment-remove-{i}"),
+                        "Remove",
+                        "text-button",
+                        Action::File(index, File::Remove(i)),
+                    )),
+            );
+        }
+        if let Some((i, action)) = s.file
+            && i == index
+        {
+            let (prompt, button) = match action {
+                File::Attach => (
+                    "Choose a file to store in this document.".into(),
+                    "Choose file",
+                ),
+                File::Save(n) => (
+                    format!(
+                        "Save an unencrypted copy of {}?",
+                        vault_text(&files[n].file_name)
+                    ),
+                    "Choose destination",
+                ),
+                File::Remove(n) => (
+                    format!(
+                        "Remove {} from this document?",
+                        vault_text(&files[n].file_name)
+                    ),
+                    "Remove file",
+                ),
+            };
+            section = section.child(
+                el("div")
+                    .class("presence-prompt")
+                    .child(el("strong").text(prompt))
+                    .child(
+                        el("div")
+                            .class("workflow-form-row")
+                            .child(s.proof_input("file-proof", "Master password"))
+                            .child(s.button(
+                                "file-confirm",
+                                button,
+                                "primary-button",
+                                Action::ConfirmFile(index),
+                            ))
+                            .child(s.button(
+                                "file-cancel",
+                                "Cancel",
+                                "text-button",
+                                Action::Cancel,
+                            )),
+                    ),
+            );
+        }
+        section
     }
 }
 

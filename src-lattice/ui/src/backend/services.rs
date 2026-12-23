@@ -14,6 +14,10 @@ pub enum Version {
 
 #[derive(Clone)]
 pub struct SavedVersion {
+    pub item_id: String,
+    pub kind: Option<RecordKind>,
+    pub restored: bool,
+    pub deleted_at: Option<u64>,
     pub version: Version,
     pub title: String,
     pub changed: String,
@@ -27,13 +31,207 @@ pub enum Provider {
     Addy,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct LocalBackup {
+    pub external: bool,
+    pub name: String,
+    pub bytes: u64,
+    pub modified: u128,
+    pub when: String,
+}
+
+#[derive(Clone)]
+pub struct BackupInfo {
+    pub file: LocalBackup,
+    pub revision: u64,
+    pub logins: usize,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct BrowserChange {
+    pub id: String,
+    pub title: String,
+    pub host: String,
+    pub new_login: bool,
+    pub can_revert: bool,
+    pub superseded: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncAction {
+    Link,
+    Unlink,
+    Create,
+    Run,
+    Devices,
+    Leave,
+    Join,
+    AddDevice,
+    Resolve,
+    Scheduled,
+    RemoveDevice(u64),
+    RotateKey,
+    UpgradeKey,
+    TakeKey,
+    RecheckHistory,
+    StopJoining,
+    ResetRemote,
+    ListCopies,
+    RestoreCopy(usize),
+}
+
+impl SyncAction {
+    pub fn target(self, details: &SyncDetails) -> Option<&str> {
+        match self {
+            Self::RemoveDevice(index) => details
+                .devices
+                .iter()
+                .find(|row| row.index == index)
+                .map(|row| row.id.as_str()),
+            Self::RestoreCopy(index) => details
+                .copies
+                .as_ref()?
+                .get(index)
+                .map(|copy| copy.name.as_str()),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct SyncDevice {
+    pub id: String,
+    pub label: String,
+    pub index: u64,
+    pub local: bool,
+    pub approved: bool,
+    pub upgraded: bool,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct SyncCopy {
+    pub name: String,
+    pub description: String,
+}
+
+#[derive(Clone, Default)]
+pub struct SyncDetails {
+    pub linked: Option<String>,
+    pub enrolled: bool,
+    pub resume_join: bool,
+    pub conflict: bool,
+    pub can_schedule: bool,
+    pub pairing: bool,
+    pub revision: u64,
+    pub unsynced: bool,
+    pub problem: Option<&'static str>,
+    pub devices: Vec<SyncDevice>,
+    pub copies: Option<Vec<SyncCopy>>,
+    pub needs_key: bool,
+    pub fork: bool,
+    pub verified_devices: bool,
+    pub rollback: Option<(u64, u64)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrowserFamily {
+    #[cfg(target_os = "linux")]
+    Chromium,
+    #[cfg(target_os = "linux")]
+    Brave,
+    #[cfg(target_os = "linux")]
+    Vivaldi,
+    #[cfg(target_os = "linux")]
+    Helium,
+    Firefox,
+    Chrome,
+    Edge,
+}
+impl BrowserFamily {
+    pub fn name(self) -> &'static str {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Chromium => "Chromium",
+            #[cfg(target_os = "linux")]
+            Self::Brave => "Brave",
+            #[cfg(target_os = "linux")]
+            Self::Vivaldi => "Vivaldi",
+            #[cfg(target_os = "linux")]
+            Self::Helium => "Helium",
+            Self::Chrome => "Google Chrome",
+            Self::Firefox => "Firefox",
+            Self::Edge => "Microsoft Edge",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Registration {
+    Available,
+    Registered,
+    Occupied,
+}
+
+#[derive(Clone, Default)]
+pub struct BreachSummary {
+    pub running: bool,
+    pub message: String,
+    pub findings: Vec<(String, u32)>,
+}
+impl std::fmt::Debug for BreachSummary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BreachSummary")
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct SiteIcons {
+    pub generation: u64,
+    pub enabled: bool,
+    pub loading: bool,
+    pub count: usize,
+    pub bytes: u64,
+    pub images: std::collections::HashMap<String, std::sync::Arc<latticeui::svg::Graphic>>,
+}
+impl std::fmt::Debug for SiteIcons {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SiteIcons")
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct DesktopServices {
+    pub timeouts: Option<(u32, u32)>,
+    pub diagnostics: Option<usize>,
+    pub backup_health: Option<(Option<u64>, Option<u64>)>,
+    pub duplicates: Vec<std::sync::Arc<sesame_core::MergeComparison>>,
+    pub row_keys: std::collections::HashMap<std::sync::Arc<str>, usize>,
+    pub icons: SiteIcons,
+    pub sync: Option<SyncDetails>,
+    pub browser_ready: bool,
+    pub breach: BreachSummary,
+    pub hello_enabled: Option<bool>,
+    pub registrations: Vec<(BrowserFamily, Registration)>,
+    pub pairing: Option<String>,
+    pub pairing_expires: Option<std::time::Instant>,
+    pub cli_ready: bool,
+    pub clear_seconds: u64,
+}
+
 #[derive(Clone)]
 pub struct Services {
+    pub desktop: DesktopServices,
+    pub pending: Option<Vec<BrowserChange>>,
+    pub terminal_requests: Vec<String>,
+    pub backups: Option<Vec<LocalBackup>>,
+    pub verified: Option<BackupInfo>,
     pub stamp: Stamp,
     pub history: Vec<SavedVersion>,
     pub trash: Vec<SavedVersion>,
     pub excluded: Vec<String>,
     pub provider: Option<Provider>,
+    pub alias_domain: String,
+    pub name_site: bool,
     pub terminals: Vec<String>,
 }
 
@@ -43,8 +241,119 @@ pub struct Preview {
     pub detail: String,
 }
 
+pub enum FileChange {
+    Attach,
+    Save(String),
+    Remove(String),
+}
+
+pub const IMPORT_SOURCES: &[(&str, &str)] = &[
+    ("bitwarden-json", "Bitwarden JSON"),
+    ("bitwarden-csv", "Bitwarden CSV"),
+    ("onepassword-csv", "1Password CSV"),
+    ("apple-csv", "Apple Passwords CSV"),
+    ("chrome-csv", "Chrome CSV"),
+    ("firefox-csv", "Firefox CSV"),
+    ("edge-csv", "Edge CSV"),
+    ("brave-csv", "Brave CSV"),
+    ("google-csv", "Google CSV"),
+    ("keepass-csv", "KeePass CSV"),
+    ("proton-pass-csv", "Proton Pass CSV"),
+    ("lastpass-csv", "LastPass CSV"),
+    ("dashlane-csv", "Dashlane CSV"),
+    ("keeper-csv", "Keeper CSV"),
+    ("nordpass-csv", "NordPass CSV"),
+    ("aegis-json", "Aegis JSON"),
+    ("2fas-json", "2FAS JSON"),
+    ("otpauth-txt", "Authenticator links TXT"),
+];
+
+pub struct ImportPlan {
+    pub source: &'static str,
+    pub counts: Vec<(&'static str, usize)>,
+    pub duplicates: usize,
+    pub total: usize,
+    pub cancel: Box<dyn Fn() + Send + Sync>,
+}
+impl Drop for ImportPlan {
+    fn drop(&mut self) {
+        (self.cancel)()
+    }
+}
+
+pub struct ActivityRow {
+    pub seq: u64,
+    pub when: String,
+    pub action: &'static str,
+    pub target: String,
+    pub outcome: &'static str,
+}
+pub struct ActivityPage {
+    pub offset: u32,
+    pub refused: bool,
+    pub total: u32,
+    pub rows: Vec<ActivityRow>,
+    pub incomplete: bool,
+    pub retention_days: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportFormat {
+    Backup,
+    Csv,
+    Json,
+}
+
 pub enum Change {
-    CreateItem {
+    SaveTimeouts(u32, u32),
+    DeleteLocalVault(Secret),
+    SaveKit(Secret, Secret),
+    Sync {
+        action: SyncAction,
+        target: Option<String>,
+        proof: Secret,
+        code: Secret,
+        server: String,
+        fingerprint: String,
+        label: String,
+    },
+    EnableWebsiteIcons(Secret),
+    StopWebsiteIcons {
+        clear: bool,
+    },
+    BreachCheck(Option<Secret>),
+    SetHello(bool, Secret),
+    RegisterBrowser(BrowserFamily, bool),
+    StartPairing,
+    CancelPairing(String),
+    ForgetBrowsers(Secret),
+    TerminalTimeout(u64),
+    Export(ExportFormat, Secret),
+    SetRetention(u32, Secret),
+    NoteLock(String, bool, Secret),
+    MergeLogins(Box<sesame_core::MergeDuplicateLoginsRequest>, Secret),
+    ClearActivity(Secret),
+    ResolveBrowser {
+        offer: BrowserChange,
+        undo: bool,
+    },
+    Purge {
+        shown: Vec<(String, u64)>,
+        all: bool,
+        proof: Secret,
+    },
+    Import {
+        plan: std::sync::Arc<ImportPlan>,
+        proof: Secret,
+        include_duplicates: bool,
+    },
+    Document {
+        id: String,
+        action: FileChange,
+        proof: Secret,
+    },
+    SaveItem {
+        target: Option<String>,
         kind: super::RecordKind,
         title: String,
         fields: super::ItemDraft,
@@ -58,14 +367,26 @@ pub enum Change {
     Restore(Version),
     Exclude(String),
     Allow(String),
-    SaveAlias(Provider, Secret),
+    SaveAlias(Provider, Secret, String, bool),
     RemoveAlias,
     ForgetTerminals,
     Backup,
+    Diagnostics {
+        clear: bool,
+    },
+    PickBackup,
+    VerifyBackup(LocalBackup, Secret),
+    RestoreBackup {
+        file: LocalBackup,
+        proof: Secret,
+        secret: Secret,
+        allow_older: bool,
+    },
 }
 
 #[derive(Clone)]
 pub struct CurrentCode {
+    pub id: String,
     pub title: String,
     pub site: String,
     pub value: Secret,

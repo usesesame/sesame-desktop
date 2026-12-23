@@ -68,7 +68,9 @@ function listed(source, name) {
 }
 
 test('every name the desktop can log passes the rules the support server applies', () => {
-  const diagnostics = read('src-tauri', 'src', 'diagnostics.rs')
+  const diagnostics = read('src-tauri', 'sesame-app', 'src', 'diagnostics', 'mod.rs')
+  assert.match(read('src-tauri', 'src', 'diagnostics', 'report.rs'), /pub use sesame_app::diagnostics::\*/)
+  assert.match(read('src-lattice', 'src', 'diagnostics.rs'), /use sesame_app::diagnostics::\{/)
   const names = new Set(['terminal'])
   for (const list of ['allowed_operation', 'allowed_code', 'allowed_browser_host_code', 'allowed_terminal_code', 'severity']) {
     for (const name of listed(diagnostics, list)) names.add(name)

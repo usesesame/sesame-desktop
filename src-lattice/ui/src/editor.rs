@@ -12,6 +12,9 @@ pub use extra::FieldEdit;
 impl Failure {
     fn message(self) -> (&'static str, &'static str) {
         match self {
+            Self::RefreshRequired => ("login-title", "Refresh your vault and try again."),
+            Self::Cancelled => ("login-title", "Cancelled."),
+            Self::InvalidFile => ("login-title", "Choose a different file."),
             Self::Busy => ("login-title", "Sesame is busy. Try saving again."),
             Self::InvalidTotp => (
                 "login-totp",
@@ -261,6 +264,29 @@ impl Desktop {
         if let Some(editor) = self.editor.form.as_mut() {
             editor.password = self.workflows.tools.generated.clone();
             editor.dirty = true;
+        }
+    }
+
+    pub(super) fn edit_code(&mut self, key: Option<usize>, remove: bool, cx: &mut Context<Msg>) {
+        self.retire_release(cx);
+        self.list.query.clear();
+        self.list.clear_filters();
+        self.search_vault(cx);
+        self.refresh_shown();
+        if let Some(i) = key {
+            self.list.open(i);
+        }
+        self.store.connected.leave();
+        self.workflows.leave_page();
+        self.page = Some(Page::Vault);
+        self.begin_edit(key);
+        if remove {
+            if let Some(form) = self.editor.form.as_ref() {
+                self.editor_action(form.serial, Action::RemoveTotp, cx);
+                cx.focus("save-login");
+            }
+        } else {
+            cx.focus("login-totp");
         }
     }
 
@@ -600,7 +626,7 @@ impl Desktop {
                     return;
                 }
                 if self.store.backed_by_vault() {
-                    match self.store.request_alias(cx) {
+                    match self.store.request_alias(&form.fields.website, cx) {
                         Ok(ticket) => {
                             form.error = None;
                             form.pending = Some(ticket);

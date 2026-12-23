@@ -5,6 +5,7 @@ use workflows::{TypedCreateForm, WorkflowMsg};
 #[derive(Clone, Debug)]
 pub enum Edit {
     Value(&'static str, Secret),
+    Clear(&'static str),
     Add,
     Remove(usize),
     Label(usize, String),
@@ -17,7 +18,42 @@ fn message(edit: Edit) -> Msg {
 }
 
 impl TypedCreateForm {
+    pub(super) fn load_stored(&mut self, fields: &[backend::StoredField], tags: &[String]) {
+        self.fields.custom.clear();
+        self.fields.values.insert("tags", tags.join(", ").into());
+        for field in fields {
+            match field.key {
+                Some(key) if field.slot.is_some() => {
+                    self.saved_hidden.insert(key);
+                }
+                Some(key) => {
+                    self.fields.values.insert(key, field.value.clone().into());
+                }
+                None => self.fields.custom.push(backend::ExtraField {
+                    label: field.label.clone(),
+                    value: field.value.clone().into(),
+                    hidden: field.slot.is_some(),
+                    date: field.date,
+                    kept_from: field.slot.as_ref().map(|_| self.fields.custom.len()),
+                }),
+            }
+        }
+        self.inferred =
+            self.fields.value("brand").is_empty() && self.fields.value("key_type").is_empty();
+    }
+
     pub(super) fn heading(&self) -> &'static str {
+        if self.editing.is_some() {
+            return match self.kind {
+                RecordKind::Card => "Edit card",
+                RecordKind::Identity => "Edit identity",
+                RecordKind::Wifi => "Edit Wi-Fi network",
+                RecordKind::SshKey => "Edit SSH key",
+                RecordKind::SoftwareLicense => "Edit software licence",
+                RecordKind::Document => "Edit document",
+                _ => "Edit custom record",
+            };
+        }
         match self.kind {
             RecordKind::Card => "Add a card",
             RecordKind::Identity => "Add an identity",
@@ -44,28 +80,40 @@ impl TypedCreateForm {
     pub(super) fn update_item(&mut self, edit: Edit, cx: &mut Context<Msg>) {
         let custom = &mut self.fields.custom;
         match edit {
-            Edit::Value(key, value) if self.kind.fields().iter().any(|f| f.key == key) => {
+            Edit::Value(key, value)
+                if !self.fields.clear.contains(key)
+                    && self.kind.fields().iter().any(|f| f.key == key) =>
+            {
                 let value = if self.kind == RecordKind::Card {
                     card_value(key, value)
                 } else {
                     value
                 };
                 self.fields.values.insert(key, value);
-                if self.kind == RecordKind::Card
-                    && key == "number"
-                    && self.fields.value("brand").trim().is_empty()
-                    && let Some(brand) = card_network(self.fields.value(key))
-                {
-                    self.fields.values.insert("brand", brand.into());
+                if matches!(key, "brand" | "key_type") {
+                    self.inferred = self.fields.value(key).trim().is_empty();
+                } else if self.inferred {
+                    match key {
+                        "number" => {
+                            let network = card_network(self.fields.value(key)).unwrap_or_default();
+                            self.fields.values.insert("brand", network.into());
+                        }
+                        "private_key" | "public_key" => {
+                            let kind = ssh_type(
+                                self.fields.value("public_key"),
+                                self.fields.value("private_key"),
+                            )
+                            .unwrap_or_default();
+                            self.fields.values.insert("key_type", kind.into());
+                        }
+                        _ => {}
+                    }
                 }
-                if self.kind == RecordKind::SshKey
-                    && self.fields.value("key_type").is_empty()
-                    && let Some(key_type) = ssh_type(
-                        self.fields.value("public_key"),
-                        self.fields.value("private_key"),
-                    )
-                {
-                    self.fields.values.insert("key_type", key_type.into());
+            }
+            Edit::Clear(key) if self.saved_hidden.contains(key) => {
+                if !self.fields.clear.remove(key) {
+                    self.fields.clear.insert(key);
+                    self.fields.values.remove(key);
                 }
             }
             Edit::Add
@@ -81,7 +129,10 @@ impl TypedCreateForm {
             }
             Edit::Label(i, label) if i < custom.len() => custom[i].label = label,
             Edit::Custom(i, value) if i < custom.len() => custom[i].value = value,
-            Edit::Type(i, kind) if i < custom.len() => {
+            Edit::Type(i, kind) if i < custom.len() && custom[i].kept_from.is_none() => {
+                if custom[i].hidden && kind != "secret" {
+                    custom[i].value = Secret::new();
+                }
                 custom[i].hidden = kind == "secret";
                 custom[i].date = kind == "date";
             }
@@ -92,14 +143,22 @@ impl TypedCreateForm {
 
     fn item_input(&self, field: &ItemField, pending: bool) -> El<Msg> {
         let key = field.key;
-        let hint = match key {
-            "expiry_month" => "MM",
-            "expiry_year" => "YYYY",
-            "tags" => "Separate tags with commas",
-            "security_type" => "e.g. WPA3",
-            "key_type" => "e.g. Ed25519",
-            "purchase_date" | "issue_date" | "expiry_date" => "YYYY-MM-DD",
-            _ => "",
+        let saved = self.saved_hidden.contains(key);
+        let clearing = self.fields.clear.contains(key);
+        let hint = if clearing {
+            "Will be removed"
+        } else if saved {
+            "Leave blank to keep"
+        } else {
+            match key {
+                "expiry_month" => "MM",
+                "expiry_year" => "YYYY",
+                "tags" => "Separate tags with commas",
+                "security_type" => "e.g. WPA3",
+                "key_type" => "e.g. Ed25519",
+                "purchase_date" | "issue_date" | "expiry_date" => "YYYY-MM-DD",
+                _ => "",
+            }
         };
         let input = if matches!(key, "notes" | "public_key" | "private_key") {
             el("textarea")
@@ -110,13 +169,48 @@ impl TypedCreateForm {
             .id(&format!("item-{key}"))
             .attr("maxlength", &field.limit.to_string())
             .attr("placeholder", hint)
-            .attr_if("disabled", "", pending)
+            .attr_if("disabled", "", pending || clearing)
             .attr("spellcheck", "false")
             .on_secret_input(move |s| message(Edit::Value(key, s)));
         if let Some(value) = self.fields.values.get(key) {
             input = input.secret_value(value);
         }
-        el("label").child(el("span").text(field.label)).child(input)
+        if !saved {
+            return el("label").child(el("span").text(field.label)).child(input);
+        }
+        el("div")
+            .class("saved-item-field")
+            .child(
+                el("div")
+                    .class("editor-caption")
+                    .child(
+                        el("label")
+                            .attr("for", &format!("item-{key}"))
+                            .text(field.label),
+                    )
+                    .child(
+                        el("button")
+                            .class("text-button")
+                            .attr("type", "button")
+                            .id(&format!("item-clear-{key}"))
+                            .attr(
+                                "aria-label",
+                                &format!(
+                                    "{} {}",
+                                    if clearing {
+                                        "Keep saved"
+                                    } else {
+                                        "Remove saved"
+                                    },
+                                    field.label.to_lowercase()
+                                ),
+                            )
+                            .attr_if("disabled", "", pending)
+                            .on_click(message(Edit::Clear(key)))
+                            .text(if clearing { "Keep" } else { "Remove" }),
+                    ),
+            )
+            .child(input)
     }
 
     pub(super) fn item_fields(&self, mut body: El<Msg>, pending: bool) -> El<Msg> {
@@ -149,7 +243,11 @@ impl TypedCreateForm {
                                                     "aria-pressed",
                                                     if kind == key { "true" } else { "false" },
                                                 )
-                                                .attr_if("disabled", "", pending)
+                                                .attr_if(
+                                                    "disabled",
+                                                    "",
+                                                    pending || field.kept_from.is_some(),
+                                                )
                                                 .on_click(message(Edit::Type(i, key)))
                                                 .text(label)
                                         }),
@@ -191,7 +289,13 @@ impl TypedCreateForm {
                                             .attr_if("disabled", "", pending)
                                             .attr(
                                                 "placeholder",
-                                                if field.date { "YYYY-MM-DD" } else { "" },
+                                                if field.kept_from.is_some() {
+                                                    "Leave blank to keep"
+                                                } else if field.date {
+                                                    "YYYY-MM-DD"
+                                                } else {
+                                                    ""
+                                                },
                                             )
                                             .secret_value(&field.value)
                                             .on_secret_input(move |v| message(Edit::Custom(i, v))),
