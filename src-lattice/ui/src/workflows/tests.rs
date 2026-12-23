@@ -1909,6 +1909,22 @@ fn round2_fixes_lifecycle_guards_typed_edit_preservation_and_totp_catchup() {
 }
 
 #[test]
+fn a_blocked_start_explains_itself_and_only_offers_to_quit() {
+    let mut rt = make_runtime(Desktop::blocked(false, "The vault copy failed."));
+    let doc = &rt.view().doc;
+    let text: String = doc
+        .descendants(doc.root())
+        .into_iter()
+        .filter_map(|node| doc.text(node))
+        .collect();
+    assert!(text.contains("Sesame can't open your vault"));
+    assert!(text.contains("The vault copy failed."));
+    assert!(input::node(&rt, "unlock-password").is_none());
+    click(&mut rt, "blocked-quit");
+    assert_eq!(rt.program.window_command, Some(WindowCommand::Close));
+}
+
+#[test]
 fn all_workflow_views_render_at_desktop_and_phone_in_light_and_dark() {
     use latticeui::raster::Canvas;
     use latticeui::style::value::Rgba;
@@ -1934,6 +1950,7 @@ fn all_workflow_views_render_at_desktop_and_phone_in_light_and_dark() {
         std::fs::create_dir_all(&out).unwrap();
         let capture_scenes = [
             "icons",
+            "blocked",
             "setup",
             "locked",
             "detail",
@@ -1949,6 +1966,8 @@ fn all_workflow_views_render_at_desktop_and_phone_in_light_and_dark() {
                     let loaded = crate::load();
                     let model = if scene == "icons" {
                         connected::icon_prompt(dark, w > 960)
+                    } else if scene == "blocked" {
+                        Desktop::blocked(dark, sesame_core::profile_lock::PROFILE_IN_USE)
                     } else {
                         Desktop::scene(dark, w > 960, scene)
                     };

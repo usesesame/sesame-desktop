@@ -389,6 +389,9 @@ impl Desktop {
                 self.approval.clipboard = Some(job);
             }
             Event::Tray(enabled, ok) if !input => {
+                if std::mem::take(&mut self.hide_into_tray) && enabled {
+                    self.window_command = Some(WindowCommand::Hide);
+                }
                 let prefs = &mut self.integrations.shell;
                 prefs.tray_enabled = enabled;
                 prefs.registration_pending = false;
@@ -416,7 +419,10 @@ impl Desktop {
                 self.lock(cx);
                 self.window_command = Some(WindowCommand::Close);
             }
-            Event::Activate if !input => self.window_command = Some(WindowCommand::ShowAndFocus),
+            Event::Activate if !input => {
+                self.hide_into_tray = false;
+                self.window_command = Some(WindowCommand::ShowAndFocus);
+            }
             Event::Refresh if !input => self.refresh_vault(cx),
             Event::Focus(active) if !input => {
                 self.approval.focused = active;

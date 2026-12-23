@@ -63,8 +63,8 @@ In scope:
   `src-tauri/src/browser_fill*.rs`.
 - The `sesame` command line tool and its approval path: `src-tauri/src/terminal*.rs`,
   `src-tauri/src/bin/sesame-cli.rs` and the terminal approval in the window.
-- The Windows installer's system Path edit: `src-tauri/src/machine_path.rs`,
-  `src-tauri/src/adapters/platform/system_path.rs` and
+- The Windows installer's system Path edit: `src-tauri/sesame-platform/src/machine_path.rs`,
+  `src-tauri/sesame-platform/src/system_path.rs` and
   `src-tauri/nsis/native-host-uninstall.nsh`.
 - Sesame Sync in the desktop app: the signed device list, snapshot headers,
   pairing, key packages, request signatures, and the minimum version check.

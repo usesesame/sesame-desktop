@@ -11,12 +11,15 @@ enum Register {
     Shortcut(String),
 }
 
+const STARTUP_ENTRY: &str = "Sesame";
+
 type Target = Arc<Mutex<Option<Sender<Msg>>>>;
 
-pub struct TrialShell {
+pub struct DesktopShell {
     native: NativeShellHost,
     caps: ShellCapabilities,
     minimized: bool,
+    installed: bool,
     target: Target,
     requests: mpsc::SyncSender<Register>,
 }
@@ -51,7 +54,7 @@ fn action(target: &Target, menu: TrayMenuAction) {
     }
 }
 
-fn register(id: String, target: Target, receiver: mpsc::Receiver<Register>) {
+fn register(id: String, tooltip: &'static str, target: Target, receiver: mpsc::Receiver<Register>) {
     let mut tray = None;
     let mut shortcut = None;
     for request in receiver {
@@ -63,8 +66,8 @@ fn register(id: String, target: Target, receiver: mpsc::Receiver<Register>) {
                     let events = target.clone();
                     let config = shell::TrayConfig {
                         app_id: id.clone(),
-                        title: "Sesame trial".into(),
-                        tooltip: "Sesame trial".into(),
+                        title: tooltip.into(),
+                        tooltip: tooltip.into(),
                     };
                     tray = shell::create_tray(config, move |menu| action(&events, menu)).ok();
                 }
@@ -91,33 +94,52 @@ fn register(id: String, target: Target, receiver: mpsc::Receiver<Register>) {
     drop((tray, shortcut));
 }
 
-impl TrialShell {
-    pub fn new(id: &str, minimized: bool) -> Result<Self, String> {
-        let mut native = NativeShellHost::new(
-            id,
-            "Sesame trial",
-            std::env::current_exe().map_err(|_| "Sesame could not locate the trial executable.")?,
-        );
-        native.trial = true;
+impl DesktopShell {
+    pub fn trial(id: &str, minimized: bool) -> Result<Self, String> {
+        let executable =
+            std::env::current_exe().map_err(|_| "Sesame could not locate the trial executable.")?;
+        let mut native = NativeShellHost::new(id, "Sesame trial", executable);
+        native.launch_args = vec!["--trial".into()];
+        Self::start(id, "Sesame trial", native, minimized, false)
+    }
+
+    pub fn installed(executable: PathBuf, minimized: bool) -> Result<Self, String> {
+        let native = NativeShellHost::new(STARTUP_ENTRY, "Sesame", executable);
+        Self::start(SESAME_APP_ID, "Sesame local vault", native, minimized, true)
+    }
+
+    fn start(
+        id: &str,
+        tooltip: &'static str,
+        native: NativeShellHost,
+        minimized: bool,
+        installed: bool,
+    ) -> Result<Self, String> {
         let target = Target::default();
         let (requests, receiver) = mpsc::sync_channel(2);
         let events = target.clone();
         let name = id.to_owned();
         std::thread::Builder::new()
-            .name("trial-shell".into())
-            .spawn(move || register(name, events, receiver))
+            .name("desktop-shell".into())
+            .spawn(move || register(name, tooltip, events, receiver))
             .map_err(|_| "Sesame could not start desktop integration.")?;
         Ok(Self {
             native,
             target,
             requests,
             minimized,
+            installed,
             caps: capabilities(),
         })
     }
+
+    pub fn activator(&self) -> impl Fn() + Send + Sync + 'static {
+        let target = self.target.clone();
+        move || post(&target, Event::Activate)
+    }
 }
 
-impl ShellHost for TrialShell {
+impl ShellHost for DesktopShell {
     fn capabilities(&self) -> ShellCapabilities {
         self.caps
     }
@@ -130,7 +152,7 @@ impl ShellHost for TrialShell {
         let enabled = Autostart::default_for_platform()
             .and_then(|a| a.is_enabled(&self.native.app_id))
             .unwrap_or(false);
-        (enabled, enabled && self.minimized)
+        (enabled, self.installed || enabled && self.minimized)
     }
     fn open_external_url(&mut self, url: &str) -> Result<(), String> {
         self.native.open_external_url(url)
@@ -148,6 +170,12 @@ impl ShellHost for TrialShell {
     }
     fn registers_in_background(&self) -> bool {
         true
+    }
+    fn opened_minimized(&self) -> bool {
+        self.minimized
+    }
+    fn always_starts_minimized(&self) -> bool {
+        self.installed
     }
     fn apply_quick_access_shortcut(&mut self, canonical: &str) -> Result<(), String> {
         if !self.caps.global_shortcuts {

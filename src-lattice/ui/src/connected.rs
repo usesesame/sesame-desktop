@@ -403,9 +403,9 @@ impl Desktop {
                 (
                     Request::Change(stamp, Change::RegisterBrowser(family, enabled)),
                     if enabled {
-                        "The browser can now find the trial helper. Pair it to use this vault."
+                        "The browser can now find Sesame. Pair it to use this vault."
                     } else {
-                        "Sesame removed the trial browser registration."
+                        "Sesame removed the browser registration."
                     },
                 )
             }

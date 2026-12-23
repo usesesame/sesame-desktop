@@ -34,6 +34,16 @@ pub fn start(paths: &AppPaths) {
     }
 }
 
+pub(crate) fn record_browser_helper(code: &'static str) {
+    if report::reportable("browser_host", code)
+        && let Ok(paths) = AppPaths::installed()
+        && paths.vault_path().is_file()
+        && let Ok(path) = log_path(&paths)
+    {
+        let _ = log::append_event(&path, VERSION, "browser_host", code);
+    }
+}
+
 impl HostCore {
     pub fn record_profile_created(&self) {
         self.record_event("app", "started");

@@ -14,6 +14,7 @@ mod breach;
 mod browser;
 pub mod browser_host;
 pub mod diagnostics;
+pub mod edition;
 mod preferences;
 pub mod profile;
 mod website_icons;
@@ -31,6 +32,15 @@ pub mod paths;
 pub mod quick_window;
 mod services;
 mod syncing;
+pub fn run_terminal_client(arguments: &[std::ffi::OsString]) -> i32 {
+    #[cfg(windows)]
+    if let Some(request) = sesame_platform::machine_path::requested(arguments)
+        && edition::INSTALLED
+    {
+        return sesame_platform::system_path::run(request);
+    }
+    run_terminal_command(arguments)
+}
 pub fn run_terminal_command(arguments: &[std::ffi::OsString]) -> i32 {
     terminal_client::run_from_environment(arguments, env!("CARGO_PKG_VERSION"))
 }

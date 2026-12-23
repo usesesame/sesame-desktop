@@ -49,7 +49,13 @@ impl Desktop {
                     .child(brand_mark("chrome-mark"))
                     .child(el("span").text("Sesame"))
                     .child(el("span").class("chrome-separator").text("/"))
-                    .child(el("span").class("chrome-context").text("Preview mode")),
+                    .child(el("span").class("chrome-context").text(
+                        if self.blocked.is_some() || self.store.backed_by_vault() {
+                            "Local vault"
+                        } else {
+                            "Preview mode"
+                        },
+                    )),
             )
             .child(el("div").class("chrome-drag-space"));
         if cfg!(target_os = "macos") {
@@ -77,6 +83,29 @@ impl Desktop {
             backend::UnlockMethod::RecoveryKit => "unlock-recovery",
             backend::UnlockMethod::WindowsHello => "unlock-hello-submit",
         }
+    }
+
+    pub(super) fn blocked_screen(&self, reason: &str) -> El<Msg> {
+        opening_panel(
+            el("section")
+                .class("unlock-card")
+                .attr("role", "alert")
+                .attr("aria-labelledby", "blocked-heading")
+                .child(
+                    el("h1")
+                        .id("blocked-heading")
+                        .text("Sesame can't open your vault"),
+                )
+                .child(el("p").text(reason))
+                .child(
+                    el("button")
+                        .id("blocked-quit")
+                        .attr("type", "button")
+                        .class("primary-button full")
+                        .on_click(Msg::Window(WindowCommand::Close))
+                        .text("Quit Sesame"),
+                ),
+        )
     }
 
     pub(super) fn unlock_screen(&self) -> El<Msg> {

@@ -3,9 +3,9 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+pub use crate::browser_host::identity::running_from_appimage;
+use crate::browser_host::identity::{desktop_stamp, invalid_record, staged_identity};
 use serde::{Deserialize, Serialize};
-pub use sesame_platform::browser_host::identity::running_from_appimage;
-use sesame_platform::browser_host::identity::{desktop_stamp, invalid_record, staged_identity};
 
 use super::{RegistrationError, HOST_FILE_NAME};
 
@@ -181,7 +181,7 @@ fn stage_failed() -> RegistrationError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sesame_platform::browser_host::identity::{embedded_desktop, ExecutableIdentity};
+    use crate::browser_host::identity::{embedded_desktop, ExecutableIdentity};
 
     fn scratch(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!(

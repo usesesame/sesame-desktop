@@ -18,5 +18,5 @@ fn main() -> ExitCode {
         }
         return ExitCode::FAILURE;
     }
-    ExitCode::from(sesame_lattice::run_terminal_command(&args) as u8)
+    ExitCode::from(sesame_lattice::run_terminal_client(&args) as u8)
 }

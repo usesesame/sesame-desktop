@@ -1,13 +1,10 @@
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
-use sesame_platform::browser_host::{
-    firefox_manifest_bytes, launcher_allowed, manifest_bytes, serve, HOST_NAME,
-};
+use super::{firefox_manifest_bytes, launcher_allowed, manifest_bytes, serve, HOST_NAME};
 
 #[cfg(target_os = "linux")]
-pub(crate) mod appimage;
+pub mod appimage;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(not(any(windows, target_os = "linux")))]
@@ -39,33 +36,25 @@ use unsupported::{
 #[cfg(not(any(windows, target_os = "linux")))]
 pub use unsupported::{is_supported, HOST_FILE_NAME};
 
-#[derive(Debug, Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
-#[serde(rename_all = "camelCase")]
-pub struct BrowserIntegrationStatus {
-    supported: bool,
-    host_available: bool,
-    manifest_ready: bool,
-    chrome_registered: bool,
-    edge_registered: bool,
-    firefox_registered: bool,
-    ready: bool,
-    served_elsewhere: bool,
-    #[ts(
-        type = "'ready' | 'hostMissing' | 'manifestMissing' | 'registrationMissing' | 'unsupported'"
-    )]
-    code: &'static str,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RegistrationStatus {
+    pub supported: bool,
+    pub host_available: bool,
+    pub manifest_ready: bool,
+    pub chrome_registered: bool,
+    pub edge_registered: bool,
+    pub firefox_registered: bool,
 }
 
-#[derive(Default)]
-struct BrowserStatusInputs {
-    supported: bool,
-    host_available: bool,
-    manifest_ready: bool,
-    chrome_registered: bool,
-    edge_registered: bool,
-    firefox_registered: bool,
-    served_elsewhere: bool,
+impl RegistrationStatus {
+    pub fn is_ready(&self) -> bool {
+        self.supported
+            && self.host_available
+            && self.manifest_ready
+            && self.chrome_registered
+            && self.edge_registered
+            && self.firefox_registered
+    }
 }
 
 struct RegistrationPlan {
@@ -111,14 +100,6 @@ impl RegistrationError {
     }
 }
 
-pub fn install() -> Result<BrowserIntegrationStatus, RegistrationError> {
-    install_registration()
-}
-
-pub fn repair() -> Result<BrowserIntegrationStatus, RegistrationError> {
-    install_registration()
-}
-
 pub fn uninstall() -> Result<(), RegistrationError> {
     if !is_supported() {
         return Err(unsupported_error());
@@ -142,7 +123,7 @@ pub fn locations() -> Result<RegistrationLocations, RegistrationError> {
     })
 }
 
-fn install_registration() -> Result<BrowserIntegrationStatus, RegistrationError> {
+pub fn install() -> Result<(), RegistrationError> {
     if !is_supported() {
         return Err(unsupported_error());
     }
@@ -159,14 +140,13 @@ fn install_registration() -> Result<BrowserIntegrationStatus, RegistrationError>
     }
     write_plan_manifests(&plan)?;
     commit(&plan)?;
-    let status = status();
-    if !status.ready {
+    if !status().is_ready() {
         return Err(RegistrationError::new(
             verification_failed_code(),
             "Sesame could not verify its browser connection.",
         ));
     }
-    Ok(status)
+    Ok(())
 }
 
 fn manifest_paths(plan: &RegistrationPlan) -> Vec<PathBuf> {
@@ -195,15 +175,13 @@ fn erase_registration(locations: &RegistrationLocations) -> Result<(), Registrat
     erase(&locations.registry_keys)
 }
 
-pub fn status() -> BrowserIntegrationStatus {
-    if !is_supported() {
-        return browser_status(BrowserStatusInputs::default());
-    }
-    let Ok(plan) = plan() else {
-        return browser_status(BrowserStatusInputs {
-            supported: true,
+pub fn status() -> RegistrationStatus {
+    let supported = is_supported();
+    let Some(plan) = supported.then(plan).and_then(Result::ok) else {
+        return RegistrationStatus {
+            supported,
             ..Default::default()
-        });
+        };
     };
     let RegistrationState {
         manifest_ready,
@@ -211,57 +189,56 @@ pub fn status() -> BrowserIntegrationStatus {
         edge_registered,
         firefox_registered,
     } = matches(&plan);
-    browser_status(BrowserStatusInputs {
-        supported: true,
+    RegistrationStatus {
+        supported,
         host_available: plan.host.is_file(),
         manifest_ready,
         chrome_registered,
         edge_registered,
         firefox_registered,
-        served_elsewhere: crate::browser_pipe::served_elsewhere(),
-    })
+    }
 }
 
-pub fn run() {
+pub fn run(record: fn(&'static str)) {
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
     match first.as_deref().and_then(|value| value.to_str()) {
         Some("unregister") => {
-            finish_verb(uninstall(), "unregister_ok");
+            finish_verb(uninstall(), "unregister_ok", record);
             return;
         }
         Some("register") => {
-            finish_verb(install().map(|_| ()), "registration_ok");
+            finish_verb(install(), "registration_ok", record);
             return;
         }
         _ => {}
     }
-    crate::diagnostics::record_browser_host_process("host_started");
+    record("host_started");
     let second = args.next();
     if !launcher_allowed(first.as_deref(), second.as_deref()) {
-        crate::diagnostics::record_browser_host_process("host_origin_rejected");
+        record("host_origin_rejected");
         return;
     }
     let stdin = io::stdin();
     let stdout = io::stdout();
     match serve(stdin.lock(), stdout.lock(), launch_desktop_app) {
-        Ok(response_count) if response_count > 0 => {
-            crate::diagnostics::record_browser_host_process("host_response_sent")
-        }
-        Ok(_) => crate::diagnostics::record_browser_host_process("host_no_request"),
-        Err(error) if error.kind() == ErrorKind::InvalidData => {
-            crate::diagnostics::record_browser_host_process("host_protocol_error")
-        }
-        Err(_) => crate::diagnostics::record_browser_host_process("host_io_error"),
+        Ok(response_count) if response_count > 0 => record("host_response_sent"),
+        Ok(_) => record("host_no_request"),
+        Err(error) if error.kind() == ErrorKind::InvalidData => record("host_protocol_error"),
+        Err(_) => record("host_io_error"),
     }
 }
 
-fn finish_verb(result: Result<(), RegistrationError>, ok_code: &'static str) {
+fn finish_verb(
+    result: Result<(), RegistrationError>,
+    ok_code: &'static str,
+    record: fn(&'static str),
+) {
     let code = match &result {
         Ok(()) => ok_code,
         Err(error) => error.diagnostic_code(),
     };
-    crate::diagnostics::record_browser_host_process(code);
+    record(code);
     if result.is_err() {
         std::process::exit(1);
     }
@@ -313,46 +290,6 @@ fn plan_registration(plan: &RegistrationPlan) -> (bool, bool, bool) {
         .iter()
         .all(|target| firefox_manifest_matches(target, &plan.host));
     (chrome, edge, firefox)
-}
-
-fn browser_status(inputs: BrowserStatusInputs) -> BrowserIntegrationStatus {
-    let BrowserStatusInputs {
-        supported,
-        host_available,
-        manifest_ready,
-        chrome_registered,
-        edge_registered,
-        firefox_registered,
-        served_elsewhere,
-    } = inputs;
-    let ready = supported
-        && host_available
-        && manifest_ready
-        && chrome_registered
-        && edge_registered
-        && firefox_registered;
-    let code = if !supported {
-        "unsupported"
-    } else if !host_available {
-        "hostMissing"
-    } else if !manifest_ready {
-        "manifestMissing"
-    } else if !chrome_registered || !edge_registered || !firefox_registered {
-        "registrationMissing"
-    } else {
-        "ready"
-    };
-    BrowserIntegrationStatus {
-        supported,
-        host_available,
-        manifest_ready,
-        chrome_registered,
-        edge_registered,
-        firefox_registered,
-        ready,
-        served_elsewhere,
-        code,
-    }
 }
 
 #[cfg(any(windows, target_os = "linux"))]
@@ -428,40 +365,5 @@ mod lifecycle_tests {
             registry_keys: Vec::new(),
         };
         assert!(erase_registration(&locations).is_err());
-    }
-}
-
-#[cfg(test)]
-mod served_elsewhere_tests {
-    use super::*;
-
-    fn registered() -> BrowserStatusInputs {
-        BrowserStatusInputs {
-            supported: true,
-            host_available: true,
-            manifest_ready: true,
-            chrome_registered: true,
-            edge_registered: true,
-            firefox_registered: true,
-            served_elsewhere: false,
-        }
-    }
-
-    #[test]
-    fn a_connection_that_another_sesame_holds_does_not_make_the_registration_look_broken() {
-        let held = browser_status(BrowserStatusInputs {
-            served_elsewhere: true,
-            ..registered()
-        });
-        assert!(held.served_elsewhere);
-        assert!(held.ready);
-        assert_eq!(held.code, "ready");
-    }
-
-    #[test]
-    fn a_registered_connection_that_nobody_else_holds_says_nothing_extra() {
-        let free = browser_status(registered());
-        assert!(!free.served_elsewhere);
-        assert!(free.ready);
     }
 }

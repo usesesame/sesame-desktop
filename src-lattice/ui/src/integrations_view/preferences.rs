@@ -69,6 +69,10 @@ impl Desktop {
             .filter(|h| h.registers_in_background())
             .map(|h| h.capabilities());
         let attached = self.store.backed_by_vault();
+        let always_minimized = self
+            .shell_host
+            .as_ref()
+            .is_some_and(|host| host.always_starts_minimized());
         let unavailable = attached && caps.is_none_or(|c| !c.autostart);
         let no_shortcut = attached && caps.is_none_or(|c| !c.global_shortcuts);
         let no_tray = attached && caps.is_none_or(|c| !c.system_tray);
@@ -92,6 +96,10 @@ impl Desktop {
                 "Start at sign-in",
                 if unavailable {
                     "Startup settings are unavailable for this vault."
+                } else if always_minimized && !shell.tray_enabled {
+                    "Opens minimized when you sign in. The vault stays locked until you unlock it."
+                } else if always_minimized {
+                    "Opens in the tray when you sign in. The vault stays locked until you unlock it."
                 } else if self.shell_host.is_some() {
                     "Open Sesame when you sign in to your desktop."
                 } else {
@@ -112,7 +120,7 @@ impl Desktop {
                 IntegrationMsg::ShellToggleMinimized,
             ),
         ] {
-            if id == "shell-toggle-minimized" && !shell.autostart_enabled {
+            if id == "shell-toggle-minimized" && (always_minimized || !shell.autostart_enabled) {
                 continue;
             }
             settings = settings.child(
@@ -894,12 +902,12 @@ impl Desktop {
                 } else {
                     s.button("browser-check", "Refresh", "secondary-button", Refresh)
                 };
-                el("div").class("settings-list").child(el("article").child(setting("Browser extension",if connected.pairing.is_some(){"Start pairing in the extension and confirm the matching request here."}else if connected.browser_ready{"Pair the extension before filling from this vault."}else{"The trial browser helper is unavailable. Start the trial with integrations enabled."})).child(link))
+                el("div").class("settings-list").child(el("article").child(setting("Browser extension",if connected.pairing.is_some(){"Start pairing in the extension and confirm the matching request here."}else if connected.browser_ready{"Pair the extension before filling from this vault."}else{"The browser helper is not running. Quit Sesame and open it again."})).child(link))
                     .children(connected.registrations.iter().enumerate().map(|(index,&(family,status))|{
                         use backend::Registration::*;
                         let text=match status{
-                            Available=>"Let this browser find the trial helper for your desktop account. Pairing is still required.",
-                            Registered=>"This browser can find the trial helper. Remove registration before moving the helper.",
+                            Available=>"Let this browser find Sesame. You still pair it before it can fill.",
+                            Registered=>"This browser can find Sesame. Remove the registration before you move or delete Sesame.",
                             Occupied=>"A registration already exists or this browser is unavailable. Sesame left it unchanged.",
                         };
                         el("article").child(setting(family.name(),text)).children((status!=Occupied).then(||s.button(&format!("register-browser-{index}"),if status==Registered{"Remove registration"}else{"Register helper"},"secondary-button",RegisterBrowser(family,status==Available)).attr_if("disabled","",connected.pairing.is_some())))

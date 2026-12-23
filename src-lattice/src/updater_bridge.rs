@@ -101,7 +101,7 @@ async fn check(core: &HostCore, live: &dyn Fn() -> bool) -> Result<String, Strin
     }
     #[cfg(not(windows))]
     return Ok(format!(
-        "Sesame {version} is available. Update through your system package."
+        "Sesame {version} is available. Get it where you downloaded Sesame, or through your package manager."
     ));
     #[cfg(windows)]
     install(core, installed, &version, live).await
@@ -117,7 +117,7 @@ async fn install(
     use installer::{refusal_message, stage_installer};
     let rejected = "Sesame could not verify the native installer.";
     let cancelled = "Update cancelled.";
-    let offer = native_updates::offer(version).await?;
+    let offer = native_updates::offer(version, &crate::edition::installer_name(version)).await?;
     let key = pinned_release_pubkey().map_err(|_| rejected)?;
     let configured =
         updater::parse_minisign_pubkey(option_env!("SESAME_UPDATER_PUBLIC_KEY").ok_or(rejected)?)

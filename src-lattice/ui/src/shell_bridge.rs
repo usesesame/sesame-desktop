@@ -18,6 +18,12 @@ pub trait ShellHost: Send + 'static {
     fn registers_in_background(&self) -> bool {
         false
     }
+    fn opened_minimized(&self) -> bool {
+        false
+    }
+    fn always_starts_minimized(&self) -> bool {
+        false
+    }
     fn open_external_url(&mut self, url: &str) -> Result<(), String>;
     fn set_autostart(&mut self, enabled: bool, start_minimized: bool) -> Result<(), String>;
     fn apply_quick_access_shortcut(&mut self, canonical: &str) -> Result<(), String>;
@@ -55,7 +61,7 @@ pub struct NativeShellHost {
     app_id: String,
     app_name: String,
     executable: PathBuf,
-    trial: bool,
+    launch_args: Vec<String>,
 }
 
 impl NativeShellHost {
@@ -68,7 +74,7 @@ impl NativeShellHost {
             app_id: app_id.into(),
             app_name: app_name.into(),
             executable,
-            trial: false,
+            launch_args: Vec::new(),
         }
     }
 
@@ -92,10 +98,7 @@ impl ShellHost for NativeShellHost {
     fn set_autostart(&mut self, enabled: bool, start_minimized: bool) -> Result<(), String> {
         let autostart = Autostart::default_for_platform().map_err(|e| e.to_string())?;
         if enabled {
-            let mut args = Vec::new();
-            if self.trial {
-                args.push("--trial".into());
-            }
+            let mut args = self.launch_args.clone();
             if start_minimized {
                 args.push(MINIMIZED_LAUNCH_ARG.to_owned());
             }
@@ -129,5 +132,5 @@ fn trial_only_supports_web_links() {
     assert!(host.open_external_url("file:///example").is_err());
 }
 
-mod trial;
-pub use trial::TrialShell;
+mod desktop;
+pub use desktop::DesktopShell;

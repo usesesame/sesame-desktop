@@ -427,7 +427,7 @@ fn standalone_packaging_kit_preserves_security_and_upgrade_contracts() {
     assert!(!nsis.to_ascii_lowercase().contains("rmdir /r"));
 
     let linux_build = include_str!("../../packaging/linux/build-packages.sh");
-    assert!(linux_build.contains("app.usesesame.desktop"));
+    assert!(linux_build.contains("License: AGPL-3.0-or-later"));
     assert!(linux_build.contains("sesame-browser-host unregister"));
     assert!(linux_build.contains("pre-remove.sh"));
     assert!(!linux_build.contains("--unregister-native-host"));
@@ -436,7 +436,7 @@ fn standalone_packaging_kit_preserves_security_and_upgrade_contracts() {
     assert!(!linux_build.to_ascii_lowercase().contains("xdg-dbus-proxy"));
 
     let desktop_entry = include_str!("../../packaging/linux/sesame.desktop");
-    assert!(desktop_entry.contains("StartupWMClass=app.usesesame.desktop"));
+    assert!(desktop_entry.contains("StartupWMClass=Sesame"));
 
     let pre_remove = include_str!("../../packaging/linux/pre-remove.sh");
     assert!(pre_remove.contains("\"${1:-}\" = \"remove\""));
@@ -481,7 +481,9 @@ fn standalone_packaging_kit_preserves_security_and_upgrade_contracts() {
             0x9C, 0x63, 0x60, 0x00, 0x02, 0x00, 0x00, 0x05, 0x00, 0x01, 0xE2, 0x26, 0x05, 0x9B,
             0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
         ];
-        std::fs::write(bin_dir.join("app.usesesame.desktop.png"), MINIMAL_PNG).unwrap();
+        let icons = bin_dir.join("icons");
+        std::fs::create_dir_all(&icons).unwrap();
+        std::fs::write(icons.join("128x128.png"), MINIMAL_PNG).unwrap();
 
         let run = std::process::Command::new("bash")
             .arg(&script)
@@ -502,28 +504,21 @@ fn standalone_packaging_kit_preserves_security_and_upgrade_contracts() {
                 .map(|s| s.success())
                 .unwrap_or(false)
         };
-        let outputs: Vec<String> = std::fs::read_dir(&out_dir)
-            .unwrap()
-            .filter_map(|entry| entry.ok())
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .collect();
-        if tool_exists("dpkg-deb") {
-            assert!(
-                outputs.iter().any(|name| name.ends_with(".deb")),
-                "expected .deb in {outputs:?}"
-            );
-        }
-        if tool_exists("rpmbuild") {
-            assert!(
-                outputs.iter().any(|name| name.ends_with(".rpm")),
-                "expected .rpm in {outputs:?}"
-            );
-        }
-        if tool_exists("appimagetool") {
-            assert!(
-                outputs.iter().any(|name| name.ends_with(".AppImage")),
-                "expected .AppImage in {outputs:?}"
-            );
+        let (deb, rpm, appimage) = match std::env::consts::ARCH {
+            "aarch64" => ("arm64", "aarch64", "aarch64"),
+            _ => ("amd64", "x86_64", "amd64"),
+        };
+        for (tool, package) in [
+            ("dpkg-deb", format!("deb/Sesame_0.9.0_{deb}.deb")),
+            ("rpmbuild", format!("rpm/Sesame-0.9.0-1.{rpm}.rpm")),
+            (
+                "appimagetool",
+                format!("appimage/Sesame_0.9.0_{appimage}.AppImage"),
+            ),
+        ] {
+            if tool_exists(tool) {
+                assert!(out_dir.join(&package).is_file(), "expected {package}");
+            }
         }
         if tool_exists("makensis")
             && std::process::Command::new("makensis")

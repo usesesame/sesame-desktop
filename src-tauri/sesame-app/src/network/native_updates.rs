@@ -98,14 +98,15 @@ pub struct NativeOffer {
     pub version: String,
 }
 
-pub async fn offer(version: &str) -> VaultResult<NativeOffer> {
+pub async fn offer(version: &str, installer: &str) -> VaultResult<NativeOffer> {
     let trust = updater::updater_trust()?;
     let manifest = metadata(endpoint(option_env!("SESAME_NATIVE_UPDATE_MANIFEST_URL"))?).await?;
-    verified_offer(version, &manifest, &trust)
+    verified_offer(version, installer, &manifest, &trust)
 }
 
 fn verified_offer(
     version: &str,
+    installer: &str,
     manifest: &Value,
     trust: &updater::UpdaterTrust,
 ) -> VaultResult<NativeOffer> {
@@ -120,7 +121,9 @@ fn verified_offer(
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .ok_or(INVALID)?;
-    let url=format!("https://github.com/usesesame/sesame-desktop/releases/download/v{version}/Sesame-Native-{arch}-setup.exe");
+    let url = format!(
+        "https://github.com/usesesame/sesame-desktop/releases/download/v{version}/{installer}"
+    );
     if manifest.get("version").and_then(Value::as_str) != Some(version)
         || manifest.get("url").and_then(Value::as_str) != Some(url.as_str())
         || entry.get("url").and_then(Value::as_str) != Some(url.as_str())
@@ -172,7 +175,7 @@ impl NativeOffer {
 
 #[cfg(test)]
 #[test]
-fn native_offers_require_the_native_installer_and_a_matching_signed_receipt() {
+fn native_offers_require_the_named_installer_and_a_matching_signed_receipt() {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     use ed25519_dalek::{Signer, SigningKey};
     use serde_json::json;
@@ -212,16 +215,20 @@ fn native_offers_require_the_native_installer_and_a_matching_signed_receipt() {
             "candidateReceipt":{"payload":claims,"signingKeyId":"fictional-candidate-key",
             "signature":URL_SAFE_NO_PAD.encode(key.sign(claims.as_bytes()).to_bytes())}})
     };
-    let mut native = signed(&format!("Sesame-Native-{arch}-setup.exe"));
-    let offer = verified_offer("1.2.3", &native, &trust).unwrap();
+    let name = format!("Sesame-Native-{arch}-setup.exe");
+    let mut native = signed(&name);
+    let offer = verified_offer("1.2.3", &name, &native, &trust).unwrap();
     assert_eq!(offer.artifact.bytes, 42);
     assert_eq!(offer.url(), native["url"]);
-    assert!(verified_offer("1.2.4", &native, &trust).is_err());
-    let other = signed("Sesame_1.2.3_x64-setup.exe");
-    assert!(verified_offer("1.2.3", &other, &trust).is_err());
+    assert!(verified_offer("1.2.4", &name, &native, &trust).is_err());
+    let shared = "Sesame_1.2.3_x64-setup.exe";
+    let other = signed(shared);
+    assert!(verified_offer("1.2.3", shared, &other, &trust).is_ok());
+    assert!(verified_offer("1.2.3", shared, &native, &trust).is_err());
+    assert!(verified_offer("1.2.3", &name, &other, &trust).is_err());
     native["platforms"][&target]["url"] = other["url"].clone();
-    assert!(verified_offer("1.2.3", &native, &trust).is_err());
+    assert!(verified_offer("1.2.3", &name, &native, &trust).is_err());
     native["platforms"][&target]["url"] = native["url"].clone();
     native["candidateReceipt"] = other["candidateReceipt"].clone();
-    assert!(verified_offer("1.2.3", &native, &trust).is_err());
+    assert!(verified_offer("1.2.3", &name, &native, &trust).is_err());
 }

@@ -51,6 +51,10 @@ pub(crate) fn stage_manifests(profile: &Path, host: &Path) -> Result<(), String>
 }
 
 pub fn run() {
+    if crate::edition::INSTALLED {
+        sesame_platform::browser_host::registration::run(crate::diagnostics::record_browser_helper);
+        return;
+    }
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
     let second = args.next();

@@ -194,6 +194,8 @@ pub struct Desktop {
     integrations: integrations::Integrations,
     shell_host: Option<Box<dyn shell_bridge::ShellHost>>,
     memory: Option<remembered::Memory>,
+    blocked: Option<String>,
+    hide_into_tray: bool,
     system_dark: bool,
     follow_system: bool,
     pub dark: bool,
@@ -208,6 +210,13 @@ impl Desktop {
         (prefs.autostart_enabled, prefs.start_minimized) = host.startup();
         self.shell_host = Some(Box::new(host));
         self
+    }
+
+    pub fn blocked(dark: bool, reason: impl Into<String>) -> Self {
+        Self {
+            blocked: Some(reason.into()),
+            ..Self::from_logins(dark, Vec::new(), ["Personal", "Work"])
+        }
     }
 
     fn from_logins(dark: bool, logins: Vec<Rc<Login>>, folders: [&'static str; 2]) -> Self {
@@ -241,6 +250,8 @@ impl Desktop {
             approval: Default::default(),
             shell_host: None,
             memory: None,
+            blocked: None,
+            hide_into_tray: false,
             system_dark: dark,
             follow_system: false,
             dark,

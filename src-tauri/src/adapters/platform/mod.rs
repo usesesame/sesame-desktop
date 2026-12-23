@@ -12,8 +12,6 @@ pub(crate) mod native_confirm;
 pub(crate) mod navigation_guard;
 pub(crate) mod profile_access;
 pub(crate) mod session_guard;
-#[cfg(windows)]
-pub(crate) mod system_path;
 pub(crate) mod web_engine;
 #[cfg(any(
     test,

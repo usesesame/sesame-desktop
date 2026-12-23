@@ -1,4 +1,4 @@
-use crate::host::HostCore;
+use crate::{edition, host::HostCore};
 use latticeui::ui::Sender;
 use sesame_app::application::{
     cli_broker::*,
@@ -10,6 +10,7 @@ use sesame_native_ui::{
     Msg,
     approval::{Answer, Bridge, ClipboardJob, Event, Offer},
 };
+use sesame_platform::browser_host::registration;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -210,15 +211,19 @@ impl HostCore {
         self.bind(sender);
         let executable =
             std::env::current_exe().map_err(|_| "Sesame could not locate its executable.")?;
-        let helper = executable.with_file_name(format!(
-            "sesame-lattice-browser-host{}",
-            std::env::consts::EXE_SUFFIX
-        ));
-        if helper.is_file() {
+        let helper = edition::browser_helper(&executable);
+        if edition::INSTALLED {
+            let code = match registration::install() {
+                Ok(()) => "registration_ok",
+                Err(error) => error.diagnostic_code(),
+            };
+            if self.paths().vault_path().is_file() {
+                self.record_event("browser_host", code);
+            }
+        } else if helper.is_file() {
             crate::browser_host::stage_manifests(self.paths().data_dir(), &helper)?;
         }
-        #[cfg(windows)]
-        let executable = executable.with_file_name("sesame-lattice-cli.exe");
+        let executable = edition::terminal_client(executable);
         let core = self.clone();
         std::thread::Builder::new()
             .name("terminal-listener".into())

@@ -45,8 +45,8 @@ test('the crates both desktop apps share do not depend on Tauri or a window tool
   }
 })
 
-test('only the native app asks for the separate trial connection names', () => {
-  assert.match(read('src-lattice', 'Cargo.toml'), /^sesame-platform = \{ path = "\.\.\/src-tauri\/sesame-platform", features = \["trial"\] \}$/m)
+test('only the native trial asks for the separate trial connection names', () => {
+  assert.match(read('src-lattice', 'Cargo.toml'), /^sesame-platform = \{ path = "\.\.\/src-tauri\/sesame-platform" \}$/m)
   const tauri = read('src-tauri', 'Cargo.toml')
   assert.match(tauri, /^sesame-platform = \{ path = "sesame-platform" \}$/m)
   assert.doesNotMatch(tauri, /sesame-platform\/trial/)

@@ -55,6 +55,7 @@ impl Desktop {
         let shell = &mut self.integrations.shell;
         if memory.choice.keep_in_tray && host.set_tray(true).is_ok() {
             shell.registration_pending = true;
+            self.hide_into_tray = host.opened_minimized();
         }
         let saved = &memory.choice.shortcut;
         shell.quick_access_shortcut.clone_from(saved);
@@ -75,6 +76,7 @@ mod tests {
     use crate::approval::Event;
     use crate::shell_bridge::ShellHost;
     use crate::{IntegrationMsg, Msg, input};
+    use latticeui::platform::WindowCommand;
     use latticeui::platform::shell::{ShellCapabilities, capabilities};
     use latticeui::ui::{Context, Program};
     use std::sync::{Arc, Mutex};
@@ -92,6 +94,9 @@ mod tests {
             }
         }
         fn registers_in_background(&self) -> bool {
+            true
+        }
+        fn opened_minimized(&self) -> bool {
             true
         }
         fn set_tray(&mut self, on: bool) -> Result<(), String> {
@@ -161,6 +166,26 @@ mod tests {
         assert!(!desktop.integrations.shell.tray_enabled);
         assert!(desktop.integrations.shell.shortcut_error.is_some());
         assert!(saves.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_minimized_start_hides_only_once_the_tray_icon_exists() {
+        for (tray, expected) in [(true, Some(WindowCommand::Hide)), (false, None)] {
+            let (mut desktop, _, _) = desktop(chosen("Ctrl+Shift+K"));
+            desktop.restore_registrations();
+            assert!(desktop.window_command.is_none());
+            let mut cx = Context::default();
+            desktop.update(Msg::Live(Event::Tray(tray, tray)), &mut cx);
+            assert_eq!(desktop.window_command.take(), expected);
+            desktop.update(Msg::Live(Event::Tray(true, true)), &mut cx);
+            assert_eq!(desktop.window_command.take(), None);
+        }
+        let (mut desktop, _, _) = desktop(chosen("Ctrl+Shift+K"));
+        desktop.restore_registrations();
+        let mut cx = Context::default();
+        desktop.update(Msg::Live(Event::Activate), &mut cx);
+        desktop.update(Msg::Live(Event::Tray(true, true)), &mut cx);
+        assert_eq!(desktop.window_command, Some(WindowCommand::ShowAndFocus));
     }
 
     #[test]

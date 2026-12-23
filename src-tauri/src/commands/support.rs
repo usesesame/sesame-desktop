@@ -258,7 +258,7 @@ pub fn manage_browser_pairing(
 pub fn repair_browser_integration(
     app: AppHandle,
 ) -> VaultResult<browser_host::BrowserIntegrationStatus> {
-    match browser_host::repair() {
+    match browser_host::install() {
         Ok(status) => {
             diagnostics::record_browser_host_registration(&app, "registration_ok");
             Ok(status)

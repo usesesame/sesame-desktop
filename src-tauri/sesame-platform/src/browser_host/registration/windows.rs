@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use super::{plan_registration, RegistrationError, RegistrationPlan, RegistrationState, HOST_NAME};
 
-use crate::app_identity::APP_IDENTIFIER;
+use crate::APP_IDENTIFIER;
 
 pub const HOST_FILE_NAME: &str = "sesame-browser-host.exe";
 

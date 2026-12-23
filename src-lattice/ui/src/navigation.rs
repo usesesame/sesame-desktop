@@ -53,6 +53,9 @@ impl Desktop {
     }
 
     pub(super) fn screen(&self) -> El<Msg> {
+        if let Some(reason) = &self.blocked {
+            return self.blocked_screen(reason);
+        }
         if self.is_setup_active() && !self.store.unlocking() {
             return self.setup_screen();
         }

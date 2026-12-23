@@ -8,8 +8,6 @@ mod commands;
 #[cfg(feature = "wdio")]
 mod desktop_e2e;
 mod diagnostics;
-#[cfg(any(windows, test))]
-mod machine_path;
 #[cfg(test)]
 mod record_secret_save_tests;
 #[cfg(test)]
@@ -459,8 +457,8 @@ pub fn run_terminal_client() -> i32 {
     }
     let arguments: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     #[cfg(windows)]
-    if let Some(request) = machine_path::requested(&arguments) {
-        return adapters::platform::system_path::run(request);
+    if let Some(request) = sesame_platform::machine_path::requested(&arguments) {
+        return sesame_platform::system_path::run(request);
     }
     terminal_client::run_from_environment(&arguments, app_identity::APP_VERSION)
 }

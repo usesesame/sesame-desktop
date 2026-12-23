@@ -1,6 +1,7 @@
 use super::{HOST_NAME, firefox_manifest_bytes, manifest_bytes};
-use crate::host::HostCore;
+use crate::{edition, host::HostCore};
 use sesame_native_ui::backend::{BrowserFamily, Failure, Registration};
+use sesame_platform::browser_host::registration as shared;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -34,10 +35,7 @@ fn identical(path: &Path, bytes: &[u8]) -> bool {
 
 impl Manifest {
     fn load(profile: &Path, family: BrowserFamily) -> Option<Self> {
-        let helper = std::env::current_exe().ok()?.with_file_name(format!(
-            "sesame-lattice-browser-host{}",
-            std::env::consts::EXE_SUFFIX
-        ));
+        let helper = edition::browser_helper(&std::env::current_exe().ok()?);
         if !helper.is_file() || !ordinary(&helper) {
             return None;
         }
@@ -204,6 +202,18 @@ impl HostCore {
         if !self.bridge.browser_ready() {
             return Vec::new();
         }
+        if edition::INSTALLED {
+            let status = shared::status();
+            return [
+                (BrowserFamily::Firefox, status.firefox_registered),
+                (BrowserFamily::Chrome, status.chrome_registered),
+                (BrowserFamily::Edge, status.edge_registered),
+            ]
+            .into_iter()
+            .filter(|(_, registered)| !(*registered && status.manifest_ready))
+            .map(|(family, _)| (family, Registration::Available))
+            .collect();
+        }
         let families = [
             BrowserFamily::Firefox,
             BrowserFamily::Chrome,
@@ -240,6 +250,13 @@ impl HostCore {
                 .is_some()
         {
             return Err(Failure::Conflict);
+        }
+        if edition::INSTALLED {
+            return if enable {
+                shared::install().map_err(|_| Failure::Storage)
+            } else {
+                Err(Failure::Conflict)
+            };
         }
         Manifest::load(self.paths().data_dir(), family)
             .ok_or(Failure::Conflict)?

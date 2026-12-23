@@ -106,7 +106,7 @@ pub fn updater_targets_for_os(
         ("windows", "x86_64") => Ok(&[WINDOWS_X64_NSIS_TARGET, WINDOWS_X64_TARGET]),
         ("windows", "aarch64") => Ok(&[WINDOWS_ARM64_NSIS_TARGET, WINDOWS_ARM64_TARGET]),
         ("linux", _) => Err(UpdateError::UnsupportedPlatform(
-            "In-app updates stay off on Linux. Update Sesame through your system package.",
+            "In-app updates stay off on Linux. Get new versions where you downloaded Sesame, or through your package manager.",
         )),
         _ => Err(UpdateError::UnsupportedPlatform(
             "In-app updates are not enabled for this platform.",
