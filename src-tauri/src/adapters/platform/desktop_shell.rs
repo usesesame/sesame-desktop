@@ -425,6 +425,9 @@ pub(crate) fn ensure_main_window(app: &AppHandle) -> Option<WebviewWindow> {
     if let Some(window) = app.get_webview_window("main") {
         return Some(window);
     }
+    if !super::profile_access::is_claimed(app) {
+        return None;
+    }
     let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("Sesame")
         .inner_size(1360.0, 860.0)

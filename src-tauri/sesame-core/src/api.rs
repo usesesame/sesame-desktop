@@ -7,6 +7,7 @@ use crate::crypto::{
 };
 use crate::loader::{Credential, MigrationPlan, VaultLoader};
 use crate::migration::fresh_vault_id;
+use crate::storage::{vault_file_digest, FileDigest};
 use crate::types::{Folder, VaultEntry, VaultFile, VaultPayload};
 use crate::util::{fill_secret, generate_recovery_kit};
 use crate::{
@@ -22,6 +23,7 @@ pub struct OpenedVault {
     /// True when opening upgraded file/payload in memory; the caller decides when to persist.
     pub migrated: bool,
     pub migration: MigrationPlan,
+    pub(crate) read_as: FileDigest,
 }
 
 impl Drop for OpenedVault {
@@ -100,8 +102,10 @@ pub fn create_vault(password: &str, vault_name: &str) -> VaultResult<(OpenedVaul
         setup_complete: false,
         payload: encrypted_payload,
     };
+    let read_as = vault_file_digest(&file)?;
     Ok((
         OpenedVault {
+            read_as,
             key: vault_key,
             payload,
             file,

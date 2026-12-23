@@ -19,6 +19,7 @@ pub mod password_attempts;
 pub mod pending_change;
 pub mod pending_import;
 pub mod platform;
+pub mod profile_lock;
 pub mod record_store;
 pub mod release_record;
 pub mod secret_fields;
@@ -407,6 +408,7 @@ pub struct UnlockedVault {
     pub hello_wrap: Option<HelloWrap>,
     pub setup_complete: bool,
     format_upgrade_pending: bool,
+    known_files: [storage::FileDigest; 2],
     upgrade_digests: Option<UpgradeDigests>,
     opened_in_lock_generation: u64,
     browser_writes: Vec<BrowserWrite>,
@@ -429,6 +431,7 @@ impl UnlockedVault {
             hello_wrap: opened.file.hello_wrap.clone(),
             setup_complete: opened.file.setup_complete,
             format_upgrade_pending: opened.migration.source_format < VAULT_FORMAT_VERSION,
+            known_files: [opened.read_as, storage::vault_file_digest(&opened.file)?],
             upgrade_digests: None,
             opened_in_lock_generation: 0,
             browser_writes: Vec::new(),

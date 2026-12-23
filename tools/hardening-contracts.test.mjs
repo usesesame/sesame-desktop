@@ -1232,3 +1232,9 @@ test('every configured window is created in code, turns off WebView2 autofill, a
   assert.ok(wry, 'Cargo.lock must lock wry')
   assert.equal(wry[1], '0.58.2', 'update the wry defaults before changing wry')
 })
+
+test('the desktop app claims the profile before it touches anything in it', () => {
+  const lib = withoutComments(read('src-tauri', 'src', 'lib.rs'))
+  const setup = braceBody(lib, lib.indexOf('.setup(|app| {'), false)
+  assert.match(setup, /^\s*\{?\s*if !adapters::platform::profile_access::claim\(app\) \{\s*return Ok\(\(\)\);\s*\}/)
+})

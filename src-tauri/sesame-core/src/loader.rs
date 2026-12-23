@@ -9,8 +9,10 @@ use crate::{
     api::OpenedVault,
     crypto::{decrypt_bytes, derive_key, unwrap_with_password, validate_kdf_params},
     migration::{migrate_payload, migrate_vault_file, MIN_SUPPORTED_VAULT_FORMAT},
-    payload_aad_for_file, BackupCompatibility, CipherBlob, VaultFile, VaultPayload,
-    MAX_VAULT_FILE_BYTES, RECOVERY_WRAP_AAD, SETUP_STATE_FORMAT, VAULT_FORMAT_VERSION, WRAP_AAD,
+    payload_aad_for_file,
+    storage::vault_file_digest,
+    BackupCompatibility, CipherBlob, VaultFile, VaultPayload, MAX_VAULT_FILE_BYTES,
+    RECOVERY_WRAP_AAD, SETUP_STATE_FORMAT, VAULT_FORMAT_VERSION, WRAP_AAD,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -297,7 +299,9 @@ impl VaultLoader {
             envelope_changed,
             payload_changed,
         };
+        let read_as = vault_file_digest(file).map_err(|_| LoadFailure::InvalidStructure)?;
         Ok(OpenedVault {
+            read_as,
             key,
             payload,
             file: next_file,

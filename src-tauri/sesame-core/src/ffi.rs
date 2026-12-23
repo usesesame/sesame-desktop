@@ -187,6 +187,7 @@ mod tests {
 
     fn fictional_opened_vault() -> OpenedVault {
         OpenedVault {
+            read_as: [0; 32],
             key: Zeroizing::new([7_u8; 32]),
             payload: VaultPayload::default(),
             file: VaultFile {

@@ -13,6 +13,7 @@ pub(crate) mod dll_search;
 pub(crate) mod external_url;
 pub(crate) mod native_confirm;
 pub(crate) mod navigation_guard;
+pub(crate) mod profile_access;
 pub(crate) mod session_guard;
 #[cfg(windows)]
 pub(crate) mod system_path;
