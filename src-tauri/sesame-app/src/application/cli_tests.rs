@@ -25,8 +25,8 @@ use super::cli_broker::{
     CliUnlockRequestEvent, COOLING_FIRST, COOLING_MESSAGE,
 };
 use super::cli_requests::{
-    list_within, release_at, resolve_terminal_request_in_state, serve_cli_request, CliContext,
-    CliHost,
+    list_within, release_at, resolve_connected_request, resolve_terminal_request_in_state,
+    serve_cli_request, CliContext, CliHost,
 };
 use super::lifecycle::{lock_and_notify, unlock_vault_in_state};
 use super::release_record::{release_record_page_in_state, ReleaseRecordQuery};
@@ -1249,6 +1249,54 @@ fn a_closed_terminal_ends_the_approval_without_an_answer() {
     assert!(events.contains(&"approvalCancelled:connectionClosed".to_string()));
     assert!(harness.approvals.pending_request().is_none());
     assert!(!harness.slot.is_taken());
+}
+
+#[test]
+fn a_program_that_leaves_while_an_answer_is_checked_still_starts_the_back_off() {
+    for leaves_after_confirming in [false, true] {
+        let harness = Harness::new();
+        let (_, events) = harness.run_with(
+            &get(24, Some("username"), false),
+            &terminal(100),
+            |host, effects| {
+                let event = harness.pending();
+                harness.approvals.window_focus_changed(true);
+                harness.clock.advance(Duration::from_secs(1));
+                let asked = AtomicBool::new(false);
+                let connected = || {
+                    let waiting = harness
+                        .approvals
+                        .is_waiting_for_confirmation(&event.approval_id);
+                    leaves_after_confirming && (waiting || !asked.load(Ordering::SeqCst)) && {
+                        asked.fetch_or(waiting, Ordering::SeqCst);
+                        true
+                    }
+                };
+                let answer = resolve_connected_request(
+                    &harness.approvals,
+                    effects,
+                    CliDecisionInput {
+                        approval_id: event.approval_id.clone(),
+                        decision: CliDecisionKind::Allow,
+                        item_id: None,
+                        allow_terminal: Some(false),
+                        clear_after_seconds: None,
+                    },
+                    &|| harness.allowances.revision(),
+                    &|| true,
+                    &connected,
+                );
+                assert_eq!(asked.load(Ordering::SeqCst), leaves_after_confirming);
+                assert_eq!(answer, Ok(ApprovalAnswer::Declined));
+                host.gone.store(true, Ordering::SeqCst);
+            },
+        );
+        assert!(
+            events.contains(&"approvalCancelled:connectionClosed".to_string()),
+            "{leaves_after_confirming}: {events:?}"
+        );
+        assert!(harness.approvals.start(&id(25)).is_err());
+    }
 }
 
 #[test]

@@ -9,6 +9,7 @@ pub(crate) fn node(window: &Window, id: &str) -> Option<usize> {
         .find(|&n| doc.element(n).is_some_and(|e| e.id.as_deref() == Some(id)))
 }
 
+#[track_caller]
 pub(crate) fn wait_for(window: &mut Window, condition: impl Fn(&Window) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while !condition(window) {

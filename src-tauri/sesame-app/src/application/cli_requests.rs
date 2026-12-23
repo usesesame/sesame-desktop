@@ -120,7 +120,6 @@ pub fn resolve_connected_request(
     connected: &dyn Fn() -> bool,
 ) -> Result<ApprovalAnswer, &'static str> {
     if !connected() {
-        approvals.revoke(&decision.approval_id);
         return Ok(ApprovalAnswer::Declined);
     }
     let mut last_allow = false;
@@ -142,7 +141,6 @@ pub fn resolve_connected_request(
         last_allow = confirmed && last_prompt;
     }
     if !connected() {
-        approvals.revoke(&decision.approval_id);
         return Ok(ApprovalAnswer::Declined);
     }
     let allowed = decision.decision == CliDecisionKind::Allow;

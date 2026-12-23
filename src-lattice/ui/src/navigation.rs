@@ -94,7 +94,6 @@ impl Desktop {
     pub(super) fn lock(&mut self, cx: &mut Context<Msg>) {
         self.quick = None;
         self.store.typing = None;
-        self.approval.dismiss();
         self.approval.stop_sync();
         self.approval.clipboard_result(false);
         cx.reset_session();

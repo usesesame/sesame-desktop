@@ -311,113 +311,130 @@ impl CliHost for Terminal<'_> {
         self.core.bridge.send(Event::Refresh);
     }
     fn approval_requested(&self, event: &CliApprovalRequestEvent) {
-        let core = self.core;
-        let epoch = core.state.session_epoch();
-        let id = &event.approval_id;
-        let wanted =
-            || self.peer_connected() && core.state.session_epoch() == epoch && core.cli.is_open(id);
-        let terminal = event.terminal.as_deref().unwrap_or("Unknown terminal");
-        let target = if event.remote {
-            "Remote terminal"
+        answer_terminal_request(self.core, self.presence, &|| self.peer_connected(), event);
+    }
+}
+
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn answer_terminal_request(
+    core: &HostCore,
+    presence: &ReleasePresence,
+    connected: &dyn Fn() -> bool,
+    event: &CliApprovalRequestEvent,
+) {
+    let epoch = core.state.session_epoch();
+    let id = &event.approval_id;
+    let wanted = || connected() && core.state.session_epoch() == epoch && core.cli.is_open(id);
+    let terminal = event.terminal.as_deref().unwrap_or("Unknown terminal");
+    let target = if event.remote {
+        "Remote terminal"
+    } else {
+        "Terminal"
+    };
+    let action = match event.command {
+        CliCommandKind::List => "List vault items",
+        CliCommandKind::Get if event.copy => "Copy a field to the clipboard",
+        CliCommandKind::Get => "Print a field in the terminal",
+        CliCommandKind::Totp if event.copy => "Copy a one-time code",
+        CliCommandKind::Totp => "Print a one-time code in the terminal",
+    };
+    let mut options: Vec<_> = event
+        .candidates
+        .iter()
+        .map(|v| {
+            let label = format!(
+                "{} · {}",
+                v.title,
+                v.field_name.as_deref().unwrap_or(&v.kind)
+            );
+            (label, Some(v.id.clone()))
+        })
+        .collect();
+    if event.command == CliCommandKind::List {
+        options.push(("Allow once".into(), None));
+    }
+    let remember = event.can_allow_terminal && !event.allowed && options.len() == 1;
+    if remember {
+        let item = options[0].1.clone();
+        options.push(("Allow this terminal for five minutes".into(), item));
+    }
+    let needs_presence =
+        event.needs_presence || event.candidates.iter().any(|item| item.field_hidden);
+    let unavailable = event.missing_field || event.not_found.is_some();
+    let detail = format!(
+        "{target} · {terminal}. {}",
+        if unavailable {
+            "No matching item or field."
         } else {
-            "Terminal"
-        };
-        let action = match event.command {
-            CliCommandKind::List => "List vault items",
-            CliCommandKind::Get if event.copy => "Copy a field to the clipboard",
-            CliCommandKind::Get => "Print a field in the terminal",
-            CliCommandKind::Totp if event.copy => "Copy a one-time code",
-            CliCommandKind::Totp => "Print a one-time code in the terminal",
-        };
-        let mut options: Vec<_> = event
-            .candidates
-            .iter()
-            .map(|v| {
-                let label = format!(
-                    "{} · {}",
-                    v.title,
-                    v.field_name.as_deref().unwrap_or(&v.kind)
-                );
-                (label, Some(v.id.clone()))
+            event.field.as_deref().unwrap_or(if remember {
+                "Choose whether to allow one request or this terminal for five minutes."
+            } else {
+                "This permission applies to one request."
             })
-            .collect();
-        if event.command == CliCommandKind::List {
-            options.push(("Allow once".into(), None));
         }
-        let remember = event.can_allow_terminal && !event.allowed && options.len() == 1;
-        if remember {
-            let item = options[0].1.clone();
-            options.push(("Allow this terminal for five minutes".into(), item));
-        }
-        let needs_presence =
-            event.needs_presence || event.candidates.iter().any(|item| item.field_hidden);
-        let unavailable = event.missing_field || event.not_found.is_some();
-        let detail = format!(
-            "{target} · {terminal}\n{}",
-            if unavailable {
-                "No matching item or field."
-            } else {
-                event.field.as_deref().unwrap_or(if remember {
-                    "Choose whether to allow one request or this terminal for five minutes."
-                } else {
-                    "This permission applies to one request."
-                })
-            }
-        );
-        let answer = core.bridge.ask(
-            action,
-            detail,
-            if unavailable {
-                vec!["Dismiss".into()]
-            } else {
-                options.iter().map(|o| o.0.clone()).collect()
-            },
-            needs_presence && !unavailable,
-            &wanted,
-        );
-        let selected = answer
-            .as_ref()
-            .and_then(|response| options.get(response.index));
-        let proven = !needs_presence
-            || answer.as_ref().is_some_and(|a| {
-                !a.proof.is_empty()
-                    && wanted()
-                    && self
-                        .presence
-                        .grant_with_password_in(&core.state, a.proof.expose())
-                        .is_ok()
-            });
-        let allow = selected.is_some() && proven && wanted() && !unavailable;
-        let decision = CliDecisionInput {
+    );
+    let answer = core.bridge.ask(
+        action,
+        detail,
+        if unavailable {
+            vec!["Dismiss".into()]
+        } else {
+            options.iter().map(|o| o.0.clone()).collect()
+        },
+        needs_presence && !unavailable,
+        &wanted,
+    );
+    if !wanted() {
+        return;
+    }
+    let selected = answer
+        .as_ref()
+        .and_then(|response| options.get(response.index));
+    let proven = !needs_presence
+        || answer.as_ref().is_some_and(|a| {
+            !a.proof.is_empty()
+                && wanted()
+                && presence
+                    .grant_with_password_in(&core.state, a.proof.expose())
+                    .is_ok()
+        });
+    let allow = selected.is_some() && proven && wanted() && !unavailable;
+    let decision = CliDecisionInput {
+        approval_id: id.clone(),
+        decision: if unavailable {
+            CliDecisionKind::Dismiss
+        } else if allow {
+            CliDecisionKind::Allow
+        } else {
+            CliDecisionKind::Deny
+        },
+        item_id: selected.and_then(|v| v.1.clone()),
+        allow_terminal: Some(
+            allow && remember && answer.as_ref().is_some_and(|answer| answer.index == 1),
+        ),
+        clear_after_seconds: None,
+    };
+    let result = cli_requests::resolve_connected_request(
+        &core.cli,
+        core,
+        decision,
+        &|| core.terminal.revision(),
+        &|| wanted() && presence.require(epoch).is_ok(),
+        &|| connected() && core.state.session_epoch() == epoch,
+    );
+    let settled = matches!(
+        result,
+        Ok(sesame_app::application::browser_fill::ApprovalAnswer::Sent
+            | sesame_app::application::browser_fill::ApprovalAnswer::Declined)
+    );
+    if !settled && wanted() {
+        let refusal = CliDecisionInput {
             approval_id: id.clone(),
-            decision: if unavailable {
-                CliDecisionKind::Dismiss
-            } else if allow {
-                CliDecisionKind::Allow
-            } else {
-                CliDecisionKind::Deny
-            },
-            item_id: selected.and_then(|v| v.1.clone()),
-            allow_terminal: Some(
-                allow && remember && answer.as_ref().is_some_and(|answer| answer.index == 1),
-            ),
+            decision: CliDecisionKind::Deny,
+            item_id: None,
+            allow_terminal: None,
             clear_after_seconds: None,
         };
-        let result = cli_requests::resolve_connected_request(
-            &core.cli,
-            core,
-            decision,
-            &|| core.terminal.revision(),
-            &|| wanted() && self.presence.require(epoch).is_ok(),
-            &wanted,
-        );
-        if !matches!(
-            result,
-            Ok(sesame_app::application::browser_fill::ApprovalAnswer::Sent
-                | sesame_app::application::browser_fill::ApprovalAnswer::Declined)
-        ) || !self.peer_connected()
-        {
-            core.cli.revoke(id);
-        }
+        let _ = core.cli.decide(refusal, core.terminal.revision(), false);
     }
 }

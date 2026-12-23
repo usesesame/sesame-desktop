@@ -149,6 +149,8 @@ impl Program for Desktop {
 
     fn document_retired(&mut self) {
         self.quick = None;
+        let unlocking = self.store.unlocking();
+        self.store.retire();
         self.approval.dismiss();
         self.approval.clipboard_result(false);
         self.approval.stop_sync();
@@ -157,10 +159,9 @@ impl Program for Desktop {
             self.window_command = None;
         }
         self.editor.retire();
-        if self.store.unlocking() && self.is_setup_active() {
+        if unlocking && self.is_setup_active() {
             self.workflows.setup = Default::default();
         }
-        self.store.retire();
         for secret in self.passwords.values_mut() {
             secret.wipe();
         }
