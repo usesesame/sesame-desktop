@@ -762,6 +762,16 @@ fn ranked_search_validates_mixed_ids_before_any_write() {
                 unsupported: vec!["Card".into()],
             })
         }
+        fn read(
+            &self,
+            _: &str,
+            _: u64,
+            proof: Secret,
+            _: &dyn Fn() -> bool,
+        ) -> Result<Secret, Failure> {
+            assert!(proof.is_empty());
+            Err(Failure::Denied)
+        }
         fn rename(&self, _: &str, _: u64, _: String, _: &dyn Fn() -> bool) -> Result<(), Failure> {
             panic!("invalid request reached the note writer")
         }

@@ -154,9 +154,7 @@ impl Panel {
         let mut fields = el("div")
             .class("editor-fields")
             .child(el("p").text(vault_text(&offer.detail)));
-        if self.focused
-            && let Some(value) = &offer.display
-        {
+        if let Some(value) = &offer.display {
             fields = fields.child(
                 el("input")
                     .class("workflow-code")
@@ -361,6 +359,7 @@ impl Desktop {
                 if !job.active.load(Ordering::Acquire)
                     || !self.approval.focused
                     || self.approval.visible()
+                    || self.key_dialog_open()
                     || self.approval.clipboard.is_some()
                     || self.page.is_none()
                     || self.is_setup_active()
@@ -428,14 +427,6 @@ impl Desktop {
                 self.approval.focused = active;
                 if !active {
                     self.quick = None;
-                    if self
-                        .approval
-                        .current
-                        .as_ref()
-                        .is_some_and(|o| o.display.is_some())
-                    {
-                        self.approval.dismiss();
-                    }
                     self.approval.clipboard_result(false);
                     self.workflows.release_armed = false;
                     self.approval.proof = Secret::new();
@@ -447,6 +438,7 @@ impl Desktop {
                     || self.page.is_none()
                     || self.is_setup_active()
                     || self.approval.visible()
+                    || self.key_dialog_open()
                     || self.editor.active()
                     || self.workflows.typed_create.is_some()
                     || self.workflows.presence.active()

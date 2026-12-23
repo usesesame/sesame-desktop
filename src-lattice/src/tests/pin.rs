@@ -20,7 +20,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let dir = TempDataDir::new("pin");
+        let dir = TempDataDir::new("pin").asking_for_password();
         let core = HostCore::new(AppPaths::from_data_dir(dir.0.clone()));
         let password = Zeroizing::new(fictional_password());
         let setup = application::unlock::create_vault_in_state(
@@ -88,7 +88,7 @@ fn pin_attempts_survive_restart_and_require_intact_device_state() {
     }
     assert!(matches!(
         fixture.restart().unlock_pin(PIN.into(), &|| true),
-        Err(Failure::Busy)
+        Err(Failure::Said(text)) if text.starts_with("Too many incorrect PIN attempts.")
     ));
     assert_eq!(fixture.failures(), 5);
     let path = fixture.core.paths().pin_throttle_path();

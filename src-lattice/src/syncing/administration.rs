@@ -192,12 +192,12 @@ impl HostCore {
             self.coordinator.key_taken();
             self.invalidate_membership();
             self.revoke_access();
-            let epoch = self.state.session_epoch();
-            let saved=self.bridge.sync_prompt("Save the new recovery kit","This device now uses the new vault key. Keep the new recovery kit somewhere private.","I saved the kit",Some(taken.recovery_kit.into()),&||live() && self.state.session_epoch()==epoch && self.state.new_kit_on_screen());
-            if !saved {
-                return Err(Failure::RefreshRequired);
-            }
-            self.state.confirm_new_kit(taken.kit_generation);
+            self.hold_new_kit(
+                taken.recovery_kit.into(),
+                "This device now uses the new vault key. Your old kit no longer opens this vault.",
+                None,
+                Some(taken.kit_generation),
+            )?;
             return Ok(());
         }
         if fresh.needs_key {

@@ -32,6 +32,7 @@ struct Row {
 struct Screen {
     serial: u64,
     dark: bool,
+    capture: bool,
     rows: Vec<Row>,
 }
 
@@ -179,6 +180,7 @@ fn interact(
                         let screen = Screen {
                             serial,
                             dark,
+                            capture: core.screen_capture().unwrap_or(true),
                             rows: rows
                                 .iter()
                                 .map(|r| Row {

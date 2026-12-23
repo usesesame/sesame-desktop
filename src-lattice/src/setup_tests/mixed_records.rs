@@ -84,6 +84,7 @@ fn unlock(dir: &TempDataDir, password: &Secret) -> (Window, HostSession, Arc<Hos
     enter(&mut w, "master-password", password.expose());
     click(&mut w, "unlock-vault");
     wait_for(&mut w, |w| w.runtime.program.page() == Some(Page::Vault));
+    core.presence.revoke();
     (w, session, core)
 }
 
@@ -294,7 +295,7 @@ fn note_text_requires_confirmation_and_retires_on_timeout_selection_and_lock() {
     if run_in_test_wallet() {
         return;
     }
-    let dir = TempDataDir::new("note-body");
+    let dir = TempDataDir::new("note-body").asking_for_password();
     let password = Secret::from(fictional_password());
     let (id, _, _) = seed(&dir, &password, true);
     let (mut w, mut session, core) = unlock(&dir, &password);
@@ -337,18 +338,26 @@ fn note_text_requires_confirmation_and_retires_on_timeout_selection_and_lock() {
     assert!(w.runtime.take_clipboard().is_empty());
     assert!(w.runtime.view().field(field).unwrap().value() == "Fictional hidden text");
     assert!(w.runtime.view_mut().text_input().is_none());
-    w.runtime.advance(Duration::from_secs(10));
-    enter(&mut w, "note-text", "Discard this draft");
-    w.runtime.advance(Duration::from_secs(6));
-    w.runtime.view_mut().update().unwrap();
-    assert!(node(&w, "note-text").is_some());
-    w.runtime.advance(Duration::from_secs(10));
+    w.runtime.advance(Duration::from_secs(20));
+    enter(&mut w, "note-text", "Keep this draft");
+    for _ in 0..3 {
+        w.runtime.advance(Duration::from_secs(31));
+        w.runtime.view_mut().update().unwrap();
+        assert!(node(&w, "note-text").is_some());
+    }
+    click(&mut w, "hide-note");
+    assert!(node(&w, "note-text").is_none());
+    core.presence.revoke();
+    show_text(&mut w, &password);
+    w.runtime.advance(Duration::from_secs(31));
     w.runtime.view_mut().update().unwrap();
     assert!(node(&w, "note-text").is_none());
+    core.presence.revoke();
     show_text(&mut w, &password);
     click(&mut w, "account-0");
     click(&mut w, "account-1");
     assert!(node(&w, "note-text").is_none());
+    core.presence.revoke();
     show_text(&mut w, &password);
     enter(&mut w, "note-text", "Fictional ferry\nDock 2");
     enter(&mut w, "note-password", &random_id());
@@ -359,6 +368,7 @@ fn note_text_requires_confirmation_and_retires_on_timeout_selection_and_lock() {
     enter(&mut w, "note-password", password.expose());
     click(&mut w, "save-note");
     wait_for(&mut w, |w| node(w, "note-text").is_none());
+    core.presence.revoke();
     show_text(&mut w, &password);
     session.notify(HostState::Blocked);
     session.notify(HostState::Active);
@@ -393,13 +403,14 @@ fn note_text_checks_proof_revision_length_and_interruption() {
     if run_in_test_wallet() {
         return;
     }
-    let dir = TempDataDir::new("note-text-proof");
+    let dir = TempDataDir::new("note-text-proof").asking_for_password();
     let password = Secret::from(fictional_password());
-    let (id, login, _) = seed(&dir, &password, false);
+    let (id, login, _) = seed(&dir, &password, true);
     let core = HostCore::new(AppPaths::from_data_dir(dir.0.clone()));
     let mut host = LatticeVaultHost::new(core.clone());
     let notes = NativeNotes(core.clone());
     host.unlock(password.clone(), &|| true).unwrap();
+    core.presence.revoke();
     let rev = notes.catalog().unwrap().revision;
     assert!(matches!(
         notes.read(&login, rev, password.clone(), &|| true),
@@ -430,7 +441,7 @@ fn note_text_checks_proof_revision_length_and_interruption() {
             .expose()
             == "Fictional hidden text"
     );
-    assert!(core.presence.require(core.state.session_epoch()).is_err());
+    assert!(core.presence.require(core.state.session_epoch()).is_ok());
     let calls = std::cell::Cell::new(0);
     assert_eq!(
         notes.replace(
@@ -457,7 +468,6 @@ fn note_text_checks_proof_revision_length_and_interruption() {
     notes
         .replace(&id, rev, Secret::from("  "), password.clone(), &|| true)
         .unwrap();
-    assert!(core.presence.require(core.state.session_epoch()).is_err());
     assert_eq!(
         notes.replace(&id, rev, Secret::from("Replay"), password.clone(), &|| true),
         Err(Failure::Conflict)
@@ -495,19 +505,22 @@ fn note_text_queued_before_expiry_cannot_reopen_after_timeout_or_reselection() {
     if run_in_test_wallet() {
         return;
     }
-    let dir = TempDataDir::new("note-queued");
+    let dir = TempDataDir::new("note-queued").asking_for_password();
     let password = Secret::from(fictional_password());
     seed(&dir, &password, true);
-    let (mut w, _session, _core) = unlock(&dir, &password);
+    let (mut w, _session, core) = unlock(&dir, &password);
     click(&mut w, "account-1");
     for reselect in [true, false] {
+        core.presence.revoke();
         click(&mut w, "show-note");
         wait_for(&mut w, |w| node(w, "presence-proof").is_some());
         enter(&mut w, "presence-proof", password.expose());
         let expiry = w.task_deadline().unwrap();
         click(&mut w, "presence-submit");
         let start = Instant::now();
-        while w.task_deadline().is_none_or(|deadline| deadline >= expiry) {
+        while core.presence.require(core.state.session_epoch()).is_err()
+            || w.task_deadline().is_none_or(|deadline| deadline >= expiry)
+        {
             assert!(
                 start.elapsed() < Duration::from_secs(15),
                 "missing worker reply"
@@ -519,7 +532,7 @@ fn note_text_queued_before_expiry_cannot_reopen_after_timeout_or_reselection() {
             click(&mut w, "account-1");
             w.runtime.advance(Duration::ZERO);
         } else {
-            w.runtime.advance(Duration::from_secs(16));
+            w.runtime.advance(Duration::from_secs(31));
         }
         w.runtime.view_mut().update().unwrap();
         assert!(node(&w, "note-text").is_none());
@@ -532,7 +545,7 @@ fn first_login_survives_a_window_restart() {
     if run_in_test_wallet() {
         return;
     }
-    let dir = TempDataDir::new("first-login");
+    let dir = TempDataDir::new("first-login").asking_for_password();
     let password = Secret::from(fictional_password());
     let core = HostCore::new(AppPaths::from_data_dir(dir.0.clone()));
     let mut access = NativeSignIn(core.clone());
@@ -588,7 +601,7 @@ fn first_login_survives_a_window_restart() {
     assert_eq!(options.custom[1].kept_from, Some(1));
     use sesame_native_ui::backend::{ReleaseKind, SecretField};
     let prior = &records.records[0];
-    assert!(matches!(
+    assert_eq!(
         host.release_secret(
             &prior.id,
             prior.row.revision,
@@ -596,15 +609,17 @@ fn first_login_survives_a_window_restart() {
             ReleaseKind::Reveal,
             Some(password.clone()),
             &|| true
-        ),
-        Err(Failure::Denied)
-    ));
+        )
+        .map(|value| value.expose() == "Fictional"),
+        Err(Failure::Storage)
+    );
     assert_eq!(options.email, "alex@harbor.example");
     assert_eq!(options.websites, "https://accounts.harbor.example");
     assert_eq!(options.recovery_email, "alex@rescue.example");
     assert_eq!(options.recovery_phone, "+12025550123");
     click(&mut w, "account-0");
     click(&mut w, "edit-login");
+    host.core().presence.revoke();
     click(&mut w, "login-reveal");
     click(&mut w, "confirm-save");
     assert!(w.runtime.program.editor_error());
@@ -632,7 +647,7 @@ fn first_login_survives_a_window_restart() {
             .is_some_and(|s| s.expose() == saved_password)
     );
     assert!(peek.get_attr("readonly").is_some());
-    w.runtime.advance(Duration::from_secs(16));
+    w.runtime.advance(Duration::from_secs(31));
     assert!(node(&w, "editor-saved-password").is_none());
     let field = w
         .runtime
@@ -709,6 +724,7 @@ fn first_login_survives_a_window_restart() {
         Err(Failure::InvalidTotp)
     ));
     let field = SecretField::CustomField(0);
+    reopened_host.core().presence.revoke();
     for (revision, kind, proof) in [
         (restored.row.revision, ReleaseKind::Reveal, None),
         (
@@ -756,6 +772,7 @@ fn first_login_survives_a_window_restart() {
         )
         .unwrap();
     assert_eq!(codes.expose().lines().count(), 2);
+    reopened_host.core().presence.revoke();
     click(&mut w, "reveal-login-custom-0");
     wait_for(&mut w, |w| node(w, "presence-proof").is_some());
     enter(&mut w, "presence-proof", password.expose());
@@ -764,7 +781,7 @@ fn first_login_survives_a_window_restart() {
         w.runtime.program.revealed_secret_for(0, field).is_some()
     });
     assert!(w.runtime.program.revealed_secret_for(0, field) == Some(locker.as_str()));
-    w.runtime.advance(Duration::from_secs(16));
+    w.runtime.advance(Duration::from_secs(31));
     assert!(w.runtime.program.revealed_secret_for(0, field).is_none());
     click(&mut w, "edit-login");
     click(&mut w, "login-remove-totp");
@@ -802,7 +819,7 @@ fn login_intent_revision_and_restore_approval_are_bound_to_this_session() {
         return;
     }
     use sesame_native_ui::backend::{Change, Version};
-    let dir = TempDataDir::new("revision");
+    let dir = TempDataDir::new("revision").asking_for_password();
     let password = Secret::from(fictional_password());
     let core = HostCore::new(AppPaths::from_data_dir(dir.0.clone()));
     let mut access = NativeSignIn(core.clone());
@@ -817,6 +834,7 @@ fn login_intent_revision_and_restore_approval_are_bound_to_this_session() {
         },
         password: Password::Create(Secret::new()),
     };
+    host.core().presence.revoke();
     assert!(matches!(
         host.save(draft.clone(), None, &|| true),
         Err(Failure::Denied)
@@ -858,6 +876,7 @@ fn login_intent_revision_and_restore_approval_are_bound_to_this_session() {
     ));
     draft.fields.options = None;
     draft.changes.totp = Some("invalid!".into());
+    host.core().presence.revoke();
     assert!(matches!(
         host.save(draft.clone(), None, &|| true),
         Err(Failure::Denied)
@@ -873,12 +892,14 @@ fn login_intent_revision_and_restore_approval_are_bound_to_this_session() {
         value: random_id().into(),
         kept_from: None,
     }]);
+    host.core().presence.revoke();
     assert!(matches!(
         host.save(draft.clone(), None, &|| true),
         Err(Failure::Denied)
     ));
     draft.changes.custom = None;
     draft.changes.backup_codes = random_id().into();
+    host.core().presence.revoke();
     assert!(matches!(
         host.save(draft.clone(), None, &|| true),
         Err(Failure::Denied)
@@ -1071,7 +1092,7 @@ fn create_locked_note_requires_confirmation_and_survives_reopen() {
         return;
     }
     use sesame_native_ui::backend::Change;
-    let dir = TempDataDir::new("new-note");
+    let dir = TempDataDir::new("new-note").asking_for_password();
     let password = Secret::from(fictional_password());
     let core = HostCore::new(AppPaths::from_data_dir(dir.0.clone()));
     let mut access = NativeSignIn(core.clone());
@@ -1084,6 +1105,8 @@ fn create_locked_note_requires_confirmation_and_survives_reopen() {
     let create = |title: &str, body: &str| Change::CreateNote {
         title: title.into(),
         body: body.into(),
+        locked: true,
+        tags: String::new(),
         proof: password.clone(),
     };
     for (title, body) in [
@@ -1110,6 +1133,7 @@ fn create_locked_note_requires_confirmation_and_survives_reopen() {
     enter(&mut w, "typed-title", "Packing list");
     let body = random_id();
     enter(&mut w, "typed-note", &body);
+    click(&mut w, "typed-note-lock");
     click(&mut w, "typed-save");
     assert!(contains(&w, "Enter your master password"));
     enter(&mut w, "typed-proof", &random_id());
@@ -1161,7 +1185,7 @@ fn create_every_item_kind_and_reopen_the_vault() {
         return;
     }
     use sesame_native_ui::backend::{Change, RecordKind, ReleaseKind, SecretField};
-    let dir = TempDataDir::new("item-kinds");
+    let dir = TempDataDir::new("item-kinds").asking_for_password();
     let password = Secret::from(fictional_password());
     let core = HostCore::new(AppPaths::from_data_dir(dir.0.clone()));
     let mut access = NativeSignIn(core.clone());
@@ -1197,6 +1221,7 @@ fn create_every_item_kind_and_reopen_the_vault() {
     click(&mut w, "add-card");
     enter(&mut w, "typed-title", "Discarded");
     click(&mut w, "typed-cancel");
+    click(&mut w, "typed-discard");
     assert!(host.services().unwrap().unwrap().stamp == stamp);
     let hidden = random_id().chars().take(16).collect::<String>();
     for (index, (menu, title, key)) in [
@@ -1303,6 +1328,7 @@ fn create_every_item_kind_and_reopen_the_vault() {
             assert!(contains(&w, "River North"));
         } else {
             let field = SecretField::CustomField(if item.kind == "wifi_network" { 1 } else { 0 });
+            core.presence.revoke();
             assert!(
                 host.release_secret(
                     &item.id,
@@ -1326,6 +1352,7 @@ fn create_every_item_kind_and_reopen_the_vault() {
                 .unwrap();
             assert!(secret.expose() == expected);
             if item.kind == "card" {
+                core.presence.revoke();
                 click(&mut w, "reveal-item-field-0");
                 wait_for(&mut w, |w| node(w, "presence-proof").is_some());
                 enter(&mut w, "presence-proof", password.expose());
@@ -1375,6 +1402,7 @@ fn create_every_item_kind_and_reopen_the_vault() {
         if item.kind == "card" {
             enter(&mut w, "typed-title", "Cancel this");
             click(&mut w, "typed-cancel");
+            click(&mut w, "typed-discard");
             assert_eq!(
                 w.runtime.program.entry_title(index),
                 Some(item.title.as_str())
@@ -1448,4 +1476,50 @@ fn create_every_item_kind_and_reopen_the_vault() {
             _ => panic!("unexpected item"),
         }
     }
+}
+
+#[test]
+fn a_new_note_opens_without_the_password_unless_it_is_locked() {
+    use crate::notes::NativeNotes;
+    use sesame_native_ui::backend::{Change, SecureNotes};
+    #[cfg(target_os = "linux")]
+    if run_in_test_wallet() {
+        return;
+    }
+    let dir = TempDataDir::new("note-locks");
+    let password = Secret::from(fictional_password());
+    let core = HostCore::new(AppPaths::from_data_dir(dir.0.clone()));
+    let mut access = NativeSignIn(core.clone());
+    let kit = access.create(password.clone(), &|| true).unwrap();
+    access.confirm(kit, &|| true).unwrap();
+    let mut host = LatticeVaultHost::new(core.clone());
+    for (title, locked) in [("Open", false), ("Closed", true)] {
+        let stamp = host.services().unwrap().unwrap().stamp;
+        host.change(
+            stamp,
+            Change::CreateNote {
+                title: title.into(),
+                body: "Fictional tide table".into(),
+                locked,
+                tags: "boats, , travel".into(),
+                proof: Secret::new(),
+            },
+            &|| true,
+        )
+        .unwrap();
+    }
+    core.presence.revoke();
+    let notes = NativeNotes(core.clone());
+    let catalog = notes.catalog().unwrap();
+    assert_eq!(catalog.notes.len(), 2);
+    for note in &catalog.notes {
+        assert_eq!(note.tags, ["boats", "travel"]);
+        let read = notes.read(&note.id, catalog.revision, Secret::new(), &|| true);
+        if note.title == "Open" {
+            assert!(read.unwrap().expose() == "Fictional tide table");
+        } else {
+            assert!(matches!(read, Err(Failure::Denied)));
+        }
+    }
+    host.lock();
 }

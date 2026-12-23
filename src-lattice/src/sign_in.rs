@@ -2,6 +2,7 @@ use latticeui::secret::Secret;
 use sesame_app::application::{DesktopEffects, lifecycle, unlock};
 use sesame_app::vault::{RemoveUnlockPinRequest, SetUnlockPinRequest};
 use sesame_lattice::host::HostCore;
+use sesame_lattice::services::unproven;
 use sesame_native_ui::backend::{Admission, Failure, PinChange, PinOutcome, SignIn};
 use std::sync::Arc;
 use zeroize::Zeroizing;
@@ -22,7 +23,7 @@ impl SignIn for NativeSignIn {
     fn open(&mut self, password: Secret, live: &dyn Fn() -> bool) -> Result<Admission, Failure> {
         self.0.write_session(live, |core| {
             lifecycle::unlock_vault_in_state(&core.state, &core.presence, core, owned(password))
-                .map_err(|_| Failure::Denied)?;
+                .map_err(unproven)?;
             match status(core) {
                 Ok((true, _)) => Ok(Admission::Complete),
                 Ok((false, _)) => Ok(Admission::NeedsKit),
@@ -95,7 +96,7 @@ impl SignIn for NativeSignIn {
             match change {
                 PinChange::Set { password, pin } if !enabled => {
                     sesame_core::storage::validate_new_unlock_pin(pin.expose())
-                        .map_err(|_| Failure::Denied)?;
+                        .map_err(|error| Failure::Said(error.into()))?;
                     core.read_pin_throttle_state()
                         .map_err(|_| Failure::Storage)?;
                     unlock::set_unlock_pin_in_state(
@@ -110,6 +111,8 @@ impl SignIn for NativeSignIn {
                     .map_err(|error| {
                         if error == sesame_core::storage::WRONG_CURRENT_PASSWORD {
                             Failure::Denied
+                        } else if error.starts_with("Too many") {
+                            unproven(error)
                         } else {
                             Failure::Storage
                         }
@@ -133,6 +136,7 @@ impl SignIn for NativeSignIn {
                     .map_err(|error| match error.as_str() {
                         sesame_core::storage::WRONG_RECOVERY_KIT
                         | sesame_core::storage::WRONG_CURRENT_PASSWORD => Failure::Denied,
+                        message if message.starts_with("Too many") => Failure::Said(message.into()),
                         _ => Failure::Storage,
                     })?;
                     Ok(PinOutcome::Removed {

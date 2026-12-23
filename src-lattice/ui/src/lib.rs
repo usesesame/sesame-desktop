@@ -44,7 +44,9 @@ pub mod shell_bridge;
 mod store;
 pub mod updater;
 mod vault;
+mod vault_key;
 pub use vault::VaultMenu;
+pub use vault_key::{KeyForm, KeyMsg};
 mod views;
 mod widgets;
 pub use widgets::site_graphic;
@@ -152,6 +154,7 @@ pub enum Msg {
     TypeAfter(u64),
     Quick(u64, QuickAction),
     Service(u64, ServiceAction),
+    Key(KeyMsg),
     Workflow(WorkflowMsg),
 }
 

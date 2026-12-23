@@ -30,6 +30,9 @@ pub(crate) struct DesktopBridge {
     pub browser_stopped: AtomicBool,
 }
 
+const PROMPT_TIMEOUT: Duration = Duration::from_secs(60);
+const SHOWN_CODE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
 impl Bridge for HostCore {
     fn check_updates(self: Arc<Self>, epoch: u64, token: std::sync::Weak<()>) -> bool {
         crate::updater_bridge::start(self, epoch, token)
@@ -54,12 +57,18 @@ impl Bridge for HostCore {
         self.bridge.focus.store(active, Ordering::Release);
         self.cli.window_focus_changed(active);
         self.approvals.window_focus_changed(active);
+        if active {
+            self.protect_windows();
+        }
     }
 }
 
 impl DesktopBridge {
     pub fn revoke(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
+    }
+    pub fn bound(&self) -> bool {
+        self.sender.lock().is_ok_and(|sender| sender.is_some())
     }
     pub fn send(&self, event: Event) -> bool {
         self.sender
@@ -177,7 +186,12 @@ impl DesktopBridge {
         if !wanted() || !self.send(Event::Show(offer.clone())) {
             return None;
         }
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now()
+            + if offer.display.is_some() {
+                SHOWN_CODE_TIMEOUT
+            } else {
+                PROMPT_TIMEOUT
+            };
         let valid = || {
             self.generation.load(Ordering::Acquire) == generation
                 && Instant::now() < deadline

@@ -126,11 +126,11 @@ pub fn erase(keys: &[&str]) -> Result<(), RegistrationError> {
 }
 
 fn delete_registry_key(subkey: &str) -> Result<(), u32> {
-    use std::{ffi::OsStr, ptr};
+    use std::ffi::OsStr;
 
     use windows_sys::Win32::{
         Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
-        System::Registry::{RegDeleteTreeW, HKEY, HKEY_CURRENT_USER},
+        System::Registry::{RegDeleteTreeW, HKEY_CURRENT_USER},
     };
 
     let subkey = wide(OsStr::new(subkey));

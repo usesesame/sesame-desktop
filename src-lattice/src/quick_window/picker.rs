@@ -227,6 +227,9 @@ impl App for Popup {
                     ..Default::default()
                 };
             }
+            if *active && !self.0.program.focused {
+                sesame_platform::screen_capture::set_capture_allowed(self.0.program.page.capture);
+            }
             self.0.program.focused = *active;
         }
         self.0.event(event)

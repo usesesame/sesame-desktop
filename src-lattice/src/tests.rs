@@ -1,8 +1,10 @@
 use ed25519_dalek::{Signer, SigningKey};
+use latticeui::secret::Secret;
 use sesame_app::application;
 use sesame_app::vault::random_id;
 use sesame_native_ui::backend::{
-    BulkMutation, Draft, Failure, Fields, FolderOp, Password, RecordVault, ReleaseKind, SecretField,
+    BulkMutation, Draft, Failure, Fields, FolderOp, KeyChange, Password, RecordVault, ReleaseKind,
+    SecretField,
 };
 use sesame_native_ui::updater::{
     MinisignAlgorithm, SignedReceiptExpectation, SignedSizeGuard, UpdateError, UpdateTransport,
@@ -116,7 +118,7 @@ fn lattice_vault_host_persists_full_lifecycle_on_disk() {
     if run_in_test_wallet() {
         return;
     }
-    let temp = TempDataDir::new("vault-lifecycle");
+    let temp = TempDataDir::new("vault-lifecycle").asking_for_password();
     let core = HostCore::new(AppPaths::from_data_dir(temp.0.clone()));
     let password = Zeroizing::new(fictional_password());
     let setup =
@@ -174,6 +176,7 @@ fn lattice_vault_host_persists_full_lifecycle_on_disk() {
     let reopened = host.unlock(password.as_str().into(), &|| true).unwrap();
     assert_eq!(reopened.folders.len(), 1);
     assert_eq!(reopened.folders[0].name, "Work");
+    core.presence.revoke();
     let item_secret = Zeroizing::new(format!("secret-{}", random_id()));
     assert!(matches!(
         host.save(
@@ -219,6 +222,7 @@ fn lattice_vault_host_persists_full_lifecycle_on_disk() {
     assert_eq!(created.row.fields.name, "Northwind");
     assert!(created.row.has_password);
 
+    core.presence.revoke();
     assert_eq!(
         host.release_secret(
             &created.id,
@@ -308,13 +312,19 @@ fn lattice_vault_host_persists_full_lifecycle_on_disk() {
     assert_eq!(recovered.records.len(), 1);
 
     let next_password = Zeroizing::new(fictional_password());
-    let replacement = host
-        .change_master_password(
-            recovery_kit.as_str().into(),
-            next_password.as_str().into(),
-            &|| true,
-        )
-        .unwrap();
+    let stamp = core.current().unwrap().0;
+    core.change_key_at(
+        stamp,
+        KeyChange::Password {
+            current: Secret::new(),
+            kit: recovery_kit.as_str().into(),
+            next: next_password.as_str().into(),
+        },
+        &|| true,
+        &|| Err(Failure::Busy),
+    )
+    .unwrap();
+    let replacement = core.held_kit().unwrap().kit;
     host.lock();
 
     assert!(matches!(
@@ -478,6 +488,7 @@ fn real_ed25519_updater_verifies_ed_and_prehashed_ed() {
 
 #[cfg(any(target_os = "linux", windows))]
 mod pin;
+mod vault_key;
 
 #[test]
 fn alias_request_uses_saved_provider_and_stops_on_revocation() {

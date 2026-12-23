@@ -10,8 +10,9 @@ use backend::{LoginChanges, WebsiteMatch};
 pub use extra::FieldEdit;
 
 impl Failure {
-    fn message(self) -> (&'static str, &'static str) {
+    fn message(&self) -> (&'static str, &'static str) {
         match self {
+            Self::Said(_) => ("login-title", "Sesame couldn't save this login. Try again."),
             Self::RefreshRequired => ("login-title", "Refresh your vault and try again."),
             Self::Cancelled => ("login-title", "Cancelled."),
             Self::InvalidFile => ("login-title", "Choose a different file."),
@@ -792,6 +793,7 @@ impl Desktop {
             Step::Verify(value) => Some(std::mem::take(value)),
             Step::Edit
                 if self.store.backed_by_vault()
+                    && self.store.asks_password()
                     && (!form.password.is_empty() || form.changes.requires_proof()) =>
             {
                 form.serial = ticket;
@@ -912,8 +914,9 @@ impl Desktop {
                 let error = other.err().unwrap_or(Failure::Storage);
                 let form = self.editor.form.as_mut().unwrap();
                 form.pending = None;
+                let stale = error == Failure::Conflict;
                 form.failed(error, cx);
-                if error == Failure::Conflict {
+                if stale {
                     self.store.queue_refresh();
                 }
                 return;
@@ -1029,6 +1032,13 @@ impl Editor {
             (
                 "confirm-password",
                 "Sesame couldn't confirm the password. Try again.",
+            )
+        } else if failure == Failure::Denied {
+            self.reveal = false;
+            self.step = Step::Verify(Secret::new());
+            (
+                "confirm-password",
+                "Enter your master password to continue.",
             )
         } else {
             self.step = Step::Edit;

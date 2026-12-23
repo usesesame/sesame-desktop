@@ -11,8 +11,10 @@ pub mod browser_pipe;
 pub mod crash_protection;
 pub mod dll_search;
 pub mod held_installer;
+pub mod local_time;
 pub mod machine_path;
 pub mod rollback_record;
+pub mod screen_capture;
 #[cfg(windows)]
 pub mod system_path;
 pub mod terminal_client;

@@ -8,7 +8,7 @@ pub(super) const TITLE_BAR: latticeui::platform::TitleBar = latticeui::platform:
 #[derive(Default)]
 pub(super) struct Unlock {
     pub(super) password: Secret,
-    pub(super) error: Option<&'static str>,
+    pub(super) error: Option<std::borrow::Cow<'static, str>>,
 }
 
 pub(super) fn on_enter(msg: Msg) -> impl Fn(&KeyEvent) -> Option<Msg> + 'static {
@@ -57,7 +57,8 @@ impl Desktop {
                         },
                     )),
             )
-            .child(el("div").class("chrome-drag-space"));
+            .child(el("div").class("chrome-drag-space"))
+            .children(self.kit_request_alert());
         if cfg!(target_os = "macos") {
             return header;
         }
@@ -136,7 +137,7 @@ impl Desktop {
                 .attr("aria-labelledby", "unlock-heading")
                 .child(el("h1").id("unlock-heading").text("Test vault locked"))
                 .child(el("p").text("Reopen this disposable vault to see your saved logins. Closing the window deletes the vault."))
-                .children(self.unlock.error.map(|s| el("p").class("form-error").attr("role", "alert").text(s)))
+                .children(self.unlock.error.as_ref().map(|s| el("p").class("form-error").attr("role", "alert").text(s.to_string())))
                 .child(
                     el("button")
                         .class("primary-button full")
@@ -287,13 +288,13 @@ impl Desktop {
                 ));
             }
         }
-        if let Some(error) = self.unlock.error {
+        if let Some(error) = &self.unlock.error {
             form = form.child(
                 el("p")
                     .id("unlock-error")
                     .class("form-error")
                     .attr("role", "alert")
-                    .text(error),
+                    .text(error.to_string()),
             );
         }
         let (submit_id, submit_msg, submit_label) = match method {

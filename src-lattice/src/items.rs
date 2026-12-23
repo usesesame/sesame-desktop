@@ -225,7 +225,7 @@ impl HostCore {
             _ => return Err(Failure::Unsupported),
         }
         .map(|_| ())
-        .map_err(|_| Failure::Storage)
+        .map_err(crate::services::refused)
     }
 }
 pub fn item_details(item: &TaggedItem) -> VaultResult<ItemPayload> {
@@ -486,6 +486,7 @@ impl HostCore {
         &self,
         id: &str,
         index: usize,
+        entry: sesame_core::release_record::EntryKind,
     ) -> VaultResult<zeroize::Zeroizing<String>> {
         let (kind, slot) = {
             let guard = self
@@ -504,9 +505,10 @@ impl HostCore {
                 .ok_or("Choose a hidden field.")?;
             (item.kind(), slot)
         };
-        sesame_app::application::reveal::reveal_item_field_in_state(
+        sesame_app::application::reveal::release_item_field_in_state(
             &self.state,
             &self.presence,
+            entry,
             id,
             kind,
             &slot,

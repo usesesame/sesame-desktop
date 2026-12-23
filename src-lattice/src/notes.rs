@@ -6,6 +6,7 @@ use sesame_app::application::{
 };
 use sesame_app::vault::{SecureNote, SecureNoteInput, TaggedItem, VaultSnapshot};
 use sesame_lattice::host::HostCore;
+use sesame_lattice::services::refused;
 use sesame_native_ui::backend::{Failure, NoteCatalog, NoteSummary, SecureNotes};
 use std::sync::Arc;
 
@@ -43,24 +44,13 @@ impl NativeNotes {
         operation: impl FnOnce(&HostCore, String) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
         self.0.write_session(live, |core| {
-            core.presence.revoke();
             let title = self.current_title(id, revision)?;
-            if proof.is_empty() {
-                return Err(Failure::Denied);
-            }
-            let grant = core
-                .presence
-                .grant_with_password_in(&core.state, proof.expose());
-            drop(proof);
-            let result = if grant.is_err() {
-                Err(Failure::Denied)
-            } else if live() {
+            core.accept_proof(Some(proof))?;
+            if live() {
                 operation(core, title)
             } else {
                 Err(Failure::Conflict)
-            };
-            core.presence.revoke();
-            result
+            }
         })
     }
 
@@ -119,7 +109,7 @@ impl NativeNotes {
             }),
         )
         .map(|_| ())
-        .map_err(|_| Failure::Storage)
+        .map_err(refused)
     }
 }
 
@@ -186,7 +176,7 @@ impl SecureNotes for NativeNotes {
                     "secure_note",
                     "content",
                 )
-                .map_err(|_| Failure::Storage)?;
+                .map_err(refused)?;
                 Ok(Secret::from(std::mem::take(&mut *value)))
             } else {
                 Ok(Secret::from(std::mem::take(&mut view.record.content)))

@@ -30,7 +30,7 @@ pub mod items;
 mod live;
 pub mod paths;
 pub mod quick_window;
-mod services;
+pub mod services;
 mod syncing;
 pub fn run_terminal_client(arguments: &[std::ffi::OsString]) -> i32 {
     #[cfg(windows)]
@@ -45,6 +45,7 @@ pub fn run_terminal_command(arguments: &[std::ffi::OsString]) -> i32 {
     terminal_client::run_from_environment(arguments, env!("CARGO_PKG_VERSION"))
 }
 pub mod updater_bridge;
+mod vault_key;
 
 #[cfg(test)]
 mod tests;

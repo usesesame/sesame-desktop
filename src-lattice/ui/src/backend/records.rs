@@ -231,14 +231,6 @@ pub trait RecordVault: Send + 'static {
     ) -> Result<Secret, Failure> {
         Err(Failure::Unsupported)
     }
-    fn change_master_password(
-        &mut self,
-        _current: Secret,
-        _next: Secret,
-        _live: &dyn Fn() -> bool,
-    ) -> Result<Secret, Failure> {
-        Err(Failure::Unsupported)
-    }
     fn delete_local_vault(
         &mut self,
         _proof: Secret,
@@ -445,14 +437,6 @@ pub(crate) trait Source: Send + 'static {
         _field: SecretField,
         _kind: ReleaseKind,
         _proof: Option<Secret>,
-        _live: &dyn Fn() -> bool,
-    ) -> Result<Secret, Failure> {
-        Err(Failure::Unsupported)
-    }
-    fn change_master_password(
-        &mut self,
-        _current: Secret,
-        _next: Secret,
         _live: &dyn Fn() -> bool,
     ) -> Result<Secret, Failure> {
         Err(Failure::Unsupported)
@@ -1015,7 +999,7 @@ impl<V: RecordVault> Source for Indexed<V> {
             self.notes.as_deref().ok_or(Failure::Unsupported)?.read(
                 &id,
                 self.index.keys[id.as_str()].1.revision,
-                proof.ok_or(Failure::Denied)?,
+                proof.unwrap_or_default(),
                 live,
             )?
         } else {
@@ -1032,18 +1016,6 @@ impl<V: RecordVault> Source for Indexed<V> {
             return Err(Failure::Conflict);
         }
         Ok(secret)
-    }
-
-    fn change_master_password(
-        &mut self,
-        current: Secret,
-        next: Secret,
-        live: &dyn Fn() -> bool,
-    ) -> Result<Secret, Failure> {
-        if !live() {
-            return Err(Failure::Conflict);
-        }
-        self.vault.change_master_password(current, next, live)
     }
 
     fn delete_local_vault(

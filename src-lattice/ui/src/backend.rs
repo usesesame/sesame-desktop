@@ -159,8 +159,9 @@ pub struct Row<F = &'static str> {
     pub favourite: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Failure {
+    Said(std::sync::Arc<str>),
     RefreshRequired,
     Cancelled,
     InvalidFile,

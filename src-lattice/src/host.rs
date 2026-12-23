@@ -16,9 +16,9 @@ use sesame_app::sync::coordinator::ManualRun;
 use sesame_app::vault::recovery_health::{self, RecoveryHealth};
 use sesame_app::vault::throttle::{PersistedPinThrottle, PinAttemptGuard};
 use sesame_app::vault::{
-    ChangeMasterPasswordRequest, LoginCard, LoginInput, UnlockedVault, VaultResult, VaultSnapshot,
-    VaultState, normalise_url,
+    LoginCard, LoginInput, UnlockedVault, VaultResult, VaultSnapshot, VaultState, normalise_url,
 };
+use sesame_core::release_record::EntryKind;
 use sesame_core::storage;
 use sesame_native_ui::backend::{
     BulkMutation, Change, Draft, Failure, Fields, Folder, FolderOp, LoginOptions, Password,
@@ -29,6 +29,7 @@ use time::OffsetDateTime;
 use zeroize::Zeroizing;
 
 use crate::paths::AppPaths;
+use crate::services::unproven;
 
 pub struct HostCore {
     pub(crate) bridge: crate::live::DesktopBridge,
@@ -37,6 +38,8 @@ pub struct HostCore {
     pub(crate) rollback: Mutex<Option<crate::rollback::RollbackNotice>>,
     pub(crate) devices: Mutex<Option<crate::syncing::Membership>>,
     pub(crate) sync_copies: Mutex<Option<(Stamp, Vec<sesame_native_ui::backend::SyncCopy>)>>,
+    pub(crate) new_kit: Mutex<Option<crate::vault_key::HeldKit>>,
+    pub(crate) kit_clock: crate::vault_key::KitClock,
     pub(crate) coordinator: sesame_app::sync::coordinator::Coordinator,
     paths: AppPaths,
     pub state: VaultState,
@@ -71,7 +74,11 @@ fn answering<T>(window: Option<Window>, work: impl FnOnce() -> T) -> T {
 impl HostCore {
     pub fn new(paths: AppPaths) -> Arc<Self> {
         let presence = ReleasePresence::default();
-        presence.set_strict_secret_presence(true);
+        presence.set_strict_secret_presence(
+            sesame_app::desktop_settings::require_password_for_secrets_at(
+                &paths.desktop_settings_path(),
+            ),
+        );
         let slot = application::approval_slot::ApprovalSlot::default();
         let state = VaultState::default();
         crate::activity::load_retention(&state, paths.data_dir());
@@ -82,6 +89,8 @@ impl HostCore {
             rollback: Default::default(),
             devices: Default::default(),
             sync_copies: Default::default(),
+            new_kit: Default::default(),
+            kit_clock: Default::default(),
             coordinator: sesame_app::sync::coordinator::Coordinator::new(),
             preferences: Mutex::new(crate::preferences::load(paths.data_dir())),
             paths,
@@ -176,6 +185,7 @@ impl DesktopEffects for HostCore {
 
     fn observe_lock(&self, state: &VaultState) {
         self.icons.stop();
+        self.drop_new_kit();
         if let Ok(mut copies) = self.sync_copies.lock() {
             *copies = None;
         }
@@ -650,15 +660,10 @@ impl LatticeVaultHost {
             (false, Password::Replace(secret)) if !secret.is_empty() => Some(secret),
             _ => return Err(Failure::Denied),
         };
-        match (replace.is_some() || draft.changes.requires_proof(), proof) {
-            (true, Some(password)) if !password.is_empty() => {
-                self.core
-                    .presence
-                    .grant_with_password_in(state, password.expose())
-                    .map_err(|_| Failure::Denied)?;
-            }
-            (false, None) => {}
-            _ => return Err(Failure::Denied),
+        self.core.accept_proof(proof)?;
+        if replace.is_some() || draft.changes.requires_proof() {
+            application::release::check_secret_read_presence(state, &self.core.presence)
+                .map_err(crate::services::refused)?;
         }
         if let Some(fields) = draft.changes.custom {
             let mut custom = Vec::with_capacity(fields.len());
@@ -761,6 +766,7 @@ impl RecordVault for LatticeVaultHost {
     fn services(&self) -> Result<Option<Services>, Failure> {
         self.core.write_session(&|| true, |core| {
             self.core.resume_icons();
+            self.core.confirm_kit_time();
             let mut data = core.services()?;
             if let Some(file) = self
                 .picked
@@ -871,6 +877,11 @@ impl RecordVault for LatticeVaultHost {
             Change::SaveKit(kit, proof) => {
                 return self.core.save_kit(Some(stamp), kit, proof, live);
             }
+            Change::Key(change) => {
+                return self
+                    .core
+                    .write_session(live, |core| core.change_key(stamp, change, live));
+            }
             Change::Diagnostics { clear } => return self.core.diagnostics(stamp, clear, live),
             Change::PickBackup => {
                 self.picked = Some(crate::backups::Selection::pick(&self.core, stamp, live)?);
@@ -953,7 +964,7 @@ impl RecordVault for LatticeVaultHost {
                 core,
                 password,
             )
-            .map_err(|_| Failure::Denied)
+            .map_err(unproven)
         })
     }
 
@@ -970,7 +981,7 @@ impl RecordVault for LatticeVaultHost {
                 return Err(Failure::Denied);
             }
             application::unlock::unlock_with_windows_hello_in_state(&core.state, core)
-                .map_err(|_| Failure::Denied)
+                .map_err(unproven)
         })
     }
 
@@ -982,7 +993,7 @@ impl RecordVault for LatticeVaultHost {
                 |error| match error.as_str() {
                     "That PIN is not correct." => Failure::Denied,
                     message if message.starts_with("Too many incorrect PIN attempts.") => {
-                        Failure::Busy
+                        Failure::Said(message.into())
                     }
                     _ => Failure::Storage,
                 },
@@ -999,7 +1010,7 @@ impl RecordVault for LatticeVaultHost {
             let recovery = Zeroizing::new(kit.expose().to_owned());
             drop(kit);
             application::unlock::unlock_recovery_vault_in_state(&core.state, core, recovery)
-                .map_err(|_| Failure::Denied)
+                .map_err(unproven)
         })
     }
 
@@ -1016,10 +1027,7 @@ impl RecordVault for LatticeVaultHost {
         live: &dyn Fn() -> bool,
     ) -> Result<Record, Failure> {
         let _writer = self.core.writers.lock().map_err(|_| Failure::Storage)?;
-        self.core.presence.revoke();
-        let result = self.edit_login(draft, proof, live);
-        self.core.presence.revoke();
-        result
+        self.edit_login(draft, proof, live)
     }
 
     fn search(&mut self, query: &str) -> Result<Vec<String>, Failure> {
@@ -1155,110 +1163,45 @@ impl RecordVault for LatticeVaultHost {
                 Ok(secret)
             }
             SecretField::Password | SecretField::CustomField(_) | SecretField::BackupCodes => {
-                self.core.presence.revoke();
-                let Some(password) = proof.filter(|p| !p.is_empty()) else {
-                    return Err(Failure::Denied);
-                };
-                let grant = self
-                    .core
-                    .presence
-                    .grant_with_password_in(state, password.expose());
-                drop(password);
-                if grant.is_err() {
-                    self.core.presence.revoke();
-                    return Err(Failure::Denied);
-                }
-                let result = if live() {
+                self.core.accept_proof(proof)?;
+                if live() {
+                    let entry = if kind == ReleaseKind::Copy {
+                        EntryKind::Copy
+                    } else {
+                        EntryKind::Reveal
+                    };
+                    let login_field = |field: &str| {
+                        application::reveal::release_item_field_in_state(
+                            state,
+                            &self.core.presence,
+                            entry,
+                            id,
+                            "login",
+                            field,
+                        )
+                    };
                     match field {
                         SecretField::CustomField(index)
                             if snapshot.items.iter().any(|entry| entry.id == id) =>
                         {
-                            self.core.reveal_stored_field(id, index)
+                            self.core.reveal_stored_field(id, index, entry)
                         }
-                        SecretField::CustomField(index) => {
-                            application::reveal::reveal_item_field_in_state(
-                                state,
-                                &self.core.presence,
-                                id,
-                                "login",
-                                &format!("field:{index}"),
-                            )
-                        }
-                        SecretField::BackupCodes => {
-                            application::reveal::reveal_item_field_in_state(
-                                state,
-                                &self.core.presence,
-                                id,
-                                "login",
-                                "backupCodes",
-                            )
-                        }
-                        _ => application::logins::reveal_login_secret_in_state(
-                            state,
-                            &self.core.presence,
-                            id,
-                        ),
+                        SecretField::CustomField(index) => login_field(&format!("field:{index}")),
+                        SecretField::BackupCodes => login_field("backupCodes"),
+                        _ => login_field("password"),
                     }
                     .map(|revealed| {
                         let mut secret = Secret::with_capacity(revealed.len());
                         secret.push_str(&revealed);
                         secret
                     })
-                    .map_err(|_| Failure::Denied)
+                    .map_err(crate::services::refused)
                 } else {
                     Err(Failure::Conflict)
-                };
-                self.core.presence.revoke();
-                result
+                }
             }
             _ => Err(Failure::Unsupported),
         }
-    }
-
-    fn change_master_password(
-        &mut self,
-        current: Secret,
-        next: Secret,
-        live: &dyn Fn() -> bool,
-    ) -> Result<Secret, Failure> {
-        let _writer = self.core.writers.lock().map_err(|_| Failure::Storage)?;
-        self.core.presence.revoke();
-        Self::require_complete(&self.core.state)?;
-        if !live() {
-            return Err(Failure::Conflict);
-        }
-        let state = &self.core.state;
-        let has_recovery = state
-            .session
-            .lock()
-            .ok()
-            .and_then(|session| session.as_ref().map(|vault| vault.recovery_wrap.is_some()))
-            .unwrap_or(false);
-        let request = if has_recovery {
-            ChangeMasterPasswordRequest {
-                current_password: None,
-                recovery_kit: Some(current.expose().to_owned()),
-                new_password: next.expose().to_owned(),
-            }
-        } else {
-            ChangeMasterPasswordRequest {
-                current_password: Some(current.expose().to_owned()),
-                recovery_kit: None,
-                new_password: next.expose().to_owned(),
-            }
-        };
-        drop(current);
-        drop(next);
-        let result = application::unlock::change_master_password_in_state(
-            state,
-            &self.core.presence,
-            self.core.as_ref(),
-            request,
-        )
-        .map(|rotation| Secret::from(rotation.recovery_kit))
-        .map_err(|_| Failure::Denied);
-        self.core.presence.revoke();
-        result
     }
 }
 

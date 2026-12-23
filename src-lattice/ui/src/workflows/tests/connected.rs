@@ -40,7 +40,10 @@ impl RecordVault for Attached {
     }
     fn services(&self) -> Result<Option<Services>, Failure> {
         Ok(Some(Services {
-            desktop: Default::default(),
+            desktop: DesktopServices {
+                asks_password: true,
+                ..Default::default()
+            },
             pending: None,
             terminal_requests: vec![],
             backups: None,
@@ -124,11 +127,12 @@ impl RecordVault for Attached {
             Change::Restore(Version::History(id)) if id == "v1" => "restore",
             Change::RemoveAlias => "remove",
             Change::EnableWebsiteIcons(proof) if !proof.is_empty() => "enable-icons",
-            Change::CreateNote { title, body, proof }
-                if self.create_notes
-                    && title == "Harbor"
-                    && !body.is_empty()
-                    && !proof.is_empty() =>
+            Change::CreateNote {
+                title, body, proof, ..
+            } if self.create_notes
+                && title == "Harbor"
+                && !body.is_empty()
+                && !proof.is_empty() =>
             {
                 "created"
             }

@@ -66,8 +66,7 @@ impl Desktop {
                 );
         }
         let serial = shown.serial;
-        let timeout =
-            "After 15 seconds of inactivity, Sesame hides the note and discards unsaved changes.";
+        let timeout = "Sesame hides the note after 30 seconds. Unsaved changes stay until you save or discard them.";
         let mut panel = panel
             .child(el("label").attr("for", "note-text").text("Note"))
             .child(
@@ -80,7 +79,7 @@ impl Desktop {
                     .on_secret_input(move |v| Msg::Workflow(WorkflowMsg::NoteText(serial, v))),
             )
             .child(el("p").class("muted").text(timeout));
-        if shown.dirty {
+        if shown.dirty && (shown.ask || self.store.asks_password()) {
             panel = panel
                 .child(
                     el("label")
@@ -99,8 +98,13 @@ impl Desktop {
                         }),
                 );
         }
-        if let Some(error) = shown.error {
-            panel = panel.child(el("p").class("error").attr("role", "alert").text(error));
+        if let Some(error) = &shown.error {
+            panel = panel.child(
+                el("p")
+                    .class("error")
+                    .attr("role", "alert")
+                    .text(error.to_string()),
+            );
         }
         let mut actions = el("div").class("workflow-actions").child(
             el("button")
@@ -859,8 +863,8 @@ impl Desktop {
                                 .text("Cancel"),
                         ),
                 );
-            if let Some(err) = self.workflows.presence.error {
-                prompt = prompt.child(el("p").class("error-message").text(err));
+            if let Some(err) = &self.workflows.presence.error {
+                prompt = prompt.child(el("p").class("error-message").text(err.to_string()));
             }
             cards.push(prompt);
         }

@@ -83,9 +83,7 @@ impl Desktop {
                 .class("unlock-card")
                 .child(el("h1").text("Save your recovery kit"))
                 .child(el("p").text("Write down this kit with the hyphens and store it privately. Anyone with this kit can open your vault."))
-                .child(el("div").class("setup-kit").id("setup-recovery-kit").attr("aria-hidden", "true")
-                    .children(setup.recovery_kit.expose().split_inclusive('-').map(|group| el("code")
-                        .children(group.chars().map(|ch| el("span").text(ch.to_string()))))))
+                .child(vault_key::kit_code(&setup.recovery_kit).id("setup-recovery-kit"))
                 .children(self.can_copy_setup_kit().then(|| {
                     let keys = if cfg!(target_os = "macos") { "Command+Shift+C" } else { "Ctrl+Shift+C" };
                     el("p").id("kit-shortcut").text(format!("To use a private reader, press {keys} on the button below to copy the kit. Your clipboard history may keep it."))
@@ -181,6 +179,7 @@ impl Desktop {
         let rename = attached && form.editing.is_some() && form.kind == RecordKind::SecureNote;
         let item = attached && form.kind != RecordKind::SecureNote;
         let pending = self.store.saving_note_form();
+        let ask = form.ask || self.store.asks_password();
         let (p_label, s_label, e_label, sec_label) = match form.kind {
             RecordKind::Login => ("Website", "Username", "Notes", Some("Password")),
             RecordKind::Identity => ("Full name", "Email", "Phone", None),
@@ -236,7 +235,7 @@ impl Desktop {
                 ),
         );
         if item {
-            fields = form.item_fields(fields, pending);
+            fields = form.item_fields(fields, pending, ask);
         } else if attached && !rename {
             fields = fields
                 .child(
@@ -250,19 +249,30 @@ impl Desktop {
                             .on_secret_input(|s| Msg::Workflow(WorkflowMsg::TypedSecret(s))),
                     ),
                 )
+                .children(ask.then(|| form.proof_field(pending)))
                 .child(
-                    el("label").child(el("span").text("Master password")).child(
+                    el("label").child(el("span").text("Tags")).child(
                         el("input")
-                            .id("typed-proof")
-                            .attr("type", "password")
+                            .id("typed-tags")
+                            .attr("type", "text")
+                            .attr("placeholder", "Separate tags with commas")
                             .attr_if("disabled", "", pending)
-                            .secret_value(&form.proof)
-                            .on_secret_input(|s| Msg::Workflow(WorkflowMsg::TypedProof(s))),
+                            .attr("value", &form.extra)
+                            .on_input(|v| Msg::Workflow(WorkflowMsg::TypedExtra(v))),
                     ),
                 )
-                .child(el("p").class("suggestion-note").text(
-                    "Sesame will ask for your master password each time you open this note.",
-                ));
+                .child(
+                    el("label")
+                        .class("recovery-confirm")
+                        .child(
+                            el("input")
+                                .id("typed-note-lock")
+                                .checkbox(form.locked, false)
+                                .attr_if("disabled", "", pending)
+                                .on_click(Msg::Workflow(WorkflowMsg::TypedToggleLocked)),
+                        )
+                        .child(el("span").text("Ask for my master password to open this note")),
+                );
         } else if !attached {
             fields = fields
                 .child(
@@ -367,13 +377,37 @@ impl Desktop {
                                 ),
                         )
                         .child(fields)
-                        .children(form.error.map(|err| {
+                        .children(form.error.as_ref().map(|err| {
                             el("p")
                                 .class("login-error item-error")
                                 .attr("role", "alert")
-                                .text(err)
+                                .text(err.to_string())
                         }))
-                        .child(
+                        .child(if form.discarding {
+                            el("footer")
+                                .class("login-actions-bar")
+                                .child(
+                                    el("span")
+                                        .attr("role", "status")
+                                        .text("Discard your changes?"),
+                                )
+                                .child(
+                                    el("button")
+                                        .id("typed-discard")
+                                        .attr("type", "button")
+                                        .class("text-button")
+                                        .on_click(Msg::Workflow(WorkflowMsg::CancelTypedCreate))
+                                        .text("Discard"),
+                                )
+                                .child(
+                                    el("button")
+                                        .id("typed-keep")
+                                        .attr("type", "button")
+                                        .class("primary-button")
+                                        .on_click(Msg::Workflow(WorkflowMsg::KeepTyping))
+                                        .text("Keep editing"),
+                                )
+                        } else {
                             el("footer")
                                 .class("login-actions-bar")
                                 .child(
@@ -405,8 +439,8 @@ impl Desktop {
                                         } else {
                                             "Save item"
                                         }),
-                                ),
-                        ),
+                                )
+                        }),
                 ),
         )
     }

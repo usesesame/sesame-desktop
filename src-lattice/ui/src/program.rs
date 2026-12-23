@@ -30,6 +30,7 @@ impl Desktop {
         self.page.is_some()
             && self.quick.is_none()
             && !self.approval.visible()
+            && !self.key_dialog_open()
             && !self.editing()
             && self.bulk.is_none()
             && self.account_menu.is_none()
@@ -69,6 +70,7 @@ impl Program for Desktop {
         let vault = self.page == Some(Page::Vault)
             && !self.editor.active()
             && self.workflows.typed_create.is_none()
+            && !self.key_dialog_open()
             && !self.integrations.has_active_approval();
         let root = el("body")
             .on_key(move |e| match e.key {
@@ -98,6 +100,9 @@ impl Program for Desktop {
                 },
             )));
         if let Some(dialog) = self.approval.view() {
+            return root.child(dialog);
+        }
+        if let Some(dialog) = self.key_dialog() {
             return root.child(dialog);
         }
         if let Some(dialog) = self.quick_view() {
@@ -390,6 +395,7 @@ impl Program for Desktop {
                             | workflows::WorkflowMsg::TypedToggleLocked
                             | workflows::WorkflowMsg::SaveTypedCreate
                             | workflows::WorkflowMsg::CancelTypedCreate
+                            | workflows::WorkflowMsg::KeepTyping
                             | workflows::WorkflowMsg::HideRevealed(_)
                     )
             )
@@ -554,7 +560,7 @@ impl Program for Desktop {
                 self.unlock.error = None;
             }
             Msg::Unlock if self.unlock.password.is_empty() => {
-                self.unlock.error = Some("Enter your master password.");
+                self.unlock.error = Some("Enter your master password.".into());
                 cx.focus(PASSWORD_ID);
             }
             Msg::Unlock if self.store.requires_password => self.reopen_vault(cx),
@@ -828,6 +834,7 @@ impl Program for Desktop {
                 self.preferences.diagnostics_open = !self.preferences.diagnostics_open
             }
             Msg::Service(serial, action) => self.service_action(serial, action, cx),
+            Msg::Key(message) => self.key_action(message, cx),
             Msg::Workflow(action) => self.handle_workflow(action, cx),
             Msg::CopyUsername(i) | Msg::CopyPassword(i) | Msg::CopyWebsite(i) => {
                 if self.page != Some(Page::Vault)

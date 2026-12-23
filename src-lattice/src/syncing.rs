@@ -68,6 +68,10 @@ impl HostCore {
             timeouts: Some(self.timeouts()),
             diagnostics: self.diagnostics_count(),
             backup_health: None,
+            new_kit: self.held_kit(),
+            kit_request: self.kit_request(),
+            asks_password: self.asks_for_password(),
+            screen_capture: self.screen_capture(),
             duplicates: Vec::new(),
             row_keys: Default::default(),
             browser_ready: self.bridge.browser_ready(),
@@ -369,13 +373,12 @@ impl HostCore {
                     self.revoke_presence();
                     self.forget_terminal_allowances();
                     *self.devices.lock().map_err(|_| Failure::Storage)? = None;
-                    let epoch = self.state.session_epoch();
-                    let active = || live() && self.state.session_epoch() == epoch;
-                    let kit = Secret::from(adopted.recovery_kit);
-                    let saved=self.bridge.sync_prompt("Save your new recovery kit","The synced vault replaced your local items. Keep this kit somewhere private. Your previous kit no longer opens this vault.","I saved the kit",Some(kit),&active);
-                    if !saved {
-                        return Err(Failure::RefreshRequired);
-                    }
+                    self.hold_new_kit(
+                        adopted.recovery_kit.into(),
+                        "The synced vault replaced your local items. Your previous kit no longer opens this vault.",
+                        None,
+                        None,
+                    )?;
                     Ok(())
                 }
                 AddDevice if details.enrolled && details.linked.is_some() => {

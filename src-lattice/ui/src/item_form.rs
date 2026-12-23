@@ -213,7 +213,7 @@ impl TypedCreateForm {
             .child(input)
     }
 
-    pub(super) fn item_fields(&self, mut body: El<Msg>, pending: bool) -> El<Msg> {
+    pub(super) fn item_fields(&self, mut body: El<Msg>, pending: bool, ask: bool) -> El<Msg> {
         if self.kind == RecordKind::CustomRecord {
             for (i, field) in self.fields.custom.iter().enumerate() {
                 let kind = if field.hidden {
@@ -344,15 +344,17 @@ impl TypedCreateForm {
                 body = body.child(input);
             }
         }
-        body.child(
-            el("label").child(el("span").text("Master password")).child(
-                el("input")
-                    .id("typed-proof")
-                    .attr("type", "password")
-                    .attr_if("disabled", "", pending)
-                    .secret_value(&self.proof)
-                    .on_secret_input(|s| Msg::Workflow(WorkflowMsg::TypedProof(s))),
-            ),
+        body.children(ask.then(|| self.proof_field(pending)))
+    }
+
+    pub(super) fn proof_field(&self, pending: bool) -> El<Msg> {
+        el("label").child(el("span").text("Master password")).child(
+            el("input")
+                .id("typed-proof")
+                .attr("type", "password")
+                .attr_if("disabled", "", pending)
+                .secret_value(&self.proof)
+                .on_secret_input(|s| Msg::Workflow(WorkflowMsg::TypedProof(s))),
         )
     }
 }

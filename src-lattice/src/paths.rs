@@ -64,6 +64,11 @@ impl AppPaths {
         self.data_dir.join(VAULT_FILE)
     }
 
+    pub fn desktop_settings_path(&self) -> PathBuf {
+        self.data_dir
+            .join(sesame_app::desktop_settings::DESKTOP_SETTINGS_FILE)
+    }
+
     pub fn pin_throttle_path(&self) -> PathBuf {
         self.data_dir.join(storage::PIN_THROTTLE_FILE)
     }

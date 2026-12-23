@@ -53,6 +53,13 @@ pub fn linked_device(directory: &Path) -> VaultResult<Option<String>> {
     Ok(Some(read(directory)?.device_name))
 }
 
+pub fn linked_time_source(directory: &Path) -> Option<super::trusted_time::LinkedTimeSource> {
+    let connection = read(directory).ok()?;
+    let source = super::trusted_time::linked_time_source(&connection)?;
+    drop(Zeroizing::new(read_service_token(&connection).ok()?));
+    Some(source)
+}
+
 pub async fn connect(directory: &Path, version: &str) -> Result<SyncClient, SyncFailure> {
     floor::require(directory, version)
         .await

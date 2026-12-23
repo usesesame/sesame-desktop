@@ -1,4 +1,5 @@
 use crate::host::HostCore;
+use latticeui::secret::Secret;
 use sesame_app::application::pending_changes;
 use sesame_app::application::{backups, browser_fill, email_aliases, history};
 use sesame_core::{VaultSnapshot, email_aliases::EmailAliasService};
@@ -8,15 +9,22 @@ use sesame_native_ui::backend::{
 use time::OffsetDateTime;
 
 pub(crate) fn when(seconds: u64) -> String {
+    let offset = sesame_platform::local_time::utc_offset_seconds(seconds)
+        .and_then(|offset| time::UtcOffset::from_whole_seconds(offset).ok());
     let Some(date) = i64::try_from(seconds)
         .ok()
         .and_then(|ts| OffsetDateTime::from_unix_timestamp(ts).ok())
+        .zip(offset)
+        .and_then(|(date, offset)| date.checked_to_offset(offset))
     else {
         return "Unknown time".into();
     };
+    let month = date.month().to_string();
     format!(
-        "{} {:02}:{:02} UTC",
-        date.date(),
+        "{} {} {}, {:02}:{:02}",
+        date.day(),
+        &month[..3],
+        date.year(),
         date.hour(),
         date.minute()
     )
@@ -36,6 +44,38 @@ fn record_kind(name: &str) -> Option<sesame_native_ui::backend::RecordKind> {
         "custom_record" => CustomRecord,
         _ => return None,
     })
+}
+
+pub fn refused(error: String) -> Failure {
+    if error == sesame_app::release::PRESENCE_REQUIRED {
+        Failure::Denied
+    } else {
+        Failure::Storage
+    }
+}
+
+pub fn told(error: String) -> Failure {
+    if error == sesame_app::release::PRESENCE_REQUIRED {
+        Failure::Denied
+    } else {
+        Failure::Said(error.into())
+    }
+}
+
+pub fn unproven(error: String) -> Failure {
+    if error.starts_with("Too many") {
+        Failure::Said(error.into())
+    } else {
+        Failure::Denied
+    }
+}
+
+pub(crate) fn split_tags(tags: &str) -> Vec<String> {
+    tags.split(',')
+        .map(str::trim)
+        .filter(|tag| !tag.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 impl HostCore {
@@ -103,10 +143,20 @@ impl HostCore {
             .collect())
     }
 
+    pub fn accept_proof(&self, proof: Option<Secret>) -> Result<(), Failure> {
+        match proof.filter(|value| !value.is_empty()) {
+            Some(password) => self
+                .presence
+                .grant_with_password_in(&self.state, password.expose())
+                .map_err(unproven),
+            None => Ok(()),
+        }
+    }
+
     pub(crate) fn confirm_change<T>(
         &self,
         stamp: Stamp,
-        proof: latticeui::secret::Secret,
+        proof: Secret,
         live: &dyn Fn() -> bool,
         apply: impl FnOnce() -> Result<T, Failure>,
     ) -> Result<T, Failure> {
@@ -114,14 +164,15 @@ impl HostCore {
         if !live() || self.current()?.0 != stamp {
             return Err(Failure::Conflict);
         }
-        if proof.is_empty()
-            || self
-                .presence
-                .grant_with_password_in(&self.state, proof.expose())
-                .is_err()
+        if proof.is_empty() {
+            return Err(Failure::Denied);
+        }
+        if let Err(error) = self
+            .presence
+            .grant_with_password_in(&self.state, proof.expose())
         {
             self.presence.revoke();
-            return Err(Failure::Denied);
+            return Err(unproven(error));
         }
         drop(proof);
         let result = if live() && self.current().is_ok_and(|(now, _)| now == stamp) {
@@ -398,6 +449,7 @@ impl HostCore {
             | Change::Document { .. }
             | Change::DeleteLocalVault(_)
             | Change::SaveKit(..)
+            | Change::Key(_)
             | Change::Diagnostics { .. }
             | Change::PickBackup
             | Change::VerifyBackup(..)
@@ -409,7 +461,6 @@ impl HostCore {
                 fields,
                 proof,
             } => {
-                self.presence.revoke();
                 if title.trim().is_empty()
                     || title.chars().any(char::is_control)
                     || title.chars().count() > 160
@@ -417,29 +468,24 @@ impl HostCore {
                 {
                     return Err(Failure::Conflict);
                 }
-                if proof.is_empty()
-                    || self
-                        .presence
-                        .grant_with_password_in(&self.state, proof.expose())
-                        .is_err()
-                {
-                    self.presence.revoke();
-                    return Err(Failure::Denied);
-                }
-                drop(proof);
+                self.accept_proof(Some(proof))?;
                 let result = if live() && self.current().is_ok_and(|(now, _)| now == stamp) {
                     self.save_item(target, kind, title, fields, live)
                 } else {
                     Err(Failure::Conflict)
                 };
-                self.presence.revoke();
                 result?;
             }
-            Change::CreateNote { title, body, proof } => {
+            Change::CreateNote {
+                title,
+                body,
+                locked,
+                tags,
+                proof,
+            } => {
                 use sesame_app::application::record_writes::{
                     check_note_length, save_record_in_state, secure_note_from_input,
                 };
-                self.presence.revoke();
                 if title.trim().is_empty()
                     || title.chars().any(char::is_control)
                     || title.chars().count() > 160
@@ -448,24 +494,15 @@ impl HostCore {
                 {
                     return Err(Failure::Conflict);
                 }
-                if proof.is_empty()
-                    || self
-                        .presence
-                        .grant_with_password_in(&self.state, proof.expose())
-                        .is_err()
-                {
-                    self.presence.revoke();
-                    return Err(Failure::Denied);
-                }
-                drop(proof);
+                self.accept_proof(Some(proof))?;
                 let result = if live() {
                     save_record_in_state(
                         sesame_core::SecureNoteInput {
                             id: None,
                             title,
                             content: body.expose().to_owned(),
-                            locked: true,
-                            tags: Vec::new(),
+                            locked,
+                            tags: split_tags(&tags),
                             kept_secrets: Vec::new(),
                         },
                         &self.state,
@@ -475,11 +512,10 @@ impl HostCore {
                         None,
                     )
                     .map(|_| ())
-                    .map_err(|_| Failure::Storage)
+                    .map_err(refused)
                 } else {
                     Err(Failure::Conflict)
                 };
-                self.presence.revoke();
                 result?;
             }
             Change::SetRetention(days, proof) => self.set_retention(stamp, days, proof, live)?,

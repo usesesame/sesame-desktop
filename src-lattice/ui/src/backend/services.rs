@@ -199,8 +199,44 @@ impl std::fmt::Debug for SiteIcons {
     }
 }
 
+#[derive(Clone)]
+pub struct NewKit {
+    pub kit: Secret,
+    pub note: String,
+    pub warning: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct KitRequest {
+    pub requested: String,
+    pub ready_on: String,
+    pub ready: bool,
+    pub time_confirmed: bool,
+}
+
+pub enum KeyChange {
+    Password {
+        current: Secret,
+        kit: Secret,
+        next: Secret,
+    },
+    RequestKit(Secret),
+    CancelRequest,
+    IssueKit {
+        proof: Secret,
+        prune: bool,
+    },
+    KitSaved,
+    AskPassword(bool, Secret),
+    AllowCapture(bool),
+}
+
 #[derive(Clone, Default)]
 pub struct DesktopServices {
+    pub new_kit: Option<NewKit>,
+    pub kit_request: Option<KitRequest>,
+    pub asks_password: bool,
+    pub screen_capture: Option<bool>,
     pub timeouts: Option<(u32, u32)>,
     pub diagnostics: Option<usize>,
     pub backup_health: Option<(Option<u64>, Option<u64>)>,
@@ -308,6 +344,7 @@ pub enum Change {
     SaveTimeouts(u32, u32),
     DeleteLocalVault(Secret),
     SaveKit(Secret, Secret),
+    Key(KeyChange),
     Sync {
         action: SyncAction,
         target: Option<String>,
@@ -362,6 +399,8 @@ pub enum Change {
     CreateNote {
         title: String,
         body: Secret,
+        locked: bool,
+        tags: String,
         proof: Secret,
     },
     Restore(Version),

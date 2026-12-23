@@ -10,6 +10,7 @@ pub mod server_address;
 pub mod server_trust;
 pub mod sync_offer;
 pub mod time;
+pub mod trusted_time;
 pub mod website_icons;
 
 #[cfg(any(test, feature = "test-support"))]

@@ -336,20 +336,6 @@ impl Desktop {
                     .text(notice),
             );
         }
-        if self.store.backed_by_vault()
-            && !prefs.recovery_kit.is_empty()
-            && self.store.connected.hello_form.is_none()
-        {
-            group = group.child(el("div").class("workflow-form")
-                .child(el("strong").text("Save your new recovery kit"))
-                .child(el("p").text("Your old kit no longer works. Keep this one somewhere safe before locking Sesame."))
-                .child(el("input").id("replacement-kit").attr("aria-label","New recovery kit")
-                    .attr("readonly","").secret_value(&prefs.recovery_kit))
-                .child(el("p").text("Confirm your master password to save a readable text file."))
-                .child(self.store.connected.proof_input("save-kit-proof","Master password"))
-                .child(self.store.connected.button("save-kit","Save kit to a file","secondary-button",ServiceAction::SaveKit))
-                );
-        }
         if let Some(err) = prefs.error {
             group = group.child(
                 el("p")
@@ -480,7 +466,8 @@ impl Desktop {
                                         ),
                                     ),
                             )
-                            .children((!self.store.has_sign_in()).then(||
+                            .children(connected.data.iter().flat_map(|data| self.password_switches(&data.desktop)))
+                            .children((!self.store.backed_by_vault()).then(||
                                 el("article")
                                     .child(
                                         el("div")
@@ -494,7 +481,7 @@ impl Desktop {
                                         switch("toggle-strict-presence","Presence confirmation",prefs.strict_presence,Msg::Workflow(WorkflowMsg::ToggleStrictPresence)),
                                     )
                             ))
-                            .children((!self.store.has_sign_in()).then(||
+                            .children((!self.store.backed_by_vault()).then(||
                                 el("article")
                                     .child(
                                         el("div")
@@ -511,7 +498,8 @@ impl Desktop {
                     ),
             )
             .children(self.store.has_sign_in().then(|| self.device_pin_form()))
-            .children((!self.store.has_sign_in()).then(||
+            .children(connected.data.as_ref().map(|data| self.vault_key_section(&data.desktop)))
+            .children((!self.store.backed_by_vault()).then(||
                 el("section")
                     .class("settings-group")
                     .child(el("h3").text("Your vault key"))
@@ -717,7 +705,7 @@ impl Desktop {
             } else {
                 "Choose 6 to 12 digits. Avoid sequences and repeated digits."
             }))
-            .children(fields.error.map(|err| el("p").id("device-error").attr("role","alert").class("workflow-notice danger").text(err)))
+            .children(fields.error.as_ref().map(|err| el("p").id("device-error").attr("role","alert").class("workflow-notice danger").text(err.to_string())))
             .children(fields.notice.map(|notice| el("p").id("device-notice").attr("role","status").class("workflow-notice").text(notice)))
             .child(row.child(el("button").id("save-device-pin").class("secondary-button").attr("type","button")
                 .attr_if("disabled","",busy).on_click(Msg::Workflow(WorkflowMsg::SaveDevicePin))

@@ -84,7 +84,6 @@ struct CapableVaultState {
     master_password: String,
     pin: String,
     recovery_kit: String,
-    password_changed: bool,
     deleted_vault: bool,
     pause_release: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
 }
@@ -164,7 +163,6 @@ impl CapableVault {
             master_password: "correct-horse-master-pass".into(),
             pin: "246810".into(),
             recovery_kit: "SESAME-RK-VALID-0001".into(),
-            password_changed: false,
             deleted_vault: false,
             pause_release: None,
         }));
@@ -451,24 +449,6 @@ impl RecordVault for CapableVault {
         let mut secret = Secret::with_capacity(raw.len());
         secret.push_str(&raw);
         Ok(secret)
-    }
-
-    fn change_master_password(
-        &mut self,
-        current: Secret,
-        next: Secret,
-        live: &dyn Fn() -> bool,
-    ) -> Result<Secret, Failure> {
-        if !live() {
-            return Err(Failure::Conflict);
-        }
-        let mut st = self.state.lock().unwrap();
-        if current.expose() != st.master_password {
-            return Err(Failure::Denied);
-        }
-        st.master_password = next.expose().to_owned();
-        st.password_changed = true;
-        Ok(Secret::new())
     }
 
     fn delete_local_vault(
@@ -1364,7 +1344,7 @@ fn attached_settings_cannot_change_a_demo_pin() {
     rt.sender().send(Msg::Navigate(Page::Settings)).unwrap();
     rt.advance(Duration::ZERO);
     click(&mut rt, "settings-tab-security");
-    assert!(input::node(&rt, "submit-change-password").is_some());
+    assert!(input::node(&rt, "submit-change-password").is_none());
     assert!(input::node(&rt, "settings-pin-input").is_none());
     assert!(input::node(&rt, "settings-enable-pin").is_none());
     assert!(input::node(&rt, "settings-remove-pin").is_none());
@@ -1552,25 +1532,9 @@ fn attached_lifecycle_unlock_methods_and_folder_rename_delete() {
 
     rt.sender().send(Msg::Navigate(Page::Settings)).unwrap();
     rt.advance(Duration::ZERO);
-    click(&mut rt, "settings-tab-security");
-    type_secret(&mut rt, "change-pass-current", "correct-horse-master-pass");
-    type_secret(&mut rt, "change-pass-next", "rotated-master-password-2026");
-    type_secret(
-        &mut rt,
-        "change-pass-confirm",
-        "rotated-master-password-2026",
-    );
-    click(&mut rt, "submit-change-password");
-    pump_worker(&mut rt);
-    assert!(state.lock().unwrap().password_changed);
-
     click(&mut rt, "settings-tab-data");
     click(&mut rt, "delete-local-vault");
-    type_secret(
-        &mut rt,
-        "delete-vault-proof",
-        "rotated-master-password-2026",
-    );
+    type_secret(&mut rt, "delete-vault-proof", "correct-horse-master-pass");
     click(&mut rt, "confirm-delete-vault");
     pump_worker(&mut rt);
     assert!(state.lock().unwrap().deleted_vault);
@@ -1805,18 +1769,6 @@ fn round2_fixes_lifecycle_guards_typed_edit_preservation_and_totp_catchup() {
     let mut def_rt = make_runtime(Desktop::with_records(false, snap, DefaultCapsVault).unwrap());
     def_rt.sender().send(Msg::Navigate(Page::Settings)).unwrap();
     def_rt.advance(Duration::ZERO);
-    click(&mut def_rt, "settings-tab-security");
-    type_secret(&mut def_rt, "change-pass-current", "any-old-pass");
-    type_secret(&mut def_rt, "change-pass-next", "brand-new-passphrase-2026");
-    type_secret(
-        &mut def_rt,
-        "change-pass-confirm",
-        "brand-new-passphrase-2026",
-    );
-    click(&mut def_rt, "submit-change-password");
-    assert!(def_rt.program.workflows.security_prefs.error.is_some());
-    assert!(def_rt.program.workflows.security_prefs.notice.is_none());
-
     click(&mut def_rt, "settings-tab-data");
     click(&mut def_rt, "delete-local-vault");
     type_secret(&mut def_rt, "delete-vault-proof", "any-proof");
@@ -3628,7 +3580,7 @@ fn attached_note_proof_outlives_the_previous_reveal_request() {
     }
     pump_worker(&mut rt);
     assert!(input::node(&rt, "note-text").is_some());
-    rt.advance(Duration::from_secs(16));
+    rt.advance(Duration::from_secs(31));
     assert!(rt.program.workflows.revealed.value.is_empty());
     click(&mut rt, "show-note");
     pump_worker(&mut rt);
@@ -4378,6 +4330,7 @@ fn screens_user_theme_shortcut_still_cancels_pending_copy() {
     assert!(rt.program.copy.result(true).is_none());
 }
 mod connected;
+mod vault_key;
 
 #[test]
 fn login_contact_fields_survive_reopening_the_editor() {

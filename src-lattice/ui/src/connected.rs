@@ -57,7 +57,6 @@ pub enum ServiceAction {
     RemoveAlias,
     Forget,
     Backup,
-    SaveKit,
     Timeouts(u32, u32),
     ExportDiagnostics,
     ClearDiagnostics,
@@ -130,7 +129,7 @@ pub(super) struct State {
     pub backup: Option<(usize, bool)>,
     pub accept_rollback: bool,
     pub file: Option<(usize, DocumentAction)>,
-    pub error: Option<&'static str>,
+    pub error: Option<std::borrow::Cow<'static, str>>,
     pub success: Option<&'static str>,
 }
 
@@ -190,12 +189,12 @@ impl State {
                     .text(message),
             );
         }
-        if let Some(error) = self.error {
+        if let Some(error) = &self.error {
             status = status.child(
                 el("p")
                     .id("service-error")
                     .class("workflow-notice")
-                    .text(error),
+                    .text(error.to_string()),
             );
         }
         if blocked || self.error.is_some() {
@@ -338,7 +337,7 @@ impl Desktop {
                     && s.sync_code.is_empty()
                     && !data.desktop.sync.as_ref().is_some_and(|i| i.resume_join)
                 {
-                    s.error = Some("Enter the code shown on your other device.");
+                    s.error = Some("Enter the code shown on your other device.".into());
                     return;
                 }
                 if action == Link
@@ -346,8 +345,7 @@ impl Desktop {
                         || s.sync_server.trim().is_empty() != s.sync_fingerprint.trim().is_empty())
                 {
                     s.error = Some(
-                        "Enter the code. For your own server, include its HTTPS address and fingerprint.",
-                    );
+                        "Enter the code. For your own server, include its HTTPS address and fingerprint.".into());
                     return;
                 }
                 (
@@ -500,25 +498,6 @@ impl Desktop {
                 (
                     Request::Change(stamp, Change::SaveTimeouts(minutes, seconds)),
                     "Sesame saved your timeouts on this device.",
-                )
-            }
-            SaveKit
-                if settings && self.workflows.settings_tab == SettingsTab::Security && release =>
-            {
-                let kit = &self.workflows.security_prefs.recovery_kit;
-                if s.hello_form.is_some() || kit.is_empty() {
-                    return;
-                }
-                if s.proof.is_empty() {
-                    cx.focus("save-kit-proof");
-                    return;
-                }
-                (
-                    Request::Change(
-                        stamp,
-                        Change::SaveKit(kit.clone(), std::mem::take(&mut s.proof)),
-                    ),
-                    "Sesame saved your recovery kit.",
                 )
             }
             SaveHello if settings && self.workflows.settings_tab == SettingsTab::Security => {
@@ -904,7 +883,7 @@ impl Desktop {
                     return;
                 }
                 let Some(request) = merge.request() else {
-                    s.error = Some("Choose which login to use for each field.");
+                    s.error = Some("Choose which login to use for each field.".into());
                     return;
                 };
                 (
@@ -1197,7 +1176,8 @@ impl Desktop {
         let kind = MutationKind::Service(s.serial, success);
         if self.store.submit_mutation(request, kind, cx).is_err() {
             self.store.connected.writing = false;
-            self.store.connected.error = Some("Sesame is busy. Refresh the vault and try again.");
+            self.store.connected.error =
+                Some("Sesame is busy. Refresh the vault and try again.".into());
         }
     }
 
@@ -1220,7 +1200,7 @@ impl Desktop {
                         self.store.connected.leave();
                         self.refresh_failed(cx);
                         self.store.connected.error =
-                            Some("Sesame saved the change. Refresh the vault to see it.");
+                            Some("Sesame saved the change. Refresh the vault to see it.".into());
                         return;
                     }
                 }
@@ -1248,7 +1228,11 @@ impl Desktop {
                 let exporting = self.store.connected.export.is_some();
                 let saving_diagnostics = self.store.connected.saving_diagnostics;
                 self.store.connected.leave();
-                self.store.connected.error = Some(match result {
+                if let Err(backend::Failure::Said(reason)) = &result {
+                    self.store.connected.error = Some(reason.to_string().into());
+                    return;
+                }
+                let message = match result {
                     Err(backend::Failure::Denied) if self.page == Some(Page::Backups) => {
                         "Check the backup password or recovery kit and your current master password."
                     }
@@ -1260,12 +1244,6 @@ impl Desktop {
                     }
                     Err(backend::Failure::InvalidFile) if saving_diagnostics => {
                         "Choose a new .json file outside this vault folder."
-                    }
-                    Err(backend::Failure::InvalidFile)
-                        if self.page == Some(Page::Settings)
-                            && self.workflows.settings_tab == SettingsTab::Security =>
-                    {
-                        "Choose a new .txt file outside your vault folder."
                     }
                     Err(backend::Failure::InvalidFile) if exporting => {
                         "Choose a new file name outside your vault folder and keep the suggested extension."
@@ -1285,7 +1263,8 @@ impl Desktop {
                     }
                     Err(backend::Failure::Busy) => "Wait one minute between backups.",
                     _ => "Sesame couldn't complete this request. Check the details and try again.",
-                });
+                };
+                self.store.connected.error = Some(message.into());
             }
             _ => {}
         }

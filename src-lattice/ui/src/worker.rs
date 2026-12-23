@@ -33,7 +33,6 @@ pub(super) enum Request {
     BulkMutate(BulkRequest),
     TypeLogin(usize, Secret, std::sync::Weak<()>, std::time::Instant),
     ReleaseSecret(usize, SecretField, ReleaseKind, Option<Secret>),
-    ChangeMasterPassword(Secret, Secret),
     DeleteLocalVault(Secret),
 }
 
@@ -54,7 +53,6 @@ pub(super) enum ResultData {
     Refreshed(Arc<Loaded>),
     Matches(Vec<usize>),
     Released(ReleaseReply),
-    PasswordChanged(Secret),
     VaultDeleted,
     KitSaved,
     BackupRestored,
@@ -294,9 +292,6 @@ impl Worker {
                                 secret,
                             })
                         }),
-                    Request::ChangeMasterPassword(current, next) => vault
-                        .change_master_password(current, next, &live)
-                        .map(ResultData::PasswordChanged),
                     Request::DeleteLocalVault(proof) => vault
                         .delete_local_vault(proof, &live)
                         .map(|()| ResultData::VaultDeleted),

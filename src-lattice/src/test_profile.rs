@@ -22,6 +22,16 @@ impl TempDataDir {
         builder.create(&path).unwrap();
         Self(path)
     }
+
+    pub(crate) fn asking_for_password(self) -> Self {
+        std::fs::write(
+            self.0
+                .join(sesame_app::desktop_settings::DESKTOP_SETTINGS_FILE),
+            br#"{"requirePasswordForSecrets":true}"#,
+        )
+        .unwrap();
+        self
+    }
 }
 
 impl Drop for TempDataDir {
