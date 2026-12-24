@@ -398,6 +398,10 @@ impl Store {
         self.refresh_again = true;
     }
 
+    pub(super) fn take_queued_refresh(&mut self) -> bool {
+        self.refreshing.is_none() && std::mem::take(&mut self.refresh_again)
+    }
+
     pub(super) fn ticket(&mut self) -> u64 {
         self.next += 1;
         self.next
@@ -1366,10 +1370,7 @@ impl Desktop {
         } else {
             self.finish_save(ticket, result, cx);
         }
-        if !self.saving()
-            && self.store.refreshing.is_none()
-            && std::mem::take(&mut self.store.refresh_again)
-        {
+        if !self.saving() && self.store.take_queued_refresh() {
             self.refresh_vault(cx);
         }
     }

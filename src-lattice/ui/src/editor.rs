@@ -783,6 +783,9 @@ impl Desktop {
             form.waiting = false;
             form.pending = None;
             self.submit(cx);
+            if !self.saving() && self.store.take_queued_refresh() {
+                self.refresh_vault(cx);
+            }
         }
     }
 
