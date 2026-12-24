@@ -185,6 +185,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run Clippy on the native app
+        shell: bash
         run: |
           cargo clippy --manifest-path src-lattice/Cargo.toml --locked --all-targets -- -D warnings
           cargo clippy --manifest-path src-lattice/Cargo.toml --locked --all-targets --no-default-features --features gpu -- -D warnings
