@@ -90,6 +90,17 @@ test('people can only switch between apps that carry the same version', () => {
   assert.equal(judgeVersionOrder({ previous: '1.2.3', candidate: '1.2.3', older: false }).ok, false)
 })
 
+test('both apps open the profile in the same Windows folder', () => {
+  const current = read('src-tauri', 'src', 'vault', 'storage.rs')
+  assert.match(current, /\.app_local_data_dir\(\)[^;]*;\n\s+path\.push\("vault\.sesame"\);/)
+  assert.doesNotMatch(current, /\.app_data_dir\(\)/)
+  const native = read('src-lattice', 'src', 'paths.rs')
+  assert.match(native, /SHGetKnownFolderPath\(&FOLDERID_LocalAppData, /)
+  assert.doesNotMatch(native, /RoamingAppData/)
+  const swap = read('tools', 'test-windows-app-switch.ps1')
+  assert.match(swap, /\$profileFolder = Join-Path \$env:LOCALAPPDATA 'app\.usesesame\.desktop'/)
+})
+
 test('CI swaps the two apps in both directions on Windows and Linux', () => {
   const ci = read('.github', 'workflows', 'ci.yml')
   assert.match(ci, /test-windows-app-switch\.ps1 -CurrentInstaller \$current\[0\]\.FullName -NativeInstaller \$native\[0\]\.FullName/)

@@ -116,19 +116,18 @@ fn data_homes() -> Vec<PathBuf> {
 
 #[cfg(windows)]
 fn data_homes() -> Vec<PathBuf> {
-    roaming_data_dir().into_iter().collect()
+    local_data_dir().into_iter().collect()
 }
 
 #[cfg(windows)]
-fn roaming_data_dir() -> Option<PathBuf> {
+fn local_data_dir() -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::System::Com::CoTaskMemFree;
-    use windows_sys::Win32::UI::Shell::{FOLDERID_RoamingAppData, SHGetKnownFolderPath};
+    use windows_sys::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath};
 
     let mut text = std::ptr::null_mut();
-    let found = unsafe {
-        SHGetKnownFolderPath(&FOLDERID_RoamingAppData, 0, std::ptr::null_mut(), &mut text)
-    };
+    let found =
+        unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, std::ptr::null_mut(), &mut text) };
     let folder = (found == 0 && !text.is_null()).then(|| {
         let length = (0..)
             .take_while(|&at| unsafe { *text.add(at) } != 0)
@@ -138,4 +137,18 @@ fn roaming_data_dir() -> Option<PathBuf> {
     });
     unsafe { CoTaskMemFree(text.cast()) };
     folder
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_installed_profile_sits_in_local_app_data_like_the_current_app() {
+        let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+        assert_eq!(
+            AppPaths::installed().unwrap().data_dir(),
+            local.join("app.usesesame.desktop")
+        );
+    }
 }
