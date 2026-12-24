@@ -16,7 +16,8 @@ if ($env:GITHUB_ACTIONS -ne 'true' -and -not $AllowMachineChanges) {
 }
 
 $folder = Join-Path $env:ProgramFiles 'Sesame'
-$profileFolder = Join-Path $env:APPDATA 'app.usesesame.desktop'
+$profileFolder = Join-Path $env:LOCALAPPDATA 'app.usesesame.desktop'
+$profileLock = Join-Path $profileFolder 'profile.lock'
 $terminalFolder = Join-Path $folder 'cli'
 $program = Join-Path $folder 'sesame.exe'
 $uninstallKeys = @(
@@ -48,6 +49,19 @@ function Get-TerminalPathCount {
 }
 
 function Get-InstalledHash { (Get-FileHash -LiteralPath $program -Algorithm SHA256).Hash }
+
+function Test-ProfileHeld {
+  $file = [IO.File]::Open($profileLock, 'Open', 'ReadWrite', 'ReadWrite, Delete')
+  try {
+    $file.Lock(0, 1)
+    $file.Unlock(0, 1)
+    return $false
+  } catch [IO.IOException] {
+    return $true
+  } finally {
+    $file.Dispose()
+  }
+}
 
 function Install-App {
   param([string]$Installer, [string]$Name)
@@ -85,13 +99,15 @@ function Test-Launch {
     $manifest = (Get-Item -LiteralPath $hostKey).GetValue('')
     $helper = (Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json).path
     Assert-True ($helper -eq (Join-Path $folder 'sesame-browser-host.exe')) "$Name points browsers at the installed helper"
-    Assert-True (Test-Path -LiteralPath $profileFolder) "$Name uses the shared profile folder"
+    Assert-True (Test-Path -LiteralPath $profileLock) "$Name uses the shared profile folder"
+    Assert-True (Test-ProfileHeld) "$Name holds the profile while it runs"
   } finally {
     if (-not $process.HasExited) {
       $null = $process.CloseMainWindow()
       if (-not $process.WaitForExit(15000)) { Stop-Process -Id $process.Id -Force; $process.WaitForExit() }
     }
   }
+  Assert-True (-not (Test-ProfileHeld)) "$Name lets go of the profile when it stops"
 }
 
 if (Test-Path -LiteralPath $folder) { throw "$folder already exists, so this machine is not clean." }
