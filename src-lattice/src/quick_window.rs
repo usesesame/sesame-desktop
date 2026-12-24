@@ -321,3 +321,5 @@ mod tests {
 
 #[cfg(test)]
 pub(crate) mod approvals;
+#[cfg(test)]
+mod browser_prompts;

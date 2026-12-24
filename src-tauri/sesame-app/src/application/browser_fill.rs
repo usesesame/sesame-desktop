@@ -214,6 +214,10 @@ impl CardFillCandidate {
     pub fn title(&self) -> &str {
         &self.title
     }
+
+    pub fn brand(&self) -> &str {
+        &self.brand
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -515,7 +519,7 @@ pub fn resolve_browser_change_in_state(
     }
 }
 
-pub(crate) fn is_control_or_format(character: char) -> bool {
+pub fn is_control_or_format(character: char) -> bool {
     character.is_control()
         || matches!(
             character,

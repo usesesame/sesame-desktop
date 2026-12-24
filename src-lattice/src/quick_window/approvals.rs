@@ -26,13 +26,13 @@ use sesame_native_ui::{
 };
 use std::sync::{Mutex, atomic::AtomicBool};
 
-fn focused(window: &mut NativeWindow, active: bool) {
+pub(super) fn focused(window: &mut NativeWindow, active: bool) {
     window.event(&PlatformEvent::Focus(active));
     window.runtime.advance(Duration::ZERO);
     window.runtime.view_mut().update().unwrap();
 }
 
-fn allow(window: &mut NativeWindow) {
+pub(super) fn allow(window: &mut NativeWindow) {
     std::thread::sleep(Duration::from_millis(780));
     window.runtime.advance(Duration::from_millis(780));
     click(window, "live-choice-0");
@@ -72,6 +72,7 @@ pub(crate) fn unlocked_window(dir: &TempDataDir) -> Opened {
                 fields: Fields {
                     name: "Orchard".into(),
                     username: "reader@example.invalid".into(),
+                    website: "https://orchard.example.com".into(),
                     ..Default::default()
                 },
                 password: Password::Create("fictional-orchard-password".into()),

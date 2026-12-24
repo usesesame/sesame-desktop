@@ -160,7 +160,7 @@ impl Program for Desktop {
         self.quick = None;
         let unlocking = self.store.unlocking();
         self.store.retire();
-        self.approval.dismiss();
+        self.approval.close();
         self.approval.clipboard_result(false);
         self.approval.stop_sync();
         self.idle.stop();
@@ -223,6 +223,7 @@ impl Program for Desktop {
 
     fn update(&mut self, msg: Msg, cx: &mut Context<Self::Msg>) {
         self.handle(msg, cx);
+        self.show_held(cx);
         self.watch_item_log(cx);
         self.tell_editing();
     }

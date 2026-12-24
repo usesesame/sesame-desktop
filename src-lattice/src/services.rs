@@ -256,6 +256,11 @@ impl HostCore {
                 new_login: offer.kind == sesame_core::pending_change::PendingKind::New,
                 can_revert: offer.can_go_back,
                 superseded: offer.superseded,
+                item_id: offer.item_id,
+                username: offer.username,
+                not_filled: offer.fill == sesame_core::pending_change::FillState::NotFilled,
+                days_left: offer.days_left,
+                urgent: offer.urgent,
             })
             .collect())
     }
@@ -748,7 +753,13 @@ impl HostCore {
                     self.presence.revoke();
                     self.terminal.forget_all();
                 }
-                result.map_err(|_| Failure::RefreshRequired)?;
+                result.map_err(|reason| {
+                    if self.state.session_epoch() == stamp.epoch {
+                        told(reason)
+                    } else {
+                        Failure::RefreshRequired
+                    }
+                })?;
             }
             Change::Restore(version) => {
                 self.preview(stamp, &version)?;

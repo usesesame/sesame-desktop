@@ -55,6 +55,11 @@ pub struct BrowserChange {
     pub new_login: bool,
     pub can_revert: bool,
     pub superseded: bool,
+    pub item_id: String,
+    pub username: String,
+    pub not_filled: bool,
+    pub days_left: Option<u32>,
+    pub urgent: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

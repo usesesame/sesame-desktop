@@ -1106,54 +1106,7 @@ impl Desktop {
                     "No changes to review",
                     "Saved browser changes appear here until you decide what to keep.",
                 ))),
-                Some(rows) => list().children(rows.iter().enumerate().map(|(i, row)| {
-                    let undo = s.undo_browser == Some(i);
-                    let status = if undo && row.new_login {
-                        "Move this new login to Trash?"
-                    } else if undo {
-                        "Restore the previous password?"
-                    } else if row.superseded {
-                        "A newer password is saved."
-                    } else if row.new_login {
-                        "New login"
-                    } else {
-                        "Password changed"
-                    };
-                    let mut line = el("article").key(i).child(setting(
-                        &vault_text(&row.title),
-                        &format!("{} · {status}", vault_text(&row.host)),
-                    ));
-                    if undo {
-                        line = line
-                            .child(s.button("browser-cancel", "Cancel", "text-button", Cancel))
-                            .child(s.button(
-                                "browser-confirm",
-                                if row.new_login {
-                                    "Move to Trash"
-                                } else {
-                                    "Restore password"
-                                },
-                                "secondary-button",
-                                ResolveBrowser(i, true),
-                            ));
-                    } else {
-                        if row.new_login || (row.can_revert && !row.superseded) {
-                            line = line.child(s.button(
-                                &format!("browser-undo-{i}"),
-                                if row.new_login { "Discard" } else { "Go back" },
-                                "text-button",
-                                UndoBrowser(i),
-                            ));
-                        }
-                        line = line.child(s.button(
-                            &format!("browser-keep-{i}"),
-                            if row.superseded { "Dismiss" } else { "Keep" },
-                            "secondary-button",
-                            ResolveBrowser(i, false),
-                        ));
-                    }
-                    line
-                })),
+                Some(_) => list().children(self.pending_changes(pending_changes::Place::Settings)),
             };
             return panel
                 .child(group("Browser changes", pending))

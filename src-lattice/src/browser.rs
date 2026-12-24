@@ -1,14 +1,14 @@
-use crate::{browser_pipe::PipePeer, host::HostCore};
+use crate::{browser_pipe::PipePeer, host::HostCore, live::Request};
 use sesame_app::application::{
     DesktopEffects,
-    browser_fill::{self as fill, ApprovalKind},
+    browser_fill::{self as fill, ApprovalAnswer, ApprovalKind},
     browser_fill_broker::ApprovalEvent,
     browser_pairing,
-    browser_replies::{self as replies, BrowserApprovalOffer, BrowserReply},
+    browser_replies::{self as replies, BrowserApproval, BrowserApprovalOffer, BrowserReply},
     pending_changes as pending, release_record,
 };
 use sesame_app::browser_protocol::{BrowserRequest, BrowserResponse};
-use sesame_native_ui::approval::Event;
+use sesame_native_ui::approval::{Event, Reply};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
@@ -33,7 +33,7 @@ impl HostCore {
                 if !peer.is_connected() || self.state.session_epoch() != epoch {
                     return Zeroizing::new(Vec::new());
                 }
-                let response = self.dispatch_browser(&mut request, peer, epoch);
+                let response = self.dispatch_browser(&mut request, &|| peer.is_connected(), epoch);
                 if self.state.session_epoch() != epoch
                     || matches!(
                         request.message_type.as_str(),
@@ -54,10 +54,10 @@ impl HostCore {
         response
     }
 
-    fn dispatch_browser(
+    pub(crate) fn dispatch_browser(
         &self,
         request: &mut BrowserRequest,
-        peer: &PipePeer,
+        connected: &(dyn Fn() -> bool + Sync),
         epoch: u64,
     ) -> BrowserResponse {
         let vault = &self.state;
@@ -76,7 +76,7 @@ impl HostCore {
                 vault,
                 Instant::now() + replies::UNLOCK_WAIT,
                 &Instant::now,
-                &|| peer.is_connected(),
+                connected,
                 &std::thread::sleep,
             );
             broker.end_unlock_wait(waiter);
@@ -84,7 +84,7 @@ impl HostCore {
                 return response;
             }
         }
-        if vault.session_epoch() != epoch || !peer.is_connected() {
+        if vault.session_epoch() != epoch || !connected() {
             return BrowserResponse::error_for(request, "The vault changed.");
         }
         let reply = match request.message_type.as_str() {
@@ -109,7 +109,7 @@ impl HostCore {
         match reply {
             BrowserReply::Response(response) => *response,
             BrowserReply::Approval(offer) => {
-                let reply = self.browser_decision(request, peer, &offer);
+                let reply = self.browser_decision(request, connected, &offer);
                 self.activity_changed();
                 reply
             }
@@ -119,7 +119,7 @@ impl HostCore {
     fn browser_decision(
         &self,
         request: &BrowserRequest,
-        peer: &PipePeer,
+        connected: &(dyn Fn() -> bool + Sync),
         offer: &BrowserApprovalOffer,
     ) -> BrowserResponse {
         let broker = &self.approvals;
@@ -129,7 +129,7 @@ impl HostCore {
         let kind = approval.kind();
         let epoch = approval.epoch();
         let current = || {
-            peer.is_connected()
+            connected()
                 && Instant::now() < offer.deadline
                 && browser_pairing::decision_session_is_current(
                     vault,
@@ -140,141 +140,73 @@ impl HostCore {
         };
         let wanted =
             || current() && broker.is_bound(id, &request.request_id, approval.origin(), epoch);
-        let logins = |rows: &[fill::BrowserFillCandidate]| {
-            rows.iter()
-                .map(|r| {
-                    (
-                        format!("{} · {} · {}", r.title, r.username, r.saved_origin),
-                        Some(r.id.clone()),
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
-        let (heading, detail, choices) = match approval.event() {
-            ApprovalEvent::Fill(e) => ("Fill a login", e.origin.clone(), logins(&e.candidates)),
-            ApprovalEvent::Change(e) => {
-                ("Change a password", e.origin.clone(), logins(&e.candidates))
-            }
-            ApprovalEvent::Create(e) => {
-                let mut options = vec![("Create without a username".to_string(), None)];
-                if e.allow_username {
-                    options.extend(
-                        e.suggestions
-                            .iter()
-                            .map(|name| (format!("Use {name}"), Some(name.clone()))),
-                    );
-                }
-                ("Create a login", e.origin.clone(), options)
-            }
-            ApprovalEvent::Save(e) => (
-                "Save a login",
-                format!("{} · {}", e.origin, e.username),
-                if e.kind == "new" {
-                    vec![("Save new login".to_string(), None)]
-                } else {
-                    logins(&e.candidates)
+        let mut prompt = self.browser_prompt(id, approval.event());
+        loop {
+            let reply = self.bridge.show(
+                Request {
+                    title: &prompt.title,
+                    detail: prompt.detail.clone(),
+                    origin: prompt.origin.clone(),
+                    caution: prompt.caution.clone(),
+                    choices: prompt.choices.clone(),
+                    entry: prompt.entry.clone(),
+                    extra: prompt.extra,
+                    ends: Some(offer.deadline),
+                    decline: Some(if kind == ApprovalKind::Save {
+                        "Discard"
+                    } else {
+                        "Not now"
+                    }),
+                    ..Default::default()
                 },
-            ),
-            ApprovalEvent::Card(e) => (
-                "Fill card details",
-                format!("{} · {}", e.origin, e.requested_fields.join(", ")),
-                e.candidates
-                    .iter()
-                    .map(|c| {
-                        (
-                            format!("{} · {}", c.title(), c.last_four),
-                            Some(c.id.clone()),
-                        )
-                    })
-                    .collect(),
-            ),
-            ApprovalEvent::Identity(e) => (
-                "Fill identity details",
-                format!("{} · {}", e.origin, e.requested_fields.join(", ")),
-                e.candidates
-                    .iter()
-                    .map(|c| (c.label.clone(), Some(c.id.clone())))
-                    .collect(),
-            ),
-            ApprovalEvent::Totp(e) => (
-                "Fill a one-time code",
-                e.origin.clone(),
-                e.candidates
-                    .iter()
-                    .map(|c| {
-                        (
-                            format!("{} · {} · {}", c.title, c.username, c.saved_origin),
-                            Some(c.id.clone()),
-                        )
-                    })
-                    .collect(),
-            ),
-        };
-        let answer = self.bridge.ask(
-            heading,
-            detail,
-            choices.iter().map(|r| r.0.clone()).collect(),
-            false,
-            &wanted,
-        );
-        let row = answer.and_then(|a| choices.get(a.index));
-        let selected = row.and_then(|v| v.1.clone());
-        let approved = row.is_some();
-        if wanted() {
-            std::thread::scope(|scope| {
-                let job = scope.spawn(|| match approval.event() {
-                    ApprovalEvent::Fill(_) => {
-                        fill::resolve_browser_fill_in_state(broker, self, id, selected).map(|_| ())
+                &wanted,
+            );
+            if !wanted() {
+                break;
+            }
+            let (approved, selected, never) = match reply {
+                Reply::Unavailable => break,
+                Reply::Declined => (false, None, false),
+                Reply::Answer(answer) if answer.extra => (false, None, true),
+                Reply::Answer(answer) => (
+                    true,
+                    if prompt.entry.is_some() {
+                        Some(answer.text)
+                    } else {
+                        prompt.ids.get(answer.index).cloned().flatten()
+                    },
+                    false,
+                ),
+            };
+            let typed = selected.clone().filter(|_| approved);
+            let result = self.resolve_browser(approval, &current, approved, selected, never);
+            match (result, prompt.entry.as_mut()) {
+                (Ok(ApprovalAnswer::Waiting), entry) => {
+                    prompt.caution.clear();
+                    if let Some(entry) = entry {
+                        entry.value = typed.unwrap_or_default();
                     }
-                    ApprovalEvent::Change(_) => {
-                        fill::resolve_browser_change_in_state(broker, self, id, selected)
-                            .map(|_| ())
-                    }
-                    ApprovalEvent::Create(_) => {
-                        fill::resolve_browser_create_in_state(broker, self, id, approved, selected)
-                            .map(|_| ())
-                    }
-                    ApprovalEvent::Save(_) => fill::resolve_browser_save_in_state(
-                        broker, vault, self, id, approved, selected,
-                    )
-                    .map(|_| ()),
-                    ApprovalEvent::Card(_) => {
-                        fill::resolve_browser_card_fill_in_state(broker, self, id, selected)
-                            .map(|_| ())
-                    }
-                    ApprovalEvent::Identity(_) => {
-                        fill::resolve_browser_identity_fill_in_state(broker, self, id, selected)
-                            .map(|_| ())
-                    }
-                    ApprovalEvent::Totp(_) => {
-                        fill::resolve_browser_totp_fill_in_state(broker, self, id, selected)
-                            .map(|_| ())
-                    }
-                });
-                while !job.is_finished() {
-                    if !current() {
-                        broker.revoke(id);
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(40));
                 }
-                let _ = job.join();
-            });
+                (Err(reason), Some(entry)) if approved => {
+                    prompt.caution = reason;
+                    entry.value = typed.unwrap_or_default();
+                }
+                _ => break,
+            }
         }
         let Ok(decision) = offer.receiver.try_recv() else {
             broker.revoke(id);
             use sesame_core::release_record::Outcome;
-            let outcome = if !peer.is_connected() {
-                Outcome::ConnectionClosed
+            let (outcome, reason) = if !connected() {
+                (Outcome::ConnectionClosed, "staleRequest")
             } else if Instant::now() >= offer.deadline {
-                Outcome::TimedOut
+                (Outcome::TimedOut, "approvalTimeout")
             } else if vault.session_epoch() != epoch {
-                Outcome::VaultChanged
+                (Outcome::VaultChanged, "staleRequest")
             } else {
-                Outcome::Withdrawn
+                (Outcome::Withdrawn, "approvalUnavailable")
             };
             release_record::record(vault, approval.draft(outcome));
-            let reason = "approvalUnavailable";
             return match kind {
                 ApprovalKind::Save => {
                     BrowserResponse::save_unavailable(&request.request_id, reason)
@@ -295,27 +227,79 @@ impl HostCore {
             };
         };
         replies::record_decision(vault, broker, id, kind, approval.origin(), &decision);
-        let connected = || peer.is_connected();
         match kind {
             ApprovalKind::Save => replies::complete_save_in_state(request, decision),
-            ApprovalKind::Fill => replies::complete_fill_in_state(
-                vault, self, request, approval, decision, &connected,
-            ),
-            ApprovalKind::Card => replies::complete_card_in_state(
-                vault, self, request, approval, decision, &connected,
-            ),
+            ApprovalKind::Fill => {
+                replies::complete_fill_in_state(vault, self, request, approval, decision, connected)
+            }
+            ApprovalKind::Card => {
+                replies::complete_card_in_state(vault, self, request, approval, decision, connected)
+            }
             ApprovalKind::Identity => replies::complete_identity_in_state(
-                vault, self, request, approval, decision, &connected,
+                vault, self, request, approval, decision, connected,
             ),
-            ApprovalKind::Totp => replies::complete_totp_in_state(
-                vault, self, request, approval, decision, &connected,
-            ),
+            ApprovalKind::Totp => {
+                replies::complete_totp_in_state(vault, self, request, approval, decision, connected)
+            }
             ApprovalKind::Change => pending::complete_change_in_state(
-                vault, self, request, approval, decision, &connected,
+                vault, self, request, approval, decision, connected,
             ),
             ApprovalKind::Create => pending::complete_create_in_state(
-                vault, self, request, approval, decision, &connected,
+                vault, self, request, approval, decision, connected,
             ),
         }
+    }
+    fn resolve_browser(
+        &self,
+        approval: &BrowserApproval,
+        current: &dyn Fn() -> bool,
+        approved: bool,
+        selected: Option<String>,
+        never: bool,
+    ) -> Result<ApprovalAnswer, String> {
+        let broker = &self.approvals;
+        let id = approval.approval_id();
+        std::thread::scope(|scope| {
+            let job = scope.spawn(|| match approval.event() {
+                _ if never => fill::never_save_browser_site_in_state(broker, &self.state, self, id)
+                    .map(|_| ApprovalAnswer::Declined),
+                ApprovalEvent::Fill(_) => {
+                    fill::resolve_browser_fill_in_state(broker, self, id, selected)
+                }
+                ApprovalEvent::Change(_) => {
+                    fill::resolve_browser_change_in_state(broker, self, id, selected)
+                }
+                ApprovalEvent::Create(_) => {
+                    fill::resolve_browser_create_in_state(broker, self, id, approved, selected)
+                }
+                ApprovalEvent::Save(_) => fill::resolve_browser_save_in_state(
+                    broker,
+                    &self.state,
+                    self,
+                    id,
+                    approved,
+                    selected,
+                )
+                .map(|saved| saved.answer),
+                ApprovalEvent::Card(_) => {
+                    fill::resolve_browser_card_fill_in_state(broker, self, id, selected)
+                }
+                ApprovalEvent::Identity(_) => {
+                    fill::resolve_browser_identity_fill_in_state(broker, self, id, selected)
+                }
+                ApprovalEvent::Totp(_) => {
+                    fill::resolve_browser_totp_fill_in_state(broker, self, id, selected)
+                }
+            });
+            while !job.is_finished() {
+                if !current() {
+                    broker.revoke(id);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            job.join()
+                .unwrap_or_else(|_| Err("Sesame could not finish this request.".into()))
+        })
     }
 }

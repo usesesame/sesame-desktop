@@ -29,6 +29,7 @@ pub enum Shortcut {
 
 #[derive(Clone, Debug)]
 pub enum ItemMsg {
+    CopyPassword(usize),
     Copy(usize, Plain),
     CopyShownNote(u64),
     CopyCode(usize),
@@ -438,6 +439,7 @@ impl Desktop {
                 }
             }
             ItemMsg::Used(id, kind, tries) => self.save_use(id, kind, tries, cx),
+            ItemMsg::CopyPassword(key) => self.copy_from_list(key, SecretField::Password, cx),
             ItemMsg::ShowActivity(key) => self.show_item_activity(key, cx),
             ItemMsg::Check(key, step) => self.check_login(key, step, cx),
             ItemMsg::Copy(key, field) => {

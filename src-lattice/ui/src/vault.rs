@@ -721,6 +721,7 @@ impl Desktop {
             .child(header)
             .children(notice)
             .children(copied)
+            .children(self.pending_changes(pending_changes::Place::List))
             .child(layout)
     }
 

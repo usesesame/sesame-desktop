@@ -7,7 +7,7 @@ use sesame_app::application::{
 use sesame_app::release::ReleasePresence;
 use sesame_native_ui::{
     Msg,
-    approval::{Answer, Bridge, ClipboardJob, Event, Offer},
+    approval::{Answer, Bridge, Choice, ClipboardJob, Entry, Event, Offer, Reply},
 };
 use sesame_platform::browser_host::registration;
 use std::sync::{
@@ -34,14 +34,27 @@ const PROMPT_TIMEOUT: Duration = Duration::from_secs(60);
 const SYNC_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Default)]
-struct Request<'a> {
-    title: &'a str,
-    detail: String,
-    choices: Vec<String>,
-    proof: bool,
-    sync: bool,
-    display: Option<latticeui::secret::Secret>,
-    remember: Option<&'static str>,
+pub(crate) struct Request<'a> {
+    pub title: &'a str,
+    pub detail: String,
+    pub origin: String,
+    pub caution: String,
+    pub decline: Option<&'static str>,
+    pub choices: Vec<Choice>,
+    pub entry: Option<Entry>,
+    pub extra: Option<&'static str>,
+    pub ends: Option<Instant>,
+    pub proof: bool,
+    pub sync: bool,
+    pub display: Option<latticeui::secret::Secret>,
+    pub remember: Option<&'static str>,
+}
+
+fn answered(reply: Reply) -> Option<Answer> {
+    match reply {
+        Reply::Answer(answer) => Some(answer),
+        Reply::Declined | Reply::Unavailable => None,
+    }
 }
 
 impl Bridge for HostCore {
@@ -172,27 +185,10 @@ impl DesktopBridge {
     ) -> Option<Answer> {
         self.prompt(title, detail, choices, proof, false, None, wanted)
     }
-    pub fn ask_terminal(
-        &self,
-        title: &str,
-        detail: String,
-        choices: Vec<String>,
-        proof: bool,
-        remember: bool,
-        wanted: &dyn Fn() -> bool,
-    ) -> Option<Answer> {
-        self.show(
-            Request {
-                title,
-                detail,
-                choices,
-                proof,
-                remember: remember.then_some("Allow this terminal for five minutes"),
-                ..Default::default()
-            },
-            wanted,
-        )
+    pub(crate) fn answer(&self, request: Request<'_>, wanted: &dyn Fn() -> bool) -> Option<Answer> {
+        answered(self.show(request, wanted))
     }
+
     pub fn sync_prompt(
         &self,
         title: &str,
@@ -223,25 +219,31 @@ impl DesktopBridge {
         display: Option<latticeui::secret::Secret>,
         wanted: &dyn Fn() -> bool,
     ) -> Option<Answer> {
-        self.show(
+        answered(self.show(
             Request {
                 title,
                 detail,
-                choices,
+                choices: choices.into_iter().map(Choice::from).collect(),
                 proof,
                 sync,
                 display,
-                remember: None,
+                ..Default::default()
             },
             wanted,
-        )
+        ))
     }
 
-    fn show(&self, request: Request<'_>, wanted: &dyn Fn() -> bool) -> Option<Answer> {
+    pub(crate) fn show(&self, request: Request<'_>, wanted: &dyn Fn() -> bool) -> Reply {
         let Request {
             title,
             detail,
+            origin,
+            caution,
+            decline,
             choices,
+            entry,
+            extra,
+            ends,
             proof,
             sync,
             display,
@@ -255,29 +257,36 @@ impl DesktopBridge {
             title: title.into(),
             detail,
             choices,
+            entry,
+            extra,
+            ends,
             proof,
             sync,
-            decline: if sync { "Not now" } else { "Decline" },
+            decline: decline.unwrap_or(if sync { "Not now" } else { "Decline" }),
+            origin,
+            caution,
             display,
             remember,
             active: AtomicBool::new(true),
             reply,
         });
         if !wanted() || !self.send(Event::Show(offer.clone())) {
-            return None;
+            return Reply::Unavailable;
         }
-        let deadline = Instant::now()
-            + if offer.sync {
-                SYNC_TIMEOUT
-            } else {
-                PROMPT_TIMEOUT
-            };
+        let deadline = offer.ends.unwrap_or_else(|| {
+            Instant::now()
+                + if offer.sync {
+                    SYNC_TIMEOUT
+                } else {
+                    PROMPT_TIMEOUT
+                }
+        });
         let valid = || {
             self.generation.load(Ordering::Acquire) == generation
                 && Instant::now() < deadline
                 && wanted()
         };
-        let mut answer = None;
+        let mut answer = Reply::Unavailable;
         while valid() {
             match rx.recv_timeout(Duration::from_millis(75)) {
                 Ok(result) => {
@@ -290,9 +299,16 @@ impl DesktopBridge {
         }
         offer.active.store(false, Ordering::Release);
         self.send(Event::Close(id));
-        answer.filter(|a| {
-            valid() && self.focus.load(Ordering::Acquire) && a.index < offer.choices.len()
-        })
+        match answer {
+            Reply::Answer(answer)
+                if !valid()
+                    || !self.focus.load(Ordering::Acquire)
+                    || answer.index >= offer.choices.len() =>
+            {
+                Reply::Unavailable
+            }
+            answer => answer,
+        }
     }
     pub fn browser_ready(&self) -> bool {
         crate::browser_pipe::listening() && !self.browser_stopped.load(Ordering::Acquire)

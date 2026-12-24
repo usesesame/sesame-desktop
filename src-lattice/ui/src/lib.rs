@@ -27,6 +27,7 @@ mod icons;
 mod input;
 mod item_actions;
 mod item_activity;
+mod pending_changes;
 pub use item_actions::{ItemMsg, Plain, Shortcut};
 pub mod integrations;
 mod integrations_view;

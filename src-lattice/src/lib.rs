@@ -13,6 +13,7 @@ mod backups;
 mod breach;
 mod browser;
 pub mod browser_host;
+mod browser_prompt;
 pub mod diagnostics;
 pub mod edition;
 mod preferences;

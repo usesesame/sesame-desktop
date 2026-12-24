@@ -1006,6 +1006,7 @@ impl Desktop {
             }
             cards.push(prompt);
         }
+        cards.extend(self.pending_changes(pending_changes::Place::Item));
         cards.extend(self.login_check_card(i));
         cards.push(status.key("copy-status"));
         if let Some(err) = self.integrations.about.link_error {

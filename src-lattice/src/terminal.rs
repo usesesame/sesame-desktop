@@ -1,4 +1,4 @@
-use crate::host::HostCore;
+use crate::{host::HostCore, live::Request};
 use sesame_app::application::browser_fill::ApprovalAnswer;
 use sesame_app::application::browser_fill_broker::prompt_text;
 use sesame_app::application::cli_broker::*;
@@ -6,7 +6,10 @@ use sesame_app::application::cli_requests::{self, CliHost};
 use sesame_app::cli_protocol::CliReply;
 use sesame_app::release::ReleasePresence;
 use sesame_native_ui::approval::Event;
-use std::sync::atomic::Ordering;
+use std::{
+    sync::atomic::Ordering,
+    time::{Duration, Instant},
+};
 
 pub(crate) struct Terminal<'a> {
     pub core: &'a HostCore,
@@ -228,22 +231,30 @@ pub(crate) fn answer(
     let epoch = core.state.session_epoch();
     let generation = core.bridge.generation.load(Ordering::Acquire);
     let id = &event.approval_id;
+    let ends = Instant::now() + Duration::from_millis(event.expires_in_ms);
     let wanted = || connected() && core.state.session_epoch() == epoch && core.cli.is_open(id);
     let unavailable = event.missing_field || event.not_found.is_some();
     let remember = event.can_allow_terminal && !event.allowed && !unavailable;
     let needs_presence = !unavailable
         && (event.needs_presence || event.candidates.iter().any(|item| item.field_hidden));
     let options = choices(event);
-    let reply = core.bridge.ask_terminal(
-        &title(event),
-        describe(event),
-        if unavailable {
-            vec!["Dismiss".into()]
-        } else {
-            options.iter().map(|option| option.0.clone()).collect()
+    let reply = core.bridge.answer(
+        Request {
+            title: &title(event),
+            detail: describe(event),
+            choices: if unavailable {
+                vec!["Dismiss".to_string().into()]
+            } else {
+                options
+                    .iter()
+                    .map(|option| option.0.clone().into())
+                    .collect()
+            },
+            ends: Some(ends),
+            proof: needs_presence,
+            remember: remember.then_some("Allow this terminal for five minutes"),
+            ..Default::default()
         },
-        needs_presence,
-        remember,
         &wanted,
     );
     if !wanted() || core.bridge.generation.load(Ordering::Acquire) != generation {

@@ -45,7 +45,6 @@ pub enum ServiceAction {
     Preview(usize),
     Purge(Option<usize>),
     ConfirmPurge,
-    UndoBrowser(usize),
     ResolveBrowser(usize, bool),
     Cancel,
     Restore(usize),
@@ -107,7 +106,6 @@ pub(super) struct State {
     pub history_collapsed: bool,
     pub selection: Option<usize>,
     pub purge: Option<Option<usize>>,
-    pub undo_browser: Option<usize>,
     pub preview: Option<Preview>,
     pub site: String,
     pub provider: Option<Provider>,
@@ -1027,30 +1025,22 @@ impl Desktop {
                     "Sesame imported the selected items.",
                 )
             }
-            UndoBrowser(i) if browser => {
-                if !data
-                    .pending
-                    .as_ref()
-                    .and_then(|rows| rows.get(i))
-                    .is_some_and(|o| o.new_login || (o.can_revert && !o.superseded))
-                {
-                    return;
-                }
-                s.leave();
-                s.undo_browser = Some(i);
-                return;
-            }
-            ResolveBrowser(i, undo) if browser => {
+            ResolveBrowser(i, undo) if browser || self.page == Some(Page::Vault) => {
                 let Some(offer) = data.pending.as_ref().and_then(|rows| rows.get(i)).cloned()
                 else {
                     return;
                 };
-                if undo && s.undo_browser != Some(i) {
+                if undo && !offer.can_undo() {
                     return;
                 }
+                let done = match (undo, offer.new_login) {
+                    (false, _) => pending_changes::KEPT,
+                    (true, true) => pending_changes::TRASHED,
+                    (true, false) => pending_changes::RETURNED,
+                };
                 (
                     Request::Change(stamp, Change::ResolveBrowser { offer, undo }),
-                    "Sesame updated the browser changes.",
+                    done,
                 )
             }
             Site(value) if browser => {
@@ -1270,7 +1260,15 @@ impl Desktop {
                     self.store.connected.success = said
                         .map(Into::into)
                         .or((!message.is_empty()).then_some(message.into()));
-                    if message == RESOLVED && self.page != Some(Page::Settings) {
+                    if [
+                        RESOLVED,
+                        pending_changes::KEPT,
+                        pending_changes::RETURNED,
+                        pending_changes::TRASHED,
+                    ]
+                    .contains(&message)
+                        && self.page != Some(Page::Settings)
+                    {
                         self.store.notice = Some(message);
                     }
                 }

@@ -29,6 +29,39 @@ pub struct Answer {
     pub index: usize,
     pub proof: Secret,
     pub remember: bool,
+    pub text: String,
+    pub extra: bool,
+}
+
+pub enum Reply {
+    Answer(Answer),
+    Declined,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Choice {
+    pub label: String,
+    pub detail: String,
+    pub note: String,
+    pub action: &'static str,
+}
+
+impl From<String> for Choice {
+    fn from(label: String) -> Self {
+        Self {
+            label,
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Entry {
+    pub label: &'static str,
+    pub hint: &'static str,
+    pub value: String,
+    pub suggestions: Vec<String>,
 }
 
 pub struct ClipboardJob {
@@ -56,14 +89,19 @@ pub struct Offer {
     pub id: u64,
     pub title: String,
     pub detail: String,
-    pub choices: Vec<String>,
+    pub origin: String,
+    pub caution: String,
+    pub choices: Vec<Choice>,
+    pub entry: Option<Entry>,
+    pub extra: Option<&'static str>,
+    pub ends: Option<Instant>,
     pub proof: bool,
     pub sync: bool,
     pub decline: &'static str,
     pub display: Option<Secret>,
     pub remember: Option<&'static str>,
     pub active: AtomicBool,
-    pub reply: SyncSender<Option<Answer>>,
+    pub reply: SyncSender<Reply>,
 }
 
 #[derive(Clone, Debug)]
@@ -90,6 +128,9 @@ pub enum Event {
     Choose(u64, usize),
     Proof(u64, Secret),
     Remember(u64),
+    Type(u64, String),
+    Extra(u64),
+    Tick(u64),
     Waiting(Option<String>),
     Decline(u64),
     Ready(u64),
@@ -106,6 +147,8 @@ pub(super) struct Panel {
     pub clipboard: Option<Arc<ClipboardJob>>,
     proof: Secret,
     remember: bool,
+    text: String,
+    held: Vec<Arc<Offer>>,
     pub(super) focused: bool,
     pub(super) pending_icons: Option<(u64, backend::SiteIcons)>,
     ready: Option<Instant>,
@@ -126,13 +169,52 @@ impl Panel {
     pub fn visible(&self) -> bool {
         self.current.is_some()
     }
-    pub fn dismiss(&mut self) {
+    pub fn close(&mut self) {
+        self.dismiss(Reply::Unavailable);
+        for offer in self.held.drain(..) {
+            let _ = offer.reply.try_send(Reply::Unavailable);
+        }
+    }
+    fn dismiss(&mut self, reply: Reply) {
         if let Some(offer) = self.current.take() {
-            let _ = offer.reply.try_send(None);
+            let _ = offer.reply.try_send(reply);
         }
         self.ready = None;
         self.proof = Secret::new();
         self.remember = false;
+        self.text.clear();
+    }
+    fn can_answer(&self) -> bool {
+        self.current.as_ref().is_some_and(|offer| {
+            self.ready()
+                && offer.active.load(Ordering::Acquire)
+                && offer.ends.is_none_or(|ends| Instant::now() < ends)
+        })
+    }
+    fn send_answer(&mut self, index: usize, extra: bool) {
+        let Some(offer) = &self.current else {
+            return;
+        };
+        let answer = Answer {
+            index,
+            extra,
+            proof: std::mem::take(&mut self.proof),
+            remember: self.remember && offer.remember.is_some(),
+            text: std::mem::take(&mut self.text),
+        };
+        self.dismiss(Reply::Answer(answer));
+    }
+    fn waiting_text(&self, offer: &Offer) -> Option<String> {
+        let left = offer.ends?.saturating_duration_since(Instant::now());
+        Some(if left.is_zero() {
+            "Request expired".into()
+        } else if !self.focused {
+            "Click this window to approve".into()
+        } else if self.ready() {
+            format!("Expires in {}s", left.as_secs_f32().ceil() as u32)
+        } else {
+            "Ready in a moment".into()
+        })
     }
     fn arm(&mut self, cx: &mut Context<Msg>) {
         self.ready = None;
@@ -158,6 +240,32 @@ impl Panel {
                 .enumerate()
                 .map(|(index, line)| el("p").key(index).text(vault_text(line))),
         );
+        if !offer.origin.is_empty() {
+            fields = fields.child(
+                el("div")
+                    .class("approval-origin")
+                    .child(el("span").text("Requesting page"))
+                    .child(
+                        el("code")
+                            .id("live-origin")
+                            .child(el("bdi").text(vault_text(&offer.origin))),
+                    ),
+            );
+        }
+        if !offer.caution.is_empty() {
+            fields = fields.child(
+                el("div")
+                    .id("live-caution")
+                    .class("approval-record")
+                    .attr("role", "alert")
+                    .children(offer.caution.lines().enumerate().map(|(index, line)| {
+                        el("p")
+                            .key(index)
+                            .class("approval-caution")
+                            .text(vault_text(line))
+                    })),
+            );
+        }
         if let Some(value) = &offer.display {
             fields = fields.child(
                 el("input")
@@ -196,10 +304,60 @@ impl Panel {
                     .child(el("span").text(label)),
             );
         }
-        let ready = self.ready()
-            && (!offer.proof || !self.proof.is_empty())
-            && offer.active.load(Ordering::Acquire);
-        fields = fields.children(offer.choices.iter().enumerate().map(|(i, name)| {
+        if let Some(entry) = &offer.entry {
+            fields = fields
+                .child(
+                    el("label")
+                        .class("workflow-field")
+                        .child(el("span").text(entry.label))
+                        .child(
+                            el("input")
+                                .id("live-text")
+                                .attr("type", "text")
+                                .attr("placeholder", entry.hint)
+                                .attr("value", &self.text)
+                                .on_input(move |text| Msg::Live(Event::Type(id, text))),
+                        ),
+                )
+                .child(el("div").class("approval-suggestions").children(
+                    entry.suggestions.iter().enumerate().map(|(index, name)| {
+                        let chosen = *name == self.text;
+                        el("button")
+                            .key(index)
+                            .id(&format!("live-suggestion-{index}"))
+                            .attr("type", "button")
+                            .class(if chosen {
+                                "secondary-button active"
+                            } else {
+                                "secondary-button"
+                            })
+                            .attr("aria-pressed", if chosen { "true" } else { "false" })
+                            .on_click(Msg::Live(Event::Type(id, name.clone())))
+                            .child(el("bdi").text(vault_text(name)))
+                    }),
+                ));
+        }
+        let ready = self.can_answer() && (!offer.proof || !self.proof.is_empty());
+        fields = fields.children(offer.choices.iter().enumerate().map(|(i, choice)| {
+            if !choice.action.is_empty() {
+                return approval_row(choice).key(i).child(
+                    el("button")
+                        .id(&format!("live-choice-{i}"))
+                        .attr("type", "button")
+                        .class(if offer.choices.len() == 1 {
+                            "primary-button"
+                        } else {
+                            "secondary-button"
+                        })
+                        .attr(
+                            "aria-label",
+                            &format!("{} {}", choice.action, vault_text(&choice.label)),
+                        )
+                        .attr_if("disabled", "", !ready)
+                        .on_click(Msg::Live(Event::Choose(id, i)))
+                        .text(choice.action),
+                );
+            }
             el("button")
                 .key(i)
                 .id(&format!("live-choice-{i}"))
@@ -211,7 +369,7 @@ impl Panel {
                 })
                 .attr_if("disabled", "", !ready)
                 .on_click(Msg::Live(Event::Choose(id, i)))
-                .text(vault_text(name))
+                .text(vault_text(&choice.label))
         }));
         Some(
             el("div")
@@ -220,7 +378,7 @@ impl Panel {
                 .modal("live-heading", "live-decline", SEARCH_ID, cancel.clone())
                 .child(
                     el("section")
-                        .class("modal login-editor confirm-edit")
+                        .class("modal login-editor confirm-edit approval-modal")
                         .child(
                             el("header")
                                 .class("editor-header")
@@ -228,21 +386,109 @@ impl Panel {
                         )
                         .child(fields)
                         .child(
-                            el("footer").class("login-actions-bar").child(
-                                el("button")
-                                    .id("live-decline")
-                                    .attr("type", "button")
-                                    .class("text-button")
-                                    .on_click(cancel)
-                                    .text(offer.decline),
-                            ),
+                            el("footer")
+                                .class("login-actions-bar")
+                                .children(self.waiting_text(offer).map(|text| {
+                                    el("span")
+                                        .id("live-expiry")
+                                        .class("approval-expiry")
+                                        .text(text)
+                                }))
+                                .children(offer.extra.map(|label| {
+                                    el("button")
+                                        .id("live-extra")
+                                        .attr("type", "button")
+                                        .class("text-button")
+                                        .attr_if("disabled", "", !self.can_answer())
+                                        .on_click(Msg::Live(Event::Extra(id)))
+                                        .text(label)
+                                }))
+                                .child(
+                                    el("button")
+                                        .id("live-decline")
+                                        .attr("type", "button")
+                                        .class("text-button")
+                                        .on_click(cancel)
+                                        .text(offer.decline),
+                                ),
                         ),
                 ),
         )
     }
 }
 
+fn approval_row(choice: &Choice) -> El<Msg> {
+    let mut text = el("span")
+        .class("approval-choice-text")
+        .child(el("strong").child(el("bdi").text(vault_text(&choice.label))));
+    for (index, line) in choice.detail.lines().chain(choice.note.lines()).enumerate() {
+        text = text.child(
+            el("small")
+                .key(index)
+                .child(el("bdi").text(vault_text(line))),
+        );
+    }
+    el("div").class("approval-choice").child(text)
+}
+
+const WAITING: &str = "A request is waiting. Finish or close this to see it.";
+const MOST_HELD: usize = 4;
+const MOST_TYPED: usize = 2048;
+
 impl Desktop {
+    fn can_show(&self, offer: &Offer) -> bool {
+        !self.approval.visible()
+            && !self.key_dialog_open()
+            && self.older_vault().is_none()
+            && !self.editor.active()
+            && self.workflows.typed_create.is_none()
+            && !self.workflows.presence.active()
+            && !self.workflows.revealed.dirty
+            && self.items.deleting.is_none()
+            && self.items.naming.is_none()
+            && (offer.sync || !self.store.mutation_blocked())
+    }
+
+    fn show_offer(&mut self, offer: Arc<Offer>, cx: &mut Context<Msg>) {
+        self.quick = None;
+        self.retire_release(cx);
+        cx.cancel_press();
+        self.window_command = Some(WindowCommand::ShowAndFocus);
+        if offer.ends.is_some() {
+            let _ = cx.after(Duration::from_secs(1), Msg::Live(Event::Tick(offer.id)));
+        }
+        self.approval.text = offer
+            .entry
+            .as_ref()
+            .map(|entry| entry.value.clone())
+            .unwrap_or_default();
+        self.approval.current = Some(offer);
+        self.approval.arm(cx);
+        cx.focus("live-decline");
+    }
+
+    pub(super) fn show_held(&mut self, cx: &mut Context<Msg>) {
+        if self.approval.held.is_empty() {
+            return;
+        }
+        self.approval
+            .held
+            .retain(|offer| offer.active.load(Ordering::Acquire));
+        if self.page.is_some()
+            && self
+                .approval
+                .held
+                .first()
+                .is_some_and(|offer| self.can_show(offer))
+        {
+            let offer = self.approval.held.remove(0);
+            self.show_offer(offer, cx);
+        }
+        if self.approval.held.is_empty() && self.store.notice == Some(WAITING) {
+            self.store.notice = None;
+        }
+    }
+
     pub(super) fn live_event(&mut self, event: Event, cx: &mut Context<Msg>) {
         let input = cx.from_input();
         let same = |id| self.approval.current.as_ref().is_some_and(|o| o.id == id);
@@ -426,47 +672,53 @@ impl Desktop {
                 self.approval.arm(cx);
             }
             Event::Show(offer) if !input => {
+                let clear = self.can_show(&offer);
                 if !offer.active.load(Ordering::Acquire)
                     || self.page.is_none()
                     || self.is_setup_active()
-                    || self.approval.visible()
-                    || self.key_dialog_open()
-                    || self.editor.active()
-                    || self.workflows.typed_create.is_some()
-                    || self.workflows.presence.active()
-                    || (self.store.mutation_blocked() && !offer.sync)
+                    || (!clear && (offer.sync || self.approval.held.len() >= MOST_HELD))
                 {
-                    let _ = offer.reply.try_send(None);
-                    return;
+                    let _ = offer.reply.try_send(Reply::Unavailable);
+                } else if clear {
+                    self.show_offer(offer, cx);
+                } else {
+                    self.window_command = Some(WindowCommand::ShowAndFocus);
+                    self.store.notice = Some(WAITING);
+                    self.approval.held.push(offer);
                 }
-                self.quick = None;
-                self.retire_release(cx);
-                cx.cancel_press();
-                self.window_command = Some(WindowCommand::ShowAndFocus);
-                self.approval.current = Some(offer);
-                self.approval.arm(cx);
-                cx.focus("live-decline");
+            }
+            Event::Type(id, text) if same(id) && input => {
+                self.approval.text = text.chars().take(MOST_TYPED).collect();
+            }
+            Event::Tick(id) if same(id) && !input => {
+                let _ = cx.after(Duration::from_secs(1), Msg::Live(Event::Tick(id)));
+            }
+            Event::Extra(id)
+                if input
+                    && same(id)
+                    && self.approval.can_answer()
+                    && self
+                        .approval
+                        .current
+                        .as_ref()
+                        .is_some_and(|offer| offer.extra.is_some()) =>
+            {
+                self.approval.send_answer(0, true);
             }
             Event::Proof(id, value) if same(id) && input => self.approval.proof = value,
             Event::Remember(id) if same(id) && input => {
                 self.approval.remember = !self.approval.remember;
             }
             Event::Waiting(reason) if !input => self.unlock.waiting = reason,
-            Event::Choose(id, index) if input && same(id) && self.approval.ready() => {
-                if let Some(offer) = &self.approval.current
-                    && offer.active.load(Ordering::Acquire)
-                    && index < offer.choices.len()
-                    && (!offer.proof || !self.approval.proof.is_empty())
-                {
-                    let _ = offer.reply.try_send(Some(Answer {
-                        index,
-                        proof: std::mem::take(&mut self.approval.proof),
-                        remember: self.approval.remember && offer.remember.is_some(),
-                    }));
-                    self.approval.dismiss();
+            Event::Choose(id, index) if input && same(id) && self.approval.can_answer() => {
+                if self.approval.current.as_ref().is_some_and(|offer| {
+                    index < offer.choices.len() && (!offer.proof || !self.approval.proof.is_empty())
+                }) {
+                    self.approval.send_answer(index, false);
                 }
             }
-            Event::Close(id) | Event::Decline(id) if same(id) => self.approval.dismiss(),
+            Event::Close(id) if same(id) => self.approval.dismiss(Reply::Unavailable),
+            Event::Decline(id) if same(id) => self.approval.dismiss(Reply::Declined),
             _ => {}
         }
     }
