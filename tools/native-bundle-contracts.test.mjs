@@ -30,7 +30,7 @@ test('the native Windows installer brings no web engine and drops what only the 
   assert.deepEqual(native.bundle.windows.webviewInstallMode, { type: 'skip' })
   assert.equal(native.bundle.windows.minimumWebview2Version, undefined)
   const hooks = read('src-lattice', 'packaging', 'windows', 'hooks.nsh')
-  assert.match(hooks, /^!define SESAME_NATIVE_DESKTOP\n!include "\$\{__FILEDIR__\}\/\.\.\/\.\.\/\.\.\/src-tauri\/nsis\/native-host-uninstall\.nsh"\n$/)
+  assert.match(hooks, /^!define SESAME_NATIVE_DESKTOP\n!include "\$\{__FILEDIR__\}\\\.\.\\\.\.\\\.\.\\src-tauri\\nsis\\native-host-uninstall\.nsh"\n$/)
   const shared = read('src-tauri', 'nsis', 'native-host-uninstall.nsh')
   assert.match(shared, /!ifdef SESAME_NATIVE_DESKTOP\n\s+Delete "\$INSTDIR\\verify-updater-artifact\.exe"\n\s+!endif/)
 })
@@ -90,6 +90,26 @@ test('people can only switch between apps that carry the same version', () => {
   assert.equal(judgeVersionOrder({ previous: '1.2.3', candidate: '1.2.3', older: false }).ok, false)
 })
 
+test('both apps open the profile in the same Windows folder', () => {
+  const current = read('src-tauri', 'src', 'vault', 'storage.rs')
+  assert.match(current, /\.app_local_data_dir\(\)[^;]*;\n\s+path\.push\("vault\.sesame"\);/)
+  assert.doesNotMatch(current, /\.app_data_dir\(\)/)
+  const native = read('src-lattice', 'src', 'paths.rs')
+  assert.match(native, /SHGetKnownFolderPath\(&FOLDERID_LocalAppData, /)
+  assert.doesNotMatch(native, /RoamingAppData/)
+  const swap = read('tools', 'test-windows-app-switch.ps1')
+  assert.match(swap, /\$profileFolder = Join-Path \$env:LOCALAPPDATA 'app\.usesesame\.desktop'/)
+})
+
+test('both apps read the same startup switch and cache website icons in the same place', () => {
+  const launcher = read('src-lattice', 'src', 'launcher.rs')
+  assert.match(launcher, /#\[cfg\(windows\)\]\n\s+let shell = shell\.with_system_startup\(sesame_lattice::startup::WindowsStartup::default\(\)\);/)
+  const startup = read('src-lattice', 'src', 'startup.rs')
+  assert.match(startup, /Explorer\\StartupApproved\\Run"/)
+  const icons = read('src-tauri', 'src', 'adapters', 'network', 'website_icons.rs')
+  assert.match(icons, /\.app_cache_dir\(\)\n\s+\.map\(\|path\| path\.join\("website-icons-v1"\)\)/)
+})
+
 test('CI swaps the two apps in both directions on Windows and Linux', () => {
   const ci = read('.github', 'workflows', 'ci.yml')
   assert.match(ci, /test-windows-app-switch\.ps1 -CurrentInstaller \$current\[0\]\.FullName -NativeInstaller \$native\[0\]\.FullName/)
@@ -98,6 +118,10 @@ test('CI swaps the two apps in both directions on Windows and Linux', () => {
   assert.match(swap, /^ {10}for kind in deb rpm; do$/m)
   assert.match(swap, /--native --switch \\\n +--package "\$native" --previous "\$current"/)
   assert.match(swap, /gate\.mjs --switch \\\n +--package "\$current" --previous "\$native"/)
+  const gates = job.match(/^.*node tools\/linux-shipped-package-gate\.mjs/gm)
+  assert.equal(gates.length, 3)
+  for (const gate of gates) assert.match(gate, /^ +bash tools\/run-in-login-session\.sh xvfb-run -a node/)
+  assert.match(read('tools', 'run-in-login-session.sh'), /--property=PAMName=login/)
   assert.match(job, /name: linux-current-packages\n +path: current-packages\n/)
   assert.match(ci, /name: linux-current-packages\n +path: \|\n +src-tauri\/target\/release\/bundle\/deb\/\*\.deb\n +src-tauri\/target\/release\/bundle\/rpm\/\*\.rpm\n/)
   assert.match(ci, /^ {4}needs: \[windows-rust-lint, windows-rust-test, windows-native, windows-installer, windows-app-switch\]$/m)

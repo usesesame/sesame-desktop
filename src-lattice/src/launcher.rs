@@ -225,6 +225,8 @@ fn installed(_: impl Iterator<Item = std::ffi::OsString>) -> Result<(), String> 
 fn installed(args: impl Iterator<Item = std::ffi::OsString>) -> Result<(), String> {
     let minimized = starts_minimized(args)?;
     let shell = DesktopShell::installed(edition::startup_executable()?, minimized)?;
+    #[cfg(windows)]
+    let shell = shell.with_system_startup(sesame_lattice::startup::WindowsStartup::default());
     let activator = shell.activator();
     let raise = activator.clone();
     let instance =
