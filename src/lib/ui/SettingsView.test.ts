@@ -358,7 +358,7 @@ const hosted = { state: 'connected' as const, connected: true, online: true, syn
 
 test('a linked account shows its email and its plan', () => {
   platformCapabilities.set(linux({ accountLinking: true }))
-  renderSettings({ tab: 'account', serviceConnection: hosted, serviceAccount: { email: 'alex@example.test', plan: { state: 'active', interval: 'yearly', renewsAt: 1_827_828_000 } } })
+  renderSettings({ tab: 'account', serviceConnection: hosted, serviceAccount: { billing: true, email: 'alex@example.test', plan: { state: 'active', interval: 'yearly', renewsAt: 1_827_828_000 } } })
 
   expect(screen.getByText('alex@example.test')).toBeTruthy()
   expect(screen.getByText('This desktop is linked as Alex laptop.')).toBeTruthy()
@@ -369,7 +369,7 @@ test('a linked account shows its email and its plan', () => {
 
 test('a linked username account shows its username in place of its email', () => {
   platformCapabilities.set(linux({ accountLinking: true }))
-  renderSettings({ tab: 'account', serviceConnection: hosted, serviceAccount: { username: 'alex', email: 'alex@example.test', plan: { state: 'none' } } })
+  renderSettings({ tab: 'account', serviceConnection: hosted, serviceAccount: { billing: true, username: 'alex', email: 'alex@example.test', plan: { state: 'none' } } })
 
   expect(screen.getByText('alex')).toBeTruthy()
   expect(screen.queryByText('alex@example.test')).toBeNull()
@@ -377,7 +377,7 @@ test('a linked username account shows its username in place of its email', () =>
 
 test('a linked username account with no email still shows its username', () => {
   platformCapabilities.set(linux({ accountLinking: true }))
-  renderSettings({ tab: 'account', serviceConnection: hosted, serviceAccount: { username: 'alex', plan: { state: 'none' } } })
+  renderSettings({ tab: 'account', serviceConnection: hosted, serviceAccount: { billing: true, username: 'alex', plan: { state: 'none' } } })
 
   expect(screen.getByText('alex')).toBeTruthy()
   expect(screen.queryByText('Linked')).toBeNull()
@@ -385,7 +385,7 @@ test('a linked username account with no email still shows its username', () => {
 
 test('a failed payment shows the chip and one primary action that opens the payment page', async () => {
   platformCapabilities.set(linux({ accountLinking: true }))
-  const props = renderSettings({ tab: 'account', serviceConnection: hosted, serviceAccount: { email: 'alex@example.test', plan: { state: 'payment_due', interval: 'monthly', graceEndsAt: Math.floor(Date.now() / 1000) + 86_400 } } })
+  const props = renderSettings({ tab: 'account', serviceConnection: hosted, serviceAccount: { billing: true, email: 'alex@example.test', plan: { state: 'payment_due', interval: 'monthly', graceEndsAt: Math.floor(Date.now() / 1000) + 86_400 } } })
 
   expect(screen.getByText('Payment due')).toBeTruthy()
   const pay = screen.getByRole('button', { name: 'Update payment' })
@@ -395,9 +395,17 @@ test('a failed payment shows the chip and one primary action that opens the paym
   expect(props.onOpenAccountPage).toHaveBeenCalledWith('billing')
 })
 
+test('no plan button shows while billing is off', () => {
+  platformCapabilities.set(linux({ accountLinking: true }))
+  renderSettings({ tab: 'account', serviceConnection: hosted, serviceAccount: { billing: false, email: 'alex@example.test', plan: { state: 'none' } } })
+
+  expect(screen.getByText('No Sync plan')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'See Sync plans' })).toBeNull()
+})
+
 test('a link to your own server shows no plan and no account email', () => {
   platformCapabilities.set(linux({ accountLinking: true }))
-  renderSettings({ tab: 'account', serviceConnection: { ...hosted, serverAddress: 'https://sync.example.test', serverName: 'Example server' }, serviceAccount: { email: 'alex@example.test', plan: { state: 'active' } } })
+  renderSettings({ tab: 'account', serviceConnection: { ...hosted, serverAddress: 'https://sync.example.test', serverName: 'Example server' }, serviceAccount: { billing: true, email: 'alex@example.test', plan: { state: 'active' } } })
 
   expect(screen.queryByRole('heading', { name: 'Plan' })).toBeNull()
   expect(screen.queryByText('alex@example.test')).toBeNull()
@@ -405,7 +413,7 @@ test('a link to your own server shows no plan and no account email', () => {
 
 test('an account that is not linked shows no plan, and an old email never shows', () => {
   platformCapabilities.set(linux({ accountLinking: true }))
-  renderSettings({ tab: 'account', serviceAccount: { email: 'alex@example.test', plan: { state: 'active' } } })
+  renderSettings({ tab: 'account', serviceAccount: { billing: true, email: 'alex@example.test', plan: { state: 'active' } } })
 
   expect(screen.queryByRole('heading', { name: 'Plan' })).toBeNull()
   expect(screen.queryByText('alex@example.test')).toBeNull()
