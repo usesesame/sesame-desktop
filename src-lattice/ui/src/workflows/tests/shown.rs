@@ -178,6 +178,48 @@ fn generated_passwords_are_forgotten_when_tools_closes() {
     assert!(!value.is_empty() && drawn.holds(&value));
     click(&mut rt, "nav-vault");
     assert!(!drawn.holds(&value));
+
+    click(&mut rt, "nav-tools");
+    let value = rt.program.workflows.tools.generated.expose().to_owned();
+    assert!(drawn.holds(&value));
+    click(&mut rt, crate::workflows::Tool::Strength.id());
+    assert!(!drawn.holds(&value));
+}
+
+#[test]
+fn a_code_shown_in_a_prompt_is_forgotten_when_the_prompt_closes() {
+    use crate::approval::{Event as Live, Offer};
+    use std::sync::atomic::AtomicBool;
+
+    let (mut rt, drawn) = watched(stored());
+    let (reply, _answer) = mpsc::sync_channel(1);
+    let offer = Offer {
+        id: 7,
+        title: "Fictional prompt".into(),
+        detail: String::new(),
+        origin: String::new(),
+        caution: String::new(),
+        choices: vec![],
+        entry: None,
+        extra: None,
+        ends: None,
+        proof: false,
+        sync: true,
+        decline: "Not now",
+        display: Some("fictional-pairing-code".into()),
+        remember: None,
+        active: AtomicBool::new(true),
+        reply,
+    };
+    rt.sender()
+        .send(Msg::Live(Live::Show(Arc::new(offer))))
+        .unwrap();
+    rt.advance(Duration::ZERO);
+    rt.view_mut().update().unwrap();
+    assert!(rt.program.shown_secrets().contains(&Shown::Prompt(7)));
+    assert!(drawn.holds("fictional-pairing-code"));
+    click(&mut rt, "live-decline");
+    assert!(!drawn.holds("fictional-pairing-code"));
 }
 
 #[test]

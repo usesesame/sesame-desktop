@@ -1,11 +1,15 @@
 use crate::{
-    Desktop, Page, backend::SecretField, integrations::KeyRotationStage, item_form::Hidden,
-    workflows::SetupStage,
+    Desktop, Page,
+    backend::SecretField,
+    integrations::KeyRotationStage,
+    item_form::Hidden,
+    workflows::{SetupStage, Tool},
 };
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Shown {
     Page(Page),
+    Tool(Tool),
     Item(usize),
     ItemSecret(usize, SecretField),
     LoginForm(u64),
@@ -26,6 +30,9 @@ impl Desktop {
     pub(super) fn shown_secrets(&self) -> Vec<Shown> {
         let mut shown = Vec::new();
         shown.extend(self.page.map(Shown::Page));
+        if self.page == Some(Page::Tools) {
+            shown.push(Shown::Tool(self.workflows.tools.mode));
+        }
         shown.extend(
             self.list
                 .selected
