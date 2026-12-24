@@ -142,8 +142,14 @@ impl Store {
     }
 
     pub(super) fn answers_in_background(&self, ticket: u64) -> bool {
-        self.connected.reading == Some(ticket)
-            || matches!(self.mutating, Some((current, MutationKind::Used)) if current == ticket)
+        self.connected.reading == Some(ticket) || self.noting_use() == Some(ticket)
+    }
+
+    pub(super) fn noting_use(&self) -> Option<u64> {
+        match self.mutating {
+            Some((ticket, MutationKind::Used)) => Some(ticket),
+            _ => None,
+        }
     }
 
     pub(super) fn mutation_blocked(&self) -> bool {
@@ -1138,6 +1144,7 @@ impl Desktop {
                     Ok(ResultData::Changed(Err(_), _)) => self.refresh_failed(cx),
                     _ => self.refresh_vault(cx),
                 }
+                self.submit_waiting_save(cx);
                 return;
             }
             if let MutationKind::Item { done, failed } = kind {

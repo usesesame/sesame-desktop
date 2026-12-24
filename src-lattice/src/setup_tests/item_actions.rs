@@ -208,6 +208,36 @@ fn noting_a_use_keeps_a_shown_password_and_an_open_editor() {
 }
 
 #[test]
+fn a_save_pressed_while_a_use_is_being_noted_goes_through() {
+    #[cfg(target_os = "linux")]
+    if run_in_test_wallet() {
+        return;
+    }
+    let dir = TempDataDir::new("item-use-save");
+    let (mut w, _session, core) = opened(&dir, harbor());
+    click(&mut w, "account-0");
+    let noting = core.state.session.lock().unwrap();
+    click(&mut w, "copy-login-email-detail");
+    copied(&mut w);
+    w.runtime.advance(Duration::from_millis(5));
+    w.runtime.view_mut().update().unwrap();
+    click(&mut w, "edit-login");
+    enter(&mut w, "login-title", "Harbor office");
+    click(&mut w, "save-login");
+    for _ in 0..20 {
+        w.runtime.advance(Duration::from_millis(5));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    w.runtime.view_mut().update().unwrap();
+    assert!(w.runtime.program.editing());
+    assert!(!shown(&w, "The vault is busy"));
+    drop(noting);
+    wait_for(&mut w, |w| !w.runtime.program.editing());
+    assert_eq!(saved(&core).title, "Harbor office");
+    assert!(saved(&core).last_used_at.is_some());
+}
+
+#[test]
 fn deleting_from_the_item_page_can_be_undone() {
     #[cfg(target_os = "linux")]
     if run_in_test_wallet() {
