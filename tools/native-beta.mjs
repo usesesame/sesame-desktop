@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process'
-import { appendFile, copyFile, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
+import { appendFile, copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
+import { nativeBetaPrefix } from './linux-shipped-package-gate.mjs'
 import { RELEASE_REPOSITORY, SIGSTORE_ISSUER, assertSafeReleaseFilename, fileSha256, releaseIdentity } from './release-evidence-lib.mjs'
 
 export const NATIVE_BETA_KIND = 'native-beta'
@@ -23,7 +24,6 @@ export const whatGoingBackNeeds = [
 ]
 export const vaultFormatFile = 'src-tauri/sesame-core/src/lib.rs'
 
-const prefix = 'native-beta-'
 const digestPattern = /^[0-9a-f]{64}$/
 const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 const formatOrder = Object.entries(betaPlatforms).flatMap(([platform, formats]) => Object.keys(formats).map((format) => `${platform}:${format}`))
@@ -75,7 +75,7 @@ export async function freezePackages(platform, bundleRoot, output) {
   const packages = []
   for (const [format, ending] of Object.entries(formats)) {
     const source = await onlyFile(path.join(bundleRoot, format), ending)
-    const target = path.join(output, `${prefix}${path.basename(source)}`)
+    const target = path.join(output, `${nativeBetaPrefix}${path.basename(source)}`)
     assertSafeReleaseFilename(path.basename(target))
     await copyFile(source, target)
     packages.push({ platform, format, ...await describe(target) })
@@ -109,7 +109,7 @@ export function validateNativeBetaManifest(manifest) {
   }
   for (const record of packages) {
     checkFile(record, record.format)
-    if (!record.filename.startsWith(prefix) || !record.filename.endsWith(betaPlatforms[record.platform][record.format])) {
+    if (!record.filename.startsWith(nativeBetaPrefix) || !record.filename.endsWith(betaPlatforms[record.platform][record.format])) {
       throw new Error(`${record.filename} is not named as a native beta ${record.format}.`)
     }
     if (!record.filename.includes(manifest.version)) throw new Error(`${record.filename} does not carry version ${manifest.version}.`)
@@ -157,6 +157,7 @@ export async function assembleNativeBeta(directory, { version, commit, digests }
   })
   await requireExactFiles(directory, [...Object.keys(betaPlatforms).map(listName), sbom.filename, ...packages.map((record) => record.filename)])
   for (const record of packages) await requireBytes(directory, record)
+  for (const platform of Object.keys(betaPlatforms)) await rm(path.join(directory, listName(platform)))
   await writeFile(path.join(directory, manifestName(version)), `${JSON.stringify(manifest, null, 2)}\n`)
   return manifest
 }
@@ -175,7 +176,7 @@ export async function verifyNativeBeta(directory, { version, commit }, cosign) {
   const manifest = validateNativeBetaManifest(JSON.parse(await readFile(path.join(directory, manifestName(version)), 'utf8')))
   if (manifest.version !== version || manifest.source.commit !== commit) throw new Error('The native beta manifest describes another build.')
   const signed = signedFiles(manifest)
-  await requireExactFiles(directory, [...Object.keys(betaPlatforms).map(listName), manifest.sbom.filename, ...signed, ...signed.map((file) => `${file}.sigstore.json`)])
+  await requireExactFiles(directory, [manifest.sbom.filename, ...signed, ...signed.map((file) => `${file}.sigstore.json`)])
   for (const record of [...manifest.packages, manifest.sbom]) await requireBytes(directory, record)
   for (const file of signed) {
     const blob = path.join(directory, file)

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -9,6 +9,7 @@ import {
   NATIVE_BETA_WORKFLOW, assembleNativeBeta, freezePackages, judgeStart, nativeBetaIdentity, requireBuildSettings, settingsNoBetaMayCarry,
   signNativeBeta, validateNativeBetaManifest, vaultFormat, vaultFormatFile, verifyNativeBeta, whatGoingBackNeeds,
 } from './native-beta.mjs'
+import { appImageNames } from './linux-shipped-package-gate.mjs'
 import { LINUX_RELEASE_WORKFLOW, RELEASE_WORKFLOW, fileSha256 } from './release-evidence-lib.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
@@ -123,6 +124,17 @@ test('a finished beta names, signs and verifies every package', async () => {
     }
     await assert.rejects(verifyNativeBeta(beta, build, async () => { throw new Error('signature refused') }), /signature refused/)
     await assert.rejects(verifyNativeBeta(beta, { ...build, commit: 'b'.repeat(40) }, fakeCosign([])), /another build/)
+    assert.ok(!existsSync(path.join(beta, 'packages-linux.json')) && !existsSync(path.join(beta, 'packages-windows.json')))
+    const extra = path.join(beta, 'extra.deb')
+    writeFileSync(extra, 'extra')
+    await assert.rejects(verifyNativeBeta(beta, build, fakeCosign([])), /instead of/)
+    rmSync(extra)
+    for (const file of [deb, `${deb}.sigstore.json`]) {
+      renameSync(path.join(beta, file), path.join(beta, '..', file))
+      await assert.rejects(verifyNativeBeta(beta, build, fakeCosign([])), /instead of/, file)
+      renameSync(path.join(beta, '..', file), path.join(beta, file))
+    }
+    await verifyNativeBeta(beta, build, fakeCosign([]))
     writeFileSync(path.join(beta, deb), 'swapped')
     await assert.rejects(verifyNativeBeta(beta, build, fakeCosign([])), /changed after it was built/)
   })
@@ -186,6 +198,15 @@ test('a beta manifest cannot pass for a release, another build or another signer
 
 test('the beta workflow runs only by hand and can publish nothing', () => {
   assert.match(workflow, /^on:\n {2}workflow_dispatch:\n\n/m)
+  const permissions = Object.fromEntries(Object.entries(jobs).map(([name, job]) => [name, [...job.matchAll(/^ {4}permissions:(.*)\n((?: {6}.*\n)*)/gm)].map(([, inline, block]) => inline + block.replace(/\s+/g, ' ').trim())]))
+  assert.deepEqual(permissions, {
+    gate: ['actions: read contents: read'],
+    linux: ['contents: read'],
+    windows: ['contents: read'],
+    sign: ['contents: read id-token: write'],
+    verify: ['contents: read'],
+  })
+  assert.match(workflow, /^permissions:\n {2}contents: read\n\n/m)
   assert.deepEqual(Object.keys(jobs), ['gate', 'linux', 'windows', 'sign', 'verify'])
   assert.doesNotMatch(workflow, /secrets\.|contents: write|packages: write|environment:|gh release (?:create|upload|edit)|submit-release|continue-on-error/)
   assert.doesNotMatch(workflow, /SESAME_UPDATE|SESAME_NATIVE_UPDATE|SESAME_RELEASE_CANDIDATE/)
@@ -220,12 +241,54 @@ test('each platform checks its settings, builds, freezes, then tests what it fro
 test('only a verified beta gets the name testers are given', () => {
   const uploads = Object.entries(jobs).filter(([, job]) => /name: sesame-native-beta$/m.test(job))
   assert.deepEqual(uploads.map(([name]) => name), ['verify'])
-  assert.ok(jobs.verify.indexOf('native-beta.mjs verify') < jobs.verify.indexOf('name: sesame-native-beta'))
+  const verified = jobs.verify.search(/^ {8}run: node tools\/native-beta\.mjs verify native-beta$/m)
+  assert.ok(verified > 0 && verified < jobs.verify.indexOf('name: sesame-native-beta'))
   assert.match(jobs.sign, /LINUX_PACKAGES: \$\{\{ needs\.linux\.outputs\.packages \}\}\n +WINDOWS_PACKAGES: \$\{\{ needs\.windows\.outputs\.packages \}\}\n +SBOM_SHA256: \$\{\{ needs\.gate\.outputs\.sbom \}\}/)
 })
 
+const runTool = (args, environment = {}) => spawnSync(process.execPath, [path.join(root, 'tools', 'native-beta.mjs'), ...args], {
+  encoding: 'utf8', env: { ...process.env, ...environment },
+})
+
+test('the commands the workflow runs stop on what they check', { skip: process.platform === 'win32' }, () => {
+  assert.equal(runTool(['settings'], { SESAME_CAPABILITY_PUBLIC_KEY: 'A'.repeat(43) }).status, 0)
+  const settings = runTool(['settings'], { SESAME_CAPABILITY_PUBLIC_KEY: '' })
+  assert.equal(settings.status, 1)
+  assert.match(settings.stderr, /not a 32-byte/)
+
+  const folder = mkdtempSync(path.join(tmpdir(), 'sesame-native-beta-gate-'))
+  try {
+    const gh = path.join(folder, 'gh')
+    const gate = (answer, ref = 'refs/heads/main') => {
+      writeFileSync(gh, `#!/bin/sh\ncase "$2" in\n*/ci.yml/*) echo '{"workflow_runs":[{"head_sha":"${commit}","path":".github/workflows/ci.yml","event":"push","conclusion":"success"}]}';;\n*) ${answer};;\nesac\n`)
+      chmodSync(gh, 0o755)
+      return runTool(['gate'], { PATH: `${folder}${path.delimiter}${process.env.PATH}`, GITHUB_REPOSITORY: 'usesesame/sesame-desktop', GITHUB_REF: ref, GITHUB_SHA: commit })
+    }
+    for (const [answer, ref, problem] of [
+      ["echo 'gh: Not Found (HTTP 404)' >&2; exit 1", undefined, /not published yet/],
+      ["echo 'gh: Not Found (HTTP 404)' >&2; exit 1", 'refs/heads/other', /only from main/],
+      ["echo 'gh: Bad Gateway (HTTP 502)' >&2; exit 1", undefined, /HTTP 502/],
+    ]) {
+      const result = gate(answer, ref)
+      assert.equal(result.status, 1)
+      assert.match(result.stderr, problem)
+    }
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
+test('the package check knows the frozen AppImage by its beta name', async () => {
+  await withBeta(async ({ beta, build }) => {
+    const { packages } = await assembleNativeBeta(beta, build)
+    const named = { version, architecture: 'amd64' }
+    assert.ok(appImageNames({ ...named, native: true }).includes(packages[0].filename))
+    assert.deepEqual(appImageNames(named), [`Sesame_${version}_amd64.AppImage`])
+  })
+})
+
 test('an unknown command fails', () => {
-  const result = spawnSync(process.execPath, [path.join(root, 'tools', 'native-beta.mjs'), 'publish'], { encoding: 'utf8' })
+  const result = runTool(['publish'])
   assert.equal(result.status, 1)
   assert.match(result.stderr, /Usage/)
 })
