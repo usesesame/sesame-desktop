@@ -17,10 +17,13 @@ pub enum DocumentAction {
 pub enum ServiceAction {
     SyncForm(backend::SyncAction),
     SyncServer(String),
-    SyncFingerprint(String),
     SyncCode(Secret),
     SyncLabel(String),
     SubmitSync(backend::SyncAction),
+    CheckServer,
+    CheckAccount,
+    SkipPin,
+    KeepSyncOff,
     KeepOlderVault,
     UpdateChecks(bool),
     RegisterBrowser(backend::BrowserFamily, bool),
@@ -60,7 +63,11 @@ pub enum ServiceAction {
     Forget,
     Backup,
     Timeouts(u32, u32),
-    ExportDiagnostics,
+    OpenReport,
+    OfferReport,
+    SendReport,
+    SaveReport,
+    CopyReportCode,
     ClearDiagnostics,
     ConfirmDiagnostics,
     PickBackup,
@@ -118,9 +125,10 @@ pub(super) struct State {
     pub hello_form: Option<bool>,
     pub sync_form: Option<backend::SyncAction>,
     pub sync_server: String,
-    pub sync_fingerprint: String,
     pub sync_code: Secret,
     pub sync_label: String,
+    pub server_check: Option<backend::ServerCheck>,
+    pub report: Option<super::report::Shown>,
     pub forget_browsers: bool,
     pub choose_account: bool,
     pub activity: Option<Arc<backend::ActivityPage>>,
@@ -136,7 +144,6 @@ pub(super) struct State {
     pub include_duplicates: bool,
     pub backup_secret: Secret,
     pub clearing_diagnostics: bool,
-    saving_diagnostics: bool,
     pub backup: Option<(usize, bool)>,
     pub accept_rollback: bool,
     pub file: Option<(usize, DocumentAction)>,
@@ -156,6 +163,14 @@ impl State {
         let data = self.data.take();
         self.reset(data);
     }
+    fn keeps_open(&self) -> bool {
+        self.report.is_some()
+            || (self.sync_form == Some(backend::SyncAction::Pair) && self.server_check.is_none())
+    }
+    pub fn pairing_ready(&self) -> bool {
+        !self.sync_server.trim().is_empty()
+            && (super::account::carries_code(&self.sync_server) || !self.sync_code.is_empty())
+    }
     pub fn msg(&self, action: ServiceAction) -> Msg {
         Msg::Service(self.serial, action)
     }
@@ -172,6 +187,7 @@ impl State {
         let serial = self.serial;
         el("input")
             .id(id)
+            .class("proof-input")
             .attr("type", "password")
             .attr("placeholder", label)
             .attr("aria-label", label)
@@ -188,6 +204,9 @@ impl State {
                     "Waiting for your other device. Lock Sesame to stop pairing."
                 }
                 Some(_) => "Contacting the server…",
+                None if self.report.as_ref().is_some_and(|report| report.sending) => {
+                    "Sending the report…"
+                }
                 _ => "Saving changes…",
             };
             return status.child(el("p").class("workflow-notice").text(message));
@@ -295,24 +314,51 @@ impl Desktop {
                 s.sync_label = "My desktop".into();
                 cx.focus(match action {
                     backend::SyncAction::Link | backend::SyncAction::Join => "sync-code",
+                    backend::SyncAction::Pair => "sync-address",
                     backend::SyncAction::Create => "sync-label",
                     _ => "sync-proof",
                 });
                 return;
             }
-            SyncServer(value) if sync && s.sync_form == Some(backend::SyncAction::Link) => {
+            SyncServer(value) if sync && s.sync_form == Some(backend::SyncAction::Pair) => {
                 s.sync_server = value;
+                s.server_check = None;
                 return;
             }
-            SyncFingerprint(value) if sync && s.sync_form == Some(backend::SyncAction::Link) => {
-                s.sync_fingerprint = value;
+            CheckServer
+                if sync
+                    && s.sync_form == Some(backend::SyncAction::Pair)
+                    && s.server_check.is_none()
+                    && s.pairing_ready() =>
+            {
+                (
+                    Request::CheckServer(
+                        s.sync_server.trim().to_owned(),
+                        Arc::downgrade(&s.page_lifetime),
+                    ),
+                    "",
+                )
+            }
+            SkipPin => {
+                self.store.new_vault = false;
+                return;
+            }
+            KeepSyncOff if data.desktop.sync_unseen => {
+                (Request::Change(stamp, Change::SyncNoticeSeen), "")
+            }
+            CheckAccount if sync => {
+                self.store.account.stale();
                 return;
             }
             SyncCode(value)
                 if sync
                     && matches!(
                         s.sync_form,
-                        Some(backend::SyncAction::Link | backend::SyncAction::Join)
+                        Some(
+                            backend::SyncAction::Link
+                                | backend::SyncAction::Pair
+                                | backend::SyncAction::Join
+                        )
                     ) =>
             {
                 s.sync_code = value;
@@ -348,13 +394,15 @@ impl Desktop {
                     s.error = Some("Enter the code shown on your other device.".into());
                     return;
                 }
-                if action == Link
-                    && (s.sync_code.is_empty()
-                        || s.sync_server.trim().is_empty() != s.sync_fingerprint.trim().is_empty())
-                {
-                    s.error = Some(
-                        "Enter the code. For your own server, include its HTTPS address and fingerprint.".into());
+                if action == Link && s.sync_code.is_empty() {
+                    s.error = Some("Enter the one-time code from your account.".into());
                     return;
+                }
+                if action == Pair && (s.server_check.is_none() || !s.pairing_ready()) {
+                    return;
+                }
+                if matches!(action, Link | Pair | Unlink) {
+                    self.store.account = Default::default();
                 }
                 (
                     Request::Change(
@@ -370,12 +418,17 @@ impl Desktop {
                             proof: std::mem::take(&mut s.proof),
                             code: std::mem::take(&mut s.sync_code),
                             server: s.sync_server.clone(),
-                            fingerprint: s.sync_fingerprint.clone(),
+                            fingerprint: s
+                                .server_check
+                                .as_ref()
+                                .map(|found| found.server.fingerprint.clone())
+                                .unwrap_or_default(),
                             label: s.sync_label.clone(),
                         },
                     ),
                     match action {
                         Link => "This desktop is linked.",
+                        Pair => "This desktop is paired with your server.",
                         Unlink => "This desktop is disconnected.",
                         Create => "Sesame set up Sync.",
                         Leave => "This device left Sync.",
@@ -1123,19 +1176,52 @@ impl Desktop {
                     && s.clearing_diagnostics =>
             {
                 (
-                    Request::Change(stamp, Change::Diagnostics { clear: true }),
+                    Request::Change(stamp, Change::ClearDiagnostics),
                     "Sesame cleared the diagnostic log.",
                 )
             }
-            ExportDiagnostics
+            OpenReport
                 if settings
                     && self.workflows.settings_tab == SettingsTab::Data
+                    && s.report.is_none()
                     && !s.clearing_diagnostics =>
             {
                 (
-                    Request::Change(stamp, Change::Diagnostics { clear: false }),
-                    "Sesame saved the diagnostics report.",
+                    Request::PrepareReport(stamp, Arc::downgrade(&s.page_lifetime)),
+                    "",
                 )
+            }
+            OfferReport => {
+                if let Some(report) = s.report.as_mut() {
+                    report.offered = true;
+                    cx.focus("report-send");
+                }
+                return;
+            }
+            SendReport => {
+                let Some(report) = s.report.as_mut().filter(|report| report.sends()) else {
+                    return;
+                };
+                report.sending = true;
+                (Request::SendReport(stamp, report.held.id.clone()), "")
+            }
+            SaveReport => {
+                let Some(report) = s.report.as_ref().filter(|report| report.receipt.is_none())
+                else {
+                    return;
+                };
+                (Request::SaveReport(stamp, report.held.id.clone()), "")
+            }
+            CopyReportCode => {
+                let code = s
+                    .report
+                    .as_ref()
+                    .and_then(|report| report.receipt.as_ref())
+                    .map(|receipt| Secret::from(receipt.code.as_str()));
+                if let Some(code) = code {
+                    self.copy_for_a_while(&code, "Report code copied", cx);
+                }
+                return;
             }
             PickBackup if self.page == Some(Page::Backups) && s.backup.is_none() => (
                 Request::Change(stamp, Change::PickBackup),
@@ -1216,11 +1302,15 @@ impl Desktop {
             ),
             _ => return,
         };
-        s.saving_diagnostics = matches!(
+        s.writing = matches!(
             &request,
-            Request::Change(_, Change::Diagnostics { clear: false })
+            Request::Change(..)
+                | Request::ImportFile(..)
+                | Request::CheckServer(..)
+                | Request::PrepareReport(..)
+                | Request::SaveReport(..)
+                | Request::SendReport(..)
         );
-        s.writing = matches!(&request, Request::Change(..) | Request::ImportFile(..));
         s.serial = s.serial.wrapping_add(1);
         let kind = MutationKind::Service(s.serial, success);
         if self.store.submit_mutation(request, kind, cx).is_err() {
@@ -1286,6 +1376,29 @@ impl Desktop {
                 self.store.connected.writing = false;
                 cx.focus("import-proof");
             }
+            Ok(ResultData::Server(found)) if current => {
+                self.store.connected.writing = false;
+                self.store.connected.server_check = Some(found);
+                cx.focus("sync-proof");
+            }
+            Ok(ResultData::Report(held)) if current => {
+                self.store.connected.writing = false;
+                self.store.connected.report = Some(super::report::Shown::new(held));
+                cx.focus("report-text");
+            }
+            Ok(ResultData::ReportSaved(name)) if current => {
+                self.store.connected.writing = false;
+                self.store.connected.success =
+                    Some(format!("Sesame saved the report as {name}.").into());
+            }
+            Ok(ResultData::ReportSent(receipt)) if current => {
+                self.store.connected.writing = false;
+                if let Some(report) = self.store.connected.report.as_mut() {
+                    report.sending = false;
+                    report.receipt = Some(receipt);
+                    cx.focus("report-copy");
+                }
+            }
             Ok(ResultData::Preview(preview)) if current => {
                 self.store.connected.preview = Some(preview);
             }
@@ -1293,10 +1406,28 @@ impl Desktop {
                 self.store.connected.leave();
                 self.refresh_vault(cx);
             }
+            Err(failure)
+                if current
+                    && !matches!(failure, backend::Failure::Conflict)
+                    && self.store.connected.keeps_open() =>
+            {
+                let s = &mut self.store.connected;
+                s.writing = false;
+                if let Some(report) = s.report.as_mut() {
+                    report.sending = false;
+                }
+                s.error = match failure {
+                    backend::Failure::Cancelled => None,
+                    backend::Failure::Said(reason) => Some(reason.to_string().into()),
+                    backend::Failure::InvalidFile => {
+                        Some("Choose a new .json file outside this vault folder.".into())
+                    }
+                    _ => Some("Sesame couldn't do that. Try again.".into()),
+                };
+            }
             Err(backend::Failure::Cancelled) if current => self.store.connected.leave(),
             _ if current => {
                 let exporting = self.store.connected.export.is_some();
-                let saving_diagnostics = self.store.connected.saving_diagnostics;
                 let scanning = self.page == Some(Page::Security)
                     && (self.store.connected.confirm_scan || self.store.connected.ask_scan);
                 self.store.connected.leave();
@@ -1320,9 +1451,6 @@ impl Desktop {
                     }
                     Err(backend::Failure::InvalidFile) if self.page == Some(Page::Backups) => {
                         "Choose an encrypted .sesame backup outside this vault folder."
-                    }
-                    Err(backend::Failure::InvalidFile) if saving_diagnostics => {
-                        "Choose a new .json file outside this vault folder."
                     }
                     Err(backend::Failure::InvalidFile) if exporting => {
                         "Choose a new file name outside your vault folder and keep the suggested extension."

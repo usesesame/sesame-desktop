@@ -7,6 +7,8 @@ pub(super) struct Held {
     pub revision: u64,
     pub sent: Vec<&'static str>,
     pub refuse: Option<Failure>,
+    pub check: Option<ServerCheck>,
+    pub report: Option<Report>,
 }
 
 pub(super) struct KeyVault(pub Arc<Mutex<Held>>);
@@ -93,6 +95,36 @@ impl RecordVault for KeyVault {
                 held.desktop.asks_password = on;
                 if on { "ask" } else { "stop" }
             }
+            Change::CheckAccount => {
+                held.sent.push("account");
+                return Ok(());
+            }
+            Change::SyncNoticeSeen => {
+                held.desktop.sync_unseen = false;
+                "notice"
+            }
+            Change::Sync {
+                action: SyncAction::Pair,
+                proof,
+                code,
+                server,
+                fingerprint,
+                ..
+            } => {
+                let found = held.check.as_ref().unwrap().server.clone();
+                assert_eq!(proof.expose(), "fictional");
+                assert_eq!(code.expose(), "a-typed-code");
+                assert_eq!(
+                    (server, &fingerprint),
+                    (found.address.clone(), &found.fingerprint)
+                );
+                held.desktop.sync = Some(SyncDetails {
+                    linked: Some("Desk".into()),
+                    server: Some(found),
+                    ..Default::default()
+                });
+                "pair"
+            }
             Change::KeepOlderVault => {
                 held.desktop.rollback = None;
                 "keep"
@@ -141,6 +173,50 @@ impl RecordVault for KeyVault {
     }
     fn refresh(&mut self) -> Result<Snapshot, Failure> {
         Ok(Snapshot::default())
+    }
+    fn inspect_server(
+        &mut self,
+        input: String,
+        live: &dyn Fn() -> bool,
+    ) -> Result<ServerCheck, Failure> {
+        let mut held = self.0.lock().unwrap();
+        assert!(live() && input == "https://sync.example.test");
+        held.sent.push("inspect");
+        held.check
+            .clone()
+            .ok_or(Failure::Said("Sesame could not reach that server.".into()))
+    }
+    fn prepare_report(&mut self, _: Stamp, live: &dyn Fn() -> bool) -> Result<Report, Failure> {
+        assert!(live());
+        self.0.lock().unwrap().report.take().ok_or(Failure::Storage)
+    }
+    fn save_report(
+        &mut self,
+        _: Stamp,
+        id: String,
+        _: &dyn Fn() -> bool,
+    ) -> Result<String, Failure> {
+        assert_eq!(id, "report-1");
+        self.0.lock().unwrap().sent.push("save-report");
+        Ok("sesame-diagnostics.json".into())
+    }
+    fn send_report(
+        &mut self,
+        _: Stamp,
+        id: String,
+        _: &dyn Fn() -> bool,
+    ) -> Result<ReportReceipt, Failure> {
+        assert_eq!(id, "report-1");
+        let mut held = self.0.lock().unwrap();
+        if let Some(refused) = held.refuse.take() {
+            return Err(refused);
+        }
+        held.sent.push("send-report");
+        Ok(ReportReceipt {
+            code: "SD-ABCDE-12345".into(),
+            notes: vec!["Sesame keeps this report for 30 days.".into()],
+            support: None,
+        })
     }
     fn lock(&mut self) {}
 }

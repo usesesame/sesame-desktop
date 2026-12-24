@@ -220,6 +220,7 @@ pub enum WorkflowMsg {
     SetupPassword(Secret),
     SetupConfirm(Secret),
     SetupSaveKit,
+    SetupStart,
     SetupRestoreMode(bool),
     SetupRestore,
     SetupCreateVault,
@@ -575,6 +576,7 @@ pub(super) enum ScanStatus {
 pub(super) enum SetupStage {
     #[default]
     NotNeeded,
+    Welcome,
     CreatePassword,
     RecoveryKit,
     RecoveryInterrupted,
@@ -979,7 +981,10 @@ impl Workflows {
         self.auth.account_input.clear();
         self.folder_input.clear();
         self.activity.clear();
-        let creating = self.setup.stage == SetupStage::CreatePassword;
+        let creating = matches!(
+            self.setup.stage,
+            SetupStage::Welcome | SetupStage::CreatePassword
+        );
         self.setup = SetupState::default();
         if creating {
             self.setup.stage = SetupStage::CreatePassword;
@@ -1029,7 +1034,10 @@ impl Desktop {
     pub fn is_setup_active(&self) -> bool {
         matches!(
             self.workflows.setup.stage,
-            SetupStage::CreatePassword | SetupStage::RecoveryKit | SetupStage::RecoveryInterrupted
+            SetupStage::Welcome
+                | SetupStage::CreatePassword
+                | SetupStage::RecoveryKit
+                | SetupStage::RecoveryInterrupted
         )
     }
 
@@ -3033,9 +3041,18 @@ impl Desktop {
                 let kit = setup.recovery_kit.clone();
                 self.submit_setup(backend::SetupRequest::SaveKit(kit, password), cx);
             }
+            WorkflowMsg::SetupStart => {
+                if self.workflows.setup.stage == SetupStage::Welcome {
+                    self.workflows.setup.stage = SetupStage::CreatePassword;
+                    cx.focus("setup-password");
+                }
+            }
             WorkflowMsg::SetupRestoreMode(restoring) => {
                 if !self.store.backed_by_vault()
-                    || self.workflows.setup.stage != SetupStage::CreatePassword
+                    || !matches!(
+                        self.workflows.setup.stage,
+                        SetupStage::Welcome | SetupStage::CreatePassword
+                    )
                 {
                     return;
                 }

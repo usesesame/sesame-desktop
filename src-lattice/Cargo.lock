@@ -3139,7 +3139,7 @@ dependencies = [
 
 [[package]]
 name = "sesame-native-ui"
-version = "0.1.0"
+version = "0.8.2"
 dependencies = [
  "latticeui",
  "sesame-core",

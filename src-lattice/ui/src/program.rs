@@ -225,6 +225,7 @@ impl Program for Desktop {
         self.handle(msg, cx);
         self.show_held(cx);
         self.watch_item_log(cx);
+        self.watch_account(cx);
         self.tell_editing();
     }
 }
@@ -349,6 +350,7 @@ impl Desktop {
                         | workflows::WorkflowMsg::SetupPassword(_)
                         | workflows::WorkflowMsg::SetupConfirm(_)
                         | workflows::WorkflowMsg::SetupSaveKit
+                        | workflows::WorkflowMsg::SetupStart
                         | workflows::WorkflowMsg::SetupRestoreMode(_)
                         | workflows::WorkflowMsg::SetupRestore
                         | workflows::WorkflowMsg::SetupCreateVault
@@ -466,6 +468,7 @@ impl Desktop {
                         | workflows::WorkflowMsg::SetupPassword(_)
                         | workflows::WorkflowMsg::SetupConfirm(_)
                         | workflows::WorkflowMsg::SetupSaveKit
+                        | workflows::WorkflowMsg::SetupStart
                         | workflows::WorkflowMsg::SetupRestoreMode(_)
                         | workflows::WorkflowMsg::SetupRestore
                         | workflows::WorkflowMsg::SetupCreateVault
@@ -621,6 +624,10 @@ impl Desktop {
             Msg::OpenImport => {
                 self.handle(Msg::Navigate(Page::Settings), cx);
                 self.handle_workflow(WorkflowMsg::SelectSettingsTab(SettingsTab::Data), cx);
+            }
+            Msg::OpenSecurity => {
+                self.handle(Msg::Navigate(Page::Settings), cx);
+                self.handle_workflow(WorkflowMsg::SelectSettingsTab(SettingsTab::Security), cx);
             }
             Msg::OpenAbout => {
                 self.handle(Msg::Navigate(Page::Settings), cx);

@@ -57,6 +57,7 @@ fn create_resume_confirm_and_revoke_through_native_window() {
     let password = Secret::from(fictional_password());
     let old = {
         let (mut window, mut session, core) = open_window(&dir, true);
+        click(&mut window, "setup-start");
         enter(&mut window, "setup-password", password.expose());
         enter(&mut window, "setup-confirm", password.expose());
         click(&mut window, "setup-create");

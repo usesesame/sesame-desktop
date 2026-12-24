@@ -113,6 +113,7 @@ pub enum Event {
     ScanProgress(u64, usize, usize),
     ScanFinished(u64, backend::BreachSummary),
     LoginChecked(u64, String, Option<u32>),
+    Account(u64, Box<backend::AccountView>),
     ActivityChanged,
     Sync(u64, Box<backend::SyncDetails>),
     UpdateReady(String),
@@ -584,6 +585,7 @@ impl Desktop {
             Event::LoginChecked(epoch, id, found) if !input => {
                 self.login_checked(epoch, &id, found)
             }
+            Event::Account(epoch, view) if !input => self.account_checked(epoch, *view),
             Event::ActivityChanged if !input => self.activity_changed(cx),
             Event::Ready(id) if !input && same(id) => {}
             Event::Clipboard(job) if !input => {

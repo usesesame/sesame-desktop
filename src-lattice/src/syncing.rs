@@ -7,7 +7,9 @@ use sesame_app::application::{
 };
 use sesame_app::network::desktop_sync as account;
 use sesame_app::sync::failure::SyncFailure;
-use sesame_native_ui::backend::{DesktopServices, Failure, Stamp, SyncAction, SyncDetails};
+use sesame_native_ui::backend::{
+    DesktopServices, Failure, OwnServer, Stamp, SyncAction, SyncDetails,
+};
 use time::OffsetDateTime;
 
 mod administration;
@@ -163,6 +165,7 @@ impl HostCore {
             registrations: self.registrations(),
             pairing,
             pairing_expires,
+            sync_unseen: !self.preferences().sync_notice_seen,
             cli_ready: self
                 .bridge
                 .cli_ready
@@ -249,6 +252,14 @@ impl HostCore {
         });
         Ok(SyncDetails {
             linked: account::linked_device(directory).map_err(|_| Failure::Storage)?,
+            server: account::linked_server(directory).map(|connection| {
+                let pin = connection.custom_server;
+                OwnServer {
+                    address: connection.api_base_url,
+                    name: pin.as_ref().map(|pin| pin.name.clone()).unwrap_or_default(),
+                    fingerprint: pin.map(|pin| pin.fingerprint).unwrap_or_default(),
+                }
+            }),
             resume_join,
             conflict: (status.halt == "conflict").then_some(status.conflict_revision),
             enrolled,
@@ -418,10 +429,6 @@ impl HostCore {
             self.background.soon(true);
             return Ok(());
         }
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|_| Failure::Storage)?;
         let change = async {
             let _manual = self
                 .coordinator
@@ -606,7 +613,7 @@ impl HostCore {
                     *self.devices.lock().map_err(|_| Failure::Storage)? = None;
                     Ok(())
                 }
-                Link if details.linked.is_none() => account::link(
+                Link | Pair if details.linked.is_none() => account::link(
                     directory,
                     VERSION,
                     server.trim(),
@@ -617,9 +624,14 @@ impl HostCore {
                 .await
                 .map_err(said),
                 Unlink if !store.state_files_exist() && !store.identity_present() => {
-                    account::unlink(directory, VERSION, &current)
+                    let own_server = details.server.is_some();
+                    let revoked = account::unlink(directory, VERSION, &current)
                         .await
-                        .map_err(said)
+                        .map_err(said)?;
+                    if let Some(note) = crate::account::disconnected(own_server, revoked) {
+                        self.say(note.to_owned());
+                    }
+                    Ok(())
                 }
                 Devices | Create if details.linked.is_some() => {
                     let client = account::connect(directory, VERSION).await.map_err(said)?;
@@ -680,18 +692,29 @@ impl HostCore {
                 _ => Err(Failure::Conflict),
             }
         };
-        runtime.block_on(async {
-            let mut work = std::pin::pin!(change);
-            loop {
-                if !live() {
-                    return Err(Failure::Conflict);
-                }
-                if let Ok(result) =
-                    tokio::time::timeout(std::time::Duration::from_millis(100), work.as_mut()).await
-                {
-                    return result;
-                }
-            }
-        })
+        while_live(live, change)
     }
+}
+
+pub(crate) fn while_live<T>(
+    live: &dyn Fn() -> bool,
+    work: impl Future<Output = Result<T, Failure>>,
+) -> Result<T, Failure> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| Failure::Storage)?;
+    runtime.block_on(async {
+        let mut work = std::pin::pin!(work);
+        loop {
+            if !live() {
+                return Err(Failure::Conflict);
+            }
+            if let Ok(result) =
+                tokio::time::timeout(std::time::Duration::from_millis(100), work.as_mut()).await
+            {
+                return result;
+            }
+        }
+    })
 }

@@ -20,9 +20,9 @@ use sesame_app::diagnostics::log::{
 #[cfg(test)]
 pub(crate) mod report_tests;
 
-pub use report::{
-    BuiltReport, DiagnosticReportState, ReportContext, ReportLinkage, MAX_UNTIED_REPORT_EVENTS,
-};
+#[cfg(test)]
+pub use report::ReportLinkage;
+pub use report::{DiagnosticReportState, ReportContext};
 
 const MAX_EXPORT_EVENTS: usize = report::MAX_REPORT_EVENTS;
 
@@ -179,14 +179,6 @@ fn report_context(sync_state: Option<&str>, max_events: usize) -> ReportContext<
 
 pub fn log_path(app: &AppHandle) -> DiagnosticResult<PathBuf> {
     diagnostic_path(app)
-}
-
-pub fn build_report_at(
-    log: &Path,
-    sync_state: Option<&str>,
-    linkage: ReportLinkage,
-) -> DiagnosticResult<BuiltReport> {
-    report::build_report_from(log, &report_context(sync_state, linkage.max_events()))
 }
 
 pub fn save_report(destination: &Path, text: &str) -> DiagnosticResult<String> {

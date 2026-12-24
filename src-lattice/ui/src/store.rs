@@ -35,6 +35,8 @@ pub(super) struct Store {
     pub(super) peeking: Option<u64>,
     pub(super) activity_item: Option<String>,
     pub(super) login_check: Option<login_check::LoginCheck>,
+    pub(super) account: account::Account,
+    pub(super) new_vault: bool,
     next: u64,
     pub(super) folders: Option<Vec<Arc<Folder>>>,
     worker: Option<Worker>,
@@ -149,6 +151,7 @@ impl Store {
     pub(super) fn answers_in_background(&self, ticket: u64) -> bool {
         self.connected.reading == Some(ticket)
             || self.peeking == Some(ticket)
+            || self.account.asking == Some(ticket)
             || matches!(self.mutating, Some((current, MutationKind::Used)) if current == ticket)
     }
 
@@ -925,6 +928,10 @@ impl Desktop {
             self.show_item_log(result);
             return;
         }
+        if self.store.account.asking == Some(ticket) {
+            self.account_asked(result);
+            return;
+        }
         if self.store.connected.reading == Some(ticket) {
             let wanted = self.wants_codes();
             let state = &mut self.store.connected;
@@ -949,6 +956,7 @@ impl Desktop {
         if self.store.reopening == Some(ticket) {
             self.store.reopening = None;
             if let Ok(ResultData::Opened(rows, pin)) = result {
+                self.store.new_vault = self.is_setup_active() && pin == Some(false);
                 self.workflows.setup = Default::default();
                 if let Some(enabled) = pin {
                     self.workflows.security_prefs.pin_enabled = enabled;

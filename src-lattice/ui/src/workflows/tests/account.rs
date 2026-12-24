@@ -1,0 +1,276 @@
+use super::sync::opened;
+use super::vault_key::{sent, text};
+use super::*;
+use crate::approval::Event;
+use crate::backend::*;
+
+fn server() -> OwnServer {
+    OwnServer {
+        address: "https://sync.example.test".into(),
+        name: "Harbor server".into(),
+        fingerprint: "ab".repeat(32),
+    }
+}
+
+fn unlinked() -> DesktopServices {
+    DesktopServices {
+        sync: Some(SyncDetails::default()),
+        ..Default::default()
+    }
+}
+
+fn linked(server: Option<OwnServer>) -> DesktopServices {
+    DesktopServices {
+        sync: Some(SyncDetails {
+            linked: Some("Desk".into()),
+            server,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+fn answer(rt: &mut TestRt, epoch: u64, view: AccountView) {
+    rt.sender()
+        .send(Msg::Live(Event::Account(epoch, Box::new(view))))
+        .unwrap();
+    rt.advance(Duration::ZERO);
+    rt.view_mut().update().unwrap();
+}
+
+fn refresh(rt: &mut TestRt) {
+    rt.sender()
+        .send(Msg::Service(
+            u64::MAX,
+            crate::connected::ServiceAction::Cancel,
+        ))
+        .unwrap();
+    rt.advance(Duration::ZERO);
+    rt.view_mut().update().unwrap();
+}
+
+fn page(rt: &TestRt) -> String {
+    let doc = &rt.view().doc;
+    doc.descendants(doc.root())
+        .into_iter()
+        .filter_map(|node| doc.text(node))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn open(rt: &mut TestRt, tab: &str) {
+    click(rt, "nav-settings");
+    click(rt, tab);
+    pump_worker(rt);
+}
+
+#[test]
+fn an_own_server_is_checked_before_the_code_and_password_are_sent() {
+    let (mut rt, held, _) = opened(unlinked());
+    open(&mut rt, "settings-tab-account");
+    assert!(sent(&held).is_empty());
+    click(&mut rt, "server-pair");
+    assert!(input::node(&rt, "sync-code").is_none());
+    click(&mut rt, "server-check");
+    pump_worker(&mut rt);
+    assert!(sent(&held).is_empty());
+    type_into(&mut rt, "sync-address", "https://sync.example.test");
+    type_into(&mut rt, "sync-code", "a-typed-code");
+    click(&mut rt, "server-check");
+    pump_worker(&mut rt);
+    assert_eq!(sent(&held), ["inspect"]);
+    assert!(page(&rt).contains("Sesame could not reach that server."));
+    assert!(input::node(&rt, "sync-proof").is_none());
+
+    held.lock().unwrap().check = Some(ServerCheck {
+        server: server(),
+        fingerprint_in_link: false,
+        plain_http: false,
+    });
+    click(&mut rt, "server-check");
+    pump_worker(&mut rt);
+    assert_eq!(sent(&held), ["inspect"]);
+    let shown = page(&rt);
+    for part in [
+        "Harbor server",
+        "https://sync.example.test",
+        "abababab abababab",
+        "Your link had no fingerprint.",
+    ] {
+        assert!(shown.contains(part), "{part} is missing from {shown}");
+    }
+    click(&mut rt, "sync-submit");
+    pump_worker(&mut rt);
+    assert!(sent(&held).is_empty());
+    type_into(&mut rt, "sync-proof", "fictional");
+    click(&mut rt, "sync-submit");
+    pump_worker(&mut rt);
+    assert_eq!(sent(&held), ["pair", "account"]);
+    assert!(input::node(&rt, "sync-unlink").is_some());
+    assert!(input::node(&rt, "sync-link").is_none());
+}
+
+#[test]
+fn the_account_page_shows_the_plan_and_ignores_an_answer_from_an_old_session() {
+    let (mut rt, held, _) = opened(linked(None));
+    open(&mut rt, "settings-tab-account");
+    assert_eq!(sent(&held), ["account"]);
+    assert_eq!(text(&rt, "account-state"), "Checking…");
+    let plan = PlanLine {
+        title: "Sesame Sync, yearly".into(),
+        detail: "Renews on 1 January 2027.".into(),
+        action: Some(PlanAction {
+            label: "Manage plan",
+            url: "https://site.example.test/account/billing".into(),
+        }),
+        payment_due: false,
+    };
+    let good = AccountView {
+        label: "Connected",
+        name: Some("alex".into()),
+        plan: Some(plan.clone()),
+        ..Default::default()
+    };
+    answer(&mut rt, 2, good.clone());
+    assert!(!page(&rt).contains("Renews on"));
+    pump_worker(&mut rt);
+    answer(&mut rt, 3, good.clone());
+    assert_eq!(text(&rt, "account-state"), "Connected");
+    assert!(page(&rt).contains("Renews on 1 January 2027."));
+    assert!(input::node(&rt, "plan-action").is_some());
+    assert!(input::node(&rt, "account-retry").is_none());
+
+    rt.program.store.account.asking = Some(u64::MAX);
+    answer(&mut rt, 3, good.clone());
+    rt.program
+        .account_asked(Ok(crate::worker::ResultData::Started));
+    refresh(&mut rt);
+    assert_eq!(text(&rt, "account-state"), "Connected");
+
+    answer(
+        &mut rt,
+        3,
+        AccountView {
+            sync_off: true,
+            plan: Some(PlanLine {
+                action: None,
+                ..plan
+            }),
+            ..good
+        },
+    );
+    assert!(input::node(&rt, "plan-action").is_none());
+    assert!(page(&rt).contains("Sync isn't available for this account yet."));
+
+    answer(
+        &mut rt,
+        3,
+        AccountView {
+            health: AccountHealth::Waiting,
+            label: "Offline",
+            detail: "Sesame could not reach the account service.".into(),
+            ..Default::default()
+        },
+    );
+    sent(&held);
+    click(&mut rt, "account-retry");
+    pump_worker(&mut rt);
+    assert_eq!(sent(&held), ["account"]);
+}
+
+#[test]
+fn a_report_is_shown_before_it_can_be_saved_or_sent() {
+    let (mut rt, held, _) = opened(DesktopServices {
+        diagnostics: Some(3),
+        ..Default::default()
+    });
+    held.lock().unwrap().report = Some(Report {
+        id: "report-1".into(),
+        text: "{\"events\": []}".into(),
+        left_out: 2,
+        link: ReportLink::OwnServer,
+        can_send: true,
+    });
+    open(&mut rt, "settings-tab-data");
+    click(&mut rt, "diagnostics-export");
+    pump_worker(&mut rt);
+    assert_eq!(text(&rt, "report-text"), "{\"events\": []}");
+    assert!(page(&rt).contains("Sesame left out 2 lines"));
+    assert!(input::node(&rt, "report-send").is_none());
+    click(&mut rt, "report-save");
+    pump_worker(&mut rt);
+    assert_eq!(sent(&held), ["save-report"]);
+    assert!(page(&rt).contains("Sesame saved the report as sesame-diagnostics.json."));
+
+    click(&mut rt, "report-offer");
+    assert!(page(&rt).contains("not to your own server"));
+    held.lock().unwrap().refuse = Some(Failure::Said("Support is not reachable.".into()));
+    click(&mut rt, "report-send");
+    pump_worker(&mut rt);
+    assert!(page(&rt).contains("Support is not reachable."));
+    click(&mut rt, "report-send");
+    pump_worker(&mut rt);
+    assert_eq!(sent(&held), ["send-report"]);
+    assert_eq!(text(&rt, "report-code"), "SD-ABCDE-12345");
+    assert!(input::node(&rt, "report-send").is_none());
+    click(&mut rt, "report-close");
+    assert!(input::node(&rt, "report-code").is_none());
+}
+
+#[test]
+fn a_report_from_a_build_without_a_support_address_can_only_be_saved() {
+    let (mut rt, held, _) = opened(DesktopServices {
+        diagnostics: Some(1),
+        ..Default::default()
+    });
+    held.lock().unwrap().report = Some(Report {
+        id: "report-1".into(),
+        text: "{}".into(),
+        left_out: 0,
+        link: ReportLink::Anonymous,
+        can_send: false,
+    });
+    open(&mut rt, "settings-tab-data");
+    click(&mut rt, "diagnostics-export");
+    pump_worker(&mut rt);
+    assert!(input::node(&rt, "report-save").is_some());
+    for missing in ["report-send", "report-offer"] {
+        assert!(input::node(&rt, missing).is_none(), "{missing}");
+    }
+}
+
+#[test]
+fn first_steps_offer_a_pin_and_then_explain_sync_once() {
+    let (mut rt, held, _) = opened(DesktopServices {
+        sync_unseen: true,
+        ..unlinked()
+    });
+    rt.program.store.new_vault = true;
+    refresh(&mut rt);
+    assert!(input::node(&rt, "first-pin").is_some());
+    assert!(input::node(&rt, "keep-sync-off").is_none());
+    click(&mut rt, "skip-pin");
+    assert!(input::node(&rt, "first-pin").is_none());
+    assert!(page(&rt).contains("Sync has not had an independent security review."));
+    click(&mut rt, "keep-sync-off");
+    pump_worker(&mut rt);
+    assert_eq!(sent(&held), ["notice"]);
+    assert!(input::node(&rt, "keep-sync-off").is_none());
+
+    let (rt, _, _) = opened(DesktopServices {
+        sync_unseen: true,
+        ..linked(None)
+    });
+    assert!(input::node(&rt, "keep-sync-off").is_none());
+}
+
+#[test]
+fn setup_opens_with_a_welcome_and_can_go_straight_to_a_backup() {
+    let mut rt = make_runtime(Desktop::setup(false));
+    rt.program.workflows.setup.stage = SetupStage::Welcome;
+    refresh(&mut rt);
+    assert!(input::node(&rt, "setup-password").is_none());
+    assert!(input::node(&rt, "setup-restore-mode").is_some());
+    click(&mut rt, "setup-start");
+    assert!(input::node(&rt, "setup-password").is_some());
+}

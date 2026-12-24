@@ -41,6 +41,7 @@ pub struct HostCore {
     pub(crate) new_kit: Mutex<Option<crate::vault_key::HeldKit>>,
     pub(crate) said: Mutex<Option<String>>,
     pub(crate) kit_clock: crate::vault_key::KitClock,
+    pub(crate) reports: sesame_app::diagnostics::DiagnosticReportState,
     pub(crate) coordinator: sesame_app::sync::coordinator::Coordinator,
     pub(crate) background: crate::syncing::background::Background,
     paths: AppPaths,
@@ -97,6 +98,7 @@ impl HostCore {
             new_kit: Default::default(),
             said: Default::default(),
             kit_clock: Default::default(),
+            reports: Default::default(),
             coordinator: sesame_app::sync::coordinator::Coordinator::new(),
             background: Default::default(),
             preferences: Mutex::new(preferences),
@@ -818,6 +820,36 @@ impl RecordVault for LatticeVaultHost {
         self.core
             .write_session(live, |core| core.activity_page(stamp, query))
     }
+    fn inspect_server(
+        &mut self,
+        input: String,
+        live: &dyn Fn() -> bool,
+    ) -> Result<sesame_native_ui::backend::ServerCheck, Failure> {
+        self.core.inspect_own_server(&input, live)
+    }
+    fn prepare_report(
+        &mut self,
+        stamp: Stamp,
+        live: &dyn Fn() -> bool,
+    ) -> Result<sesame_native_ui::backend::Report, Failure> {
+        self.core.prepare_report(stamp, live)
+    }
+    fn save_report(
+        &mut self,
+        stamp: Stamp,
+        id: String,
+        live: &dyn Fn() -> bool,
+    ) -> Result<String, Failure> {
+        self.core.save_report(stamp, &id, live)
+    }
+    fn send_report(
+        &mut self,
+        stamp: Stamp,
+        id: String,
+        live: &dyn Fn() -> bool,
+    ) -> Result<sesame_native_ui::backend::ReportReceipt, Failure> {
+        self.core.send_report(stamp, &id, live)
+    }
     fn compare(
         &mut self,
         stamp: Stamp,
@@ -934,7 +966,8 @@ impl RecordVault for LatticeVaultHost {
                     .core
                     .write_session(live, |core| core.change_key(stamp, change, live));
             }
-            Change::Diagnostics { clear } => return self.core.diagnostics(stamp, clear, live),
+            Change::ClearDiagnostics => return self.core.clear_diagnostics(stamp, live),
+            Change::CheckAccount => return self.core.check_account(stamp, live),
             Change::PickBackup => {
                 self.picked = Some(crate::backups::Selection::pick(&self.core, stamp, live)?);
                 return Ok(());
@@ -1000,6 +1033,7 @@ impl RecordVault for LatticeVaultHost {
         self.verified = None;
         self.picked = None;
         self.previewed = None;
+        self.core.reports.release();
         let opener = self.core.opener.lock().ok().and_then(|held| held.clone());
         let locked = answering(opener, || {
             application::lifecycle::lock_if_unlocked(&self.core.state, self.core.as_ref())

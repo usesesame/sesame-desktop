@@ -210,6 +210,62 @@ impl Desktop {
         )
     }
 
+    pub(super) fn first_steps(&self) -> Option<El<Msg>> {
+        let s = &self.store.connected;
+        let desktop = &s.data.as_ref()?.desktop;
+        let (text, actions) = if self.store.new_vault && !self.workflows.security_prefs.pin_enabled
+        {
+            (
+                "Your vault is ready. You can set a PIN for everyday unlock.",
+                [
+                    el("button")
+                        .id("first-pin")
+                        .attr("type", "button")
+                        .class("secondary-button")
+                        .on_click(Msg::OpenSecurity)
+                        .text("Set a PIN"),
+                    s.button("skip-pin", "Not now", "text-button", ServiceAction::SkipPin),
+                ],
+            )
+        } else if desktop.sync_unseen
+            && desktop
+                .sync
+                .as_ref()
+                .is_some_and(|sync| sync.linked.is_none() && !sync.holds_records)
+        {
+            (
+                "Sync is off, so your vault stays on this computer. Sync has not had an independent security review.",
+                [
+                    s.button(
+                        "keep-sync-off",
+                        "Keep Sync off",
+                        "secondary-button",
+                        ServiceAction::KeepSyncOff,
+                    ),
+                    el("button")
+                        .id("first-sync")
+                        .attr("type", "button")
+                        .class("text-button")
+                        .on_click(Msg::OpenSync)
+                        .text("Open Sync settings"),
+                ],
+            )
+        } else {
+            return None;
+        };
+        Some(
+            el("section")
+                .class("pending-changes")
+                .attr("aria-label", "First steps")
+                .child(
+                    el("div")
+                        .class("pending-change")
+                        .child(el("p").text(text))
+                        .child(el("div").class("pending-change-actions").children(actions)),
+                ),
+        )
+    }
+
     pub(super) fn open_sync_settings(&mut self, cx: &mut Context<Msg>) {
         self.update(Msg::Navigate(Page::Settings), cx);
         self.handle_workflow(WorkflowMsg::SelectSettingsTab(SettingsTab::Sync), cx);

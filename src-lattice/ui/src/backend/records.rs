@@ -158,6 +158,36 @@ pub trait RecordVault: Send + 'static {
     ) -> Result<ActivityPage, Failure> {
         Err(Failure::Unsupported)
     }
+    fn inspect_server(
+        &mut self,
+        _input: String,
+        _live: &dyn Fn() -> bool,
+    ) -> Result<ServerCheck, Failure> {
+        Err(Failure::Unsupported)
+    }
+    fn prepare_report(
+        &mut self,
+        _stamp: Stamp,
+        _live: &dyn Fn() -> bool,
+    ) -> Result<Report, Failure> {
+        Err(Failure::Unsupported)
+    }
+    fn save_report(
+        &mut self,
+        _stamp: Stamp,
+        _id: String,
+        _live: &dyn Fn() -> bool,
+    ) -> Result<String, Failure> {
+        Err(Failure::Unsupported)
+    }
+    fn send_report(
+        &mut self,
+        _stamp: Stamp,
+        _id: String,
+        _live: &dyn Fn() -> bool,
+    ) -> Result<ReportReceipt, Failure> {
+        Err(Failure::Unsupported)
+    }
     fn compare(
         &mut self,
         _stamp: Stamp,
@@ -358,6 +388,36 @@ pub(crate) trait Source: Send + 'static {
         _query: ActivityQuery,
         _live: &dyn Fn() -> bool,
     ) -> Result<ActivityPage, Failure> {
+        Err(Failure::Unsupported)
+    }
+    fn inspect_server(
+        &mut self,
+        _input: String,
+        _live: &dyn Fn() -> bool,
+    ) -> Result<ServerCheck, Failure> {
+        Err(Failure::Unsupported)
+    }
+    fn prepare_report(
+        &mut self,
+        _stamp: Stamp,
+        _live: &dyn Fn() -> bool,
+    ) -> Result<Report, Failure> {
+        Err(Failure::Unsupported)
+    }
+    fn save_report(
+        &mut self,
+        _stamp: Stamp,
+        _id: String,
+        _live: &dyn Fn() -> bool,
+    ) -> Result<String, Failure> {
+        Err(Failure::Unsupported)
+    }
+    fn send_report(
+        &mut self,
+        _stamp: Stamp,
+        _id: String,
+        _live: &dyn Fn() -> bool,
+    ) -> Result<ReportReceipt, Failure> {
         Err(Failure::Unsupported)
     }
     fn compare(
@@ -750,6 +810,32 @@ impl<V: RecordVault> Source for Indexed<V> {
         live: &dyn Fn() -> bool,
     ) -> Result<ActivityPage, Failure> {
         self.vault.activity(stamp, query, live)
+    }
+    fn inspect_server(
+        &mut self,
+        input: String,
+        live: &dyn Fn() -> bool,
+    ) -> Result<ServerCheck, Failure> {
+        self.vault.inspect_server(input, live)
+    }
+    fn prepare_report(&mut self, stamp: Stamp, live: &dyn Fn() -> bool) -> Result<Report, Failure> {
+        self.vault.prepare_report(stamp, live)
+    }
+    fn save_report(
+        &mut self,
+        stamp: Stamp,
+        id: String,
+        live: &dyn Fn() -> bool,
+    ) -> Result<String, Failure> {
+        self.vault.save_report(stamp, id, live)
+    }
+    fn send_report(
+        &mut self,
+        stamp: Stamp,
+        id: String,
+        live: &dyn Fn() -> bool,
+    ) -> Result<ReportReceipt, Failure> {
+        self.vault.send_report(stamp, id, live)
     }
     fn compare(
         &mut self,

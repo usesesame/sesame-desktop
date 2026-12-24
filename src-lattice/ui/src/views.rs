@@ -24,10 +24,52 @@ fn note_tags(form: &workflows::TypedCreateForm, pending: bool) -> El<Msg> {
     )
 }
 
+fn welcome_card() -> El<Msg> {
+    let step = |mark, text: &str| {
+        el("li")
+            .child(icon(mark, 17, 1.8))
+            .child(el("span").text(text))
+    };
+    el("section")
+        .class("unlock-card")
+        .attr("aria-labelledby", "welcome-heading")
+        .child(el("h1").id("welcome-heading").text("Welcome to Sesame"))
+        .child(el("p").text(
+            "Your passwords stay in an encrypted vault on this computer unless you turn on Sync.",
+        ))
+        .child(
+            el("ul")
+                .class("welcome-steps")
+                .child(step("vault", "Choose a master password."))
+                .child(step("file-key", "Save your recovery kit."))
+                .child(step("key", "Set a PIN if you want one.")),
+        )
+        .child(
+            el("button")
+                .id("setup-start")
+                .attr("type", "button")
+                .class("primary-button full")
+                .on_click(Msg::Workflow(WorkflowMsg::SetupStart))
+                .text("Start setup"),
+        )
+        .child(
+            el("button")
+                .id("setup-restore-mode")
+                .attr("type", "button")
+                .class("text-button")
+                .on_click(Msg::Workflow(WorkflowMsg::SetupRestoreMode(true)))
+                .text("Restore a backup"),
+        )
+        .child(el("p").class("tiny-note").text(
+            "Already use Sync? Finish setup, then open Sync in Settings to replace this vault with your synced one.",
+        ))
+}
+
 impl Desktop {
     pub(super) fn setup_screen(&self) -> El<Msg> {
         let setup = &self.workflows.setup;
         let card = match setup.stage {
+            SetupStage::Welcome => welcome_card(),
             SetupStage::CreatePassword if setup.restoring => el("section").class("unlock-card")
                 .child(el("h1").text("Restore a backup"))
                 .child(el("p").text("Enter the password or recovery kit for the backup, then choose its .sesame file. Sesame will restore it in this empty profile."))
@@ -38,7 +80,7 @@ impl Desktop {
                     .children(setup.error.as_ref().map(|err|el("p").class("form-error").attr("role","alert").text(err.to_string())))
                     .child(el("button").id("setup-restore").class("primary-button full").attr("type","submit")
                         .on_click(Msg::Workflow(WorkflowMsg::SetupRestore)).text("Choose file and restore"))
-                    .child(el("button").class("text-button").attr("type","button").on_click(Msg::Workflow(WorkflowMsg::SetupRestoreMode(false))).text("Back to setup"))),
+                    .child(el("button").class("text-button").attr("type","button").on_click(Msg::Workflow(WorkflowMsg::SetupRestoreMode(false))).text("Create a new vault instead"))),
             SetupStage::CreatePassword => {
                 let (strength, _) = self.strength_label_for(setup.password.expose());
                 let mut form = el("form")

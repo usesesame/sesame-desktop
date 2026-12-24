@@ -29,6 +29,7 @@ mod item_actions;
 mod item_activity;
 mod pending_changes;
 pub use item_actions::{ItemMsg, Plain, Shortcut};
+mod account;
 pub mod integrations;
 mod integrations_view;
 pub mod item_form;
@@ -40,6 +41,7 @@ mod pages;
 mod program;
 mod quick;
 pub mod remembered;
+mod report;
 pub use quick::QuickAction;
 mod sample;
 mod security;
@@ -126,6 +128,7 @@ pub enum Msg {
     Unlock,
     Lock,
     OpenSync,
+    OpenSecurity,
     OpenImport,
     ListWidth(u32),
     OpenAbout,

@@ -481,7 +481,7 @@ impl Desktop {
         )
     }
 
-    pub(super) fn connected_sync(&self, data: &backend::Services, account: bool) -> El<Msg> {
+    pub(super) fn connected_sync(&self, data: &backend::Services) -> El<Msg> {
         use ServiceAction::*;
         use backend::SyncAction::*;
         let s = &self.store.connected;
@@ -549,11 +549,6 @@ impl Desktop {
                     "This replaces the local items. Check the revision and item count before continuing.",
                     "Restore copy",
                 ),
-                Link => (
-                    "Link this desktop",
-                    "Enter the one-time desktop code from your account. For your own server, copy its address and fingerprint from the server console.",
-                    "Link desktop",
-                ),
                 Join => (
                     "Join a synced vault",
                     "This replaces the items on this device with the synced vault. Sesame backs up the current items first. Keep this window open and save your new recovery kit.",
@@ -573,11 +568,6 @@ impl Desktop {
                     "Leave Sync",
                     "This device will leave the synced vault. Your local copy stays here.",
                     "Leave Sync",
-                ),
-                Unlink => (
-                    "Disconnect account",
-                    "Sesame will revoke this desktop's account connection on the server.",
-                    "Disconnect",
                 ),
                 _ => return panel,
             };
@@ -609,31 +599,7 @@ impl Desktop {
                 }
                 _ => {}
             }
-            if action == Link {
-                form = form
-                    .child(field(
-                        "sync-code",
-                        "Desktop code",
-                        el("input")
-                            .attr("type", "password")
-                            .secret_value(&s.sync_code)
-                            .on_secret_input(move |value| Msg::Service(serial, SyncCode(value))),
-                    ))
-                    .child(field(
-                        "sync-address",
-                        "Custom server address, optional",
-                        el("input")
-                            .attr("value", &s.sync_server)
-                            .on_input(move |v| Msg::Service(serial, SyncServer(v))),
-                    ))
-                    .child(field(
-                        "sync-fingerprint",
-                        "Custom server fingerprint",
-                        el("input")
-                            .attr("value", &s.sync_fingerprint)
-                            .on_input(move |v| Msg::Service(serial, SyncFingerprint(v))),
-                    ));
-            } else if matches!(action, Create | Join) {
+            if matches!(action, Create | Join) {
                 if action == Join && !info.resume_join {
                     form = form.child(field(
                         "sync-code",
@@ -667,7 +633,7 @@ impl Desktop {
                 );
             return panel.child(group(title, form));
         }
-        if !account {
+        {
             let mut copies = el("div").class("settings-list").child(
                 el("article")
                     .child(setting(
@@ -711,46 +677,27 @@ impl Desktop {
         }
         let Some(device) = &info.linked else {
             return panel.child(group(
-                "Account",
+                "Sync",
                 el("div").class("settings-list").child(
                     el("article")
                         .child(setting(
                             "Link this desktop",
                             "Connect a Sesame account or your own server to use Sync.",
                         ))
-                        .child(s.button(
-                            "sync-link",
-                            "Link desktop",
-                            "primary-button",
-                            SyncForm(Link),
-                        )),
+                        .child(
+                            el("button")
+                                .id("sync-open-account")
+                                .attr("type", "button")
+                                .class("primary-button")
+                                .on_click(Msg::Workflow(WorkflowMsg::SelectSettingsTab(
+                                    workflows::SettingsTab::Account,
+                                )))
+                                .text("Open Account"),
+                        ),
                 ),
             ));
         };
         let mut rows = el("div").class("settings-list");
-        if account {
-            rows = rows.child(
-                el("article")
-                    .child(setting(
-                        &vault_text(device),
-                        if info.holds_records {
-                            "Leave Sync before disconnecting this account."
-                        } else {
-                            "This desktop is linked."
-                        },
-                    ))
-                    .child(
-                        s.button(
-                            "sync-unlink",
-                            "Disconnect",
-                            "secondary-button",
-                            SyncForm(Unlink),
-                        )
-                        .attr_if("disabled", "", info.holds_records),
-                    ),
-            );
-            return panel.child(group("Account", rows));
-        }
         if let Some(reason) = info.forget {
             rows = rows.child(
                 el("article")

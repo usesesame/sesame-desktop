@@ -120,6 +120,8 @@ impl Desktop {
         self.store.item_log = None;
         self.store.activity_item = None;
         self.store.login_check = None;
+        self.store.account = Default::default();
+        self.store.new_vault = false;
         self.preferences.diagnostics_open = false;
         self.preferences.data_tab = false;
         self.workflows.settings_tab = SettingsTab::General;

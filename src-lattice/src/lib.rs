@@ -5,6 +5,7 @@ pub use sesame_app::{application, browser_protocol, cli_protocol};
 use sesame_platform::rollback_record as rollback;
 use sesame_platform::{browser_pipe, terminal_origin};
 pub use sesame_platform::{crash_protection, dll_search, terminal_client};
+mod account;
 mod activity;
 mod attachments;
 #[cfg(windows)]

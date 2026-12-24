@@ -65,6 +65,7 @@ pub struct BrowserChange {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SyncAction {
     Link,
+    Pair,
     Unlink,
     Create,
     Run,
@@ -136,6 +137,7 @@ pub struct SyncHeadline {
 #[derive(Clone, Default)]
 pub struct SyncDetails {
     pub linked: Option<String>,
+    pub server: Option<OwnServer>,
     pub enrolled: bool,
     pub holds_records: bool,
     pub resume_join: bool,
@@ -160,6 +162,83 @@ impl std::fmt::Debug for SyncDetails {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("SyncDetails")
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OwnServer {
+    pub address: String,
+    pub name: String,
+    pub fingerprint: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerCheck {
+    pub server: OwnServer,
+    pub fingerprint_in_link: bool,
+    pub plain_http: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AccountHealth {
+    #[default]
+    Good,
+    Waiting,
+    Trouble,
+    Ended,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanAction {
+    pub label: &'static str,
+    pub url: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanLine {
+    pub title: String,
+    pub detail: String,
+    pub action: Option<PlanAction>,
+    pub payment_due: bool,
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct AccountView {
+    pub health: AccountHealth,
+    pub label: &'static str,
+    pub detail: String,
+    pub device: String,
+    pub name: Option<String>,
+    pub plan: Option<PlanLine>,
+    pub sync_off: bool,
+}
+
+impl std::fmt::Debug for AccountView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AccountView")
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReportLink {
+    Account,
+    Anonymous,
+    OwnServer,
+    Unknown,
+}
+
+pub struct Report {
+    pub id: String,
+    pub text: std::sync::Arc<str>,
+    pub left_out: u64,
+    pub link: ReportLink,
+    pub can_send: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportReceipt {
+    pub code: String,
+    pub notes: Vec<String>,
+    pub support: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -331,6 +410,7 @@ pub struct DesktopServices {
     pub pairing: Option<String>,
     pub pairing_expires: Option<std::time::Instant>,
     pub cli_ready: bool,
+    pub sync_unseen: bool,
 }
 
 #[derive(Clone)]
@@ -521,9 +601,9 @@ pub enum Change {
     RemoveAlias,
     ForgetTerminals,
     Backup,
-    Diagnostics {
-        clear: bool,
-    },
+    ClearDiagnostics,
+    CheckAccount,
+    SyncNoticeSeen,
     PickBackup,
     VerifyBackup(LocalBackup, Secret),
     RestoreBackup {

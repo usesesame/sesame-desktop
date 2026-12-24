@@ -674,7 +674,7 @@ fn shell_prefs_shortcut_validation_external_urls_and_updates() {
     );
 
     let mut about_rt = make_runtime(Desktop::scene(false, true, "settings-about"));
-    click(&mut about_rt, "about-open-docs");
+    click(&mut about_rt, "about-source");
     assert_eq!(
         about_rt
             .program
@@ -682,7 +682,7 @@ fn shell_prefs_shortcut_validation_external_urls_and_updates() {
             .about
             .last_opened_url
             .as_deref(),
-        Some("https://usesesame.com")
+        Some("https://github.com/usesesame/sesame-desktop")
     );
     let mut cx = Context::default();
     for bad_url in [

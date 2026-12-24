@@ -557,7 +557,8 @@ impl HostCore {
             | Change::DeleteLocalVault(_)
             | Change::SaveKit(..)
             | Change::Key(_)
-            | Change::Diagnostics { .. }
+            | Change::ClearDiagnostics
+            | Change::CheckAccount
             | Change::PickBackup
             | Change::VerifyBackup(..)
             | Change::RestoreBackup { .. } => return Err(Failure::Unsupported),
@@ -822,6 +823,9 @@ impl HostCore {
             Change::RemoveAlias => {
                 email_aliases::remove_email_alias_settings_in_state(&self.state)
                     .map_err(|_| Failure::Storage)?;
+            }
+            Change::SyncNoticeSeen => {
+                self.change_preferences(|next| next.sync_notice_seen = true)?;
             }
             Change::ForgetTerminals => self.terminal.forget_all(),
             Change::Backup => {

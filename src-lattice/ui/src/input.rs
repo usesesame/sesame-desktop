@@ -144,7 +144,9 @@ pub fn start<M: TextMeasure>(runtime: &mut Runtime<Desktop, M>) {
     if runtime.program.page.is_none()
         && let Some(input) = node(
             runtime,
-            if runtime.program.is_setup_active() {
+            if runtime.program.workflows.setup.stage == workflows::SetupStage::Welcome {
+                "setup-start"
+            } else if runtime.program.is_setup_active() {
                 "setup-password"
             } else {
                 PASSWORD_ID

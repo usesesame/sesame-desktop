@@ -39,12 +39,15 @@ impl Desktop {
             let Some(data) = s.data.as_ref() else {
                 return section;
             };
+            if let Some(report) = &s.report {
+                return section.child(self.report_panel(report));
+            }
             let count = data.desktop.diagnostics;
             let mut row = el("article")
                 .class("workflow-form")
                 .child(el("p").text(match count {
-                    Some(1) => "One event is available to export.".to_owned(),
-                    Some(n) => format!("{n} events are available to export."),
+                    Some(1) => "One event is stored on this device.".to_owned(),
+                    Some(n) => format!("{n} events are stored on this device."),
                     None => "Sesame couldn't read the local log.".to_owned(),
                 }));
             if s.clearing_diagnostics {
@@ -63,9 +66,31 @@ impl Desktop {
                             .child(s.button("cancel-diagnostics", "Cancel", "text-button", Cancel)),
                     );
             } else {
-                row=row.child(el("p").text("The report contains event codes, times and app details. Sesame saves it to a file you choose."))
-                .child(el("div").class("workflow-actions").child(s.button("diagnostics-export","Save report","secondary-button",ExportDiagnostics).attr_if("disabled","",count.is_none_or(|n|n==0)))
-                .child(s.button("diagnostics-clear","Clear log","text-button",ClearDiagnostics)));
+                row = row
+                    .child(el("p").text("You see the exact report before you save or send it."))
+                    .child(
+                        el("div")
+                            .class("workflow-actions")
+                            .child(
+                                s.button(
+                                    "diagnostics-export",
+                                    "View report",
+                                    "secondary-button",
+                                    OpenReport,
+                                )
+                                .attr_if(
+                                    "disabled",
+                                    "",
+                                    count.is_none_or(|n| n == 0),
+                                ),
+                            )
+                            .child(s.button(
+                                "diagnostics-clear",
+                                "Clear log",
+                                "text-button",
+                                ClearDiagnostics,
+                            )),
+                    );
             }
             return section.child(row);
         }

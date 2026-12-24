@@ -314,3 +314,20 @@
 .pending-change-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
 .settings-list .pending-changes { border-top: 0; padding: 0 var(--space-4); }
 .settings-list .pending-change:last-child { border-bottom: 0; }
+.welcome-steps { display: grid; gap: var(--space-3); margin: var(--space-4) 0 var(--space-5); padding: 0; list-style: none; }
+.welcome-steps li { display: flex; align-items: center; gap: var(--space-3); color: var(--text); font-size: var(--type-3); }
+.welcome-steps svg { flex: none; color: var(--text-muted); }
+.report-text { max-height: 18rem; overflow: auto; margin: 0; border-radius: var(--radius-lg); padding: var(--space-3) var(--space-4); color: var(--text); background: var(--surface-inset); font-family: var(--font-code); font-size: var(--type-1); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.workflow-form .server-facts { margin: 0 0 var(--space-2); }
+.workflow-form p.server-problem { color: var(--warn-text); font-size: var(--type-2); }
+.settings-service-actions .status-pill { margin-left: 0; }
+.welcome-steps ~ .text-button { margin-top: var(--space-3); }
+.pending-changes + .empty-workspace { margin-top: var(--space-5); }
+.settings-view article.report-panel { align-items: stretch; }
+.settings-view article.report-panel > p { max-width: 62ch; }
+.report-panel .workflow-code { align-self: flex-start; }
+.proof-input { width: 100%; min-width: 0; min-height: 40px; border: 1px solid var(--field-border); border-radius: var(--radius-md); padding: 0 var(--space-3); color: var(--text); background: var(--field-bg); font-size: var(--type-3); outline: none; }
+.proof-input:focus-visible { box-shadow: var(--field-ring); outline: none; }
+@media (max-width: 700px) {
+  .settings-view article:has(> .settings-service-actions) { flex-wrap: wrap; }
+}

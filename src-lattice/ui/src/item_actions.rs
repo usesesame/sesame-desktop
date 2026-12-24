@@ -165,7 +165,12 @@ impl Desktop {
         (!value.is_empty()).then_some(value)
     }
 
-    fn copy_for_a_while(&mut self, value: &Secret, label: &'static str, cx: &mut Context<Msg>) {
+    pub(super) fn copy_for_a_while(
+        &mut self,
+        value: &Secret,
+        label: &'static str,
+        cx: &mut Context<Msg>,
+    ) {
         let seconds = u64::from(self.workflows.security_prefs.clipboard_seconds);
         self.workflows.release_armed = true;
         cx.copy_secret(value, Some(Duration::from_secs(seconds)));

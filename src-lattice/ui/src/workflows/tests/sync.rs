@@ -5,7 +5,7 @@ use crate::backend::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Default)]
-struct Host {
+pub(super) struct Host {
     asked: AtomicUsize,
     editing: Mutex<Vec<bool>>,
 }
@@ -22,7 +22,7 @@ impl Bridge for Host {
     }
 }
 
-fn opened(desktop: DesktopServices) -> (TestRt, Arc<Mutex<Held>>, Arc<Host>) {
+pub(super) fn opened(desktop: DesktopServices) -> (TestRt, Arc<Mutex<Held>>, Arc<Host>) {
     let held = Arc::new(Mutex::new(Held {
         desktop,
         ..Default::default()

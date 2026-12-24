@@ -14,7 +14,7 @@ fn imsg(msg: IntegrationMsg) -> Msg {
 impl Desktop {
     pub(super) fn account_panel(&self) -> El<Msg> {
         if let Some(data) = &self.store.connected.data {
-            return self.connected_sync(data, true);
+            return self.account_settings(data);
         }
         let acct = &self.integrations.account;
         let status_text = if acct.linked {
@@ -130,7 +130,7 @@ impl Desktop {
 
     pub(super) fn sync_panel(&self) -> El<Msg> {
         if let Some(data) = &self.store.connected.data {
-            return self.connected_sync(data, false);
+            return self.connected_sync(data);
         }
         let sync = &self.integrations.sync;
         let mut group = el("div").class("settings-groups").key("sync");
@@ -845,17 +845,39 @@ impl Desktop {
                                 )
                                 .child(
                                     el("button")
-                                        .id("about-open-docs")
+                                        .id("about-releases")
                                         .attr("type", "button")
-                                        .class("secondary-button")
+                                        .class("text-button")
                                         .on_click(imsg(IntegrationMsg::OpenExternalUrl(
-                                            "https://usesesame.com".into(),
+                                            "https://github.com/usesesame/sesame-desktop/releases"
+                                                .into(),
                                         )))
-                                        .text("Open website"),
+                                        .text(if native && available.is_some() {
+                                            "What's new"
+                                        } else {
+                                            "Releases"
+                                        }),
                                 ),
                         )
                         .child(update_row)
-                        .children(checks),
+                        .children(checks)
+                        .child(
+                            el("article")
+                                .child(setting(
+                                    "Source code and licence",
+                                    "Sesame is open source under the AGPL 3.0.",
+                                ))
+                                .child(
+                                    el("button")
+                                        .id("about-source")
+                                        .attr("type", "button")
+                                        .class("text-button")
+                                        .on_click(imsg(IntegrationMsg::OpenExternalUrl(
+                                            "https://github.com/usesesame/sesame-desktop".into(),
+                                        )))
+                                        .text("Source"),
+                                ),
+                        ),
                 ),
         )
     }

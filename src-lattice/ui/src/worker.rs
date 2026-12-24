@@ -15,6 +15,10 @@ pub(super) enum Request {
     Activity(Stamp, ActivityQuery, std::sync::Weak<()>),
     ItemActivity(Stamp, String),
     Compare(Stamp, Vec<String>, std::sync::Weak<()>),
+    CheckServer(String, std::sync::Weak<()>),
+    PrepareReport(Stamp, std::sync::Weak<()>),
+    SaveReport(Stamp, String),
+    SendReport(Stamp, String),
     ImportFile(Stamp, usize, std::sync::Weak<()>),
     Preview(Stamp, Version, std::sync::Weak<()>),
     Change(Stamp, Change),
@@ -44,6 +48,10 @@ pub(super) enum ResultData {
     Alias(String),
     Activity(Arc<ActivityPage>),
     Comparison(Arc<sesame_core::MergeComparison>),
+    Server(ServerCheck),
+    Report(Arc<Report>),
+    ReportSaved(String),
+    ReportSent(ReportReceipt),
     Started,
     ImportPlan(Arc<ImportPlan>),
     Preview(Preview),
@@ -217,6 +225,18 @@ impl Worker {
                     Request::Compare(stamp, ids, page) => vault
                         .compare(stamp, ids, &|| live() && page.strong_count() > 0)
                         .map(|found| ResultData::Comparison(Arc::new(found))),
+                    Request::CheckServer(input, page) => vault
+                        .inspect_server(input, &|| live() && page.strong_count() > 0)
+                        .map(ResultData::Server),
+                    Request::PrepareReport(stamp, page) => vault
+                        .prepare_report(stamp, &|| live() && page.strong_count() > 0)
+                        .map(|report| ResultData::Report(Arc::new(report))),
+                    Request::SaveReport(stamp, id) => vault
+                        .save_report(stamp, id, &live)
+                        .map(ResultData::ReportSaved),
+                    Request::SendReport(stamp, id) => vault
+                        .send_report(stamp, id, &live)
+                        .map(ResultData::ReportSent),
                     Request::ImportFile(stamp, source, page) => vault
                         .import_file(stamp, source, &|| live() && page.strong_count() > 0)
                         .map(ResultData::ImportPlan),
@@ -226,7 +246,10 @@ impl Worker {
                     Request::Change(stamp, change @ Change::DeleteLocalVault(_)) => vault
                         .change(stamp, change, &live)
                         .map(|()| ResultData::VaultDeleted),
-                    Request::Change(stamp, change @ Change::CheckLogin(..)) => vault
+                    Request::Change(
+                        stamp,
+                        change @ (Change::CheckLogin(..) | Change::CheckAccount),
+                    ) => vault
                         .change(stamp, change, &live)
                         .map(|()| ResultData::Started),
                     Request::Change(stamp, change @ Change::RestoreBackup { .. }) => vault

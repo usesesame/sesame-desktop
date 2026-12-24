@@ -2601,6 +2601,7 @@ fn paused_sign_in(create: bool) -> (TestRt, HostSession, mpsc::Receiver<()>, mps
 fn setup_lock_discards_a_late_kit_and_prevents_repeated_creation() {
     let (mut rt, mut host, started, release) = paused_sign_in(true);
     let stale = rt.sender();
+    click(&mut rt, "setup-start");
     for id in ["setup-password", "setup-confirm"] {
         type_secret(&mut rt, id, "fictional-orchard-valley-393");
     }
@@ -3608,6 +3609,7 @@ fn setup_copy_key(rt: &mut TestRt, shift: bool) {
 #[test]
 fn attached_kit_copy_requires_the_focused_shortcut_and_confirmation() {
     let (mut rt, mut host, started, release) = paused_sign_in(true);
+    click(&mut rt, "setup-start");
     for id in ["setup-password", "setup-confirm"] {
         type_secret(&mut rt, id, "fictional-orchard-valley-393");
     }
@@ -4330,6 +4332,7 @@ fn screens_user_theme_choice_still_cancels_pending_copy() {
     assert!(rt.clipboard().is_empty());
     assert!(rt.program.copy.result(true).is_none());
 }
+mod account;
 mod connected;
 mod items;
 mod sync;

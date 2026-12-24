@@ -617,3 +617,34 @@ fn a_breach_check_needs_the_password_when_the_vault_asks_for_it() {
     assert!(!services.desktop.breach.running && !services.desktop.breach.finished);
     assert_eq!(profile.change(Change::StopBreachCheck).err(), None);
 }
+
+#[test]
+fn a_report_is_saved_exactly_as_shown_and_only_while_it_is_open() {
+    let mut profile = Profile::new("report");
+    profile.host.core().record_event("app", "started");
+    let stamp = profile.stamp();
+    let report = profile.host.prepare_report(stamp, &|| true).unwrap();
+    assert!(report.text.contains("started"), "{}", report.text);
+    assert!(!report.text.contains(profile.dir.0.to_str().unwrap()));
+    assert!(!report.text.contains(profile.password.as_str()));
+    let save = |profile: &mut Profile, path: PathBuf, id: &str| {
+        CHOSEN.set(Some(path));
+        let saved = profile.host.save_report(stamp, id.into(), &|| true);
+        CHOSEN.take();
+        saved
+    };
+    let file = profile.file("report.json");
+    assert_eq!(
+        save(&mut profile, file.clone(), &report.id).unwrap(),
+        "report.json"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), &*report.text);
+    let inside = profile.dir.0.join("report.json");
+    assert!(save(&mut profile, inside.clone(), &report.id).is_err());
+    assert!(!inside.exists());
+    let other = profile.file("other.json");
+    assert!(save(&mut profile, other.clone(), "another-report").is_err());
+    profile.change(Change::ClearDiagnostics).unwrap();
+    assert!(save(&mut profile, other.clone(), &report.id).is_err());
+    assert!(!other.exists());
+}

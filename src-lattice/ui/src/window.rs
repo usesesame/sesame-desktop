@@ -37,7 +37,7 @@ impl Application {
     ) -> Self {
         let mut model = Desktop::locked_with_access(dark, vault, Some(Box::new(sign_in)), notes);
         if create {
-            model.workflows.setup.stage = crate::workflows::SetupStage::CreatePassword;
+            model.workflows.setup.stage = crate::workflows::SetupStage::Welcome;
         }
         Self::new(model).watch_session(monitor)
     }

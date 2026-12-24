@@ -16,6 +16,7 @@ const files = {
   cargo: path.join(workspace, 'src-tauri', 'Cargo.toml'),
   tauri: path.join(workspace, 'src-tauri', 'tauri.conf.json'),
   native: path.join(workspace, 'src-lattice', 'Cargo.toml'),
+  nativeUi: path.join(workspace, 'src-lattice', 'ui', 'Cargo.toml'),
   nativeLock: path.join(workspace, 'src-lattice', 'Cargo.lock'),
 }
 
@@ -63,22 +64,29 @@ function cargoTarget(label, file, cargo, version) {
 }
 
 async function desktopTargets(version) {
-  const [cargo, tauri, native, nativeLock] = await Promise.all(
-    [files.cargo, files.tauri, files.native, files.nativeLock].map((file) => readFile(file, 'utf8')),
+  const [cargo, tauri, native, nativeUi, nativeLock] = await Promise.all(
+    [files.cargo, files.tauri, files.native, files.nativeUi, files.nativeLock].map((file) =>
+      readFile(file, 'utf8'),
+    ),
   )
 
   return [
     cargoTarget('src-tauri/Cargo.toml', files.cargo, cargo, version),
     cargoTarget('src-lattice/Cargo.toml', files.native, native, version),
+    cargoTarget('src-lattice/ui/Cargo.toml', files.nativeUi, nativeUi, version),
     {
       label: 'src-lattice/Cargo.lock',
       file: files.nativeLock,
       current: nativeLock,
-      expected: replaceExactlyOnce(
+      expected: ['sesame-lattice', 'sesame-native-ui'].reduce(
+        (lock, name) =>
+          replaceExactlyOnce(
+            lock,
+            new RegExp(`(?<=^name = "${name}"\\r?\\nversion = ")[^"]+(?=")`, 'gm'),
+            version,
+            `native lockfile ${name}`,
+          ),
         nativeLock,
-        /(?<=^name = "sesame-lattice"\r?\nversion = ")[^"]+(?=")/gm,
-        version,
-        'native lockfile',
       ),
     },
     {

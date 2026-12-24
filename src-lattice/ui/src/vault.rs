@@ -433,21 +433,24 @@ impl Desktop {
             } else {
                 ("Add your first item", self.choices(VaultMenu::Add))
             };
-            return workspace.children(notice).child(
-                el("section")
-                    .class("empty-workspace state-panel")
-                    .child(brand_mark("empty-brand size-md"))
-                    .child(el("h2").text(heading))
-                    .child(action)
-                    .children(self.store.connected.data.as_ref().map(|_| {
-                        el("button")
-                            .id("empty-import")
-                            .attr("type", "button")
-                            .class("text-button")
-                            .on_click(Msg::OpenImport)
-                            .text("Import from another app")
-                    })),
-            );
+            return workspace
+                .children(notice)
+                .children(self.first_steps())
+                .child(
+                    el("section")
+                        .class("empty-workspace state-panel")
+                        .child(brand_mark("empty-brand size-md"))
+                        .child(el("h2").text(heading))
+                        .child(action)
+                        .children(self.store.connected.data.as_ref().map(|_| {
+                            el("button")
+                                .id("empty-import")
+                                .attr("type", "button")
+                                .class("text-button")
+                                .on_click(Msg::OpenImport)
+                                .text("Import from another app")
+                        })),
+                );
         }
         let first = self.list.order.keys().first().copied();
         let editing_bulk = self
@@ -721,6 +724,7 @@ impl Desktop {
             .child(header)
             .children(notice)
             .children(copied)
+            .children(self.first_steps())
             .children(self.pending_changes(pending_changes::Place::List))
             .child(layout)
     }

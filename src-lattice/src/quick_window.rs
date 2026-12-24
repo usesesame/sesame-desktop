@@ -323,3 +323,5 @@ mod tests {
 pub(crate) mod approvals;
 #[cfg(test)]
 mod browser_prompts;
+#[cfg(test)]
+mod own_server;
