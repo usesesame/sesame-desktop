@@ -12,6 +12,11 @@ function day(seconds: number): string {
 }
 
 export function describePlan(account: ServiceAccount, nowSeconds = Date.now() / 1000): PlanLine {
+  const line = planLine(account, nowSeconds)
+  return line.action?.page === 'billing' && !account.billing ? { ...line, action: null } : line
+}
+
+function planLine(account: ServiceAccount, nowSeconds: number): PlanLine {
   const plan = account.plan
   const named = plan.interval ? `Sesame Sync, ${plan.interval}` : 'Sesame Sync'
   const manage = { label: 'Manage plan', page: 'billing' as const, primary: false }

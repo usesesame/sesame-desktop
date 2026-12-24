@@ -21,6 +21,7 @@ pub struct ServiceAccount {
     pub username: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
+    pub billing: bool,
     pub plan: SyncPlanSummary,
 }
 
@@ -47,6 +48,7 @@ pub struct SyncPlanSummary {
 struct AccountAnswer {
     username: Option<String>,
     email: Option<String>,
+    billing: Option<serde_json::Value>,
     sync: Option<PlanAnswer>,
 }
 
@@ -74,6 +76,7 @@ pub(crate) fn unavailable() -> ServiceAccount {
     ServiceAccount {
         username: None,
         email: None,
+        billing: false,
         plan: plan("unavailable"),
     }
 }
@@ -148,6 +151,7 @@ pub(crate) fn summarize_account(body: &[u8]) -> ServiceAccount {
     ServiceAccount {
         username: shown_username(answer.username),
         email: shown_email(answer.email),
+        billing: answer.billing == Some(serde_json::Value::Bool(true)),
         plan: summary,
     }
 }
