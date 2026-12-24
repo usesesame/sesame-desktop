@@ -226,15 +226,19 @@ impl Desktop {
                     ));
                     if let Some(preview) = &state.preview {
                         copy = details("history-row-detail", &preview.title, &preview.detail)
-                            .child(el("small").text(if trash {
-                                format!(
-                                    "Return this item to the vault. {}.",
-                                    left.as_deref().unwrap_or_default()
-                                )
-                            } else {
-                                "This replaces the current item, including any saved password."
-                                    .into()
-                            }));
+                            .child(el("small").text(if row.removed && row.in_trash {
+                            "This item is in Trash. Restore it there first.".into()
+                        } else if row.removed {
+                            "This item was merged or deleted, so this version can't be restored."
+                                .into()
+                        } else if trash {
+                            format!(
+                                "Return this item to the vault. {}.",
+                                left.as_deref().unwrap_or_default()
+                            )
+                        } else {
+                            "This replaces the current item, including any saved password.".into()
+                        }));
                         if trash {
                             actions = actions.child(state.button(
                                 &format!("trash-purge-{i}"),
@@ -243,12 +247,23 @@ impl Desktop {
                                 ServiceAction::Purge(Some(i)),
                             ));
                         }
-                        actions = actions.child(state.button(
-                            &format!("{prefix}-restore-{i}"),
-                            "Restore",
-                            "primary-button",
-                            ServiceAction::Restore(i),
-                        ));
+                        if !row.removed {
+                            actions = actions.child(state.button(
+                                &format!("{prefix}-restore-{i}"),
+                                "Restore",
+                                "primary-button",
+                                ServiceAction::Restore(i),
+                            ));
+                        } else if row.in_trash {
+                            actions = actions.child(
+                                el("button")
+                                    .id("history-open-trash")
+                                    .attr("type", "button")
+                                    .class("primary-button")
+                                    .on_click(Msg::Navigate(Page::Trash))
+                                    .text("Open Trash"),
+                            );
+                        }
                     }
                 } else {
                     if !row.changed.is_empty() {

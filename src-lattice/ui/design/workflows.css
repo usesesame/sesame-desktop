@@ -312,6 +312,8 @@
 .pending-change p { flex: 1 1 280px; margin: 0; color: var(--text); font-size: var(--type-3); line-height: 1.5; }
 .pending-change.attention p { color: var(--warn-text); }
 .pending-change-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+.pending-changes.security-fix { width: min(100%, 960px); margin: var(--space-4) auto 0; }
+.security-fix .pending-change { padding-right: var(--space-4); }
 .settings-list .pending-changes { min-width: 0; border-top: 0; }
 .settings-list .pending-change p { flex-basis: 100%; }
 .settings-list .pending-change:last-child { border-bottom: 0; }

@@ -8,12 +8,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub(super) struct Host {
     asked: AtomicUsize,
     editing: Mutex<Vec<bool>>,
+    update: Mutex<std::sync::Weak<()>>,
 }
 
 impl Bridge for Host {
     fn bind(&self, _: latticeui::ui::Sender<Msg>) {}
     fn bind_reset(&self, _: latticeui::ui::ResetSender<Msg>) {}
     fn focus(&self, _: bool) {}
+    fn check_updates(self: Arc<Self>, _: u64, token: std::sync::Weak<()>) -> bool {
+        *self.update.lock().unwrap() = token;
+        true
+    }
     fn sync_soon(&self) {
         self.asked.fetch_add(1, Ordering::SeqCst);
     }
@@ -224,9 +229,14 @@ fn a_waiting_terminal_and_an_update_show_on_the_unlock_screen() {
         .unwrap();
     rt.advance(Duration::ZERO);
     rt.view_mut().update().unwrap();
-    assert!(text(&rt, "sidebar-update").contains("9.9.9"));
+    assert_eq!(text(&rt, "sidebar-update"), "Sesame 9.9.9 is available");
     click(&mut rt, "sidebar-update");
     assert_eq!(rt.program.page, Some(Page::Settings));
+    let doc = &rt.view().doc;
+    assert!(doc.descendants(doc.root()).into_iter().any(|n| {
+        doc.text(n)
+            .is_some_and(|line| line == crate::updater::available_message("9.9.9"))
+    }));
     rt.sender().send(Msg::Lock).unwrap();
     rt.advance(Duration::ZERO);
     pump_worker(&mut rt);
@@ -238,4 +248,58 @@ fn a_waiting_terminal_and_an_update_show_on_the_unlock_screen() {
     rt.advance(Duration::ZERO);
     rt.view_mut().update().unwrap();
     assert_eq!(text(&rt, "unlock-waiting"), "A terminal wants a code.");
+}
+
+#[test]
+fn an_update_shows_progress_plain_notes_and_the_last_confirmation() {
+    use crate::approval::UpdateProgress;
+    let (mut rt, _, host) = opened(DesktopServices::default());
+    let live = |rt: &mut TestRt, event| {
+        rt.sender().send(Msg::Live(event)).unwrap();
+        rt.advance(Duration::ZERO);
+        rt.view_mut().update().unwrap();
+    };
+    let progress = |percent| UpdateProgress {
+        version: "9.9.9".into(),
+        notes: "Faster \u{202e}search. <b>Bold</b>".into(),
+        percent,
+    };
+    click(&mut rt, "nav-settings");
+    click(&mut rt, "settings-tab-about");
+    assert!(input::node(&rt, "update-confirmed").is_none());
+    live(&mut rt, Event::UpdateConfirmed("24 Dec 2026, 09:41".into()));
+    assert_eq!(
+        text(&rt, "update-confirmed"),
+        "The newest release was last confirmed on 24 Dec 2026, 09:41."
+    );
+    click(&mut rt, "about-check-update");
+    let token = host.update.lock().unwrap().clone();
+    let other = Arc::new(());
+    live(
+        &mut rt,
+        Event::UpdateProgress(Arc::downgrade(&other), progress(10)),
+    );
+    assert!(screen_text(&rt, "Checking for updates…"));
+    assert!(input::node(&rt, "update-notes").is_none());
+    live(&mut rt, Event::UpdateProgress(token.clone(), progress(42)));
+    assert!(screen_text(&rt, "Downloading Sesame 9.9.9, 42% complete."));
+    assert_eq!(
+        text(&rt, "update-notes"),
+        "Release notes: Faster ?search. <b>Bold</b>"
+    );
+    let stamp = &mut rt.program.store.connected.data.as_mut().unwrap().stamp;
+    stamp.epoch += 1;
+    live(
+        &mut rt,
+        Event::UpdateResult(token, "Fictional refusal.".into()),
+    );
+    assert!(screen_text(&rt, "Fictional refusal."));
+    assert!(input::node(&rt, "update-notes").is_none());
+    click(&mut rt, "about-check-update");
+    let token = host.update.lock().unwrap().clone();
+    live(&mut rt, Event::UpdateProgress(token.clone(), progress(42)));
+    click(&mut rt, "about-cancel-update");
+    live(&mut rt, Event::UpdateProgress(token, progress(43)));
+    assert!(input::node(&rt, "update-notes").is_none());
+    assert!(screen_text(&rt, "Update check cancelled."));
 }

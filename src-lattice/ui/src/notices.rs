@@ -349,14 +349,16 @@ impl Desktop {
 
     pub(super) fn update_notice(&self, id: &str) -> Option<El<Msg>> {
         let version = self.integrations.about.available.as_ref()?;
+        let label = format!("Sesame {version} is available");
         Some(
             el("button")
                 .id(id)
                 .attr("type", "button")
                 .class("text-button update-notice")
+                .attr("title", &label)
                 .on_click(Msg::OpenAbout)
                 .child(icon("refresh", 14, 1.8))
-                .child(el("span").text(format!("Sesame {version} is available"))),
+                .child(el("span").class("nav-text").text(label)),
         )
     }
 }

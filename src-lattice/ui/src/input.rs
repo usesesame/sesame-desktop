@@ -18,7 +18,7 @@ pub(super) fn vault_shortcut(key: &KeyEvent, page: Option<Page>) -> Option<Msg> 
             Some(Msg::NewLogin)
         }
         Key::Char('k' | 'K') if chord => Some(Msg::ShellQuickAccess),
-        Key::Char('/') if plain(key) => Some(Msg::ShellQuickAccess),
+        Key::Char('/') if !chord => Some(Msg::ShellQuickAccess),
         Key::Char('f' | 'F') if chord && page == Some(Page::Vault) => Some(Msg::FocusSearch),
         Key::Char(letter) if chord && page == Some(Page::Vault) => {
             let shift = key.modifiers.shift;
@@ -113,6 +113,11 @@ pub fn dispatch<M: TextMeasure>(rt: &mut Runtime<Desktop, M>, event: &Event) -> 
         rt.program.idle.active(std::time::Instant::now());
     }
     let mut reply = rt.dispatch(event);
+    if let Some(moved) = list_drag::follow(rt, event) {
+        reply.redraw |= moved.redraw;
+        reply.session_reset |= moved.session_reset;
+        reply.close |= moved.close;
+    }
     rt.program.pointer_action = false;
     if let Some((wait, message)) = rt.program.plan_idle_warning(std::time::Instant::now()) {
         let _ = rt.context().after(wait, message);

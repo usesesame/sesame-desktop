@@ -326,6 +326,7 @@ button.no-totp, .credential-button, .more-button {
 .sidebar-update { margin: 0 var(--space-4) var(--space-3); border: 0; padding: 0; color: var(--vault-muted); background: transparent; font-size: var(--type-2); text-align: left; cursor: pointer; }
 .sidebar-update:hover { color: var(--sidebar-text); }
 .sidebar-update.attention { color: var(--accent-link); font-weight: var(--weight-bold); }
+.sidebar .update-notice { display: flex; align-items: center; gap: 14px; min-height: 32px; margin-bottom: var(--space-2); padding: 0 var(--space-1) 0 18px; text-align: left; }
 @media (min-width: 1101px) and (max-height: 720px) {
   .sidebar { padding-top: var(--space-4); }
   .sidebar nav { gap: var(--space-3); margin-top: var(--space-3); }
@@ -1445,6 +1446,7 @@ button.finding-row:hover > svg { color: var(--accent-link); transform: translate
   .sidebar-bottom { padding-top: var(--space-2); }
   .lock-button { width: 40px; min-height: 40px; justify-content: center; gap: 0; margin-inline: auto; padding: 0; }
   .sidebar-update { display: none; }
+  .sidebar .update-notice { justify-content: center; gap: 0; width: 40px; min-height: 40px; margin: 0 auto; padding: 0; }
   .workspace { padding: var(--space-4) var(--space-5) var(--space-5); }
   .settings-tabs { margin-bottom: var(--space-4); }
   .settings-tabs button { padding: 7px 12px; }

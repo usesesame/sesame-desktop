@@ -47,6 +47,10 @@ fn record_kind(name: &str) -> Option<sesame_native_ui::backend::RecordKind> {
     })
 }
 
+fn removed_title(kind: &str) -> String {
+    format!("Removed {}", kind.replace('_', " "))
+}
+
 pub fn refused(error: String) -> Failure {
     if error == sesame_app::release::PRESENCE_REQUIRED {
         Failure::Denied
@@ -125,11 +129,19 @@ impl HostCore {
             .enable_all()
             .build()
             .map_err(|_| Failure::Storage)?;
+        let refusal = std::cell::Cell::new(None);
         runtime.block_on(async {
             let mut work = std::pin::pin!(email_aliases::create_email_alias_in_state(
                 &self.state,
                 site,
-                send
+                |request| {
+                    let answer = send(request);
+                    async {
+                        answer
+                            .await
+                            .inspect_err(|reason| refusal.set(Some(*reason)))
+                    }
+                }
             ));
             loop {
                 if !live() || stamp.epoch != self.state.session_epoch() {
@@ -139,7 +151,11 @@ impl HostCore {
                     tokio::time::timeout(std::time::Duration::from_millis(75), work.as_mut()).await
                 {
                     return if live() && self.current()?.0 == stamp {
-                        result.map_err(|_| Failure::Storage)
+                        result.map_err(|_| {
+                            refusal.get().map_or(Failure::Storage, |reason| {
+                                Failure::Said(reason.message().into())
+                            })
+                        })
                     } else {
                         Err(Failure::Conflict)
                     };
@@ -335,21 +351,27 @@ impl HostCore {
                 })
                 .collect();
         }
+        let trashed: std::collections::HashSet<_> =
+            snapshot.trash.iter().map(|item| item.id.clone()).collect();
         let history = snapshot
             .history
             .into_iter()
-            .filter_map(|row| {
-                let title = titles.get(&row.item_id)?;
-                Some(SavedVersion {
-                    item_id: row.item_id,
-                    kind: record_kind(&row.kind),
+            .map(|row| {
+                let kind = record_kind(&row.kind);
+                let title = titles.get(&row.item_id);
+                SavedVersion {
+                    kind,
                     restored: matches!(row.operation, sesame_core::HistoryOperation::Restore),
+                    removed: title.is_none(),
+                    in_trash: title.is_none() && trashed.contains(&row.item_id),
                     deleted_at: None,
                     version: Version::History(row.id),
-                    title: title.to_string(),
+                    title: title
+                        .map_or_else(|| removed_title(&row.kind), |title| title.to_string()),
                     changed: row.changed.join(", "),
                     when: when(row.captured_at),
-                })
+                    item_id: row.item_id,
+                }
             })
             .collect();
         let trash = snapshot
@@ -359,6 +381,8 @@ impl HostCore {
                 item_id: item.id.clone(),
                 kind: record_kind(&item.kind),
                 restored: false,
+                removed: false,
+                in_trash: true,
                 deleted_at: Some(item.deleted_at),
                 version: Version::Trash(item.id),
                 title: record_kind(&item.kind)
@@ -523,6 +547,7 @@ impl HostCore {
                 self.presence.revoke();
                 result.map_err(|_| Failure::Denied)?;
             }
+            Change::RepairBrowser => self.repair_browser()?,
             Change::RegisterBrowser(family, enabled) => self.register_browser(family, enabled)?,
             Change::StartPairing if self.bridge.browser_ready() => {
                 self.pairings
@@ -816,7 +841,7 @@ impl HostCore {
                     name_site,
                 };
                 email_aliases::save_email_alias_settings_in_state(&self.state, input)
-                    .map_err(|_| Failure::Storage)?;
+                    .map_err(told)?;
             }
             Change::RemoveAlias => {
                 email_aliases::remove_email_alias_settings_in_state(&self.state)

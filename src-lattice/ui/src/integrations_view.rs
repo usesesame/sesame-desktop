@@ -1,5 +1,6 @@
 use super::*;
 use crate::{pages::setting, settings::switch};
+mod connection;
 mod preferences;
 use crate::integrations::{
     ApprovalDecision, BrowserApprovalKind, ForkChoice, IntegrationMsg, KeyRotationStage,
@@ -742,13 +743,14 @@ impl Desktop {
         let available = about
             .available
             .as_ref()
-            .map(|version| format!("Sesame {version} is available."));
+            .map(|version| crate::updater::available_message(version.as_ref()));
         let unavailable = native && self.store.connected.data.is_none();
+        let downloading = about.downloading().filter(|_| checking);
         let update_copy = if unavailable {
             "Update checks are unavailable for this vault."
         } else if native {
             if checking {
-                "Checking for updates…"
+                downloading.as_deref().unwrap_or("Checking for updates…")
             } else {
                 about
                     .update_message
@@ -772,7 +774,12 @@ impl Desktop {
             el("div")
                 .class("setting-copy")
                 .child(el("strong").text("Desktop updates"))
-                .child(el("p").text(update_copy)),
+                .child(
+                    el("p")
+                        .attr_if("role", "status", downloading.is_none())
+                        .text(update_copy),
+                )
+                .children(about.details().filter(|_| native && !unavailable)),
         );
         if !unavailable && (native || about.updates_supported) {
             update_row = update_row.child(

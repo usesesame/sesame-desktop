@@ -403,6 +403,52 @@ fn a_deleted_item_is_gone_for_good_only_with_the_password() {
 }
 
 #[test]
+fn versions_of_a_deleted_item_stay_listed_until_it_is_purged() {
+    use sesame_native_ui::backend::Version;
+    let mut profile = Profile::new("deleted-history");
+    {
+        let mut guard = profile.host.core().state.session.lock().unwrap();
+        let session = guard.as_mut().unwrap();
+        let mut payload = session.open_payload().unwrap().clone();
+        let mut entry = sesame_core::VaultEntry::default();
+        entry.id = "fictional-login-1".into();
+        entry.title = "Harbor".into();
+        payload.entries.push(entry.clone());
+        sesame_core::history::capture_history(&mut payload, sesame_core::TaggedItem::Login(entry));
+        sesame_core::storage::commit_payload_change(session, payload).unwrap();
+    }
+    let history = |profile: &Profile| profile.host.services().unwrap().unwrap().history;
+    let shown = history(&profile);
+    assert_eq!(
+        (shown[0].title.as_str(), shown[0].removed),
+        ("Harbor", false)
+    );
+    let ids = vec!["fictional-login-1".to_owned()];
+    profile
+        .host
+        .bulk_mutate(BulkMutation::Delete { ids: ids.clone() }, &|| true)
+        .unwrap();
+    let shown = history(&profile);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(
+        (shown[0].title.as_str(), shown[0].removed),
+        ("Removed login", true)
+    );
+    assert!(shown[0].in_trash);
+    let version = shown[0].version.clone();
+    assert!(matches!(&version, Version::History(_)));
+    let stamp = profile.stamp();
+    let preview = profile
+        .host
+        .preview(stamp, version.clone(), &|| true)
+        .unwrap();
+    assert_eq!(preview.title, "Harbor");
+    assert!(profile.change(Change::Restore(version)).is_err());
+    profile.change(Change::RestoreItems(ids)).unwrap();
+    assert_eq!(history(&profile)[0].title, "Harbor");
+}
+
+#[test]
 fn security_lists_cards_and_duplicates_and_merges_only_the_chosen_logins() {
     use sesame_core::MergeDuplicateLoginsRequest;
     use sesame_native_ui::backend::{ActivityQuery, CardEnds};
@@ -513,6 +559,22 @@ fn security_lists_cards_and_duplicates_and_merges_only_the_chosen_logins() {
         Some(Failure::Conflict)
     );
     assert_eq!(profile.logins(), 4);
+    {
+        let mut guard = profile.host.core().state.session.lock().unwrap();
+        let session = guard.as_mut().unwrap();
+        let mut payload = session.open_payload().unwrap().clone();
+        let earlier = payload
+            .entries
+            .iter()
+            .find(|entry| entry.id == remove)
+            .unwrap()
+            .clone();
+        sesame_core::history::capture_history(
+            &mut payload,
+            sesame_core::TaggedItem::Login(earlier),
+        );
+        sesame_core::storage::commit_payload_change(session, payload).unwrap();
+    }
     let proof = profile.proof();
     let said = profile
         .change(merge(&keep, vec![remove.clone()], proof))
@@ -531,6 +593,14 @@ fn security_lists_cards_and_duplicates_and_merges_only_the_chosen_logins() {
         .collect();
     assert_eq!(left.len(), 3);
     assert!(left.contains(&keep) && left.contains(&other) && !left.contains(&remove));
+    let services = profile.host.services().unwrap().unwrap();
+    assert!(services.trash.is_empty());
+    let merged = services
+        .history
+        .iter()
+        .find(|row| row.item_id == remove)
+        .unwrap();
+    assert!(merged.removed && !merged.in_trash);
 
     let revision = profile.stamp().revision;
     let proof = profile.proof();
@@ -616,6 +686,238 @@ fn a_breach_check_needs_the_password_when_the_vault_asks_for_it() {
     let services = profile.host.services().unwrap().unwrap();
     assert!(!services.desktop.breach.running && !services.desktop.breach.finished);
     assert_eq!(profile.change(Change::StopBreachCheck).err(), None);
+}
+
+#[test]
+fn breach_findings_last_until_the_password_changes_or_the_vault_locks() {
+    use sesame_app::application::breach_scan as scan;
+    use sesame_native_ui::backend::UseKind;
+    let mut profile = Profile::new("breach-kept");
+    let core = profile.host.core().clone();
+    let edit = |change: &dyn Fn(&mut Vec<sesame_core::VaultEntry>)| {
+        let mut guard = core.state.session.lock().unwrap();
+        let session = guard.as_mut().unwrap();
+        let mut payload = session.open_payload().unwrap().clone();
+        change(&mut payload.entries);
+        sesame_core::storage::commit_payload_change(session, payload).unwrap();
+    };
+    edit(&|entries| {
+        for id in ["harbor", "quay", "pier"] {
+            let mut entry = sesame_core::VaultEntry::default();
+            entry.id = id.into();
+            entry.title = id.into();
+            entry.password = format!("fictional-{id}");
+            entries.push(entry);
+        }
+    });
+    let stamp = profile.stamp();
+    let run = scan::start_breach_scan_in_state(&core.state, &core.presence, &core.scan)
+        .unwrap()
+        .run
+        .unwrap();
+    use scan::BreachVerdict::{Breached, Unknown};
+    let checks =
+        [("harbor", Breached), ("quay", Breached), ("pier", Unknown)].map(|(id, verdict)| {
+            scan::LoginBreachCheck {
+                id: id.into(),
+                verdict,
+                count: 7,
+            }
+        });
+    core.finish_breach_check(
+        stamp,
+        run.generation,
+        scan::ScanOutcome {
+            cancelled: false,
+            checks: checks.into(),
+        },
+    );
+    let found = |profile: &Profile| {
+        let breach = profile.host.services().unwrap().unwrap().desktop.breach;
+        let ids: Vec<_> = breach.findings.iter().map(|(id, _)| id.clone()).collect();
+        (ids, breach.message, breach.finished)
+    };
+    let both = "2 passwords appear in known breaches. Replace these first. 1 password could not be checked because the service did not answer.";
+    let expected = (vec!["harbor".into(), "quay".into()], both.into(), true);
+    assert_eq!(found(&profile), expected);
+
+    let open_site = |profile: &mut Profile| {
+        let before = profile.stamp().epoch;
+        let used = Change::RecordUse("harbor".into(), UseKind::Website);
+        profile.change(used).unwrap();
+        assert_ne!(profile.stamp().epoch, before);
+    };
+    open_site(&mut profile);
+    assert_eq!(found(&profile), expected);
+
+    application::DesktopEffects::cancel_breach_scan(core.as_ref());
+    assert_eq!(found(&profile), expected);
+    scan::start_breach_scan_in_state(&core.state, &core.presence, &core.scan).unwrap();
+    core.scan.cancel();
+    let (ids, message, _) = found(&profile);
+    assert_eq!(ids, expected.0);
+    assert_eq!(
+        message,
+        format!("The check stopped before it finished. {both}")
+    );
+    open_site(&mut profile);
+    assert_eq!(found(&profile), expected);
+
+    let (epoch, snapshot) = (profile.stamp().epoch, core.current().unwrap().1);
+    let session = core.state.session.lock().unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| core.breach_summary(epoch, &snapshot));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(core.last_scan.try_lock().is_ok());
+        drop(session);
+    });
+
+    edit(&|entries| entries[0].password = "fictional-replacement".into());
+    open_site(&mut profile);
+    let (ids, message, _) = found(&profile);
+    assert_eq!(ids, ["quay"]);
+    assert_eq!(
+        message,
+        "1 password appears in known breaches. Replace it first. 1 password could not be checked because the service did not answer."
+    );
+    edit(&|entries| entries.retain(|entry| entry.id != "quay"));
+    open_site(&mut profile);
+    let (ids, message, _) = found(&profile);
+    assert!(ids.is_empty());
+    assert!(message.contains("Check again to confirm."), "{message}");
+
+    let stamp = profile.stamp();
+    let run = scan::start_breach_scan_in_state(&core.state, &core.presence, &core.scan)
+        .unwrap()
+        .run
+        .unwrap();
+    let unknown = scan::unknown_scan_outcome(&run.logins);
+    core.finish_breach_check(stamp, run.generation, unknown);
+    let offline = "2 passwords could not be checked because the service did not answer.";
+    assert_eq!(found(&profile), (vec![], offline.into(), true));
+    open_site(&mut profile);
+    assert_eq!(found(&profile), (vec![], offline.into(), true));
+
+    application::lifecycle::lock_and_notify(&core.state, core.as_ref()).unwrap();
+    assert!(core.last_scan.lock().unwrap().is_none());
+}
+
+#[test]
+fn a_restore_or_a_deletion_forgets_the_breach_findings() {
+    use sesame_app::application::breach_scan as scan;
+    #[cfg(target_os = "linux")]
+    if run_in_test_wallet() {
+        return;
+    }
+    let mut profile = Profile::new("breach-closed");
+    let core = profile.host.core().clone();
+    {
+        let mut guard = core.state.session.lock().unwrap();
+        let session = guard.as_mut().unwrap();
+        let mut payload = session.open_payload().unwrap().clone();
+        let mut entry = sesame_core::VaultEntry::default();
+        entry.id = "harbor".into();
+        entry.title = "Harbor".into();
+        entry.password = "fictional-harbor".into();
+        payload.entries.push(entry);
+        sesame_core::storage::commit_payload_change(session, payload).unwrap();
+    }
+    let check = |profile: &Profile| {
+        let stamp = profile.stamp();
+        let run = scan::start_breach_scan_in_state(&core.state, &core.presence, &core.scan)
+            .unwrap()
+            .run
+            .unwrap();
+        let checks = vec![scan::LoginBreachCheck {
+            id: "harbor".into(),
+            verdict: scan::BreachVerdict::Breached,
+            count: 7,
+        }];
+        core.finish_breach_check(
+            stamp,
+            run.generation,
+            scan::ScanOutcome {
+                cancelled: false,
+                checks,
+            },
+        );
+        assert!(core.last_scan.lock().unwrap().is_some());
+    };
+    let path = profile.file("away.sesame");
+    let proof = profile.proof();
+    profile
+        .choosing(&path, Change::Export(ExportFormat::Backup, proof))
+        .unwrap();
+    check(&profile);
+    profile.choosing(&path, Change::PickBackup).unwrap();
+    let listed = profile.host.services().unwrap().unwrap().backups.unwrap();
+    let file = listed.into_iter().next().unwrap();
+    let proof = profile.proof();
+    profile
+        .change(Change::VerifyBackup(file.clone(), proof))
+        .unwrap();
+    assert!(core.last_scan.lock().unwrap().is_some());
+    let restore = Change::RestoreBackup {
+        file,
+        proof: profile.proof(),
+        secret: profile.proof(),
+        allow_older: true,
+    };
+    let stamp = profile.stamp();
+    profile.host.change(stamp, restore, &|| true).unwrap();
+    assert!(core.last_scan.lock().unwrap().is_none());
+
+    let proof = profile.proof();
+    profile.host.unlock(proof, &|| true).unwrap();
+    check(&profile);
+    let stamp = profile.stamp();
+    let delete = Change::DeleteLocalVault(profile.proof());
+    profile.host.change(stamp, delete, &|| true).unwrap();
+    assert!(!profile.dir.0.join("vault.sesame").exists());
+    assert!(core.last_scan.lock().unwrap().is_none());
+}
+
+#[test]
+fn malformed_alias_settings_are_refused_with_the_reason() {
+    use sesame_native_ui::backend::Provider;
+    let mut profile = Profile::new("alias-token");
+    let refused = profile.change(Change::SaveAlias(
+        Provider::SimpleLogin,
+        "two words".into(),
+        String::new(),
+        false,
+    ));
+    let said = reason(refused.unwrap_err());
+    assert!(said.contains("does not look like an API token"), "{said}");
+}
+
+#[test]
+fn an_update_goes_on_through_a_save_and_stops_at_a_lock() {
+    use crate::updater_bridge::still_wanted;
+    use sesame_native_ui::backend::UseKind;
+    let mut profile = Profile::new("update-live");
+    let core = profile.host.core().clone();
+    {
+        let mut guard = core.state.session.lock().unwrap();
+        let session = guard.as_mut().unwrap();
+        let mut payload = session.open_payload().unwrap().clone();
+        let mut entry = sesame_core::VaultEntry::default();
+        entry.id = "harbor".into();
+        payload.entries.push(entry);
+        sesame_core::storage::commit_payload_change(session, payload).unwrap();
+    }
+    let token = Arc::new(());
+    let (unlock, epoch) = core.opened().unwrap();
+    let wanted = |token: &Arc<()>| still_wanted(&core, &Arc::downgrade(token), unlock);
+    let used = Change::RecordUse("harbor".into(), UseKind::Website);
+    profile.change(used).unwrap();
+    assert_ne!(core.opened().unwrap().1, epoch);
+    assert!(wanted(&token));
+    core.bridge.revoke();
+    assert!(wanted(&token));
+    assert!(!still_wanted(&core, &std::sync::Weak::new(), unlock));
+    application::lifecycle::lock_and_notify(&core.state, core.as_ref()).unwrap();
+    assert!(!wanted(&token));
 }
 
 #[test]

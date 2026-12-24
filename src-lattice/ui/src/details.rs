@@ -543,14 +543,16 @@ impl Desktop {
                         || !o.recovery_email.is_empty()
                         || !o.recovery_phone.is_empty();
                     (!reviewed && self.store.connected.data.is_some()).then(|| {
-                        plain_row("login-recovery", "Recovery", "shield", "Not reviewed").child(
-                            el("button")
-                                .id("no-recovery-options")
-                                .attr("type", "button")
-                                .class("text-button")
-                                .attr_if("disabled", "", self.store.mutation_blocked())
-                                .on_click(Msg::Item(ItemMsg::NoRecovery(i)))
-                                .text("No recovery options"),
+                        plain_row("login-recovery", "Recovery", "shield", "Not reviewed").children(
+                            (!self.fixes_recovery()).then(|| {
+                                el("button")
+                                    .id("no-recovery-options")
+                                    .attr("type", "button")
+                                    .class("text-button")
+                                    .attr_if("disabled", "", self.store.mutation_blocked())
+                                    .on_click(Msg::Item(ItemMsg::NoRecovery(i)))
+                                    .text("No recovery options")
+                            }),
                         )
                     })
                 }))
@@ -910,10 +912,9 @@ impl Desktop {
                 },
             ));
 
-        let mut cards = vec![
-            title_row.key(format!("title-{i}")),
-            credentials.key(format!("credentials-{i}")),
-        ];
+        let mut cards = vec![title_row.key(format!("title-{i}"))];
+        cards.extend(self.security_fix(i));
+        cards.push(credentials.key(format!("credentials-{i}")));
         if let ItemPayload::Stored {
             kind: backend::RecordKind::Document,
             attachments,

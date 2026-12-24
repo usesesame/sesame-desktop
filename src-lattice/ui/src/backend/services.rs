@@ -17,6 +17,8 @@ pub struct SavedVersion {
     pub item_id: String,
     pub kind: Option<RecordKind>,
     pub restored: bool,
+    pub removed: bool,
+    pub in_trash: bool,
     pub deleted_at: Option<u64>,
     pub version: Version,
     pub title: String,
@@ -404,6 +406,7 @@ pub struct DesktopServices {
     pub icons: SiteIcons,
     pub sync: Option<SyncDetails>,
     pub browser_ready: bool,
+    pub browser_problem: Option<BrowserProblem>,
     pub breach: BreachSummary,
     pub hello_enabled: Option<bool>,
     pub pin_enabled: Option<bool>,
@@ -412,6 +415,21 @@ pub struct DesktopServices {
     pub pairing_expires: Option<std::time::Instant>,
     pub cli_ready: bool,
     pub sync_unseen: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BrowserProblem {
+    HelperMissing,
+    ServedElsewhere,
+    Stopped,
+    Files,
+    Registration(Vec<BrowserFamily>),
+}
+
+impl BrowserProblem {
+    pub fn can_repair(&self) -> bool {
+        matches!(self, Self::Files | Self::Registration(_))
+    }
 }
 
 #[derive(Clone)]
@@ -553,6 +571,7 @@ pub enum Change {
     StopBreachCheck,
     CheckLogin(String, Option<Secret>),
     SetHello(bool, Secret),
+    RepairBrowser,
     RegisterBrowser(BrowserFamily, bool),
     StartPairing,
     CancelPairing(String),

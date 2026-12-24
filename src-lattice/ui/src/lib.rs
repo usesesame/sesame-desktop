@@ -27,6 +27,7 @@ mod icons;
 mod input;
 mod item_actions;
 mod item_activity;
+mod list_drag;
 mod pending_changes;
 pub use item_actions::{ItemMsg, Plain, Shortcut};
 mod account;
@@ -45,6 +46,7 @@ mod report;
 pub use quick::QuickAction;
 mod sample;
 mod security;
+mod security_fix;
 pub mod selection;
 mod settings;
 mod shell;
@@ -159,6 +161,7 @@ pub enum Msg {
     ToggleFavourite(usize),
     ShowFlagged,
     OpenLogin(usize),
+    OpenFinding(usize, &'static str),
     ToggleClear,
     ToggleDiagnostics,
     DataTab(bool),
@@ -216,6 +219,7 @@ pub struct Desktop {
     blocked: Option<String>,
     hide_into_tray: bool,
     list_width: u32,
+    list_drag: list_drag::ListDrag,
     idle: notices::Idle,
     told_editing: bool,
     system_dark: bool,
@@ -276,6 +280,7 @@ impl Desktop {
             blocked: None,
             hide_into_tray: false,
             list_width: remembered::LIST_WIDTH,
+            list_drag: Default::default(),
             idle: Default::default(),
             told_editing: false,
             system_dark: dark,

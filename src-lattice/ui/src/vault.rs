@@ -273,14 +273,16 @@ impl Desktop {
         el("div")
             .id("list-resizer")
             .class("panel-resizer")
+            .class_if("dragging", self.list_drag.active())
             .attr("role", "separator")
             .attr("tabindex", "0")
             .attr("aria-orientation", "vertical")
             .attr("aria-label", "Resize the item list")
-            .attr("title", "Use the arrow keys to resize the list")
+            .attr("title", "Drag or use the arrow keys to resize the list")
             .attr("aria-valuemin", &LIST_WIDTHS.start().to_string())
             .attr("aria-valuemax", &LIST_WIDTHS.end().to_string())
             .attr("aria-valuenow", &width.to_string())
+            .on_input(move |value| Msg::ListWidth(value.parse().unwrap_or(width)))
             .on_key(move |key| {
                 if !key.pressed {
                     return None;

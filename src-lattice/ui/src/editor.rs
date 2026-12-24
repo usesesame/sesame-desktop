@@ -117,6 +117,8 @@ pub enum Action {
 }
 
 const SAVE_FAILED: (&str, &str) = ("login-title", "Sesame couldn't save this login. Try again.");
+const ALIAS_FAILED: &str =
+    "Sesame couldn't confirm the new alias. Check your provider before trying again.";
 const MISSING_FOLDER: (&str, &str) = (
     "login-folder",
     "The folder was removed. Choose another or select \"Unfiled\".",
@@ -880,6 +882,10 @@ impl Desktop {
             };
             form.creating_alias = false;
             form.pending = None;
+            let said = match &result {
+                Err(Failure::Said(reason)) => Some(reason.clone()),
+                _ => None,
+            };
             if let Ok(ResultData::Alias(alias)) = result
                 && form
                     .fields
@@ -892,10 +898,8 @@ impl Desktop {
                 form.dirty = true;
                 form.error = None;
             } else {
-                form.error = Some((
-                    "login-email",
-                    "Sesame couldn't confirm the new alias. Check your provider before trying again.",
-                ));
+                form.said = said;
+                form.error = Some(("login-email", ALIAS_FAILED));
             }
             cx.focus("login-email");
             return;

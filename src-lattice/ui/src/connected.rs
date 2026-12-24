@@ -27,6 +27,7 @@ pub enum ServiceAction {
     KeepSyncOff,
     KeepOlderVault,
     UpdateChecks(bool),
+    RepairBrowser,
     RegisterBrowser(backend::BrowserFamily, bool),
     WebsiteIcons(Option<bool>),
     ConfigureHello(bool),
@@ -88,6 +89,7 @@ pub enum ServiceAction {
     NoteLock(usize, bool),
     ConfirmNoteLock,
     ShowFinding(&'static str),
+    ShowMore(&'static str),
     Compare(usize),
     Pick(usize),
     ComparePicked,
@@ -136,7 +138,7 @@ pub(super) struct State {
     pub activity: Option<Arc<backend::ActivityPage>>,
     pub merge: Option<super::security::Merge>,
     pub picking: Option<(usize, Vec<bool>)>,
-    pub finding: Option<&'static str>,
+    pub finding: Option<(&'static str, usize)>,
     pub ask_scan: bool,
     pub clear_activity: bool,
     pub retention: Option<u32>,
@@ -167,6 +169,7 @@ impl State {
     }
     fn keeps_open(&self) -> bool {
         self.report.is_some()
+            || self.provider.is_some()
             || (self.sync_form == Some(backend::SyncAction::Pair) && self.server_check.is_none())
     }
     pub fn pairing_ready(&self) -> bool {
@@ -477,6 +480,20 @@ impl Desktop {
                     },
                 )
             }
+            RepairBrowser
+                if browser
+                    && data.desktop.pairing.is_none()
+                    && data
+                        .desktop
+                        .browser_problem
+                        .as_ref()
+                        .is_some_and(backend::BrowserProblem::can_repair) =>
+            {
+                (
+                    Request::Change(stamp, Change::RepairBrowser),
+                    "Sesame repaired the browser connection.",
+                )
+            }
             RegisterBrowser(family, enabled)
                 if browser && data.desktop.browser_ready && data.desktop.pairing.is_none() =>
             {
@@ -636,7 +653,15 @@ impl Desktop {
                 (Request::Change(stamp, Change::StopBreachCheck), "")
             }
             ShowFinding(kind) if self.page == Some(Page::Security) => {
-                s.finding = (s.finding != Some(kind)).then_some(kind);
+                let open = s.finding.is_some_and(|(name, _)| name == kind);
+                s.finding = (!open).then_some((kind, security::LIST_STEP));
+                return;
+            }
+            ShowMore(kind) if self.page == Some(Page::Security) => {
+                if let Some((name, shown)) = s.finding.as_mut().filter(|(name, _)| *name == kind) {
+                    *shown += security::LIST_STEP;
+                    cx.focus(&format!("show-{}", name.to_lowercase().replace(' ', "-")));
+                }
                 return;
             }
             AllActivity if self.page == Some(Page::Activity) => {
@@ -786,6 +811,11 @@ impl Desktop {
                     self.workflows.release_armed = true;
                     cx.copy_secret(&code.value, Some(std::time::Duration::from_secs(seconds)));
                     self.copy.begin_totp(code.title.clone());
+                    self.copy.used = data
+                        .desktop
+                        .row_keys
+                        .get(code.id.as_str())
+                        .map(|&key| (key, backend::UseKind::Code));
                 }
                 return;
             }
@@ -854,7 +884,12 @@ impl Desktop {
                     "",
                 )
             }
-            Restore(i) if s.preview.is_some() && s.selection == Some(i) => {
+            Restore(i)
+                if s.preview.is_some()
+                    && s.selection == Some(i)
+                    && (self.page == Some(Page::Trash)
+                        || data.history.get(i).is_some_and(|row| !row.removed)) =>
+            {
                 let Some(v) = version(i) else { return };
                 (
                     Request::Change(stamp, Change::Restore(v)),

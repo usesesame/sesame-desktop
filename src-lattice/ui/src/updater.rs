@@ -98,6 +98,16 @@ pub fn is_newer_version(current: &str, offered: &str) -> Result<bool, UpdateErro
     Ok(next.tuple() > cur.tuple())
 }
 
+pub fn available_message(version: &str) -> String {
+    if cfg!(windows) {
+        format!("Sesame {version} is available.")
+    } else {
+        format!(
+            "Sesame {version} is available. Get it where you downloaded Sesame, or through your package manager."
+        )
+    }
+}
+
 pub fn updater_targets_for_os(
     os: &str,
     arch: &str,

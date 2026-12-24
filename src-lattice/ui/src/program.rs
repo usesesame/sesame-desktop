@@ -514,6 +514,7 @@ impl Desktop {
                 | Msg::CopyPassword(_)
                 | Msg::CopyUsername(_)
                 | Msg::OpenLogin(_)
+                | Msg::OpenFinding(..)
                 | Msg::Item(_)
         ) || (matches!(msg, Msg::Workflow(_)) && !is_timer_workflow))
             && !cx.from_input()
@@ -618,8 +619,10 @@ impl Desktop {
                     *crate::remembered::LIST_WIDTHS.start(),
                     *crate::remembered::LIST_WIDTHS.end(),
                 );
-                let width = self.list_width;
-                self.remember(|choice| choice.list_width = width);
+                if !self.list_drag.active() {
+                    let width = self.list_width;
+                    self.remember(|choice| choice.list_width = width);
+                }
             }
             Msg::OpenImport => {
                 self.handle(Msg::Navigate(Page::Settings), cx);
@@ -870,6 +873,12 @@ impl Desktop {
                     self.workflows.leave_page();
                     self.page = Some(Page::Vault);
                     cx.focus("back");
+                }
+            }
+            Msg::OpenFinding(key, name) => {
+                self.handle(Msg::OpenLogin(key), cx);
+                if self.list.selected == Some(key) {
+                    self.list.fix = Some(name);
                 }
             }
             Msg::ToggleClear => self.clear_open = !self.clear_open,

@@ -562,6 +562,19 @@ fn alias_request_uses_saved_provider_and_stops_on_revocation() {
         })
         .unwrap();
     assert_eq!(alias, "relay@example.test");
+    use sesame_app::network::email_alias::AliasFailure;
+    for refused in [
+        AliasFailure::TokenRefused,
+        AliasFailure::ServiceDown,
+        AliasFailure::LimitReached,
+        AliasFailure::RateLimited,
+    ] {
+        let said = core.alias_with(stamp, None, &|| true, |_| async move { Err(refused) });
+        assert!(
+            matches!(&said, Err(Failure::Said(text)) if **text == *refused.message()),
+            "{refused:?} gave {said:?}"
+        );
+    }
     let active = Cell::new(true);
     let result = core.alias_with(stamp, None, &|| active.get(), |_| async {
         active.set(false);

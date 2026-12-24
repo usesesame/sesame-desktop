@@ -68,11 +68,11 @@ const CHECKS: [(&str, &str, &str, &str, &str); 9] = [
 ];
 
 const FIRST_LISTED: usize = 5;
-const MOST_LISTED: usize = 200;
-const BREACHED: &str = "Logins with breached passwords";
+pub(super) const LIST_STEP: usize = 200;
+pub(super) const BREACHED: &str = "Logins with breached passwords";
 const EXPIRED_CARDS: &str = "Expired cards";
 const EXPIRING_CARDS: &str = "Cards expiring soon";
-const TWO_FACTOR: &str = "Sites that offer 2FA";
+pub(super) const TWO_FACTOR: &str = "Sites that offer 2FA";
 const FINDINGS: [&str; 13] = {
     let mut names = [BREACHED; 13];
     let mut index = 0;
@@ -85,6 +85,13 @@ const FINDINGS: [&str; 13] = {
     names[11] = TWO_FACTOR;
     names
 };
+
+pub(super) fn finding_kind(name: &str) -> Option<&'static str> {
+    CHECKS
+        .iter()
+        .find(|check| check.2 == name)
+        .map(|check| check.0)
+}
 
 pub(super) fn issue_label(options: Option<&backend::LoginOptions>) -> String {
     let Some(options) = options else {
@@ -101,13 +108,16 @@ pub(super) fn issue_label(options: Option<&backend::LoginOptions>) -> String {
 }
 
 impl Desktop {
-    fn checkup_login(&self, index: usize) -> El<Msg> {
+    fn checkup_login(&self, index: usize, finding: Option<&'static str>) -> El<Msg> {
         let login = &self.logins[index];
         el("li").key(index).child(
             el("button")
                 .attr("type", "button")
                 .class("checkup-login")
-                .on_click(Msg::OpenLogin(index))
+                .on_click(match finding {
+                    Some(name) => Msg::OpenFinding(index, name),
+                    None => Msg::OpenLogin(index),
+                })
                 .child(
                     el("span").class("entry-avatar checkup-login-avatar").child(
                         el("span")
@@ -150,46 +160,68 @@ impl Desktop {
     fn finding_rows(&self, title: &str, indices: &[usize]) -> El<Msg> {
         let connected = &self.store.connected;
         let name = FINDINGS.into_iter().find(|name| *name == title);
-        let open = name.is_some() && connected.finding == name;
+        let open = connected
+            .finding
+            .filter(|(open, _)| Some(*open) == name)
+            .map(|(_, shown)| shown);
+        let total = indices.len();
         let shown = match (connected.data.is_some(), open) {
-            (false, _) => indices.len(),
-            (true, true) => MOST_LISTED,
-            (true, false) => FIRST_LISTED,
+            (false, _) => total,
+            (true, Some(shown)) => shown.min(total),
+            (true, None) => FIRST_LISTED.min(total),
         };
-        let left = indices.len().saturating_sub(shown);
-        el("ul")
+        let list = el("ul")
             .class("checkup-logins")
             .attr("aria-label", title)
             .children(
                 indices
                     .iter()
                     .take(shown)
-                    .map(|&index| self.checkup_login(index)),
-            )
-            .children((open && left > 0).then(|| {
-                el("li")
-                    .class("checkup-logins-more")
-                    .text(format!("and {left} more"))
-            }))
-            .children(
-                name.filter(|_| connected.data.is_some() && indices.len() > FIRST_LISTED)
-                    .map(|name| {
-                        el("li").key("show-all").child(
-                            connected
-                                .button(
-                                    &format!("show-{}", name.to_lowercase().replace(' ', "-")),
-                                    &if open {
-                                        "Show fewer".to_owned()
-                                    } else {
-                                        format!("Show all {}", indices.len())
-                                    },
-                                    "text-button breach-check-more",
-                                    ServiceAction::ShowFinding(name),
-                                )
-                                .attr("aria-expanded", if open { "true" } else { "false" }),
-                        )
-                    }),
-            )
+                    .map(|&index| self.checkup_login(index, name)),
+            );
+        let Some(name) = name.filter(|_| connected.data.is_some() && total > FIRST_LISTED) else {
+            return list;
+        };
+        let id = name.to_lowercase().replace(' ', "-");
+        let step = |id: &str, label: &str, action| {
+            connected.button(id, label, "text-button breach-check-more", action)
+        };
+        let more = open.is_some() && shown < total;
+        let label = match open {
+            Some(_) => "Show fewer".to_owned(),
+            None if total > LIST_STEP => "Show more".to_owned(),
+            None => format!("Show all {total}"),
+        };
+        list.child(
+            el("li")
+                .key("show-all")
+                .children(more.then(|| {
+                    el("span")
+                        .key("count")
+                        .class("checkup-logins-more")
+                        .text(format!("Showing {shown} of {total}"))
+                }))
+                .children(more.then(|| {
+                    step(
+                        &format!("more-{id}"),
+                        "Show more",
+                        ServiceAction::ShowMore(name),
+                    )
+                    .key("more")
+                }))
+                .child(
+                    step(
+                        &format!("show-{id}"),
+                        &label,
+                        ServiceAction::ShowFinding(name),
+                    )
+                    .key("toggle")
+                    .attr(
+                        "aria-expanded",
+                        if open.is_some() { "true" } else { "false" },
+                    ),
+                ),
+        )
     }
 
     fn clear_findings(&self, clear: Vec<(&str, &str)>) -> El<Msg> {

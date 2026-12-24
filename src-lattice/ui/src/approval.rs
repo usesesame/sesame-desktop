@@ -104,9 +104,18 @@ pub struct Offer {
     pub reply: SyncSender<Reply>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateProgress {
+    pub version: String,
+    pub notes: String,
+    pub percent: u8,
+}
+
 #[derive(Clone, Debug)]
 pub enum Event {
-    UpdateResult(u64, std::sync::Weak<()>, String),
+    UpdateResult(std::sync::Weak<()>, String),
+    UpdateProgress(std::sync::Weak<()>, UpdateProgress),
+    UpdateConfirmed(String),
     QuickOpen(u64, u64, usize),
     QuickStatus(&'static str),
     Icons(u64, backend::SiteIcons),
@@ -495,24 +504,21 @@ impl Desktop {
         let input = cx.from_input();
         let same = |id| self.approval.current.as_ref().is_some_and(|o| o.id == id);
         match event {
-            Event::UpdateResult(epoch, token, message)
-                if !input
-                    && self
-                        .store
-                        .connected
-                        .data
-                        .as_ref()
-                        .is_some_and(|s| s.stamp.epoch == epoch) =>
+            Event::UpdateResult(token, message)
+                if !input && self.integrations.about.waits_for(&token) =>
             {
                 let about = &mut self.integrations.about;
-                if about
-                    .checking
-                    .as_ref()
-                    .is_some_and(|t| std::sync::Weak::ptr_eq(&Arc::downgrade(t), &token))
-                {
-                    about.checking = None;
-                    about.update_message = Some(message);
-                }
+                about.checking = None;
+                about.progress = None;
+                about.update_message = Some(message);
+            }
+            Event::UpdateProgress(token, progress)
+                if !input && self.integrations.about.waits_for(&token) =>
+            {
+                self.integrations.about.progress = Some(progress);
+            }
+            Event::UpdateConfirmed(date) if !input => {
+                self.integrations.about.confirmed = Some(date);
             }
             Event::QuickOpen(epoch, revision, key)
                 if !input

@@ -5,6 +5,7 @@ pub(super) struct VaultList {
     pub(super) selected: Option<usize>,
     pub(super) recent: Vec<usize>,
     pub(super) detail: bool,
+    pub(super) fix: Option<&'static str>,
     pub(super) sort: usize,
     pub(super) kind_filter: Option<backend::RecordKind>,
     pub(super) menu: Option<VaultMenu>,
@@ -20,6 +21,7 @@ impl VaultList {
     pub(super) fn open(&mut self, key: usize) {
         self.selected = Some(key);
         self.detail = true;
+        self.fix = None;
         self.recent.retain(|&other| other != key);
         self.recent.insert(0, key);
         self.recent.truncate(6);
@@ -38,6 +40,7 @@ impl Default for VaultList {
             query: String::new(),
             selected: None,
             recent: Vec::new(),
+            fix: None,
             detail: false,
             sort: 0,
             kind_filter: None,

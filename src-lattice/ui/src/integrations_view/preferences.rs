@@ -1216,6 +1216,7 @@ impl Desktop {
                 .child(group("Saving", sites));
         }
         let pairing = connected.pairing.is_some();
+        let stopped = connection::advice(connected.browser_problem.as_ref());
         let (detail, link) = if pairing {
             (
                 "Start pairing in the extension and confirm the matching request here.",
@@ -1232,22 +1233,27 @@ impl Desktop {
                 s.button(
                     "pair-start",
                     "Pair browser",
-                    "primary-button settings-manage",
+                    if connected.can_repair() {
+                        "secondary-button settings-manage"
+                    } else {
+                        "primary-button settings-manage"
+                    },
                     PairBrowser,
                 ),
             )
         } else {
             (
-                "The browser helper is not running. Quit Sesame and open it again.",
+                stopped.as_str(),
                 s.button(
                     "browser-check",
-                    "Refresh",
+                    "Check again",
                     "secondary-button settings-manage",
                     Refresh,
                 ),
             )
         };
         let extension = list()
+            .children(self.browser_repair(connected))
             .child(
                 el("article")
                     .child(setting("Browser extension", detail))

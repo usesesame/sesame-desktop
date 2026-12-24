@@ -91,7 +91,42 @@ pub async fn latest(profile: &Path, installed: &str) -> VaultResult<Option<Strin
     }
 }
 
+pub fn confirmed(profile: &Path) -> Option<u64> {
+    freshness::read_knowledge(profile).map(|known| known.issued_at)
+}
+
+const MOST_NOTES: usize = 280;
+
+fn short_notes(manifest: &Value) -> String {
+    let notes = manifest.get("notes").and_then(Value::as_str).unwrap_or("");
+    let plain: String = notes
+        .chars()
+        .map(|c| match c {
+            '\u{61c}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{feff}' => ' ',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    let mut short = String::new();
+    for word in plain.split_whitespace() {
+        if short.chars().count() + word.chars().count() >= MOST_NOTES {
+            short.push('…');
+            break;
+        }
+        if !short.is_empty() {
+            short.push(' ');
+        }
+        short.push_str(word);
+    }
+    short
+}
+
 pub struct NativeOffer {
+    pub notes: String,
     pub artifact: ReceiptArtifact,
     pub signature: String,
     url: String,
@@ -135,6 +170,7 @@ fn verified_offer(
         return Err(INVALID.into());
     }
     Ok(NativeOffer {
+        notes: short_notes(manifest),
         artifact,
         signature: signature.into(),
         url,
@@ -146,7 +182,11 @@ impl NativeOffer {
     pub fn url(&self) -> &str {
         &self.url
     }
-    pub async fn download(&self, live: &dyn Fn() -> bool) -> VaultResult<Vec<u8>> {
+    pub async fn download(
+        &self,
+        live: &dyn Fn() -> bool,
+        received: &dyn Fn(u64),
+    ) -> VaultResult<Vec<u8>> {
         let expected = usize::try_from(self.artifact.bytes).map_err(|_| INVALID)?;
         if !live() || self.artifact.bytes > LIMIT || expected == 0 {
             return Err(INVALID.into());
@@ -165,6 +205,7 @@ impl NativeOffer {
                 return Err(INVALID.into());
             }
             result.extend_from_slice(&chunk);
+            received(result.len() as u64);
         }
         if result.len() != expected || !live() {
             return Err(INVALID.into());
@@ -221,6 +262,16 @@ fn native_offers_require_the_named_installer_and_a_matching_signed_receipt() {
     assert_eq!(offer.artifact.bytes, 42);
     assert_eq!(offer.url(), native["url"]);
     assert!(verified_offer("1.2.4", &name, &native, &trust).is_err());
+    assert_eq!(offer.notes, "");
+    native["notes"] = "Faster\r\n\u{202e}search.\u{7} <b>Bold</b>".into();
+    let noted = verified_offer("1.2.3", &name, &native, &trust).unwrap();
+    assert_eq!(noted.notes, "Faster search. <b>Bold</b>");
+    native["notes"] = "word ".repeat(400).into();
+    let long = verified_offer("1.2.3", &name, &native, &trust).unwrap();
+    assert!(long.notes.chars().count() <= MOST_NOTES && long.notes.ends_with("word…"));
+    native["notes"] = json!({"html": "no"});
+    let odd = verified_offer("1.2.3", &name, &native, &trust).unwrap();
+    assert_eq!(odd.notes, "");
     let shared = "Sesame_1.2.3_x64-setup.exe";
     let other = signed(shared);
     assert!(verified_offer("1.2.3", shared, &other, &trust).is_ok());
@@ -231,4 +282,22 @@ fn native_offers_require_the_named_installer_and_a_matching_signed_receipt() {
     native["platforms"][&target]["url"] = native["url"].clone();
     native["candidateReceipt"] = other["candidateReceipt"].clone();
     assert!(verified_offer("1.2.3", &name, &native, &trust).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn the_last_confirmation_is_read_from_the_stored_statement() {
+    let profile = std::env::temp_dir().join(format!(
+        "sesame-native-confirmed-{}",
+        crate::vault::random_id()
+    ));
+    std::fs::create_dir(&profile).unwrap();
+    assert_eq!(confirmed(&profile), None);
+    let known = freshness::Knowledge {
+        issued_at: 1_798_000_000,
+        latest_version: Some("9.9.9".into()),
+    };
+    freshness::record_knowledge(&profile, &known).unwrap();
+    assert_eq!(confirmed(&profile), Some(1_798_000_000));
+    std::fs::remove_dir_all(profile).unwrap();
 }

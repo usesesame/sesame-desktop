@@ -41,6 +41,7 @@ pub enum ItemMsg {
     Delete,
     Undo,
     NoRecovery(usize),
+    Fix(usize, security_fix::Step),
     ShowActivity(usize),
     Check(usize, login_check::Step),
     DropUndo(u64),
@@ -569,6 +570,7 @@ impl Desktop {
                     self.store.notice = Some("The vault is busy. Try again.");
                 }
             }
+            ItemMsg::Fix(key, step) => self.follow_fix(key, step, cx),
             ItemMsg::NoRecovery(key) => {
                 if self.shown_item(key).is_none() {
                     return;

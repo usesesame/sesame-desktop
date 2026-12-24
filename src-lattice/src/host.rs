@@ -52,6 +52,7 @@ pub struct HostCore {
     pub terminal: TerminalAllowances,
     pub(crate) icons: crate::website_icons::Icons,
     pub scan: BreachScanState,
+    pub(crate) last_scan: Mutex<Option<Arc<crate::breach::LastScan>>>,
     pub approvals: BrowserFillState,
     reset: Mutex<Option<Window>>,
     opener: Mutex<Option<Window>>,
@@ -109,6 +110,7 @@ impl HostCore {
             terminal: TerminalAllowances::default(),
             icons: Default::default(),
             scan: BreachScanState::default(),
+            last_scan: Mutex::new(None),
             approvals: BrowserFillState::sharing(slot),
             reset: Mutex::new(None),
             opener: Mutex::new(None),
@@ -241,9 +243,11 @@ impl DesktopEffects for HostCore {
 
     fn cancel_breach_scan(&self) {
         self.scan.cancel();
+        self.forget_scan_of_a_closed_vault();
     }
 
     fn emit_vault_locked(&self) -> Result<(), ()> {
+        self.forget_last_scan();
         self.cli.cancel_pending();
         let window = ASKED_BY
             .with_borrow(Clone::clone)

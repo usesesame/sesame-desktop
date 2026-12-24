@@ -9,7 +9,7 @@ impl Editor {
         let error = self.error.filter(|e| e.0 == id).map(|(_, message)| {
             self.said
                 .as_deref()
-                .filter(|_| message == SAVE_FAILED.1)
+                .filter(|_| [SAVE_FAILED.1, ALIAS_FAILED].contains(&message))
                 .unwrap_or(message)
         });
         el("label")

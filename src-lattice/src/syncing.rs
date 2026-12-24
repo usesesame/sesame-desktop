@@ -158,6 +158,7 @@ impl HostCore {
             good_logins: 0,
             row_keys: Default::default(),
             browser_ready: self.bridge.browser_ready(),
+            browser_problem: self.browser_problem(),
             icons: self.icon_snapshot(stamp.epoch),
             breach: Default::default(),
             hello_enabled: self.hello_enabled(),
