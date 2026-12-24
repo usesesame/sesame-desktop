@@ -677,14 +677,15 @@ fn set_hello_with(
 ) -> VaultResult<()> {
     let new_key = wrap.key_name.clone();
     let previous = session.hello_wrap.replace(wrap);
+    let reused = previous.as_ref().is_some_and(|old| old.key_name == new_key);
     if let Err(error) = persist_session_without_previous(session) {
         session.hello_wrap = previous;
-        if saved_vault_leaves_out_hello_key(&session.path, &new_key) {
+        if !reused && saved_vault_leaves_out_hello_key(&session.path, &new_key) {
             delete_key(&new_key);
         }
         return Err(error);
     }
-    if let Some(old) = previous {
+    if let Some(old) = previous.filter(|_| !reused) {
         delete_key(&old.key_name);
     }
     Ok(())
@@ -1397,7 +1398,27 @@ mod tests {
         assert!(set_hello_with(&mut session, second.clone(), delete).is_err());
         assert!(deleted.borrow().is_empty());
 
+        other.file.format_version = VAULT_FORMAT_VERSION + 1;
+        other.file.hello_wrap = None;
+        let newer = serde_json::to_vec(&other.file).expect("newer vault");
+        fs::write(&path, newer).expect("a vault from a newer Sesame");
+        assert!(set_hello_with(&mut session, second.clone(), delete).is_err());
+        assert!(deleted.borrow().is_empty());
+
+        write_vault_file(
+            &path,
+            &create_vault("fictional other password", "Other vault")
+                .expect("other vault")
+                .0
+                .file,
+        )
+        .expect("another program's vault");
+        assert!(set_hello_with(&mut session, first.clone(), delete).is_err());
+        assert!(deleted.borrow().is_empty());
+
         fs::write(&path, &ours).expect("our vault again");
+        set_hello_with(&mut session, first.clone(), delete).expect("the same key");
+        assert!(deleted.borrow().is_empty());
         set_hello_with(&mut session, second, delete).expect("second key");
         assert_eq!(*deleted.borrow(), [first.key_name]);
         let _ = fs::remove_dir_all(directory);
