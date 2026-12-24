@@ -362,6 +362,9 @@ pub fn run() {
         .manage(clipboard::ClipboardGuard::default())
         .manage(diagnostics::DiagnosticReportState::default())
         .setup(|app| {
+            if !adapters::platform::profile_access::claim(app) {
+                return Ok(());
+            }
             if let Some(public_key) =
                 adapters::network::public_updates::updater_public_key_if_configured()
             {

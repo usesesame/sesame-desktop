@@ -4,10 +4,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::{decrypt_bytes, derive_key, encrypt_bytes, serialize_payload};
 use crate::key_proof::{KeySettings, NewKeyWraps, NewPinWrap, NewRecoveryKit, SecretProof};
+use crate::loader::VaultLoader;
 use crate::platform::{
     copy_private_file, create_private_dir, open_private_file, protect_for_device, replace_file,
     unprotect_for_device,
@@ -69,17 +71,61 @@ pub fn clear_pin_throttle_state_at(path: &Path) -> VaultResult<()> {
 }
 
 pub fn write_vault_file(path: &Path, file: &VaultFile) -> VaultResult<()> {
-    write_vault_file_inner(path, file, true)
+    write_vault_file_inner(path, file, true).map(|_| ())
 }
 
 /// No `.prev` copy: one would sit decryptable under the old password.
 pub fn write_vault_file_without_previous(path: &Path, file: &VaultFile) -> VaultResult<()> {
-    write_vault_file_inner(path, file, false)
+    write_vault_file_inner(path, file, false).map(|_| ())
 }
 
-fn write_vault_file_inner(path: &Path, file: &VaultFile, retain_previous: bool) -> VaultResult<()> {
-    let bytes = serde_json::to_vec(file)
-        .map_err(|_| "Sesame could not save the local vault.".to_string())?;
+pub const VAULT_CHANGED_ON_DISK: &str =
+    "Another program changed this vault, so Sesame did not save. Lock Sesame, unlock it again and repeat your change.";
+
+pub(crate) type FileDigest = [u8; 32];
+
+fn vault_file_bytes(file: &VaultFile) -> VaultResult<Vec<u8>> {
+    serde_json::to_vec(file).map_err(|_| "Sesame could not save the local vault.".to_string())
+}
+
+pub(crate) fn vault_file_digest(file: &VaultFile) -> VaultResult<FileDigest> {
+    Ok(Sha256::digest(vault_file_bytes(file)?).into())
+}
+
+fn require_unchanged_on_disk(session: &UnlockedVault) -> VaultResult<()> {
+    let bytes = match crate::util::read_file_with_limit(&session.path, MAX_VAULT_FILE_BYTES) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+            return match fs::metadata(&session.path) {
+                Ok(metadata) if metadata.len() == 0 => Ok(()),
+                _ => Err(VAULT_CHANGED_ON_DISK.into()),
+            }
+        }
+        Err(_) => return Err("Sesame could not read the local vault before saving.".into()),
+    };
+    if session.known_files.contains(&Sha256::digest(&bytes).into()) {
+        return Ok(());
+    }
+    match VaultLoader::parse(&bytes) {
+        Ok(file) if session.known_files.contains(&vault_file_digest(&file)?) => Ok(()),
+        Ok(_) => Err(VAULT_CHANGED_ON_DISK.into()),
+        Err(_) if names_a_vault_format(&bytes) => Err(VAULT_CHANGED_ON_DISK.into()),
+        Err(_) => Ok(()),
+    }
+}
+
+fn names_a_vault_format(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(bytes)
+        .is_ok_and(|value| value.get("formatVersion").is_some())
+}
+
+fn write_vault_file_inner(
+    path: &Path,
+    file: &VaultFile,
+    retain_previous: bool,
+) -> VaultResult<FileDigest> {
+    let bytes = vault_file_bytes(file)?;
     if bytes.len() as u64 > MAX_VAULT_FILE_BYTES {
         return Err(VAULT_SIZE_LIMIT_MESSAGE.into());
     }
@@ -119,7 +165,7 @@ fn write_vault_file_inner(path: &Path, file: &VaultFile, retain_previous: bool) 
     if outcome.is_err() {
         let _ = fs::remove_file(&tmp_path);
     }
-    outcome
+    outcome.map(|()| Sha256::digest(&bytes).into())
 }
 
 pub fn persist_session(session: &mut UnlockedVault) -> VaultResult<()> {
@@ -154,6 +200,7 @@ fn persist_payload(
         return Err(UPGRADE_NOT_SAVED.into());
     }
     let result = (|| {
+        require_unchanged_on_disk(session)?;
         next_payload.revision += 1;
         let next_records = VaultRecordStore::from_payload(&next_payload)?;
         let payload_aad = payload_aad_for_file(VAULT_FORMAT_VERSION, session.setup_complete)?;
@@ -172,14 +219,11 @@ fn persist_payload(
             setup_complete: session.setup_complete,
             payload: encrypted_payload,
         };
-        if keep_previous {
-            if session.format_upgrade_pending {
-                crate::backup::preserve_vault_before_upgrade(&session.path)?;
-            }
-            write_vault_file(&session.path, &file)?;
-        } else {
-            write_vault_file_without_previous(&session.path, &file)?;
+        if keep_previous && session.format_upgrade_pending {
+            crate::backup::preserve_vault_before_upgrade(&session.path)?;
         }
+        let saved = write_vault_file_inner(&session.path, &file, keep_previous)?;
+        session.known_files = [saved; 2];
         session.format_upgrade_pending = false;
         session.records = next_records;
         Ok(())
@@ -623,15 +667,35 @@ pub fn remove_pin_for_session(session: &mut UnlockedVault) -> VaultResult<()> {
 
 /// The old KSP key is deleted only after the file no longer references it.
 pub fn set_hello_for_session(session: &mut UnlockedVault, wrap: HelloWrap) -> VaultResult<()> {
+    set_hello_with(session, wrap, crate::windows_hello::delete_key)
+}
+
+fn set_hello_with(
+    session: &mut UnlockedVault,
+    wrap: HelloWrap,
+    delete_key: impl Fn(&str),
+) -> VaultResult<()> {
+    let new_key = wrap.key_name.clone();
     let previous = session.hello_wrap.replace(wrap);
+    let reused = previous.as_ref().is_some_and(|old| old.key_name == new_key);
     if let Err(error) = persist_session_without_previous(session) {
         session.hello_wrap = previous;
+        if !reused && saved_vault_leaves_out_hello_key(&session.path, &new_key) {
+            delete_key(&new_key);
+        }
         return Err(error);
     }
-    if let Some(old) = previous {
-        crate::windows_hello::delete_key(&old.key_name);
+    if let Some(old) = previous.filter(|_| !reused) {
+        delete_key(&old.key_name);
     }
     Ok(())
+}
+
+fn saved_vault_leaves_out_hello_key(path: &Path, key_name: &str) -> bool {
+    match VaultLoader::read(path) {
+        Ok(file) => file.hello_wrap.is_none_or(|wrap| wrap.key_name != key_name),
+        Err(_) => false,
+    }
 }
 
 /// KSP key deleted only after the vault remains usable by password or kit.
@@ -1279,6 +1343,88 @@ mod tests {
     }
 
     #[test]
+    fn a_new_pin_refused_over_a_changed_file_leaves_the_old_choice() {
+        let directory = test_path("refused-pin");
+        fs::create_dir_all(&directory).expect("test directory");
+        let path = directory.join("vault.sesame");
+        let mut session = unlocked_at(path.clone(), "fictional master password");
+        persist_session(&mut session).expect("first save");
+        let (other, _) =
+            create_vault("fictional other password", "Other vault").expect("other vault");
+        write_vault_file(&path, &other.file).expect("another program's vault");
+        let saved = fs::read(&path).expect("vault bytes");
+
+        let refused = set_pin_with(&mut session, &NewPinWrap::for_tests([7; 32]));
+
+        assert_eq!(refused.err().as_deref(), Some(VAULT_CHANGED_ON_DISK));
+        assert!(session.pin_wrap.is_none());
+        assert_eq!(fs::read(&path).expect("vault bytes"), saved);
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn a_hello_key_is_deleted_only_when_no_saved_vault_uses_it() {
+        let directory = test_path("refused-hello");
+        fs::create_dir_all(&directory).expect("test directory");
+        let path = directory.join("vault.sesame");
+        let mut session = unlocked_at(path.clone(), "fictional master password");
+        persist_session(&mut session).expect("first save");
+        let wrap = |name: &str| HelloWrap {
+            key_name: format!("{}{name}", crate::HELLO_KEY_NAME_PREFIX),
+            ciphertext: "ZmljdGlvbmFsIGhlbGxvIGNpcGhlcnRleHQ".into(),
+        };
+        let (first, second) = (wrap("fictional-key_01"), wrap("fictional-key_02"));
+        let deleted = std::cell::RefCell::new(Vec::new());
+        let delete = |name: &str| deleted.borrow_mut().push(name.to_string());
+
+        set_hello_with(&mut session, first.clone(), delete).expect("first key");
+        assert!(deleted.borrow().is_empty());
+
+        let ours = fs::read(&path).expect("vault bytes");
+        let (mut other, _) =
+            create_vault("fictional other password", "Other vault").expect("other vault");
+        write_vault_file(&path, &other.file).expect("another program's vault");
+        let refused = set_hello_with(&mut session, second.clone(), delete);
+        assert_eq!(refused.err().as_deref(), Some(VAULT_CHANGED_ON_DISK));
+        assert_eq!(*deleted.borrow(), [second.key_name.clone()]);
+        assert_eq!(
+            session.hello_wrap.as_ref().map(|wrap| &wrap.key_name),
+            Some(&first.key_name)
+        );
+
+        deleted.borrow_mut().clear();
+        other.file.hello_wrap = Some(second.clone());
+        write_vault_file(&path, &other.file).expect("a vault that uses the key");
+        assert!(set_hello_with(&mut session, second.clone(), delete).is_err());
+        assert!(deleted.borrow().is_empty());
+
+        other.file.format_version = VAULT_FORMAT_VERSION + 1;
+        other.file.hello_wrap = None;
+        let newer = serde_json::to_vec(&other.file).expect("newer vault");
+        fs::write(&path, newer).expect("a vault from a newer Sesame");
+        assert!(set_hello_with(&mut session, second.clone(), delete).is_err());
+        assert!(deleted.borrow().is_empty());
+
+        write_vault_file(
+            &path,
+            &create_vault("fictional other password", "Other vault")
+                .expect("other vault")
+                .0
+                .file,
+        )
+        .expect("another program's vault");
+        assert!(set_hello_with(&mut session, first.clone(), delete).is_err());
+        assert!(deleted.borrow().is_empty());
+
+        fs::write(&path, &ours).expect("our vault again");
+        set_hello_with(&mut session, first.clone(), delete).expect("the same key");
+        assert!(deleted.borrow().is_empty());
+        set_hello_with(&mut session, second, delete).expect("second key");
+        assert_eq!(*deleted.borrow(), [first.key_name]);
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
     fn recovery_setup_restarts_only_while_the_vault_is_unfinished_and_empty() {
         let directory = test_path("resume-setup");
         fs::create_dir_all(&directory).expect("test directory");
@@ -1295,7 +1441,7 @@ mod tests {
             Some("This vault has already finished recovery setup.")
         );
 
-        let mut holding = UnlockedVault::from_opened(path.clone(), &opened).expect("session");
+        let mut holding = UnlockedVault::from_opened(path, &opened).expect("session");
         let mut payload = holding.open_payload().expect("payload").clone();
         let mut entry = VaultEntry::default();
         entry.id = "fictional-login".to_string();
@@ -1308,7 +1454,8 @@ mod tests {
             Some("This unfinished vault contains data and cannot restart setup safely.")
         );
 
-        let mut empty = UnlockedVault::from_opened(path, &opened).expect("session");
+        let mut empty =
+            UnlockedVault::from_opened(directory.join("empty.sesame"), &opened).expect("session");
         assert!(resume_recovery_setup_for_session(&mut empty).is_ok());
         fs::remove_dir_all(directory).expect("removed test directory");
     }
