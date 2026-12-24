@@ -137,6 +137,7 @@ test('Windows executables use a safe DLL search order and install per-machine', 
   assert.match(policy, /std::io::Error::last_os_error\(\)/)
   assert.match(desktop, /pub fn run\(\) \{[\s\S]*?dll_search::harden_process\(\)[\s\S]*?prepare_release_webview_environment\(\)/)
   assert.match(desktop, /pub fn run_browser_host\(\) \{[\s\S]*?dll_search::harden_process\(\)[\s\S]*?browser_host::run\(\)/)
+  assert.match(read('src-lattice', 'src', 'main.rs'), /^#\[global_allocator\]\s+static ALLOCATOR: WipingAllocator = /m)
   assert.match(read('src-lattice', 'src', 'main.rs'), /fn main\(\)[^{]*\{\s+if sesame_lattice::dll_search::harden_process\(\)[\s\S]*?remove_certificate_overrides\(\);[\s\S]*?crash_protection::harden_process\(\)[\s\S]*?launcher::run\(\)/)
   assert.equal(config.bundle.windows.nsis.installMode, 'perMachine')
   assert.match(template, /!if "\$\{INSTALLMODE\}" == "perMachine"\s*\n {2}RequestExecutionLevel admin/)

@@ -385,12 +385,11 @@ good-faith report that turns out to be out of scope is not held against you.
   drivers and Vulkan layers installed on the computer run inside that process.
   A harmful driver or layer could read the open vault. The current app keeps
   drawing in the separate web process described above.
-- When a secret is hidden or the vault locks, the native app overwrites the text
-  it kept for drawing. It does not overwrite every other copy. Text in the
-  window's own structure is freed without being wiped, and so is drawn text that
-  makes room for newer text. On a computer without a usable graphics card so are
-  the drawn pixels. Those bytes stay in the process's memory until something
-  else uses the space.
+- The native app wipes the memory its own code uses before it gives it back,
+  and it drops the text it drew when a secret is hidden, a form or page closes,
+  or the vault locks. It cannot wipe memory that belongs to graphics drivers and
+  other system libraries. On a Wayland desktop without a usable graphics card,
+  the pixels it shares with the desktop to show the window are not wiped either.
 - On Linux, Sesame asks the kernel to keep the vault key out of swap and crash
   dumps. When the kernel refuses, for example under a low memory lock limit,
   the key stays in ordinary memory that Sesame wipes on lock, and the

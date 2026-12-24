@@ -1,4 +1,5 @@
 use super::*;
+use crate::shown_secrets::Shown;
 use std::{cell::RefCell, collections::BTreeSet};
 
 #[derive(Clone, Default)]
@@ -177,4 +178,89 @@ fn generated_passwords_are_forgotten_when_tools_closes() {
     assert!(!value.is_empty() && drawn.holds(&value));
     click(&mut rt, "nav-vault");
     assert!(!drawn.holds(&value));
+}
+
+#[test]
+fn a_custom_login_field_switched_to_hidden_is_forgotten() {
+    let (mut rt, drawn) = watched(Desktop::scene(false, true, "detail"));
+    click(&mut rt, "edit-login");
+    click(&mut rt, "login-add-field");
+    type_secret(&mut rt, "extra-value-0", "fictional-answer");
+    assert!(drawn.holds("fictional-answer"));
+    click(&mut rt, "extra-hidden-0");
+    assert!(!drawn.holds("fictional-answer"));
+}
+
+#[test]
+fn a_custom_item_field_switched_to_hidden_is_forgotten() {
+    let mut model = stored();
+    let mut form = TypedCreateForm::new(RecordKind::CustomRecord);
+    form.stamp = Some(crate::backend::Stamp {
+        revision: 1,
+        epoch: 1,
+    });
+    form.fields.custom = vec![crate::backend::ExtraField {
+        hidden: false,
+        ..Default::default()
+    }];
+    model.workflows.typed_create = Some(form);
+    let (mut rt, drawn) = watched(model);
+    type_secret(&mut rt, "item-value-0", "fictional-answer");
+    assert!(drawn.holds("fictional-answer"));
+    click(&mut rt, "item-secret-0");
+    assert!(!drawn.holds("fictional-answer"));
+}
+
+#[test]
+fn an_ssh_key_in_a_discarded_form_is_forgotten() {
+    let mut model = stored();
+    let mut form = TypedCreateForm::new(RecordKind::SshKey);
+    form.stamp = Some(crate::backend::Stamp {
+        revision: 1,
+        epoch: 1,
+    });
+    model.workflows.typed_create = Some(form);
+    let (mut rt, drawn) = watched(model);
+    type_secret(&mut rt, "item-private_key", "fictional-key-text");
+    assert!(drawn.holds("fictional-key-text"));
+    click(&mut rt, "typed-cancel");
+    click(&mut rt, "typed-discard");
+    assert!(rt.program.workflows.typed_create.is_none());
+    assert!(!drawn.holds("fictional-key-text"));
+}
+
+#[test]
+fn every_place_that_shows_a_kit_or_code_is_watched() {
+    type Show = fn(&mut Desktop);
+    let places: [(Show, Shown); 6] = [
+        (
+            |model| model.page = Some(Page::Authenticator),
+            Shown::Page(Page::Authenticator),
+        ),
+        (|model| model.list.open(1), Shown::Item(1)),
+        (
+            |model| model.workflows.setup.stage = SetupStage::RecoveryKit,
+            Shown::SetupKit,
+        ),
+        (
+            |model| {
+                model.integrations.sync.key_rotation =
+                    crate::integrations::KeyRotationStage::Prepared {
+                        new_kit: Secret::new(),
+                    }
+            },
+            Shown::RotationKit,
+        ),
+        (
+            |model| model.integrations.sync.pairing_code = Some(Secret::new()),
+            Shown::PairingCode,
+        ),
+        (|model| model.begin_edit(None), Shown::LoginForm(1)),
+    ];
+    for (show, shown) in places {
+        let mut model = Desktop::scene(false, true, "grid");
+        assert!(!model.shown_secrets().contains(&shown), "{shown:?}");
+        show(&mut model);
+        assert!(model.shown_secrets().contains(&shown), "{shown:?}");
+    }
 }

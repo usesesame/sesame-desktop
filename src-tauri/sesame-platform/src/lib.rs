@@ -22,3 +22,4 @@ pub mod terminal_client;
 #[cfg(any(target_os = "linux", windows))]
 pub mod terminal_origin;
 mod terminal_text_tables;
+pub mod wiping_allocator;

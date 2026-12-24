@@ -3,14 +3,18 @@ use crate::{
     workflows::SetupStage,
 };
 
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq)]
 pub(super) enum Shown {
-    Detail(usize, SecretField),
-    Code(usize),
-    Login(u64),
-    Saved(u64),
-    Item(Hidden),
-    Generated,
+    Page(Page),
+    Item(usize),
+    ItemSecret(usize, SecretField),
+    LoginForm(u64),
+    LoginPassword(u64),
+    LoginSaved(u64),
+    LoginField(usize),
+    ItemForm,
+    ItemFormSecret(Hidden),
+    ItemFormField(usize),
     SetupKit,
     NewKit,
     RotationKit,
@@ -21,27 +25,29 @@ pub(super) enum Shown {
 impl Desktop {
     pub(super) fn shown_secrets(&self) -> Vec<Shown> {
         let mut shown = Vec::new();
+        shown.extend(self.page.map(Shown::Page));
+        shown.extend(
+            self.list
+                .selected
+                .filter(|_| self.list.detail)
+                .map(Shown::Item),
+        );
         let revealed = &self.workflows.revealed;
         shown.extend(
             revealed
                 .field
-                .map(|field| Shown::Detail(revealed.key, field)),
-        );
-        shown.extend(
-            self.list
-                .selected
-                .filter(|&key| self.list.detail && self.code_for(key).is_some())
-                .map(Shown::Code),
+                .map(|field| Shown::ItemSecret(revealed.key, field)),
         );
         self.editor.shown_secrets(&mut shown);
         if let Some(form) = &self.workflows.typed_create {
-            shown.extend(form.shown.iter().copied().map(Shown::Item));
-        }
-        let tools = &self.workflows.tools;
-        if self.page == Some(Page::Tools)
-            && (!tools.generated.is_empty() || !tools.recent.is_empty())
-        {
-            shown.push(Shown::Generated);
+            shown.push(Shown::ItemForm);
+            shown.extend(form.shown.iter().copied().map(Shown::ItemFormSecret));
+            let fields = form.fields.custom.iter().enumerate();
+            shown.extend(
+                fields
+                    .filter(|(_, field)| !field.hidden)
+                    .map(|(index, _)| Shown::ItemFormField(index)),
+            );
         }
         if self.workflows.setup.stage == SetupStage::RecoveryKit {
             shown.push(Shown::SetupKit);
