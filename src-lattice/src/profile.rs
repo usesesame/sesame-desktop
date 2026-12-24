@@ -1,78 +1,48 @@
-use sesame_core::backup::{digest_of_vault_at, preserve_vault_before_switch};
+use sesame_core::last_vault::LastVault;
 use sesame_core::profile_lock::{PROFILE_IN_USE, ProfileLock, ProfileLockError, RESTART_WAIT};
-use std::path::PathBuf;
 
 use crate::paths::AppPaths;
 
+const LOCK_UNAVAILABLE: &str = "Sesame couldn't open the lock file in its data folder. Check the permissions of profile.lock and open Sesame again.";
 pub const LAST_VAULT_FILE: &str = "native-last-vault";
 
 #[derive(Debug)]
 pub struct OpenProfile {
-    vault: PathBuf,
-    last_vault: PathBuf,
-    lock: Option<ProfileLock>,
+    _last_vault: LastVault,
+    _lock: Option<ProfileLock>,
 }
 
 impl OpenProfile {
     pub fn open(paths: &AppPaths) -> Result<Self, String> {
-        let lock = match ProfileLock::acquire_within(paths.data_dir(), RESTART_WAIT) {
-            Ok(lock) => Some(lock),
-            Err(ProfileLockError::Unavailable) => None,
-            Err(ProfileLockError::InUse) => return Err(PROFILE_IN_USE.into()),
-        };
-        let profile = Self {
-            vault: paths.vault_path(),
-            last_vault: paths.data_dir().join(LAST_VAULT_FILE),
-            lock,
-        };
-        match preserve_vault_before_switch(&profile.vault, profile.recorded()) {
-            Ok(_) => Ok(profile),
-            Err(message) => {
-                profile.release();
-                Err(message)
-            }
-        }
-    }
-
-    fn recorded(&self) -> Option<[u8; 32]> {
-        if !self
-            .last_vault
-            .symlink_metadata()
-            .is_ok_and(|entry| entry.is_file() && entry.len() == 32)
-        {
-            return None;
-        }
-        std::fs::read(&self.last_vault).ok()?.try_into().ok()
-    }
-
-    fn release(mut self) {
-        self.lock = None;
+        let lock = held(ProfileLock::acquire_within(paths.data_dir(), RESTART_WAIT))?;
+        Ok(Self {
+            _last_vault: LastVault::open(
+                &paths.vault_path(),
+                &paths.data_dir().join(LAST_VAULT_FILE),
+            )?,
+            _lock: lock,
+        })
     }
 }
 
-impl Drop for OpenProfile {
-    fn drop(&mut self) {
-        if self.lock.is_none() {
-            return;
-        }
-        match digest_of_vault_at(&self.vault) {
-            Some(digest) => {
-                let _ = sesame_core::storage::atomic_replace(&self.last_vault, &digest);
-            }
-            None => {
-                let _ = std::fs::remove_file(&self.last_vault);
-            }
-        }
+fn held(
+    acquired: Result<ProfileLock, ProfileLockError>,
+) -> Result<Option<ProfileLock>, &'static str> {
+    match acquired {
+        Ok(lock) => Ok(Some(lock)),
+        Err(ProfileLockError::Unsupported) => Ok(None),
+        Err(ProfileLockError::Unavailable) => Err(LOCK_UNAVAILABLE),
+        Err(ProfileLockError::InUse) => Err(PROFILE_IN_USE),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::test_profile::TempDataDir;
+    use crate::tests::test_profile::{TempDataDir, fictional_password};
+    use sesame_core::storage::write_vault_file;
 
     const TAURI_VAULT: &[u8] = b"fictional vault saved by the current app";
-    const NATIVE_VAULT: &[u8] = b"fictional vault saved by the native app";
 
     fn profile(name: &str) -> (TempDataDir, AppPaths) {
         let folder = TempDataDir::new(name);
@@ -88,13 +58,28 @@ mod tests {
             .collect()
     }
 
+    fn native_vaults() -> impl FnMut(&AppPaths) {
+        let (vault, _) =
+            sesame_core::api::create_vault(&fictional_password(), "Fictional vault").unwrap();
+        let mut file = vault.file.clone();
+        move |paths| {
+            file.payload.ciphertext.push('A');
+            write_vault_file(&paths.vault_path(), &file).unwrap();
+        }
+    }
+
+    fn kill(open: OpenProfile) {
+        let OpenProfile { _last_vault, _lock } = open;
+        std::mem::forget(_last_vault);
+    }
+
     #[test]
     fn a_vault_from_the_current_app_is_copied_and_native_edits_are_not() {
         let (_folder, paths) = profile("profile-switch");
         std::fs::write(paths.vault_path(), TAURI_VAULT).unwrap();
         let open = OpenProfile::open(&paths).unwrap();
         assert_eq!(copies(&paths), [TAURI_VAULT]);
-        std::fs::write(paths.vault_path(), NATIVE_VAULT).unwrap();
+        native_vaults()(&paths);
         drop(open);
         drop(OpenProfile::open(&paths).unwrap());
         assert_eq!(copies(&paths), [TAURI_VAULT]);
@@ -102,6 +87,44 @@ mod tests {
         std::fs::write(paths.vault_path(), b"changed again by the current app").unwrap();
         drop(OpenProfile::open(&paths).unwrap());
         assert_eq!(copies(&paths).len(), 2);
+    }
+
+    #[test]
+    fn a_save_by_an_app_without_the_lock_is_copied_at_the_next_start() {
+        let (_folder, paths) = profile("profile-older-app");
+        std::fs::write(paths.vault_path(), TAURI_VAULT).unwrap();
+        let mut save = native_vaults();
+        let open = OpenProfile::open(&paths).unwrap();
+        save(&paths);
+        let older_app: &[u8] = b"fictional vault saved by an older app";
+        std::fs::write(paths.vault_path(), older_app).unwrap();
+        drop(open);
+        drop(OpenProfile::open(&paths).unwrap());
+        let copies = copies(&paths);
+        assert_eq!(copies.len(), 2);
+        assert!(copies.iter().any(|copy| copy == older_app));
+    }
+
+    #[test]
+    fn a_killed_app_adds_no_copies_and_keeps_the_ones_from_the_current_app() {
+        let (_folder, paths) = profile("profile-killed");
+        let mut save = native_vaults();
+        let first: &[u8] = b"fictional vault from the first switch";
+        for vault in [first, TAURI_VAULT] {
+            std::fs::write(paths.vault_path(), vault).unwrap();
+            for _ in 0..8 {
+                let open = OpenProfile::open(&paths).unwrap();
+                save(&paths);
+                kill(open);
+            }
+        }
+        let copies = copies(&paths);
+        assert_eq!(copies.len(), 2);
+        assert!(
+            [first, TAURI_VAULT]
+                .iter()
+                .all(|vault| copies.iter().any(|copy| copy == vault))
+        );
     }
 
     #[test]
@@ -122,6 +145,25 @@ mod tests {
         assert!(!paths.data_dir().join(LAST_VAULT_FILE).exists());
         drop(other);
         assert!(OpenProfile::open(&paths).is_ok());
+    }
+
+    #[test]
+    fn only_a_disk_without_locks_opens_the_profile_unlocked() {
+        assert!(held(Err(ProfileLockError::Unsupported)).unwrap().is_none());
+        assert_eq!(
+            held(Err(ProfileLockError::InUse)).unwrap_err(),
+            PROFILE_IN_USE
+        );
+        let (_folder, paths) = profile("profile-lock-blocked");
+        std::fs::write(paths.vault_path(), TAURI_VAULT).unwrap();
+        std::fs::create_dir(
+            paths
+                .data_dir()
+                .join(sesame_core::profile_lock::PROFILE_LOCK_FILE),
+        )
+        .unwrap();
+        assert_eq!(OpenProfile::open(&paths).unwrap_err(), LOCK_UNAVAILABLE);
+        assert!(copies(&paths).is_empty());
     }
 
     #[test]

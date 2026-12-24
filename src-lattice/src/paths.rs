@@ -4,6 +4,7 @@ use sesame_core::{backup, storage};
 
 pub use sesame_platform::APP_IDENTIFIER;
 pub const VAULT_FILE: &str = "vault.sesame";
+const BACKUPS_FOLDER: &str = "backups";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AppPaths {
@@ -16,10 +17,43 @@ impl AppPaths {
     }
 
     pub fn installed() -> Result<Self, String> {
-        roaming_data_dir()
-            .filter(|folder| folder.is_absolute())
-            .map(|folder| Self::from_data_dir(folder.join(APP_IDENTIFIER)))
+        installed_folders()
+            .into_iter()
+            .next()
+            .map(Self::from_data_dir)
             .ok_or_else(|| "Sesame couldn't find your data folder.".into())
+    }
+
+    pub fn is_apart_from_the_installed_profile(&self) -> bool {
+        let protected: Option<Vec<_>> = installed_folders()
+            .into_iter()
+            .flat_map(|folder| [folder.join(BACKUPS_FOLDER), folder])
+            .map(|at| resolved(&at))
+            .collect();
+        let Some(protected) = protected.filter(|folders| !folders.is_empty()) else {
+            return false;
+        };
+        self.reachable().is_some_and(|reachable| {
+            reachable.iter().all(|used| {
+                protected
+                    .iter()
+                    .all(|kept| !used.starts_with(kept) && !kept.starts_with(used))
+            })
+        })
+    }
+
+    fn reachable(&self) -> Option<Vec<PathBuf>> {
+        let mut found = vec![resolved(&self.data_dir)?];
+        match std::fs::read_dir(&self.data_dir) {
+            Ok(entries) => {
+                for entry in entries {
+                    found.push(resolved(&entry.ok()?.path())?);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+        Some(found)
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -39,12 +73,50 @@ impl AppPaths {
     }
 }
 
-#[cfg(not(windows))]
-fn roaming_data_dir() -> Option<PathBuf> {
-    std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
+fn installed_folders() -> Vec<PathBuf> {
+    data_homes()
+        .into_iter()
         .filter(|folder| folder.is_absolute())
-        .or_else(|| std::env::home_dir().map(|home| home.join(".local").join("share")))
+        .map(|folder| folder.join(APP_IDENTIFIER))
+        .collect()
+}
+
+fn resolved(path: &Path) -> Option<PathBuf> {
+    let missing = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
+    let path = std::path::absolute(path).ok()?;
+    let mut existing = path.as_path();
+    let mut rest = Vec::new();
+    let mut found = loop {
+        match existing.canonicalize() {
+            Ok(found) => break found,
+            Err(error)
+                if missing(&error)
+                    && existing
+                        .symlink_metadata()
+                        .is_err_and(|error| missing(&error)) =>
+            {
+                rest.push(existing.file_name()?);
+                existing = existing.parent()?;
+            }
+            Err(_) => return None,
+        }
+    };
+    found.extend(rest.into_iter().rev());
+    #[cfg(windows)]
+    let found = PathBuf::from(found.to_string_lossy().to_lowercase());
+    Some(found)
+}
+
+#[cfg(not(windows))]
+fn data_homes() -> Vec<PathBuf> {
+    let chosen = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+    let usual = std::env::home_dir().map(|home| home.join(".local").join("share"));
+    chosen.into_iter().chain(usual).collect()
+}
+
+#[cfg(windows)]
+fn data_homes() -> Vec<PathBuf> {
+    roaming_data_dir().into_iter().collect()
 }
 
 #[cfg(windows)]

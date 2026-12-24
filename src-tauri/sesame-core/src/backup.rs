@@ -8,11 +8,13 @@ use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::{encrypt_bytes, serialize_payload};
+use crate::last_vault::replace_vault;
 use crate::loader::{Credential, VaultLoader};
 use crate::platform::{
     copy_private_file, create_private_dir, open_private_file, replace_file, same_file_identity,
     unprotect_for_device,
 };
+use crate::storage::FileDigest;
 use crate::{
     types::*,
     util::{random_id, unix_timestamp},
@@ -81,6 +83,10 @@ pub fn strip_unusable_device_material(file: &mut VaultFile) {
 pub const RECOVERY_HEALTH_FILE: &str = "recovery-health.sesame";
 pub const RECOVERY_REPLACEMENT_FILE: &str = "recovery-replacement.sesame";
 
+fn is_random_id(id: &str) -> bool {
+    id.len() == 16 && URL_SAFE_NO_PAD.decode(id).is_ok()
+}
+
 pub fn managed_vault_paths(vault: &Path) -> Vec<PathBuf> {
     let parent = vault.parent().unwrap_or_else(|| Path::new(""));
     let pairings = vault.with_extension("browsers");
@@ -112,7 +118,7 @@ pub fn managed_vault_paths(vault: &Path) -> Vec<PathBuf> {
                 let pairing_temp = file_name
                     .strip_prefix(&pairing_prefix)
                     .and_then(|suffix| suffix.strip_suffix(".tmp"))
-                    .is_some_and(|id| id.len() == 16 && URL_SAFE_NO_PAD.decode(id).is_ok());
+                    .is_some_and(is_random_id);
                 if (file_name.starts_with(&prefix) && file_name.ends_with(".tmp"))
                     || (pairing_temp && entry.file_type().is_ok_and(|kind| kind.is_file()))
                 {
@@ -445,19 +451,17 @@ fn matching_backup(backup_dir: &Path, prefix: &str, original: &[u8]) -> Option<S
 }
 
 const SWITCH_BACKUP_LABEL: &str = "switch";
+const SWITCH_BACKUP_PREFIX: &str = "sesame-before-switch-";
 pub const SWITCH_BACKUP_FAILED: &str =
     "Sesame could not save a copy of your vault before opening it, so it stopped. Your vault has not changed. Check your free disk space and open Sesame again.";
 
-pub fn digest_of_vault_at(vault: &Path) -> Option<[u8; 32]> {
-    VaultLoader::read_bytes(vault)
-        .ok()
-        .map(|bytes| Sha256::digest(bytes.as_slice()).into())
-}
+const SWITCH_VAULT_UNREADABLE: &str =
+    "Sesame could not read your vault, so it stopped before opening it. Your vault has not changed. Check that vault.sesame in the Sesame data folder can be read.";
 
-pub fn preserve_vault_before_switch(
+pub(crate) fn preserve_vault_before_switch(
     vault: &Path,
-    left_by_this_app: Option<[u8; 32]>,
-) -> VaultResult<Option<String>> {
+    left_by_this_app: &[FileDigest],
+) -> VaultResult<Option<FileDigest>> {
     preserve_vault_before_switch_with(vault, left_by_this_app, |bytes, copy| {
         crate::storage::atomic_replace(copy, bytes)
     })
@@ -465,26 +469,29 @@ pub fn preserve_vault_before_switch(
 
 fn preserve_vault_before_switch_with(
     vault: &Path,
-    left_by_this_app: Option<[u8; 32]>,
+    left_by_this_app: &[FileDigest],
     write_copy: impl FnOnce(&[u8], &Path) -> VaultResult<()>,
-) -> VaultResult<Option<String>> {
+) -> VaultResult<Option<FileDigest>> {
+    let failed = || SWITCH_BACKUP_FAILED.to_string();
+    let backup_dir = vault.parent().ok_or_else(failed)?.join("backups");
+    remove_unfinished_switch_copies(&backup_dir);
     if fs::symlink_metadata(vault).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
     {
         return Ok(None);
     }
-    let failed = || SWITCH_BACKUP_FAILED.to_string();
-    let original = VaultLoader::read_bytes(vault).map_err(|_| failed())?;
-    let digest: [u8; 32] = Sha256::digest(original.as_slice()).into();
-    if left_by_this_app == Some(digest) {
-        return Ok(None);
-    }
-    let backup_dir = vault.parent().ok_or_else(failed)?.join("backups");
-    let prefix = format!("sesame-before-{SWITCH_BACKUP_LABEL}-");
-    if let Some(existing) = matching_backup(&backup_dir, &prefix, &original) {
-        return Ok(Some(existing));
+    let original = VaultLoader::read_bytes(vault).map_err(|_| SWITCH_VAULT_UNREADABLE)?;
+    let digest: FileDigest = Sha256::digest(original.as_slice()).into();
+    if left_by_this_app.contains(&digest)
+        || matching_backup(&backup_dir, SWITCH_BACKUP_PREFIX, &original).is_some()
+    {
+        return Ok(Some(digest));
     }
     create_private_dir(&backup_dir).map_err(|_| failed())?;
-    let name = format!("{prefix}{}-{}.sesame", unix_timestamp(), random_id());
+    let name = format!(
+        "{SWITCH_BACKUP_PREFIX}{}-{}.sesame",
+        unix_timestamp(),
+        random_id()
+    );
     let copy = backup_dir.join(&name);
     let verified = write_copy(&original, &copy).is_ok()
         && VaultLoader::read_bytes(&copy)
@@ -494,7 +501,37 @@ fn preserve_vault_before_switch_with(
         return Err(failed());
     }
     prune_switch_backups(&backup_dir, &name);
-    Ok(Some(name))
+    Ok(Some(digest))
+}
+
+fn is_unfinished_switch_copy(name: &str) -> bool {
+    name.strip_prefix('.')
+        .and_then(|rest| rest.strip_prefix(SWITCH_BACKUP_PREFIX))
+        .and_then(|rest| rest.strip_suffix(".tmp"))
+        .and_then(|rest| rest.split_once(".sesame."))
+        .and_then(|(copy, id)| Some((copy.split_once('-')?, id)))
+        .is_some_and(|((stamp, copy_id), id)| {
+            !stamp.is_empty()
+                && stamp.bytes().all(|byte| byte.is_ascii_digit())
+                && is_random_id(copy_id)
+                && is_random_id(id)
+        })
+}
+
+fn remove_unfinished_switch_copies(backup_dir: &Path) {
+    let Ok(entries) = fs::read_dir(backup_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_file())
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(is_unfinished_switch_copy)
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn prune_switch_backups(backup_dir: &Path, written: &str) {
@@ -778,7 +815,9 @@ fn apply_restored_vault_file_with_storage<S: RestoreStorage>(
         storage.remove(&temporary);
         return Err(error);
     }
-    if let Err(error) = storage.replace(&temporary, destination) {
+    if let Err(error) = replace_vault(destination, &bytes, || {
+        storage.replace(&temporary, destination)
+    }) {
         storage.remove(&temporary);
         return Err(error);
     }
@@ -1677,6 +1716,10 @@ mod switch_backup_tests {
 
     const VAULT: &[u8] = b"fictional encrypted vault";
 
+    fn digest_of(bytes: &[u8]) -> FileDigest {
+        Sha256::digest(bytes).into()
+    }
+
     struct Profile(PathBuf);
 
     impl Profile {
@@ -1712,35 +1755,35 @@ mod switch_backup_tests {
     #[test]
     fn the_vault_another_app_left_is_copied_once_byte_for_byte() {
         let profile = Profile::new();
-        let name = preserve_vault_before_switch(&profile.vault(), None)
-            .expect("copied")
-            .expect("a copy");
-        assert_eq!(
-            fs::read(profile.0.join("backups").join(&name)).expect("copy"),
-            VAULT
-        );
-        assert_eq!(
-            preserve_vault_before_switch(&profile.vault(), None),
-            Ok(Some(name.clone()))
-        );
-        assert_eq!(profile.copies(), [name]);
+        for _ in 0..2 {
+            assert_eq!(
+                preserve_vault_before_switch(&profile.vault(), &[]),
+                Ok(Some(digest_of(VAULT)))
+            );
+            let [name] = profile.copies().try_into().expect("one copy");
+            let copy = profile.0.join("backups").join(name);
+            assert_eq!(fs::read(&copy).expect("copy"), VAULT);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(&copy).expect("copy").permissions().mode();
+                assert_eq!(mode & 0o777, 0o600);
+            }
+        }
         assert_eq!(fs::read(profile.vault()).expect("vault"), VAULT);
     }
 
     #[test]
     fn a_vault_this_app_saved_last_needs_no_copy_until_another_app_changes_it() {
         let profile = Profile::new();
-        let ours = digest_of_vault_at(&profile.vault());
-        assert!(ours.is_some());
+        let ours = [digest_of(b"an earlier save"), digest_of(VAULT)];
         assert_eq!(
-            preserve_vault_before_switch(&profile.vault(), ours),
-            Ok(None)
+            preserve_vault_before_switch(&profile.vault(), &ours),
+            Ok(Some(digest_of(VAULT)))
         );
         assert!(profile.copies().is_empty());
         fs::write(profile.vault(), b"fictional vault another app saved").expect("vault");
-        assert!(preserve_vault_before_switch(&profile.vault(), ours)
-            .expect("copied")
-            .is_some());
+        assert!(preserve_vault_before_switch(&profile.vault(), &ours).is_ok());
         assert_eq!(profile.copies().len(), 1);
     }
 
@@ -1749,10 +1792,9 @@ mod switch_backup_tests {
         let profile = Profile::new();
         fs::remove_file(profile.vault()).expect("removed");
         assert_eq!(
-            preserve_vault_before_switch(&profile.vault(), None),
+            preserve_vault_before_switch(&profile.vault(), &[]),
             Ok(None)
         );
-        assert_eq!(digest_of_vault_at(&profile.vault()), None);
         assert!(!profile.0.join("backups").exists());
     }
 
@@ -1767,7 +1809,7 @@ mod switch_backup_tests {
             |_, _| Ok(()),
         ] {
             assert_eq!(
-                preserve_vault_before_switch_with(&profile.vault(), None, write),
+                preserve_vault_before_switch_with(&profile.vault(), &[], write),
                 Err(SWITCH_BACKUP_FAILED.into())
             );
             assert!(profile.copies().is_empty());
@@ -1775,10 +1817,22 @@ mod switch_backup_tests {
         fs::remove_dir_all(profile.0.join("backups")).expect("folder");
         fs::write(profile.0.join("backups"), b"in the way").expect("file");
         assert_eq!(
-            preserve_vault_before_switch(&profile.vault(), None),
+            preserve_vault_before_switch(&profile.vault(), &[]),
             Err(SWITCH_BACKUP_FAILED.into())
         );
         assert_eq!(fs::read(profile.vault()).expect("vault"), VAULT);
+    }
+
+    #[test]
+    fn a_vault_that_cannot_be_read_is_named_as_the_problem() {
+        let profile = Profile::new();
+        fs::remove_file(profile.vault()).expect("removed");
+        fs::create_dir(profile.vault()).expect("folder");
+        assert_eq!(
+            preserve_vault_before_switch(&profile.vault(), &[]),
+            Err(SWITCH_VAULT_UNREADABLE.into())
+        );
+        assert!(!profile.0.join("backups").exists());
     }
 
     #[test]
@@ -1798,9 +1852,12 @@ mod switch_backup_tests {
             b"other",
         )
         .expect("other");
-        let name = preserve_vault_before_switch(&profile.vault(), None)
-            .expect("copied")
-            .expect("a copy");
+        assert!(preserve_vault_before_switch(&profile.vault(), &[]).is_ok());
+        let name = profile
+            .copies()
+            .into_iter()
+            .find(|name| fs::read(backups.join(name)).expect("copy") == VAULT)
+            .expect("a new copy");
         let mut expected = vec![
             "sesame-before-switch-1-fictional.sesame".to_string(),
             "sesame-before-switch-5-fictional.sesame".to_string(),
@@ -1811,5 +1868,35 @@ mod switch_backup_tests {
         ];
         expected.sort();
         assert_eq!(profile.copies(), expected);
+    }
+
+    #[test]
+    fn only_unfinished_switch_copies_are_removed_at_the_next_start() {
+        let profile = Profile::new();
+        let backups = profile.0.join("backups");
+        fs::create_dir_all(&backups).expect("folder");
+        let (copy_id, id) = (random_id(), random_id());
+        let unfinished = format!(".sesame-before-switch-17-{copy_id}.sesame.{id}.tmp");
+        let mut kept = vec![
+            format!("sesame-before-switch-17-{copy_id}.sesame"),
+            format!("sesame-before-switch-17-{copy_id}.sesame.{id}.tmp"),
+            format!(".sesame-before-switch-17-{copy_id}.sesame"),
+            format!(".sesame-before-switch-17-{copy_id}.sesame.{id}.tmp.bak"),
+            format!(".sesame-before-switch-17-{copy_id}.sesame.notes.tmp"),
+            format!(".sesame-before-switch-17-short.sesame.{id}.tmp"),
+            format!(".sesame-before-switch-today-{copy_id}.sesame.{id}.tmp"),
+            format!(".sesame-before-switch-+17-{copy_id}.sesame.{id}.tmp"),
+            format!(".sesame-before-upgrade-17-{copy_id}.sesame.{id}.tmp"),
+            ".sesame-before-switch-notes.tmp".to_string(),
+        ];
+        for name in kept.iter().chain([&unfinished]) {
+            fs::write(backups.join(name), VAULT).expect("file");
+        }
+        let folder = format!(".sesame-before-switch-18-{copy_id}.sesame.{id}.tmp");
+        fs::create_dir(backups.join(&folder)).expect("folder");
+        kept.push(folder);
+        kept.sort();
+        assert!(preserve_vault_before_switch(&profile.vault(), &[]).is_ok());
+        assert_eq!(profile.copies(), kept);
     }
 }

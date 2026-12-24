@@ -64,7 +64,7 @@ Section: utils
 Priority: optional
 Architecture: ${DEB_ARCH}
 Installed-Size: $(du -sk "$DEB_ROOT/usr" | cut -f1)
-Depends: libc6, libgcc-s1, libfontconfig1
+Depends: libc6, libgcc-s1, libfontconfig1, libwayland-client0, libxkbcommon0
 Recommends: libx11-6, libvulkan1
 Maintainer: Sesame
 Homepage: https://usesesame.app
@@ -89,6 +89,10 @@ Summary: ${SUMMARY}
 License: AGPL-3.0-or-later
 URL: https://usesesame.app
 BuildArch: ${RPM_ARCH}
+Requires: libwayland-client.so.0()(64bit)
+Requires: libxkbcommon.so.0()(64bit)
+Recommends: libX11.so.6()(64bit)
+Recommends: libvulkan.so.1()(64bit)
 
 %description
 ${SUMMARY}.

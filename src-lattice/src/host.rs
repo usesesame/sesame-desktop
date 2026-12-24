@@ -831,7 +831,11 @@ impl RecordVault for LatticeVaultHost {
                 return self
                     .core
                     .write_session(live, |_| self.core.enable_icons(stamp, proof, live))
-                    .and_then(|()| self.core.change_preferences(|next| next.site_icons = true));
+                    .and_then(|()| {
+                        self.core
+                            .change_preferences(|next| next.site_icons = true)
+                            .inspect_err(|_| self.core.icons.stop())
+                    });
             }
             Change::StopWebsiteIcons { clear } => {
                 return self.core.write_session(live, |core| {
@@ -839,10 +843,11 @@ impl RecordVault for LatticeVaultHost {
                         return Err(Failure::Conflict);
                     }
                     core.icons.stop();
+                    core.change_preferences(|next| next.site_icons = false)?;
                     if clear {
                         core.remove_icon_cache()?;
                     }
-                    core.change_preferences(|next| next.site_icons = false)
+                    Ok(())
                 });
             }
             Change::BreachCheck(proof) => {

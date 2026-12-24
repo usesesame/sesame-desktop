@@ -9,7 +9,9 @@ fn decide(
 ) -> Result<ProfileAccess, ProfileLockError> {
     match acquired {
         Ok(lock) => Ok(ProfileAccess(Some(lock))),
-        Err(ProfileLockError::Unavailable) => Ok(ProfileAccess(None)),
+        Err(ProfileLockError::Unavailable | ProfileLockError::Unsupported) => {
+            Ok(ProfileAccess(None))
+        }
         Err(ProfileLockError::InUse) => Err(ProfileLockError::InUse),
     }
 }
@@ -46,10 +48,9 @@ mod tests {
 
     #[test]
     fn only_a_profile_in_use_stops_the_app() {
-        assert!(matches!(
-            decide(Err(ProfileLockError::Unavailable)),
-            Ok(ProfileAccess(None))
-        ));
+        for missing in [ProfileLockError::Unavailable, ProfileLockError::Unsupported] {
+            assert!(matches!(decide(Err(missing)), Ok(ProfileAccess(None))));
+        }
         assert!(matches!(
             decide(Err(ProfileLockError::InUse)),
             Err(ProfileLockError::InUse)

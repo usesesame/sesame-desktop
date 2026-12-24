@@ -32,6 +32,8 @@ Choose a master password and follow the recovery instructions. Add a login and t
 
 Close the window before reopening the same folder. Only one process should use a profile at a time.
 
+The preview refuses a folder that is the installed app's profile, sits inside it, contains it or links to it. A folder whose own files link into that profile or its backups is refused too.
+
 ```sh
 npm run desktop:lattice -- --data-dir ./fictional-profile
 ```
@@ -52,7 +54,7 @@ Settings has a Data section for imports and exports. CSV and JSON exports can co
 
 ## Share a profile with the desktop app
 
-Only one Sesame app can open a profile at a time. The native app and the desktop app take the same lock, so the second one asks you to quit the first. Releases of the desktop app up to 0.8.1 do not know about the lock. Quit them yourself before you open the same profile here.
+Only one Sesame app can open a profile at a time. The native app and the desktop app take the same lock, so the second one asks you to quit the first. A disk that does not support file locks has no such protection, and there Sesame relies on its check before each save. Releases of the desktop app up to 0.8.1 do not know about the lock. Quit them yourself before you open the same profile here.
 
 Before the native app opens a vault that another app saved last, it copies the file to `backups/sesame-before-switch-*.sesame` and compares the copy with the original. If the copy fails, the app stops and leaves the vault alone. It keeps the first copy and the four newest ones.
 

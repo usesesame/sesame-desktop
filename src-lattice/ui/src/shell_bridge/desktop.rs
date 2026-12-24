@@ -15,6 +15,21 @@ const STARTUP_ENTRY: &str = "Sesame";
 
 type Target = Arc<Mutex<Option<Sender<Msg>>>>;
 
+#[derive(Clone)]
+pub struct Activator(Target);
+
+impl Activator {
+    pub fn activate(&self) {
+        post(&self.0, Event::Activate)
+    }
+
+    pub fn aim_at(&self, sender: Sender<Msg>) {
+        if let Ok(mut target) = self.0.lock() {
+            *target = Some(sender);
+        }
+    }
+}
+
 pub struct DesktopShell {
     native: NativeShellHost,
     caps: ShellCapabilities,
@@ -133,9 +148,8 @@ impl DesktopShell {
         })
     }
 
-    pub fn activator(&self) -> impl Fn() + Send + Sync + 'static {
-        let target = self.target.clone();
-        move || post(&target, Event::Activate)
+    pub fn activator(&self) -> Activator {
+        Activator(self.target.clone())
     }
 }
 
@@ -144,9 +158,7 @@ impl ShellHost for DesktopShell {
         self.caps
     }
     fn bind(&mut self, sender: Sender<Msg>) {
-        if let Ok(mut target) = self.target.lock() {
-            *target = Some(sender);
-        }
+        self.activator().aim_at(sender);
     }
     fn startup(&self) -> (bool, bool) {
         let enabled = Autostart::default_for_platform()

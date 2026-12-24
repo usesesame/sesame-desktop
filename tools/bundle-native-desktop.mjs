@@ -65,7 +65,13 @@ export function stageWindowsProject(project, stage) {
   writeFileSync(path.join(project, 'tauri.conf.json'), JSON.stringify(config, null, 2))
 }
 
+export function missingServiceSettings(environment) {
+  return ['SESAME_API_BASE_URL', 'VITE_SESAME_SITE_ORIGIN'].filter((name) => !environment[name]?.trim())
+}
+
 function build(target) {
+  const missing = missingServiceSettings(process.env)
+  if (missing.length > 0) throw new Error(`Set ${missing.join(' and ')} before packaging. Without them the app cannot link an account or send a report.`)
   const environment = { ...process.env, CARGO_TARGET_DIR: target }
   if (process.platform === 'win32') {
     environment.RUSTFLAGS = [process.env.RUSTFLAGS?.trim(), '-C target-feature=+crt-static'].filter(Boolean).join(' ')

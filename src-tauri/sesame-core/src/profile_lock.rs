@@ -12,6 +12,7 @@ const RETRY_EVERY: Duration = Duration::from_millis(50);
 pub enum ProfileLockError {
     InUse,
     Unavailable,
+    Unsupported,
 }
 
 #[derive(Debug)]
@@ -30,7 +31,7 @@ impl ProfileLock {
         match file.try_lock() {
             Ok(()) => Ok(Self(file)),
             Err(TryLockError::WouldBlock) => Err(ProfileLockError::InUse),
-            Err(TryLockError::Error(_)) => Err(ProfileLockError::Unavailable),
+            Err(TryLockError::Error(_)) => Err(ProfileLockError::Unsupported),
         }
     }
 

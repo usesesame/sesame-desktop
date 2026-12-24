@@ -641,6 +641,49 @@ fn website_icons_require_a_current_password_before_contacting_sites() {
 }
 
 #[test]
+fn website_icons_follow_only_a_choice_that_was_saved() {
+    #[cfg(target_os = "linux")]
+    if run_in_test_wallet() {
+        return;
+    }
+    use sesame_native_ui::backend::Change;
+    let dir = TempDataDir::new("website-icons-choice");
+    let core = HostCore::new(AppPaths::from_data_dir(dir.0.clone()));
+    let password = Zeroizing::new(fictional_password());
+    let mut host = LatticeVaultHost::new(core.clone());
+    let kit =
+        application::unlock::create_vault_in_state(&core.state, core.as_ref(), password.clone())
+            .unwrap();
+    application::unlock::complete_recovery_setup_in_state(
+        &core.state,
+        Zeroizing::new(kit.recovery_kit),
+    )
+    .unwrap();
+    let stamp = host.services().unwrap().unwrap().stamp;
+    let enable = || Change::EnableWebsiteIcons(password.as_str().into());
+    let preferences = dir
+        .0
+        .join(sesame_app::carried_preferences::CARRIED_PREFERENCES_FILE);
+    std::fs::create_dir(&preferences).unwrap();
+    assert!(matches!(
+        host.change(stamp, enable(), &|| true),
+        Err(Failure::Storage)
+    ));
+    assert!(!core.icon_snapshot(stamp.epoch).enabled);
+    assert!(!host.services().unwrap().unwrap().desktop.icons.enabled);
+
+    std::fs::remove_dir(&preferences).unwrap();
+    host.change(stamp, enable(), &|| true).unwrap();
+    std::fs::write(dir.0.join("website-icons-v1"), b"not a folder").unwrap();
+    assert!(matches!(
+        host.change(stamp, Change::StopWebsiteIcons { clear: true }, &|| true),
+        Err(Failure::Storage)
+    ));
+    assert!(!crate::preferences::load(&dir.0).site_icons);
+    assert!(!host.services().unwrap().unwrap().desktop.icons.enabled);
+}
+
+#[test]
 fn a_profile_moves_to_the_native_app_and_back() {
     #[cfg(target_os = "linux")]
     if run_in_test_wallet() {

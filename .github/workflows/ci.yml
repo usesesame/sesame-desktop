@@ -625,8 +625,10 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linux-current-deb
-          path: src-tauri/target/release/bundle/deb/*.deb
+          name: linux-current-packages
+          path: |
+            src-tauri/target/release/bundle/deb/*.deb
+            src-tauri/target/release/bundle/rpm/*.rpm
           if-no-files-found: error
           retention-days: 7
 
@@ -941,19 +943,21 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: linux-current-deb
-          path: current-package
+          name: linux-current-packages
+          path: current-packages
 
       - name: Swap the two desktop apps in both directions
         run: |
-          current=$(ls "$PWD"/current-package/*.deb)
-          native=$(ls "$PWD"/src-lattice/target/bundle/release/bundle/deb/*.deb)
-          (cd "$(dirname "$current")" && sha256sum "$(basename "$current")") > current-sums
-          (cd "$(dirname "$native")" && sha256sum "$(basename "$native")") > native-sums
-          xvfb-run -a node tools/linux-shipped-package-gate.mjs --native --switch \
-            --package "$native" --previous "$current" --previous-sums current-sums --out linux-app-switch/native
-          xvfb-run -a node tools/linux-shipped-package-gate.mjs --switch \
-            --package "$current" --previous "$native" --previous-sums native-sums --out linux-app-switch/back
+          for kind in deb rpm; do
+            current=$(ls "$PWD"/current-packages/$kind/*.$kind)
+            native=$(ls "$PWD"/src-lattice/target/bundle/release/bundle/$kind/*.$kind)
+            (cd "$(dirname "$current")" && sha256sum "$(basename "$current")") > current-sums
+            (cd "$(dirname "$native")" && sha256sum "$(basename "$native")") > native-sums
+            xvfb-run -a node tools/linux-shipped-package-gate.mjs --native --switch \
+              --package "$native" --previous "$current" --previous-sums current-sums --out "linux-app-switch/$kind-native"
+            xvfb-run -a node tools/linux-shipped-package-gate.mjs --switch \
+              --package "$current" --previous "$native" --previous-sums native-sums --out "linux-app-switch/$kind-back"
+          done
 
       - name: Prove the native rpm and AppImage install, launch and answer a browser
         run: |

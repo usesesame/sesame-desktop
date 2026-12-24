@@ -142,13 +142,14 @@ function parseArguments(argv) {
     else throw new Error(`Unknown argument: ${argument}`)
   }
   if (!options.package || !options.out) {
-    throw new Error('Usage: node tools/linux-shipped-package-gate.mjs --package <deb|rpm|AppImage> --out <report-directory> [--format deb|rpm|appimage] [--previous <deb> --previous-sums <SHA256SUMS file> [--switch]] [--native] [--install dpkg|extracted] [--launch-seconds 8] [--repo <directory>] [--keep]')
+    throw new Error('Usage: node tools/linux-shipped-package-gate.mjs --package <deb|rpm|AppImage> --out <report-directory> [--format deb|rpm|appimage] [--previous <deb|rpm> --previous-sums <SHA256SUMS file> [--switch]] [--native] [--install dpkg|extracted] [--launch-seconds 8] [--repo <directory>] [--keep]')
   }
   options.format = options.format ?? formatForPackage(options.package)
   if (!Object.hasOwn(evidenceFilenameByFormat, options.format)) throw new Error(`Unknown Linux package format: ${options.format}`)
   if (!['dpkg', 'extracted'].includes(options.installKind)) throw new Error('The install kind must be dpkg or extracted.')
   if (options.format !== 'deb' && options.installKind !== 'dpkg') throw new Error('Only deb packages support the extracted install kind.')
-  if (options.previous && options.format !== 'deb') throw new Error('The upgrade check only runs against deb packages.')
+  if (options.previous && options.format !== 'deb' && !(options.format === 'rpm' && options.switch)) throw new Error('The upgrade check only runs against deb packages, and --switch against deb or rpm.')
+  if (options.previous && formatForPackage(options.previous) !== options.format) throw new Error('Both packages must have the same format.')
   if (options.previous && options.installKind !== 'dpkg') throw new Error('The upgrade check only runs against a real install.')
   if (options.previous && !options.previousSums) throw new Error('The upgrade check needs --previous-sums, the SHA256SUMS file published with the previous release.')
   if (options.previousSums && !options.previous) throw new Error('--previous-sums only applies together with --previous.')
@@ -209,7 +210,7 @@ export function judgeVersionOrder({ previous, candidate, older, switching = fals
 export function judgeUpgradedVersion({ installedVersion, expectedVersion }) {
   return installedVersion === expectedVersion
     ? { ok: true, value: { version: installedVersion } }
-    : { ok: false, error: `dpkg reports ${installedVersion || 'no version'} after the upgrade, not ${expectedVersion}.` }
+    : { ok: false, error: `The package manager reports ${installedVersion || 'no version'} after the upgrade, not ${expectedVersion}.` }
 }
 
 async function executableFile(file) {
@@ -363,7 +364,7 @@ async function installPackage(packagePath) {
   const binary = listing.split('\n').find((line) => line.endsWith('/bin/sesame'))
   const host = listing.split('\n').find((line) => line.endsWith('/bin/sesame-browser-host'))
   if (!status.includes('install ok installed') || !binary || !host) throw new Error('dpkg did not install the package and its browser host into a bin directory.')
-  return binary
+  return { binary, host }
 }
 
 async function installedVersion() {
@@ -379,21 +380,62 @@ export async function verifyPreviousPackage(steps, { previousPath, sumsPath }) {
   return bytes
 }
 
-async function installPreviousRelease(context, metadata) {
-  const { options, out, environment, expectedArchitecture, steps } = context
+const debPackages = (expectedArchitecture) => ({
+  metadata: (packagePath) => packageMetadata(packagePath, expectedArchitecture),
+  install: installPackage,
+  installedVersion,
+  isOlder: (previous, candidate) => command('dpkg', ['--compare-versions', previous, 'lt', candidate]).then(() => true, () => false),
+})
+
+export function rpmPackages(rpmDatabase, expectedArchitecture) {
+  const rpm = (...args) => command('rpm', ['--dbpath', rpmDatabase, ...args])
+  const metadata = async (packagePath) => {
+    const [name, version, release, architecture] = (await rpm('-qp', '--qf', '%{NAME}\n%{VERSION}\n%{RELEASE}\n%{ARCH}', packagePath)).split('\n')
+    if (name !== 'sesame' || architecture !== expectedArchitecture) {
+      throw new Error(`The package identity is wrong: ${name} ${version} ${architecture}.`)
+    }
+    return { name, version, release, architecture }
+  }
+  const installed = async (packagePath) => {
+    const header = await rpm('-qp', '--qf', '%{SHA256HEADER}', packagePath)
+    if (!sha256Pattern.test(header) || await rpm('-q', '--qf', '%{SHA256HEADER}\n', 'sesame') !== header) throw new Error('rpm did not leave exactly the requested package installed.')
+    await rpm('-V', '--nodeps', 'sesame')
+    const listing = (await rpm('-ql', 'sesame')).split('\n')
+    const binary = listing.find((line) => line.endsWith('/bin/sesame'))
+    const host = listing.find((line) => line.endsWith('/bin/sesame-browser-host'))
+    if (!binary || !host) throw new Error('rpm did not install the package and its browser host into a bin directory.')
+    return { binary, host }
+  }
+  return {
+    rpm,
+    metadata,
+    install: async (packagePath) => {
+      await command('sudo', ['-n', 'rpm', '--dbpath', rpmDatabase, '-i', '--nodeps', '--force', packagePath])
+      return installed(packagePath)
+    },
+    switchTo: async (packagePath) => {
+      await command('sudo', ['-n', 'rpm', '--dbpath', rpmDatabase, '-U', '--nodeps', '--replacepkgs', packagePath])
+      return installed(packagePath)
+    },
+    installedVersion: () => rpm('-q', '--qf', '%{VERSION}', 'sesame').catch(() => ''),
+  }
+}
+
+async function installPreviousRelease(context, metadata, packages) {
+  const { options, out, environment, steps } = context
   const previousPath = path.resolve(options.previous)
   const previousBytes = await verifyPreviousPackage(steps, { previousPath, sumsPath: path.resolve(options.previousSums) })
-  const previousMetadata = await packageMetadata(previousPath, expectedArchitecture)
+  const previousMetadata = await packages.metadata(previousPath)
   const previousPackage = { filename: path.basename(previousPath), sha256: sha256(previousBytes), bytes: previousBytes.length, ...previousMetadata }
   const order = judgeVersionOrder({
     previous: previousMetadata.version,
     candidate: metadata.version,
     switching: options.switch === true,
-    older: await command('dpkg', ['--compare-versions', previousMetadata.version, 'lt', metadata.version]).then(() => true, () => false),
+    older: options.switch ? false : await packages.isOlder(previousMetadata.version, metadata.version),
   })
   record(steps, 'upgrade.version_order', order.ok, order.value, order.error)
   if (!order.ok) throw new Error(order.error)
-  const previousBinary = await installPackage(previousPath)
+  const { binary: previousBinary } = await packages.install(previousPath)
   const { alive, stop } = await launchAndStop(previousBinary, { launchSeconds: options.launchSeconds, logPath: path.join(out, 'linux-previous-launch.log'), environment })
   record(steps, 'upgrade.previous_launch', alive, undefined, alive ? undefined : 'The previous package exited before the launch window closed.')
   recordStop(steps, 'upgrade.previous_stop', stop)
@@ -401,9 +443,9 @@ async function installPreviousRelease(context, metadata) {
   return previousPackage
 }
 
-async function launchUpgradedCandidate(context, binary, metadata) {
+async function launchUpgradedCandidate(context, binary, metadata, packages) {
   const { options, out, environment, steps } = context
-  const version = await installedVersion()
+  const version = await packages.installedVersion()
   const judged = judgeUpgradedVersion({ installedVersion: version, expectedVersion: metadata.version })
   record(steps, 'upgrade.candidate_installed', judged.ok, judged.value, judged.error)
   const { alive, stop } = await launchAndStop(binary, { launchSeconds: options.launchSeconds, logPath: path.join(out, 'linux-upgrade-launch.log'), environment })
@@ -434,7 +476,8 @@ function buildRecord({ schema, format, installKind, platform, architecture, vers
 async function runDebGate(context) {
   const { options, out, staging, environment, platform, architecture, version, expectedArchitecture, packagePath, packageBytes, packageSha256, steps, startedAt } = context
   await command('dpkg-deb', ['-x', packagePath, staging])
-  const metadata = await packageMetadata(packagePath, expectedArchitecture)
+  const packages = debPackages(expectedArchitecture)
+  const metadata = await packages.metadata(packagePath)
   if (metadata.version !== version) throw new Error(`The package version ${metadata.version} does not match package.json ${version}.`)
   record(steps, 'package.metadata', true, metadata)
   const contents = await inspectContents(staging)
@@ -444,10 +487,10 @@ async function runDebGate(context) {
   let binary
   let previousPackage = null
   if (options.installKind === 'dpkg') {
-    if (options.previous) previousPackage = await installPreviousRelease(context, metadata)
-    binary = await installPackage(packagePath)
+    if (options.previous) previousPackage = await installPreviousRelease(context, metadata, packages)
+    binary = (await packages.install(packagePath)).binary
     record(steps, 'package.install', true, { installKind: 'dpkg', binary })
-    if (options.previous) await launchUpgradedCandidate(context, binary, metadata)
+    if (options.previous) await launchUpgradedCandidate(context, binary, metadata, packages)
   } else {
     binary = path.join(staging, 'usr/bin/sesame')
     record(steps, 'package.install', true, { installKind: 'extracted', binary })
@@ -497,26 +540,18 @@ async function runDebGate(context) {
 }
 
 async function runRpmGate(context) {
-  const { out, environment, platform, architecture, version, expectedRpmArchitecture, rpmDatabase, packagePath, packageBytes, packageSha256, steps, startedAt } = context
-  const rpm = (...args) => command('rpm', ['--dbpath', rpmDatabase, ...args])
-  const [name, rpmVersion, release, rpmArchitecture] = await Promise.all([
-    rpm('-qp', '--qf', '%{NAME}', packagePath),
-    rpm('-qp', '--qf', '%{VERSION}', packagePath),
-    rpm('-qp', '--qf', '%{RELEASE}', packagePath),
-    rpm('-qp', '--qf', '%{ARCH}', packagePath),
-  ])
-  if (name !== 'sesame' || rpmVersion !== version || rpmArchitecture !== expectedRpmArchitecture) {
-    throw new Error(`The package identity is wrong: ${name} ${rpmVersion} ${rpmArchitecture}.`)
-  }
-  record(steps, 'package.metadata', true, { name, version: rpmVersion, release, architecture: rpmArchitecture })
+  const { options, out, environment, platform, architecture, version, expectedRpmArchitecture, rpmDatabase, packagePath, packageBytes, packageSha256, steps, startedAt } = context
+  const packages = rpmPackages(rpmDatabase, expectedRpmArchitecture)
+  const { rpm } = packages
+  const metadata = await packages.metadata(packagePath)
+  const { name } = metadata
+  if (metadata.version !== version) throw new Error(`The package version ${metadata.version} does not match package.json ${version}.`)
+  record(steps, 'package.metadata', true, metadata)
 
-  await command('sudo', ['-n', 'rpm', '--dbpath', rpmDatabase, '-i', '--nodeps', '--force', packagePath])
-  const installedName = await rpm('-q', '--qf', '%{NAME}', name)
-  const listing = await rpm('-ql', name)
-  const binary = listing.split('\n').find((line) => line.endsWith('/bin/sesame'))
-  const host = listing.split('\n').find((line) => line.endsWith('/bin/sesame-browser-host'))
-  if (installedName !== name || !binary || !host) throw new Error('rpm did not install the package and its browser host into a bin directory.')
+  const previousPackage = options.previous ? await installPreviousRelease(context, metadata, packages) : null
+  const { binary, host } = await (previousPackage ? packages.switchTo : packages.install)(packagePath)
   record(steps, 'package.install', true, { installKind: 'rpm', binary })
+  if (previousPackage) await launchUpgradedCandidate(context, binary, metadata, packages)
 
   const desktopPath = '/usr/share/applications/Sesame.desktop'
   const desktopEntry = await readFile(desktopPath, 'utf8').catch(() => '')
@@ -553,8 +588,8 @@ async function runRpmGate(context) {
     platform,
     architecture,
     version,
-    package: { filename: path.basename(packagePath), sha256: packageSha256, bytes: packageBytes.length, name, version: rpmVersion, release, architecture: rpmArchitecture },
-    previousPackage: null,
+    package: { filename: path.basename(packagePath), sha256: packageSha256, bytes: packageBytes.length, ...metadata },
+    previousPackage,
     binarySha256,
     steps,
     startedAt,

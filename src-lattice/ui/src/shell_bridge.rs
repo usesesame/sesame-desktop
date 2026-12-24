@@ -133,4 +133,4 @@ fn trial_only_supports_web_links() {
 }
 
 mod desktop;
-pub use desktop::DesktopShell;
+pub use desktop::{Activator, DesktopShell};

@@ -1,0 +1,257 @@
+use super::*;
+use crate::test_profile::TempDataDir;
+use latticeui::platform::App;
+use latticeui::platform::session::HostState;
+use sesame_core::profile_lock::{PROFILE_IN_USE, ProfileLock};
+use std::ffi::OsString;
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::Path;
+
+const VAULT: &[u8] = b"fictional vault saved by the current app";
+const CHILD: &str = "SESAME_TEST_OWN_HOME";
+
+fn in_own_home() -> Option<PathBuf> {
+    if env::var_os(CHILD).is_some() {
+        return Some(env::home_dir().unwrap());
+    }
+    let home = TempDataDir::new("home");
+    for folder in ["runtime", "data"] {
+        fs::create_dir(home.0.join(folder)).unwrap();
+    }
+    let finished = std::process::Command::new(env::current_exe().unwrap())
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &home.0)
+        .env("TMPDIR", &home.0)
+        .env("XDG_RUNTIME_DIR", home.0.join("runtime"))
+        .env("XDG_DATA_HOME", home.0.join("data"))
+        .env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent")
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+        .env(CHILD, "1")
+        .current_dir(&home.0)
+        .arg("--exact")
+        .arg(std::thread::current().name().unwrap())
+        .output()
+        .unwrap();
+    let output = String::from_utf8_lossy(&finished.stdout);
+    assert!(
+        finished.status.success() && output.contains("1 passed"),
+        "{output}{}",
+        String::from_utf8_lossy(&finished.stderr)
+    );
+    None
+}
+
+fn arguments<const N: usize>(args: [&str; N]) -> impl Iterator<Item = OsString> {
+    args.map(OsString::from).into_iter()
+}
+
+fn profile_at(folder: &Path) -> AppPaths {
+    fs::create_dir_all(folder).unwrap();
+    let paths = AppPaths::from_data_dir(folder.to_path_buf());
+    fs::write(paths.vault_path(), VAULT).unwrap();
+    paths
+}
+
+fn names(folder: &Path) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+fn copies(paths: &AppPaths) -> Vec<Vec<u8>> {
+    fs::read_dir(paths.data_dir().join("backups"))
+        .into_iter()
+        .flatten()
+        .map(|entry| fs::read(entry.unwrap().path()).unwrap())
+        .collect()
+}
+
+#[test]
+fn the_trial_refuses_every_way_into_the_installed_profile() {
+    let Some(home) = in_own_home() else { return };
+    let usual = home.join(".local/share").join(APP_IDENTIFIER);
+    let chosen = home.join("data").join(APP_IDENTIFIER);
+    let refused = |flag: &str, folder: &Path| {
+        let parsed = parse_args(arguments([flag, folder.to_str().unwrap()])).unwrap();
+        assert_eq!(preview(parsed), Err(NOT_APART.into()), "{flag} {folder:?}");
+    };
+
+    for installed in [&usual, &chosen] {
+        let parent = installed.parent().unwrap();
+        fs::create_dir_all(parent).unwrap();
+        refused("--new-profile", installed);
+        assert!(!installed.exists());
+        let linked_parent = home.join("linked-parent");
+        symlink(parent, &linked_parent).unwrap();
+        refused("--new-profile", &linked_parent.join(APP_IDENTIFIER));
+        assert!(!installed.exists());
+        let elsewhere = home.join("elsewhere");
+        symlink(&elsewhere, installed).unwrap();
+        refused("--new-profile", &elsewhere);
+        assert!(!elsewhere.exists());
+        fs::remove_file(installed).unwrap();
+
+        profile_at(installed);
+        profile_at(&installed.join("backups/older"));
+        fs::write(parent.join("vault.sesame"), VAULT).unwrap();
+        let linked = home.join("linked");
+        symlink(installed, &linked).unwrap();
+        let linked_vault = home.join("linked-vault");
+        fs::create_dir(&linked_vault).unwrap();
+        symlink(
+            installed.join("vault.sesame"),
+            linked_vault.join("vault.sesame"),
+        )
+        .unwrap();
+        let linked_backups = home.join("linked-backups");
+        profile_at(&linked_backups);
+        symlink(installed.join("backups"), linked_backups.join("backups")).unwrap();
+        let relative = installed.strip_prefix(&home).unwrap();
+        for folder in [
+            installed.as_path(),
+            &installed.join("backups/older"),
+            &installed.join("backups/.."),
+            parent,
+            relative,
+            &linked,
+            &linked_parent.join(APP_IDENTIFIER),
+            &linked_vault,
+            &linked_backups,
+        ] {
+            refused("--data-dir", folder);
+        }
+        refused("--new-profile", &installed.join("new"));
+        refused("--new-profile", &linked.join("new"));
+        assert_eq!(names(installed), ["backups", "vault.sesame"]);
+        for used in [linked, linked_parent, linked_vault.join("vault.sesame")] {
+            fs::remove_file(used).unwrap();
+        }
+        fs::remove_dir(linked_vault).unwrap();
+        fs::remove_dir_all(linked_backups).unwrap();
+
+        let disk = home.join("disk");
+        fs::rename(installed.join("backups"), &disk).unwrap();
+        symlink(&disk, installed.join("backups")).unwrap();
+        let copied = home.join("copied");
+        profile_at(&copied);
+        symlink(&disk, copied.join("backups")).unwrap();
+        refused("--data-dir", &copied);
+        assert_eq!(names(&disk), ["older"]);
+        for used in [&copied, &disk] {
+            fs::remove_dir_all(used).unwrap();
+        }
+        fs::remove_file(installed.join("backups")).unwrap();
+    }
+
+    let installed = profile_at(&usual);
+    let backups = installed.data_dir().join("backups");
+    fs::create_dir(&backups).unwrap();
+    let trial = home.join(".local/share/sesame-lattice-trial");
+    let own = profile_at(&trial.join("profile"));
+    fs::write(trial.join(".trial"), b"").unwrap();
+    symlink(&backups, own.data_dir().join("backups")).unwrap();
+    let parsed = parse_args(arguments(["--trial"])).unwrap();
+    assert_eq!(preview(parsed), Err(NOT_APART.into()));
+    assert!(names(&backups).is_empty());
+
+    let apart = home.join("fictional");
+    let parsed = parse_args(arguments(["--new-profile", apart.to_str().unwrap()])).unwrap();
+    let stopped = preview(parsed).unwrap_err();
+    assert!(
+        stopped.contains("can't tell when this computer locks"),
+        "{stopped}"
+    );
+    assert!(apart.is_dir());
+}
+
+#[test]
+fn the_installed_app_refuses_trial_arguments_before_it_touches_a_profile() {
+    let Some(home) = in_own_home() else { return };
+    let paths = profile_at(&home.join("data").join(APP_IDENTIFIER));
+    for argument in [
+        "--trial",
+        "--demo",
+        "--data-dir",
+        "--new-profile",
+        "--data-dir=fictional",
+    ] {
+        let refused = installed(arguments(["--minimized", argument, "fictional"])).unwrap_err();
+        assert!(refused.contains("Start the trial instead"), "{refused}");
+    }
+    assert_eq!(names(paths.data_dir()), ["vault.sesame"]);
+    assert_eq!(starts_minimized(arguments(["--minimized"])), Ok(true));
+    assert_eq!(starts_minimized(arguments(["other"])), Ok(false));
+}
+
+#[test]
+fn the_installed_app_opens_the_profile_with_its_lock_and_a_copy() {
+    let Some(home) = in_own_home() else { return };
+    let paths = profile_at(&home.join("data").join(APP_IDENTIFIER));
+    let other_app = ProfileLock::acquire(paths.data_dir()).unwrap();
+    assert!(
+        installed(arguments([]))
+            .unwrap_err()
+            .contains("Window failed")
+    );
+    assert_eq!(names(paths.data_dir()), ["profile.lock", "vault.sesame"]);
+    drop(other_app);
+    assert!(
+        installed(arguments([]))
+            .unwrap_err()
+            .contains("Window failed")
+    );
+    assert_eq!(copies(&paths), [VAULT]);
+    assert_eq!(fs::read(paths.vault_path()).unwrap(), VAULT);
+}
+
+#[test]
+fn nothing_opens_the_profile_before_its_lock_and_copy() {
+    let folder = TempDataDir::new("open-order");
+    let paths = profile_at(&folder.0);
+    let opening = || Opening {
+        paths: paths.clone(),
+        create: false,
+        theme: None,
+        integrations: false,
+        shell: None,
+    };
+    let other_app = ProfileLock::acquire(paths.data_dir()).unwrap();
+    let refused = open(opening(), || panic!("the profile is in use"));
+    assert_eq!(refused.err().unwrap(), PROFILE_IN_USE);
+    assert_eq!(names(paths.data_dir()), ["profile.lock", "vault.sesame"]);
+    drop(other_app);
+
+    let mut session = None;
+    let (window, _, profile) = open(opening(), || {
+        assert!(ProfileLock::acquire(paths.data_dir()).is_err());
+        assert_eq!(copies(&paths), [VAULT]);
+        assert!(!paths.data_dir().join("logs").exists());
+        let (monitor, host) = Monitor::from_host(HostState::Active);
+        session = Some(host);
+        Ok(monitor)
+    })
+    .unwrap();
+    assert!(ProfileLock::acquire(paths.data_dir()).is_err());
+    drop((window, session, profile));
+    assert!(ProfileLock::acquire(paths.data_dir()).is_ok());
+}
+
+#[test]
+fn starting_again_raises_the_window_that_cannot_open_the_vault() {
+    let shell = DesktopShell::installed(env::current_exe().unwrap(), false).unwrap();
+    let activator = shell.activator();
+    drop(shell);
+    let mut window = blocked_window(Theme::Light, "Fictional reason.".into(), &activator);
+    assert_eq!(window.take_window_command(), None);
+    activator.activate();
+    window.runtime.advance(std::time::Duration::ZERO);
+    assert_eq!(
+        window.take_window_command(),
+        Some(platform::WindowCommand::ShowAndFocus)
+    );
+}
