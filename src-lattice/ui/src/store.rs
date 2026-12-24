@@ -423,6 +423,7 @@ struct NoteDraft {
     rev: u64,
     ask: bool,
     value: Secret,
+    error: Option<std::borrow::Cow<'static, str>>,
 }
 
 impl Desktop {
@@ -602,6 +603,11 @@ impl Desktop {
                 Msg::Live(crate::approval::Event::PairingExpired(revision.clone())),
             );
         }
+        if let Some(enabled) = services.as_ref().and_then(|s| s.desktop.pin_enabled) {
+            let prefs = &mut self.workflows.security_prefs;
+            prefs.pin_enabled = enabled;
+            prefs.pin_offered = enabled;
+        }
         if let Some(enabled) = services.as_ref().and_then(|s| s.desktop.hello_enabled) {
             self.workflows.security_prefs.windows_hello_available = enabled;
         }
@@ -688,6 +694,7 @@ impl Desktop {
             key: shown.key,
             ask: shown.ask,
             value: std::mem::take(&mut shown.value),
+            error: shown.error.take(),
         })
     }
 
@@ -717,10 +724,12 @@ impl Desktop {
         shown.value = draft.value;
         shown.ask = draft.ask;
         shown.dirty = true;
-        shown.error = changed.then(|| {
-            "This note changed while you were typing. Saving replaces the newer text, which stays in History."
-                .into()
-        });
+        shown.error = changed
+            .then(|| {
+                "This note changed while you were typing. Saving replaces the newer text, which stays in History."
+                    .into()
+            })
+            .or(draft.error);
     }
 
     pub(super) fn request_attached_release(

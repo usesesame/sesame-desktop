@@ -156,6 +156,7 @@ impl HostCore {
             icons: self.icon_snapshot(stamp.epoch),
             breach: Default::default(),
             hello_enabled: self.hello_enabled(),
+            pin_enabled: self.pin_enabled(),
             registrations: self.registrations(),
             pairing,
             pairing_expires,

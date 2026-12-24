@@ -260,6 +260,11 @@ impl HostCore {
             .collect())
     }
 
+    pub(crate) fn pin_enabled(&self) -> Option<bool> {
+        let session = self.state.session.lock().ok()?;
+        session.as_ref().map(|vault| vault.pin_wrap.is_some())
+    }
+
     pub(crate) fn hello_enabled(&self) -> Option<bool> {
         if !cfg!(windows) {
             return None;

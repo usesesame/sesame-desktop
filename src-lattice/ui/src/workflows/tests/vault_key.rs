@@ -67,6 +67,7 @@ impl RecordVault for KeyVault {
                 assert!(current.is_empty() && old.expose() == "old-kit");
                 assert!(next.expose() == "a fictional new password");
                 held.desktop.new_kit = Some(kit);
+                held.desktop.pin_enabled = Some(false);
                 "password"
             }
             Change::Key(KeyChange::RequestKit(proof)) => {
@@ -296,4 +297,27 @@ fn an_unsaved_note_asks_before_it_closes_and_saves_without_a_password() {
     pump_worker(&mut rt);
     assert_eq!(sent(&held), ["note"]);
     assert!(rt.program.workflows.typed_create.is_none());
+}
+
+#[test]
+fn the_pin_setting_follows_the_vault() {
+    let (mut rt, held) = security();
+    let prefs = &mut rt.program.workflows.security_prefs;
+    prefs.pin_enabled = true;
+    prefs.pin_offered = true;
+    let refresh = |rt: &mut TestRt| {
+        rt.sender()
+            .send(Msg::Live(crate::approval::Event::Refresh))
+            .unwrap();
+        pump_worker(rt);
+    };
+    refresh(&mut rt);
+    let prefs = &rt.program.workflows.security_prefs;
+    assert!(prefs.pin_enabled && prefs.pin_offered);
+    for enabled in [false, true] {
+        held.lock().unwrap().desktop.pin_enabled = Some(enabled);
+        refresh(&mut rt);
+        let prefs = &rt.program.workflows.security_prefs;
+        assert_eq!((prefs.pin_enabled, prefs.pin_offered), (enabled, enabled));
+    }
 }

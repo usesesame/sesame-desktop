@@ -133,6 +133,24 @@ fn cancelled_unlocks_leave_no_readable_session() {
 
 use super::test_window::*;
 
+#[test]
+fn a_pin_dropped_by_a_key_change_is_reported_as_off() {
+    #[cfg(target_os = "linux")]
+    if super::run_in_test_wallet() {
+        return;
+    }
+    let fixture = Fixture::new();
+    let mut host = LatticeVaultHost::new(fixture.core.clone());
+    host.unlock(fixture.password.as_str().into(), &|| true)
+        .unwrap();
+    let shown = |host: &LatticeVaultHost| host.services().unwrap().unwrap().desktop.pin_enabled;
+    assert_eq!(shown(&host), Some(true));
+    let mut session = fixture.core.state.session.lock().unwrap();
+    session.as_mut().unwrap().pin_wrap.take();
+    drop(session);
+    assert_eq!(shown(&host), Some(false));
+}
+
 fn submit_pin(window: &mut Window, pin: &str) {
     click(window, "unlock-method-pin");
     enter(window, "unlock-pin", pin);

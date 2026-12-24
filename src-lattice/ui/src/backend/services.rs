@@ -301,6 +301,7 @@ pub struct DesktopServices {
     pub browser_ready: bool,
     pub breach: BreachSummary,
     pub hello_enabled: Option<bool>,
+    pub pin_enabled: Option<bool>,
     pub registrations: Vec<(BrowserFamily, Registration)>,
     pub pairing: Option<String>,
     pub pairing_expires: Option<std::time::Instant>,

@@ -426,6 +426,8 @@ fn a_typed_note_survives_a_change_made_elsewhere() {
     wait_for(&mut w, |w| {
         contains(w, "This note changed while you were typing")
     });
+    refresh_again(&mut w);
+    assert!(contains(&w, "This note changed while you were typing"));
     let field = node(&w, "note-text").unwrap();
     assert!(w.runtime.view().field(field).unwrap().value() == "Ferry at nine");
     enter(&mut w, "note-password", password.expose());
@@ -436,6 +438,43 @@ fn a_typed_note_survives_a_change_made_elsewhere() {
         .read(&id, revision, password.clone(), &|| true)
         .unwrap();
     assert!(saved.expose() == "Ferry at nine");
+}
+
+fn refresh_again(w: &mut Window) {
+    w.runtime
+        .sender()
+        .send(sesame_native_ui::Msg::Live(
+            sesame_native_ui::approval::Event::Refresh,
+        ))
+        .unwrap();
+    for _ in 0..60 {
+        w.runtime.advance(Duration::from_millis(5));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_note_that_could_not_be_saved_keeps_its_text_and_the_reason() {
+    #[cfg(target_os = "linux")]
+    if run_in_test_wallet() {
+        return;
+    }
+    let dir = TempDataDir::new("note-refused").asking_for_password();
+    let password = Secret::from(fictional_password());
+    seed(&dir, &password, true);
+    let (mut w, _session, _core) = unlock(&dir, &password);
+    click(&mut w, "account-1");
+    show_text(&mut w, &password);
+    enter(&mut w, "note-text", "Ferry at nine");
+    std::fs::write(dir.0.join("vault.sesame"), br#"{"formatVersion":9999}"#).unwrap();
+    enter(&mut w, "note-password", password.expose());
+    click(&mut w, "save-note");
+    let reason = "couldn't confirm the change";
+    wait_for(&mut w, |w| contains(w, reason));
+    refresh_again(&mut w);
+    assert!(contains(&w, reason));
+    let field = node(&w, "note-text").unwrap();
+    assert!(w.runtime.view().field(field).unwrap().value() == "Ferry at nine");
 }
 
 #[test]
