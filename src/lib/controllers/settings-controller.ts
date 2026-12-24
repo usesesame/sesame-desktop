@@ -97,7 +97,7 @@ const emptyDiagnostics: DiagnosticStatus = { exists: false, eventCount: 0, error
 const emptyService: ServiceConnectionStatus = { state: 'disconnected', connected: false, online: false, syncAvailable: false, browserHelperAvailable: false }
 const emptyWebsiteIconCache: WebsiteIconCacheStatus = { entryCount: 0, iconCount: 0, sizeBytes: 0 }
 
-const UNAVAILABLE_ACCOUNT: ServiceAccount = { plan: { state: 'unavailable' } }
+const UNAVAILABLE_ACCOUNT: ServiceAccount = { billing: false, plan: { state: 'unavailable' } }
 
 export const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000
 export const UPDATE_CHECK_TICK_MS = 60 * 60 * 1000
