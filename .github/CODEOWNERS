@@ -20,6 +20,7 @@
 # most likely to skim and least able to reconstruct later.
 /package-lock.json              @d0mkaaa
 /src-tauri/Cargo.lock           @d0mkaaa
+/src-lattice/Cargo.lock         @d0mkaaa
 
 # ---------------------------------------------------------------------------
 # The vault core. Unlock, key derivation, encryption, backups, secure deletion.

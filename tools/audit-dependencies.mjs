@@ -4,6 +4,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
+import { dependencyGraphs } from './dependency-admission.mjs'
 import { onlyResourceExhaustion } from './audit-sbom.mjs'
 import { readShippedPackages } from './shipped-packages.mjs'
 
@@ -128,6 +129,19 @@ export const cargoFindings = (report) => {
   }))
 }
 
+export const cargoLockFindings = async (report) => {
+  const findings = new Map()
+  for (const { cargoLockFile } of dependencyGraphs) {
+    for (const finding of cargoFindings(await report(cargoLockFile))) {
+      const key = `${finding.package}|${finding.id}`
+      const known = findings.get(key)
+      if (known) known.lockfiles.push(cargoLockFile)
+      else findings.set(key, { ...finding, lockfiles: [cargoLockFile] })
+    }
+  }
+  return [...findings.values()]
+}
+
 export const evaluateFindings = (findings, exceptions, { ships = () => true } = {}) => {
   const matches = (finding, entry) => entry.id === finding.id && entry.package === finding.package
   const accepted = []
@@ -208,7 +222,7 @@ const main = async () => {
   const exceptions = loadExceptions(today)
   const findings = [
     ...npmFindings(await auditReport('npm', ['audit', '--json'], root)),
-    ...cargoFindings(await auditReport('cargo', ['audit', '--json', '--file', 'src-tauri/Cargo.lock'], root)),
+    ...(await cargoLockFindings((lockfile) => auditReport('cargo', ['audit', '--json', '--file', lockfile], root))),
   ]
   const { accepted, blocking, buildTools, unused } = evaluateFindings(findings, exceptions, { ships: await loadShippedState() })
   for (const finding of accepted) {
@@ -221,7 +235,7 @@ const main = async () => {
     console.log(`No longer reported, so the exception can be removed: ${entry.id} in ${entry.package}.`)
   }
   for (const finding of blocking) {
-    console.error(`${finding.severity} ${finding.id} in ${finding.ecosystem} package ${finding.package}: ${finding.title} ${finding.url}`.trim())
+    console.error(`${finding.severity} ${finding.id} in ${finding.ecosystem} package ${finding.package}${finding.lockfiles ? ` from ${finding.lockfiles.join(' and ')}` : ''}: ${finding.title} ${finding.url}`.trim())
   }
   if (blocking.length > 0) {
     console.error(`Fix these advisories or add a reviewed exception to ${path.relative(root, exceptionsPath)}.`)

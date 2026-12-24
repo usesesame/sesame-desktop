@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { checkAdmission, checkWorkspace, matchesVersion, parseCargoLock } from './dependency-admission.mjs'
+import { checkAdmission, checkWorkspace, dependencyGraphs, matchesVersion, nativeGraph, parseCargoLock } from './dependency-admission.mjs'
 
 const cratesIo = 'registry+https://github.com/rust-lang/crates.io-index'
 const workspaceId = 'path+file:///fixture/sesame#0.3.0'
@@ -67,14 +67,59 @@ function check(fixture, admission, npmLock = npmFixture({})) {
   return checkAdmission({ cargoLock: fixture.lock, npmLock, metadata: fixture.metadata, admission })
 }
 
-test('the current tree passes the admission gate', () => {
-  const result = checkWorkspace()
-  assert.deepEqual(result.foreignSources, [])
-  assert.deepEqual(result.missingChecksums, [])
-  assert.deepEqual(result.missingIntegrity, [])
-  assert.deepEqual(result.unadmitted, [])
-  assert.deepEqual(result.mismatched, [])
-  assert.deepEqual(result.stale, [])
+for (const graph of dependencyGraphs) {
+  test(`${graph.cargoLockFile} passes the admission gate`, () => {
+    for (const [name, problems] of Object.entries(checkWorkspace({ graph }))) assert.deepEqual(problems, [], name)
+  })
+}
+
+test('the gate covers every shipped Cargo lockfile', () => {
+  assert.deepEqual(dependencyGraphs.map((graph) => graph.cargoLockFile), ['src-tauri/Cargo.lock', 'src-lattice/Cargo.lock'])
+})
+
+test('a package planted in the native lockfile fails the gate', () => {
+  const fixture = cargoFixture({
+    packages: [
+      { name: 'planted-crate', version: '1.0.0', source: cratesIo, checksum: checksum('a') },
+      { name: 'unsigned-crate', version: '1.0.0', source: cratesIo },
+    ],
+    direct: [{ name: 'planted-crate', version: '1.0.0' }],
+  })
+  const result = checkAdmission({ cargoLock: fixture.lock, metadata: fixture.metadata, admission: admissionOf([]), graph: nativeGraph })
+  assert.ok(result.unadmitted.some((line) => line.includes('planted-crate') && line.includes('src-lattice/')))
+  assert.ok(result.missingChecksums.some((line) => line.includes('unsigned-crate')))
+})
+
+test('a git package passes only at the admitted Sesame repository and commit', () => {
+  const repository = 'https://github.com/usesesame/toolkit.git'
+  const revision = '0123456789abcdef0123456789abcdef01234567'
+  const other = 'f'.repeat(40)
+  const admitted = admissionOf([{ name: 'toolkit', version: '0.1', source: 'git', repository, revision }])
+  const locked = (source, version = '0.1.0') => check(cargoFixture({ packages: [{ name: 'toolkit', version, source }] }), admitted)
+  const pinned = `git+${repository}?rev=${revision}#${revision}`
+  assert.deepEqual(locked(pinned).foreignSources, [])
+  assert.deepEqual(locked(pinned).stale, [])
+  assert.equal(locked(pinned, '0.2.0').mismatched.length, 1)
+  for (const source of [
+    `git+${repository}?rev=${other}#${other}`,
+    `git+${repository}?rev=${revision}#${other}`,
+    `git+${repository}?branch=master#${revision}`,
+    `git+${repository}#${revision}`,
+    `git+https://github.com/someone/toolkit.git?rev=${revision}#${revision}`,
+  ]) {
+    assert.equal(locked(source).foreignSources.length, 1, source)
+  }
+  for (const entry of [
+    { repository: 'https://github.com/someone/toolkit.git', revision },
+    { repository, revision: 'master' },
+    { repository, revision: revision.slice(0, 7) },
+    { repository },
+  ]) {
+    assert.throws(
+      () => check(cargoFixture({}), admissionOf([{ name: 'toolkit', version: '0.1', source: 'git', ...entry }])),
+      /full commit revision/,
+    )
+  }
 })
 
 test('a git-sourced package fails the source check', () => {

@@ -4,6 +4,8 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
+import { dependencyGraphs } from './dependency-admission.mjs'
+
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const read = (...parts) => readFileSync(join(root, ...parts), 'utf8')
 
@@ -210,7 +212,7 @@ test('review routing names paths that exist in this repository', () => {
   for (const control of ['/.github/', '/package.json']) {
     assert.ok(owners.includes(control), `the repository does not route ${control}`)
   }
-  for (const control of ['/package-lock.json', '/src-tauri/Cargo.lock']) {
+  for (const control of ['/package-lock.json', '/src-tauri/Cargo.lock', '/src-lattice/Cargo.lock']) {
     assert.ok(owners.includes(control), `the repository does not route ${control}`)
   }
   for (const [, routed] of owners.matchAll(/^(\/[^\s#]+)/gm)) {
@@ -226,6 +228,11 @@ test('every dependency ecosystem this repository uses is updated', () => {
   for (const ecosystem of ['npm', 'cargo', 'github-actions']) {
     assert.match(body, new RegExp(`package-ecosystem: ${ecosystem}\\b`), `dependabot does not update ${ecosystem}`)
   }
+  for (const { cargoLockFile } of dependencyGraphs) {
+    const directory = cargoLockFile.slice(0, cargoLockFile.lastIndexOf('/'))
+    assert.ok(body.includes(`package-ecosystem: cargo\n    directory: /${directory}\n`), `dependabot does not update ${directory}`)
+  }
+  assert.match(jobBlock(read('.github', 'workflows', 'ci.yml'), 'supply-chain'), /supply-chain:sbom:native[\s\S]*sbom:audit -- --sbom "release-evidence\/sesame-native-/)
 })
 
 test('the security policy tells a reporter where to send a vulnerability', () => {
