@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -46,7 +47,25 @@ pub struct HostCore {
     pub(crate) icons: crate::website_icons::Icons,
     pub scan: BreachScanState,
     pub approvals: BrowserFillState,
-    reset: Mutex<Option<ResetSender<sesame_native_ui::Msg>>>,
+    reset: Mutex<Option<Window>>,
+    opener: Mutex<Option<Window>>,
+}
+
+type Window = Arc<ResetSender<sesame_native_ui::Msg>>;
+
+thread_local! {
+    static ASKED_BY: RefCell<Option<Option<Window>>> = const { RefCell::new(None) };
+}
+
+fn answering<T>(window: Option<Window>, work: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Option<Window>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ASKED_BY.replace(self.0.take());
+        }
+    }
+    let _restore = Restore(ASKED_BY.replace(Some(window)));
+    work()
 }
 
 impl HostCore {
@@ -74,6 +93,7 @@ impl HostCore {
             scan: BreachScanState::default(),
             approvals: BrowserFillState::sharing(slot),
             reset: Mutex::new(None),
+            opener: Mutex::new(None),
         })
     }
 
@@ -83,16 +103,29 @@ impl HostCore {
         operation: impl FnOnce(&Self) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
         let _writer = self.writers.lock().map_err(|_| Failure::Storage)?;
+        let window = self.asking_window();
         if !live() {
             return Err(Failure::Conflict);
         }
-        let result = operation(self);
-        if !live() {
-            application::lifecycle::lock_and_notify(&self.state, self)
-                .map_err(|_| Failure::Storage)?;
-            return Err(Failure::Conflict);
+        answering(window, || {
+            let result = operation(self);
+            if !live() {
+                application::lifecycle::lock_and_notify(&self.state, self)
+                    .map_err(|_| Failure::Storage)?;
+                return Err(Failure::Conflict);
+            }
+            result
+        })
+    }
+
+    fn asking_window(&self) -> Option<Window> {
+        let window = self.reset.lock().ok()?.clone();
+        if self.state.session.lock().is_ok_and(|open| open.is_none())
+            && let Ok(mut opener) = self.opener.lock()
+        {
+            opener.clone_from(&window);
         }
-        result
+        window
     }
 
     pub fn paths(&self) -> &AppPaths {
@@ -101,7 +134,7 @@ impl HostCore {
 
     pub fn bind_reset_sender(&self, sender: ResetSender<sesame_native_ui::Msg>) {
         if let Ok(mut guard) = self.reset.lock() {
-            *guard = Some(sender);
+            *guard = Some(Arc::new(sender));
         }
     }
 
@@ -181,8 +214,10 @@ impl DesktopEffects for HostCore {
     }
 
     fn emit_vault_locked(&self) -> Result<(), ()> {
-        let reset = self.reset.lock().ok().and_then(|mut guard| guard.take());
-        if let Some(sender) = reset {
+        let window = ASKED_BY
+            .with_borrow(Clone::clone)
+            .unwrap_or_else(|| self.reset.lock().ok().and_then(|guard| guard.clone()));
+        if let Some(sender) = window {
             let _ = sender.send(sesame_native_ui::Msg::Lock);
         }
         Ok(())
@@ -345,22 +380,25 @@ impl LatticeVaultHost {
     ) -> Result<Snapshot, Failure> {
         let core = self.core.as_ref();
         let _writer = core.writers.lock().map_err(|_| Failure::Storage)?;
+        let window = core.asking_window();
         if !live() {
             return Err(Failure::Conflict);
         }
-        let snapshot = open(core)?;
-        let result = Self::snapshot(&core.state, snapshot).and_then(|records| {
-            if live() {
-                Ok(records)
-            } else {
-                Err(Failure::Conflict)
+        answering(window, || {
+            let snapshot = open(core)?;
+            let result = Self::snapshot(&core.state, snapshot).and_then(|records| {
+                if live() {
+                    Ok(records)
+                } else {
+                    Err(Failure::Conflict)
+                }
+            });
+            if result.is_err() {
+                application::lifecycle::lock_and_notify(&core.state, core)
+                    .map_err(|_| Failure::Storage)?;
             }
-        });
-        if result.is_err() {
-            application::lifecycle::lock_and_notify(&core.state, core)
-                .map_err(|_| Failure::Storage)?;
-        }
-        result
+            result
+        })
     }
 
     fn record(
@@ -889,10 +927,11 @@ impl RecordVault for LatticeVaultHost {
         self.verified = None;
         self.picked = None;
         self.previewed = None;
-        if !matches!(
-            application::lifecycle::lock_if_unlocked(&self.core.state, self.core.as_ref()),
-            Ok(true)
-        ) {
+        let opener = self.core.opener.lock().ok().and_then(|held| held.clone());
+        let locked = answering(opener, || {
+            application::lifecycle::lock_if_unlocked(&self.core.state, self.core.as_ref())
+        });
+        if !matches!(locked, Ok(true)) {
             self.core.revoke_access();
         }
     }
