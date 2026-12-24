@@ -325,3 +325,5 @@ pub(crate) mod approvals;
 mod browser_prompts;
 #[cfg(test)]
 mod own_server;
+#[cfg(test)]
+mod two_devices;

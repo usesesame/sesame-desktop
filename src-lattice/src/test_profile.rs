@@ -42,6 +42,11 @@ impl Drop for TempDataDir {
 
 #[cfg(target_os = "linux")]
 pub(crate) fn run_in_test_wallet() -> bool {
+    run_in_test_wallet_with(&[], &[])
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn run_in_test_wallet_with(keep: &[&str], arguments: &[&str]) -> bool {
     if std::env::var_os("SESAME_TEST_WALLET_CHILD").is_some() {
         return false;
     }
@@ -52,6 +57,10 @@ pub(crate) fn run_in_test_wallet() -> bool {
         .env("HOME", &dir.0)
         .env("XDG_RUNTIME_DIR", &dir.0)
         .env("SESAME_TEST_WALLET_CHILD", "1")
+        .envs(
+            keep.iter()
+                .filter_map(|name| Some((*name, std::env::var_os(name)?))),
+        )
         .args(["--", "sh", "-ec", r#"
             printf 'fictional test wallet' | gnome-keyring-daemon --unlock --components=secrets >/dev/null
             exec "$@"
@@ -59,6 +68,7 @@ pub(crate) fn run_in_test_wallet() -> bool {
         .arg(std::env::current_exe().unwrap())
         .arg("--exact")
         .arg(std::thread::current().name().unwrap())
+        .args(arguments)
         .status()
         .unwrap();
     assert!(status.success());

@@ -270,6 +270,7 @@ impl Panel {
         if let Some(value) = &offer.display {
             fields = fields.child(
                 el("input")
+                    .id("live-code")
                     .class("workflow-code")
                     .attr("type", "text")
                     .attr("aria-label", &offer.title)

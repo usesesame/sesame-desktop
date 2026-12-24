@@ -127,13 +127,18 @@ async function startProcess(binary, dataDir) {
   throw new Error(`the server did not report that it was listening within ${START_TIMEOUT_MILLISECONDS / 1000} seconds\n${redactServerLog(output.slice(-2000))}`)
 }
 
-async function provision(client, server, tests) {
+export async function openInstance(client, server) {
   const instance = client.connect(server.origin)
   const password = `station-${randomBytes(24).toString('base64url')}`
   const setupToken = client.setupTokenFrom(server.log(), server.origin)
   const { session, codes } = await client.runFirstSetup(instance, setupToken, { name: 'station-owner', password })
   client.expectStatus(await session.call('POST', '/v1/owner/step-up', { json: { password, code: await codes.next() } }), 200, 'step-up')
   client.expectStatus(await session.call('PATCH', '/v1/owner/flags/sync_enabled', { json: { enabled: true } }), 200, 'turn Sync on')
+  return { instance, session }
+}
+
+async function provision(client, server, tests) {
+  const { instance, session } = await openInstance(client, server)
   const description = client.expectStatus(await client.request(instance, 'GET', '/v1/instance'), 200, 'instance').json
   const devices = {}
   for (const test of tests) {
@@ -147,7 +152,7 @@ async function provision(client, server, tests) {
   return credentialsDocument({ url: server.origin, key: capabilityKeyOf(description), devices })
 }
 
-export async function startRealSyncServer({ serverRoot }) {
+export async function startRealSyncServer({ serverRoot, prepare = (client, server) => provision(client, server, REAL_SERVER_TESTS) }) {
   const root = resolve(serverRoot)
   const client = await loadServerClient(root)
   const workDir = mkdtempSync(join(tmpdir(), 'sesame-real-sync-'))
@@ -160,7 +165,7 @@ export async function startRealSyncServer({ serverRoot }) {
     const binary = join(workDir, 'sesame-server')
     buildServer(root, binary)
     server = await startProcess(binary, join(workDir, 'data'))
-    return { credentials: await provision(client, server, REAL_SERVER_TESTS), stop }
+    return { credentials: await prepare(client, server), stop }
   } catch (error) {
     await stop()
     throw error

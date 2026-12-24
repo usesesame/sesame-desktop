@@ -489,6 +489,10 @@ jobs:
         timeout-minutes: 20
         run: node tools/run-real-sync-station.mjs --server sesame-server
 
+      - name: Prove two native desktops sync through the real self-host server
+        timeout-minutes: 10
+        run: node tools/run-native-sync-station.mjs --server sesame-server
+
   webkit-runtime:
     needs: [lint, typecheck]
     runs-on: ubuntu-24.04
