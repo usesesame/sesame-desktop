@@ -190,6 +190,7 @@ jobs:
           cargo clippy --manifest-path src-lattice/Cargo.toml --locked --all-targets --no-default-features --features gpu -- -D warnings
 
       - name: Test the native app
+        shell: bash
         env:
           RUST_TEST_THREADS: '2'
         run: |
