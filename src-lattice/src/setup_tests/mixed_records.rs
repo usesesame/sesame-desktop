@@ -236,9 +236,9 @@ fn note_writes_reject_invalid_targets_titles_and_replays() {
             Err(Failure::Conflict)
         );
     }
-    for title in [" ".into(), "Bad\nname".into(), "X".repeat(161)] {
+    for title in [" ".to_owned(), "Bad\nname".into(), "X".repeat(161)] {
         assert_eq!(
-            notes.rename(&id, rev, title, &|| true),
+            notes.rename(&id, rev, title.into(), &|| true),
             Err(Failure::Conflict)
         );
     }

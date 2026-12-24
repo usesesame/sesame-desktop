@@ -27,7 +27,7 @@ pub(super) enum Request {
     Refresh,
     Search(String),
     ReplaceNote(usize, u64, Secret, Secret),
-    RenameNote(usize, u64, String),
+    RenameNote(usize, u64, crate::backend::NoteDetails),
     ManageFolder(FolderOp),
     SetFavourite(usize, bool),
     BulkMutate(BulkRequest),
@@ -239,8 +239,8 @@ impl Worker {
                         .replace_note(key, revision, body, proof, &live)
                         .map(Arc::new)
                         .map(ResultData::Refreshed),
-                    Request::RenameNote(key, revision, title) => vault
-                        .rename_note(key, revision, title, &live)
+                    Request::RenameNote(key, revision, details) => vault
+                        .rename_note(key, revision, details, &live)
                         .map(Arc::new)
                         .map(ResultData::Refreshed),
                     Request::ManageFolder(op) => vault

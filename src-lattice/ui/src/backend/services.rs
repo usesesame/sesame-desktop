@@ -390,6 +390,7 @@ pub enum ExportFormat {
 pub enum Change {
     RecordUse(String, UseKind),
     RestoreItems(Vec<String>),
+    NoRecoveryOptions(String),
     SaveTimeouts(u32, u32),
     KeepOlderVault,
     UpdateChecks(bool),

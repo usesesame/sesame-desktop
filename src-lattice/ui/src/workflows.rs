@@ -113,6 +113,7 @@ pub enum WorkflowMsg {
     CreateFolder,
     RenameFolder(String, String),
     DeleteFolder(String),
+    KeepFolder,
 
     TotpSearch(String),
     TotpForm(bool),
@@ -313,6 +314,8 @@ pub(super) struct TypedCreateForm {
     pub(super) primary: String,
     pub(super) secondary: String,
     pub(super) extra: String,
+    saved_tags: String,
+    pub(super) shown: std::collections::BTreeSet<crate::item_form::Hidden>,
     pub(super) secret: Secret,
     pub(super) locked: bool,
     pub(super) error: Option<std::borrow::Cow<'static, str>>,
@@ -341,6 +344,8 @@ impl TypedCreateForm {
             primary: String::new(),
             secondary: String::new(),
             extra: String::new(),
+            saved_tags: String::new(),
+            shown: Default::default(),
             secret: Secret::new(),
             locked: false,
             error: None,
@@ -412,6 +417,8 @@ impl TypedCreateForm {
             }
             ItemPayload::SecureNote { locked, body } => {
                 form.locked = *locked;
+                form.extra = login.tags.join(", ");
+                form.saved_tags.clone_from(&form.extra);
                 if !*locked {
                     form.primary = body.clone();
                 }
@@ -724,6 +731,7 @@ pub(super) struct Workflows {
     pub(super) presence: PresenceChallenge,
     pub(super) folder_input: String,
     pub(super) folder_notice: Option<String>,
+    pub(super) folder_removing: Option<String>,
     pub(super) custom_folders: Vec<String>,
     pub(super) auth: AuthenticatorState,
     pub(super) tools: ToolsState,
@@ -769,6 +777,7 @@ impl Default for Workflows {
             presence: PresenceChallenge::default(),
             folder_input: String::new(),
             folder_notice: None,
+            folder_removing: None,
             custom_folders: Vec::new(),
             auth: AuthenticatorState::default(),
             tools: ToolsState::default(),
@@ -927,6 +936,7 @@ impl Workflows {
         self.vault_key = Default::default();
         self.release_armed = false;
         self.folder_panel_open = false;
+        self.folder_removing = None;
         self.typed_create = None;
         self.leave_page();
         self.tools.generated.wipe();
@@ -1120,6 +1130,9 @@ impl Desktop {
             WorkflowMsg::ToggleFolderPanel => {
                 if self.store.allows_folders() && self.bulk.is_none() && !self.list.pinned_list {
                     self.workflows.folder_panel_open = !self.workflows.folder_panel_open;
+                    self.workflows.folder_removing = None;
+                    self.workflows.folder_notice = None;
+                    self.items.stop_filing();
                     cx.focus(if self.workflows.folder_panel_open {
                         "folder-name-input"
                     } else {
@@ -1365,14 +1378,23 @@ impl Desktop {
                     else {
                         return;
                     };
+                    let tags = (form.extra != form.saved_tags).then(|| {
+                        backend::Fields::<String> {
+                            tags: form.extra.clone(),
+                            ..Default::default()
+                        }
+                        .tags()
+                    });
                     form.error = if title.is_empty()
                         || title.chars().any(char::is_control)
                         || title.chars().count() > 160
                     {
                         Some("Enter a title with 1 to 160 characters on one line.".into())
+                    } else if tags.iter().flatten().any(|tag| tag.chars().count() > 100) {
+                        Some("Keep each tag under 101 characters.".into())
                     } else if self
                         .store
-                        .rename_note(key, form.revision, title, cx)
+                        .rename_note(key, form.revision, backend::NoteDetails { title, tags }, cx)
                         .is_err()
                     {
                         Some("Sesame is busy. Try again after the vault refreshes.".into())
@@ -1966,6 +1988,7 @@ impl Desktop {
                 self.workflows.folder_input.clear();
                 if self.store.backed_by_vault() {
                     if self.store.allows_folders() {
+                        self.items.naming = Some(name.clone());
                         let _ = self.store.submit_folder(FolderOp::Create(name), cx);
                     }
                 } else if !self
@@ -1996,7 +2019,19 @@ impl Desktop {
                     *slot = name;
                 }
             }
+            WorkflowMsg::DeleteFolder(id)
+                if self.workflows.folder_removing.as_ref() != Some(&id) =>
+            {
+                self.workflows.folder_removing = Some(id);
+                self.workflows.folder_notice = None;
+                cx.focus("keep-folder");
+            }
+            WorkflowMsg::KeepFolder => {
+                self.workflows.folder_removing = None;
+                cx.focus("delete-folder");
+            }
             WorkflowMsg::DeleteFolder(id) => {
+                self.workflows.folder_removing = None;
                 if self.store.backed_by_vault() {
                     if self.store.allows_folders() {
                         let _ = self.store.submit_folder(FolderOp::Delete(id), cx);

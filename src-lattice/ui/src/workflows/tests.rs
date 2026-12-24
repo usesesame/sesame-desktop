@@ -1519,6 +1519,7 @@ fn attached_lifecycle_unlock_methods_and_folder_rename_delete() {
         .unwrap();
     rt.advance(Duration::ZERO);
     click(&mut rt, "delete-folder");
+    click(&mut rt, "confirm-delete-folder");
     pump_worker(&mut rt);
     assert!(
         rt.program

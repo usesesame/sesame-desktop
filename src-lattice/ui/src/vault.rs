@@ -486,6 +486,45 @@ impl Desktop {
             && self.store.allows_folders()
             && self.workflows.folder_panel_open)
             .then(|| {
+                if let Collection::Stored(folder) = &self.list.collection
+                    && self.workflows.folder_removing.as_ref() == Some(&folder.id)
+                {
+                    let count = self
+                        .logins
+                        .iter()
+                        .filter(|row| {
+                            !row.deleted
+                                && matches!(&row.folder, Some(Destination::Stored(saved)) if saved.id == folder.id)
+                        })
+                        .count();
+                    return el("div")
+                        .class("vault-folder-bar")
+                        .attr("role", "group")
+                        .attr("aria-label", "Delete folder")
+                        .child(el("p").text(match count {
+                            0 => "Delete this empty folder?".to_owned(),
+                            1 => "Delete this folder? Its item moves to Unfiled.".to_owned(),
+                            count => format!("Delete this folder? Its {count} items move to Unfiled."),
+                        }))
+                        .child(
+                            el("button")
+                                .id("keep-folder")
+                                .attr("type", "button")
+                                .class("secondary-button")
+                                .on_click(Msg::Workflow(WorkflowMsg::KeepFolder))
+                                .text("Cancel"),
+                        )
+                        .child(
+                            el("button")
+                                .id("confirm-delete-folder")
+                                .attr("type", "button")
+                                .class("danger-button")
+                                .on_click(Msg::Workflow(WorkflowMsg::DeleteFolder(
+                                    folder.id.clone(),
+                                )))
+                                .text("Delete folder"),
+                        );
+                }
                 let mut bar = el("div")
                     .class("vault-folder-bar")
                     .child(

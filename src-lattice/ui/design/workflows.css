@@ -239,6 +239,7 @@
   background-color: var(--field-bg-hover);
   border-bottom-color: var(--accent);
 }
+.vault-folder-bar p { flex: 1 1 100%; margin: 0; color: var(--text-2); }
 #folder-feedback {
   margin-top: var(--space-1);
   color: var(--text-2);

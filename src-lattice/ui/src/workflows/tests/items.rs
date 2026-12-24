@@ -121,3 +121,35 @@ fn choosing_a_tag_narrows_the_list() {
     assert_eq!(rt.program.shown_count(), 1);
     assert_eq!(rt.program.entry_title(0), Some("Harbor"));
 }
+
+#[test]
+fn deleting_a_folder_says_where_its_items_go_and_waits_for_a_second_press() {
+    let (mut rt, state) = vault(false);
+    let folder = rt
+        .program
+        .logins
+        .iter()
+        .find_map(|row| match &row.folder {
+            Some(Destination::Stored(folder)) => Some(folder.clone()),
+            _ => None,
+        })
+        .unwrap();
+    rt.program.list.collection = Collection::Stored(folder);
+    rt.program.workflows.folder_panel_open = true;
+    rt.program.refresh_shown();
+    rt.sender().send(Msg::Dismiss).unwrap();
+    rt.advance(Duration::ZERO);
+    click(&mut rt, "delete-folder");
+    assert!(screen_text(
+        &rt,
+        "Delete this folder? Its item moves to Unfiled."
+    ));
+    click(&mut rt, "keep-folder");
+    pump_worker(&mut rt);
+    assert_eq!(state.lock().unwrap().folders.len(), 2);
+    click(&mut rt, "delete-folder");
+    click(&mut rt, "confirm-delete-folder");
+    pump_worker(&mut rt);
+    assert_eq!(state.lock().unwrap().folders.len(), 1);
+    assert_eq!(state.lock().unwrap().records.len(), 2);
+}

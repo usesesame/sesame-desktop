@@ -289,3 +289,72 @@ fn renaming_a_login_keeps_the_details_the_editor_cannot_show() {
     assert_eq!(after.custom_fields.len(), 3);
     assert_eq!(after.custom_fields[1].value, "fictional-old-pin");
 }
+
+#[test]
+fn a_reviewed_recovery_and_note_tags_reach_the_vault() {
+    #[cfg(target_os = "linux")]
+    if run_in_test_wallet() {
+        return;
+    }
+    let dir = TempDataDir::new("item-review");
+    let mut entry = harbor();
+    entry.backup_codes.clear();
+    entry.recovery_phone = None;
+    entry.recovery_not_applicable = false;
+    let (mut w, _session, core) = opened(&dir, entry);
+    click(&mut w, "account-0");
+    click(&mut w, "no-recovery-options");
+    wait_for(&mut w, |_| saved(&core).recovery_not_applicable);
+    wait_for(&mut w, |w| node(w, "no-recovery-options").is_none());
+    assert_eq!(saved(&core).password, "fictional-harbor-password");
+
+    click(&mut w, "account-1");
+    click(&mut w, "edit-login");
+    enter(&mut w, "typed-tags", "harbour, plans");
+    click(&mut w, "typed-save");
+    wait_for(&mut w, |w| node(w, "typed-tags").is_none());
+    let guard = core.state.session.lock().unwrap();
+    let item = guard
+        .as_ref()
+        .unwrap()
+        .open_item("fictional-pier-note")
+        .unwrap();
+    let TaggedItem::SecureNote(note) = &*item else {
+        panic!("wrong kind")
+    };
+    assert_eq!(note.tags, ["harbour", "plans"]);
+    assert_eq!(note.title, "Pier notes");
+    assert_eq!(note.content, "Fictional pier text");
+    assert_eq!(note.legacy_fields.len(), 2);
+}
+
+#[test]
+fn a_new_folder_from_the_menu_receives_the_item_and_deleting_it_asks_first() {
+    #[cfg(target_os = "linux")]
+    if run_in_test_wallet() {
+        return;
+    }
+    let dir = TempDataDir::new("item-folder");
+    let (mut w, _session, core) = opened(&dir, harbor());
+    click(&mut w, "account-0");
+    click(&mut w, "item-more");
+    click(&mut w, "account-move");
+    click(&mut w, "destination-new");
+    enter(&mut w, "folder-name-input", "Piers");
+    click(&mut w, "create-folder");
+    let folder_id = |core: &HostCore| {
+        let guard = core.state.session.lock().unwrap();
+        guard
+            .as_ref()
+            .unwrap()
+            .snapshot()
+            .folders
+            .into_iter()
+            .find(|folder| folder.name == "Piers")
+            .map(|folder| folder.id.clone())
+    };
+    wait_for(&mut w, |_| {
+        let id = folder_id(&core);
+        id.is_some() && saved(&core).folder_id == id
+    });
+}

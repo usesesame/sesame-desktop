@@ -7,7 +7,9 @@ mod services;
 pub use services::*;
 pub mod types;
 pub(crate) use records::{BulkRequest, Indexed, Loaded, Source};
-pub use records::{Folder, NoteCatalog, NoteSummary, Record, RecordVault, SecureNotes, Snapshot};
+pub use records::{
+    Folder, NoteCatalog, NoteDetails, NoteSummary, Record, RecordVault, SecureNotes, Snapshot,
+};
 pub use types::*;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]

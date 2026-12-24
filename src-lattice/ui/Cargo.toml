@@ -13,3 +13,4 @@ bench-metrics = ["latticeui/bench-metrics"]
 [dependencies]
 latticeui.workspace = true
 sesame-core = { path = "../../src-tauri/sesame-core" }
+time = "0.3"

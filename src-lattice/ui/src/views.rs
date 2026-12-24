@@ -12,6 +12,18 @@ fn setup_lock_button() -> El<Msg> {
         .text("Lock and finish later")
 }
 
+fn note_tags(form: &workflows::TypedCreateForm, pending: bool) -> El<Msg> {
+    el("label").child(el("span").text("Tags")).child(
+        el("input")
+            .id("typed-tags")
+            .attr("type", "text")
+            .attr("placeholder", "Separate tags with commas")
+            .attr_if("disabled", "", pending)
+            .attr("value", &form.extra)
+            .on_input(|v| Msg::Workflow(WorkflowMsg::TypedExtra(v))),
+    )
+}
+
 impl Desktop {
     pub(super) fn setup_screen(&self) -> El<Msg> {
         let setup = &self.workflows.setup;
@@ -236,7 +248,9 @@ impl Desktop {
         );
         if item {
             fields = form.item_fields(fields, pending, ask);
-        } else if attached && !rename {
+        } else if rename {
+            fields = fields.child(note_tags(form, pending));
+        } else if attached {
             fields = fields
                 .child(
                     el("label").child(el("span").text("Note")).child(
@@ -250,17 +264,7 @@ impl Desktop {
                     ),
                 )
                 .children(ask.then(|| form.proof_field(pending)))
-                .child(
-                    el("label").child(el("span").text("Tags")).child(
-                        el("input")
-                            .id("typed-tags")
-                            .attr("type", "text")
-                            .attr("placeholder", "Separate tags with commas")
-                            .attr_if("disabled", "", pending)
-                            .attr("value", &form.extra)
-                            .on_input(|v| Msg::Workflow(WorkflowMsg::TypedExtra(v))),
-                    ),
-                )
+                .child(note_tags(form, pending))
                 .child(
                     el("label")
                         .class("recovery-confirm")
@@ -331,7 +335,7 @@ impl Desktop {
             );
         }
         let heading_text = if rename {
-            "Rename secure note".into()
+            "Edit note details".into()
         } else if item {
             form.heading().into()
         } else if attached {
@@ -428,9 +432,7 @@ impl Desktop {
                                         .on_click(Msg::Workflow(WorkflowMsg::SaveTypedCreate))
                                         .text(if pending {
                                             "Saving…"
-                                        } else if rename {
-                                            "Save title"
-                                        } else if item && form.editing.is_some() {
+                                        } else if rename || (item && form.editing.is_some()) {
                                             "Save changes"
                                         } else if item {
                                             form.save_label()

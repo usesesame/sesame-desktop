@@ -400,6 +400,13 @@ impl HostCore {
                     history::restore_trashed_item_in_state(&self.state, id).map_err(refused)?;
                 }
             }
+            Change::NoRecoveryOptions(id) => {
+                sesame_app::application::logins::mark_login_recovery_not_applicable_in_state(
+                    &self.state,
+                    &id,
+                )
+                .map_err(refused)?;
+            }
             Change::KeepOlderVault => {
                 sesame_app::application::unlock::accept_rollback_in_state(&self.state, self)
                     .map_err(told)?

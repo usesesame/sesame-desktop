@@ -11,7 +11,17 @@ pub enum Edit {
     Label(usize, String),
     Custom(usize, Secret),
     Type(usize, &'static str),
+    Show(Hidden),
+    Forget(usize),
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Hidden {
+    Field(&'static str),
+    Custom(usize),
+}
+
+const WIFI_TYPES: [&str; 6] = ["WPA3", "WPA2/WPA3", "WPA2", "WPA", "WEP", "Open"];
 
 fn message(edit: Edit) -> Msg {
     Msg::Workflow(WorkflowMsg::ItemField(edit))
@@ -125,13 +135,26 @@ impl TypedCreateForm {
             }
             Edit::Remove(i) if i < custom.len() => {
                 custom.remove(i);
+                self.shown.retain(|shown| matches!(shown, Hidden::Field(_)));
                 cx.focus("item-add-field");
             }
             Edit::Label(i, label) if i < custom.len() => custom[i].label = label,
             Edit::Custom(i, value) if i < custom.len() => custom[i].value = value,
-            Edit::Type(i, kind) if i < custom.len() && custom[i].kept_from.is_none() => {
+            Edit::Show(hidden) => {
+                if !self.shown.remove(&hidden) {
+                    self.shown.insert(hidden);
+                }
+                return;
+            }
+            Edit::Forget(i) if i < custom.len() => {
+                custom[i].kept_from = None;
+                cx.focus(&format!("item-value-{i}"));
+            }
+            Edit::Type(i, kind) if i < custom.len() => {
                 if custom[i].hidden && kind != "secret" {
                     custom[i].value = Secret::new();
+                    custom[i].kept_from = None;
+                    self.shown.remove(&Hidden::Custom(i));
                 }
                 custom[i].hidden = kind == "secret";
                 custom[i].date = kind == "date";
@@ -163,20 +186,63 @@ impl TypedCreateForm {
         let input = if matches!(key, "notes" | "public_key" | "private_key") {
             el("textarea")
         } else {
-            el("input").attr("type", if field.hidden { "password" } else { "text" })
+            let hidden = field.hidden && !self.shown.contains(&Hidden::Field(key));
+            el("input").attr("type", if hidden { "password" } else { "text" })
         };
+        let warning = self.warning(key);
         let mut input = input
             .id(&format!("item-{key}"))
             .attr("maxlength", &field.limit.to_string())
             .attr("placeholder", hint)
             .attr_if("disabled", "", pending || clearing)
             .attr("spellcheck", "false")
+            .attr_if("aria-invalid", "true", warning.is_some())
             .on_secret_input(move |s| message(Edit::Value(key, s)));
         if let Some(value) = self.fields.values.get(key) {
             input = input.secret_value(value);
         }
-        if !saved {
-            return el("label").child(el("span").text(field.label)).child(input);
+        let warning = warning.map(|text| {
+            el("span")
+                .class("field-warning")
+                .attr("role", "status")
+                .text(text)
+        });
+        let show = (field.hidden && key != "private_key")
+            .then(|| self.show_button(Hidden::Field(key), field.label, pending || clearing));
+        if !saved && show.is_none() {
+            let choices = (key == "security_type").then(|| {
+                el("div")
+                    .class("item-options")
+                    .attr("role", "group")
+                    .attr("aria-label", "Common security types")
+                    .children(WIFI_TYPES.iter().map(|&name| {
+                        let active = self.fields.value(key) == name;
+                        el("button")
+                            .key(name)
+                            .id(&format!(
+                                "wifi-{}",
+                                name.to_ascii_lowercase().replace('/', "-")
+                            ))
+                            .class("workflow-chip")
+                            .class_if("active", active)
+                            .attr("type", "button")
+                            .attr("aria-pressed", &active.to_string())
+                            .attr_if("disabled", "", pending)
+                            .on_click(message(Edit::Value(key, name.into())))
+                            .text(name)
+                    }))
+            });
+            let label = el("label")
+                .child(el("span").text(field.label))
+                .child(input)
+                .children(warning);
+            return match choices {
+                Some(choices) => el("div")
+                    .class("saved-item-field")
+                    .child(label)
+                    .child(choices),
+                None => label,
+            };
         }
         el("div")
             .class("saved-item-field")
@@ -188,7 +254,8 @@ impl TypedCreateForm {
                             .attr("for", &format!("item-{key}"))
                             .text(field.label),
                     )
-                    .child(
+                    .children(show)
+                    .children(saved.then(|| {
                         el("button")
                             .class("text-button")
                             .attr("type", "button")
@@ -207,10 +274,59 @@ impl TypedCreateForm {
                             )
                             .attr_if("disabled", "", pending)
                             .on_click(message(Edit::Clear(key)))
-                            .text(if clearing { "Keep" } else { "Remove" }),
-                    ),
+                            .text(if clearing { "Keep" } else { "Remove" })
+                    })),
             )
             .child(input)
+            .children(warning)
+    }
+
+    fn show_button(&self, hidden: Hidden, label: &str, disabled: bool) -> El<Msg> {
+        let shown = self.shown.contains(&hidden);
+        let (id, name) = match hidden {
+            Hidden::Field(key) => (format!("item-show-{key}"), label.to_lowercase()),
+            Hidden::Custom(i) => (format!("item-show-{i}"), format!("value {}", i + 1)),
+        };
+        let word = if shown { "Hide" } else { "Show" };
+        el("button")
+            .class("text-button")
+            .attr("type", "button")
+            .id(&id)
+            .attr("aria-label", &format!("{word} {name}"))
+            .attr("aria-pressed", &shown.to_string())
+            .attr_if("disabled", "", disabled)
+            .on_click(message(Edit::Show(hidden)))
+            .text(word)
+    }
+
+    fn warning(&self, key: &str) -> Option<String> {
+        if self.kind != RecordKind::Card {
+            return None;
+        }
+        let number = self.fields.value("number");
+        match key {
+            "number" => (number.len() >= 12 && !passes_check_digit(number))
+                .then(|| "Check this number. A digit looks mistyped.".into()),
+            "expiry_month" => {
+                let month = self.fields.value(key);
+                (!month.is_empty() && !matches!(month.parse(), Ok(1..=12)))
+                    .then(|| "A month runs from 01 to 12.".into())
+            }
+            "expiry_year" => card_expired(
+                self.fields.value("expiry_month"),
+                self.fields.value(key),
+                time::OffsetDateTime::now_utc().date(),
+            )
+            .then(|| "This card expired.".into()),
+            "security_code" => {
+                let code = self.fields.value(key);
+                let network = card_network(number)?;
+                let wanted = if network == "American Express" { 4 } else { 3 };
+                (!code.is_empty() && code.len() != wanted)
+                    .then(|| format!("{network} uses {wanted} digits."))
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn item_fields(&self, mut body: El<Msg>, pending: bool, ask: bool) -> El<Msg> {
@@ -243,15 +359,26 @@ impl TypedCreateForm {
                                                     "aria-pressed",
                                                     if kind == key { "true" } else { "false" },
                                                 )
-                                                .attr_if(
-                                                    "disabled",
-                                                    "",
-                                                    pending || field.kept_from.is_some(),
-                                                )
+                                                .attr_if("disabled", "", pending)
                                                 .on_click(message(Edit::Type(i, key)))
                                                 .text(label)
                                         }),
                                 )
+                                .children(
+                                    field
+                                        .hidden
+                                        .then(|| self.show_button(Hidden::Custom(i), "", pending)),
+                                )
+                                .children(field.kept_from.is_some().then(|| {
+                                    el("button")
+                                        .class("text-button")
+                                        .attr("type", "button")
+                                        .id(&format!("item-forget-{i}"))
+                                        .attr("aria-label", "Remove saved value")
+                                        .attr_if("disabled", "", pending)
+                                        .on_click(message(Edit::Forget(i)))
+                                        .text("Remove value")
+                                }))
                                 .child(
                                     el("button")
                                         .class("icon-button")
@@ -282,7 +409,13 @@ impl TypedCreateForm {
                                         el("input")
                                             .attr(
                                                 "type",
-                                                if field.hidden { "password" } else { "text" },
+                                                if field.hidden
+                                                    && !self.shown.contains(&Hidden::Custom(i))
+                                                {
+                                                    "password"
+                                                } else {
+                                                    "text"
+                                                },
                                             )
                                             .id(&format!("item-value-{i}"))
                                             .attr("maxlength", "4000")
@@ -383,6 +516,28 @@ fn card_value(key: &str, value: Secret) -> Secret {
     digits
 }
 
+fn passes_check_digit(number: &str) -> bool {
+    let sum: u32 = number
+        .bytes()
+        .rev()
+        .enumerate()
+        .map(|(index, digit)| {
+            let value = u32::from(digit.wrapping_sub(b'0'));
+            match value * 2 {
+                double if index % 2 == 1 && double > 9 => double - 9,
+                double if index % 2 == 1 => double,
+                _ => value,
+            }
+        })
+        .sum();
+    !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) && sum.is_multiple_of(10)
+}
+
+fn card_expired(month: &str, year: &str, today: time::Date) -> bool {
+    year.len() == 4
+        && sesame_core::card_expiry(month, year, today) == sesame_core::CardExpiry::Expired
+}
+
 fn card_network(number: &str) -> Option<&'static str> {
     match number.trim_start().as_bytes() {
         [b'3', b'4' | b'7', ..] => Some("American Express"),
@@ -400,7 +555,11 @@ fn card_network(number: &str) -> Option<&'static str> {
 
 fn ssh_type(public: &str, private: &str) -> Option<&'static str> {
     let public = public.trim_start();
-    if public.starts_with("ssh-ed25519") {
+    if public.starts_with("sk-ssh-ed25519@openssh.com") {
+        Some("ed25519-sk")
+    } else if public.starts_with("sk-ecdsa-sha2-nistp256@openssh.com") {
+        Some("ecdsa-sk")
+    } else if public.starts_with("ssh-ed25519") {
         Some("ed25519")
     } else if public.starts_with("ssh-rsa") || private.contains("BEGIN RSA PRIVATE KEY") {
         Some("rsa")
@@ -438,5 +597,41 @@ mod tests {
         assert_eq!(card_network("5"), None);
         assert_eq!(ssh_type("ssh-ed25519 example", ""), Some("ed25519"));
         assert_eq!(ssh_type("", "unknown"), None);
+        assert_eq!(
+            ssh_type("sk-ssh-ed25519@openssh.com AAAA", ""),
+            Some("ed25519-sk")
+        );
+        assert_eq!(
+            ssh_type("sk-ecdsa-sha2-nistp256@openssh.com AAAA", ""),
+            Some("ecdsa-sk")
+        );
+    }
+
+    #[test]
+    fn card_warnings_point_at_likely_typing_mistakes() {
+        assert!(passes_check_digit("4242424242424242"));
+        assert!(!passes_check_digit("4242424242424241"));
+        assert!(!passes_check_digit(""));
+        let christmas = time::Date::from_calendar_date(2026, time::Month::December, 25).unwrap();
+        assert!(card_expired("11", "2026", christmas));
+        assert!(!card_expired("12", "2026", christmas));
+        assert!(!card_expired("13", "2020", christmas));
+        assert!(!card_expired("01", "20", christmas));
+        let mut form = TypedCreateForm::new(RecordKind::Card);
+        form.fields
+            .values
+            .insert("number", "378282246310005".into());
+        form.fields.values.insert("security_code", "123".into());
+        assert_eq!(
+            form.warning("security_code").as_deref(),
+            Some("American Express uses 4 digits.")
+        );
+        assert_eq!(form.warning("number"), None);
+        form.fields
+            .values
+            .insert("number", "378282246310006".into());
+        assert!(form.warning("number").is_some());
+        form.fields.values.insert("expiry_month", "13".into());
+        assert!(form.warning("expiry_month").is_some());
     }
 }

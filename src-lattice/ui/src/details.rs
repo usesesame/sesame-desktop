@@ -530,6 +530,30 @@ impl Desktop {
                         copied_row(id, label, glyph, value, field)
                     })
                 }))
+                .children(login.options.as_ref().and_then(|o| {
+                    if o.recovery_not_applicable {
+                        return Some(plain_row(
+                            "login-recovery",
+                            "Recovery",
+                            "shield",
+                            "This site has no recovery options",
+                        ));
+                    }
+                    let reviewed = o.backup_code_count > 0
+                        || !o.recovery_email.is_empty()
+                        || !o.recovery_phone.is_empty();
+                    (!reviewed && self.store.connected.data.is_some()).then(|| {
+                        plain_row("login-recovery", "Recovery", "shield", "Not reviewed").child(
+                            el("button")
+                                .id("no-recovery-options")
+                                .attr("type", "button")
+                                .class("text-button")
+                                .attr_if("disabled", "", self.store.mutation_blocked())
+                                .on_click(Msg::Item(ItemMsg::NoRecovery(i)))
+                                .text("No recovery options"),
+                        )
+                    })
+                }))
                 .children(
                     login
                         .options

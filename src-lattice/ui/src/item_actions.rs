@@ -39,6 +39,7 @@ pub enum ItemMsg {
     KeepItem,
     Delete,
     Undo,
+    NoRecovery(usize),
     DropUndo(u64),
     Used(String, UseKind, u8),
 }
@@ -50,10 +51,17 @@ pub(super) struct ItemActions {
     pub(super) deleting: Option<usize>,
     trashing: Vec<String>,
     undo: Vec<String>,
+    filing: Option<String>,
+    pub(super) naming: Option<String>,
     serial: u64,
 }
 
 impl ItemActions {
+    pub(super) fn stop_filing(&mut self) {
+        self.filing = None;
+        self.naming = None;
+    }
+
     pub(super) fn trashed(&mut self, done: bool, cx: &mut Context<Msg>) {
         let ids = std::mem::take(&mut self.trashing);
         if !done || ids.is_empty() {
@@ -550,6 +558,27 @@ impl Desktop {
                     self.store.notice = Some("The vault is busy. Try again.");
                 }
             }
+            ItemMsg::NoRecovery(key) => {
+                if self.shown_item(key).is_none() {
+                    return;
+                }
+                let stamp = self.store.connected.data.as_ref().map(|data| data.stamp);
+                if let (Some(stamp), Some(id)) = (stamp, self.record_id(key))
+                    && self
+                        .store
+                        .submit_mutation(
+                            worker::Request::Change(stamp, Change::NoRecoveryOptions(id)),
+                            store::MutationKind::Item {
+                                done: "Marked as having no recovery options.",
+                                failed: "Sesame couldn't save that. Try again.",
+                            },
+                            cx,
+                        )
+                        .is_err()
+                {
+                    self.store.notice = Some("The vault is busy. Try again.");
+                }
+            }
             ItemMsg::Undo => {
                 let Some(stamp) = self.store.connected.data.as_ref().map(|data| data.stamp) else {
                     return;
@@ -560,7 +589,10 @@ impl Desktop {
                         .store
                         .submit_mutation(
                             worker::Request::Change(stamp, Change::RestoreItems(undo.clone())),
-                            store::MutationKind::Undo,
+                            store::MutationKind::Item {
+                                done: "Restored from Trash.",
+                                failed: "Sesame couldn't restore everything. Check Trash.",
+                            },
                             cx,
                         )
                         .is_err()
@@ -570,6 +602,48 @@ impl Desktop {
                 }
                 cx.focus(SEARCH_ID);
             }
+        }
+    }
+
+    pub(super) fn start_folder_for(&mut self, key: usize, cx: &mut Context<Msg>) {
+        if !self.store.allows_folders() || self.store.mutation_blocked() {
+            return;
+        }
+        self.items.filing = self.record_id(key);
+        if !self.wide {
+            self.list.detail = false;
+        }
+        self.workflows.folder_panel_open = true;
+        self.workflows.folder_removing = None;
+        self.workflows.folder_input.clear();
+        self.workflows.folder_notice =
+            Some("Name the folder. Sesame moves this item into it.".into());
+        cx.focus("folder-name-input");
+    }
+
+    pub(super) fn move_into_new_folder(&mut self, cx: &mut Context<Msg>) {
+        let Some((id, name)) = self.items.filing.take().zip(self.items.naming.take()) else {
+            return;
+        };
+        let key = self
+            .store
+            .connected
+            .data
+            .as_ref()
+            .and_then(|data| data.desktop.row_keys.get(id.as_str()).copied());
+        let folder = self
+            .editor_destinations()
+            .into_iter()
+            .find(|folder| folder.label() == name);
+        if let (Some(key), Some(folder)) = (key, folder) {
+            self.workflows.folder_panel_open = false;
+            let _ = self.store.submit_bulk(
+                backend::BulkRequest::MoveFolder {
+                    keys: vec![key],
+                    folder: Some(folder),
+                },
+                cx,
+            );
         }
     }
 

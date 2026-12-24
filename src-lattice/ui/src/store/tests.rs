@@ -772,7 +772,13 @@ fn ranked_search_validates_mixed_ids_before_any_write() {
             assert!(proof.is_empty());
             Err(Failure::Denied)
         }
-        fn rename(&self, _: &str, _: u64, _: String, _: &dyn Fn() -> bool) -> Result<(), Failure> {
+        fn rename(
+            &self,
+            _: &str,
+            _: u64,
+            _: backend::NoteDetails,
+            _: &dyn Fn() -> bool,
+        ) -> Result<(), Failure> {
             panic!("invalid request reached the note writer")
         }
     }
@@ -988,7 +994,13 @@ fn attached_refresh_denial_after_note_commit_is_not_a_bad_password() {
                 unsupported: vec![],
             })
         }
-        fn rename(&self, _: &str, _: u64, _: String, _: &dyn Fn() -> bool) -> Result<(), Failure> {
+        fn rename(
+            &self,
+            _: &str,
+            _: u64,
+            _: backend::NoteDetails,
+            _: &dyn Fn() -> bool,
+        ) -> Result<(), Failure> {
             unreachable!()
         }
         fn replace(

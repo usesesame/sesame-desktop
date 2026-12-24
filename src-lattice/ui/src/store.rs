@@ -19,7 +19,10 @@ pub(super) enum MutationKind {
     RenameNote,
     SaveItem,
     Used,
-    Undo,
+    Item {
+        done: &'static str,
+        failed: &'static str,
+    },
     NoteText(u64),
     DeleteVault,
 }
@@ -263,11 +266,11 @@ impl Store {
         &mut self,
         key: usize,
         revision: u64,
-        title: String,
+        details: backend::NoteDetails,
         cx: &mut Context<Msg>,
     ) -> Result<(), Failure> {
         self.submit_mutation(
-            Request::RenameNote(key, revision, title),
+            Request::RenameNote(key, revision, details),
             MutationKind::RenameNote,
             cx,
         )
@@ -1055,18 +1058,18 @@ impl Desktop {
                 }
                 return;
             }
-            if kind == MutationKind::Undo {
+            if let MutationKind::Item { done, failed } = kind {
                 if let Ok(ResultData::Changed(rows)) = result {
                     match rows {
                         Ok(rows) => {
                             self.apply_snapshot(Arc::unwrap_or_clone(rows), cx);
-                            self.store.notice = Some("Restored from Trash.");
+                            self.store.notice = Some(done);
                         }
                         Err(_) => self.refresh_failed(cx),
                     }
                 } else {
                     self.refresh_vault(cx);
-                    self.store.notice = Some("Sesame couldn't restore everything. Check Trash.");
+                    self.store.notice = Some(failed);
                 }
                 return;
             }
@@ -1188,6 +1191,9 @@ impl Desktop {
             match result {
                 Ok(ResultData::Refreshed(rows)) => {
                     self.apply_snapshot(Arc::unwrap_or_clone(rows), cx);
+                    if kind == MutationKind::Folder {
+                        self.move_into_new_folder(cx);
+                    }
                 }
                 Ok(ResultData::VaultDeleted) => {
                     self.workflows.data.vault_deleted = true;
@@ -1223,7 +1229,7 @@ impl Desktop {
                     | MutationKind::RenameNote
                     | MutationKind::SaveItem
                     | MutationKind::Used
-                    | MutationKind::Undo
+                    | MutationKind::Item { .. }
                     | MutationKind::Folder
                     | MutationKind::Favourite
                     | MutationKind::Bulk => {

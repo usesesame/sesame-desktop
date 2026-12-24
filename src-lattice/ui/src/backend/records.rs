@@ -83,6 +83,24 @@ pub struct NoteCatalog {
     pub unsupported: Vec<String>,
 }
 
+#[derive(Clone, Debug)]
+pub struct NoteDetails {
+    pub title: String,
+    pub tags: Option<Vec<String>>,
+}
+
+impl From<&str> for NoteDetails {
+    fn from(title: &str) -> Self {
+        title.to_owned().into()
+    }
+}
+
+impl From<String> for NoteDetails {
+    fn from(title: String) -> Self {
+        Self { title, tags: None }
+    }
+}
+
 pub trait SecureNotes: Send + 'static {
     fn catalog(&self) -> Result<NoteCatalog, Failure>;
     fn read(
@@ -108,7 +126,7 @@ pub trait SecureNotes: Send + 'static {
         &self,
         id: &str,
         revision: u64,
-        title: String,
+        details: NoteDetails,
         live: &dyn Fn() -> bool,
     ) -> Result<(), Failure>;
 }
@@ -404,7 +422,7 @@ pub(crate) trait Source: Send + 'static {
         &mut self,
         _key: usize,
         _revision: u64,
-        _title: String,
+        _details: NoteDetails,
         _live: &dyn Fn() -> bool,
     ) -> Result<Loaded, Failure> {
         Err(Failure::Unsupported)
@@ -754,11 +772,11 @@ impl<V: RecordVault> Source for Indexed<V> {
         &mut self,
         key: usize,
         revision: u64,
-        title: String,
+        details: NoteDetails,
         live: &dyn Fn() -> bool,
     ) -> Result<Loaded, Failure> {
         let (notes, id) = self.note_target(key, revision, live)?;
-        notes.rename(id, revision, title, live)?;
+        notes.rename(id, revision, details, live)?;
         if !live() {
             return Err(Failure::Conflict);
         }

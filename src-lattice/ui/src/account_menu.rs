@@ -20,6 +20,7 @@ pub enum Command {
     Favourite,
     Folders(bool),
     Move(Option<usize>),
+    NewFolder,
 }
 
 impl Desktop {
@@ -240,7 +241,12 @@ impl Desktop {
                     .class("folder-menu-items")
                     .attr("role", "menu")
                     .attr("aria-label", "Folders")
-                    .children(choices),
+                    .children(choices)
+                    .children((self.store.allows_folders()).then(|| {
+                        button("destination-new", "menuitem", Command::NewFolder)
+                            .child(icon("plus", 16, 1.8))
+                            .child(el("span").text("New folder…"))
+                    })),
             );
         } else {
             menu = menu
@@ -295,6 +301,7 @@ impl Desktop {
                 cx.focus("back");
             }
             Command::Favourite if !menu.folders => self.update(Msg::ToggleFavourite(i), cx),
+            Command::NewFolder if menu.folders => self.start_folder_for(i, cx),
             Command::Move(slot) if menu.folders => {
                 let destinations = self.editor_destinations();
                 let folder = match slot {

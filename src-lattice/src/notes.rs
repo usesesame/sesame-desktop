@@ -1,13 +1,13 @@
 use latticeui::secret::Secret;
 use sesame_app::application::{
-    record_writes::{check_note_length, record_title, save_record_in_state},
+    record_writes::{check_note_length, check_tag_lengths, record_title, save_record_in_state},
     records::record_view_in_state,
     reveal::reveal_item_field_in_state,
 };
 use sesame_app::vault::{SecureNote, SecureNoteInput, TaggedItem, VaultSnapshot};
 use sesame_lattice::host::HostCore;
-use sesame_lattice::services::refused;
-use sesame_native_ui::backend::{Failure, NoteCatalog, NoteSummary, SecureNotes};
+use sesame_lattice::services::{refused, told};
+use sesame_native_ui::backend::{Failure, NoteCatalog, NoteDetails, NoteSummary, SecureNotes};
 use std::sync::Arc;
 
 pub struct NativeNotes(pub Arc<HostCore>);
@@ -22,7 +22,7 @@ impl NativeNotes {
             .ok_or(Failure::Denied)
     }
 
-    fn current_title(&self, id: &str, revision: u64) -> Result<String, Failure> {
+    fn current(&self, id: &str, revision: u64) -> Result<(String, Vec<String>), Failure> {
         let current = self.snapshot()?;
         if current.revision != revision {
             return Err(Failure::Conflict);
@@ -31,7 +31,7 @@ impl NativeNotes {
             .items
             .into_iter()
             .find(|item| item.id == id && item.kind == "secure_note")
-            .map(|item| item.title)
+            .map(|item| (item.title, item.tags))
             .ok_or(Failure::Conflict)
     }
 
@@ -41,23 +41,28 @@ impl NativeNotes {
         revision: u64,
         proof: Secret,
         live: &dyn Fn() -> bool,
-        operation: impl FnOnce(&HostCore, String) -> Result<T, Failure>,
+        operation: impl FnOnce(&HostCore, (String, Vec<String>)) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
         self.0.write_session(live, |core| {
-            let title = self.current_title(id, revision)?;
+            let saved = self.current(id, revision)?;
             core.accept_proof(Some(proof))?;
             if live() {
-                operation(core, title)
+                operation(core, saved)
             } else {
                 Err(Failure::Conflict)
             }
         })
     }
 
-    fn save(core: &HostCore, id: &str, title: String, body: Option<Secret>) -> Result<(), Failure> {
+    fn save(
+        core: &HostCore,
+        id: &str,
+        title: String,
+        tags: Vec<String>,
+        body: Option<Secret>,
+    ) -> Result<(), Failure> {
         fn preserve(note: &mut SecureNote, existing: &SecureNote) {
             note.locked = existing.locked;
-            note.tags.clone_from(&existing.tags);
             note.legacy_fields.clone_from(&existing.legacy_fields);
         }
         fn preserve_text(note: &mut SecureNote, existing: &SecureNote) {
@@ -74,7 +79,7 @@ impl NativeNotes {
                 .map(|text| text.expose().trim().to_owned())
                 .unwrap_or_default(),
             locked: false,
-            tags: Vec::new(),
+            tags,
             kept_secrets: if body.is_some() {
                 Vec::new()
             } else {
@@ -193,8 +198,8 @@ impl SecureNotes for NativeNotes {
         live: &dyn Fn() -> bool,
     ) -> Result<(), Failure> {
         check_note_length(body.expose(), 20_000).map_err(|_| Failure::Conflict)?;
-        self.confirmed(id, revision, proof, live, |core, title| {
-            Self::save(core, id, title, Some(body))
+        self.confirmed(id, revision, proof, live, |core, (title, tags)| {
+            Self::save(core, id, title, tags, Some(body))
         })
     }
 
@@ -202,13 +207,15 @@ impl SecureNotes for NativeNotes {
         &self,
         id: &str,
         revision: u64,
-        title: String,
+        details: NoteDetails,
         live: &dyn Fn() -> bool,
     ) -> Result<(), Failure> {
         self.0.write_session(live, |core| {
-            self.current_title(id, revision)?;
+            let (_, saved_tags) = self.current(id, revision)?;
+            let tags = details.tags.unwrap_or(saved_tags);
+            check_tag_lengths(&tags).map_err(told)?;
             let title = record_title(
-                &title,
+                &details.title,
                 "Enter a note title.",
                 "That note title is too long.",
             )
@@ -216,7 +223,7 @@ impl SecureNotes for NativeNotes {
             if title.chars().any(char::is_control) || !live() {
                 return Err(Failure::Conflict);
             }
-            Self::save(core, id, title.into(), None)
+            Self::save(core, id, title.into(), tags, None)
         })
     }
 }
