@@ -475,3 +475,35 @@ fn a_lock_from_elsewhere_still_clears_the_window() {
     assert!(window.runtime.advance(Duration::ZERO).session_reset);
     assert!(window.runtime.program.page().is_none());
 }
+
+#[test]
+fn a_lock_still_reaches_a_window_that_was_reset_by_another_event() {
+    #[cfg(target_os = "linux")]
+    if run_in_test_wallet() {
+        return;
+    }
+    let dir = TempDataDir::new("lock-again");
+    let Opened {
+        core,
+        mut window,
+        session: _session,
+        password,
+        ..
+    } = unlocked_window(&dir);
+    for event in [
+        PlatformEvent::Shell(ShellEvent::QuickAccess),
+        PlatformEvent::Focus(true),
+    ] {
+        LatticeVaultHost::new(core.clone()).lock();
+        assert!(core.state.session.lock().unwrap().is_none());
+        assert!(window.event(&event).session_reset);
+        assert!(window.runtime.program.page().is_none());
+        window.runtime.view_mut().update().unwrap();
+        enter(&mut window, "master-password", &password);
+        click(&mut window, "unlock-vault");
+        wait_for(&mut window, |w| w.runtime.program.page().is_some());
+    }
+    LatticeVaultHost::new(core.clone()).lock();
+    assert!(window.runtime.advance(Duration::ZERO).session_reset);
+    assert!(window.runtime.program.page().is_none());
+}

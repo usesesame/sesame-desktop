@@ -90,6 +90,13 @@ impl Window {
         self.broker = Some(broker);
         self.bind_senders();
     }
+    fn rebound(&mut self, reply: Reply) -> Reply {
+        if reply.session_reset {
+            self.bind_senders();
+        }
+        reply
+    }
+
     fn bind_senders(&mut self) {
         let sender = self.runtime.sender();
         if let Some(host) = self.runtime.program.shell_host.as_mut() {
@@ -131,7 +138,8 @@ impl App for Window {
         if self.runtime.sender().send(crate::Msg::Theme(dark)).is_err() {
             return Reply::default();
         }
-        let mut reply = self.runtime.pump(std::time::Instant::now());
+        let reply = self.runtime.pump(std::time::Instant::now());
+        let mut reply = self.rebound(reply);
         crate::apply_theme(&mut self.runtime);
         reply.redraw = true;
         reply
@@ -152,10 +160,8 @@ impl App for Window {
             match shell_event {
                 platform::shell::ShellEvent::TrayLock => {
                     let _ = self.runtime.sender().send(crate::Msg::Lock);
-                    let mut reply = self.runtime.pump(now);
-                    if reply.session_reset {
-                        self.bind_senders();
-                    }
+                    let reply = self.runtime.pump(now);
+                    let mut reply = self.rebound(reply);
                     reply.redraw = true;
                     return reply;
                 }
@@ -176,13 +182,11 @@ impl App for Window {
                         reply.session_reset |= follow.session_reset;
                     }
                     reply.redraw = true;
-                    return reply;
+                    return self.rebound(reply);
                 }
                 platform::shell::ShellEvent::Activate => {
-                    let mut reply = self.runtime.pump(now);
-                    if reply.session_reset {
-                        self.bind_senders();
-                    }
+                    let reply = self.runtime.pump(now);
+                    let mut reply = self.rebound(reply);
                     reply.redraw = true;
                     return reply;
                 }
@@ -191,18 +195,17 @@ impl App for Window {
         if self.reduce_motion
             && let Event::Settings(settings) = event
         {
-            return crate::dispatch(
+            let reply = crate::dispatch(
                 &mut self.runtime,
                 &Event::Settings(platform::Settings {
                     reduced_motion: true,
                     ..*settings
                 }),
             );
+            return self.rebound(reply);
         }
         let reply = crate::dispatch(&mut self.runtime, event);
-        if reply.session_reset {
-            self.bind_senders();
-        }
+        let reply = self.rebound(reply);
         self.follow_system = self.runtime.program.follow_system;
         reply
     }
@@ -212,7 +215,8 @@ impl App for Window {
         key: &platform::KeyEvent,
         write: &mut dyn FnMut(&latticeui::secret::Secret) -> bool,
     ) -> Reply {
-        self.runtime.cut_selection(key, write)
+        let reply = self.runtime.cut_selection(key, write);
+        self.rebound(reply)
     }
 
     fn clipboard_written(&mut self, success: bool) {
@@ -286,10 +290,8 @@ impl App for Window {
     }
 
     fn tick(&mut self, now: std::time::Instant) -> Reply {
-        let mut reply = self.runtime.tick(now);
-        if reply.session_reset {
-            self.bind_senders();
-        }
+        let reply = self.runtime.tick(now);
+        let mut reply = self.rebound(reply);
         if self.runtime.view().stylist.env.dark != self.runtime.program.dark {
             crate::apply_theme(&mut self.runtime);
             reply.redraw = true;
@@ -516,6 +518,86 @@ mod tests {
         let _ = vaulted.checkup();
         vaulted.document_retired();
         assert_eq!(vaulted.findings_count, 0);
+    }
+
+    #[test]
+    fn every_reset_connects_a_new_lock_channel() {
+        use latticeui::ui::{ResetSender, Sender};
+        use platform::shell::ShellEvent;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Default)]
+        struct Locks(Mutex<Option<ResetSender<crate::Msg>>>);
+        impl crate::approval::Bridge for Locks {
+            fn bind(&self, _: Sender<crate::Msg>) {}
+            fn focus(&self, _: bool) {}
+            fn bind_reset(&self, sender: ResetSender<crate::Msg>) {
+                *self.0.lock().unwrap() = Some(sender);
+            }
+        }
+
+        let cut = platform::KeyEvent {
+            key: platform::Key::Char('x'),
+            pressed: true,
+            repeat: false,
+            text: None,
+            modifiers: platform::Modifiers {
+                ctrl: true,
+                ..Default::default()
+            },
+        };
+        let settings = || Event::Settings(platform::Settings::default());
+        type Route<'a> = (&'a str, Box<dyn Fn(&mut Window) -> Reply + 'a>);
+        let routes: [Route; 7] = [
+            ("tick", Box::new(|w| w.tick(std::time::Instant::now()))),
+            ("focus", Box::new(|w| w.event(&Event::Focus(true)))),
+            (
+                "quick access",
+                Box::new(|w| w.event(&Event::Shell(ShellEvent::QuickAccess))),
+            ),
+            (
+                "activate",
+                Box::new(|w| w.event(&Event::Shell(ShellEvent::Activate))),
+            ),
+            ("cut", Box::new(|w| w.cut_selection(&cut, &mut |_| false))),
+            ("settings", Box::new(|w| w.event(&settings()))),
+            (
+                "settings with reduced motion",
+                Box::new(|w| {
+                    w.reduce_motion = true;
+                    let reply = w.event(&settings());
+                    w.reduce_motion = false;
+                    reply
+                }),
+            ),
+        ];
+        let style = crate::stylist(Stylesheet::parse(""), 1100., 800., false);
+        let mut window =
+            Application::new(Desktop::overview(false, true, 10)).window(style, SystemText::new());
+        let locks = Arc::new(Locks::default());
+        window.bind_broker(locks.clone());
+        let lock = || {
+            let sender = locks.0.lock().unwrap().take();
+            sender.is_some_and(|sender| sender.send(crate::Msg::Lock).is_ok())
+        };
+        for (route, reset) in &routes {
+            assert!(lock(), "no live lock channel before {route}");
+            assert!(reset(&mut window).session_reset, "{route}");
+        }
+        assert!(locks.0.lock().unwrap().is_some());
+        for route in ["theme", "tray lock"] {
+            window.runtime.sender().send(crate::Msg::Lock).unwrap();
+            locks.0.lock().unwrap().take();
+            let reply = if route == "theme" {
+                window.follow_system = true;
+                window.system_theme_changed(true)
+            } else {
+                window.event(&Event::Shell(ShellEvent::TrayLock))
+            };
+            assert!(reply.session_reset, "{route}");
+            assert!(locks.0.lock().unwrap().is_some(), "{route}");
+        }
+        assert!(lock());
     }
 
     #[test]
