@@ -39,6 +39,7 @@ pub struct HostCore {
     pub(crate) devices: Mutex<Option<crate::syncing::Membership>>,
     pub(crate) sync_copies: Mutex<Option<(Stamp, Vec<sesame_native_ui::backend::SyncCopy>)>>,
     pub(crate) new_kit: Mutex<Option<crate::vault_key::HeldKit>>,
+    pub(crate) said: Mutex<Option<String>>,
     pub(crate) kit_clock: crate::vault_key::KitClock,
     pub(crate) coordinator: sesame_app::sync::coordinator::Coordinator,
     pub(crate) background: crate::syncing::background::Background,
@@ -94,6 +95,7 @@ impl HostCore {
             devices: Default::default(),
             sync_copies: Default::default(),
             new_kit: Default::default(),
+            said: Default::default(),
             kit_clock: Default::default(),
             coordinator: sesame_app::sync::coordinator::Coordinator::new(),
             background: Default::default(),
@@ -846,6 +848,7 @@ impl RecordVault for LatticeVaultHost {
         change: Change,
         live: &dyn Fn() -> bool,
     ) -> Result<(), Failure> {
+        self.core.heard();
         let preview = self.previewed.take();
         let verified = self.verified.take();
         let picked = self.picked.take();
@@ -871,12 +874,11 @@ impl RecordVault for LatticeVaultHost {
                     if core.current()?.0 != stamp || !live() {
                         return Err(Failure::Conflict);
                     }
-                    core.icons.stop();
-                    core.change_preferences(|next| next.site_icons = false)?;
                     if clear {
-                        core.remove_icon_cache()?;
+                        return core.clear_icon_cache(stamp.epoch);
                     }
-                    Ok(())
+                    core.icons.stop();
+                    core.change_preferences(|next| next.site_icons = false)
                 });
             }
             Change::BreachCheck(proof) => {
@@ -945,6 +947,9 @@ impl RecordVault for LatticeVaultHost {
         }
         self.core
             .write_session(live, |core| core.change(stamp, change, live))
+    }
+    fn report(&mut self) -> Option<String> {
+        self.core.heard()
     }
     fn capabilities(&self) -> VaultCapabilities {
         VaultCapabilities {

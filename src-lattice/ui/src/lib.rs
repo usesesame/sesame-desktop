@@ -123,6 +123,7 @@ pub enum Msg {
     Unlock,
     Lock,
     OpenSync,
+    OpenImport,
     OpenAbout,
     Navigate(Page),
     Search(String),

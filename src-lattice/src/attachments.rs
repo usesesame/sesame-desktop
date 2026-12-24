@@ -10,11 +10,20 @@ use std::io::Read;
 use std::path::PathBuf;
 use zeroize::Zeroizing;
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CHOSEN: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
 pub(crate) fn choose_file(
     title: &'static str,
     suggested: Option<String>,
     live: &dyn Fn() -> bool,
 ) -> Result<PathBuf, Failure> {
+    #[cfg(test)]
+    if let Some(path) = CHOSEN.take() {
+        return Ok(path);
+    }
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     std::thread::Builder::new()
         .name("file-dialog".into())

@@ -584,7 +584,7 @@ pub(super) struct SetupState {
     pub(super) password: Secret,
     pub(super) confirm: Secret,
     pub(super) recovery_kit: Secret,
-    pub(super) error: Option<&'static str>,
+    pub(super) error: Option<std::borrow::Cow<'static, str>>,
 }
 
 impl SetupState {
@@ -613,6 +613,7 @@ pub(super) struct SecurityPrefs {
     pub(super) screen_capture_allowed: bool,
     pub(super) strict_presence: bool,
     pub(super) pin_enabled: bool,
+    pub(super) pin_offered: bool,
     pub(super) stored_pin: Secret,
     pub(super) pin_attempts: u8,
     pub(super) windows_hello_available: bool,
@@ -638,6 +639,7 @@ impl Default for SecurityPrefs {
             screen_capture_allowed: false,
             strict_presence: false,
             pin_enabled: false,
+            pin_offered: false,
             stored_pin: Secret::new(),
             pin_attempts: 0,
             windows_hello_available: false,
@@ -3057,11 +3059,11 @@ impl Desktop {
                 let pwd = self.workflows.setup.password.expose();
                 if pwd.chars().count() < 12 {
                     self.workflows.setup.error =
-                        Some("Master password must be at least 12 characters.");
+                        Some("Master password must be at least 12 characters.".into());
                     return;
                 }
                 if self.workflows.setup.password != self.workflows.setup.confirm {
-                    self.workflows.setup.error = Some("Passwords do not match.");
+                    self.workflows.setup.error = Some("Passwords do not match.".into());
                     return;
                 }
                 if self.store.backed_by_vault() {
@@ -3070,7 +3072,7 @@ impl Desktop {
                     return;
                 }
                 let Ok(kit) = generate_recovery_kit() else {
-                    self.workflows.setup.error = Some("Could not generate a recovery kit.");
+                    self.workflows.setup.error = Some("Could not generate a recovery kit.".into());
                     return;
                 };
                 self.workflows.setup.wipe_inputs();
@@ -3096,7 +3098,7 @@ impl Desktop {
                     }
                     SetupStage::RecoveryInterrupted => {
                         if setup.confirm.is_empty() {
-                            setup.error = Some("Enter your saved recovery kit.");
+                            setup.error = Some("Enter your saved recovery kit.".into());
                             return;
                         }
                         let proof = std::mem::take(&mut setup.confirm);
@@ -3184,6 +3186,7 @@ impl Desktop {
         match result {
             Ok(worker::ResultData::Pin(outcome, refreshed)) => {
                 prefs.pin_enabled = matches!(outcome, PinOutcome::Enabled);
+                prefs.pin_offered = prefs.pin_enabled;
                 prefs.pin_attempts = 0;
                 prefs.device.notice = Some(match outcome {
                     PinOutcome::Enabled => "PIN saved.",

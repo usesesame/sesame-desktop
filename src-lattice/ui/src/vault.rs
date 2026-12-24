@@ -408,7 +408,15 @@ impl Desktop {
                     .class("empty-workspace state-panel")
                     .child(brand_mark("empty-brand size-md"))
                     .child(el("h2").text(heading))
-                    .child(action),
+                    .child(action)
+                    .children(self.store.connected.data.as_ref().map(|_| {
+                        el("button")
+                            .id("empty-import")
+                            .attr("type", "button")
+                            .class("text-button")
+                            .on_click(Msg::OpenImport)
+                            .text("Import from another app")
+                    })),
             );
         }
         let first = self.list.order.keys().first().copied();

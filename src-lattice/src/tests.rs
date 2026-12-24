@@ -3,8 +3,8 @@ use latticeui::secret::Secret;
 use sesame_app::application;
 use sesame_app::vault::random_id;
 use sesame_native_ui::backend::{
-    BulkMutation, Draft, Failure, Fields, FolderOp, KeyChange, Password, RecordVault, ReleaseKind,
-    SecretField,
+    BulkMutation, Change, Draft, Failure, Fields, FolderOp, KeyChange, Password, RecordVault,
+    ReleaseKind, SecretField,
 };
 use sesame_native_ui::updater::{
     MinisignAlgorithm, SignedReceiptExpectation, SignedSizeGuard, UpdateError, UpdateTransport,
@@ -487,6 +487,7 @@ fn real_ed25519_updater_verifies_ed_and_prehashed_ed() {
 }
 
 #[cfg(any(target_os = "linux", windows))]
+mod files;
 mod pin;
 mod sync;
 mod vault_key;
@@ -599,7 +600,6 @@ fn website_icons_require_a_current_password_before_contacting_sites() {
     if run_in_test_wallet() {
         return;
     }
-    use sesame_native_ui::backend::Change;
     let dir = TempDataDir::new("website-icons");
     let core = HostCore::new(AppPaths::from_data_dir(dir.0.clone()));
     let password = Zeroizing::new(fictional_password());
@@ -646,7 +646,19 @@ fn website_icons_require_a_current_password_before_contacting_sites() {
     let stamp = services.stamp;
     host.change(stamp, Change::StopWebsiteIcons { clear: true }, &|| true)
         .unwrap();
-    assert!(!core.icon_snapshot(stamp.epoch).enabled);
+    let cleared = core.icon_snapshot(stamp.epoch);
+    assert!(cleared.enabled && !cleared.loading && cleared.images.is_empty());
+    assert_eq!(cleared.bytes, 0);
+    host.lock();
+    host.unlock(password.as_str().into(), &|| true).unwrap();
+    let services = host.services().unwrap().unwrap();
+    assert!(services.desktop.icons.enabled);
+    host.change(
+        services.stamp,
+        Change::StopWebsiteIcons { clear: false },
+        &|| true,
+    )
+    .unwrap();
     host.lock();
     host.unlock(password.as_str().into(), &|| true).unwrap();
     assert!(!host.services().unwrap().unwrap().desktop.icons.enabled);
@@ -687,10 +699,8 @@ fn website_icons_follow_only_a_choice_that_was_saved() {
     std::fs::remove_dir(&preferences).unwrap();
     host.change(stamp, enable(), &|| true).unwrap();
     std::fs::write(dir.0.join("website-icons-v1"), b"not a folder").unwrap();
-    assert!(matches!(
-        host.change(stamp, Change::StopWebsiteIcons { clear: true }, &|| true),
-        Err(Failure::Storage)
-    ));
+    host.change(stamp, Change::StopWebsiteIcons { clear: false }, &|| true)
+        .unwrap();
     assert!(!crate::preferences::load(&dir.0).site_icons);
     assert!(!host.services().unwrap().unwrap().desktop.icons.enabled);
 }

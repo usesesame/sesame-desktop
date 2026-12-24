@@ -133,7 +133,7 @@ pub(super) struct State {
     pub accept_rollback: bool,
     pub file: Option<(usize, DocumentAction)>,
     pub error: Option<std::borrow::Cow<'static, str>>,
-    pub success: Option<&'static str>,
+    pub success: Option<std::borrow::Cow<'static, str>>,
 }
 
 impl State {
@@ -184,12 +184,12 @@ impl State {
             };
             return status.child(el("p").class("workflow-notice").text(message));
         }
-        if let Some(message) = self.success {
+        if let Some(message) = &self.success {
             status = status.child(
                 el("p")
                     .id("service-success")
                     .class("workflow-notice")
-                    .text(message),
+                    .text(vault_text(message)),
             );
         }
         if let Some(error) = &self.error {
@@ -468,7 +468,7 @@ impl Desktop {
                 (
                     Request::Change(stamp, change),
                     if value.is_none() {
-                        "Sesame cleared the cache and turned off website icons."
+                        "Sesame cleared the icon cache. Icons load again after your next unlock."
                     } else {
                         ""
                     },
@@ -1184,10 +1184,13 @@ impl Desktop {
     ) {
         let current = serial == self.store.connected.serial;
         match result {
-            Ok(ResultData::BackupRestored) => {
+            Ok(ResultData::BackupRestored { said, pin }) => {
                 self.lock(cx);
+                self.workflows.unlock_method = backend::UnlockMethod::Password;
+                self.workflows.security_prefs.pin_offered = pin;
+                self.unlock.restored = Some(said.map_or("Backup restored.".into(), Into::into));
             }
-            Ok(ResultData::Changed(updated)) => {
+            Ok(ResultData::Changed(updated, said)) => {
                 match updated {
                     Ok(rows) => self.apply_snapshot(Arc::unwrap_or_clone(rows), cx),
                     Err(_) => {
@@ -1199,7 +1202,9 @@ impl Desktop {
                     }
                 }
                 if current {
-                    self.store.connected.success = (!message.is_empty()).then_some(message);
+                    self.store.connected.success = said
+                        .map(Into::into)
+                        .or((!message.is_empty()).then_some(message.into()));
                     if message == RESOLVED && self.page != Some(Page::Settings) {
                         self.store.notice = Some(message);
                     }

@@ -267,6 +267,9 @@ pub trait SignIn: Send + 'static {
     fn replace_pending_kit(&mut self, live: &dyn Fn() -> bool) -> Result<Secret, Failure>;
     fn confirm(&mut self, kit: Secret, live: &dyn Fn() -> bool) -> Result<(), Failure>;
     fn pin_enabled(&self) -> Result<bool, Failure>;
+    fn pin_ready(&self) -> bool {
+        self.pin_enabled().unwrap_or(false)
+    }
     fn change_pin(
         &mut self,
         change: PinChange,

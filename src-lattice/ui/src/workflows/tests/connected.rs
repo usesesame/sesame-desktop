@@ -615,3 +615,64 @@ fn connected_icons_require_confirmation_and_cancel_forgets_the_password() {
     assert_eq!(events.try_recv(), Ok("enable-icons"));
     assert!(rt.program.store.connected.proof.is_empty());
 }
+
+#[test]
+fn an_import_shows_what_is_left_out_before_saving() {
+    let (mut rt, _) = setup(false);
+    rt.program.store.connected.data.as_mut().unwrap().trash[0].deleted_at =
+        Some(current_unix_secs() - 28 * 86_400 - 60);
+    click(&mut rt, "empty-import");
+    assert_eq!(rt.program.page(), Some(Page::Settings));
+    assert_eq!(rt.program.workflows.settings_tab, SettingsTab::Data);
+    rt.program.store.connected.import_plan = Some(Arc::new(ImportPlan {
+        source: "Aegis JSON",
+        file: "codes.json".into(),
+        codes: true,
+        supplied: 3,
+        left_out: 1,
+        groups: vec![ImportGroup {
+            label: "Not supported yet",
+            count: 1,
+            reasons: vec![("Steam Guard codes", 1)],
+        }],
+        notes: vec!["Sesame will leave out 1 code.".into()],
+        counts: vec![("Logins", 2), ("Cards", 0)],
+        duplicates: 0,
+        total: 2,
+        cancel: Box::new(|| {}),
+    }));
+    rt.sender()
+        .send(Msg::Service(u64::MAX, ServiceAction::Cancel))
+        .unwrap();
+    rt.advance(Duration::ZERO);
+    rt.view_mut().update().unwrap();
+    for text in [
+        "codes.json",
+        "What happens to each code in this file",
+        "Steam Guard codes",
+        "Sesame will leave out 1 code.",
+    ] {
+        assert!(screen_text(&rt, text), "{text}");
+    }
+    assert!(!screen_text(&rt, "Cards"));
+    click(&mut rt, "nav-trash");
+    assert!(screen_text(&rt, "Deleted items stay here for 30 days."));
+    assert!(screen_text(&rt, "2026-12-20 15:23 UTC · 2 days left"));
+}
+
+#[test]
+fn unlocking_offers_a_pin_only_when_one_is_set_and_names_the_restored_copy() {
+    let (mut rt, _) = setup(false);
+    rt.program.store.requires_password = true;
+    rt.sender().send(Msg::Lock).unwrap();
+    rt.advance(Duration::ZERO);
+    rt.view_mut().update().unwrap();
+    assert!(input::node(&rt, "unlock-method-pin").is_none());
+    rt.program.workflows.security_prefs.pin_offered = true;
+    rt.program.unlock.restored = Some("Sesame kept the previous vault as copy.sesame.".into());
+    rt.sender().send(Msg::Password("x".into())).unwrap();
+    rt.advance(Duration::ZERO);
+    rt.view_mut().update().unwrap();
+    assert!(input::node(&rt, "unlock-method-pin").is_some());
+    assert!(input::node(&rt, "restore-result").is_some());
+}

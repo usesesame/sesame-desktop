@@ -183,6 +183,9 @@ pub trait RecordVault: Send + 'static {
     ) -> Result<(), Failure> {
         Err(Failure::Unsupported)
     }
+    fn report(&mut self) -> Option<String> {
+        None
+    }
     fn capabilities(&self) -> VaultCapabilities {
         VaultCapabilities::default()
     }
@@ -374,6 +377,9 @@ pub(crate) trait Source: Send + 'static {
         _live: &dyn Fn() -> bool,
     ) -> Result<(), Failure> {
         Err(Failure::Unsupported)
+    }
+    fn report(&mut self) -> Option<String> {
+        None
     }
     fn refresh_after_save(&self) -> bool {
         false
@@ -755,6 +761,9 @@ impl<V: RecordVault> Source for Indexed<V> {
         live: &dyn Fn() -> bool,
     ) -> Result<(), Failure> {
         self.vault.change(stamp, change, live)
+    }
+    fn report(&mut self) -> Option<String> {
+        self.vault.report()
     }
     fn refresh_after_save(&self) -> bool {
         self.notes.is_some() || self.vault.capabilities().extended_records

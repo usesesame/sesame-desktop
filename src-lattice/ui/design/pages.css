@@ -96,6 +96,7 @@
 .settings-list .workflow-actions { flex-wrap: wrap; }
 .settings-list .shortcut-list dd { flex: none; }
 .settings-list .shortcut-list dt { min-width: 0; }
+.settings-list .import-reason { padding-left: var(--space-5); color: var(--text-muted); font-size: var(--type-2); }
 .settings-list .terminal-options { border: 0; cursor: pointer; display: flex; align-items: center; gap: var(--space-1); }
 @media (max-width: 700px) {
   .settings-list .workflow-form-row { flex-direction: column; align-items: stretch; }

@@ -442,6 +442,8 @@ impl Desktop {
         model.integrations = crate::integrations::Integrations::attached();
         model.store.requires_password = true;
         model.workflows.security_prefs.windows_hello_available = vault.supports_windows_hello();
+        model.workflows.security_prefs.pin_offered =
+            access.as_ref().is_none_or(|host| host.pin_ready());
         model.store.supports_notes = notes.is_some();
         model.store.worker = Some(Worker::with_sign_in(Indexed::locked(vault, notes), access));
         model
@@ -719,7 +721,7 @@ impl Desktop {
             setup.error = None;
             cx.focus("cancel-unlock");
         } else {
-            setup.error = Some("Sesame could not start setup. Try again.");
+            setup.error = Some("Sesame could not start setup. Try again.".into());
         }
     }
 
@@ -861,6 +863,7 @@ impl Desktop {
                 self.workflows.setup = Default::default();
                 if let Some(enabled) = pin {
                     self.workflows.security_prefs.pin_enabled = enabled;
+                    self.workflows.security_prefs.pin_offered = enabled;
                 }
                 self.workflows.security_prefs.pin_attempts = 0;
                 self.apply_snapshot(Arc::unwrap_or_clone(rows), cx);
@@ -874,37 +877,48 @@ impl Desktop {
                     }
                     Err(Failure::Cancelled) => cx.focus("kit-save-proof"),
                     Err(Failure::InvalidFile) => {
-                        setup.error = Some("Choose a new .txt file outside your vault folder.")
+                        setup.error = Some("Choose a new .txt file outside your vault folder.".into())
                     }
                     Err(Failure::Denied) => {
-                        setup.error = Some("Check your master password and try again.")
+                        setup.error = Some("Check your master password and try again.".into())
                     }
                     _ => {
                         setup.error = Some(
-                            "Sesame couldn't save the recovery kit. Keep a private copy before continuing.",
+                            "Sesame couldn't save the recovery kit. Keep a private copy before continuing.".into(),
                         )
                     }
                 }
             } else if self.workflows.setup.restoring {
                 match result {
-                    Ok(ResultData::BackupRestored) => {
+                    Ok(ResultData::BackupRestored { pin, .. }) => {
                         self.workflows.setup = Default::default();
                         self.workflows.unlock_method = UnlockMethod::Password;
+                        self.workflows.security_prefs.pin_offered = pin;
                         self.unlock.error = None;
+                        self.unlock.restored = Some(
+                            "Backup restored. Unlock with the password or recovery kit for that backup."
+                                .into(),
+                        );
                         cx.focus(PASSWORD_ID);
                     }
                     Err(Failure::Cancelled) => cx.focus("setup-password"),
                     Err(Failure::InvalidFile) => {
                         self.workflows.setup.error =
-                            Some("Choose an encrypted Sesame backup with a .sesame extension.")
+                            Some("Choose an encrypted Sesame backup with a .sesame extension.".into())
                     }
                     Err(Failure::Conflict) => {
                         self.workflows.setup.error =
-                            Some("This profile changed. Reopen Sesame before restoring.")
+                            Some("This profile changed. Reopen Sesame before restoring.".into())
+                    }
+                    Err(Failure::Said(reason)) => {
+                        self.workflows.setup.error = Some(reason.to_string().into())
+                    }
+                    Err(Failure::Denied) => {
+                        self.workflows.setup.error = Some("Check the password or recovery kit for that backup.".into())
                     }
                     _ => {
                         self.workflows.setup.error = Some(
-                            "Sesame couldn't restore the backup. Check its password or recovery kit and the profile folder.",
+                            "Sesame couldn't restore the backup. Check its password or recovery kit and the profile folder.".into(),
                         )
                     }
                 }
@@ -922,16 +936,19 @@ impl Desktop {
                 };
                 cx.focus("setup-saved");
             } else if self.is_setup_active() {
-                self.workflows.setup.error = Some(match (self.workflows.setup.stage, result) {
-                    (workflows::SetupStage::CreatePassword, Err(Failure::Denied)) => {
-                        "Choose a stronger master password with more words."
+                self.workflows.setup.error = Some(
+                    match (self.workflows.setup.stage, result) {
+                        (workflows::SetupStage::CreatePassword, Err(Failure::Denied)) => {
+                            "Choose a stronger master password with more words."
+                        }
+                        (workflows::SetupStage::CreatePassword, _) => {
+                            "Sesame could not create the vault. Check the profile folder."
+                        }
+                        (_, Err(Failure::Denied)) => "Check your recovery kit and try again.",
+                        _ => "Sesame could not save recovery setup. Try again.",
                     }
-                    (workflows::SetupStage::CreatePassword, _) => {
-                        "Sesame could not create the vault. Check the profile folder."
-                    }
-                    (_, Err(Failure::Denied)) => "Check your recovery kit and try again.",
-                    _ => "Sesame could not save recovery setup. Try again.",
-                });
+                    .into(),
+                );
             } else if self.store.requires_password {
                 if self.workflows.unlock_method == UnlockMethod::Pin
                     && matches!(result, Err(Failure::Denied))
@@ -1050,16 +1067,16 @@ impl Desktop {
             }
             if kind == MutationKind::Used {
                 match result {
-                    Ok(ResultData::Changed(Ok(rows))) => {
+                    Ok(ResultData::Changed(Ok(rows), _)) => {
                         self.apply_use(Arc::unwrap_or_clone(rows), cx)
                     }
-                    Ok(ResultData::Changed(Err(_))) => self.refresh_failed(cx),
+                    Ok(ResultData::Changed(Err(_), _)) => self.refresh_failed(cx),
                     _ => self.refresh_vault(cx),
                 }
                 return;
             }
             if let MutationKind::Item { done, failed } = kind {
-                if let Ok(ResultData::Changed(rows)) = result {
+                if let Ok(ResultData::Changed(rows, _)) = result {
                     match rows {
                         Ok(rows) => {
                             self.apply_snapshot(Arc::unwrap_or_clone(rows), cx);
@@ -1121,7 +1138,7 @@ impl Desktop {
             }
             if kind == MutationKind::SaveItem {
                 match result {
-                    Ok(ResultData::Changed(rows)) => {
+                    Ok(ResultData::Changed(rows, _)) => {
                         let edited = self
                             .workflows
                             .typed_create

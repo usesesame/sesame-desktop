@@ -627,7 +627,7 @@ impl Desktop {
             return;
         };
         let error: Arc<str> = match result {
-            Ok(ResultData::Changed(rows)) => {
+            Ok(ResultData::Changed(rows, _)) => {
                 let state = &mut self.workflows.vault_key;
                 match sent {
                     Sent::File => state.file_saved = true,

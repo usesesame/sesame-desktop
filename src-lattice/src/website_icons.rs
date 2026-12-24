@@ -33,6 +33,30 @@ impl HostCore {
             .map_err(|_| Failure::Storage)
     }
 
+    pub(crate) fn clear_icon_cache(&self, epoch: u64) -> Result<(), Failure> {
+        let kept = self
+            .icons
+            .current
+            .lock()
+            .ok()
+            .filter(|state| state.0 == epoch && state.1.enabled)
+            .map(|state| state.1.generation);
+        self.remove_icon_cache()?;
+        if let Some(generation) = kept
+            && let Ok(mut state) = self.icons.current.lock()
+        {
+            *state = (
+                epoch,
+                SiteIcons {
+                    enabled: true,
+                    generation: generation.wrapping_add(1),
+                    ..Default::default()
+                },
+            );
+        }
+        Ok(())
+    }
+
     fn icon_path(&self) -> PathBuf {
         self.paths().data_dir().join("website-icons-v1")
     }

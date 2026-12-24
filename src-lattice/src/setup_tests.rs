@@ -166,7 +166,7 @@ fn setup_and_pin_requests_require_live_authorized_state() {
         host.change_pin(set(password.clone(), "135790"), &|| false)
             .is_err()
     );
-    assert!(!host.pin_enabled().unwrap());
+    assert!(!host.pin_enabled().unwrap() && !host.pin_ready());
     host.change_pin(set(password.clone(), "135790"), &|| true)
         .unwrap();
     assert!(
@@ -183,7 +183,7 @@ fn setup_and_pin_requests_require_live_authorized_state() {
         )
         .is_err()
     );
-    assert!(host.pin_enabled().unwrap());
+    assert!(host.pin_enabled().unwrap() && host.pin_ready());
     let admitted = std::cell::Cell::new(false);
     assert!(matches!(
         host.change_pin(PinChange::Remove { password, kit }, &|| !admitted

@@ -35,7 +35,7 @@ impl Desktop {
                     .child(el("label").attr("for","setup-password").text("Backup password or recovery kit"))
                     .child(el("input").id("setup-password").attr("type","password").secret_value(&setup.password)
                         .on_secret_input(|s|Msg::Workflow(WorkflowMsg::SetupPassword(s))))
-                    .children(setup.error.map(|err|el("p").class("form-error").attr("role","alert").text(err)))
+                    .children(setup.error.as_ref().map(|err|el("p").class("form-error").attr("role","alert").text(err.to_string())))
                     .child(el("button").id("setup-restore").class("primary-button full").attr("type","submit")
                         .on_click(Msg::Workflow(WorkflowMsg::SetupRestore)).text("Choose file and restore"))
                     .child(el("button").class("text-button").attr("type","button").on_click(Msg::Workflow(WorkflowMsg::SetupRestoreMode(false))).text("Back to setup"))),
@@ -65,12 +65,12 @@ impl Desktop {
                             .secret_value(&setup.confirm)
                             .on_secret_input(|s| Msg::Workflow(WorkflowMsg::SetupConfirm(s))),
                     );
-                if let Some(err) = setup.error {
+                if let Some(err) = &setup.error {
                     form = form.child(
                         el("p")
                             .class("form-error")
                             .attr("role", "alert")
-                            .text(err),
+                            .text(err.to_string()),
                     );
                 }
                 form = form.child(
@@ -107,7 +107,7 @@ impl Desktop {
                     .child(el("input").id("kit-save-proof").attr("type","password").attr("aria-label","Master password").attr("placeholder","Master password").secret_value(&setup.password)
                         .on_secret_input(|s|Msg::Workflow(WorkflowMsg::SetupPassword(s))))
                     .child(el("button").class("secondary-button").attr("type","button").on_click(Msg::Workflow(WorkflowMsg::SetupSaveKit)).text("Save kit to a file"))
-                    .children(setup.error.map(|err|el("p").class("form-error").attr("role","alert").text(err)))
+                    .children(setup.error.as_ref().map(|err|el("p").class("form-error").attr("role","alert").text(err.to_string())))
                 }))
                 .child(el("button").id("setup-saved").class("primary-button full")
                     .attr_if("aria-describedby", "kit-shortcut", self.can_copy_setup_kit())
@@ -128,7 +128,7 @@ impl Desktop {
                     .child(el("label").attr("for","setup-proof").text("Recovery kit"))
                     .child(el("input").id("setup-proof").attr("type","password").secret_value(&setup.confirm)
                         .on_secret_input(|v| Msg::Workflow(WorkflowMsg::SetupProof(v))))
-                    .children(setup.error.map(|error| el("p").id("setup-error").class("form-error").attr("role","alert").text(error)))
+                    .children(setup.error.as_ref().map(|error| el("p").id("setup-error").class("form-error").attr("role","alert").text(error.to_string())))
                     .child(el("button").id("setup-complete-recovery").attr("type","submit").class("primary-button full")
                         .on_click(Msg::Workflow(WorkflowMsg::SetupCompleteRecovery)).text("Open vault"))
                     .child(el("button").id("setup-resume-recovery").attr("type","button").class("secondary-button")

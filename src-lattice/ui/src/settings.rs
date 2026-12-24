@@ -413,7 +413,7 @@ impl Desktop {
                                             .class("setting-copy")
                                             .child(el("strong").text("Automatic lock"))
                                             .child(el("p").text(format!(
-                                                "Locks after {} of inactivity.",
+                                                "Locks after {} without using Sesame. Activity in other apps does not count.",
                                                 if prefs.auto_lock_minutes == 1 {
                                                     "1 minute".into()
                                                 } else {
@@ -701,7 +701,11 @@ impl Desktop {
         el("section").class("settings-group workflow-form").key(if prefs.pin_enabled { "remove-pin" } else { "set-pin" })
             .child(el("h3").text("Unlock PIN"))
             .child(el("p").class("workflow-meta").text(if prefs.pin_enabled {
-                "To remove your PIN, confirm your master password and recovery kit. Older copies of your vault may still open with this PIN."
+                if prefs.windows_hello_available {
+                    "Sesame changes the vault key, deletes the backups in this vault folder and turns off Windows Hello. With Sync on, it removes only the PIN."
+                } else {
+                    "Sesame changes the vault key and deletes the backups in this vault folder. With Sync on, it removes only the PIN."
+                }
             } else {
                 "Choose 6 to 12 digits. Avoid sequences and repeated digits."
             }))
@@ -725,10 +729,10 @@ impl Desktop {
                     "This encrypted backup needs your vault password or recovery kit to open."
                 }
                 Csv => {
-                    "Anyone with these files can read your login passwords. Sesame also saves identities in a separate CSV file if you have any."
+                    "Anyone with this file can read your passwords. It holds logins only, and identities go in a second file. Open it in a password manager, because a spreadsheet can run a saved value as a formula."
                 }
                 Json => {
-                    "Anyone with this file can read the exported vault data, including passwords."
+                    "Anyone with this file can read every item, including attachments and Trash. It leaves out previous versions."
                 }
             };
             section.child(
@@ -772,18 +776,45 @@ impl Desktop {
             } else {
                 plan.total.saturating_sub(plan.duplicates)
             };
-            let mut list =
-                el("div")
-                    .class("settings-list")
-                    .child(el("article").child(el("strong").text(plan.source)))
-                    .children(plan.counts.iter().filter(|(_, count)| *count > 0).map(
-                        |&(label, n)| {
-                            el("article")
-                                .key(label)
-                                .child(el("span").text(label))
-                                .child(el("strong").text(n.to_string()))
-                        },
-                    ));
+            let line = |label: &'static str, n: usize| {
+                el("article")
+                    .key(label)
+                    .child(el("span").text(label))
+                    .child(el("strong").text(n.to_string()))
+            };
+            if plan.codes || plan.left_out > 0 {
+                let noun = if plan.codes { "code" } else { "item" };
+                let rows = plan.groups.iter().flat_map(|group| {
+                    std::iter::once(line(group.label, group.count)).chain(
+                        group
+                            .reasons
+                            .iter()
+                            .map(|&(label, n)| line(label, n).class("import-reason")),
+                    )
+                });
+                group = group.child(
+                    el("div")
+                        .id("import-accounting")
+                        .class("settings-list")
+                        .child(el("article").child(
+                            el("strong").text(format!("What happens to each {noun} in this file")),
+                        ))
+                        .children(rows)
+                        .child(line("In this file", plan.supplied)),
+                );
+            }
+            let mut list = el("div")
+                .class("settings-list")
+                .child(el("article").child(crate::pages::setting(
+                    plan.source,
+                    vault_text(&plan.file).as_ref(),
+                )))
+                .children(
+                    plan.counts
+                        .iter()
+                        .filter(|(_, count)| *count > 0)
+                        .map(|&(label, n)| line(label, n)),
+                );
             if plan.duplicates > 0 {
                 list = list.child(
                     el("article").child(el("span").text("Exact matches")).child(
@@ -809,13 +840,14 @@ impl Desktop {
                 );
             }
             group=group.child(list).child(el("div").class("workflow-form")
-                .child(el("p").class("workflow-meta").text("Conflicting logins will be saved as separate items. Check the counts before importing."))
+                .children(plan.notes.iter().map(|note| el("p").key(note.clone()).class("workflow-meta").text(note)))
+                .child(el("p").class("workflow-meta").text("Logins you already have are never overwritten. Export files are not encrypted, so delete this one after you check the import."))
                 .child(s.proof_input("import-proof","Master password"))
                 .child(el("div").class("workflow-actions")
                 .child(s.button("import-cancel","Cancel","text-button",Cancel))
                 .child(s.button("import-commit",&format!("Import {count} {}",if count==1{"item"}else{"items"}),"primary-button",ConfirmImport).attr_if("disabled","",count==0))));
         } else {
-            group=group.child(el("p").class("workflow-meta").text("Choose your export format, then select the file. Sesame will show what it can import before saving anything."))
+            group=group.child(el("p").class("workflow-meta").text("Choose your export format, then select the file. Sesame will show what it can import before saving anything. Bitwarden CSV holds only logins, so use Bitwarden JSON for everything else."))
             .child(el("div").class("workflow-actions").children(backend::IMPORT_SOURCES.iter().enumerate().map(|(i,&(_,label))|
                 s.button(&format!("import-source-{i}"),label,"secondary-button",ChooseImport(i)))));
         }

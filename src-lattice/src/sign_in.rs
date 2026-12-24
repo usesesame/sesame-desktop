@@ -84,6 +84,11 @@ impl SignIn for NativeSignIn {
         }
     }
 
+    fn pin_ready(&self) -> bool {
+        unlock::get_vault_status_in_state(&self.0.state, self.0.as_ref())
+            .is_ok_and(|status| status.pin_unlock_available)
+    }
+
     fn change_pin(
         &mut self,
         change: PinChange,

@@ -265,13 +265,7 @@ impl Program for Desktop {
                         self.retire_release(cx);
                     }
                     self.window_command = Some(
-                        if command == WindowCommand::Close
-                            && self.integrations.shell.tray_enabled
-                            && self
-                                .shell_host
-                                .as_ref()
-                                .is_some_and(|h| h.registers_in_background())
-                        {
+                        if command == WindowCommand::Close && self.closes_to_tray() {
                             WindowCommand::Hide
                         } else {
                             command
@@ -608,6 +602,10 @@ impl Program for Desktop {
             Msg::Unlock => self.enter_vault(cx),
             Msg::Lock => self.lock(cx),
             Msg::OpenSync => self.open_sync_settings(cx),
+            Msg::OpenImport => {
+                self.update(Msg::Navigate(Page::Settings), cx);
+                self.handle_workflow(WorkflowMsg::SelectSettingsTab(SettingsTab::Data), cx);
+            }
             Msg::OpenAbout => {
                 self.update(Msg::Navigate(Page::Settings), cx);
                 self.handle_workflow(WorkflowMsg::SelectSettingsTab(SettingsTab::About), cx);

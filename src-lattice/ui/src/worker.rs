@@ -43,7 +43,7 @@ pub(super) enum ResultData {
     Activity(Arc<ActivityPage>),
     ImportPlan(Arc<ImportPlan>),
     Preview(Preview),
-    Changed(Result<Arc<Loaded>, Failure>),
+    Changed(Result<Arc<Loaded>, Failure>, Option<String>),
     Memory,
     Saved(Row<Destination>, Option<Result<Arc<Loaded>, Failure>>),
     Opened(Arc<Loaded>, Option<bool>),
@@ -55,7 +55,7 @@ pub(super) enum ResultData {
     Released(ReleaseReply),
     VaultDeleted,
     KitSaved,
-    BackupRestored,
+    BackupRestored { said: Option<String>, pin: bool },
 }
 
 pub(super) type Outcome = Result<ResultData, Failure>;
@@ -151,7 +151,10 @@ impl Worker {
                                 .map(|_| ResultData::KitSaved),
                             SetupRequest::RestoreNew(secret) => host
                                 .restore_new(secret, &live)
-                                .map(|_| ResultData::BackupRestored),
+                                .map(|_| ResultData::BackupRestored {
+                                    said: None,
+                                    pin: host.pin_ready(),
+                                }),
                             SetupRequest::Create(password) => {
                                 host.create(password, &live).map(ResultData::Kit)
                             }
@@ -209,10 +212,15 @@ impl Worker {
                         .map(|()| ResultData::VaultDeleted),
                     Request::Change(stamp, change @ Change::RestoreBackup { .. }) => vault
                         .change(stamp, change, &live)
-                        .map(|()| ResultData::BackupRestored),
-                    Request::Change(stamp, change) => vault
-                        .change(stamp, change, &live)
-                        .map(|()| ResultData::Changed(vault.refresh().map(Arc::new))),
+                        .map(|()| ResultData::BackupRestored {
+                            said: vault.report(),
+                            pin: access.as_ref().is_some_and(|host| host.pin_ready()),
+                        }),
+                    Request::Change(stamp, change) => {
+                        vault.change(stamp, change, &live).map(|()| {
+                            ResultData::Changed(vault.refresh().map(Arc::new), vault.report())
+                        })
+                    }
                     Request::Refresh => vault.refresh().map(Arc::new).map(ResultData::Refreshed),
                     Request::Unlock(password) => vault
                         .unlock(password, &live)

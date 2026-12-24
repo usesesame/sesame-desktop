@@ -4,7 +4,8 @@ use sesame_app::application::pending_changes;
 use sesame_app::application::{backups, browser_fill, email_aliases, history};
 use sesame_core::{VaultSnapshot, email_aliases::EmailAliasService};
 use sesame_native_ui::backend::{
-    BrowserChange, Change, Failure, Preview, Provider, SavedVersion, Services, Stamp, Version,
+    BackupHealth, BrowserChange, Change, Failure, Preview, Provider, SavedVersion, Services, Stamp,
+    Version,
 };
 use time::OffsetDateTime;
 
@@ -70,6 +71,23 @@ pub fn unproven(error: String) -> Failure {
     }
 }
 
+pub(crate) fn backup_refused(error: String) -> Failure {
+    if error == sesame_app::release::PRESENCE_REQUIRED
+        || error == sesame_core::loader::LoadFailure::WrongSecret.to_string()
+    {
+        Failure::Denied
+    } else if error.starts_with(sesame_app::application::unlock::OLDER_BACKUP_PREFIX) {
+        Failure::Conflict
+    } else {
+        Failure::Said(error.into())
+    }
+}
+
+fn health(revision: Option<u64>, at: Option<OffsetDateTime>) -> Option<(u64, String)> {
+    let at = at.and_then(|at| u64::try_from(at.unix_timestamp()).ok());
+    Some((revision?, at.map(when).unwrap_or_default()))
+}
+
 pub(crate) fn split_tags(tags: &str) -> Vec<String> {
     tags.split(',')
         .map(str::trim)
@@ -79,6 +97,16 @@ pub(crate) fn split_tags(tags: &str) -> Vec<String> {
 }
 
 impl HostCore {
+    pub(crate) fn say(&self, message: String) {
+        if let Ok(mut said) = self.said.lock() {
+            *said = Some(message);
+        }
+    }
+
+    pub(crate) fn heard(&self) -> Option<String> {
+        self.said.lock().ok()?.take()
+    }
+
     pub(crate) fn alias_with<F, Fut>(
         &self,
         stamp: Stamp,
@@ -246,7 +274,10 @@ impl HostCore {
             snapshot.vault_id.as_deref(),
         )
         .ok()
-        .map(|h| (h.last_exported_revision, h.last_verified_revision));
+        .map(|h| BackupHealth {
+            exported: health(h.last_exported_revision, h.last_exported_at),
+            verified: health(h.last_verified_revision, h.last_verified_at),
+        });
         desktop.breach = self.breach_summary(stamp.epoch, &snapshot);
         if snapshot.security.duplicate_candidates > 0 {
             use sesame_app::application::logins;
@@ -601,9 +632,18 @@ impl HostCore {
                     {
                         return Err(Failure::Conflict);
                     }
-                    logins::merge_duplicate_logins_in_state(&self.state, &self.presence, *request)
-                        .map(|_| ())
-                        .map_err(|_| Failure::Conflict)
+                    let merged = logins::merge_duplicate_logins_in_state(
+                        &self.state,
+                        &self.presence,
+                        *request,
+                    )
+                    .map_err(told)?;
+                    if let Some(name) = merged.revision_backup_name {
+                        self.say(format!(
+                            "Sesame merged the logins. To undo this, restore {name} in Backups."
+                        ));
+                    }
+                    Ok(())
                 })?;
             }
             Change::ClearActivity(proof) => {

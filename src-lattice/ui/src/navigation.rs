@@ -82,6 +82,7 @@ impl Desktop {
     pub(super) fn enter_vault(&mut self, cx: &mut Context<Msg>) {
         self.unlock.password.wipe();
         self.unlock.error = None;
+        self.unlock.restored = None;
         self.workflows.unlock_pin.wipe();
         self.workflows.unlock_recovery.wipe();
         self.workflows.security_prefs.pin_attempts = 0;

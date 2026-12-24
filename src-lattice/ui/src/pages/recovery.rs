@@ -71,6 +71,50 @@ fn version_row(index: usize, version: &HistoryVersion, preview: bool, summary: &
     }
 }
 
+fn days_left(deleted_at: u64) -> String {
+    let passed = crate::workflows::current_unix_secs().saturating_sub(deleted_at);
+    let days = (30 * 86_400_u64).saturating_sub(passed).div_ceil(86_400);
+    format!("{} left", quantity(days as usize, "day"))
+}
+
+fn dated(revision: u64, at: &str) -> String {
+    if at.is_empty() {
+        format!("revision {revision}")
+    } else {
+        format!("revision {revision} on {at}")
+    }
+}
+
+fn health_summary(health: &backend::BackupHealth, current: u64) -> String {
+    match (&health.exported, &health.verified) {
+        (Some((revision, at)), Some((checked, when))) if revision == checked => {
+            let done = format!(
+                "You exported {} and verified it{}.",
+                dated(*revision, at),
+                if when.is_empty() {
+                    String::new()
+                } else {
+                    format!(" on {when}")
+                }
+            );
+            if *revision == current {
+                done
+            } else {
+                format!("{done} Export a new copy to include recent changes.")
+            }
+        }
+        (Some((revision, at)), _) => format!(
+            "You exported {}. Choose that file to verify it.",
+            dated(*revision, at)
+        ),
+        (None, Some((revision, at))) => format!(
+            "You verified {}. Export a copy to another device.",
+            dated(*revision, at)
+        ),
+        (None, None) => "Save a copy on another device with Export in Settings.".into(),
+    }
+}
+
 impl Desktop {
     fn stored_versions(&self, view: Page, rows: &[backend::SavedVersion]) -> El<Msg> {
         let state = &self.store.connected;
@@ -82,12 +126,18 @@ impl Desktop {
         };
         let mut panel = page(
             view,
-            "Preview an item before restoring it.",
-            Some(
+            if rows.is_empty() {
+                ""
+            } else if trash {
+                "Deleted items stay here for 30 days."
+            } else {
+                "Sesame keeps previous versions for 30 days."
+            },
+            (!rows.is_empty()).then(|| {
                 el("span")
                     .class("view-count")
-                    .text(quantity(rows.len(), label)),
-            ),
+                    .text(quantity(rows.len(), label))
+            }),
         )
         .child(state.status(self.store.refresh_required));
         if trash && let Some(index) = state.purge {
@@ -103,7 +153,7 @@ impl Desktop {
                         .child(el("strong").text(warning))
                         .child(
                             el("p").text(
-                                "You cannot undo this. Copies in existing backups will remain.",
+                                "You cannot undo this. Existing backups keep their copies, and other synced devices may too.",
                             ),
                         )
                         .child(state.proof_input("purge-proof", "Master password"))
@@ -136,12 +186,16 @@ impl Desktop {
         }
         if rows.is_empty() {
             panel = panel.child(if trash {
-                empty("trash", "Trash is empty", "Deleted items appear here.")
+                empty(
+                    "trash",
+                    "Trash is empty",
+                    "Deleted items stay here for 30 days before Sesame removes them for good.",
+                )
             } else {
                 empty(
                     "refresh",
                     "No saved versions yet",
-                    "Edit an item to save its previous version.",
+                    "When you edit an item, Sesame keeps the previous version here for 30 days.",
                 )
             });
         } else {
@@ -157,7 +211,12 @@ impl Desktop {
                 } else {
                     "Before edit"
                 };
-                let mut copy = details("history-row-detail", heading, &row.when);
+                let left = row.deleted_at.map(days_left);
+                let when = match &left {
+                    Some(left) => format!("{} · {left}", row.when),
+                    None => row.when.clone(),
+                };
+                let mut copy = details("history-row-detail", heading, &when);
                 if selected {
                     actions = actions.child(state.button(
                         "preview-cancel",
@@ -168,9 +227,13 @@ impl Desktop {
                     if let Some(preview) = &state.preview {
                         copy = details("history-row-detail", &preview.title, &preview.detail)
                             .child(el("small").text(if trash {
-                                "Return this item to the vault."
+                                format!(
+                                    "Return this item to the vault. {}.",
+                                    left.as_deref().unwrap_or_default()
+                                )
                             } else {
                                 "This replaces the current item, including any saved password."
+                                    .into()
                             }));
                         if trash {
                             actions = actions.child(state.button(
@@ -635,24 +698,17 @@ impl Desktop {
         let serial = s.serial;
         let mut panel = page(
             Page::Backups,
-            "Save an encrypted copy in the backups folder beside your vault.",
+            "Keep two copies in separate places. Backups here share this disk with your vault.",
             Some(s.button("backup-create", "Create backup", "primary-button", Backup)),
         )
         .child(s.status(self.store.refresh_required));
-        if let Some((exported, verified)) = data.desktop.backup_health {
-            let summary = match (exported, verified) {
-                (Some(rev), Some(checked)) if rev == checked && rev == data.stamp.revision => {
-                    format!("You exported and verified the current revision, {rev}.")
-                }
-                (Some(rev), Some(checked)) if rev == checked => format!(
-                    "You verified revision {rev}. Export a new copy to include recent changes."
-                ),
-                (Some(rev), _) => {
-                    format!("You exported revision {rev}. Choose that file to verify it.")
-                }
-                _ => "Save a copy on another device with Export in Settings.".to_owned(),
-            };
-            panel = panel.child(el("p").class("workflow-notice").text(summary));
+        if let Some(health) = &data.desktop.backup_health {
+            panel = panel.child(
+                el("p")
+                    .id("backup-health")
+                    .class("workflow-notice")
+                    .text(health_summary(health, data.stamp.revision)),
+            );
         }
         if s.backup.is_none() {
             panel = panel.child(s.button(

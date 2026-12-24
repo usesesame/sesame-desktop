@@ -10,6 +10,7 @@ pub(super) struct Unlock {
     pub(super) password: Secret,
     pub(super) error: Option<std::borrow::Cow<'static, str>>,
     pub(super) waiting: Option<String>,
+    pub(super) restored: Option<std::borrow::Cow<'static, str>>,
 }
 
 pub(super) fn on_enter(msg: Msg) -> impl Fn(&KeyEvent) -> Option<Msg> + 'static {
@@ -70,8 +71,24 @@ impl Desktop {
                 } else {
                     button(WindowCommand::ToggleMaximize, "Maximize", "maximize")
                 })
-                .child(button(WindowCommand::Close, "Close Sesame", "close")),
+                .child(button(
+                    WindowCommand::Close,
+                    if self.closes_to_tray() {
+                        "Hide Sesame to tray"
+                    } else {
+                        "Close Sesame"
+                    },
+                    "close",
+                )),
         )
+    }
+
+    pub(super) fn closes_to_tray(&self) -> bool {
+        self.integrations.shell.tray_enabled
+            && self
+                .shell_host
+                .as_ref()
+                .is_some_and(|host| host.registers_in_background())
     }
 
     pub(super) fn unlock_target(&self) -> &'static str {
@@ -173,7 +190,7 @@ impl Desktop {
                     backend::UnlockMethod::Pin,
                     "Use PIN",
                     "unlock-method-pin",
-                    self.store.requires_password || prefs.pin_enabled,
+                    prefs.pin_offered || prefs.pin_enabled,
                 ),
                 (
                     backend::UnlockMethod::WindowsHello,
@@ -327,6 +344,13 @@ impl Desktop {
                 .class("unlock-card")
                 .attr("aria-labelledby", "unlock-heading")
                 .child(el("h1").id("unlock-heading").text(heading))
+                .children(self.unlock.restored.as_ref().map(|said| {
+                    el("p")
+                        .id("restore-result")
+                        .class("workflow-notice")
+                        .attr("role", "status")
+                        .text(vault_text(said))
+                }))
                 .children(match &self.unlock.waiting {
                     Some(reason) => Some(
                         el("p")

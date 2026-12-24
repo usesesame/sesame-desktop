@@ -277,6 +277,12 @@ pub struct ItemExtra {
 }
 
 #[derive(Clone, Default)]
+pub struct BackupHealth {
+    pub exported: Option<(u64, String)>,
+    pub verified: Option<(u64, String)>,
+}
+
+#[derive(Clone, Default)]
 pub struct DesktopServices {
     pub extras: std::collections::HashMap<String, ItemExtra>,
     pub rollback: Option<(u64, u64)>,
@@ -287,7 +293,7 @@ pub struct DesktopServices {
     pub screen_capture: Option<bool>,
     pub timeouts: Option<(u32, u32)>,
     pub diagnostics: Option<usize>,
-    pub backup_health: Option<(Option<u64>, Option<u64>)>,
+    pub backup_health: Option<BackupHealth>,
     pub duplicates: Vec<std::sync::Arc<sesame_core::MergeComparison>>,
     pub row_keys: std::collections::HashMap<std::sync::Arc<str>, usize>,
     pub icons: SiteIcons,
@@ -351,8 +357,20 @@ pub const IMPORT_SOURCES: &[(&str, &str)] = &[
     ("otpauth-txt", "Authenticator links TXT"),
 ];
 
+pub struct ImportGroup {
+    pub label: &'static str,
+    pub count: usize,
+    pub reasons: Vec<(&'static str, usize)>,
+}
+
 pub struct ImportPlan {
     pub source: &'static str,
+    pub file: String,
+    pub codes: bool,
+    pub supplied: usize,
+    pub groups: Vec<ImportGroup>,
+    pub left_out: usize,
+    pub notes: Vec<String>,
     pub counts: Vec<(&'static str, usize)>,
     pub duplicates: usize,
     pub total: usize,
