@@ -41,6 +41,7 @@ fn shortcut_list() -> El<Msg> {
         ("Copy the username", "Ctrl Shift C"),
         ("Copy the one-time code", "Ctrl T"),
         ("Open the selected login's site", "Ctrl O"),
+        ("Run the second action in quick access", "Shift Enter"),
     ];
     el("article").child(
         el("div")

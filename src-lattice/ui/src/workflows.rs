@@ -140,6 +140,7 @@ pub enum WorkflowMsg {
     ToolsToggleNumber,
     ToolsRegenerate,
     ToolsCopyGenerated,
+    ToolsCopyRecent(usize),
 
     ActivityRetention(RetentionPolicy),
     ActivityClear,
@@ -459,12 +460,15 @@ impl Tool {
     }
 }
 
+const RECENT_GENERATIONS: usize = 5;
+
 pub(super) struct ToolsState {
     pub(super) mode: Tool,
     pub(super) checked: Secret,
     pub(super) password_opts: PasswordOptions,
     pub(super) passphrase_opts: PassphraseOptions,
     pub(super) generated: Secret,
+    pub(super) recent: std::collections::VecDeque<Secret>,
     pub(super) error: Option<&'static str>,
 }
 
@@ -478,6 +482,7 @@ impl Default for ToolsState {
             password_opts,
             passphrase_opts: PassphraseOptions::default(),
             generated,
+            recent: Default::default(),
             error: None,
         }
     }
@@ -942,6 +947,7 @@ impl Workflows {
         self.typed_create = None;
         self.leave_page();
         self.tools.generated.wipe();
+        self.tools.recent.clear();
         self.tools.error = None;
         self.clear_settings_inputs();
         self.data.import_preview = None;
@@ -2159,7 +2165,6 @@ impl Desktop {
             }
             WorkflowMsg::ToolsUse => {
                 if self.page == Some(Page::Tools)
-                    && !self.store.backed_by_vault()
                     && self.workflows.tools.mode != Tool::Strength
                     && !self.workflows.tools.generated.is_empty()
                     && !self.editor.active()
@@ -2177,7 +2182,8 @@ impl Desktop {
                 self.regenerate_tool_secret();
             }
             WorkflowMsg::ToolsWords(words) => {
-                self.workflows.tools.passphrase_opts.words = words.clamp(4, 10);
+                self.workflows.tools.passphrase_opts.words =
+                    words.clamp(4, crate::crypto_util::MAX_WORDS);
                 self.regenerate_tool_secret();
             }
             WorkflowMsg::ToolsToggleLower => {
@@ -2218,19 +2224,23 @@ impl Desktop {
             WorkflowMsg::ToolsRegenerate => {
                 self.regenerate_tool_secret();
             }
-            WorkflowMsg::ToolsCopyGenerated => {
+            WorkflowMsg::ToolsCopyGenerated | WorkflowMsg::ToolsCopyRecent(_) => {
+                let value = match msg {
+                    WorkflowMsg::ToolsCopyRecent(index) => self.workflows.tools.recent.get(index),
+                    _ => Some(&self.workflows.tools.generated),
+                };
                 if self.page != Some(Page::Tools)
                     || self.workflows.tools.mode == Tool::Strength
                     || !self.store.allows_secret_release()
                 {
                     return;
                 }
-                if !self.workflows.tools.generated.is_empty() {
+                if let Some(value) = value.filter(|value| !value.is_empty()) {
                     let clear_after = Duration::from_secs(u64::from(
                         self.workflows.security_prefs.clipboard_seconds,
                     ));
                     self.workflows.release_armed = true;
-                    cx.copy_secret(&self.workflows.tools.generated, Some(clear_after));
+                    cx.copy_secret(value, Some(clear_after));
                     self.copy.begin("Generated secret copied");
                 }
             }
@@ -3236,8 +3246,13 @@ impl Desktop {
         };
         match res {
             Ok(secret) => {
-                self.workflows.tools.generated = secret;
-                self.workflows.tools.error = None;
+                let tools = &mut self.workflows.tools;
+                let last = std::mem::replace(&mut tools.generated, secret);
+                if !last.is_empty() {
+                    tools.recent.push_front(last);
+                    tools.recent.truncate(RECENT_GENERATIONS);
+                }
+                tools.error = None;
             }
             Err(err) => {
                 self.workflows.tools.generated.wipe();

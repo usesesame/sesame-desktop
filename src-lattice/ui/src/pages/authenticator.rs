@@ -63,6 +63,20 @@ impl Desktop {
     }
 }
 impl Desktop {
+    fn code_search(&self) -> El<Msg> {
+        el("div")
+            .class("search-box authenticator-search")
+            .child(icon("search", 18, 1.8))
+            .child(
+                el("input")
+                    .id("totp-search")
+                    .attr("placeholder", "Search codes")
+                    .attr("aria-label", "Search codes")
+                    .attr("value", &self.workflows.auth.query)
+                    .on_input(|v| Msg::Workflow(WorkflowMsg::TotpSearch(v))),
+            )
+    }
+
     fn attached_codes(&self) -> El<Msg> {
         let state = &self.store.connected;
         let panel = page(
@@ -128,16 +142,56 @@ impl Desktop {
             return workspace(panel.child(notice("Loading codes…")));
         };
         if codes.is_empty() {
-            return workspace(panel.child(empty(
-                "shield",
-                "No codes yet",
-                "Codes saved with your logins appear here.",
-            )));
+            return workspace(
+                panel
+                    .child(empty(
+                        "shield",
+                        "No codes yet",
+                        "Codes saved with your logins appear here.",
+                    ))
+                    .child(
+                        el("div").class("workflow-actions").child(
+                            el("button")
+                                .id("codes-import")
+                                .attr("type", "button")
+                                .class("secondary-button")
+                                .on_click(Msg::OpenImport)
+                                .text("Import codes"),
+                        ),
+                    ),
+            );
         }
         let now = workflows::current_unix_secs();
+        let query = self.workflows.auth.query.trim().to_lowercase();
+        let login = |id: &str| {
+            let rows = &state.data.as_ref()?.desktop.row_keys;
+            self.logins.get(*rows.get(id)?)
+        };
+        let shown: Vec<_> = codes
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| {
+                query.is_empty()
+                    || entry.title.to_lowercase().contains(&query)
+                    || entry.site.to_lowercase().contains(&query)
+                    || login(&entry.id).is_some_and(|row| row.username_lower.contains(&query))
+            })
+            .collect();
+        let panel = panel.child(self.code_search());
+        if shown.is_empty() {
+            return workspace(
+                panel.child(
+                    el("p")
+                        .class("authenticator-status")
+                        .id("totp-no-results")
+                        .attr("role", "status")
+                        .text("No codes match your search."),
+                ),
+            );
+        }
         workspace(
             panel.child(el("ul").class("authenticator-list utility-list").children(
-                codes.iter().enumerate().map(|(i, entry)| {
+                shown.into_iter().map(|(i, entry)| {
                     let remaining = entry.expires_at.saturating_sub(now);
                     let expired = remaining == 0 || remaining > entry.period;
                     let progress = remaining as f64 * 100.0 / entry.period.max(1) as f64;
@@ -153,6 +207,13 @@ impl Desktop {
                                 .attr_if("disabled", "", expired)
                                 .attr("aria-label", &format!("Copy code for {issuer}"))
                                 .on_click(state.msg(ServiceAction::CopyCode(i)))
+                                .child(match login(&entry.id) {
+                                    Some(row) => widgets::entry_avatar(row, false),
+                                    None => el("span")
+                                        .class("entry-avatar")
+                                        .attr("aria-hidden", "true")
+                                        .text(issuer.chars().take(1).collect::<String>()),
+                                })
                                 .child(
                                     el("span")
                                         .class("authenticator-names")
@@ -222,17 +283,7 @@ impl Desktop {
         }
         let auth = &self.workflows.auth;
         let query = auth.query.trim().to_lowercase();
-        let search = el("div")
-            .class("search-box authenticator-search")
-            .child(icon("search", 18, 1.8))
-            .child(
-                el("input")
-                    .id("totp-search")
-                    .attr("placeholder", "Search codes")
-                    .attr("aria-label", "Search codes")
-                    .attr("value", &auth.query)
-                    .on_input(|v| Msg::Workflow(WorkflowMsg::TotpSearch(v))),
-            );
+        let search = self.code_search();
         let panel = page(
             Page::Authenticator,
             "Select an account to copy its current code.",

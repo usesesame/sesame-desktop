@@ -23,8 +23,9 @@ pub(crate) struct DesktopBridge {
     serial: AtomicU64,
     pub(crate) generation: AtomicU64,
     pub(crate) quick_active: AtomicBool,
+    pub(crate) quick_closed: AtomicBool,
     pub(crate) update_active: AtomicBool,
-    focus: AtomicBool,
+    pub(crate) focus: AtomicBool,
     pub cli_ready: AtomicBool,
     pub browser_stopped: AtomicBool,
 }
@@ -93,6 +94,19 @@ impl DesktopBridge {
             .ok()
             .and_then(|s| s.as_ref().map(|tx| tx.send(Msg::Live(event)).is_ok()))
             .unwrap_or(false)
+    }
+    pub(crate) fn raise(&self, live: &dyn Fn() -> bool) -> bool {
+        if !self.focus.load(Ordering::Acquire) && !self.send(Event::Activate) {
+            return false;
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while live() && Instant::now() < deadline {
+            if self.focus.load(Ordering::Acquire) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
     }
     pub fn copy(&self, value: &str, ms: u64) -> Result<u64, String> {
         if !CLEAR_AFTER_CHOICES.iter().any(|s| ms == s * 1000) {

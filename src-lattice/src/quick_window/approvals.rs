@@ -74,7 +74,7 @@ pub(crate) fn unlocked_window(dir: &TempDataDir) -> Opened {
                     username: "reader@example.invalid".into(),
                     ..Default::default()
                 },
-                password: Password::Create(latticeui::secret::Secret::new()),
+                password: Password::Create("fictional-orchard-password".into()),
             },
             None,
             &|| true,
@@ -110,7 +110,7 @@ fn native_approvals_need_focus_and_quick_access_records_only_a_delivered_copy() 
         row,
         mut window,
         session: _session,
-        ..
+        password,
     } = unlocked_window(&dir);
     let stamp = core.current().unwrap().0;
     let keys = Keys::from([(Arc::from(row.as_str()), 0)]);
@@ -123,12 +123,21 @@ fn native_approvals_need_focus_and_quick_access_records_only_a_delivered_copy() 
     ] {
         assert!(selected_row(search(), serial, id, index, choice).is_err());
     }
-    let (item, choice) = selected_row(search(), 7, 7, 0, Some(0)).unwrap();
-    assert_eq!(item.actions[0].field, "username");
+    let plain = search()[0]
+        .actions
+        .iter()
+        .position(|action| action.field == "username")
+        .unwrap();
+    let (item, choice) = selected_row(search(), 7, 7, 0, Some(plain)).unwrap();
     assert!(finish_selection(&core, stamp, &Keys::new(), &item, choice, &|| true).is_err());
     let mut stale = stamp;
     stale.revision += 1;
     assert!(finish_selection(&core, stale, &keys, &item, choice, &|| true).is_err());
+    let secret = item
+        .actions
+        .iter()
+        .position(|action| action.guarded)
+        .unwrap();
     let releases = || {
         core.activity_page(stamp, 0, false)
             .unwrap()
@@ -178,33 +187,69 @@ fn native_approvals_need_focus_and_quick_access_records_only_a_delivered_copy() 
         wait_for(&mut window, |w| node(w, "live-decline").is_none());
         assert!(terminal.join().unwrap().is_none());
 
-        for result in [None, Some(false), Some(true)] {
+        let deliver = |window: &mut NativeWindow, copied: bool| {
+            let until = Instant::now() + Duration::from_secs(3);
+            loop {
+                window.runtime.advance(Duration::from_millis(5));
+                let jobs = window.clipboard();
+                if !jobs.is_empty() {
+                    assert_eq!(jobs.len(), 1);
+                    window.clipboard_written(copied);
+                    return;
+                }
+                assert!(Instant::now() < until, "missing clipboard job");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        for copied in [false, true] {
+            focused(&mut window, false);
             let copy =
                 scope.spawn(|| finish_selection(&core, stamp, &keys, &item, choice, &|| true));
-            wait_for(&mut window, |w| node(w, "live-choice-0").is_some());
-            if let Some(ok) = result {
+            for _ in 0..20 {
+                window.runtime.advance(Duration::from_millis(5));
+                assert!(window.clipboard().is_empty());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(node(&window, "live-choice-0").is_none());
+            focused(&mut window, true);
+            deliver(&mut window, copied);
+            assert_eq!(
+                copy.join().unwrap(),
+                if copied { Ok(true) } else { Err(()) }
+            );
+            assert_eq!(releases(), before + usize::from(copied));
+        }
+
+        core.presence.set_strict_secret_presence(true);
+        for proof in [
+            None,
+            Some("fictional wrong password"),
+            Some(password.as_str()),
+        ] {
+            core.presence.revoke();
+            let copy = scope
+                .spawn(|| finish_selection(&core, stamp, &keys, &item, Some(secret), &|| true));
+            wait_for(&mut window, |w| node(w, "live-proof").is_some());
+            assert!(window.clipboard().is_empty());
+            let right = proof == Some(password.as_str());
+            if let Some(proof) = proof {
+                enter(&mut window, "live-proof", proof);
                 allow(&mut window);
-                let until = Instant::now() + Duration::from_secs(3);
-                loop {
-                    window.runtime.advance(Duration::from_millis(5));
-                    let jobs = window.clipboard();
-                    if !jobs.is_empty() {
-                        assert_eq!(jobs.len(), 1);
-                        window.clipboard_written(ok);
-                        break;
-                    }
-                    assert!(
-                        !copy.is_finished() && Instant::now() < until,
-                        "missing clipboard job"
-                    );
-                    std::thread::sleep(Duration::from_millis(5));
+                if right {
+                    deliver(&mut window, true);
                 }
             } else {
                 click(&mut window, "live-decline");
-                assert!(window.clipboard().is_empty());
             }
-            assert_eq!(copy.join().unwrap().is_ok(), result != Some(false));
-            assert_eq!(releases(), before + usize::from(result == Some(true)));
+            assert_eq!(
+                copy.join().unwrap(),
+                match proof {
+                    None => Ok(false),
+                    Some(_) if right => Ok(true),
+                    Some(_) => Err(()),
+                }
+            );
+            assert_eq!(releases(), before + 1 + usize::from(right));
         }
     });
 }

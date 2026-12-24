@@ -676,3 +676,79 @@ fn unlocking_offers_a_pin_only_when_one_is_set_and_names_the_restored_copy() {
     assert!(input::node(&rt, "unlock-method-pin").is_some());
     assert!(input::node(&rt, "restore-result").is_some());
 }
+
+#[test]
+fn codes_can_be_searched_and_imported_with_a_real_vault() {
+    let (mut rt, _) = setup(false);
+    click(&mut rt, "nav-authenticator");
+    pump_worker(&mut rt);
+    assert!(input::node(&rt, "totp-copy-0").is_some());
+    type_into(&mut rt, "totp-search", "nothing like it");
+    assert!(input::node(&rt, "totp-copy-0").is_none());
+    assert!(input::node(&rt, "totp-no-results").is_some());
+    type_into(&mut rt, "totp-search", "HARBOR");
+    assert!(input::node(&rt, "totp-copy-0").is_some());
+    rt.program.store.connected.codes = Some(Vec::new());
+    rt.sender()
+        .send(Msg::Service(u64::MAX, ServiceAction::Cancel))
+        .unwrap();
+    rt.advance(Duration::ZERO);
+    rt.view_mut().update().unwrap();
+    click(&mut rt, "codes-import");
+    assert_eq!(rt.program.workflows.settings_tab, SettingsTab::Data);
+}
+
+#[test]
+fn a_generated_password_starts_a_login_and_earlier_ones_stay_until_lock() {
+    let (mut rt, _) = setup(false);
+    click(&mut rt, "nav-tools");
+    let first = rt.program.workflows.tools.generated.clone();
+    click(&mut rt, "tools-regenerate");
+    assert!(rt.program.workflows.tools.recent[0].expose() == first.expose());
+    for _ in 0..9 {
+        click(&mut rt, "tools-regenerate");
+    }
+    assert_eq!(rt.program.workflows.tools.recent.len(), 5);
+    let wanted = rt.program.workflows.tools.recent[4].clone();
+    click(&mut rt, "tools-recent-4");
+    assert!(matches!(
+        rt.clipboard().as_slice(),
+        [ClipboardRequest::Copy { text, sensitive: true, clear_after: Some(_) }]
+            if text.expose() == wanted.expose()
+    ));
+    let generated = rt.program.workflows.tools.generated.clone();
+    click(&mut rt, "tools-use");
+    assert!(rt.program.editing());
+    let field = input::node(&rt, "login-password").unwrap();
+    assert!(
+        rt.view()
+            .doc
+            .element(field)
+            .unwrap()
+            .secret
+            .as_ref()
+            .is_some_and(|value| value.expose() == generated.expose())
+    );
+    rt.sender().send(Msg::Lock).unwrap();
+    rt.advance(Duration::ZERO);
+    assert!(rt.program.workflows.tools.recent.is_empty());
+}
+
+#[test]
+fn the_list_width_follows_the_arrow_keys_and_is_remembered() {
+    let saved = std::rc::Rc::new(std::cell::Cell::new(0));
+    let seen = saved.clone();
+    let (model, _rx) = attached_model(false, false);
+    let mut model = model.remembering(
+        crate::remembered::Remembered {
+            list_width: 412,
+            ..Default::default()
+        },
+        move |choice| seen.set(choice.list_width),
+    );
+    assert_eq!(model.list_width, 412);
+    model.update(Msg::ListWidth(428), &mut Context::default());
+    assert_eq!((model.list_width, saved.get()), (428, 428));
+    model.update(Msg::ListWidth(9000), &mut Context::default());
+    assert_eq!((model.list_width, saved.get()), (460, 460));
+}

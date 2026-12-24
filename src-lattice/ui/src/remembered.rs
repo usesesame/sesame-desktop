@@ -14,7 +14,11 @@ pub struct Remembered {
     pub sort: usize,
     pub keep_in_tray: bool,
     pub shortcut: String,
+    pub list_width: u32,
 }
+
+pub(crate) const LIST_WIDTHS: std::ops::RangeInclusive<u32> = 300..=460;
+pub(crate) const LIST_WIDTH: u32 = 340;
 
 pub(crate) struct Memory {
     choice: Remembered,
@@ -24,6 +28,9 @@ pub(crate) struct Memory {
 impl Desktop {
     pub fn remembering(mut self, choice: Remembered, save: impl Fn(&Remembered) + 'static) -> Self {
         self.list.sort = choice.sort.min(crate::SORT_MODES.len() - 1);
+        if LIST_WIDTHS.contains(&choice.list_width) {
+            self.list_width = choice.list_width;
+        }
         self.memory = Some(Memory {
             choice,
             save: Box::new(save),
@@ -123,6 +130,7 @@ mod tests {
             sort: 3,
             keep_in_tray: true,
             shortcut: shortcut.into(),
+            list_width: 412,
         }
     }
 
@@ -233,6 +241,7 @@ mod tests {
                 sort: 1,
                 keep_in_tray: false,
                 shortcut: "Ctrl+Alt+S".into(),
+                list_width: 412,
             })
         );
     }

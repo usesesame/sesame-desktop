@@ -73,6 +73,7 @@ impl HostCore {
                 .unwrap_or_default(),
             keep_in_tray: saved.keep_in_tray,
             shortcut: saved.quick_access_shortcut,
+            list_width: saved.list_width,
         }
     }
 
@@ -86,6 +87,7 @@ impl HostCore {
             next.sort_mode = SORTS.get(choice.sort).copied().unwrap_or_default();
             next.keep_in_tray = choice.keep_in_tray;
             next.quick_access_shortcut.clone_from(&choice.shortcut);
+            next.list_width = choice.list_width;
         });
     }
 }
@@ -121,6 +123,7 @@ mod tests {
                 sort: 3,
                 keep_in_tray: false,
                 shortcut: "Ctrl+Shift+Space".into(),
+                list_width: 412,
             }
         );
         choice.theme = Theme::System;

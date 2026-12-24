@@ -93,6 +93,7 @@ pub enum Event {
     Ready(u64),
     Focus(bool),
     Activate,
+    StepBack,
     Refresh,
 }
 
@@ -399,6 +400,13 @@ impl Desktop {
             Event::Activate if !input => {
                 self.hide_into_tray = false;
                 self.window_command = Some(WindowCommand::ShowAndFocus);
+            }
+            Event::StepBack if !input => {
+                self.window_command = Some(if self.closes_to_tray() {
+                    WindowCommand::Hide
+                } else {
+                    WindowCommand::Minimize
+                });
             }
             Event::Refresh if !input => self.refresh_vault(cx),
             Event::Focus(active) if !input => {

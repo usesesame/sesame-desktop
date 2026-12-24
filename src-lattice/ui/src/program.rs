@@ -608,6 +608,14 @@ impl Desktop {
             Msg::Unlock => self.enter_vault(cx),
             Msg::Lock => self.lock(cx),
             Msg::OpenSync => self.open_sync_settings(cx),
+            Msg::ListWidth(width) => {
+                self.list_width = width.clamp(
+                    *crate::remembered::LIST_WIDTHS.start(),
+                    *crate::remembered::LIST_WIDTHS.end(),
+                );
+                let width = self.list_width;
+                self.remember(|choice| choice.list_width = width);
+            }
             Msg::OpenImport => {
                 self.update(Msg::Navigate(Page::Settings), cx);
                 self.handle_workflow(WorkflowMsg::SelectSettingsTab(SettingsTab::Data), cx);

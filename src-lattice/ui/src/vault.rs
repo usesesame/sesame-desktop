@@ -267,6 +267,36 @@ impl Desktop {
         }
     }
 
+    fn list_resizer(&self) -> El<Msg> {
+        use crate::remembered::{LIST_WIDTH, LIST_WIDTHS};
+        let width = self.list_width;
+        el("div")
+            .id("list-resizer")
+            .class("panel-resizer")
+            .attr("role", "separator")
+            .attr("tabindex", "0")
+            .attr("aria-orientation", "vertical")
+            .attr("aria-label", "Resize the item list")
+            .attr("title", "Use the arrow keys to resize the list")
+            .attr("aria-valuemin", &LIST_WIDTHS.start().to_string())
+            .attr("aria-valuemax", &LIST_WIDTHS.end().to_string())
+            .attr("aria-valuenow", &width.to_string())
+            .on_key(move |key| {
+                if !key.pressed {
+                    return None;
+                }
+                let step = if key.modifiers.shift { 64 } else { 16 };
+                Some(Msg::ListWidth(match key.key {
+                    Key::Left => width.saturating_sub(step),
+                    Key::Right => width + step,
+                    Key::Home => *LIST_WIDTHS.start(),
+                    Key::End => *LIST_WIDTHS.end(),
+                    Key::Enter => LIST_WIDTH,
+                    _ => return None,
+                }))
+            })
+    }
+
     fn results(&self) -> El<Msg> {
         if self.list.order.keys().is_empty() {
             if self.store.searching() {
@@ -666,30 +696,25 @@ impl Desktop {
             }));
         if self.list.detail {
             if self.wide {
-                layout = layout.style("grid-template-columns:340px auto minmax(0,1fr)");
+                layout = layout.style(&format!(
+                    "grid-template-columns:{}px auto minmax(0,1fr)",
+                    self.list_width
+                ));
             }
-            layout = layout
-                .child(
-                    el("div")
-                        .class("panel-resizer")
-                        .attr("role", "separator")
-                        .attr("aria-orientation", "vertical")
-                        .attr("aria-label", "Resize the item list"),
-                )
-                .child(
-                    el("section")
-                        .class("login-card-area")
-                        .child(
-                            el("button")
-                                .id("back")
-                                .class("vault-back-button")
-                                .on_click(Msg::Back)
-                                .child(icon("chevron-left", 15, 1.8))
-                                .text(" Back to items"),
-                        )
-                        .children(self.recent_strip())
-                        .children(self.login_card()),
-                );
+            layout = layout.child(self.list_resizer()).child(
+                el("section")
+                    .class("login-card-area")
+                    .child(
+                        el("button")
+                            .id("back")
+                            .class("vault-back-button")
+                            .on_click(Msg::Back)
+                            .child(icon("chevron-left", 15, 1.8))
+                            .text(" Back to items"),
+                    )
+                    .children(self.recent_strip())
+                    .children(self.login_card()),
+            );
         }
         let copied = self.copy.status().filter(|_| !self.list.detail);
         workspace

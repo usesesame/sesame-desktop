@@ -51,6 +51,12 @@ impl Program for Picker {
             .rows
             .get(selected)
             .and_then(|row| (!row.actions.is_empty()).then_some(0));
+        let second = self
+            .page
+            .rows
+            .get(selected)
+            .and_then(|row| (row.actions.len() > 1).then_some(1))
+            .or(primary);
         if self.requested != serial {
             results = results.child(el("p").attr("role", "status").text("Searching…"));
         } else if self.page.rows.is_empty() {
@@ -137,9 +143,11 @@ impl Program for Picker {
                             Key::Up | Key::Down if e.pressed => {
                                 Some(Action::Move(e.key == Key::Down))
                             }
-                            Key::Enter if e.pressed && !e.repeat => {
-                                Some(Action::Select(serial, selected, primary))
-                            }
+                            Key::Enter if e.pressed && !e.repeat => Some(Action::Select(
+                                serial,
+                                selected,
+                                if e.modifiers.shift { second } else { primary },
+                            )),
                             _ => None,
                         }),
                 )

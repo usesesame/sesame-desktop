@@ -3295,7 +3295,6 @@ fn native_pages_attached_vault_does_not_inherit_samples() {
                 ("nav-trash", "trash-empty"),
                 ("nav-backups", "backup-create"),
                 ("nav-security", "breach-start"),
-                ("nav-tools", "tools-use"),
             ] {
                 click(&mut rt, nav);
                 assert!(input::node(&rt, hidden).is_none());
