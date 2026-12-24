@@ -667,15 +667,35 @@ pub fn remove_pin_for_session(session: &mut UnlockedVault) -> VaultResult<()> {
 
 /// The old KSP key is deleted only after the file no longer references it.
 pub fn set_hello_for_session(session: &mut UnlockedVault, wrap: HelloWrap) -> VaultResult<()> {
+    set_hello_with(session, wrap, crate::windows_hello::delete_key)
+}
+
+fn set_hello_with(
+    session: &mut UnlockedVault,
+    wrap: HelloWrap,
+    delete_key: impl Fn(&str),
+) -> VaultResult<()> {
+    let new_key = wrap.key_name.clone();
     let previous = session.hello_wrap.replace(wrap);
+    let reused = previous.as_ref().is_some_and(|old| old.key_name == new_key);
     if let Err(error) = persist_session_without_previous(session) {
         session.hello_wrap = previous;
+        if !reused && saved_vault_leaves_out_hello_key(&session.path, &new_key) {
+            delete_key(&new_key);
+        }
         return Err(error);
     }
-    if let Some(old) = previous {
-        crate::windows_hello::delete_key(&old.key_name);
+    if let Some(old) = previous.filter(|_| !reused) {
+        delete_key(&old.key_name);
     }
     Ok(())
+}
+
+fn saved_vault_leaves_out_hello_key(path: &Path, key_name: &str) -> bool {
+    match VaultLoader::read(path) {
+        Ok(file) => file.hello_wrap.is_none_or(|wrap| wrap.key_name != key_name),
+        Err(_) => false,
+    }
 }
 
 /// KSP key deleted only after the vault remains usable by password or kit.
@@ -1339,6 +1359,68 @@ mod tests {
         assert_eq!(refused.err().as_deref(), Some(VAULT_CHANGED_ON_DISK));
         assert!(session.pin_wrap.is_none());
         assert_eq!(fs::read(&path).expect("vault bytes"), saved);
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn a_hello_key_is_deleted_only_when_no_saved_vault_uses_it() {
+        let directory = test_path("refused-hello");
+        fs::create_dir_all(&directory).expect("test directory");
+        let path = directory.join("vault.sesame");
+        let mut session = unlocked_at(path.clone(), "fictional master password");
+        persist_session(&mut session).expect("first save");
+        let wrap = |name: &str| HelloWrap {
+            key_name: format!("{}{name}", crate::HELLO_KEY_NAME_PREFIX),
+            ciphertext: "ZmljdGlvbmFsIGhlbGxvIGNpcGhlcnRleHQ".into(),
+        };
+        let (first, second) = (wrap("fictional-key_01"), wrap("fictional-key_02"));
+        let deleted = std::cell::RefCell::new(Vec::new());
+        let delete = |name: &str| deleted.borrow_mut().push(name.to_string());
+
+        set_hello_with(&mut session, first.clone(), delete).expect("first key");
+        assert!(deleted.borrow().is_empty());
+
+        let ours = fs::read(&path).expect("vault bytes");
+        let (mut other, _) =
+            create_vault("fictional other password", "Other vault").expect("other vault");
+        write_vault_file(&path, &other.file).expect("another program's vault");
+        let refused = set_hello_with(&mut session, second.clone(), delete);
+        assert_eq!(refused.err().as_deref(), Some(VAULT_CHANGED_ON_DISK));
+        assert_eq!(*deleted.borrow(), [second.key_name.clone()]);
+        assert_eq!(
+            session.hello_wrap.as_ref().map(|wrap| &wrap.key_name),
+            Some(&first.key_name)
+        );
+
+        deleted.borrow_mut().clear();
+        other.file.hello_wrap = Some(second.clone());
+        write_vault_file(&path, &other.file).expect("a vault that uses the key");
+        assert!(set_hello_with(&mut session, second.clone(), delete).is_err());
+        assert!(deleted.borrow().is_empty());
+
+        other.file.format_version = VAULT_FORMAT_VERSION + 1;
+        other.file.hello_wrap = None;
+        let newer = serde_json::to_vec(&other.file).expect("newer vault");
+        fs::write(&path, newer).expect("a vault from a newer Sesame");
+        assert!(set_hello_with(&mut session, second.clone(), delete).is_err());
+        assert!(deleted.borrow().is_empty());
+
+        write_vault_file(
+            &path,
+            &create_vault("fictional other password", "Other vault")
+                .expect("other vault")
+                .0
+                .file,
+        )
+        .expect("another program's vault");
+        assert!(set_hello_with(&mut session, first.clone(), delete).is_err());
+        assert!(deleted.borrow().is_empty());
+
+        fs::write(&path, &ours).expect("our vault again");
+        set_hello_with(&mut session, first.clone(), delete).expect("the same key");
+        assert!(deleted.borrow().is_empty());
+        set_hello_with(&mut session, second, delete).expect("second key");
+        assert_eq!(*deleted.borrow(), [first.key_name]);
         let _ = fs::remove_dir_all(directory);
     }
 
