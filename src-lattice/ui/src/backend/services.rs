@@ -199,6 +199,7 @@ pub enum Registration {
 #[derive(Clone, Default)]
 pub struct BreachSummary {
     pub running: bool,
+    pub finished: bool,
     pub message: String,
     pub findings: Vec<(String, u32)>,
 }
@@ -269,8 +270,24 @@ pub struct ImportedField {
     pub secret: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardEnds {
+    Expired,
+    Soon,
+}
+
+#[derive(Clone)]
+pub struct DuplicateLogin {
+    pub id: String,
+    pub title: String,
+    pub site: String,
+    pub username: String,
+    pub reason: &'static str,
+}
+
 #[derive(Clone, Default)]
 pub struct ItemExtra {
+    pub card: Option<CardEnds>,
     pub used: u32,
     pub changed: u32,
     pub imported: Vec<ImportedField>,
@@ -294,7 +311,10 @@ pub struct DesktopServices {
     pub timeouts: Option<(u32, u32)>,
     pub diagnostics: Option<usize>,
     pub backup_health: Option<BackupHealth>,
-    pub duplicates: Vec<std::sync::Arc<sesame_core::MergeComparison>>,
+    pub duplicates: Vec<Vec<DuplicateLogin>>,
+    pub two_factor: Vec<String>,
+    pub two_factor_total: usize,
+    pub good_logins: usize,
     pub row_keys: std::collections::HashMap<std::sync::Arc<str>, usize>,
     pub icons: SiteIcons,
     pub sync: Option<SyncDetails>,
@@ -385,17 +405,31 @@ impl Drop for ImportPlan {
 
 pub struct ActivityRow {
     pub seq: u64,
-    pub when: String,
-    pub action: &'static str,
-    pub target: String,
-    pub outcome: &'static str,
-}
-pub struct ActivityPage {
-    pub offset: u32,
+    pub day: String,
+    pub date: String,
+    pub time: String,
+    pub before: String,
+    pub title: String,
+    pub after: Option<String>,
+    pub note: String,
     pub refused: bool,
+    pub item: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ActivityQuery {
+    pub offset: u32,
+    pub limit: u32,
+    pub refused: bool,
+    pub item: Option<String>,
+}
+
+pub struct ActivityPage {
+    pub query: ActivityQuery,
+    pub since: Option<String>,
     pub total: u32,
     pub rows: Vec<ActivityRow>,
-    pub incomplete: bool,
+    pub notice: Option<String>,
     pub retention_days: u32,
 }
 
@@ -430,6 +464,8 @@ pub enum Change {
         clear: bool,
     },
     BreachCheck(Option<Secret>),
+    StopBreachCheck,
+    CheckLogin(String, Option<Secret>),
     SetHello(bool, Secret),
     RegisterBrowser(BrowserFamily, bool),
     StartPairing,

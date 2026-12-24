@@ -153,10 +153,17 @@ pub trait RecordVault: Send + 'static {
     fn activity(
         &mut self,
         _stamp: Stamp,
-        _offset: u32,
-        _refused: bool,
+        _query: ActivityQuery,
         _live: &dyn Fn() -> bool,
     ) -> Result<ActivityPage, Failure> {
+        Err(Failure::Unsupported)
+    }
+    fn compare(
+        &mut self,
+        _stamp: Stamp,
+        _ids: Vec<String>,
+        _live: &dyn Fn() -> bool,
+    ) -> Result<sesame_core::MergeComparison, Failure> {
         Err(Failure::Unsupported)
     }
     fn import_file(
@@ -348,10 +355,17 @@ pub(crate) trait Source: Send + 'static {
     fn activity(
         &mut self,
         _stamp: Stamp,
-        _offset: u32,
-        _refused: bool,
+        _query: ActivityQuery,
         _live: &dyn Fn() -> bool,
     ) -> Result<ActivityPage, Failure> {
+        Err(Failure::Unsupported)
+    }
+    fn compare(
+        &mut self,
+        _stamp: Stamp,
+        _ids: Vec<String>,
+        _live: &dyn Fn() -> bool,
+    ) -> Result<sesame_core::MergeComparison, Failure> {
         Err(Failure::Unsupported)
     }
     fn import_file(
@@ -732,11 +746,18 @@ impl<V: RecordVault> Source for Indexed<V> {
     fn activity(
         &mut self,
         stamp: Stamp,
-        offset: u32,
-        refused: bool,
+        query: ActivityQuery,
         live: &dyn Fn() -> bool,
     ) -> Result<ActivityPage, Failure> {
-        self.vault.activity(stamp, offset, refused, live)
+        self.vault.activity(stamp, query, live)
+    }
+    fn compare(
+        &mut self,
+        stamp: Stamp,
+        ids: Vec<String>,
+        live: &dyn Fn() -> bool,
+    ) -> Result<sesame_core::MergeComparison, Failure> {
+        self.vault.compare(stamp, ids, live)
     }
     fn import_file(
         &mut self,

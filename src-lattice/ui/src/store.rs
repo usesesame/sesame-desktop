@@ -24,12 +24,17 @@ pub(super) enum MutationKind {
         failed: &'static str,
     },
     NoteText(u64),
+    LoginCheck,
     DeleteVault,
 }
 
 #[derive(Default)]
 pub(super) struct Store {
     pub(super) connected: connected::State,
+    pub(super) item_log: Option<item_activity::ItemLog>,
+    pub(super) peeking: Option<u64>,
+    pub(super) activity_item: Option<String>,
+    pub(super) login_check: Option<login_check::LoginCheck>,
     next: u64,
     pub(super) folders: Option<Vec<Arc<Folder>>>,
     worker: Option<Worker>,
@@ -143,6 +148,7 @@ impl Store {
 
     pub(super) fn answers_in_background(&self, ticket: u64) -> bool {
         self.connected.reading == Some(ticket)
+            || self.peeking == Some(ticket)
             || matches!(self.mutating, Some((current, MutationKind::Used)) if current == ticket)
     }
 
@@ -296,6 +302,19 @@ impl Store {
             .submit(ticket, request, cx.sender())?;
         self.mutating = Some((ticket, kind));
         Ok(())
+    }
+
+    pub(super) fn submit(
+        &mut self,
+        request: Request,
+        cx: &mut Context<Msg>,
+    ) -> Result<u64, Failure> {
+        let ticket = self.ticket();
+        self.worker
+            .as_mut()
+            .ok_or(Failure::Denied)?
+            .submit(ticket, request, cx.sender())?;
+        Ok(ticket)
     }
 
     pub(super) fn submit_folder(
@@ -901,6 +920,11 @@ impl Desktop {
         ReplyMessage(ticket, result): ReplyMessage,
         cx: &mut Context<Msg>,
     ) {
+        if self.store.peeking == Some(ticket) {
+            self.store.peeking = None;
+            self.show_item_log(result);
+            return;
+        }
         if self.store.connected.reading == Some(ticket) {
             let wanted = self.wants_codes();
             let state = &mut self.store.connected;
@@ -1130,6 +1154,10 @@ impl Desktop {
                 self.finish_service(serial, message, result, cx);
                 return;
             }
+            if kind == MutationKind::LoginCheck {
+                self.login_check_started(result, cx);
+                return;
+            }
             if kind == MutationKind::Used {
                 match result {
                     Ok(ResultData::Changed(Ok(rows), _)) => {
@@ -1315,6 +1343,7 @@ impl Desktop {
                     | MutationKind::RenameNote
                     | MutationKind::SaveItem
                     | MutationKind::Used
+                    | MutationKind::LoginCheck
                     | MutationKind::Item { .. }
                     | MutationKind::Folder
                     | MutationKind::Favourite

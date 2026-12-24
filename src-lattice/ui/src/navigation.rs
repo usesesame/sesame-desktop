@@ -117,6 +117,9 @@ impl Desktop {
         self.workflows.wipe_secrets(Some(cx));
         self.integrations.wipe_transient();
         self.clear_open = false;
+        self.store.item_log = None;
+        self.store.activity_item = None;
+        self.store.login_check = None;
         self.preferences.diagnostics_open = false;
         self.preferences.data_tab = false;
         self.workflows.settings_tab = SettingsTab::General;

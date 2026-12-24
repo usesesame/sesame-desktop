@@ -269,7 +269,7 @@ fn finish_selection(
                         .copy_until(value, u64::from(core.timeouts().1) * 1000, expiry)
                 },
             )
-            .map(|_| ())
+            .map(|_| core.activity_changed())
             .map_err(refused)
         })
     };

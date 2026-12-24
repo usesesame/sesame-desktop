@@ -401,3 +401,219 @@ fn a_deleted_item_is_gone_for_good_only_with_the_password() {
     profile.change(purge(&left, true, proof)).unwrap();
     assert!(trash(&profile).is_empty());
 }
+
+#[test]
+fn security_lists_cards_and_duplicates_and_merges_only_the_chosen_logins() {
+    use sesame_core::MergeDuplicateLoginsRequest;
+    use sesame_native_ui::backend::{ActivityQuery, CardEnds};
+    let mut profile = Profile::new("security-lists");
+    let export = profile.file("bitwarden.json");
+    let login = |name: &str, site: &str, password: &str| {
+        format!(
+            r#"{{"type":1,"name":"{name}","login":{{"username":"alex","password":"{password}","uris":[{{"uri":"https://{site}"}}]}}}}"#
+        )
+    };
+    let card = |name: &str, year: i32| {
+        format!(
+            r#"{{"type":3,"name":"{name}","card":{{"cardholderName":"Alex Example","number":"4111111111111111","expMonth":"1","expYear":"{year}"}}}}"#
+        )
+    };
+    let items = [
+        login("Harbor", "harbor.example", "fictional-one"),
+        login("Harbor old", "harbor.example", "fictional-two"),
+        login("Harbor work", "harbor.example", "fictional-three"),
+        login("Quay", "quay.example", "fictional-four"),
+        card("Old card", 2020),
+        card("New card", 2090),
+    ];
+    std::fs::write(
+        &export,
+        format!(r#"{{"encrypted":false,"items":[{}]}}"#, items.join(",")),
+    )
+    .unwrap();
+    let plan = profile.preview("bitwarden-json", &export).unwrap();
+    let proof = profile.proof();
+    profile
+        .change(Change::Import {
+            plan,
+            proof,
+            include_duplicates: true,
+        })
+        .unwrap();
+
+    let services = profile.host.services().unwrap().unwrap();
+    let ends: Vec<_> = services
+        .desktop
+        .extras
+        .values()
+        .filter_map(|extra| extra.card)
+        .collect();
+    assert_eq!(ends, [CardEnds::Expired]);
+    let [group] = services.desktop.duplicates.as_slice() else {
+        panic!("one group expected");
+    };
+    assert_eq!(group.len(), 3);
+    let id = |title: &str| {
+        group
+            .iter()
+            .find(|login| login.title == title)
+            .unwrap()
+            .id
+            .clone()
+    };
+    let (keep, remove, other) = (id("Harbor"), id("Harbor old"), id("Harbor work"));
+    let stamp = services.stamp;
+    let outsider = profile
+        .host
+        .core()
+        .current()
+        .unwrap()
+        .1
+        .entries
+        .iter()
+        .find(|entry| entry.title == "Quay")
+        .unwrap()
+        .id
+        .clone();
+    let mut comparison = profile
+        .host
+        .compare(stamp, vec![keep.clone(), remove.clone()], &|| true)
+        .unwrap();
+    assert_eq!(comparison.entries.len(), 2);
+    comparison.fields.retain(|field| field.differs);
+    assert!(
+        comparison
+            .fields
+            .iter()
+            .any(|field| field.field == "password"
+                && field.options.iter().all(|o| o.value.is_none()))
+    );
+    let choices = sesame_core::MergeChoices {
+        title: Some(keep.clone()),
+        password: Some(remove.clone()),
+        ..Default::default()
+    };
+    let merge = |keep_id: &String, remove_ids: Vec<String>, proof| {
+        Change::MergeLogins(
+            Box::new(MergeDuplicateLoginsRequest {
+                keep_id: keep_id.clone(),
+                remove_ids,
+                choices: choices.clone(),
+            }),
+            proof,
+        )
+    };
+    let proof = profile.proof();
+    let refused = profile.change(merge(&keep, vec![outsider], proof));
+    assert_eq!(refused.err(), Some(Failure::Conflict));
+    let proof = profile.proof();
+    let repeated = vec![remove.clone(), remove.clone()];
+    assert_eq!(
+        profile.change(merge(&keep, repeated, proof)).err(),
+        Some(Failure::Conflict)
+    );
+    assert_eq!(profile.logins(), 4);
+    let proof = profile.proof();
+    let said = profile
+        .change(merge(&keep, vec![remove.clone()], proof))
+        .unwrap()
+        .unwrap();
+    assert!(said.starts_with("Sesame merged the logins. To undo this, restore "));
+    let left: Vec<_> = profile
+        .host
+        .core()
+        .current()
+        .unwrap()
+        .1
+        .entries
+        .iter()
+        .map(|entry| entry.id.clone())
+        .collect();
+    assert_eq!(left.len(), 3);
+    assert!(left.contains(&keep) && left.contains(&other) && !left.contains(&remove));
+
+    let revision = profile.stamp().revision;
+    let proof = profile.proof();
+    let kept = profile
+        .host
+        .release_secret(
+            &keep,
+            revision,
+            SecretField::Password,
+            ReleaseKind::Reveal,
+            Some(proof),
+            &|| true,
+        )
+        .unwrap();
+    assert_eq!(kept.expose(), "fictional-two");
+    let query = |item: Option<&String>| ActivityQuery {
+        limit: 5,
+        item: item.cloned(),
+        ..Default::default()
+    };
+    let stamp = profile.stamp();
+    let page = profile
+        .host
+        .activity(stamp, query(Some(&keep)), &|| true)
+        .unwrap();
+    assert_eq!((page.total, page.rows.len()), (1, 1));
+    let row = &page.rows[0];
+    assert_eq!(
+        (
+            row.before.as_str(),
+            row.title.as_str(),
+            row.after.as_deref()
+        ),
+        ("Showed the password of ", "this login", Some(""))
+    );
+    assert_eq!((row.day.as_str(), row.refused), ("Today", false));
+    assert_eq!(row.item.as_ref(), Some(&keep));
+    let page = profile
+        .host
+        .activity(stamp, query(Some(&other)), &|| true)
+        .unwrap();
+    assert_eq!(page.total, 0);
+    let page = profile.host.activity(stamp, query(None), &|| true).unwrap();
+    assert!(page.rows.iter().any(|row| row.title == "Harbor"));
+    assert!(page.since.is_some() && page.notice.is_none());
+}
+
+#[test]
+fn a_breach_check_needs_the_password_when_the_vault_asks_for_it() {
+    let mut profile = Profile::new("breach-proof");
+    let csv = profile.file("chrome.csv");
+    std::fs::write(
+        &csv,
+        "name,url,username,password\nMarina,https://marina.example,alex,fictional-two\n",
+    )
+    .unwrap();
+    let plan = profile.preview("chrome-csv", &csv).unwrap();
+    let proof = profile.proof();
+    profile
+        .change(Change::Import {
+            plan,
+            proof,
+            include_duplicates: false,
+        })
+        .unwrap();
+    let core = profile.host.core().clone();
+    core.presence.set_strict_secret_presence(true);
+    core.presence.revoke();
+    let id = core.current().unwrap().1.entries[0].id.clone();
+    let wrong = || Some(Secret::from("wrong password"));
+    for proof in [None, wrong()] {
+        assert_eq!(
+            profile.change(Change::CheckLogin(id.clone(), proof)).err(),
+            Some(Failure::Denied)
+        );
+    }
+    for proof in [None, wrong()] {
+        assert_eq!(
+            profile.change(Change::BreachCheck(proof)).err(),
+            Some(Failure::Denied)
+        );
+    }
+    let services = profile.host.services().unwrap().unwrap();
+    assert!(!services.desktop.breach.running && !services.desktop.breach.finished);
+    assert_eq!(profile.change(Change::StopBreachCheck).err(), None);
+}

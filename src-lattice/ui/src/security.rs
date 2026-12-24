@@ -67,6 +67,25 @@ const CHECKS: [(&str, &str, &str, &str, &str); 9] = [
     ),
 ];
 
+const FIRST_LISTED: usize = 5;
+const MOST_LISTED: usize = 200;
+const BREACHED: &str = "Logins with breached passwords";
+const EXPIRED_CARDS: &str = "Expired cards";
+const EXPIRING_CARDS: &str = "Cards expiring soon";
+const TWO_FACTOR: &str = "Sites that offer 2FA";
+const FINDINGS: [&str; 13] = {
+    let mut names = [BREACHED; 13];
+    let mut index = 0;
+    while index < CHECKS.len() {
+        names[index] = CHECKS[index].2;
+        index += 1;
+    }
+    names[9] = EXPIRED_CARDS;
+    names[10] = EXPIRING_CARDS;
+    names[11] = TWO_FACTOR;
+    names
+};
+
 pub(super) fn issue_label(options: Option<&backend::LoginOptions>) -> String {
     let Some(options) = options else {
         return "weak password".into();
@@ -125,11 +144,51 @@ impl Desktop {
                     )
                     .child(el("strong").text(indices.len().to_string())),
             )
-            .child(
-                el("ul")
-                    .class("checkup-logins finding-logins")
-                    .attr("aria-label", title)
-                    .children(indices.iter().map(|&i| self.checkup_login(i))),
+            .child(self.finding_rows(title, indices).class("finding-logins"))
+    }
+
+    fn finding_rows(&self, title: &str, indices: &[usize]) -> El<Msg> {
+        let connected = &self.store.connected;
+        let name = FINDINGS.into_iter().find(|name| *name == title);
+        let open = name.is_some() && connected.finding == name;
+        let shown = match (connected.data.is_some(), open) {
+            (false, _) => indices.len(),
+            (true, true) => MOST_LISTED,
+            (true, false) => FIRST_LISTED,
+        };
+        let left = indices.len().saturating_sub(shown);
+        el("ul")
+            .class("checkup-logins")
+            .attr("aria-label", title)
+            .children(
+                indices
+                    .iter()
+                    .take(shown)
+                    .map(|&index| self.checkup_login(index)),
+            )
+            .children((open && left > 0).then(|| {
+                el("li")
+                    .class("checkup-logins-more")
+                    .text(format!("and {left} more"))
+            }))
+            .children(
+                name.filter(|_| connected.data.is_some() && indices.len() > FIRST_LISTED)
+                    .map(|name| {
+                        el("li").key("show-all").child(
+                            connected
+                                .button(
+                                    &format!("show-{}", name.to_lowercase().replace(' ', "-")),
+                                    &if open {
+                                        "Show fewer".to_owned()
+                                    } else {
+                                        format!("Show all {}", indices.len())
+                                    },
+                                    "text-button breach-check-more",
+                                    ServiceAction::ShowFinding(name),
+                                )
+                                .attr("aria-expanded", if open { "true" } else { "false" }),
+                        )
+                    }),
             )
     }
 
@@ -171,38 +230,80 @@ impl Desktop {
         if let Some(data) = &connected.data {
             use ServiceAction::*;
             let scan = &data.desktop.breach;
+            let found = !scan.findings.is_empty();
             let mut panel = el("section")
                 .class("breach-check")
                 .attr("aria-label", "Breach check")
-                .child(el("h3").text("Breach check"))
-                .child(connected.status(self.store.refresh_required))
-                .child(el("p").attr("role", "status").text(&scan.message));
-            if connected.confirm_scan {
-                return panel.child(el("div").class("workflow-form")
-                    .child(el("p").text("Sesame sends the first five characters of each password hash to Have I Been Pwned. It compares matches on this device."))
-                    .child(connected.proof_input("scan-password","Master password"))
-                    .child(el("div").class("workflow-actions").child(connected.button("scan-back","Cancel","text-button",Cancel))
-                    .child(connected.button("breach-start","Check passwords","primary-button",StartScan))));
-            }
-            if !scan.findings.is_empty() {
-                panel = panel.child(el("ul").class("checkup-logins breach-check-list").children(
-                    scan.findings.iter().map(|(title, count)| {
-                        el("li").class("checkup-login").child(
+                .child(
+                    el("div")
+                        .class("breach-check-head")
+                        .child(
                             el("span")
-                                .class("checkup-login-text")
-                                .child(el("strong").text(vault_text(title)))
-                                .child(el("small").text(format!("Password found {count} times"))),
+                                .class("breach-check-icon")
+                                .class_if("found", found)
+                                .child(icon(
+                                    if found { "shield-alert" } else { "shield" },
+                                    17,
+                                    1.8,
+                                )),
                         )
-                    }),
-                ));
+                        .child(
+                            el("div").child(el("h3").text("Breach check")).child(
+                                el("p")
+                                    .attr("role", "status")
+                                    .class_if("breach-check-found", found)
+                                    .text(&scan.message),
+                            ),
+                        ),
+                )
+                .child(connected.status(self.store.refresh_required));
+            if connected.confirm_scan {
+                return panel.child(
+                    el("div")
+                        .class("workflow-form")
+                        .child(connected.proof_input("scan-password", "Master password"))
+                        .child(
+                            el("div")
+                                .class("workflow-actions")
+                                .child(connected.button(
+                                    "scan-back",
+                                    "Cancel",
+                                    "text-button",
+                                    Cancel,
+                                ))
+                                .child(connected.button(
+                                    "breach-start",
+                                    "Check passwords",
+                                    "primary-button",
+                                    StartScan,
+                                )),
+                        ),
+                );
+            }
+            if found {
+                let keys: Vec<_> = scan
+                    .findings
+                    .iter()
+                    .filter_map(|(id, _)| data.desktop.row_keys.get(id.as_str()).copied())
+                    .filter(|&key| self.logins.get(key).is_some_and(|login| !login.deleted))
+                    .collect();
+                panel = panel.child(self.finding_rows(BREACHED, &keys));
             }
             return panel.child(if scan.running {
                 connected.button("breach-cancel", "Stop check", "secondary-button", StopScan)
             } else {
                 connected.button(
                     "breach-prepare",
-                    "Check passwords",
-                    "secondary-button",
+                    if scan.finished {
+                        "Check again"
+                    } else {
+                        "Check passwords"
+                    },
+                    if scan.finished {
+                        "secondary-button"
+                    } else {
+                        "primary-button"
+                    },
                     PrepareScan,
                 )
             });
@@ -273,10 +374,123 @@ impl Desktop {
         )
     }
 
+    fn duplicate_groups(&self) -> El<Msg> {
+        let connected = &self.store.connected;
+        let groups = connected
+            .data
+            .iter()
+            .flat_map(|data| data.desktop.duplicates.iter().enumerate())
+            .filter_map(|(index, logins)| {
+                let first = logins.first()?;
+                let name = if first.site.is_empty() {
+                    &first.title
+                } else {
+                    &first.site
+                };
+                Some(
+                    el("div")
+                        .key(format!("merge-group-{index}"))
+                        .class("workflow-actions")
+                        .child(el("strong").text(format!(
+                            "{} logins for {}",
+                            logins.len(),
+                            vault_text(name)
+                        )))
+                        .child(connected.button(
+                            &format!("compare-{index}"),
+                            "Compare and merge",
+                            "secondary-button",
+                            ServiceAction::Compare(index),
+                        )),
+                )
+            });
+        el("div")
+            .key("duplicate-groups")
+            .class("duplicate-groups finding-logins")
+            .children(groups)
+    }
+
+    fn pick_duplicates(&self, group: usize, picked: &[bool]) -> Option<El<Msg>> {
+        let connected = &self.store.connected;
+        let logins = connected.data.as_ref()?.desktop.duplicates.get(group)?;
+        let chosen = picked.iter().filter(|on| **on).count();
+        Some(
+            el("section").class("workspace utility-workspace").child(
+                el("section")
+                    .class("checkup-view merge-logins")
+                    .child(
+                        el("header")
+                            .class("view-header")
+                            .child(el("h2").text("Merge logins"))
+                            .child(connected.button(
+                                "cancel-merge",
+                                "Cancel",
+                                "secondary-button",
+                                ServiceAction::Cancel,
+                            )),
+                    )
+                    .child(
+                        el("h3")
+                            .class("section-title")
+                            .text("Which logins are for the same account?"),
+                    )
+                    .children(
+                        logins
+                            .iter()
+                            .zip(picked)
+                            .enumerate()
+                            .map(|(index, (login, on))| {
+                                let details: Vec<_> = [&login.username, &login.site]
+                                    .into_iter()
+                                    .filter(|text| !text.is_empty())
+                                    .map(|text| vault_text(text))
+                                    .chain((!login.reason.is_empty()).then(|| login.reason.into()))
+                                    .collect();
+                                connected
+                                    .button(
+                                        &format!("pick-login-{index}"),
+                                        "",
+                                        if *on {
+                                            "secondary-button merge-choice active"
+                                        } else {
+                                            "secondary-button merge-choice"
+                                        },
+                                        ServiceAction::Pick(index),
+                                    )
+                                    .attr("role", "checkbox")
+                                    .attr("aria-checked", if *on { "true" } else { "false" })
+                                    .child(
+                                        el("span")
+                                            .class("checkup-login-text")
+                                            .child(el("strong").text(vault_text(&login.title)))
+                                            .child(el("small").text(details.join(" · "))),
+                                    )
+                            }),
+                    )
+                    .child(connected.status(self.store.refresh_required))
+                    .child(
+                        connected
+                            .button(
+                                "compare-picked",
+                                &format!("Compare {chosen} logins"),
+                                "primary-button",
+                                ServiceAction::ComparePicked,
+                            )
+                            .attr_if("disabled", "", chosen < 2),
+                    ),
+            ),
+        )
+    }
+
     pub(super) fn checkup(&self) -> El<Msg> {
         let connected = &self.store.connected;
         if let Some(merge) = &connected.merge {
             return merge.view(connected, self.store.refresh_required);
+        }
+        if let Some((group, picked)) = &connected.picking
+            && let Some(view) = self.pick_duplicates(*group, picked)
+        {
+            return view;
         }
         let live = self
             .logins
@@ -290,24 +504,31 @@ impl Desktop {
         if self.store.backed_by_vault() {
             if let Some(data) = &connected.data {
                 findings = findings.child(connected.status(self.store.refresh_required));
-                for (i, group) in data.desktop.duplicates.iter().enumerate() {
-                    if let Some(first) = group.entries.first() {
-                        findings = findings.child(
-                            el("div")
-                                .key(format!("merge-group-{i}"))
-                                .class("workflow-actions")
-                                .child(el("strong").text(format!(
-                                    "{} logins for {}",
-                                    group.entries.len(),
-                                    vault_text(&first.site)
-                                )))
-                                .child(connected.button(
-                                    &format!("compare-{i}"),
-                                    "Compare and merge",
-                                    "secondary-button",
-                                    ServiceAction::Compare(i),
-                                )),
-                        );
+                for (title, hint, wanted) in [
+                    (
+                        EXPIRED_CARDS,
+                        "Replace these cards before a payment fails.",
+                        backend::CardEnds::Expired,
+                    ),
+                    (
+                        EXPIRING_CARDS,
+                        "These cards stop working within 30 days.",
+                        backend::CardEnds::Soon,
+                    ),
+                ] {
+                    let mut rows: Vec<_> = data
+                        .desktop
+                        .extras
+                        .iter()
+                        .filter(|(_, extra)| extra.card == Some(wanted))
+                        .filter_map(|(id, _)| data.desktop.row_keys.get(id.as_str()).copied())
+                        .collect();
+                    rows.sort_unstable();
+                    if rows.is_empty() {
+                        clear.push(("card", title));
+                    } else {
+                        issues = true;
+                        findings = findings.child(self.finding("card", title, hint, &rows));
                     }
                 }
             }
@@ -321,8 +542,30 @@ impl Desktop {
                 if !rows.is_empty() {
                     issues = true;
                     findings = findings.child(self.finding(glyph, title, hint, &rows).key(kind));
+                    if kind == "duplicate" {
+                        findings = findings.child(self.duplicate_groups());
+                    }
                 } else if live.clone().all(|(_, l)| l.options.is_some()) {
                     clear.push((glyph, title));
+                }
+            }
+            if let Some(data) = &connected.data {
+                let rows: Vec<_> = data
+                    .desktop
+                    .two_factor
+                    .iter()
+                    .filter_map(|id| data.desktop.row_keys.get(id.as_str()).copied())
+                    .collect();
+                if rows.is_empty() {
+                    clear.push(("shield", TWO_FACTOR));
+                } else {
+                    issues = true;
+                    findings = findings.child(self.finding(
+                        "shield",
+                        TWO_FACTOR,
+                        "Sesame can't tell whether you have turned it on.",
+                        &rows,
+                    ));
                 }
             }
         } else {
@@ -424,6 +667,8 @@ impl Desktop {
             "Review your vault"
         } else if count == 0 {
             "No saved logins"
+        } else if connected.data.is_some() {
+            "No issues found"
         } else if self.store.backed_by_vault() {
             "Login details"
         } else {
@@ -437,10 +682,12 @@ impl Desktop {
                         .class("view-header")
                         .child(el("div").child(el("h2").text("Security")))
                         .child(el("span").class("view-count").id("security-total").text(
-                            if count == 1 {
-                                "1 login".into()
-                            } else {
-                                format!("{count} logins")
+                            match (&connected.data, count) {
+                                (Some(data), 1..) => {
+                                    format!("{} of {count} in good shape", data.desktop.good_logins)
+                                }
+                                (_, 1) => "1 login".into(),
+                                _ => format!("{count} logins"),
                             },
                         )),
                 )

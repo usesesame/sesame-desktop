@@ -12,7 +12,9 @@ use std::time::Duration;
 pub(super) enum Request {
     Codes(Stamp, std::sync::Weak<()>),
     Alias(Stamp, Option<String>),
-    Activity(Stamp, u32, bool, std::sync::Weak<()>),
+    Activity(Stamp, ActivityQuery, std::sync::Weak<()>),
+    ItemActivity(Stamp, String),
+    Compare(Stamp, Vec<String>, std::sync::Weak<()>),
     ImportFile(Stamp, usize, std::sync::Weak<()>),
     Preview(Stamp, Version, std::sync::Weak<()>),
     Change(Stamp, Change),
@@ -41,6 +43,8 @@ pub(super) enum ResultData {
     Codes(Vec<CurrentCode>),
     Alias(String),
     Activity(Arc<ActivityPage>),
+    Comparison(Arc<sesame_core::MergeComparison>),
+    Started,
     ImportPlan(Arc<ImportPlan>),
     Preview(Preview),
     Changed(Result<Arc<Loaded>, Failure>, Option<String>),
@@ -196,11 +200,23 @@ impl Worker {
                     Request::Alias(stamp, site) => vault
                         .create_alias(stamp, site, &live)
                         .map(ResultData::Alias),
-                    Request::Activity(stamp, offset, refused, page) => vault
-                        .activity(stamp, offset, refused, &|| {
-                            live() && page.strong_count() > 0
-                        })
+                    Request::Activity(stamp, query, page) => vault
+                        .activity(stamp, query, &|| live() && page.strong_count() > 0)
                         .map(|p| ResultData::Activity(Arc::new(p))),
+                    Request::ItemActivity(stamp, id) => vault
+                        .activity(
+                            stamp,
+                            ActivityQuery {
+                                limit: 5,
+                                item: Some(id),
+                                ..Default::default()
+                            },
+                            &live,
+                        )
+                        .map(|p| ResultData::Activity(Arc::new(p))),
+                    Request::Compare(stamp, ids, page) => vault
+                        .compare(stamp, ids, &|| live() && page.strong_count() > 0)
+                        .map(|found| ResultData::Comparison(Arc::new(found))),
                     Request::ImportFile(stamp, source, page) => vault
                         .import_file(stamp, source, &|| live() && page.strong_count() > 0)
                         .map(ResultData::ImportPlan),
@@ -210,6 +226,9 @@ impl Worker {
                     Request::Change(stamp, change @ Change::DeleteLocalVault(_)) => vault
                         .change(stamp, change, &live)
                         .map(|()| ResultData::VaultDeleted),
+                    Request::Change(stamp, change @ Change::CheckLogin(..)) => vault
+                        .change(stamp, change, &live)
+                        .map(|()| ResultData::Started),
                     Request::Change(stamp, change @ Change::RestoreBackup { .. }) => vault
                         .change(stamp, change, &live)
                         .map(|()| ResultData::BackupRestored {

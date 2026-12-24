@@ -126,6 +126,15 @@ impl RecordVault for Attached {
         let label = match change {
             Change::Restore(Version::History(id)) if id == "v1" => "restore",
             Change::RemoveAlias => "remove",
+            Change::BreachCheck(Some(proof)) if proof.expose() == "right" => "scan",
+            Change::BreachCheck(_) => return Err(Failure::Denied),
+            Change::CheckLogin(id, Some(proof))
+                if id == "sample-login" && proof.expose() == "right" =>
+            {
+                let _ = self.events.send("check-login");
+                return Ok(());
+            }
+            Change::CheckLogin(..) => return Err(Failure::Denied),
             Change::EnableWebsiteIcons(proof) if !proof.is_empty() => "enable-icons",
             Change::CreateNote {
                 title, body, proof, ..
@@ -144,6 +153,59 @@ impl RecordVault for Attached {
         }
         self.revision += 1;
         Ok(())
+    }
+    fn activity(
+        &mut self,
+        stamp: Stamp,
+        query: ActivityQuery,
+        live: &dyn Fn() -> bool,
+    ) -> Result<ActivityPage, Failure> {
+        assert!(live() && stamp.revision == self.revision);
+        let _ = self.events.send(match (&query.item, query.refused) {
+            (Some(_), _) => "item-activity",
+            (None, true) => "refused-activity",
+            (None, false) => "activity",
+        });
+        let row = |seq, day: &str, refused| ActivityRow {
+            seq,
+            day: day.into(),
+            date: "24 December".into(),
+            time: "09:41".into(),
+            before: "Copied the password of ".into(),
+            title: "Harbor".into(),
+            after: Some(" from quick access".into()),
+            note: String::new(),
+            refused,
+            item: Some("sample-login".into()),
+        };
+        Ok(ActivityPage {
+            since: Some("1 December 2026".into()),
+            total: 7,
+            rows: vec![
+                row(3, "Today", false),
+                row(2, "Today", true),
+                row(1, "Yesterday", false),
+            ],
+            notice: None,
+            retention_days: 90,
+            query,
+        })
+    }
+    fn compare(
+        &mut self,
+        _: Stamp,
+        ids: Vec<String>,
+        live: &dyn Fn() -> bool,
+    ) -> Result<sesame_core::MergeComparison, Failure> {
+        assert!(live());
+        let _ = self.events.send(match ids.len() {
+            2 => "compare-2",
+            _ => "compare-3",
+        });
+        Ok(sesame_core::MergeComparison {
+            entries: Vec::new(),
+            fields: Vec::new(),
+        })
     }
     fn create_alias(
         &mut self,
@@ -751,4 +813,220 @@ fn the_list_width_follows_the_arrow_keys_and_is_remembered() {
     assert_eq!((model.list_width, saved.get()), (428, 428));
     model.update(Msg::ListWidth(9000), &mut Context::default());
     assert_eq!((model.list_width, saved.get()), (460, 460));
+}
+
+fn saved_logins(rt: &mut TestRt, count: usize) {
+    let rows = (0..count).map(|index| {
+        std::rc::Rc::new(Login {
+            title: format!("Harbor {index}"),
+            initials: "H".into(),
+            site: "harbor.example".into(),
+            has_password: true,
+            kind: RecordKind::Login,
+            options: Some(Box::new(LoginOptions {
+                issue_kinds: vec!["old-password"],
+                ..Default::default()
+            })),
+            ..Default::default()
+        })
+    });
+    rt.program.logins = std::rc::Rc::new(rows.collect());
+    let data = rt.program.store.connected.data.as_mut().unwrap();
+    data.desktop.row_keys = (0..count)
+        .map(|index| match index {
+            0 => ("sample-login".into(), 0),
+            _ => (format!("login-{index}").into(), index),
+        })
+        .collect();
+    rt.program.refresh_shown();
+    redraw(rt);
+}
+
+fn redraw(rt: &mut TestRt) {
+    rt.sender()
+        .send(Msg::Service(u64::MAX, ServiceAction::Cancel))
+        .unwrap();
+    rt.advance(Duration::ZERO);
+    rt.view_mut().update().unwrap();
+}
+
+#[test]
+fn an_item_shows_its_activity_and_opens_the_full_list() {
+    let (mut rt, events) = setup(false);
+    saved_logins(&mut rt, 2);
+    click(&mut rt, "account-0");
+    pump_worker(&mut rt);
+    assert_eq!(events.try_recv(), Ok("item-activity"));
+    assert!(events.try_recv().is_err());
+    assert!(screen_text(&rt, "24 December at 09:41"));
+    rt.sender()
+        .send(Msg::Live(crate::approval::Event::ActivityChanged))
+        .unwrap();
+    pump_worker(&mut rt);
+    assert_eq!(events.try_recv(), Ok("item-activity"));
+    click(&mut rt, "item-activity-all");
+    pump_worker(&mut rt);
+    assert_eq!(events.try_recv(), Ok("item-activity"));
+    assert!(screen_text(&rt, "Since 1 December 2026"));
+    assert!(screen_text(&rt, "Today") && screen_text(&rt, "Yesterday"));
+    assert!(input::node(&rt, "activity-all-items").is_some());
+    click(&mut rt, "activity-all-items");
+    pump_worker(&mut rt);
+    assert_eq!(events.try_recv(), Ok("activity"));
+    assert!(input::node(&rt, "activity-all-items").is_none());
+    rt.sender()
+        .send(Msg::Live(crate::approval::Event::ActivityChanged))
+        .unwrap();
+    pump_worker(&mut rt);
+    assert_eq!(events.try_recv(), Ok("activity"));
+    click(&mut rt, "activity-clear-log");
+    rt.sender()
+        .send(Msg::Live(crate::approval::Event::ActivityChanged))
+        .unwrap();
+    pump_worker(&mut rt);
+    assert!(events.try_recv().is_err());
+    assert!(input::node(&rt, "activity-proof").is_some());
+    rt.sender().send(Msg::Lock).unwrap();
+    rt.advance(Duration::ZERO);
+    assert!(rt.program.store.item_log.is_none() && rt.program.store.activity_item.is_none());
+}
+
+#[test]
+fn one_login_can_be_checked_and_a_changed_password_drops_the_answer() {
+    use crate::approval::Event;
+    let (mut rt, events) = setup(false);
+    saved_logins(&mut rt, 1);
+    click(&mut rt, "account-0");
+    pump_worker(&mut rt);
+    while events.try_recv().is_ok() {}
+    click(&mut rt, "check-breach");
+    click(&mut rt, "check-login");
+    pump_worker(&mut rt);
+    assert!(events.try_recv().is_err());
+    type_into(&mut rt, "check-password", "wrong");
+    click(&mut rt, "check-login");
+    pump_worker(&mut rt);
+    assert!(events.try_recv().is_err());
+    assert!(screen_text(
+        &rt,
+        "Check your master password and try again."
+    ));
+    type_into(&mut rt, "check-password", "right");
+    click(&mut rt, "check-login");
+    pump_worker(&mut rt);
+    assert_eq!(events.try_recv(), Ok("check-login"));
+    let answer = |epoch, id: &str, found| Msg::Live(Event::LoginChecked(epoch, id.into(), found));
+    rt.sender().send(answer(3, "login-1", Some(0))).unwrap();
+    rt.advance(Duration::ZERO);
+    rt.view_mut().update().unwrap();
+    assert!(screen_text(&rt, "Checking…"));
+    rt.sender()
+        .send(answer(3, "sample-login", Some(12)))
+        .unwrap();
+    rt.advance(Duration::ZERO);
+    rt.view_mut().update().unwrap();
+    assert!(screen_text(
+        &rt,
+        "Found in known breaches 12 times. Replace this password."
+    ));
+    let logins = std::rc::Rc::make_mut(&mut rt.program.logins);
+    std::rc::Rc::make_mut(&mut logins[0]).changed = 9;
+    redraw(&mut rt);
+    assert!(input::node(&rt, "check-breach").is_some());
+    assert!(!screen_text(
+        &rt,
+        "Found in known breaches 12 times. Replace this password."
+    ));
+
+    click(&mut rt, "check-breach");
+    type_into(&mut rt, "check-password", "right");
+    click(&mut rt, "check-login");
+    pump_worker(&mut rt);
+    rt.sender()
+        .send(answer(2, "sample-login", Some(0)))
+        .unwrap();
+    rt.advance(Duration::ZERO);
+    rt.view_mut().update().unwrap();
+    assert!(!screen_text(&rt, "Not found in known breaches."));
+    assert!(screen_text(
+        &rt,
+        "The vault changed during the check. Try again."
+    ));
+}
+
+#[test]
+fn security_opens_breached_logins_shortens_long_lists_and_merges_a_choice() {
+    let (mut rt, events) = setup(false);
+    saved_logins(&mut rt, 7);
+    let data = rt.program.store.connected.data.as_mut().unwrap();
+    data.desktop.good_logins = 2;
+    data.desktop.breach = BreachSummary {
+        finished: true,
+        message: "2 passwords appear in known breaches. Replace these first.".into(),
+        findings: vec![("login-3".into(), 4), ("gone".into(), 1)],
+        ..Default::default()
+    };
+    data.desktop.extras = [(
+        "login-2".to_owned(),
+        ItemExtra {
+            card: Some(CardEnds::Expired),
+            ..Default::default()
+        },
+    )]
+    .into();
+    let logins = (0..3)
+        .map(|index| DuplicateLogin {
+            id: format!("login-{index}"),
+            title: format!("Harbor {index}"),
+            site: "harbor.example".into(),
+            username: "alex".into(),
+            reason: "",
+        })
+        .collect();
+    data.desktop.duplicates = vec![logins];
+    for login in std::rc::Rc::make_mut(&mut rt.program.logins).iter_mut() {
+        let login = std::rc::Rc::make_mut(login);
+        login.options = Some(Box::new(LoginOptions {
+            issue_kinds: vec!["old-password", "duplicate"],
+            ..Default::default()
+        }));
+    }
+    click(&mut rt, "nav-security");
+    assert!(screen_text(&rt, "2 of 7 in good shape"));
+    assert!(screen_text(&rt, "Expired cards"));
+    assert!(screen_text(&rt, "Show all 7"));
+    click(&mut rt, "show-old-passwords");
+    assert!(screen_text(&rt, "Show fewer"));
+
+    click(&mut rt, "compare-0");
+    assert!(events.try_recv().is_err());
+    click(&mut rt, "pick-login-1");
+    click(&mut rt, "compare-picked");
+    pump_worker(&mut rt);
+    assert_eq!(events.try_recv(), Ok("compare-2"));
+    assert!(rt.program.store.connected.merge.is_some());
+    click(&mut rt, "cancel-merge");
+
+    click(&mut rt, "breach-prepare");
+    type_into(&mut rt, "scan-password", "wrong");
+    click(&mut rt, "breach-start");
+    pump_worker(&mut rt);
+    assert!(events.try_recv().is_err());
+    assert!(input::node(&rt, "scan-password").is_some());
+    rt.program
+        .store
+        .connected
+        .data
+        .as_mut()
+        .unwrap()
+        .desktop
+        .asks_password = false;
+    click(&mut rt, "scan-back");
+    click(&mut rt, "breach-prepare");
+    pump_worker(&mut rt);
+    assert!(input::node(&rt, "scan-password").is_some());
+    type_into(&mut rt, "scan-password", "right");
+    click(&mut rt, "breach-start");
+    pump_worker(&mut rt);
+    assert_eq!(events.try_recv(), Ok("scan"));
 }

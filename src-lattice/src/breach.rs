@@ -3,7 +3,6 @@ use latticeui::secret::Secret;
 use sesame_app::{
     application::breach_scan::*,
     network::breach::{HibpRangeFetcher, scan_logins},
-    release::ReleasePresence,
 };
 use sesame_native_ui::backend::{BreachSummary, Failure, Stamp};
 use std::sync::Arc;
@@ -17,39 +16,99 @@ impl HostCore {
         let report = self.scan.report_for(epoch);
         let mut unknown = 0;
         let mut findings = Vec::new();
-        let titles: std::collections::HashMap<_, _> =
-            snapshot.entries.iter().map(|r| (&r.id, &r.title)).collect();
+        let saved: std::collections::HashSet<_> =
+            snapshot.entries.iter().map(|row| &row.id).collect();
         for row in report.results {
             match row.verdict {
-                BreachVerdict::Breached => {
-                    if let Some(title) = titles.get(&row.id) {
-                        findings.push((title.to_string(), row.count))
-                    }
+                BreachVerdict::Breached if saved.contains(&row.id) => {
+                    findings.push((row.id, row.count));
                 }
                 BreachVerdict::Unknown => unknown += 1,
-                BreachVerdict::Safe => {}
+                BreachVerdict::Breached | BreachVerdict::Safe => {}
             }
         }
-        let message = match report.phase {
-            BreachScanPhase::Idle => "Check saved passwords against Have I Been Pwned.".into(),
+        let finished = report.phase == BreachScanPhase::Finished;
+        let mut message = match report.phase {
+            BreachScanPhase::Idle => "Not checked yet. Only the first five characters of each password's SHA-1 hash leave this device.".into(),
             BreachScanPhase::Running => {
                 format!("Checked {} of {} logins.", report.checked, report.total)
             }
-            BreachScanPhase::Cancelled => "The breach check stopped.".into(),
+            BreachScanPhase::Cancelled => "The check stopped before it finished.".into(),
             BreachScanPhase::Finished if report.total == 0 => "No saved passwords to check.".into(),
-            BreachScanPhase::Finished if unknown > 0 => format!(
-                "{} matches. Sesame could not check {unknown} logins.",
-                findings.len()
-            ),
-            BreachScanPhase::Finished => {
-                format!("{} matches across {} logins.", findings.len(), report.total)
-            }
+            BreachScanPhase::Finished => match findings.len() {
+                0 if unknown > 0 => String::new(),
+                0 => "No saved password appears in known breaches.".into(),
+                1 => "1 password appears in known breaches. Replace it first.".into(),
+                many => format!("{many} passwords appear in known breaches. Replace these first."),
+            },
         };
+        if finished && unknown > 0 {
+            if !message.is_empty() {
+                message.push(' ');
+            }
+            message.push_str(&if unknown == 1 {
+                "1 password could not be checked because the service did not answer.".to_owned()
+            } else {
+                format!(
+                    "{unknown} passwords could not be checked because the service did not answer."
+                )
+            });
+        }
         BreachSummary {
             message,
             findings,
+            finished,
             running: report.phase == BreachScanPhase::Running,
         }
+    }
+
+    pub(crate) fn check_login(
+        self: &Arc<Self>,
+        stamp: Stamp,
+        id: String,
+        proof: Option<Secret>,
+        live: &dyn Fn() -> bool,
+    ) -> Result<(), Failure> {
+        if self.current()?.0 != stamp || !live() {
+            return Err(Failure::Conflict);
+        }
+        self.accept_proof(proof)?;
+        let password = sesame_app::application::reveal::item_field_in_state(
+            &self.state,
+            &self.presence,
+            &id,
+            "login",
+            "password",
+        )
+        .map_err(crate::services::told)?;
+        if !live() || self.state.session_epoch() != stamp.epoch {
+            return Err(Failure::Conflict);
+        }
+        let core = self.clone();
+        std::thread::Builder::new()
+            .name("login-breach-check".into())
+            .spawn(move || {
+                let found = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .ok()
+                    .and_then(|runtime| {
+                        runtime
+                            .block_on(sesame_app::network::breach::check_password_breach(
+                                password.to_string(),
+                            ))
+                            .ok()
+                    })
+                    .map(|found| found.count);
+                core.bridge
+                    .send(sesame_native_ui::approval::Event::LoginChecked(
+                        stamp.epoch,
+                        id,
+                        found,
+                    ));
+            })
+            .map(|_| ())
+            .map_err(|_| Failure::Storage)
     }
 
     pub(crate) fn breach_check(
@@ -61,22 +120,12 @@ impl HostCore {
         if self.current()?.0 != stamp || !live() {
             return Err(Failure::Conflict);
         }
-        let Some(proof) = proof else {
-            self.scan.cancel();
-            return Ok(());
-        };
-        let presence = ReleasePresence::default();
-        presence.set_strict_secret_presence(true);
-        presence
-            .grant_with_password_in(&self.state, proof.expose())
-            .map_err(|_| Failure::Denied)?;
-        drop(proof);
+        self.accept_proof(proof)?;
         if !live() || self.state.session_epoch() != stamp.epoch {
             return Err(Failure::Conflict);
         }
-        let started = start_breach_scan_in_state(&self.state, &presence, &self.scan)
-            .map_err(|_| Failure::Denied)?;
-        presence.revoke();
+        let started = start_breach_scan_in_state(&self.state, &self.presence, &self.scan)
+            .map_err(crate::services::told)?;
         let Some(run) = started.run else {
             return Ok(());
         };

@@ -2,7 +2,7 @@ use crate::host::HostCore;
 use sesame_app::application::{logins, release_record, reveal};
 use sesame_core::release_record::{EntryKind, Outcome, ReleaseDraft};
 use sesame_core::{TaggedItem, VaultResult, VaultSnapshot};
-use sesame_native_ui::backend::{Failure, ImportedField, ItemExtra, UseKind};
+use sesame_native_ui::backend::{CardEnds, Failure, ImportedField, ItemExtra, UseKind};
 use std::collections::HashMap;
 
 impl HostCore {
@@ -12,6 +12,7 @@ impl HostCore {
     ) -> Result<HashMap<String, ItemExtra>, Failure> {
         let guard = self.state.session.lock().map_err(|_| Failure::Storage)?;
         let session = guard.as_ref().ok_or(Failure::Denied)?;
+        let today = time::OffsetDateTime::now_utc().date();
         let seconds = |time: u64| u32::try_from(time).unwrap_or(u32::MAX);
         snapshot
             .entries
@@ -43,9 +44,21 @@ impl HostCore {
                     secret: field.secret,
                 })
                 .collect();
+                let card = match &*item {
+                    TaggedItem::Card(card) => {
+                        match sesame_core::card_expiry(&card.expiry_month, &card.expiry_year, today)
+                        {
+                            sesame_core::CardExpiry::Expired => Some(CardEnds::Expired),
+                            sesame_core::CardExpiry::Expiring => Some(CardEnds::Soon),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
                 Ok((
                     id.clone(),
                     ItemExtra {
+                        card,
                         used: used.map_or(0, seconds),
                         changed: seconds(changed),
                         imported,
@@ -87,6 +100,7 @@ impl HostCore {
         if let Some(draft) = draft {
             release_record::record(&self.state, draft);
         }
+        self.activity_changed();
         logins::record_item_use_in_state(&self.state, id)
             .map(|_| ())
             .map_err(|_| Failure::Storage)

@@ -5,9 +5,16 @@ impl Desktop {
     fn recorded_activity(&self) -> El<Msg> {
         use ServiceAction::*;
         let s = &self.store.connected;
+        let since = s
+            .activity
+            .as_ref()
+            .and_then(|log| log.since.as_ref())
+            .map(|date| format!("Since {date}"));
         let mut panel = page(
             Page::Activity,
-            "See when Sesame used your vault on this device.",
+            since
+                .as_deref()
+                .unwrap_or("See when Sesame used your vault on this device."),
             None,
         )
         .child(s.status(self.store.refresh_required));
@@ -84,26 +91,26 @@ impl Desktop {
                 ),
             );
         }
-        let next = log.offset.saturating_add(log.rows.len() as u32);
+        let next = log.query.offset.saturating_add(log.rows.len() as u32);
         panel = panel
             .child(
                 el("div")
                     .class("workflow-actions")
                     .child(s.button(
                         "activity-filter",
-                        if log.refused {
+                        if log.query.refused {
                             "Show all"
                         } else {
-                            "Refused requests"
+                            "Refused and unanswered"
                         },
                         "secondary-button",
-                        Activity(0, !log.refused),
+                        Activity(0, !log.query.refused),
                     ))
                     .child(s.button(
                         "activity-reload",
                         "Refresh",
                         "text-button",
-                        Activity(0, log.refused),
+                        Activity(0, log.query.refused),
                     ))
                     .child(s.button(
                         "activity-clear-log",
@@ -142,51 +149,69 @@ impl Desktop {
                         )
                     })),
             );
-        if log.incomplete {
-            panel = panel.child(notice(
-                "Some activity could not be recorded. This list may be incomplete.",
-            ));
+        if let Some(text) = &log.notice {
+            panel = panel.child(
+                el("p")
+                    .class("workflow-notice")
+                    .attr("role", "status")
+                    .text(text),
+            );
+        }
+        if let Some(id) = &log.query.item {
+            let title = s
+                .data
+                .as_ref()
+                .and_then(|data| data.desktop.row_keys.get(id.as_str()))
+                .and_then(|&key| self.logins.get(key))
+                .map_or("a removed item".into(), |item| vault_text(&item.title));
+            panel = panel.child(
+                el("p")
+                    .class("activity-scope-line")
+                    .text("Showing activity for ")
+                    .child(el("bdi").text(title))
+                    .text(". ")
+                    .child(s.button(
+                        "activity-all-items",
+                        "Show all activity",
+                        "text-button",
+                        AllActivity,
+                    )),
+            );
         }
         if log.rows.is_empty() {
-            panel = panel.child(el("p").class("activity-empty").text(if log.refused {
-                "No refused requests."
+            panel = panel.child(el("p").class("activity-empty").text(if log.query.refused {
+                "No refused or unanswered requests."
             } else {
                 "No activity recorded."
             }));
         } else {
-            panel = panel.child(
-                el("ul")
-                    .class("activity-rows")
-                    .children(log.rows.iter().map(|event| {
-                        let mut line = el("span").class("activity-sentence").text(event.action);
-                        if !event.target.is_empty() {
-                            line = line
-                                .text(" · ")
-                                .child(el("bdi").text(vault_text(&event.target)))
-                        }
-                        el("li")
-                            .key(event.seq)
-                            .class("activity-row")
-                            .child(el("time").text(&event.when))
-                            .child(
-                                el("div")
-                                    .class("activity-row-body")
-                                    .child(line)
-                                    .child(el("small").text(event.outcome)),
-                            )
-                    })),
-            );
+            let days = log
+                .rows
+                .chunk_by(|earlier, later| earlier.day == later.day)
+                .map(|rows| {
+                    el("section")
+                        .key(rows[0].day.clone())
+                        .class("activity-day")
+                        .child(
+                            el("header")
+                                .class("activity-day-heading")
+                                .child(el("h3").text(&rows[0].day))
+                                .child(el("span").text(quantity(rows.len(), "event"))),
+                        )
+                        .child(self.activity_rows(rows, false))
+                });
+            panel = panel.child(el("div").class("activity-list").children(days));
         }
         workspace(
             panel.child(
                 el("div")
                     .class("workflow-actions")
-                    .children((log.offset > 0).then(|| {
+                    .children((log.query.offset > 0).then(|| {
                         s.button(
                             "activity-previous",
                             "Newer",
                             "secondary-button",
-                            Activity(log.offset.saturating_sub(50), log.refused),
+                            Activity(log.query.offset.saturating_sub(50), log.query.refused),
                         )
                     }))
                     .children((next < log.total).then(|| {
@@ -194,7 +219,7 @@ impl Desktop {
                             "activity-next",
                             "Older",
                             "secondary-button",
-                            Activity(next, log.refused),
+                            Activity(next, log.query.refused),
                         )
                     })),
             ),

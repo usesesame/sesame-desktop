@@ -812,12 +812,25 @@ impl RecordVault for LatticeVaultHost {
     fn activity(
         &mut self,
         stamp: Stamp,
-        offset: u32,
-        refused: bool,
+        query: sesame_native_ui::backend::ActivityQuery,
         live: &dyn Fn() -> bool,
     ) -> Result<sesame_native_ui::backend::ActivityPage, Failure> {
         self.core
-            .write_session(live, |core| core.activity_page(stamp, offset, refused))
+            .write_session(live, |core| core.activity_page(stamp, query))
+    }
+    fn compare(
+        &mut self,
+        stamp: Stamp,
+        ids: Vec<String>,
+        live: &dyn Fn() -> bool,
+    ) -> Result<sesame_core::MergeComparison, Failure> {
+        self.core.write_session(live, |core| {
+            if core.current()?.0 != stamp {
+                return Err(Failure::Conflict);
+            }
+            application::logins::merge_comparison_in_state(&core.state, ids)
+                .map_err(crate::services::told)
+        })
     }
     fn import_file(
         &mut self,
@@ -885,6 +898,20 @@ impl RecordVault for LatticeVaultHost {
                 return self
                     .core
                     .write_session(live, |_| self.core.breach_check(stamp, proof, live));
+            }
+            Change::StopBreachCheck => {
+                return self.core.write_session(live, |core| {
+                    if core.current()?.0 != stamp {
+                        return Err(Failure::Conflict);
+                    }
+                    core.scan.cancel();
+                    Ok(())
+                });
+            }
+            Change::CheckLogin(id, proof) => {
+                return self
+                    .core
+                    .write_session(live, |_| self.core.check_login(stamp, id, proof, live));
             }
             Change::Export(format, proof) => return self.core.export(stamp, format, proof, live),
             Change::Import {
@@ -1227,6 +1254,7 @@ impl RecordVault for LatticeVaultHost {
                     .map(|revealed| {
                         let mut secret = Secret::with_capacity(revealed.len());
                         secret.push_str(&revealed);
+                        self.core.activity_changed();
                         secret
                     })
                     .map_err(crate::services::refused)

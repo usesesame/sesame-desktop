@@ -1006,6 +1006,7 @@ impl Desktop {
             }
             cards.push(prompt);
         }
+        cards.extend(self.login_check_card(i));
         cards.push(status.key("copy-status"));
         if let Some(err) = self.integrations.about.link_error {
             cards.push(
@@ -1050,6 +1051,7 @@ impl Desktop {
                     })),
             );
         }
+        cards.extend(self.item_activity(i));
         cards
     }
 }

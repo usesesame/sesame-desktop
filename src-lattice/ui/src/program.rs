@@ -223,6 +223,7 @@ impl Program for Desktop {
 
     fn update(&mut self, msg: Msg, cx: &mut Context<Self::Msg>) {
         self.handle(msg, cx);
+        self.watch_item_log(cx);
         self.tell_editing();
     }
 }
@@ -617,11 +618,11 @@ impl Desktop {
                 self.remember(|choice| choice.list_width = width);
             }
             Msg::OpenImport => {
-                self.update(Msg::Navigate(Page::Settings), cx);
+                self.handle(Msg::Navigate(Page::Settings), cx);
                 self.handle_workflow(WorkflowMsg::SelectSettingsTab(SettingsTab::Data), cx);
             }
             Msg::OpenAbout => {
-                self.update(Msg::Navigate(Page::Settings), cx);
+                self.handle(Msg::Navigate(Page::Settings), cx);
                 self.handle_workflow(WorkflowMsg::SelectSettingsTab(SettingsTab::About), cx);
             }
             Msg::ShellQuickAccess => self.focus_all_items(cx),
@@ -635,6 +636,7 @@ impl Desktop {
                 self.store.connected.leave();
                 self.workflows.leave_page();
                 self.page = Some(view);
+                self.store.activity_item = None;
                 self.sync_totp_timer(cx);
                 self.load_activity(cx);
             }

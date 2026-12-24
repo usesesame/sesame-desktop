@@ -4,20 +4,20 @@ use sesame_app::application::pending_changes;
 use sesame_app::application::{backups, browser_fill, email_aliases, history};
 use sesame_core::{VaultSnapshot, email_aliases::EmailAliasService};
 use sesame_native_ui::backend::{
-    BackupHealth, BrowserChange, Change, Failure, Preview, Provider, SavedVersion, Services, Stamp,
-    Version,
+    BackupHealth, BrowserChange, Change, DuplicateLogin, Failure, Preview, Provider, SavedVersion,
+    Services, Stamp, Version,
 };
 use time::OffsetDateTime;
 
-pub(crate) fn when(seconds: u64) -> String {
+pub(crate) fn local_time(seconds: u64) -> Option<OffsetDateTime> {
     let offset = sesame_platform::local_time::utc_offset_seconds(seconds)
-        .and_then(|offset| time::UtcOffset::from_whole_seconds(offset).ok());
-    let Some(date) = i64::try_from(seconds)
-        .ok()
-        .and_then(|ts| OffsetDateTime::from_unix_timestamp(ts).ok())
-        .zip(offset)
-        .and_then(|(date, offset)| date.checked_to_offset(offset))
-    else {
+        .and_then(|offset| time::UtcOffset::from_whole_seconds(offset).ok())?;
+    let date = OffsetDateTime::from_unix_timestamp(i64::try_from(seconds).ok()?).ok()?;
+    date.checked_to_offset(offset)
+}
+
+pub(crate) fn when(seconds: u64) -> String {
+    let Some(date) = local_time(seconds) else {
         return "Unknown time".into();
     };
     let month = date.month().to_string();
@@ -300,22 +300,35 @@ impl HostCore {
             exported: health(h.last_exported_revision, h.last_exported_at),
             verified: health(h.last_verified_revision, h.last_verified_at),
         });
+        desktop.good_logins = snapshot.security.good;
+        desktop.two_factor_total = snapshot.security.two_factor_sites;
+        desktop.two_factor = snapshot
+            .security
+            .two_factor_logins
+            .iter()
+            .map(|login| login.id.clone())
+            .collect();
         desktop.breach = self.breach_summary(stamp.epoch, &snapshot);
         if snapshot.security.duplicate_candidates > 0 {
             use sesame_app::application::logins;
             let groups =
                 logins::duplicate_groups_in_state(&self.state).map_err(|_| Failure::Storage)?;
-            for group in groups {
-                let ids = group
-                    .entries
-                    .into_iter()
-                    .take(16)
-                    .map(|entry| entry.id)
-                    .collect();
-                let comparison = logins::merge_comparison_in_state(&self.state, ids)
-                    .map_err(|_| Failure::Conflict)?;
-                desktop.duplicates.push(std::sync::Arc::new(comparison));
-            }
+            desktop.duplicates = groups
+                .into_iter()
+                .map(|group| {
+                    group
+                        .entries
+                        .into_iter()
+                        .map(|entry| DuplicateLogin {
+                            id: entry.id,
+                            title: entry.title,
+                            site: entry.site,
+                            username: entry.username,
+                            reason: entry.reason,
+                        })
+                        .collect()
+                })
+                .collect();
         }
         let history = snapshot
             .history
@@ -531,6 +544,8 @@ impl HostCore {
             Change::EnableWebsiteIcons(_)
             | Change::StopWebsiteIcons { .. }
             | Change::BreachCheck(_)
+            | Change::StopBreachCheck
+            | Change::CheckLogin(..)
             | Change::Export(..)
             | Change::Import { .. }
             | Change::Document { .. }
@@ -643,13 +658,14 @@ impl HostCore {
                         .into_iter()
                         .find(|g| g.entries.iter().any(|entry| entry.id == request.keep_id))
                         .ok_or(Failure::Conflict)?;
-                    let expected: std::collections::BTreeSet<_> =
-                        group.entries.iter().take(16).map(|r| &r.id).collect();
+                    let offered: std::collections::BTreeSet<_> =
+                        group.entries.iter().map(|r| &r.id).collect();
                     let supplied: std::collections::BTreeSet<_> = std::iter::once(&request.keep_id)
                         .chain(&request.remove_ids)
                         .collect();
                     if !live()
-                        || supplied != expected
+                        || !supplied.is_subset(&offered)
+                        || supplied.len() < 2
                         || supplied.len() != request.remove_ids.len() + 1
                     {
                         return Err(Failure::Conflict);

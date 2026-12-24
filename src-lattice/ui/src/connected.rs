@@ -80,13 +80,20 @@ pub enum ServiceAction {
     ConfirmRetention,
     NoteLock(usize, bool),
     ConfirmNoteLock,
+    ShowFinding(&'static str),
     Compare(usize),
+    Pick(usize),
+    ComparePicked,
+    AllActivity,
     KeepLogin(usize),
     UseField(usize, usize),
     MergeLogins,
     ConfirmClear,
     Refresh,
 }
+
+const ACTIVITY_PAGE: u32 = 50;
+pub(super) const MOST_COMPARED: usize = 16;
 
 #[derive(Default)]
 pub(super) struct State {
@@ -120,6 +127,9 @@ pub(super) struct State {
     pub choose_account: bool,
     pub activity: Option<Arc<backend::ActivityPage>>,
     pub merge: Option<super::security::Merge>,
+    pub picking: Option<(usize, Vec<bool>)>,
+    pub finding: Option<&'static str>,
+    pub ask_scan: bool,
     pub clear_activity: bool,
     pub retention: Option<u32>,
     pub note_lock: Option<(usize, bool)>,
@@ -518,10 +528,14 @@ impl Desktop {
                 )
             }
             PrepareScan if self.page == Some(Page::Security) && !data.desktop.breach.running => {
-                s.leave();
-                s.confirm_scan = true;
-                cx.focus("scan-password");
-                return;
+                if data.desktop.asks_password {
+                    s.leave();
+                    s.confirm_scan = true;
+                    cx.focus("scan-password");
+                    return;
+                }
+                s.ask_scan = true;
+                (Request::Change(stamp, Change::BreachCheck(None)), "")
             }
             StartScan
                 if self.page == Some(Page::Security)
@@ -541,7 +555,16 @@ impl Desktop {
                 )
             }
             StopScan if self.page == Some(Page::Security) && data.desktop.breach.running => {
-                (Request::Change(stamp, Change::BreachCheck(None)), "")
+                (Request::Change(stamp, Change::StopBreachCheck), "")
+            }
+            ShowFinding(kind) if self.page == Some(Page::Security) => {
+                s.finding = (s.finding != Some(kind)).then_some(kind);
+                return;
+            }
+            AllActivity if self.page == Some(Page::Activity) => {
+                self.store.activity_item = None;
+                self.load_activity(cx);
+                return;
             }
             Proof(value) => {
                 s.proof = value;
@@ -761,8 +784,14 @@ impl Desktop {
                 )
             }
             Activity(offset, refused) if self.page == Some(Page::Activity) && !s.clear_activity => {
+                let query = backend::ActivityQuery {
+                    offset,
+                    limit: ACTIVITY_PAGE,
+                    refused,
+                    item: self.store.activity_item.clone(),
+                };
                 (
-                    Request::Activity(stamp, offset, refused, Arc::downgrade(&s.page_lifetime)),
+                    Request::Activity(stamp, query, Arc::downgrade(&s.page_lifetime)),
                     "",
                 )
             }
@@ -845,14 +874,50 @@ impl Desktop {
                 )
             }
             Compare(group) if self.page == Some(Page::Security) => {
-                let Some(comparison) = data.desktop.duplicates.get(group) else {
+                let Some(logins) = data.desktop.duplicates.get(group) else {
                     return;
                 };
-                let merge = super::security::Merge::new(comparison.clone());
-                s.leave();
-                s.merge = Some(merge);
-                cx.focus("keep-login-0");
+                if logins.len() > 2 {
+                    let picked = (0..logins.len()).map(|i| i < MOST_COMPARED).collect();
+                    s.leave();
+                    s.picking = Some((group, picked));
+                    cx.focus("pick-login-0");
+                    return;
+                }
+                let ids = logins.iter().map(|login| login.id.clone()).collect();
+                (
+                    Request::Compare(stamp, ids, Arc::downgrade(&s.page_lifetime)),
+                    "",
+                )
+            }
+            Pick(index) if self.page == Some(Page::Security) => {
+                if let Some((_, picked)) = s.picking.as_mut() {
+                    let full = picked.iter().filter(|on| **on).count() >= MOST_COMPARED;
+                    if let Some(on) = picked.get_mut(index).filter(|on| **on || !full) {
+                        *on = !*on;
+                    }
+                }
                 return;
+            }
+            ComparePicked if self.page == Some(Page::Security) => {
+                let Some((logins, picked)) = s.picking.as_ref().and_then(|(group, picked)| {
+                    Some((data.desktop.duplicates.get(*group)?, picked))
+                }) else {
+                    return;
+                };
+                let ids: Vec<_> = logins
+                    .iter()
+                    .zip(picked)
+                    .filter(|(_, on)| **on)
+                    .map(|(login, _)| login.id.clone())
+                    .collect();
+                if ids.len() < 2 {
+                    return;
+                }
+                (
+                    Request::Compare(stamp, ids, Arc::downgrade(&s.page_lifetime)),
+                    "",
+                )
             }
             KeepLogin(index) if self.page == Some(Page::Security) => {
                 if let Some(merge) = s.merge.as_mut() {
@@ -1213,6 +1278,11 @@ impl Desktop {
             Ok(ResultData::Activity(page)) if current => {
                 self.store.connected.activity = Some(page);
             }
+            Ok(ResultData::Comparison(comparison)) if current => {
+                self.store.connected.leave();
+                self.store.connected.merge = Some(super::security::Merge::new(comparison));
+                cx.focus("keep-login-0");
+            }
             Ok(ResultData::ImportPlan(plan)) if current => {
                 self.store.connected.import_plan = Some(plan);
                 self.store.connected.writing = false;
@@ -1229,7 +1299,13 @@ impl Desktop {
             _ if current => {
                 let exporting = self.store.connected.export.is_some();
                 let saving_diagnostics = self.store.connected.saving_diagnostics;
+                let scanning = self.page == Some(Page::Security)
+                    && (self.store.connected.confirm_scan || self.store.connected.ask_scan);
                 self.store.connected.leave();
+                if scanning && matches!(result, Err(backend::Failure::Denied)) {
+                    self.store.connected.confirm_scan = true;
+                    cx.focus("scan-password");
+                }
                 if message == RESOLVED && self.page != Some(Page::Settings) {
                     self.open_sync_settings(cx);
                 }

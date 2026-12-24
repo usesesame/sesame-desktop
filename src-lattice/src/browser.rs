@@ -108,7 +108,11 @@ impl HostCore {
         };
         match reply {
             BrowserReply::Response(response) => *response,
-            BrowserReply::Approval(offer) => self.browser_decision(request, peer, &offer),
+            BrowserReply::Approval(offer) => {
+                let reply = self.browser_decision(request, peer, &offer);
+                self.activity_changed();
+                reply
+            }
         }
     }
 

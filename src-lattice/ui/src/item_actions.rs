@@ -40,6 +40,8 @@ pub enum ItemMsg {
     Delete,
     Undo,
     NoRecovery(usize),
+    ShowActivity(usize),
+    Check(usize, login_check::Step),
     DropUndo(u64),
     Used(String, UseKind, u8),
 }
@@ -436,6 +438,8 @@ impl Desktop {
                 }
             }
             ItemMsg::Used(id, kind, tries) => self.save_use(id, kind, tries, cx),
+            ItemMsg::ShowActivity(key) => self.show_item_activity(key, cx),
+            ItemMsg::Check(key, step) => self.check_login(key, step, cx),
             ItemMsg::Copy(key, field) => {
                 if self.shown_item(key).is_none() || !self.store.allows_secret_release() {
                     return;

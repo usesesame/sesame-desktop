@@ -98,6 +98,14 @@ pub(crate) fn unlocked_window(dir: &TempDataDir) -> Opened {
     }
 }
 
+fn newest(item: Option<String>) -> sesame_native_ui::backend::ActivityQuery {
+    sesame_native_ui::backend::ActivityQuery {
+        limit: 50,
+        item,
+        ..Default::default()
+    }
+}
+
 #[test]
 fn native_approvals_need_focus_and_quick_access_records_only_a_delivered_copy() {
     #[cfg(target_os = "linux")]
@@ -139,11 +147,11 @@ fn native_approvals_need_focus_and_quick_access_records_only_a_delivered_copy() 
         .position(|action| action.guarded)
         .unwrap();
     let releases = || {
-        core.activity_page(stamp, 0, false)
+        core.activity_page(stamp, newest(None))
             .unwrap()
             .rows
             .iter()
-            .filter(|r| r.action == "Quick access" && r.outcome == "Released")
+            .filter(|r| !r.refused && r.after.as_deref() == Some(" from quick access"))
             .count()
     };
     let before = releases();
