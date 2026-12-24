@@ -4,10 +4,11 @@ use sesame_core::{
     api::{self, OpenedVault},
     random_id,
     storage::{
-        commit_payload_change, persist_session, rotate_master_password_for_session,
-        set_pin_for_session, write_vault_file, RotationCredentials, VAULT_CHANGED_ON_DISK,
+        commit_payload_change, persist_session, remove_pin_for_session,
+        rotate_master_password_for_session, write_vault_file, RotationCredentials,
+        VAULT_CHANGED_ON_DISK,
     },
-    UnlockedVault, VaultFile,
+    PinWrap, UnlockedVault, VaultFile,
 };
 
 const PASSWORD: &str = "fictional shared vault password";
@@ -64,6 +65,15 @@ fn rename(session: &mut UnlockedVault, name: &str) -> Result<(), String> {
     commit_payload_change(session, payload)
 }
 
+fn fictional_pin(session: &UnlockedVault) -> PinWrap {
+    serde_json::from_value(serde_json::json!({
+        "kdf": session.kdf,
+        "protectedPepper": "fictional",
+        "keyWrap": session.key_wrap,
+    }))
+    .expect("fictional PIN")
+}
+
 fn name(session: &UnlockedVault) -> String {
     session.open_payload().expect("payload").vault_name.clone()
 }
@@ -102,11 +112,12 @@ fn a_refused_pin_or_password_change_keeps_the_keys_that_open_the_file() {
     let saved = profile.bytes();
     let key_wrap = serde_json::to_vec(&first.key_wrap).expect("key wrap");
 
+    first.pin_wrap = Some(fictional_pin(&first));
     assert_eq!(
-        set_pin_for_session(&mut first, "135790").err().as_deref(),
+        remove_pin_for_session(&mut first).err().as_deref(),
         Some(VAULT_CHANGED_ON_DISK)
     );
-    assert!(first.pin_wrap.is_none());
+    assert!(first.pin_wrap.is_some());
     let rotation = rotate_master_password_for_session(
         &mut first,
         RotationCredentials {
@@ -191,7 +202,8 @@ fn a_vault_that_cannot_be_read_is_never_replaced() {
         |bits| fs::set_permissions(profile.path(), fs::Permissions::from_mode(bits)).expect("mode");
     mode(0o000);
     let edit = rename(&mut session, "Written over an unreadable file");
-    let pin = set_pin_for_session(&mut session, "482915");
+    session.pin_wrap = Some(fictional_pin(&session));
+    let pin = remove_pin_for_session(&mut session);
     mode(0o600);
     for refused in [edit, pin] {
         assert!(refused
@@ -200,5 +212,5 @@ fn a_vault_that_cannot_be_read_is_never_replaced() {
     }
     assert_eq!(profile.bytes(), saved);
     assert_eq!(name(&session), before);
-    assert!(session.pin_wrap.is_none());
+    assert!(session.pin_wrap.is_some());
 }
