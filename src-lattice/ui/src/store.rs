@@ -152,7 +152,14 @@ impl Store {
         self.connected.reading == Some(ticket)
             || self.peeking == Some(ticket)
             || self.account.asking == Some(ticket)
-            || matches!(self.mutating, Some((current, MutationKind::Used)) if current == ticket)
+            || self.noting_use() == Some(ticket)
+    }
+
+    pub(super) fn noting_use(&self) -> Option<u64> {
+        match self.mutating {
+            Some((ticket, MutationKind::Used)) => Some(ticket),
+            _ => None,
+        }
     }
 
     pub(super) fn mutation_blocked(&self) -> bool {
@@ -412,6 +419,10 @@ impl Store {
 
     pub(super) fn queue_refresh(&mut self) {
         self.refresh_again = true;
+    }
+
+    pub(super) fn take_queued_refresh(&mut self) -> bool {
+        self.refreshing.is_none() && std::mem::take(&mut self.refresh_again)
     }
 
     pub(super) fn ticket(&mut self) -> u64 {
@@ -1174,6 +1185,7 @@ impl Desktop {
                     Ok(ResultData::Changed(Err(_), _)) => self.refresh_failed(cx),
                     _ => self.refresh_vault(cx),
                 }
+                self.submit_waiting_save(cx);
                 return;
             }
             if let MutationKind::Item { done, failed } = kind {
@@ -1396,10 +1408,7 @@ impl Desktop {
         } else {
             self.finish_save(ticket, result, cx);
         }
-        if !self.saving()
-            && self.store.refreshing.is_none()
-            && std::mem::take(&mut self.store.refresh_again)
-        {
+        if !self.saving() && self.store.take_queued_refresh() {
             self.refresh_vault(cx);
         }
     }
