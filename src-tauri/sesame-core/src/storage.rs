@@ -1323,6 +1323,26 @@ mod tests {
     }
 
     #[test]
+    fn a_new_pin_refused_over_a_changed_file_leaves_the_old_choice() {
+        let directory = test_path("refused-pin");
+        fs::create_dir_all(&directory).expect("test directory");
+        let path = directory.join("vault.sesame");
+        let mut session = unlocked_at(path.clone(), "fictional master password");
+        persist_session(&mut session).expect("first save");
+        let (other, _) =
+            create_vault("fictional other password", "Other vault").expect("other vault");
+        write_vault_file(&path, &other.file).expect("another program's vault");
+        let saved = fs::read(&path).expect("vault bytes");
+
+        let refused = set_pin_with(&mut session, &NewPinWrap::for_tests([7; 32]));
+
+        assert_eq!(refused.err().as_deref(), Some(VAULT_CHANGED_ON_DISK));
+        assert!(session.pin_wrap.is_none());
+        assert_eq!(fs::read(&path).expect("vault bytes"), saved);
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
     fn recovery_setup_restarts_only_while_the_vault_is_unfinished_and_empty() {
         let directory = test_path("resume-setup");
         fs::create_dir_all(&directory).expect("test directory");
