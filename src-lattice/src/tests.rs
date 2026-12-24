@@ -234,17 +234,23 @@ fn lattice_vault_host_persists_full_lifecycle_on_disk() {
         ),
         Err(Failure::Denied)
     );
-    assert!(matches!(
-        host.release_secret(
-            &created.id,
-            created.row.revision,
-            SecretField::Password,
-            ReleaseKind::AutoType,
-            Some(password.as_str().into()),
-            &|| true
-        ),
-        Err(Failure::Denied)
-    ));
+    let mut proofs = vec![None, Some("".into())];
+    if !cfg!(windows) {
+        proofs.push(Some(password.as_str().into()));
+    }
+    for proof in proofs {
+        assert!(matches!(
+            host.release_secret(
+                &created.id,
+                created.row.revision,
+                SecretField::Password,
+                ReleaseKind::AutoType,
+                proof,
+                &|| true
+            ),
+            Err(Failure::Denied)
+        ));
+    }
     let revealed = host
         .release_secret(
             &created.id,

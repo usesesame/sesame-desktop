@@ -157,16 +157,21 @@ fn copying_details_and_codes_records_when_the_login_was_used() {
     wait_for(&mut w, |w| shown(w, "Email copied"));
     assert!(!kinds(&core).contains(&EntryKind::Copy));
 
+    let fresh_code = |w: &Window| {
+        let left = 30 - std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() % 30;
+        (4..=28).contains(&left) && shown(w, &format!("{left}s"))
+    };
     wait_for(&mut w, |w| {
-        node(w, "copy-code").is_some_and(|n| {
-            w.runtime
-                .view()
-                .doc
-                .element(n)
-                .unwrap()
-                .get_attr("disabled")
-                .is_none()
-        })
+        fresh_code(w)
+            && node(w, "copy-code").is_some_and(|n| {
+                w.runtime
+                    .view()
+                    .doc
+                    .element(n)
+                    .unwrap()
+                    .get_attr("disabled")
+                    .is_none()
+            })
     });
     click(&mut w, "copy-code");
     let code = copied(&mut w);
@@ -205,6 +210,72 @@ fn noting_a_use_keeps_a_shown_password_and_an_open_editor() {
     click(&mut w, "save-login");
     wait_for(&mut w, |w| !w.runtime.program.editing());
     assert_eq!(saved(&core).title, "Harbor office");
+}
+
+#[test]
+fn a_save_pressed_while_a_use_is_being_noted_goes_through() {
+    #[cfg(target_os = "linux")]
+    if run_in_test_wallet() {
+        return;
+    }
+    let dir = TempDataDir::new("item-use-save");
+    let (mut w, _session, core) = opened(&dir, harbor());
+    click(&mut w, "account-0");
+    let noting = core.state.session.lock().unwrap();
+    click(&mut w, "copy-login-email-detail");
+    copied(&mut w);
+    w.runtime.advance(Duration::from_millis(5));
+    w.runtime.view_mut().update().unwrap();
+    click(&mut w, "edit-login");
+    enter(&mut w, "login-title", "Harbor office");
+    click(&mut w, "save-login");
+    for _ in 0..20 {
+        w.runtime.advance(Duration::from_millis(5));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    w.runtime.view_mut().update().unwrap();
+    assert!(w.runtime.program.editing());
+    assert!(!shown(&w, "The vault is busy"));
+    drop(noting);
+    wait_for(&mut w, |w| !w.runtime.program.editing());
+    assert_eq!(saved(&core).title, "Harbor office");
+    assert!(saved(&core).last_used_at.is_some());
+}
+
+#[test]
+fn a_waiting_save_that_stops_still_lets_the_list_refresh() {
+    #[cfg(target_os = "linux")]
+    if run_in_test_wallet() {
+        return;
+    }
+    let dir = TempDataDir::new("item-use-refresh");
+    let (mut w, _session, core) = opened(&dir, harbor());
+    click(&mut w, "account-0");
+    let mut noting = core.state.session.lock().unwrap();
+    click(&mut w, "copy-login-email-detail");
+    copied(&mut w);
+    w.runtime.advance(Duration::from_millis(5));
+    w.runtime.view_mut().update().unwrap();
+    click(&mut w, "edit-login");
+    enter(&mut w, "login-title", "");
+    click(&mut w, "save-login");
+    let vault = noting.as_mut().unwrap();
+    let mut payload = vault.open_payload().unwrap().clone();
+    let mut entry = harbor();
+    entry.id = "fictional-harbor-2".into();
+    entry.title = "Lighthouse".into();
+    payload.entries.push(entry);
+    sesame_core::storage::commit_payload_change(vault, payload).unwrap();
+    w.runtime
+        .sender()
+        .send(sesame_native_ui::Msg::Live(
+            sesame_native_ui::approval::Event::Refresh,
+        ))
+        .unwrap();
+    w.runtime.advance(Duration::from_millis(5));
+    drop(noting);
+    wait_for(&mut w, |w| shown(w, "Lighthouse"));
+    assert!(w.runtime.program.editing());
 }
 
 #[test]
