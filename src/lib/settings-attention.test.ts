@@ -6,7 +6,7 @@ import type { ServiceAccount, ServiceConnectionStatus } from './types'
 const hosted: ServiceConnectionStatus = { state: 'connected', connected: true, online: true, syncAvailable: true, browserHelperAvailable: false }
 const quiet = summarizeUpdates({ status: null, enabled: true, selfUpdates: false, installed: '0.7.0' })
 const newer = summarizeUpdates({ status: { available: false, reached: true, supported: true, freshness: { state: 'newer_exists', version: '0.7.1' } }, enabled: true, selfUpdates: false, installed: '0.7.0' })
-const plan = (state: ServiceAccount['plan']['state']): ServiceAccount => ({ email: 'alex@example.test', plan: { state } })
+const plan = (state: ServiceAccount['plan']['state']): ServiceAccount => ({ billing: true, email: 'alex@example.test', plan: { state } })
 
 test('only a failed payment on a Sesame account marks Account', () => {
   expect(settingsAttention(hosted, plan('payment_due'), quiet)).toEqual(['account'])
