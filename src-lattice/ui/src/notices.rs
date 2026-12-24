@@ -224,7 +224,9 @@ impl Desktop {
     }
 
     pub(super) fn tell_editing(&mut self) {
-        let editing = self.editor.active() || self.workflows.typed_create.is_some();
+        let editing = self.editor.active()
+            || self.workflows.typed_create.is_some()
+            || self.workflows.revealed.dirty;
         if editing != self.told_editing
             && let Some(host) = self.quick_host.as_ref().and_then(|host| host.upgrade())
         {

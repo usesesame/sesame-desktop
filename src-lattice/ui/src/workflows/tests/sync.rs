@@ -144,6 +144,19 @@ fn a_conflict_waits_while_someone_is_typing() {
     );
     assert!(sent(&held).is_empty());
     assert!(rt.program.editing());
+    click(&mut rt, "cancel-login");
+    assert_eq!(*host.editing.lock().unwrap(), [true, false]);
+}
+
+#[test]
+fn an_open_note_draft_counts_as_editing() {
+    let (mut rt, _, host) = opened(DesktopServices::default());
+    rt.program.workflows.revealed.dirty = true;
+    tell(&mut rt, 3, synced(headline("Up to date", false)));
+    assert_eq!(*host.editing.lock().unwrap(), [true]);
+    rt.program.workflows.revealed.clear(None);
+    tell(&mut rt, 3, synced(headline("Up to date", false)));
+    assert_eq!(*host.editing.lock().unwrap(), [true, false]);
 }
 
 #[test]

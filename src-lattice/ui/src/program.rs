@@ -222,6 +222,13 @@ impl Program for Desktop {
     }
 
     fn update(&mut self, msg: Msg, cx: &mut Context<Self::Msg>) {
+        self.handle(msg, cx);
+        self.tell_editing();
+    }
+}
+
+impl Desktop {
+    fn handle(&mut self, msg: Msg, cx: &mut Context<Msg>) {
         match msg {
             Msg::Live(event) => {
                 self.live_event(event, cx);
@@ -288,7 +295,6 @@ impl Program for Desktop {
         if let Msg::Finished(reply) = msg {
             self.finish_request(reply, cx);
             self.arm_idle_warning(cx);
-            self.tell_editing();
             self.markers_dirty = true;
             return;
         }
@@ -960,6 +966,5 @@ impl Program for Desktop {
         {
             self.sync_totp_timer(cx);
         }
-        self.tell_editing();
     }
 }

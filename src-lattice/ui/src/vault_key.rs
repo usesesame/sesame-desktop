@@ -638,6 +638,11 @@ impl Desktop {
                             _ => None,
                         };
                         let notice = state.notice;
+                        if matches!(state.form, Some(KeyForm::Password | KeyForm::IssueKit)) {
+                            let prefs = &mut self.workflows.security_prefs;
+                            prefs.pin_enabled = false;
+                            prefs.pin_offered = false;
+                        }
                         state.close();
                         state.notice = notice;
                         state.saved = false;

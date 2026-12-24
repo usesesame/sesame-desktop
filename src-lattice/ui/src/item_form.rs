@@ -45,6 +45,7 @@ impl TypedCreateForm {
                     hidden: field.slot.is_some(),
                     date: field.date,
                     kept_from: field.slot.as_ref().map(|_| self.fields.custom.len()),
+                    set_aside: None,
                 }),
             }
         }
@@ -153,10 +154,13 @@ impl TypedCreateForm {
             Edit::Type(i, kind) if i < custom.len() => {
                 if custom[i].hidden && kind != "secret" {
                     custom[i].value = Secret::new();
-                    custom[i].kept_from = None;
+                    custom[i].set_aside = custom[i].kept_from.take();
                     self.shown.remove(&Hidden::Custom(i));
                 }
                 custom[i].hidden = kind == "secret";
+                if custom[i].hidden && custom[i].value.is_empty() {
+                    custom[i].kept_from = custom[i].kept_from.or(custom[i].set_aside.take());
+                }
                 custom[i].date = kind == "date";
             }
             _ => return,
@@ -633,5 +637,25 @@ mod tests {
         assert!(form.warning("number").is_some());
         form.fields.values.insert("expiry_month", "13".into());
         assert!(form.warning("expiry_month").is_some());
+    }
+
+    #[test]
+    fn a_saved_hidden_field_is_kept_when_its_type_changes_back() {
+        let mut form = TypedCreateForm::new(RecordKind::CustomRecord);
+        form.fields.custom = vec![backend::ExtraField {
+            label: "Combination".into(),
+            hidden: true,
+            kept_from: Some(0),
+            ..Default::default()
+        }];
+        let cx = &mut Context::default();
+        form.update_item(Edit::Type(0, "text"), cx);
+        assert_eq!(form.fields.custom[0].kept_from, None);
+        form.update_item(Edit::Type(0, "secret"), cx);
+        assert_eq!(form.fields.custom[0].kept_from, Some(0));
+        form.update_item(Edit::Type(0, "text"), cx);
+        form.update_item(Edit::Custom(0, "Upstairs".into()), cx);
+        form.update_item(Edit::Type(0, "secret"), cx);
+        assert_eq!(form.fields.custom[0].kept_from, None);
     }
 }

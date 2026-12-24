@@ -194,9 +194,13 @@ fn changing_the_password_checks_the_form_and_keeps_the_new_kit_on_screen() {
     pump_worker(&mut rt);
     assert_eq!(text(&rt, "key-error"), "That recovery kit is not correct.");
     assert!(sent(&held).is_empty());
+    rt.program.workflows.security_prefs.pin_enabled = true;
+    rt.program.workflows.security_prefs.pin_offered = true;
     click(&mut rt, "key-submit");
     pump_worker(&mut rt);
     assert_eq!(sent(&held), ["password"]);
+    let prefs = &rt.program.workflows.security_prefs;
+    assert!(!prefs.pin_enabled && !prefs.pin_offered);
     assert_eq!(
         text(&rt, "new-recovery-kit"),
         "AAAA-BBBB-CCCC-DDDD-EEEE-FFFF"

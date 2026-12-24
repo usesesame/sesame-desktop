@@ -418,6 +418,13 @@ impl Store {
     }
 }
 
+struct NoteDraft {
+    key: usize,
+    rev: u64,
+    ask: bool,
+    value: Secret,
+}
+
 impl Desktop {
     pub fn fail_next_save(&mut self) {
         self.store.fail_next = true;
@@ -550,6 +557,7 @@ impl Desktop {
 
     pub(super) fn apply_snapshot(&mut self, loaded: Loaded, cx: &mut Context<Msg>) {
         self.quick = None;
+        let draft = self.note_draft();
         self.retire_release(cx);
         cx.cancel_press();
         self.account_menu = None;
@@ -661,10 +669,58 @@ impl Desktop {
             cx.forget_item();
         }
         self.store.notice = None;
+        if let Some(draft) = draft {
+            self.keep_note_draft(draft, cx);
+        }
         self.recompute_findings();
         self.check_edit_after_refresh(cx);
         self.search_vault(cx);
         self.refresh_shown();
+    }
+
+    fn note_draft(&mut self) -> Option<NoteDraft> {
+        let shown = &mut self.workflows.revealed;
+        if !shown.dirty || shown.field != Some(SecretField::SecureNoteBody) {
+            return None;
+        }
+        Some(NoteDraft {
+            rev: self.logins.get(shown.key)?.rev,
+            key: shown.key,
+            ask: shown.ask,
+            value: std::mem::take(&mut shown.value),
+        })
+    }
+
+    fn keep_note_draft(&mut self, draft: NoteDraft, cx: &mut Context<Msg>) {
+        let Some(note) = self
+            .logins
+            .get(draft.key)
+            .filter(|note| note.kind == backend::RecordKind::SecureNote && !note.deleted)
+        else {
+            self.store.notice =
+                Some("This note is no longer in the vault, so your changes were not saved.");
+            return;
+        };
+        let changed = note.rev != draft.rev;
+        if self.page != Some(Page::Vault)
+            || !self.list.detail
+            || self.list.selected != Some(draft.key)
+        {
+            return;
+        }
+        let shown = &mut self.workflows.revealed;
+        if !shown.arm(cx) {
+            return;
+        }
+        shown.key = draft.key;
+        shown.field = Some(SecretField::SecureNoteBody);
+        shown.value = draft.value;
+        shown.ask = draft.ask;
+        shown.dirty = true;
+        shown.error = changed.then(|| {
+            "This note changed while you were typing. Saving replaces the newer text, which stays in History."
+                .into()
+        });
     }
 
     pub(super) fn request_attached_release(
@@ -1101,6 +1157,7 @@ impl Desktop {
             if let MutationKind::NoteText(serial) = kind {
                 match result {
                     Ok(ResultData::Refreshed(rows)) => {
+                        self.workflows.revealed.dirty = false;
                         self.apply_snapshot(Arc::unwrap_or_clone(rows), cx)
                     }
                     Err(Failure::Denied) => {
@@ -1127,11 +1184,14 @@ impl Desktop {
                         }
                     }
                     _ => {
-                        self.retire_release(cx);
+                        let shown = &mut self.workflows.revealed;
+                        if shown.serial == serial {
+                            shown.error = Some(
+                                "Sesame couldn't confirm the change. Check the note, then save again."
+                                    .into(),
+                            );
+                        }
                         self.refresh_vault(cx);
-                        self.store.notice = Some(
-                            "Sesame couldn't confirm the change. Check the note before trying again.",
-                        );
                     }
                 }
                 return;

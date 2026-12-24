@@ -396,6 +396,49 @@ fn note_text_requires_confirmation_and_retires_on_timeout_selection_and_lock() {
 }
 
 #[test]
+fn a_typed_note_survives_a_change_made_elsewhere() {
+    use crate::notes::NativeNotes;
+    use sesame_native_ui::backend::SecureNotes;
+    #[cfg(target_os = "linux")]
+    if run_in_test_wallet() {
+        return;
+    }
+    let dir = TempDataDir::new("note-draft").asking_for_password();
+    let password = Secret::from(fictional_password());
+    let (id, _, _) = seed(&dir, &password, true);
+    let (mut w, _session, core) = unlock(&dir, &password);
+    let notes = NativeNotes(core.clone());
+    click(&mut w, "account-1");
+    show_text(&mut w, &password);
+    enter(&mut w, "note-text", "Ferry at nine");
+    let revision = notes.catalog().unwrap().revision;
+    notes
+        .replace(
+            &id,
+            revision,
+            "Ferry at ten".into(),
+            password.clone(),
+            &|| true,
+        )
+        .unwrap();
+    enter(&mut w, "note-password", password.expose());
+    click(&mut w, "save-note");
+    wait_for(&mut w, |w| {
+        contains(w, "This note changed while you were typing")
+    });
+    let field = node(&w, "note-text").unwrap();
+    assert!(w.runtime.view().field(field).unwrap().value() == "Ferry at nine");
+    enter(&mut w, "note-password", password.expose());
+    click(&mut w, "save-note");
+    wait_for(&mut w, |w| node(w, "note-text").is_none());
+    let revision = notes.catalog().unwrap().revision;
+    let saved = notes
+        .read(&id, revision, password.clone(), &|| true)
+        .unwrap();
+    assert!(saved.expose() == "Ferry at nine");
+}
+
+#[test]
 fn note_text_checks_proof_revision_length_and_interruption() {
     use crate::notes::NativeNotes;
     use sesame_native_ui::backend::SecureNotes;

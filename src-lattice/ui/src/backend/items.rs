@@ -115,6 +115,7 @@ pub struct ItemDraft {
 #[derive(Clone, Default)]
 pub struct ExtraField {
     pub kept_from: Option<usize>,
+    pub set_aside: Option<usize>,
     pub label: String,
     pub value: Secret,
     pub hidden: bool,
