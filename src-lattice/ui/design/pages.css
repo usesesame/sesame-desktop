@@ -99,6 +99,17 @@
 .settings-view .workflow-form-row .setting-copy { flex: 1 1 14rem; min-width: 0; }
 .settings-view .workflow-form-row .setting-copy strong { font-size: var(--type-3); }
 .settings-view .workflow-form-row .setting-copy p { margin: 2px 0 0; color: var(--text-muted); font-size: var(--type-2); }
+.settings-group-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-2); }
+.settings-group-head h3 { margin: 0; color: var(--vault-ink, var(--text)); font-size: var(--type-4); font-weight: var(--weight-bold); }
+.settings-view .primary-button { min-height: var(--control-h-md); border-radius: var(--control-radius); }
+.settings-view .primary-button.settings-manage { min-height: 34px; }
+.settings-view article .settings-manage { flex: none; white-space: nowrap; }
+.settings-view article.settings-form { flex-wrap: nowrap; }
+.settings-view article.settings-form > .setting-copy { flex: none; }
+.settings-list > article.settings-form:not(:last-child) { border-bottom: 1px solid var(--border-soft); }
+.settings-list article > .setting-copy > bdi { color: var(--text); font-size: var(--type-3); }
+.settings-row-expandable > :is([role="status"], .workflow-form, .server-facts) { flex: 1 0 100%; }
+.settings-row-expandable > .server-facts { margin: 0; }
 .settings-view .workflow-meta + .workflow-actions { margin-top: var(--space-3); }
 .settings-view .workflow-notice + button { margin-top: var(--space-2); }
 .settings-list .shortcut-list dd { flex: none; }
@@ -195,7 +206,8 @@
 .settings-view .import-choice .sort-control { width: 12.5rem; }
 .settings-view .import-choice .sort-select-trigger { height: var(--control-h-md); }
 .settings-view .import-choice .sort-select-trigger > span:empty { display: none; }
-.settings-view .form-end { justify-content: flex-end; }
+.settings-view .form-end, .settings-view .workflow-form > .workflow-actions { justify-content: flex-end; }
+.settings-view .workflow-actions .form-aside { margin-right: auto; }
 @media (min-width: 701px) {
   .settings-view article.data-row > button { min-width: 7.5rem; }
 }
@@ -204,3 +216,5 @@
   .settings-view .import-row .setting-copy { flex: none; }
   .settings-view .import-choice .sort-control { flex: 1; width: auto; }
 }
+.utility-workspace { --button-secondary-bg: color-mix(in srgb, var(--vault-ink) 9%, var(--vault-item)); --button-secondary-hover-bg: color-mix(in srgb, var(--vault-ink) 15%, var(--vault-item)); }
+.settings-view article p { max-width: none; }

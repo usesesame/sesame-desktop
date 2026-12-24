@@ -32,6 +32,15 @@ impl Membership {
     }
 }
 
+fn copy_origin(side: &str) -> &'static str {
+    match side {
+        "this-device" => "From this device",
+        "other-device" => "From another device",
+        "before-join" => "Saved before joining",
+        _ => "Saved copy",
+    }
+}
+
 impl HostCore {
     fn read_sync_copies(&self, store: &SyncStore) -> Result<Vec<SyncCopy>, Failure> {
         let rows = sync_recovery::list_conflict_backups_in_state(&self.state, store)
@@ -42,7 +51,7 @@ impl HostCore {
                 name: row.name,
                 description: format!(
                     "{} · {} items · revision {} · {}",
-                    row.side,
+                    copy_origin(&row.side),
                     row.entry_count,
                     row.revision,
                     stored_date(&row.created_at)
@@ -407,4 +416,17 @@ fn sync_host_rejects_stale_targets_before_requesting_a_password() {
         assert!(matches!(refused, Err(Failure::Denied)), "{refused:?}");
     }
     assert!(core.current().unwrap().0 == stamp);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::copy_origin;
+
+    #[test]
+    fn a_recovery_copy_says_which_device_it_came_from() {
+        assert_eq!(copy_origin("this-device"), "From this device");
+        assert_eq!(copy_origin("other-device"), "From another device");
+        assert_eq!(copy_origin("before-join"), "Saved before joining");
+        assert_eq!(copy_origin("later-version"), "Saved copy");
+    }
 }

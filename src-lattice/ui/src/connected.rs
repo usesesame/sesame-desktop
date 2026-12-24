@@ -185,6 +185,16 @@ impl State {
             .text(label)
             .on_click(self.msg(action))
     }
+    pub fn row_button(&self, id: &str, label: &str, title: &str, action: ServiceAction) -> El<Msg> {
+        self.button(id, label, "secondary-button settings-manage", action)
+            .attr("aria-label", title)
+    }
+    pub fn proof_field(&self, id: &str, label: &str) -> El<Msg> {
+        el("div")
+            .class("workflow-field")
+            .child(el("label").attr("for", id).text(label))
+            .child(self.proof_input(id, label).attr("placeholder", ""))
+    }
     pub fn proof_input(&self, id: &str, label: &str) -> El<Msg> {
         let serial = self.serial;
         el("input")
@@ -198,8 +208,9 @@ impl State {
             .on_secret_input(move |s| Msg::Service(serial, ServiceAction::Proof(s)))
     }
 
-    pub fn has_status(&self, blocked: bool) -> bool {
-        blocked || self.writing || self.success.is_some() || self.error.is_some()
+    pub fn news(&self, blocked: bool) -> Option<El<Msg>> {
+        (self.writing || self.success.is_some() || self.error.is_some() || blocked)
+            .then(|| self.status(blocked).key("news"))
     }
 
     pub fn status(&self, blocked: bool) -> El<Msg> {

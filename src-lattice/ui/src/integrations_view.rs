@@ -783,7 +783,7 @@ impl Desktop {
                             .id("about-check-update")
                             .attr_if("disabled", "", checking)
                             .attr("type", "button")
-                            .class("secondary-button")
+                            .class("secondary-button settings-manage")
                             .on_click(imsg(IntegrationMsg::UpdateCheck))
                             .text(if cfg!(windows) && available.is_some() {
                                 "Install update"

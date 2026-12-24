@@ -13,7 +13,7 @@ fn an_import_starts_from_the_chosen_format() {
 
     click(&mut rt, "import-source");
     click(&mut rt, "import-source-option-1");
-    assert!(page(&rt).contains("Bitwarden CSV holds only logins"));
+    assert!(page(&rt).contains("Sesame imports only logins from Bitwarden CSV"));
     open(&mut rt, "settings-tab-about");
     open(&mut rt, "settings-tab-data");
     assert!(page(&rt).contains("Choose a format"));
@@ -35,7 +35,7 @@ fn each_export_shows_its_own_warning_before_the_password() {
     let (mut rt, _, _) = opened(Default::default());
     open(&mut rt, "settings-tab-data");
     for (id, warning) in [
-        ("export-file-0", "vault password or recovery kit"),
+        ("export-file-0", "master password or recovery kit"),
         ("export-file-1", "a spreadsheet can run a saved value"),
         ("export-file-2", "including attachments and Trash"),
     ] {

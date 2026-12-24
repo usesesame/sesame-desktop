@@ -672,6 +672,7 @@ impl Integrations {
             .shortcut_input
             .clone_from(&self.shell.quick_access_shortcut);
         self.shell.shortcut_error = None;
+        self.shell.notice = None;
     }
 
     pub(super) fn wipe_transient(&mut self) {

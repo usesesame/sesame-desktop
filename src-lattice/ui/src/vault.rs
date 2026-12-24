@@ -726,7 +726,7 @@ impl Desktop {
             .children(copied)
             .children(self.first_steps())
             .children(self.pending_changes(pending_changes::Place::List))
-            .child(layout)
+            .child(layout.key("layout"))
     }
 
     pub(super) fn collections(&self) -> Vec<Collection> {

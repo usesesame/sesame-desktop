@@ -4337,6 +4337,7 @@ mod connected;
 mod data;
 mod items;
 mod sync;
+mod typing;
 mod vault_key;
 
 #[test]

@@ -1,6 +1,6 @@
 use super::*;
 use crate::integrations::IntegrationMsg;
-use crate::pages::setting;
+use crate::pages::{form_card, setting};
 use crate::workflows::WorkflowMsg;
 use backend::{AccountHealth, AccountView, Change, OwnServer, SyncAction};
 use connected::ServiceAction;
@@ -165,10 +165,10 @@ impl Desktop {
     pub(super) fn account_settings(&self, data: &backend::Services) -> El<Msg> {
         use ServiceAction::*;
         let s = &self.store.connected;
-        let panel = el("div").class("settings-groups").key("account").children(
-            (s.writing || s.success.is_some() || s.error.is_some() || self.store.refresh_required)
-                .then(|| s.status(self.store.refresh_required)),
-        );
+        let panel = el("div")
+            .class("settings-groups")
+            .key("account")
+            .children(s.news(self.store.refresh_required));
         let Some(info) = &data.desktop.sync else {
             return panel
                 .child(el("p").text("Sesame could not read this profile's account link."))
@@ -198,7 +198,7 @@ impl Desktop {
                     .child(el("div").class("settings-service-actions").child(s.button(
                         "sync-link",
                         "Link desktop",
-                        "primary-button",
+                        "primary-button settings-manage",
                         SyncForm(SyncAction::Link),
                     )))
             };
@@ -233,9 +233,9 @@ impl Desktop {
                                 .id("plan-action")
                                 .attr("type", "button")
                                 .class(if plan.payment_due {
-                                    "primary-button"
+                                    "primary-button settings-manage"
                                 } else {
-                                    "secondary-button"
+                                    "secondary-button settings-manage"
                                 })
                                 .on_click(Msg::Workflow(WorkflowMsg::Integration(
                                     IntegrationMsg::OpenExternalUrl(action.url.clone()),
@@ -254,18 +254,19 @@ impl Desktop {
         }
         let server = match own {
             Some(server) => self.link_row(info, Some(server)),
-            None if linked => el("article").child(el("p").text(
-                "This desktop is linked to a Sesame account. Disconnect it before pairing with a server you run.",
+            None if linked => el("article").child(setting(
+                "Not paired",
+                "Disconnect your Sesame account before pairing with a server you run.",
             )),
             None => el("article")
                 .child(setting(
                     "Pair with a server",
                     "Use a pairing link, or your server's address and a one-time code.",
                 ))
-                .child(s.button(
+                .child(s.row_button(
                     "server-pair",
+                    "Pair",
                     "Pair with a server",
-                    "secondary-button",
                     SyncForm(SyncAction::Pair),
                 )),
         };
@@ -322,8 +323,7 @@ impl Desktop {
             .children(
                 info.holds_records
                     .then(|| el("p").text("Leave Sync before you disconnect.")),
-            )
-            .children(server.map(|server| facts(server, false)));
+            );
         let (label, tone) = match view {
             _ if account.checking() => ("Checking…", "status-pill neutral"),
             Some(view) if view.health == AccountHealth::Good => (view.label, "status-pill"),
@@ -335,7 +335,7 @@ impl Desktop {
         };
         let retry = !account.checking() && (trouble.is_some() || view.is_none());
         el("article")
-            .class("settings-service-row")
+            .class("settings-service-row settings-row-expandable")
             .child(copy)
             .child(
                 el("div")
@@ -348,7 +348,12 @@ impl Desktop {
                             .text(label),
                     )
                     .children(retry.then(|| {
-                        s.button("account-retry", "Retry", "secondary-button", CheckAccount)
+                        s.row_button(
+                            "account-retry",
+                            "Retry",
+                            "Retry the link check",
+                            CheckAccount,
+                        )
                     }))
                     .child(
                         s.button(
@@ -360,12 +365,11 @@ impl Desktop {
                         .attr_if("disabled", "", info.holds_records),
                     ),
             )
+            .children(server.map(|server| facts(server, false)))
     }
 
     fn form(&self, detail: &str) -> El<Msg> {
-        el("div")
-            .class("workflow-form")
-            .child(el("p").class("workflow-meta").text(detail))
+        el("article").child(el("p").text(detail))
     }
 
     fn form_actions(&self, submit: Option<(&str, ServiceAction)>) -> El<Msg> {
@@ -406,17 +410,19 @@ impl Desktop {
     fn link_form(&self) -> El<Msg> {
         section(
             "Link this desktop",
-            self.form("Enter the one-time desktop code from your Sesame account.")
-                .child(self.code_field("Desktop code"))
-                .child(
-                    self.store
-                        .connected
-                        .proof_input("sync-proof", "Master password"),
-                )
-                .child(self.form_actions(Some((
-                    "Link desktop",
-                    ServiceAction::SubmitSync(SyncAction::Link),
-                )))),
+            form_card(
+                self.form("Enter the one-time desktop code from your Sesame account.")
+                    .child(self.code_field("Desktop code"))
+                    .child(
+                        self.store
+                            .connected
+                            .proof_field("sync-proof", "Master password"),
+                    )
+                    .child(self.form_actions(Some((
+                        "Link desktop",
+                        ServiceAction::SubmitSync(SyncAction::Link),
+                    )))),
+            ),
         )
     }
 
@@ -427,16 +433,16 @@ impl Desktop {
             } else {
                 "Disconnect account"
             },
-            self.form("You will need a new one-time code to connect again. Your vault stays on this computer.")
+            form_card(self.form("You will need a new one-time code to connect again. Your vault stays on this computer.")
                 .child(
                     self.store
                         .connected
-                        .proof_input("sync-proof", "Master password"),
+                        .proof_field("sync-proof", "Master password"),
                 )
                 .child(self.form_actions(Some((
                     "Disconnect",
                     ServiceAction::SubmitSync(SyncAction::Unlink),
-                )))),
+                ))))),
         )
     }
 
@@ -444,8 +450,7 @@ impl Desktop {
         let s = &self.store.connected;
         let serial = s.serial;
         if let Some(found) = &s.server_check {
-            let form = el("div")
-                .class("workflow-form")
+            let form = el("article")
                 .child(facts(&found.server, true))
                 .child(if found.fingerprint_in_link {
                     el("p").text("The fingerprint matches your pairing link.")
@@ -459,19 +464,19 @@ impl Desktop {
                         .plain_http
                         .then(|| el("p").text("This address uses plain http on this computer.")),
                 )
-                .child(el("p").class("workflow-meta").text(
+                .child(el("p").text(
                     "Pairing sends the one-time code and this device's name, not your vault. Pair only with a server you trust.",
                 ))
-                .child(s.proof_input("sync-proof", "Master password"))
+                .child(s.proof_field("sync-proof", "Master password"))
                 .child(self.form_actions(Some((
                     "Pair with this server",
                     ServiceAction::SubmitSync(SyncAction::Pair),
                 ))));
-            return section("Check this server before you pair", form);
+            return section("Check this server before you pair", form_card(form));
         }
         let typed = !s.sync_server.trim().is_empty();
         let mut form = self
-            .form("Paste a pairing link, or enter your server's address and a one-time code. Sesame checks the server before pairing.")
+            .form("Paste a pairing link, or your server's address and a one-time code. Sesame checks the server before pairing.")
             .child(
                 el("div")
                     .class("workflow-field")
@@ -505,7 +510,7 @@ impl Desktop {
             )
             .attr_if("disabled", "", s.writing || !s.pairing_ready()),
         );
-        section("Pair with your own server", form.child(actions))
+        section("Pair with your own server", form_card(form.child(actions)))
     }
 }
 

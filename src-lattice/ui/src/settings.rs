@@ -200,14 +200,17 @@ impl Desktop {
         let status = if icons.loading {
             "Loading icons.".to_owned()
         } else {
-            format!(
-                "{} cached icons, {:.1} KB.",
-                icons.count,
-                icons.bytes as f64 / 1024.
-            )
+            match icons.count {
+                0 => "No icons saved.".to_owned(),
+                count => format!(
+                    "{count} {} saved, {:.1} KB.",
+                    if count == 1 { "icon" } else { "icons" },
+                    icons.bytes as f64 / 1024.
+                ),
+            }
         };
         let description = format!(
-            "Sesame fetches each site's icon once and keeps it for 30 days, so each saved site sees one request. {status}"
+            "Sesame asks each saved site for its icon once and keeps it for 30 days. {status}"
         );
         let mut row = el("article")
             .class("settings-row-expandable")
@@ -215,8 +218,8 @@ impl Desktop {
         if connected.confirm_icons {
             row = row.child(
                 el("div")
-                    .class("workflow-form workflow-field")
-                    .child(connected.proof_input("icons-proof", "Master password"))
+                    .class("workflow-form")
+                    .child(connected.proof_field("icons-proof", "Master password"))
                     .child(
                         el("div")
                             .class("workflow-actions")
@@ -394,25 +397,26 @@ impl Desktop {
                 "Turn on Windows Hello"
             };
             let body = if connected.hello_form.is_some() {
-                el("div")
-                    .class("workflow-form")
-                    .child(connected.proof_input("hello-password", "Master password"))
-                    .child(
-                        el("div")
-                            .class("workflow-actions")
-                            .child(connected.button(
-                                "cancel-hello",
-                                "Cancel",
-                                "text-button",
-                                ServiceAction::Cancel,
-                            ))
-                            .child(connected.button(
-                                "save-hello",
-                                label,
-                                "primary-button",
-                                ServiceAction::SaveHello,
-                            )),
-                    )
+                pages::form_card(
+                    el("article")
+                        .child(connected.proof_field("hello-password", "Master password"))
+                        .child(
+                            el("div")
+                                .class("workflow-actions")
+                                .child(connected.button(
+                                    "cancel-hello",
+                                    "Cancel",
+                                    "text-button",
+                                    ServiceAction::Cancel,
+                                ))
+                                .child(connected.button(
+                                    "save-hello",
+                                    label,
+                                    "primary-button",
+                                    ServiceAction::SaveHello,
+                                )),
+                        ),
+                )
             } else {
                 el("div").class("settings-list").child(
                     el("article")
@@ -422,7 +426,7 @@ impl Desktop {
                         ))
                         .child(switch(
                             "toggle-hello",
-                            label,
+                            "Unlock with Windows Hello",
                             enabled,
                             connected.msg(ServiceAction::ConfigureHello(!enabled)),
                         )),
@@ -709,13 +713,14 @@ impl Desktop {
                         .on_secret_input(move |v| Msg::Workflow(update(v))),
                 )
         };
-        let mut row = el("div").class("workflow-form-row").child(field(
+        let password = field(
             "device-password",
             "Master password",
             &fields.password,
             WorkflowMsg::DevicePassword,
-        ));
-        row = if prefs.pin_enabled {
+        );
+        let row = el("div").class("workflow-form-row");
+        let row = if prefs.pin_enabled {
             row.child(field(
                 "device-recovery",
                 "Recovery kit",
@@ -736,22 +741,62 @@ impl Desktop {
                 WorkflowMsg::DeviceConfirmation,
             ))
         };
-        el("section").class("settings-group workflow-form").key(if prefs.pin_enabled { "remove-pin" } else { "set-pin" })
-            .child(el("h3").text("Unlock PIN"))
-            .child(el("p").class("workflow-meta").text(if prefs.pin_enabled {
-                if prefs.windows_hello_available {
-                    "Sesame changes the vault key, deletes the backups in this vault folder and turns off Windows Hello. With Sync on, it removes only the PIN."
-                } else {
-                    "Sesame changes the vault key and deletes the backups in this vault folder. With Sync on, it removes only the PIN."
-                }
-            } else {
-                "Choose 6 to 12 digits. Avoid sequences and repeated digits."
+        let help = match (prefs.pin_enabled, prefs.windows_hello_available) {
+            (true, true) => {
+                "Sesame changes the vault key, deletes the backups in this vault folder and turns off Windows Hello. With Sync on, it removes only the PIN."
+            }
+            (true, false) => {
+                "Sesame changes the vault key and deletes the backups in this vault folder. With Sync on, it removes only the PIN."
+            }
+            (false, _) => "Choose 6 to 12 digits. Avoid sequences and repeated digits.",
+        };
+        let save = if busy {
+            "Saving…"
+        } else if prefs.pin_enabled {
+            "Remove PIN"
+        } else {
+            "Set PIN"
+        };
+        let form = el("article")
+            .child(el("p").text(help))
+            .children(fields.error.as_ref().map(|err| {
+                el("p")
+                    .id("device-error")
+                    .key("error")
+                    .attr("role", "alert")
+                    .class("workflow-notice danger")
+                    .text(err.to_string())
             }))
-            .children(fields.error.as_ref().map(|err| el("p").id("device-error").attr("role","alert").class("workflow-notice danger").text(err.to_string())))
-            .children(fields.notice.map(|notice| el("p").id("device-notice").attr("role","status").class("workflow-notice").text(notice)))
-            .child(row.child(el("button").id("save-device-pin").class("secondary-button").attr("type","button")
-                .attr_if("disabled","",busy).on_click(Msg::Workflow(WorkflowMsg::SaveDevicePin))
-                .text(if busy { "Saving…" } else if prefs.pin_enabled { "Remove PIN" } else { "Set PIN" })))
+            .children(fields.notice.map(|notice| {
+                el("p")
+                    .id("device-notice")
+                    .key("notice")
+                    .attr("role", "status")
+                    .class("workflow-notice")
+                    .text(notice)
+            }))
+            .child(password)
+            .child(row)
+            .child(
+                el("div").class("workflow-actions").child(
+                    el("button")
+                        .id("save-device-pin")
+                        .class("secondary-button")
+                        .attr("type", "button")
+                        .attr_if("disabled", "", busy)
+                        .on_click(Msg::Workflow(WorkflowMsg::SaveDevicePin))
+                        .text(save),
+                ),
+            );
+        el("section")
+            .class("settings-group")
+            .key(if prefs.pin_enabled {
+                "remove-pin"
+            } else {
+                "set-pin"
+            })
+            .child(el("h3").text("Unlock PIN"))
+            .child(pages::form_card(form))
     }
 
     fn export_panel(&self) -> El<Msg> {
@@ -763,7 +808,7 @@ impl Desktop {
             let (title, warning) = match format {
                 Backup => (
                     "Save an encrypted backup",
-                    "You need your vault password or recovery kit to open it.",
+                    "You need your master password or recovery kit to open it.",
                 ),
                 Csv => (
                     "Export to CSV",
@@ -804,7 +849,7 @@ impl Desktop {
                     (
                         Backup,
                         "Encrypted backup",
-                        "Your whole vault in one file that only you can open.",
+                        "Your whole vault in one file. It opens with your master password or recovery kit.",
                         "Save backup",
                     ),
                     (
@@ -852,7 +897,7 @@ impl Desktop {
             .and_then(|i| backend::IMPORT_SOURCES.get(i))
             .is_some_and(|(id, _)| *id == "bitwarden-csv");
         let detail = if logins_only {
-            "Bitwarden CSV holds only logins. Choose Bitwarden JSON to bring everything."
+            "Sesame imports only logins from Bitwarden CSV. Bitwarden JSON also brings notes, cards, identities and SSH keys."
         } else {
             "You see what the file contains before anything is saved."
         };
@@ -1143,7 +1188,7 @@ impl Desktop {
                 .class("data-row")
                 .child(crate::pages::setting(
                     "Delete this vault",
-                    "Removes the vault and its backups from this device.",
+                    "Removes the vault and the backups in its folder.",
                 ))
                 .child(
                     el("button")
@@ -1160,11 +1205,7 @@ impl Desktop {
             .child(el("div").class("settings-list").child(removal));
         if self.store.connected.data.is_some() {
             let s = &self.store.connected;
-            let group = if s.has_status(self.store.refresh_required) {
-                group.child(s.status(self.store.refresh_required))
-            } else {
-                group
-            };
+            let group = group.children(s.news(self.store.refresh_required));
             if s.export.is_some() {
                 return group.child(self.export_panel());
             }
