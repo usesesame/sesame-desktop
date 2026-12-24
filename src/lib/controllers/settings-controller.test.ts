@@ -1589,7 +1589,7 @@ describe('automatic update checks', () => {
 describe('the linked account and its plan', () => {
   const HOSTED = { state: 'connected', connected: true, online: true, syncAvailable: true, browserHelperAvailable: false, deviceName: 'Alex laptop' }
   const OWN = { ...HOSTED, serverAddress: 'https://sync.example.test', serverName: 'Example server' }
-  const PAID = { email: 'alex@example.test', plan: { state: 'active', interval: 'monthly' } }
+  const PAID = { billing: true, email: 'alex@example.test', plan: { state: 'active', interval: 'monthly' } }
 
   it('asks for the account only when linked to the Sesame account', async () => {
     const { controller } = harness()
@@ -1615,7 +1615,7 @@ describe('the linked account and its plan', () => {
     vaultApi.getServiceAccount.mockRejectedValue(new Error('offline'))
     vaultApi.getServiceConnectionStatus.mockResolvedValueOnce(HOSTED)
     await controller.refreshServiceConnection()
-    await vi.waitFor(() => expect(controller.state.value().serviceAccount).toEqual({ plan: { state: 'unavailable' } }))
+    await vi.waitFor(() => expect(controller.state.value().serviceAccount).toEqual({ billing: false, plan: { state: 'unavailable' } }))
     expect(feedback.state.value().errorMessage).toBe('')
   })
 
