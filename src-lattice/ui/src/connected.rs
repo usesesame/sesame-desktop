@@ -20,6 +20,7 @@ pub enum ServiceAction {
     SyncCode(Secret),
     SyncLabel(String),
     SubmitSync(backend::SyncAction),
+    AllowOlder(bool),
     CheckServer,
     CheckAccount,
     SkipPin,
@@ -115,6 +116,7 @@ pub(super) struct State {
     pub purge: Option<Option<usize>>,
     pub preview: Option<Preview>,
     pub site: String,
+    pub older_refused: bool,
     pub provider: Option<Provider>,
     pub alias_domain: String,
     pub name_site: bool,
@@ -200,9 +202,11 @@ impl State {
         let mut status = el("div").attr("role", "status");
         if self.writing {
             let message = match self.sync_form {
-                Some(backend::SyncAction::Join | backend::SyncAction::AddDevice) => {
-                    "Waiting for your other device. Lock Sesame to stop pairing."
-                }
+                Some(
+                    backend::SyncAction::Join
+                    | backend::SyncAction::AddDevice
+                    | backend::SyncAction::AddOlderDevice,
+                ) => "Waiting for your other device. Lock Sesame to stop pairing.",
                 Some(_) => "Contacting the server…",
                 None if self.report.as_ref().is_some_and(|report| report.sending) => {
                     "Sending the report…"
@@ -320,6 +324,14 @@ impl Desktop {
                 });
                 return;
             }
+            AllowOlder(allowed) if sync && s.older_refused => {
+                s.sync_form = Some(if allowed {
+                    backend::SyncAction::AddOlderDevice
+                } else {
+                    backend::SyncAction::AddDevice
+                });
+                return;
+            }
             SyncServer(value) if sync && s.sync_form == Some(backend::SyncAction::Pair) => {
                 s.sync_server = value;
                 s.server_check = None;
@@ -433,7 +445,7 @@ impl Desktop {
                         Create => "Sesame set up Sync.",
                         Leave => "This device left Sync.",
                         Join => "This device joined Sync.",
-                        AddDevice => "Sesame approved the device.",
+                        AddDevice | AddOlderDevice => "Sesame approved the device.",
                         RemoveDevice(_) => "Sesame removed the device and changed the vault key.",
                         RotateKey => "The vault now uses your new key.",
                         UpgradeKey => "This device now uses the newer device key.",
@@ -1121,8 +1133,12 @@ impl Desktop {
                 s.name_site = !s.name_site;
                 return;
             }
-            Alias(provider) if extras && data.provider.is_none_or(|saved| saved == provider) => {
-                let domain = data.alias_domain.clone();
+            Alias(provider) if extras => {
+                let domain = if data.alias_domain.is_empty() && provider == Provider::Addy {
+                    "anonaddy.me".into()
+                } else {
+                    data.alias_domain.clone()
+                };
                 let enabled = data.name_site;
                 s.leave();
                 s.alias_domain = domain;
@@ -1134,8 +1150,12 @@ impl Desktop {
                 s.token = token;
                 return;
             }
-            SaveAlias if extras && (!s.token.is_empty() || data.provider.is_some()) => {
+            SaveAlias if extras => {
                 let Some(provider) = s.provider else { return };
+                if s.token.is_empty() && data.provider != Some(provider) {
+                    cx.focus("alias-token");
+                    return;
+                }
                 if provider == Provider::Addy && s.alias_domain.trim().is_empty() {
                     cx.focus("alias-domain");
                     return;
@@ -1428,6 +1448,7 @@ impl Desktop {
             Err(backend::Failure::Cancelled) if current => self.store.connected.leave(),
             _ if current => {
                 let exporting = self.store.connected.export.is_some();
+                let adding = self.store.connected.sync_form == Some(backend::SyncAction::AddDevice);
                 let scanning = self.page == Some(Page::Security)
                     && (self.store.connected.confirm_scan || self.store.connected.ask_scan);
                 self.store.connected.leave();
@@ -1440,6 +1461,10 @@ impl Desktop {
                 }
                 if let Err(backend::Failure::Said(reason)) = &result {
                     self.store.connected.error = Some(reason.to_string().into());
+                    if adding && reason.contains("older key exchange") {
+                        self.store.connected.older_refused = true;
+                        self.store.connected.sync_form = Some(backend::SyncAction::AddDevice);
+                    }
                     return;
                 }
                 let message = match result {

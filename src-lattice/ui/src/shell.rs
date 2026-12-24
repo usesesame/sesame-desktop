@@ -388,6 +388,10 @@ impl Desktop {
                 }
                 group.children(items.iter().map(|&page| {
                     let (id, label, glyph) = page.item();
+                    let attention = page == Page::Settings
+                        && workflows::SettingsTab::ALL
+                            .into_iter()
+                            .any(|tab| self.needs_attention(tab));
                     let mut button = el("button").key(id).id(&format!("nav-{id}"));
                     if page == Page::Vault && self.can_focus_search() {
                         let current = self.page;
@@ -401,6 +405,8 @@ impl Desktop {
                             "aria-label",
                             &if page == Page::Security && self.findings() > 0 {
                                 format!("{label}, {}", self.findings_label())
+                            } else if attention {
+                                format!("{label}, needs attention")
                             } else {
                                 label.to_string()
                             },
@@ -411,7 +417,8 @@ impl Desktop {
                             el("span")
                                 .class("nav-icon")
                                 .attr("aria-hidden", "true")
-                                .child(icon(glyph, 16, 1.9)),
+                                .child(icon(glyph, 16, 1.9))
+                                .children(attention.then(|| el("span").class("nav-attention"))),
                         )
                         .child(el("span").class("nav-text").text(label))
                         .children((page == Page::Security && self.findings() > 0).then(|| {

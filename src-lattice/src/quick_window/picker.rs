@@ -222,19 +222,17 @@ impl Program for Picker {
     }
 }
 
-struct Popup(Runtime<Picker, SystemText>);
+const FOCUS_GRACE: Duration = Duration::from_millis(1200);
+
+struct Popup(Runtime<Picker, SystemText>, Option<Instant>);
 impl App for Popup {
     fn connect(&mut self, waker: platform::Waker) {
         self.0.connect(waker)
     }
     fn event(&mut self, event: &Input) -> Reply {
         if let Input::Focus(active) = event {
-            if !active && self.0.program.focused {
-                return Reply {
-                    close: true,
-                    ..Default::default()
-                };
-            }
+            self.1 = (!active && (self.0.program.focused || self.1.is_some()))
+                .then(|| self.1.unwrap_or_else(|| Instant::now() + FOCUS_GRACE));
             if *active && !self.0.program.focused {
                 sesame_platform::screen_capture::set_capture_allowed(self.0.program.page.capture);
             }
@@ -261,10 +259,16 @@ impl App for Popup {
         self.0.text_input()
     }
     fn tick(&mut self, now: Instant) -> Reply {
+        if self.1.is_some_and(|until| now >= until) {
+            return Reply {
+                close: true,
+                ..Default::default()
+            };
+        }
         self.0.tick(now)
     }
     fn wake(&mut self) -> Option<Instant> {
-        self.0.wake()
+        self.0.wake().into_iter().chain(self.1).min()
     }
     fn frame_deadline(&mut self) -> Option<Instant> {
         self.0.frame_deadline()
@@ -294,7 +298,7 @@ pub fn run() -> Result<(), String> {
         focused: false,
         pipe: tx,
     };
-    let mut app = Popup(Runtime::new(picker, style, assets.text));
+    let mut app = Popup(Runtime::new(picker, style, assets.text), None);
     let sender = app.0.sender();
     sender.send(Action::Start).map_err(|_| error)?;
     std::thread::spawn(move || {
@@ -322,4 +326,61 @@ pub fn run() -> Result<(), String> {
         start_minimized: false,
     };
     platform::run(options, &mut app).map_err(|_| error.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn popup() -> Popup {
+        let assets = load();
+        let (pipe, _) = std::sync::mpsc::sync_channel(4);
+        let picker = Picker {
+            query: String::new(),
+            requested: 1,
+            selected: 0,
+            page: Arc::new(Screen {
+                serial: 1,
+                dark: false,
+                capture: true,
+                rows: vec![],
+            }),
+            focused: true,
+            pipe,
+        };
+        Popup(
+            Runtime::new(
+                picker,
+                stylist(assets.sheet, 580., 540., false),
+                assets.text,
+            ),
+            None,
+        )
+    }
+
+    #[test]
+    fn the_picker_survives_a_brief_loss_of_focus() {
+        let mut popup = popup();
+        assert!(!popup.event(&Input::Focus(false)).close);
+        let lost = Instant::now();
+        assert!(!popup.0.program.focused);
+        assert!(popup.wake().is_some_and(|at| at <= lost + FOCUS_GRACE));
+        assert!(!popup.tick(lost).close);
+        assert!(!popup.event(&Input::Focus(true)).close);
+        assert!(popup.0.program.focused);
+        assert!(!popup.tick(lost + FOCUS_GRACE * 2).close);
+        popup.event(&Input::Focus(false));
+        let first = popup.1;
+        popup.event(&Input::Focus(false));
+        assert_eq!(popup.1, first);
+        assert!(popup.tick(Instant::now() + FOCUS_GRACE).close);
+    }
+
+    #[test]
+    fn a_picker_that_handed_over_a_choice_does_not_close_itself() {
+        let mut popup = popup();
+        popup.0.program.focused = false;
+        popup.event(&Input::Focus(false));
+        assert!(!popup.tick(Instant::now() + FOCUS_GRACE * 2).close);
+    }
 }

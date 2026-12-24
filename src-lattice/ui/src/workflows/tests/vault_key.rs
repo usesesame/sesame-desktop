@@ -7,6 +7,7 @@ pub(super) struct Held {
     pub revision: u64,
     pub sent: Vec<&'static str>,
     pub refuse: Option<Failure>,
+    pub provider: Option<Provider>,
     pub check: Option<ServerCheck>,
     pub report: Option<Report>,
 }
@@ -40,7 +41,7 @@ impl RecordVault for KeyVault {
             excluded: vec![],
             alias_domain: String::new(),
             name_site: false,
-            provider: None,
+            provider: held.provider,
             terminals: vec![],
         }))
     }
@@ -99,6 +100,20 @@ impl RecordVault for KeyVault {
                 held.sent.push("account");
                 return Ok(());
             }
+            Change::SaveAlias(provider, token, domain, _) => {
+                assert_eq!(token.expose(), "a-new-token");
+                assert_eq!(domain, "anonaddy.me");
+                held.provider = Some(provider);
+                "alias"
+            }
+            Change::Sync {
+                action: SyncAction::AddDevice,
+                ..
+            } => "add",
+            Change::Sync {
+                action: SyncAction::AddOlderDevice,
+                ..
+            } => "add-older",
             Change::SyncNoticeSeen => {
                 held.desktop.sync_unseen = false;
                 "notice"

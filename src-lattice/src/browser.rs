@@ -66,9 +66,11 @@ impl HostCore {
             && !replies::vault_is_unlocked(vault)
             && let Some(hostname) = replies::unlock_wait_hostname(request)
         {
+            let reason = format!("Unlock to continue for {hostname}.");
             let Some(waiter) = broker.begin_unlock_wait(hostname) else {
                 return replies::unlock_wait_busy_response(request);
             };
+            self.bridge.send(Event::Waiting(Some(reason)));
             if broker.note_activation(Instant::now()) {
                 self.bridge.send(Event::Activate);
             }
@@ -80,6 +82,7 @@ impl HostCore {
                 &std::thread::sleep,
             );
             broker.end_unlock_wait(waiter);
+            self.bridge.send(Event::Waiting(None));
             if let Some(response) = replies::unlock_wait_response(vault, request, outcome) {
                 return response;
             }

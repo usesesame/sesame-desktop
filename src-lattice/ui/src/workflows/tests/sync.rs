@@ -36,6 +36,12 @@ pub(super) fn opened(desktop: DesktopServices) -> (TestRt, Arc<Mutex<Held>>, Arc
     (make_runtime(model), held, host)
 }
 
+fn after_the_first_check(rt: &mut TestRt, held: &Arc<Mutex<Held>>) {
+    rt.sender().send(Msg::Live(Event::Refresh)).unwrap();
+    pump_worker(rt);
+    assert_eq!(sent(held), ["account"]);
+}
+
 fn synced(headline: SyncHeadline) -> SyncDetails {
     SyncDetails {
         linked: Some("Desk".into()),
@@ -109,6 +115,7 @@ fn a_new_conflict_opens_the_comparison_once() {
         sync: Some(synced(headline("Up to date", false))),
         ..Default::default()
     });
+    after_the_first_check(&mut rt, &held);
     let conflict = |revision| SyncDetails {
         conflict: Some(revision),
         ..synced(headline("Two devices changed this vault", true))
@@ -131,6 +138,7 @@ fn a_conflict_waits_while_someone_is_typing() {
         sync: Some(synced(headline("Up to date", false))),
         ..Default::default()
     });
+    after_the_first_check(&mut rt, &held);
     click(&mut rt, "add-item");
     click(&mut rt, "add-login");
     assert_eq!(*host.editing.lock().unwrap(), [true]);
@@ -192,6 +200,7 @@ fn a_device_that_cannot_sync_offers_to_turn_sync_off() {
         }),
         ..Default::default()
     });
+    after_the_first_check(&mut rt, &held);
     click(&mut rt, "nav-settings");
     click(&mut rt, "settings-tab-sync");
     for missing in ["sync-run", "sync-create", "sync-join", "sync-add"] {

@@ -390,6 +390,7 @@ impl HostCore {
                 | Run
                 | Join
                 | AddDevice
+                | AddOlderDevice
                 | Resolve
                 | ListCopies
                 | RestoreCopy(_)
@@ -558,7 +559,7 @@ impl HostCore {
                     )?;
                     Ok(())
                 }
-                AddDevice if details.enrolled && details.linked.is_some() => {
+                AddDevice | AddOlderDevice if details.enrolled && details.linked.is_some() => {
                     store.require_no_fork_alarm().map_err(said)?;
                     let identity = store
                         .this_identity(&self.state)
@@ -581,7 +582,7 @@ impl HostCore {
                         session: shown.session,
                         attempt: shown.attempt,
                         started,
-                        allow_classical: false,
+                        allow_classical: action == AddOlderDevice,
                     };
                     let wanted = || {
                         current()

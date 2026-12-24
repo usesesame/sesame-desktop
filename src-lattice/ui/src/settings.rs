@@ -1078,6 +1078,18 @@ impl Desktop {
             .child(danger_section)
     }
 
+    fn attention_mark(&self, tab: SettingsTab) -> Vec<El<Msg>> {
+        if !self.needs_attention(tab) {
+            return vec![];
+        }
+        vec![
+            el("span")
+                .class("settings-section-attention")
+                .attr("aria-hidden", "true"),
+            el("span").class("sr-only").text(", needs attention"),
+        ]
+    }
+
     pub(super) fn settings(&self) -> El<Msg> {
         let active = self.workflows.settings_tab;
         let panel_id = |tab: SettingsTab| tab.id().replace("-tab-", "-panel-");
@@ -1085,16 +1097,27 @@ impl Desktop {
             let picker = self.workflows.settings_picker.view_with(
                 Some(&active),
                 |e| Msg::Workflow(WorkflowMsg::PickSettings(e)),
-                |option, _| {
-                    option.child(el("span").class("menu-check").child(icon("check", 16, 1.8)))
+                |option, &tab| {
+                    option
+                        .children(self.attention_mark(tab))
+                        .child(el("span").class("menu-check").child(icon("check", 16, 1.8)))
                 },
             );
+            let elsewhere = SettingsTab::ALL
+                .into_iter()
+                .find(|&tab| tab != active && self.needs_attention(tab));
             el("div")
                 .class("sort-control")
                 .child(
                     picker
                         .trigger
                         .class("sort-select-trigger")
+                        .children(
+                            elsewhere
+                                .map(|tab| self.attention_mark(tab))
+                                .into_iter()
+                                .flatten(),
+                        )
                         .child(chevron_down()),
                 )
                 .children(picker.popup.map(|p| p.class("choice-menu sort-menu")))
@@ -1142,7 +1165,8 @@ impl Desktop {
                         })
                         .on_click(Msg::Workflow(WorkflowMsg::SelectSettingsTab(tab)))
                         .child(icon(glyph, 16, 1.8))
-                        .child(el("span").text(tab.label()));
+                        .child(el("span").text(tab.label()))
+                        .children(self.attention_mark(tab));
                     (tab == SettingsTab::About)
                         .then(|| el("hr").attr("aria-hidden", "true"))
                         .into_iter()

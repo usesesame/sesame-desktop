@@ -73,6 +73,7 @@ pub enum SyncAction {
     Leave,
     Join,
     AddDevice,
+    AddOlderDevice,
     Resolve,
     TurnOff,
     RemoveDevice(u64),
@@ -193,7 +194,7 @@ pub struct PlanAction {
     pub url: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct PlanLine {
     pub title: String,
     pub detail: String,

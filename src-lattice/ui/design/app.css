@@ -522,7 +522,7 @@ button.no-totp, .credential-button, .more-button {
   font-weight: var(--weight-medium);
   cursor: pointer;
 }
-.choice-menu:not(.entry-context-menu) button > :is(bdi, span:not(.menu-check)) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.choice-menu:not(.entry-context-menu) button > :is(bdi, span:not(.menu-check, .settings-section-attention, .sr-only)) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .choice-menu button > svg { flex: none; }
 .choice-menu button:hover:not(:disabled), .choice-menu button:focus-visible { background: var(--control-hover); }
 .choice-menu button:focus-visible { outline-offset: -2px; }
@@ -1211,7 +1211,7 @@ button.finding-row:hover > svg { color: var(--accent-link); transform: translate
 .settings-sections button:active { background: var(--control-active-bg); }
 .settings-sections button:focus-visible { outline-offset: -2px; }
 .settings-sections button.active { color: var(--text-heading); background: var(--control-active-bg), color-mix(in srgb, var(--sidebar-active-layer) 50%, transparent); }
-.settings-sections .settings-section-attention { flex: none; width: 7px; height: 7px; margin-left: auto; border-radius: 50%; background: var(--warn-text); }
+.settings-section-attention { flex: none; width: 7px; height: 7px; margin-left: auto; border-radius: 50%; background: var(--warn-text); }
 .settings-view article, .activity-settings article { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-3) 0; border-bottom: 1px solid var(--border-soft); }
 .settings-view article:last-child, .activity-settings article:last-child { border-bottom: 0; }
 .settings-view article .setting-copy, .activity-settings article .setting-copy { flex: 1; min-width: 0; }

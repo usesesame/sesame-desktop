@@ -67,6 +67,40 @@ fn notice(text: &str, error: bool) -> El<Msg> {
         .text(text)
 }
 
+fn token_help(provider: backend::Provider) -> &'static str {
+    match provider {
+        backend::Provider::Addy => {
+            "Create an API key in your addy.io account under Settings, then API Keys."
+        }
+        backend::Provider::SimpleLogin => {
+            "Create an API key in your SimpleLogin account under API Keys."
+        }
+    }
+}
+
+fn pressed_shortcut(event: &latticeui::platform::KeyEvent) -> Option<String> {
+    let held = event.modifiers;
+    if !held.ctrl && !held.alt {
+        return None;
+    }
+    let key = match event.key {
+        Key::Char(key) if key.is_ascii_alphanumeric() => key.to_ascii_uppercase().to_string(),
+        Key::F10 => "F10".into(),
+        _ => return None,
+    };
+    let names = [
+        (held.ctrl, "Ctrl"),
+        (held.alt, "Alt"),
+        (held.shift, "Shift"),
+    ];
+    let mut keys: Vec<&str> = names
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect();
+    keys.push(&key);
+    Some(keys.join("+"))
+}
+
 impl Desktop {
     pub(crate) fn desktop_preferences(&self, mut groups: El<Msg>) -> El<Msg> {
         let shell = &self.integrations.shell;
@@ -154,7 +188,15 @@ impl Desktop {
                     el("input")
                         .attr("type", "text")
                         .attr("value", &shell.shortcut_input)
+                        .attr("placeholder", "Press the keys you want")
                         .on_key(|event| match event.key {
+                            _ if event.pressed
+                                && !event.repeat
+                                && pressed_shortcut(event).is_some() =>
+                            {
+                                pressed_shortcut(event)
+                                    .map(|keys| imsg(IntegrationMsg::ShellShortcutInput(keys)))
+                            }
                             Key::Enter => Some(imsg(IntegrationMsg::ShellApplyShortcut)),
                             Key::Escape => Some(imsg(IntegrationMsg::ShellEditShortcut(false))),
                             _ => None,
@@ -554,7 +596,7 @@ impl Desktop {
                     "This replaces the items on this device with the synced vault. Sesame backs up the current items first. Keep this window open and save your new recovery kit.",
                     "Replace local items and join",
                 ),
-                AddDevice => (
+                AddDevice | AddOlderDevice => (
                     "Add a device",
                     "Enter your master password to show a short lived code. Type it on the device you want to add, then confirm the device here.",
                     "Show code",
@@ -617,6 +659,23 @@ impl Desktop {
                         .attr("value", &s.sync_label)
                         .on_input(move |v| Msg::Service(serial, SyncLabel(v))),
                 ));
+            }
+            if s.older_refused {
+                let allowed = action == AddOlderDevice;
+                form = form.child(
+                    el("div")
+                        .class("workflow-form-row setting-row")
+                        .child(setting(
+                            "Allow the older key exchange",
+                            "Only for a device that can't be updated.",
+                        ))
+                        .child(switch(
+                            "sync-allow-older",
+                            "Allow the older key exchange",
+                            allowed,
+                            s.msg(AllowOlder(!allowed)),
+                        )),
+                );
             }
             form = form
                 .child(s.proof_input("sync-proof", "Master password"))
@@ -785,6 +844,11 @@ impl Desktop {
                         )
                 }))
                 .children(info.devices.iter().map(|device| {
+                    let key = if device.upgraded {
+                        "newer key"
+                    } else {
+                        "older key"
+                    };
                     let status = if !device.approved {
                         "Removed"
                     } else if device.local {
@@ -794,7 +858,7 @@ impl Desktop {
                     };
                     let mut row = el("article").key(device.index).child(setting(
                         &vault_text(&device.label),
-                        &format!("{status} · Device {}", device.index),
+                        &format!("{status}, {key} · Device {}", device.index),
                     ));
                     if device.approved
                         && info.verified_devices
@@ -1066,7 +1130,10 @@ impl Desktop {
                 el("article")
                     .child(setting(
                         name(provider),
-                        "This vault has an API token for this provider.",
+                        &format!(
+                            "Your API token stays in your vault. Older backups and synced devices keep it, so revoke it at {} if you turn this off.",
+                            name(provider)
+                        ),
                     ))
                     .child(s.button("alias-edit", "Edit", "text-button", Alias(provider)))
                     .child(s.button(
@@ -1106,12 +1173,28 @@ impl Desktop {
             );
         }
         if let Some(provider) = s.provider {
+            let saved = data.provider == Some(provider);
+            let other = if provider == Addy { SimpleLogin } else { Addy };
             aliases = aliases.child(
                     el("article")
                         .class("workflow-form")
+                        .children(data.provider.map(|_| {
+                            el("div")
+                                .class("workflow-form-row")
+                                .child(setting(name(provider), token_help(provider)))
+                                .child(s.button(
+                                    "alias-switch",
+                                    &format!("Use {} instead", name(other)),
+                                    "text-button",
+                                    Alias(other),
+                                ))
+                        }))
+                        .children(data.provider.is_none().then(|| {
+                            el("p").class("workflow-meta").text(token_help(provider))
+                        }))
                         .child(field(
                             "alias-token",
-                            &if data.provider.is_some(){"Leave blank to keep your saved API token".to_string()}else{format!("{} API token", name(provider))},
+                            &if saved{"Leave blank to keep your saved API token".to_string()}else{format!("{} API token", name(provider))},
                             el("input")
                                 .attr("type", "password")
                                 .attr("maxlength", "512")
@@ -1121,12 +1204,12 @@ impl Desktop {
                         ))
                         .children((provider==Addy).then(||field("alias-domain","Alias domain",el("input").attr("value",&s.alias_domain).attr("maxlength","253")
                             .attr_if("disabled","",s.writing).on_input(move|v|Msg::Service(serial,AliasDomain(v))))))
-                        .child(el("div").class("workflow-form-row").child(setting("Name the site","Include the login's domain in the description sent to the alias provider."))
+                        .child(el("div").class("workflow-form-row setting-row").child(setting("Name the site","Include the login's domain in the description sent to the alias provider."))
                             .child(s.button("alias-name-site",if s.name_site{"On"}else{"Off"},"secondary-button",NameSite)
                             .attr("aria-pressed",if s.name_site{"true"}else{"false"})))
                         .child(
                             el("div")
-                                .class("workflow-form-row")
+                                .class("workflow-actions")
                                 .child(s.button("alias-cancel", "Cancel", "text-button", Cancel))
                                 .child(
                                     s.button(
@@ -1138,7 +1221,7 @@ impl Desktop {
                                     .attr_if(
                                         "disabled",
                                         "",
-                                        (s.token.is_empty() && data.provider.is_none()) || (provider==Addy && s.alias_domain.trim().is_empty()),
+                                        (s.token.is_empty() && !saved) || (provider==Addy && s.alias_domain.trim().is_empty()),
                                     ),
                                 ),
                         ),
@@ -1214,5 +1297,48 @@ impl Desktop {
                     .map(|s| notice(s, false)),
             )
             .child(group("Command line", self.terminal_list()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use latticeui::platform::{KeyEvent, Modifiers};
+
+    #[test]
+    fn only_a_held_modifier_records_a_shortcut() {
+        let press = |key, ctrl, alt, shift| {
+            pressed_shortcut(&KeyEvent {
+                key,
+                pressed: true,
+                repeat: false,
+                text: None,
+                modifiers: Modifiers {
+                    ctrl,
+                    alt,
+                    shift,
+                    ..Default::default()
+                },
+            })
+        };
+        assert_eq!(
+            press(Key::Char('k'), true, false, true).as_deref(),
+            Some("Ctrl+Shift+K")
+        );
+        assert_eq!(
+            press(Key::F10, false, true, false).as_deref(),
+            Some("Alt+F10")
+        );
+        for (key, shift) in [(Key::Char('k'), false), (Key::Char('k'), true)] {
+            assert!(press(key, false, false, shift).is_none());
+        }
+        for key in [Key::Enter, Key::Escape, Key::Char('+')] {
+            assert!(press(key, true, false, false).is_none());
+        }
+        let recorded = press(Key::Char('7'), true, true, false).unwrap();
+        assert_eq!(
+            crate::integrations::validate_quick_access_shortcut(&recorded).as_deref(),
+            Ok("Ctrl+Alt+7")
+        );
     }
 }

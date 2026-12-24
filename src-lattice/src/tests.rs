@@ -534,6 +534,22 @@ fn alias_request_uses_saved_provider_and_stops_on_revocation() {
     let data = host.services().unwrap().unwrap();
     assert_eq!(data.provider, Some(Provider::SimpleLogin));
     let stamp = data.stamp;
+    assert!(
+        host.change(
+            stamp,
+            Change::SaveAlias(
+                Provider::Addy,
+                String::new().as_str().into(),
+                "anonaddy.me".into(),
+                false,
+            ),
+            &|| true,
+        )
+        .is_err()
+    );
+    let kept = host.services().unwrap().unwrap();
+    assert_eq!(kept.provider, Some(Provider::SimpleLogin));
+    assert!(kept.stamp == stamp);
     let alias = core
         .alias_with(stamp, None, &|| true, |request| async move {
             assert!(request.token.as_str() == token.as_str());

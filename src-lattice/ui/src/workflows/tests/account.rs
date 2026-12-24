@@ -274,3 +274,100 @@ fn setup_opens_with_a_welcome_and_can_go_straight_to_a_backup() {
     click(&mut rt, "setup-start");
     assert!(input::node(&rt, "setup-password").is_some());
 }
+
+#[test]
+fn a_late_payment_marks_settings_before_anyone_opens_them() {
+    let (mut rt, held, _) = opened(linked(None));
+    refresh(&mut rt);
+    pump_worker(&mut rt);
+    assert_eq!(sent(&held), ["account"]);
+    let view = |payment_due| AccountView {
+        label: "Connected",
+        plan: Some(PlanLine {
+            payment_due,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    answer(&mut rt, 3, view(false));
+    let label = |rt: &TestRt| {
+        let node = input::node(rt, "nav-settings").unwrap();
+        let element = rt.view().doc.element(node).unwrap();
+        element.get_attr("aria-label").unwrap().to_string()
+    };
+    assert_eq!(label(&rt), "Settings");
+    answer(&mut rt, 3, view(true));
+    assert_eq!(label(&rt), "Settings, needs attention");
+    refresh(&mut rt);
+    pump_worker(&mut rt);
+    assert!(sent(&held).is_empty());
+    click(&mut rt, "nav-settings");
+    assert!(text(&rt, "settings-tab-account").contains("needs attention"));
+    assert!(!text(&rt, "settings-tab-sync").contains("needs attention"));
+}
+
+#[test]
+fn an_older_device_needs_a_refusal_and_a_choice_first() {
+    let (mut rt, held, _) = opened(DesktopServices {
+        sync: Some(SyncDetails {
+            linked: Some("Desk".into()),
+            enrolled: true,
+            holds_records: true,
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    open(&mut rt, "settings-tab-sync");
+    click(&mut rt, "sync-add");
+    assert!(input::node(&rt, "sync-allow-older").is_none());
+    type_into(&mut rt, "sync-proof", "fictional");
+    held.lock().unwrap().refuse = Some(Failure::Said(
+        "This device only supports the older key exchange.".into(),
+    ));
+    click(&mut rt, "sync-submit");
+    pump_worker(&mut rt);
+    assert!(sent(&held).iter().all(|label| *label != "add-older"));
+    click(&mut rt, "sync-allow-older");
+    click(&mut rt, "sync-allow-older");
+    type_into(&mut rt, "sync-proof", "fictional");
+    click(&mut rt, "sync-allow-older");
+    click(&mut rt, "sync-submit");
+    pump_worker(&mut rt);
+    assert_eq!(sent(&held), ["add-older"]);
+    click(&mut rt, "sync-add");
+    assert!(input::node(&rt, "sync-allow-older").is_none());
+}
+
+#[test]
+fn another_alias_service_needs_its_own_token() {
+    let (mut rt, held, _) = opened(DesktopServices::default());
+    held.lock().unwrap().provider = Some(Provider::SimpleLogin);
+    rt.sender().send(Msg::Live(Event::Refresh)).unwrap();
+    pump_worker(&mut rt);
+    open(&mut rt, "settings-tab-extras");
+    assert!(page(&rt).contains("revoke it at SimpleLogin"));
+    click(&mut rt, "alias-edit");
+    click(&mut rt, "alias-switch");
+    click(&mut rt, "alias-save");
+    pump_worker(&mut rt);
+    assert!(sent(&held).is_empty());
+    type_secret(&mut rt, "alias-token", "a-new-token");
+    click(&mut rt, "alias-save");
+    pump_worker(&mut rt);
+    assert_eq!(sent(&held), ["alias"]);
+    assert!(page(&rt).contains("revoke it at addy.io"));
+}
+
+#[test]
+fn a_quiet_check_that_failed_is_repeated_when_the_page_opens() {
+    let (mut rt, held, _) = opened(linked(None));
+    held.lock().unwrap().refuse = Some(Failure::Storage);
+    refresh(&mut rt);
+    pump_worker(&mut rt);
+    refresh(&mut rt);
+    pump_worker(&mut rt);
+    assert!(sent(&held).is_empty());
+    open(&mut rt, "settings-tab-account");
+    pump_worker(&mut rt);
+    assert_eq!(sent(&held), ["account"]);
+}

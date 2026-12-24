@@ -806,9 +806,7 @@ impl HostCore {
                     Provider::Addy => EmailAliasService::Addy,
                     Provider::SimpleLogin => EmailAliasService::SimpleLogin,
                 };
-                if current.service.is_some_and(|saved| saved != service)
-                    || (current.service.is_none() && token.is_empty())
-                {
+                if token.is_empty() && current.service != Some(service) {
                     return Err(Failure::Denied);
                 }
                 let input = email_aliases::EmailAliasSettingsInput {

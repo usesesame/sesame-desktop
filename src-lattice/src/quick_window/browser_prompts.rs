@@ -254,3 +254,44 @@ fn saving_creating_and_changing_logins_from_the_browser_can_be_undone() {
         assert_eq!(password("Meadow"), None);
     });
 }
+
+#[test]
+fn a_locked_window_names_the_waiting_website() {
+    #[cfg(target_os = "linux")]
+    if run_in_test_wallet() {
+        return;
+    }
+    let dir = TempDataDir::new("browser-waiting");
+    let Opened {
+        core,
+        mut window,
+        session: _session,
+        ..
+    } = unlocked_window(&dir);
+    window
+        .runtime
+        .sender()
+        .send(sesame_native_ui::Msg::Lock)
+        .unwrap();
+    window.runtime.advance(Duration::ZERO);
+    window.bind_broker(core.clone());
+    focused(&mut window, true);
+    wait_for_lock(&mut window, &core);
+    let connected = AtomicBool::new(true);
+    let core = &*core;
+    std::thread::scope(|scope| {
+        let reply = send(scope, core, &connected, request("fill"));
+        wait_for(&mut window, |w| node(w, "unlock-waiting").is_some());
+        assert_eq!(
+            text_of(&window, "unlock-waiting"),
+            "Unlock to continue for orchard.example.com."
+        );
+        connected.store(false, Ordering::Release);
+        assert!(reply.join().unwrap().password.is_none());
+        wait_for(&mut window, |w| node(w, "unlock-waiting").is_none());
+    });
+}
+
+fn wait_for_lock(window: &mut NativeWindow, core: &HostCore) {
+    wait_for(window, |_| core.state.session.lock().unwrap().is_none());
+}

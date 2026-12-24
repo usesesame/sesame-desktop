@@ -14,6 +14,7 @@ pub(super) struct Account {
     waiting: bool,
     answered: bool,
     asked: bool,
+    shown: bool,
     view: Option<AccountView>,
     problem: Option<&'static str>,
 }
@@ -85,9 +86,16 @@ impl Desktop {
         let shown = self.page == Some(Page::Settings)
             && self.workflows.settings_tab == SettingsTab::Account;
         if !shown {
-            self.store.account.asked = false;
-            return;
+            self.store.account.asked &= !self.store.account.shown;
+            self.store.account.shown = false;
+            if self.page.is_none() || self.store.account.view.is_some() {
+                return;
+            }
         }
+        if shown && !self.store.account.shown && self.store.account.problem.is_some() {
+            self.store.account.asked = false;
+        }
+        self.store.account.shown = shown;
         let Some((stamp, linked)) = self.store.connected.data.as_ref().map(|data| {
             let linked = data.desktop.sync.as_ref().map(|sync| sync.linked.is_some());
             (data.stamp, linked == Some(true))
@@ -129,6 +137,20 @@ impl Desktop {
             account.view = Some(view);
         } else {
             account.asked = false;
+        }
+    }
+
+    pub(super) fn needs_attention(&self, tab: SettingsTab) -> bool {
+        match tab {
+            SettingsTab::Account => self
+                .store
+                .account
+                .view
+                .as_ref()
+                .and_then(|view| view.plan.as_ref())
+                .is_some_and(|plan| plan.payment_due),
+            SettingsTab::About => self.integrations.about.available.is_some(),
+            _ => false,
         }
     }
 
