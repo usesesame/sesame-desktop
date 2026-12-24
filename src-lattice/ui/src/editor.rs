@@ -6,6 +6,7 @@ mod extra;
 mod suggestions;
 mod view;
 use crate::crypto_util::{PasswordOptions, generate_password};
+use crate::shown_secrets::Shown;
 use backend::{LoginChanges, WebsiteMatch};
 pub use extra::FieldEdit;
 
@@ -189,6 +190,15 @@ pub(super) struct Session {
 impl Session {
     pub fn active(&self) -> bool {
         self.form.is_some()
+    }
+    pub(super) fn shown_secrets(&self, shown: &mut Vec<Shown>) {
+        let Some(form) = &self.form else { return };
+        if form.reveal {
+            shown.push(Shown::Login(form.serial));
+        }
+        if matches!(form.step, Step::Shown(_)) {
+            shown.push(Shown::Saved(form.serial));
+        }
     }
     pub(super) fn item_moved(&mut self, key: usize, from: u64, to: u64) {
         if let Some(target) = self.form.as_mut().and_then(|form| form.target.as_mut())

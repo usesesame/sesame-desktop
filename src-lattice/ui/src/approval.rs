@@ -168,6 +168,10 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    pub(super) fn shown_secret(&self) -> Option<u64> {
+        let offer = self.current.as_ref()?;
+        offer.display.is_some().then_some(offer.id)
+    }
     pub fn stop_sync(&mut self) {
         self.pending_icons = None;
         self.offered_conflict = None;

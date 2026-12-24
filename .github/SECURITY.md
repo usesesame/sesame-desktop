@@ -387,9 +387,10 @@ good-faith report that turns out to be out of scope is not held against you.
   drawing in the separate web process described above.
 - When a secret is hidden or the vault locks, the native app overwrites the text
   it kept for drawing. It does not overwrite every other copy. Text in the
-  window's own structure is freed without being wiped, and on a computer without
-  a usable graphics card so are the drawn pixels. Those bytes stay in the
-  process's memory until something else uses the space.
+  window's own structure is freed without being wiped, and so is drawn text that
+  makes room for newer text. On a computer without a usable graphics card so are
+  the drawn pixels. Those bytes stay in the process's memory until something
+  else uses the space.
 - On Linux, Sesame asks the kernel to keep the vault key out of swap and crash
   dumps. When the kernel refuses, for example under a low memory lock limit,
   the key stays in ordinary memory that Sesame wipes on lock, and the

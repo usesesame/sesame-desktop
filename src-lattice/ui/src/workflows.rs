@@ -263,15 +263,11 @@ impl RevealedSecret {
         true
     }
     pub(super) fn clear(&mut self, cx: Option<&mut Context<Msg>>) {
-        if let Some(cx) = cx {
-            if let Some(timer) = self.timer.take() {
-                cx.cancel(timer);
-            }
-            if !self.value.is_empty() {
-                cx.forget_text();
-            }
+        if let Some(timer) = self.timer.take()
+            && let Some(cx) = cx
+        {
+            cx.cancel(timer);
         }
-        self.timer = None;
         self.field = None;
         self.expiry = self.expiry.wrapping_add(1);
         self.proof.wipe();

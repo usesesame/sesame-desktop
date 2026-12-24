@@ -362,6 +362,14 @@ mod tests {
     }
 
     #[test]
+    fn the_picker_stays_out_of_screenshots_unless_capture_is_allowed() {
+        let mut popup = popup();
+        assert!(!popup.excluded_from_capture());
+        Arc::get_mut(&mut popup.0.program.page).unwrap().capture = false;
+        assert!(popup.excluded_from_capture());
+    }
+
+    #[test]
     fn the_picker_survives_a_brief_loss_of_focus() {
         let mut popup = popup();
         assert!(!popup.event(&Input::Focus(false)).close);

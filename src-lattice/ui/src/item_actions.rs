@@ -261,7 +261,7 @@ impl Desktop {
         }
     }
 
-    fn code_for(&self, key: usize) -> Option<(&backend::CurrentCode, u64)> {
+    pub(super) fn code_for(&self, key: usize) -> Option<(&backend::CurrentCode, u64)> {
         let id = &self.logins.get(key)?.options.as_ref()?.record_id;
         let now = workflows::current_unix_secs();
         let code = self
