@@ -188,6 +188,7 @@ jobs:
         run: cargo clippy --manifest-path src-lattice/Cargo.toml --locked --all-targets -- -D warnings
 
       - name: Test the native app
+        shell: bash
         env:
           RUST_TEST_THREADS: '2'
         run: |
