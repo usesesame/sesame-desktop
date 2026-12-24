@@ -207,7 +207,31 @@ fn a_redirect_does_not_carry_the_token() {
 #[test]
 fn absent_fields_are_left_out_of_what_the_window_receives() {
     let sent = serde_json::to_value(summary(json!({"sync": {"state": "none"}}))).unwrap();
-    assert_eq!(sent, json!({"plan": {"state": "none"}}));
+    assert_eq!(sent, json!({"billing": false, "plan": {"state": "none"}}));
+}
+
+#[test]
+fn billing_is_on_only_when_the_server_says_so() {
+    let on = summary(json!({"billing": true, "sync": {"state": "none"}}));
+    assert!(on.billing);
+    assert_eq!(
+        serde_json::to_value(on).unwrap(),
+        json!({"billing": true, "plan": {"state": "none"}})
+    );
+    for off in [
+        json!(false),
+        json!(null),
+        json!("true"),
+        json!(1),
+        json!([true]),
+        json!({"on": true}),
+    ] {
+        let account = summary(json!({"billing": off, "sync": {"state": "none"}}));
+        assert!(!account.billing, "{off}");
+        assert_eq!(account.plan, plan("none"), "{off}");
+    }
+    assert!(!summary(json!({"sync": {"state": "none"}})).billing);
+    assert!(!summary(json!({"billing": true, "sync": {"state": "trialing"}})).billing);
 }
 
 #[test]
