@@ -36,6 +36,7 @@ impl LoginField {
 #[derive(Clone, Default, PartialEq)]
 pub struct LoginOptions {
     pub record_id: String,
+    pub typed_addresses: Vec<String>,
     pub issue_kinds: Vec<&'static str>,
     pub password_score: u8,
     pub email: String,

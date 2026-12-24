@@ -255,8 +255,30 @@ pub enum KeyChange {
     AllowCapture(bool),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UseKind {
+    Field,
+    Code,
+    Website,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct ImportedField {
+    pub label: String,
+    pub value: String,
+    pub secret: bool,
+}
+
+#[derive(Clone, Default)]
+pub struct ItemExtra {
+    pub used: u32,
+    pub changed: u32,
+    pub imported: Vec<ImportedField>,
+}
+
 #[derive(Clone, Default)]
 pub struct DesktopServices {
+    pub extras: std::collections::HashMap<String, ItemExtra>,
     pub rollback: Option<(u64, u64)>,
     pub update_checks: Option<bool>,
     pub new_kit: Option<NewKit>,
@@ -366,6 +388,8 @@ pub enum ExportFormat {
 }
 
 pub enum Change {
+    RecordUse(String, UseKind),
+    RestoreItems(Vec<String>),
     SaveTimeouts(u32, u32),
     KeepOlderVault,
     UpdateChecks(bool),

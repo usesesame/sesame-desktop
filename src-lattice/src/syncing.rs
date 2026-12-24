@@ -139,6 +139,7 @@ impl HostCore {
         let (pairing, pairing_expires) =
             self.pairings.enrollment(&self.state).ok().flatten().unzip();
         DesktopServices {
+            extras: Default::default(),
             rollback: self.older_than_seen(),
             update_checks: crate::updater_bridge::configured()
                 .then(|| self.preferences().update_checks),

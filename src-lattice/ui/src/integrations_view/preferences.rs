@@ -34,7 +34,13 @@ fn shortcut_list() -> El<Msg> {
         ("Add a login", "Ctrl N"),
         ("Edit the selected item", "Ctrl E"),
         ("Close the detail view or clear the search", "Esc"),
-        ("Switch between light and dark themes", "Ctrl T"),
+        (
+            "Copy the password, or the first hidden field of any other kind of item",
+            "Ctrl C",
+        ),
+        ("Copy the username", "Ctrl Shift C"),
+        ("Copy the one-time code", "Ctrl T"),
+        ("Open the selected login's site", "Ctrl O"),
     ];
     el("article").child(
         el("div")

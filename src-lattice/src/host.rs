@@ -428,11 +428,24 @@ impl LatticeVaultHost {
 
     fn record(
         state: &VaultState,
+        folders: &[sesame_core::Folder],
         entry: &sesame_core::VaultEntrySummary,
         revision: u64,
     ) -> Result<Record, Failure> {
         let id = &entry.id;
         let card = login_card_in_state(state, id).map_err(|_| Failure::Conflict)?;
+        let has_recovery_details = card.backup_code_count > 0
+            || [&card.recovery_email, &card.recovery_phone]
+                .into_iter()
+                .flatten()
+                .any(|value| !value.trim().is_empty());
+        let mut seen = std::collections::HashSet::new();
+        let typed_addresses = card
+            .editor_addresses
+            .into_iter()
+            .flatten()
+            .filter(|value| !value.trim().is_empty() && seen.insert(normalise_url(value)))
+            .collect();
         Ok(Record {
             id: card.id,
             row: Row {
@@ -442,6 +455,7 @@ impl LatticeVaultHost {
                 fields: Fields {
                     options: Some(Box::new(LoginOptions {
                         record_id: entry.id.clone(),
+                        typed_addresses,
                         issue_kinds: entry.issue_kinds.clone(),
                         password_score: entry.password_score,
                         custom: card
@@ -466,7 +480,8 @@ impl LatticeVaultHost {
                             .collect(),
                         has_totp: card.has_totp,
                         backup_code_count: card.backup_code_count,
-                        recovery_not_applicable: card.recovery_not_applicable,
+                        recovery_not_applicable: card.recovery_not_applicable
+                            && !has_recovery_details,
                         email: card.email,
                         websites: card.urls.into_iter().skip(1).collect::<Vec<_>>().join("\n"),
                         recovery_email: card.recovery_email.unwrap_or_default(),
@@ -480,7 +495,9 @@ impl LatticeVaultHost {
                     name: card.title,
                     website: card.url,
                     username: card.username,
-                    folder: card.folder_id,
+                    folder: card
+                        .folder_id
+                        .filter(|id| folders.iter().any(|folder| folder.id == *id)),
                     tags: card.tags.join(", "),
                     notes: card.notes.unwrap_or_default(),
                 },
@@ -512,7 +529,7 @@ impl LatticeVaultHost {
             records: snapshot
                 .entries
                 .iter()
-                .map(|entry| Self::record(state, entry, snapshot.revision))
+                .map(|entry| Self::record(state, &snapshot.folders, entry, snapshot.revision))
                 .collect::<Result<_, _>>()?,
         })
     }
@@ -521,21 +538,8 @@ impl LatticeVaultHost {
         card: LoginCard,
         fields: Fields<String>,
         replacing_urls: bool,
+        folder_listed: bool,
     ) -> Result<LoginInput, Failure> {
-        if card.editor_addresses.is_some()
-            || card.tags.iter().any(|tag| {
-                tag.contains([',', ';', '\n']) || tag.trim() != tag || tag.chars().count() > 100
-            })
-            || card.email.trim() != card.email
-            || card.recovery_email.as_ref().is_some_and(|s| s.trim() != s)
-            || card.recovery_phone.as_ref().is_some_and(|s| s.trim() != s)
-            || (card.recovery_not_applicable
-                && (card.recovery_email.is_some()
-                    || card.recovery_phone.is_some()
-                    || card.backup_code_count != 0))
-        {
-            return Err(Failure::Unsupported);
-        }
         let extra_urls: Vec<String> = card.urls.into_iter().skip(1).collect();
         if !replacing_urls
             && !extra_urls.is_empty()
@@ -553,7 +557,11 @@ impl LatticeVaultHost {
             username: fields.username,
             email: card.email,
             password: String::new(),
-            folder: String::new(),
+            folder: if fields.folder.is_none() && !folder_listed {
+                card.folder
+            } else {
+                String::new()
+            },
             folder_id: fields.folder,
             totp: None,
             backup_codes: Vec::new(),
@@ -600,16 +608,11 @@ impl LatticeVaultHost {
             let card = login_card_in_state(state, &id).map_err(|_| Failure::Conflict)?;
             saved_codes = card.backup_code_count;
             saved_fields = card.secret_fields.clone();
-            if card.folder_id.as_ref().is_some_and(|folder_id| {
-                !current
-                    .folders
-                    .iter()
-                    .any(|folder| folder.id == *folder_id && folder.name == card.folder)
-            }) || (card.folder_id.is_none() && !card.folder.is_empty())
-            {
-                return Err(Failure::Unsupported);
-            }
-            Self::login_input_from_card(card, draft.fields, options.is_some())?
+            let folder_listed = card
+                .folder_id
+                .as_ref()
+                .is_some_and(|id| current.folders.iter().any(|folder| folder.id == *id));
+            Self::login_input_from_card(card, draft.fields, options.is_some(), folder_listed)?
         } else {
             let tags = draft.fields.tags();
             LoginInput {
@@ -746,7 +749,7 @@ impl LatticeVaultHost {
                 "Each website address must use http or https." => Failure::InvalidSite,
                 sesame_app::release::PRESENCE_REQUIRED => Failure::Denied,
                 "Enter a valid http or https website address." => Failure::InvalidSite,
-                _ => Failure::Storage,
+                _ => crate::services::refused(error),
             })?;
         let entry = saved
             .snapshot
@@ -754,7 +757,12 @@ impl LatticeVaultHost {
             .iter()
             .find(|row| row.id == saved.id)
             .ok_or(Failure::Conflict)?;
-        Self::record(state, entry, saved.snapshot.revision)
+        Self::record(
+            state,
+            &saved.snapshot.folders,
+            entry,
+            saved.snapshot.revision,
+        )
     }
 }
 
@@ -1177,7 +1185,10 @@ impl RecordVault for LatticeVaultHost {
                 secret.push_str(&value);
                 Ok(secret)
             }
-            SecretField::Password | SecretField::CustomField(_) | SecretField::BackupCodes => {
+            SecretField::Password
+            | SecretField::CustomField(_)
+            | SecretField::Imported(_)
+            | SecretField::BackupCodes => {
                 self.core.accept_proof(proof)?;
                 if live() {
                     let entry = if kind == ReleaseKind::Copy {
@@ -1196,6 +1207,9 @@ impl RecordVault for LatticeVaultHost {
                         )
                     };
                     match field {
+                        SecretField::Imported(index) => {
+                            self.core.reveal_imported_field(id, index, entry)
+                        }
                         SecretField::CustomField(index)
                             if snapshot.items.iter().any(|entry| entry.id == id) =>
                         {

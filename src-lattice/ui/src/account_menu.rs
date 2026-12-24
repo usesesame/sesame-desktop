@@ -3,7 +3,7 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(super) struct AccountMenu {
     pub index: usize,
-    pub request: ContextRequest,
+    pub request: Option<ContextRequest>,
     pub folders: bool,
     pub serial: u64,
 }
@@ -11,6 +11,12 @@ pub(super) struct AccountMenu {
 #[derive(Clone, Copy, Debug)]
 pub enum Command {
     Open,
+    CopyUsername,
+    CopyPassword,
+    CopyEmail,
+    OpenSite,
+    Edit,
+    Delete,
     Favourite,
     Folders(bool),
     Move(Option<usize>),
@@ -32,6 +38,16 @@ impl Desktop {
         names
     }
 
+    pub(super) fn menu_applies(&self, menu: &AccountMenu) -> bool {
+        self.page == Some(Page::Vault)
+            && self.bulk.is_none()
+            && if menu.request.is_none() {
+                self.list.detail && self.list.selected == Some(menu.index)
+            } else {
+                self.shows_results() && self.result_position(menu.index).is_some()
+            }
+    }
+
     pub(super) fn account_actions(&self, m: AccountMenu) -> El<Msg> {
         let login = &self.logins[m.index];
         let title = vault_text(&login.title);
@@ -44,7 +60,12 @@ impl Desktop {
                 .attr("tabindex", "-1")
                 .on_click(command(action))
         };
-        let mut site = el("small").child(el("bdi").text(vault_text(&login.site)));
+        let is_login = login.kind == backend::RecordKind::Login;
+        let mut site = el("small").child(el("bdi").text(if is_login && !login.site.is_empty() {
+            vault_text(&login.site)
+        } else {
+            login.kind.label().into()
+        }));
         if let Some(name) = login.folder.as_ref().map(Destination::label) {
             site = site
                 .child(el("span").attr("aria-hidden", "true").text("·"))
@@ -56,7 +77,13 @@ impl Desktop {
             .class("entry-context-menu choice-menu")
             .attr("role", "menu")
             .attr("aria-label", &format!("Actions for {title}"))
-            .overlay(Anchor::Context(m.request), Msg::Dismiss)
+            .overlay(
+                match m.request {
+                    Some(request) => Anchor::Context(request),
+                    None => Anchor::Element(item_actions::MORE_ID.into()),
+                },
+                Msg::Dismiss,
+            )
             .on_key(move |e| match e.key {
                 Key::Escape | Key::Left if m.folders => Some(command(Command::Folders(false))),
                 Key::Escape => Some(Msg::Dismiss),
@@ -83,11 +110,62 @@ impl Desktop {
             } else {
                 "Add to favourites"
             };
+            let release = self.store.allows_secret_release();
+            let email = login.options.as_ref().is_some_and(|o| !o.email.is_empty());
+            let copy = |id: &str, label: &str, text: &str, action, available: bool| {
+                button(id, "menuitem", action)
+                    .attr("aria-label", label)
+                    .attr_if("disabled", "", !release || !available)
+                    .text(text)
+            };
             menu = menu
-                .child(
+                .children(m.request.is_some().then(|| {
                     button("account-open", "menuitem", Command::Open)
                         .child(icon("id-card", 17, 1.8))
-                        .child(el("span").text("Open details")),
+                        .child(el("span").text("Open details"))
+                }))
+                .children(is_login.then(|| {
+                    el("div")
+                        .class("context-copy")
+                        .attr("role", "group")
+                        .attr("aria-label", "Copy")
+                        .child(
+                            el("span")
+                                .attr("aria-hidden", "true")
+                                .child(icon("copy", 14, 1.8))
+                                .text("Copy"),
+                        )
+                        .child(copy(
+                            "account-copy-username",
+                            "Copy username",
+                            "Username",
+                            Command::CopyUsername,
+                            !login.username.is_empty(),
+                        ))
+                        .child(copy(
+                            "account-copy-password",
+                            "Copy password",
+                            "Password",
+                            Command::CopyPassword,
+                            login.has_password,
+                        ))
+                        .child(copy(
+                            "account-copy-email",
+                            "Copy email",
+                            "Email",
+                            Command::CopyEmail,
+                            email,
+                        ))
+                }))
+                .children((is_login && !login.site.is_empty()).then(|| {
+                    button("account-site", "menuitem", Command::OpenSite)
+                        .child(icon("external", 17, 1.8))
+                        .child(el("span").text("Open site"))
+                }))
+                .child(
+                    button("account-edit", "menuitem", Command::Edit)
+                        .child(icon("pencil", 17, 1.8))
+                        .child(el("span").text("Edit")),
                 )
                 .child(
                     button("account-star", "menuitemcheckbox", Command::Favourite)
@@ -164,6 +242,19 @@ impl Desktop {
                     .attr("aria-label", "Folders")
                     .children(choices),
             );
+        } else {
+            menu = menu
+                .child(
+                    el("div")
+                        .class("context-menu-separator")
+                        .attr("role", "separator"),
+                )
+                .child(
+                    button("account-delete", "menuitem", Command::Delete)
+                        .class("danger")
+                        .child(icon("trash", 17, 1.8))
+                        .child(el("span").text("Delete")),
+                );
         }
         menu
     }
@@ -187,6 +278,18 @@ impl Desktop {
                     "account-move"
                 });
             }
+            Command::CopyUsername if !menu.folders => {
+                self.copy_from_list(i, backend::SecretField::Username, cx);
+            }
+            Command::CopyPassword if !menu.folders => {
+                self.copy_from_list(i, backend::SecretField::Password, cx);
+            }
+            Command::CopyEmail if !menu.folders => {
+                self.item_action(ItemMsg::Copy(i, Plain::Email), cx);
+            }
+            Command::OpenSite if !menu.folders => self.item_action(ItemMsg::OpenSite(i), cx),
+            Command::Edit if !menu.folders => self.edit_item(i, cx),
+            Command::Delete if !menu.folders => self.item_action(ItemMsg::AskDelete(i), cx),
             Command::Open if !menu.folders => {
                 self.update(Msg::Select(i), cx);
                 cx.focus("back");

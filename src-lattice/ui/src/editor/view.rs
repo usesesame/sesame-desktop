@@ -6,7 +6,12 @@ impl Editor {
     }
 
     fn label(&self, id: &str, label: &str, field: El<Msg>) -> El<Msg> {
-        let error = self.error.filter(|e| e.0 == id);
+        let error = self.error.filter(|e| e.0 == id).map(|(_, message)| {
+            self.said
+                .as_deref()
+                .filter(|_| message == SAVE_FAILED.1)
+                .unwrap_or(message)
+        });
         el("label")
             .key(id)
             .attr("for", id)
@@ -28,7 +33,7 @@ impl Editor {
                     .attr_if("aria-describedby", "login-error", error.is_some())
                     .attr_if("disabled", "", self.pending.is_some()),
             )
-            .children(error.map(|(_, message)| {
+            .children(error.map(|message| {
                 el("span")
                     .class("login-error")
                     .id("login-error")

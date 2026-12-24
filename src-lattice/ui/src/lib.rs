@@ -25,6 +25,8 @@ mod details;
 pub mod editor;
 mod icons;
 mod input;
+mod item_actions;
+pub use item_actions::{ItemMsg, Plain, Shortcut};
 pub mod integrations;
 mod integrations_view;
 pub mod item_form;
@@ -111,6 +113,7 @@ pub enum Msg {
     TitleBar(TitleBarState),
     Window(WindowCommand),
     BeginEdit(Option<usize>),
+    NewLogin,
     Edit(u64, editor::Action),
     Finished(ReplyMessage),
     Reopen,
@@ -131,6 +134,7 @@ pub enum Msg {
     Grid(bool),
     Collection(Collection),
     KindFilter(Option<backend::RecordKind>),
+    Item(ItemMsg),
     Context(usize, ContextRequest),
     Account(u64, Command),
     ToggleMenu(VaultMenu),
@@ -185,6 +189,7 @@ pub struct Desktop {
     bulk: Option<Bulk>,
     shift_click: bool,
     account_menu: Option<AccountMenu>,
+    items: item_actions::ItemActions,
     menu_serial: u64,
     quick: Option<quick::PickerState>,
     quick_host: Option<std::sync::Weak<dyn approval::Bridge>>,
@@ -242,6 +247,7 @@ impl Desktop {
             bulk: None,
             shift_click: false,
             account_menu: None,
+            items: Default::default(),
             menu_serial: 0,
             quick: None,
             quick_host: None,

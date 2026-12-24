@@ -14,12 +14,24 @@ pub(super) fn vault_shortcut(key: &KeyEvent, page: Option<Page>) -> Option<Msg> 
     }
     let chord = key.modifiers.ctrl || key.modifiers.logo;
     match key.key {
-        Key::Char('n' | 'N') if chord && !key.modifiers.shift && page == Some(Page::Vault) => {
-            Some(Msg::BeginEdit(None))
+        Key::Char('n' | 'N') if chord && !key.modifiers.shift && page.is_some() => {
+            Some(Msg::NewLogin)
         }
         Key::Char('k' | 'K') if chord => Some(Msg::ShellQuickAccess),
         Key::Char('/') if plain(key) => Some(Msg::ShellQuickAccess),
         Key::Char('f' | 'F') if chord && page == Some(Page::Vault) => Some(Msg::FocusSearch),
+        Key::Char(letter) if chord && page == Some(Page::Vault) => {
+            let shift = key.modifiers.shift;
+            let shortcut = match letter.to_ascii_lowercase() {
+                'c' if shift => Shortcut::CopyUsername,
+                'c' => Shortcut::CopySecret,
+                't' if !shift => Shortcut::CopyCode,
+                'o' if !shift => Shortcut::OpenSite,
+                'e' if !shift => Shortcut::Edit,
+                _ => return None,
+            };
+            Some(Msg::Item(ItemMsg::Press(shortcut)))
+        }
         _ => None,
     }
 }
@@ -53,23 +65,17 @@ pub fn dispatch<M: TextMeasure>(rt: &mut Runtime<Desktop, M>, event: &Event) -> 
             .and_then(|n| rt.view().doc.element(n))
             .is_some_and(latticeui::field::is_text_field);
         let from_search = focused == Some(SEARCH_ID) && (key.modifiers.ctrl || key.modifiers.logo);
-        let chord = key.pressed
-            && !key.repeat
-            && !key.modifiers.alt
-            && !key.modifiers.shift
-            && (key.modifiers.ctrl || key.modifiers.logo);
-        if chord
-            && !typing
-            && rt.program.page == Some(Page::Vault)
-            && matches!(key.key, Key::Char('e' | 'E'))
-            && let Some(edit) = node(rt, "edit-login")
-        {
-            return rt.apply(vec![latticeui::view::Action::Click(edit)]);
-        }
+        let row = focused.and_then(|id| {
+            id.strip_prefix("account-")
+                .or_else(|| id.strip_prefix("check-"))?
+                .parse()
+                .ok()
+        });
         if let Some(action) = vault_shortcut(key, rt.program.page)
-            && (!typing || (from_search && !matches!(action, Msg::BeginEdit(_))))
+            && (!typing || (from_search && !matches!(action, Msg::NewLogin | Msg::Item(_))))
             && let Some(target) = node(rt, "nav-vault")
         {
+            rt.program.items.row = row;
             return rt.apply(vec![latticeui::view::Action::Key {
                 target: Some(target),
                 event: key.clone(),

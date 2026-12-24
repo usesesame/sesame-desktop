@@ -12,7 +12,7 @@ pub use extra::FieldEdit;
 impl Failure {
     fn message(&self) -> (&'static str, &'static str) {
         match self {
-            Self::Said(_) => ("login-title", "Sesame couldn't save this login. Try again."),
+            Self::Said(_) => SAVE_FAILED,
             Self::RefreshRequired => ("login-title", "Refresh your vault and try again."),
             Self::Cancelled => ("login-title", "Cancelled."),
             Self::InvalidFile => ("login-title", "Choose a different file."),
@@ -34,7 +34,7 @@ impl Failure {
                 "login-title",
                 "This login changed or was removed. Close the editor and reopen it.",
             ),
-            Self::Storage => ("login-title", "Sesame couldn't save this login. Try again."),
+            Self::Storage => SAVE_FAILED,
             Self::Unsupported => (
                 "login-title",
                 "Sesame can't edit this login without losing information.",
@@ -116,6 +116,7 @@ pub enum Action {
     Save,
 }
 
+const SAVE_FAILED: (&str, &str) = ("login-title", "Sesame couldn't save this login. Try again.");
 const MISSING_FOLDER: (&str, &str) = (
     "login-folder",
     "The folder was removed. Choose another or select \"Unfiled\".",
@@ -172,6 +173,7 @@ struct Editor {
     step: Step,
     folders: Picker<Option<Destination>>,
     error: Option<(&'static str, &'static str)>,
+    said: Option<std::sync::Arc<str>>,
     pending: Option<u64>,
     creating_alias: bool,
 }
@@ -184,6 +186,13 @@ pub(super) struct Session {
 impl Session {
     pub fn active(&self) -> bool {
         self.form.is_some()
+    }
+    pub(super) fn item_moved(&mut self, key: usize, from: u64, to: u64) {
+        if let Some(target) = self.form.as_mut().and_then(|form| form.target.as_mut())
+            && *target == (key, from)
+        {
+            target.1 = to;
+        }
     }
     pub fn retire(&mut self) {
         self.form = None;
@@ -316,7 +325,12 @@ impl Desktop {
         };
         let mut fields = fields;
         if self.store.allows_login_options() {
-            fields.options.get_or_insert_default();
+            let options = fields.options.get_or_insert_default();
+            let mut addresses = std::mem::take(&mut options.typed_addresses).into_iter();
+            if let Some(first) = addresses.next() {
+                fields.website = first;
+                options.websites = addresses.collect::<Vec<_>>().join("\n");
+            }
         }
         self.store.notice = None;
         self.editor.form = Some(Editor {
@@ -350,6 +364,7 @@ impl Desktop {
             can_delete: target.is_some() && self.store.allows_bulk_and_favourite(),
             missing_folder: false,
             error: None,
+            said: None,
             pending: None,
             creating_alias: false,
         });
@@ -1043,6 +1058,10 @@ impl Editor {
         } else {
             self.step = Step::Edit;
             failure.message()
+        };
+        self.said = match failure {
+            Failure::Said(message) => Some(message),
+            _ => None,
         };
         self.error = Some(error);
         cx.focus(error.0);

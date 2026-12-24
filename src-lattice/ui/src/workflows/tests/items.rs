@@ -1,0 +1,123 @@
+use super::*;
+
+fn vault(presence: bool) -> (TestRt, Arc<Mutex<CapableVaultState>>) {
+    let (vault, snap, state) = CapableVault::new();
+    state.lock().unwrap().require_presence = presence;
+    let model = Desktop::with_records(false, snap, vault).unwrap();
+    (make_runtime(model), state)
+}
+
+fn shifted(rt: &mut TestRt, key: char) {
+    crate::dispatch(
+        rt,
+        &Event::Key(KeyEvent {
+            key: Key::Char(key),
+            pressed: true,
+            repeat: false,
+            text: None,
+            modifiers: Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Default::default()
+            },
+        }),
+    );
+    rt.view_mut().update().unwrap();
+}
+
+fn copied(rt: &mut TestRt) -> Option<String> {
+    pump_worker(rt);
+    let requests = rt.clipboard();
+    let [ClipboardRequest::Copy { text, .. }] = requests.as_slice() else {
+        return None;
+    };
+    Some(text.expose().to_owned())
+}
+
+#[test]
+fn copy_shortcuts_use_the_open_item_and_leave_text_fields_alone() {
+    let (mut rt, _) = vault(false);
+    click(&mut rt, "account-0");
+    vault_chord(&mut rt, 'c');
+    assert_eq!(
+        copied(&mut rt).as_deref(),
+        Some("fictional-harbor-secret-99")
+    );
+    shifted(&mut rt, 'c');
+    assert_eq!(copied(&mut rt).as_deref(), Some("alex@harbor.test"));
+    vault_chord(&mut rt, 'e');
+    assert!(rt.program.editing());
+    let title = input::node(&rt, "login-title").unwrap();
+    rt.view_mut().focus(Some(title), true);
+    vault_chord(&mut rt, 'c');
+    assert_ne!(
+        copied(&mut rt).as_deref(),
+        Some("fictional-harbor-secret-99")
+    );
+}
+
+#[test]
+fn a_list_copy_stays_in_the_list_until_the_password_is_needed() {
+    for presence in [false, true] {
+        let (mut rt, _) = vault(presence);
+        assert!(!rt.program.list.detail);
+        let row = input::node(&rt, "account-1").unwrap();
+        rt.view_mut().focus(Some(row), true);
+        vault_chord(&mut rt, 'c');
+        let copy = copied(&mut rt);
+        assert_eq!(rt.program.list.detail, presence);
+        if presence {
+            assert!(copy.is_none());
+            assert_eq!(rt.program.list.selected, Some(1));
+            assert!(input::node(&rt, "presence-proof").is_some());
+        } else {
+            assert_eq!(copy.as_deref(), Some("fictional-studio-secret-88"));
+        }
+    }
+}
+
+#[test]
+fn the_delete_question_blocks_other_actions_and_goes_away_on_lock() {
+    let (mut rt, state) = vault(false);
+    click(&mut rt, "account-0");
+    click(&mut rt, "item-more");
+    click(&mut rt, "account-delete");
+    assert!(input::node(&rt, "delete-confirm").is_some());
+    vault_chord(&mut rt, 'c');
+    assert!(copied(&mut rt).is_none());
+    rt.sender().send(Msg::BeginEdit(Some(0))).unwrap();
+    rt.advance(Duration::ZERO);
+    assert!(!rt.program.editing());
+    rt.sender().send(Msg::Lock).unwrap();
+    rt.advance(Duration::ZERO);
+    rt.view_mut().update().unwrap();
+    assert!(rt.program.items.deleting.is_none());
+    assert_eq!(state.lock().unwrap().records.len(), 2);
+}
+
+#[test]
+fn an_expired_undo_only_clears_its_own_offer() {
+    let (mut rt, _) = vault(false);
+    click(&mut rt, "account-0");
+    click(&mut rt, "item-more");
+    click(&mut rt, "account-delete");
+    click(&mut rt, "delete-confirm");
+    pump_worker(&mut rt);
+    assert_eq!(rt.program.shown_count(), 1);
+    rt.sender()
+        .send(Msg::Item(ItemMsg::DropUndo(u64::MAX)))
+        .unwrap();
+    rt.advance(Duration::from_secs(13));
+    rt.view_mut().update().unwrap();
+    assert!(input::node(&rt, "undo-delete").is_none());
+}
+
+#[test]
+fn choosing_a_tag_narrows_the_list() {
+    let (mut rt, _) = vault(false);
+    assert_eq!(rt.program.shown_count(), 2);
+    click(&mut rt, "account-0");
+    click(&mut rt, "tag-0");
+    assert_eq!(rt.program.shown_count(), 1);
+    assert_eq!(rt.program.entry_title(0), Some("Harbor"));
+}

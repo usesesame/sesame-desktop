@@ -4322,14 +4322,16 @@ fn screens_system_theme_preserves_only_an_authorized_pending_copy() {
 }
 
 #[test]
-fn screens_user_theme_shortcut_still_cancels_pending_copy() {
+fn screens_user_theme_choice_still_cancels_pending_copy() {
     let (mut rt, _host) = pending_password_copy();
-    vault_chord(&mut rt, 't');
+    click(&mut rt, "nav-settings");
+    click(&mut rt, "theme-dark");
     assert!(rt.program.dark);
     assert!(rt.clipboard().is_empty());
     assert!(rt.program.copy.result(true).is_none());
 }
 mod connected;
+mod items;
 mod sync;
 mod vault_key;
 

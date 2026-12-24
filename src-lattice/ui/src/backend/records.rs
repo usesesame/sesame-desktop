@@ -978,10 +978,14 @@ impl<V: RecordVault> Source for Indexed<V> {
         let secret = if let Some((_, ItemPayload::Stored { fields, .. })) =
             self.index.notes.get(&key)
         {
-            let SecretField::CustomField(index) = field else {
-                return Err(Failure::Denied);
+            let hidden = match field {
+                SecretField::CustomField(index) => {
+                    fields.get(index).is_some_and(|f| f.slot.is_some())
+                }
+                SecretField::Imported(_) => true,
+                _ => false,
             };
-            if kind == ReleaseKind::AutoType || fields.get(index).is_none_or(|f| f.slot.is_none()) {
+            if kind == ReleaseKind::AutoType || !hidden {
                 return Err(Failure::Denied);
             }
             self.vault.release_secret(
@@ -992,7 +996,8 @@ impl<V: RecordVault> Source for Indexed<V> {
                 proof,
                 live,
             )?
-        } else if self.index.notes.contains_key(&key) {
+        } else if self.index.notes.contains_key(&key) && !matches!(field, SecretField::Imported(_))
+        {
             if field != SecretField::SecureNoteBody || kind != ReleaseKind::Reveal {
                 return Err(Failure::Denied);
             }

@@ -240,6 +240,7 @@ impl HostCore {
             .chain(snapshot.items.iter().map(|item| (&item.id, &item.title)))
             .collect();
         let mut desktop = self.desktop_services(stamp);
+        desktop.extras = self.item_extras(&snapshot)?;
         desktop.backup_health = sesame_app::application::DesktopEffects::recovery_health(
             self,
             snapshot.vault_id.as_deref(),
@@ -390,6 +391,15 @@ impl HostCore {
             return Err(Failure::Conflict);
         }
         match change {
+            Change::RecordUse(id, kind) => self.record_use(&id, kind)?,
+            Change::RestoreItems(ids) => {
+                for id in &ids {
+                    if !live() {
+                        return Err(Failure::Conflict);
+                    }
+                    history::restore_trashed_item_in_state(&self.state, id).map_err(refused)?;
+                }
+            }
             Change::KeepOlderVault => {
                 sesame_app::application::unlock::accept_rollback_in_state(&self.state, self)
                     .map_err(told)?

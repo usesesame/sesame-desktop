@@ -18,6 +18,8 @@ pub(super) enum MutationKind {
     Pin,
     RenameNote,
     SaveItem,
+    Used,
+    Undo,
     NoteText(u64),
     DeleteVault,
 }
@@ -134,6 +136,11 @@ impl Store {
             .data
             .as_ref()
             .is_none_or(|data| data.desktop.asks_password)
+    }
+
+    pub(super) fn answers_in_background(&self, ticket: u64) -> bool {
+        self.connected.reading == Some(ticket)
+            || matches!(self.mutating, Some((current, MutationKind::Used)) if current == ticket)
     }
 
     pub(super) fn mutation_blocked(&self) -> bool {
@@ -463,6 +470,7 @@ impl Desktop {
         p.store.worker = Some(worker);
         p.store.connected.reset(loaded.services);
         p.apply_icons();
+        p.install_extras();
         p.store.folders = loaded.folders;
         p
     }
@@ -471,7 +479,7 @@ impl Desktop {
         let Some(stamp) = self.store.connected.data.as_ref().map(|data| data.stamp) else {
             return;
         };
-        if self.page != Some(Page::Authenticator)
+        if !self.wants_codes()
             || self.store.connected.reading.is_some()
             || !self.store.allows_secret_release()
         {
@@ -635,6 +643,7 @@ impl Desktop {
                 .collect(),
         );
         self.apply_icons();
+        self.install_extras();
         self.recompute_findings();
         self.load_activity(cx);
         if self
@@ -823,9 +832,10 @@ impl Desktop {
         cx: &mut Context<Msg>,
     ) {
         if self.store.connected.reading == Some(ticket) {
+            let wanted = self.wants_codes();
             let state = &mut self.store.connected;
             state.reading = None;
-            if self.page == Some(Page::Authenticator) {
+            if wanted {
                 let now = workflows::current_unix_secs();
                 if let Ok(ResultData::Codes(codes)) = result {
                     if codes
@@ -970,11 +980,15 @@ impl Desktop {
                 self.workflows.presence.clear();
             }
             self.store.releasing = None;
+            let from_list = self.items.from_list.take() == Some(key);
             if self.page != Some(Page::Vault)
-                || !self.list.detail
-                || self.list.selected != Some(key)
+                || !from_list && (!self.list.detail || self.list.selected != Some(key))
             {
                 return;
+            }
+            if from_list && matches!(result, Err(Failure::Denied)) {
+                self.list.open(key);
+                self.markers_dirty = true;
             }
             match result {
                 Ok(ResultData::Released(reply))
@@ -1030,6 +1044,35 @@ impl Desktop {
             if let MutationKind::Service(serial, message) = kind {
                 self.finish_service(serial, message, result, cx);
                 return;
+            }
+            if kind == MutationKind::Used {
+                match result {
+                    Ok(ResultData::Changed(Ok(rows))) => {
+                        self.apply_use(Arc::unwrap_or_clone(rows), cx)
+                    }
+                    Ok(ResultData::Changed(Err(_))) => self.refresh_failed(cx),
+                    _ => self.refresh_vault(cx),
+                }
+                return;
+            }
+            if kind == MutationKind::Undo {
+                if let Ok(ResultData::Changed(rows)) = result {
+                    match rows {
+                        Ok(rows) => {
+                            self.apply_snapshot(Arc::unwrap_or_clone(rows), cx);
+                            self.store.notice = Some("Restored from Trash.");
+                        }
+                        Err(_) => self.refresh_failed(cx),
+                    }
+                } else {
+                    self.refresh_vault(cx);
+                    self.store.notice = Some("Sesame couldn't restore everything. Check Trash.");
+                }
+                return;
+            }
+            if kind == MutationKind::Bulk {
+                let done = matches!(result, Ok(ResultData::Refreshed(_)));
+                self.items.trashed(done, cx);
             }
             if kind == MutationKind::Key {
                 self.finish_key_change(result, cx);
@@ -1179,6 +1222,8 @@ impl Desktop {
                     | MutationKind::NoteText(_)
                     | MutationKind::RenameNote
                     | MutationKind::SaveItem
+                    | MutationKind::Used
+                    | MutationKind::Undo
                     | MutationKind::Folder
                     | MutationKind::Favourite
                     | MutationKind::Bulk => {

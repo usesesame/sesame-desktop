@@ -54,6 +54,7 @@ impl Desktop {
             )
             .child(el("div").class("chrome-drag-space"))
             .children(self.kit_request_alert())
+            .children(self.undo_notice())
             .children(self.idle_alert());
         if cfg!(target_os = "macos") {
             return header;

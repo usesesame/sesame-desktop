@@ -249,4 +249,5 @@ fn unavailable_device_history_cannot_report_successful_pin_setup() {
     reopened.lock();
 }
 
+mod item_actions;
 mod mixed_records;

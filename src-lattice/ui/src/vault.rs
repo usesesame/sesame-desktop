@@ -644,11 +644,27 @@ impl Desktop {
                         .children(self.login_card()),
                 );
         }
-        workspace.child(header).children(notice).child(layout)
+        let copied = self.copy.status().filter(|_| !self.list.detail);
+        workspace
+            .child(header)
+            .children(notice)
+            .children(copied)
+            .child(layout)
     }
 
     pub(super) fn collections(&self) -> Vec<Collection> {
         let mut options = vec![Collection::All, Collection::Favourites];
+        if self.list.collection == Collection::Recent
+            || self
+                .logins
+                .iter()
+                .any(|login| !login.deleted && login.used > 0)
+        {
+            options.push(Collection::Recent);
+        }
+        if matches!(self.list.collection, Collection::Tag(_)) {
+            options.push(self.list.collection.clone());
+        }
         if let Some(folders) = &self.store.folders {
             options.extend(folders.iter().cloned().map(Collection::Stored));
         } else {

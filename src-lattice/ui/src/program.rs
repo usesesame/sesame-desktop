@@ -65,7 +65,6 @@ impl Program for Desktop {
         let menu = self.list.menu.is_some();
         let selecting = self.bulk.is_some();
         let detail = self.list.detail;
-        let dark = self.dark;
         let can_lock = self.can_lock();
         let typing = self.store.typing.is_some();
         let vault = self.page == Some(Page::Vault)
@@ -75,9 +74,6 @@ impl Program for Desktop {
             && !self.integrations.has_active_approval();
         let root = el("body")
             .on_key(move |e| match e.key {
-                Key::Char('t' | 'T') if e.modifiers.ctrl && !e.modifiers.alt && !e.repeat => {
-                    Some(Msg::Theme(!dark))
-                }
                 Key::Char('l' | 'L')
                     if can_lock && !e.modifiers.alt && (e.modifiers.ctrl || e.modifiers.logo) =>
                 {
@@ -109,6 +105,9 @@ impl Program for Desktop {
         if let Some(dialog) = self.key_dialog() {
             return root.child(dialog);
         }
+        if let Some(dialog) = self.delete_dialog() {
+            return root.child(dialog);
+        }
         if let Some(dialog) = self.quick_view() {
             return root.child(dialog);
         }
@@ -121,7 +120,7 @@ impl Program for Desktop {
         if let Some(dialog) = self.approval_dialog() {
             return root.child(dialog);
         }
-        if let Some(menu) = self.account_menu.filter(|_| self.shows_results()) {
+        if let Some(menu) = self.account_menu.filter(|menu| self.menu_applies(menu)) {
             root.child(self.account_actions(menu))
         } else {
             root
@@ -180,6 +179,7 @@ impl Program for Desktop {
         self.bulk = None;
         self.shift_click = false;
         self.account_menu = None;
+        self.items = Default::default();
         self.clear_open = false;
         self.list.recent.clear();
         self.list.query.clear();
@@ -229,7 +229,15 @@ impl Program for Desktop {
             }
             Msg::CopyResult(id, success) => {
                 self.workflows.release_armed = false;
-                self.copy.finish(id, success, cx, &mut self.workflows);
+                if let Some((key, kind)) = self.copy.finish(id, success, cx, &mut self.workflows) {
+                    self.record_use(key, kind, cx);
+                }
+                return;
+            }
+            Msg::Item(timer @ (ItemMsg::Used(..) | ItemMsg::DropUndo(_))) => {
+                if !cx.from_input() {
+                    self.item_action(timer, cx);
+                }
                 return;
             }
             Msg::Edit(serial, action @ editor::Action::Conceal(_)) => {
@@ -274,7 +282,12 @@ impl Program for Desktop {
             }
             _ => {}
         }
-        if !matches!(msg, Msg::Workflow(WorkflowMsg::TickTotp(_))) {
+        let background = match &msg {
+            Msg::Workflow(WorkflowMsg::TickTotp(_)) => true,
+            Msg::Finished(reply) => self.store.answers_in_background(reply.0),
+            _ => false,
+        };
+        if !background {
             self.copy.clear(cx);
         }
         self.workflows.release_armed = false;
@@ -473,9 +486,16 @@ impl Program for Desktop {
                     | workflows::WorkflowMsg::TickTotp(_)
             )
         );
+        if self.items.deleting.is_some()
+            && !matches!(msg, Msg::Lock | Msg::Theme(_) | Msg::Item(_))
+            && !is_timer_workflow
+        {
+            return;
+        }
         if (matches!(
             msg,
             Msg::BeginEdit(_)
+                | Msg::NewLogin
                 | Msg::Service(..)
                 | Msg::Edit(..)
                 | Msg::Bulk(_)
@@ -489,6 +509,7 @@ impl Program for Desktop {
                 | Msg::CopyPassword(_)
                 | Msg::CopyUsername(_)
                 | Msg::OpenLogin(_)
+                | Msg::Item(_)
         ) || (matches!(msg, Msg::Workflow(_)) && !is_timer_workflow))
             && !cx.from_input()
         {
@@ -499,6 +520,7 @@ impl Program for Desktop {
             msg,
             Msg::Account(..)
                 | Msg::Context(..)
+                | Msg::NewLogin
                 | Msg::BeginEdit(_)
                 | Msg::Bulk(_)
                 | Msg::FocusSearch
@@ -516,11 +538,7 @@ impl Program for Desktop {
         }
         let previous = self.account_menu.take();
         if let Msg::Account(serial, command) = msg {
-            if let Some(menu) = previous.filter(|m| {
-                m.serial == serial
-                    && self.shows_results()
-                    && self.result_position(m.index).is_some()
-            }) {
+            if let Some(menu) = previous.filter(|m| m.serial == serial && self.menu_applies(m)) {
                 self.run_command(menu, command, cx);
             } else {
                 self.account_menu = previous;
@@ -555,7 +573,14 @@ impl Program for Desktop {
                 unreachable!()
             }
             Msg::BeginEdit(key) => self.begin_edit(key),
+            Msg::NewLogin => {
+                if self.page != Some(Page::Vault) {
+                    self.update(Msg::Navigate(Page::Vault), cx);
+                }
+                self.begin_edit(None);
+            }
             Msg::Bulk(action) => self.bulk_action(action, cx),
+            Msg::Item(message) => self.item_action(message, cx),
             Msg::Context(index, request) => {
                 if self.bulk.is_none()
                     && self.shows_results()
@@ -564,7 +589,7 @@ impl Program for Desktop {
                     self.menu_serial += 1;
                     self.account_menu = Some(AccountMenu {
                         index,
-                        request,
+                        request: Some(request),
                         folders: false,
                         serial: self.menu_serial,
                     });
@@ -620,7 +645,10 @@ impl Program for Desktop {
                     Msg::Search(query) => self.list.query = query,
                     Msg::ClearSearch => self.list.query.clear(),
                     Msg::Collection(c) => {
-                        if self.store.folders.is_some() && !self.collections().contains(&c) {
+                        if self.store.folders.is_some()
+                            && !matches!(c, Collection::Tag(_))
+                            && !self.collections().contains(&c)
+                        {
                             return;
                         }
                         self.list.flagged = false;
@@ -928,6 +956,12 @@ impl Program for Desktop {
             }
         }
         self.markers_dirty |= was_detail != self.list.detail;
+        if self.page == Some(Page::Vault)
+            && self.workflows.auth.totp_timer.is_none()
+            && self.wants_codes()
+        {
+            self.sync_totp_timer(cx);
+        }
         self.tell_editing();
     }
 }

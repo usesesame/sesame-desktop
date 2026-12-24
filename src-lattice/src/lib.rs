@@ -26,6 +26,7 @@ pub fn protect_helper() -> std::io::Result<()> {
 }
 pub mod host;
 mod imports;
+mod item_use;
 pub mod items;
 mod live;
 pub mod paths;

@@ -268,9 +268,15 @@ button.no-totp, .credential-button, .more-button {
 .chrome-drag-space { height: 100%; flex: 1; }
 /* A flex item between the two drag spaces, so it centres itself and stays out
    of the drag region rather than nested inside one. */
-.idle-warning { display: flex; flex: none; align-items: center; gap: var(--space-2); border-radius: var(--radius-pill); padding: 3px 3px 3px var(--space-3); color: var(--gold-text); background: var(--gold-soft-bg); font-size: var(--type-1); font-weight: var(--weight-medium); }
-.idle-warning button { border: 0; border-radius: var(--radius-pill); padding: 3px 10px; color: var(--chrome-text); background: var(--chrome-bg); font: inherit; cursor: pointer; }
+.idle-warning, .undo-notice { display: flex; flex: none; align-items: center; gap: var(--space-2); border-radius: var(--radius-pill); padding: 3px 3px 3px var(--space-3); color: var(--gold-text); background: var(--gold-soft-bg); font-size: var(--type-1); font-weight: var(--weight-medium); }
+.idle-warning button, .undo-notice button { border: 0; border-radius: var(--radius-pill); padding: 3px 10px; color: var(--chrome-text); background: var(--chrome-bg); font: inherit; cursor: pointer; }
 .idle-warning button:hover { color: var(--gold-text); }
+.undo-notice { color: var(--chrome-text); background: var(--chrome-hover); }
+.login-code { font-variant-numeric: tabular-nums; letter-spacing: .08em; }
+.login-code.expiring { color: var(--warn-text); }
+.login-code-left { min-width: 2.2em; color: var(--text-muted); text-align: right; font-variant-numeric: tabular-nums; }
+.login-meta .text-button { padding: 0; }
+.modal h2 bdi { overflow-wrap: anywhere; }
 .chrome-mark { display: block; width: 17px; height: 17px; flex: none; }
 .chrome-separator { color: var(--chrome-separator); font-weight: var(--weight-regular); }
 .chrome-context { color: var(--chrome-sub); font-weight: var(--weight-regular); }

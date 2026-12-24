@@ -995,6 +995,7 @@ impl Workflows {
             SecretField::SecureNoteBody => 10,
             SecretField::BackupCodes => 11,
             SecretField::CustomField(idx) => 100u8.saturating_add((idx.min(100)) as u8),
+            SecretField::Imported(_) => 12,
         }
     }
 }
@@ -2092,7 +2093,7 @@ impl Desktop {
             WorkflowMsg::TickTotp(unix_secs) => {
                 self.workflows.auth.totp_timer = None;
                 self.workflows.auth.now_secs = unix_secs;
-                if self.page == Some(Page::Authenticator) {
+                if self.wants_codes() {
                     self.sync_totp_timer(cx);
                 }
             }
@@ -3299,6 +3300,7 @@ impl Desktop {
             SecretField::Password => "Password copied",
             _ => "Field copied",
         });
+        self.copy.used = Some((key, backend::UseKind::Field));
         if let Some(login) = self.logins.get(key) {
             let title = login.title.clone();
             let kind = if field == SecretField::Password {
@@ -3329,7 +3331,7 @@ impl Desktop {
         if let Some(timer) = self.workflows.auth.totp_timer.take() {
             cx.cancel(timer);
         }
-        if self.page == Some(Page::Authenticator) && self.store.connected.data.is_some() {
+        if self.wants_codes() && self.store.connected.data.is_some() {
             let now = current_unix_secs();
             self.workflows.auth.now_secs = now;
             self.load_codes(now, cx);
