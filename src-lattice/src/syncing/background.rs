@@ -341,6 +341,9 @@ impl HostCore {
 }
 
 #[cfg(test)]
+mod transfers;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use sesame_app::sync::coordinator::Halt;
