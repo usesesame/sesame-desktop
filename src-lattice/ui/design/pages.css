@@ -185,3 +185,22 @@
 
 .stored-versions.history-list { margin-top: var(--space-4); padding: 0; }
 .stored-versions.history-list .history-row { padding-inline: var(--space-4); }
+.settings-view article.data-row > :is(button, .workflow-actions) { flex: none; }
+.settings-view article.count-row { justify-content: space-between; padding: var(--space-2) 0; font-size: var(--type-2); }
+.settings-view article.import-reason { padding-left: var(--space-5); }
+.settings-view .settings-list + .settings-list { margin-top: var(--space-3); }
+.settings-view article .workflow-notice { max-width: none; }
+.settings-view .picker-placeholder { flex: 1; text-align: left; }
+.settings-view .import-choice { display: flex; flex: none; align-items: center; gap: var(--space-2); }
+.settings-view .import-choice .sort-control { width: 12.5rem; }
+.settings-view .import-choice .sort-select-trigger { height: var(--control-h-md); }
+.settings-view .import-choice .sort-select-trigger > span:empty { display: none; }
+.settings-view .form-end { justify-content: flex-end; }
+@media (min-width: 701px) {
+  .settings-view article.data-row > button { min-width: 7.5rem; }
+}
+@media (max-width: 700px) {
+  .settings-view article.import-row { flex-direction: column; align-items: stretch; }
+  .settings-view .import-row .setting-copy { flex: none; }
+  .settings-view .import-choice .sort-control { flex: 1; width: auto; }
+}

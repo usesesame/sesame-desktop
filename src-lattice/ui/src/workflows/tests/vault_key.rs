@@ -19,6 +19,27 @@ fn stamp(revision: u64) -> Stamp {
 }
 
 impl RecordVault for KeyVault {
+    fn import_file(
+        &mut self,
+        _: Stamp,
+        source: usize,
+        _: &dyn Fn() -> bool,
+    ) -> Result<Arc<ImportPlan>, Failure> {
+        self.0.lock().unwrap().sent.push(IMPORT_SOURCES[source].0);
+        Ok(Arc::new(ImportPlan {
+            source: IMPORT_SOURCES[source].1,
+            file: "fictional.csv".into(),
+            codes: false,
+            supplied: 3,
+            groups: vec![],
+            left_out: 0,
+            notes: vec![],
+            counts: vec![("Logins", 3)],
+            duplicates: 1,
+            total: 3,
+            cancel: Box::new(|| {}),
+        }))
+    }
     fn capabilities(&self) -> VaultCapabilities {
         VaultCapabilities {
             secret_release: true,

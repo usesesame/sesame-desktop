@@ -172,6 +172,7 @@ pub enum WorkflowMsg {
 
     SelectSettingsTab(SettingsTab),
     PickSettings(PickerEvent),
+    PickImport(PickerEvent),
     SetAutoLockMinutes(u32),
     SetClipboardSeconds(u32),
     ToggleWebsiteIcons,
@@ -766,6 +767,8 @@ pub(super) struct Workflows {
     pub(super) security_notice: Option<String>,
     pub(super) settings_tab: SettingsTab,
     pub(super) settings_picker: Picker<SettingsTab>,
+    pub(super) import_picker: Picker<usize>,
+    pub(super) import_source: Option<usize>,
     pub(super) security_prefs: SecurityPrefs,
     pub(super) vault_key: vault_key::VaultKey,
     pub(super) data: DataState,
@@ -839,6 +842,15 @@ impl Default for Workflows {
                 "Settings section",
                 SettingsTab::ALL.map(|tab| Choice::new(tab, tab.label())),
             ),
+            import_picker: Picker::new(
+                "import-source",
+                "Import format",
+                backend::IMPORT_SOURCES
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (_, label))| Choice::new(index, *label)),
+            ),
+            import_source: None,
             security_prefs: SecurityPrefs::default(),
             vault_key: Default::default(),
             data: DataState {
@@ -885,6 +897,8 @@ impl Workflows {
     }
 
     pub(super) fn clear_settings_inputs(&mut self) {
+        self.import_picker.dismiss();
+        self.import_source = None;
         self.security_prefs.change_current.wipe();
         self.security_prefs.change_next.wipe();
         self.security_prefs.change_confirm.wipe();
@@ -2611,6 +2625,11 @@ impl Desktop {
                     self.handle_workflow(WorkflowMsg::SelectSettingsTab(tab), cx);
                 }
             }
+            WorkflowMsg::PickImport(event) => {
+                if let Some(index) = self.workflows.import_picker.update(event, cx) {
+                    self.workflows.import_source = Some(index);
+                }
+            }
             WorkflowMsg::SelectSettingsTab(tab) => {
                 if tab != self.workflows.settings_tab {
                     self.workflows.clear_settings_inputs();
@@ -2835,6 +2854,7 @@ impl Desktop {
             WorkflowMsg::RequestDeleteVault => {
                 self.workflows.data.delete_confirm = true;
                 self.workflows.data.delete_error = None;
+                cx.focus("delete-vault-proof");
             }
             WorkflowMsg::DeleteVaultProof(v) => {
                 self.workflows.data.delete_proof = v;

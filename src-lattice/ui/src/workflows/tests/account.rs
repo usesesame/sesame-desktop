@@ -4,7 +4,7 @@ use super::*;
 use crate::approval::Event;
 use crate::backend::*;
 
-fn server() -> OwnServer {
+pub(super) fn server() -> OwnServer {
     OwnServer {
         address: "https://sync.example.test".into(),
         name: "Harbor server".into(),
@@ -12,14 +12,14 @@ fn server() -> OwnServer {
     }
 }
 
-fn unlinked() -> DesktopServices {
+pub(super) fn unlinked() -> DesktopServices {
     DesktopServices {
         sync: Some(SyncDetails::default()),
         ..Default::default()
     }
 }
 
-fn linked(server: Option<OwnServer>) -> DesktopServices {
+pub(super) fn linked(server: Option<OwnServer>) -> DesktopServices {
     DesktopServices {
         sync: Some(SyncDetails {
             linked: Some("Desk".into()),
@@ -38,7 +38,7 @@ fn answer(rt: &mut TestRt, epoch: u64, view: AccountView) {
     rt.view_mut().update().unwrap();
 }
 
-fn refresh(rt: &mut TestRt) {
+pub(super) fn refresh(rt: &mut TestRt) {
     rt.sender()
         .send(Msg::Service(
             u64::MAX,
@@ -49,7 +49,7 @@ fn refresh(rt: &mut TestRt) {
     rt.view_mut().update().unwrap();
 }
 
-fn page(rt: &TestRt) -> String {
+pub(super) fn page(rt: &TestRt) -> String {
     let doc = &rt.view().doc;
     doc.descendants(doc.root())
         .into_iter()
@@ -58,7 +58,7 @@ fn page(rt: &TestRt) -> String {
         .join(" ")
 }
 
-fn open(rt: &mut TestRt, tab: &str) {
+pub(super) fn open(rt: &mut TestRt, tab: &str) {
     click(rt, "nav-settings");
     click(rt, tab);
     pump_worker(rt);

@@ -198,6 +198,10 @@ impl State {
             .on_secret_input(move |s| Msg::Service(serial, ServiceAction::Proof(s)))
     }
 
+    pub fn has_status(&self, blocked: bool) -> bool {
+        blocked || self.writing || self.success.is_some() || self.error.is_some()
+    }
+
     pub fn status(&self, blocked: bool) -> El<Msg> {
         let mut status = el("div").attr("role", "status");
         if self.writing {

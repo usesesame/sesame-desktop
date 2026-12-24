@@ -28,6 +28,14 @@ pub(super) fn switch(id: &str, title: &str, enabled: bool, message: Msg) -> El<M
         .child(el("span"))
 }
 
+fn exact_matches(count: usize) -> String {
+    if count == 1 {
+        "one exact match".into()
+    } else {
+        format!("{count} exact matches")
+    }
+}
+
 impl Desktop {
     fn diagnostics(&self) -> El<Msg> {
         if self.store.backed_by_vault() {
@@ -35,63 +43,68 @@ impl Desktop {
             let s = &self.store.connected;
             let section = el("section")
                 .class("settings-group")
-                .child(el("h3").text("Local diagnostics"));
+                .child(el("h3").text("Diagnostics"));
             let Some(data) = s.data.as_ref() else {
                 return section;
             };
             if let Some(report) = &s.report {
-                return section.child(self.report_panel(report));
+                return section.child(
+                    el("div")
+                        .class("settings-list")
+                        .child(self.report_panel(report)),
+                );
             }
             let count = data.desktop.diagnostics;
-            let mut row = el("article")
-                .class("workflow-form")
-                .child(el("p").text(match count {
-                    Some(1) => "One event is stored on this device.".to_owned(),
-                    Some(n) => format!("{n} events are stored on this device."),
-                    None => "Sesame couldn't read the local log.".to_owned(),
-                }));
-            if s.clearing_diagnostics {
-                row = row
-                    .child(el("strong").text("Clear the diagnostic log on this device?"))
-                    .child(el("p").text("Your vault activity stays in Activity."))
+            let row = if s.clearing_diagnostics {
+                el("article")
+                    .class("workflow-form")
+                    .child(crate::pages::setting(
+                        "Clear the log on this device?",
+                        "Your vault activity stays in Activity.",
+                    ))
                     .child(
                         el("div")
-                            .class("workflow-actions")
+                            .class("workflow-actions form-end")
+                            .child(s.button("cancel-diagnostics", "Cancel", "text-button", Cancel))
                             .child(s.button(
                                 "diagnostics-confirm",
                                 "Clear log",
                                 "secondary-button",
                                 ConfirmDiagnostics,
-                            ))
-                            .child(s.button("cancel-diagnostics", "Cancel", "text-button", Cancel)),
-                    );
-            } else {
-                row = row
-                    .child(el("p").text("You see the exact report before you save or send it."))
-                    .child(
-                        el("div")
-                            .class("workflow-actions")
-                            .child(
-                                s.button(
-                                    "diagnostics-export",
-                                    "View report",
-                                    "secondary-button",
-                                    OpenReport,
-                                )
-                                .attr_if(
-                                    "disabled",
-                                    "",
-                                    count.is_none_or(|n| n == 0),
-                                ),
-                            )
-                            .child(s.button(
-                                "diagnostics-clear",
-                                "Clear log",
-                                "text-button",
-                                ClearDiagnostics,
                             )),
-                    );
-            }
+                    )
+            } else {
+                let stored = match count {
+                    Some(0) => "No events stored.".to_owned(),
+                    Some(1) => "One event stored on this device.".to_owned(),
+                    Some(n) => {
+                        format!("{n} events stored on this device.")
+                    }
+                    None => "Sesame couldn't read the log on this device.".to_owned(),
+                };
+                let mut actions = el("div").class("workflow-actions");
+                if count != Some(0) {
+                    actions = actions.child(s.button(
+                        "diagnostics-clear",
+                        "Clear log",
+                        "text-button",
+                        ClearDiagnostics,
+                    ));
+                }
+                if count.is_some_and(|n| n > 0) {
+                    actions = actions.child(s.button(
+                        "diagnostics-export",
+                        "View report",
+                        "secondary-button",
+                        OpenReport,
+                    ));
+                }
+                el("article")
+                    .class("data-row")
+                    .child(crate::pages::setting("Diagnostic log", &stored))
+                    .child(actions)
+            };
+            let row = el("div").class("settings-list").child(row);
             return section.child(row);
         }
 
@@ -745,47 +758,138 @@ impl Desktop {
         use ServiceAction::{BeginExport, Cancel, ConfirmExport};
         use backend::ExportFormat::*;
         let s = &self.store.connected;
-        let section = el("section")
-            .class("settings-group")
-            .child(el("h3").text("Export"));
-        if let Some(format) = s.export {
-            let warning = match format {
-                Backup => {
-                    "This encrypted backup needs your vault password or recovery kit to open."
-                }
-                Csv => {
-                    "Anyone with this file can read your passwords. It holds logins only, and identities go in a second file. Open it in a password manager, because a spreadsheet can run a saved value as a formula."
-                }
-                Json => {
-                    "Anyone with this file can read every item, including attachments and Trash. It leaves out previous versions."
-                }
+        let list = el("div").class("settings-list");
+        let list = if let Some(format) = s.export {
+            let (title, warning) = match format {
+                Backup => (
+                    "Save an encrypted backup",
+                    "You need your vault password or recovery kit to open it.",
+                ),
+                Csv => (
+                    "Export to CSV",
+                    "Anyone with this file can read your passwords. It holds logins only, and identities go in a second file. Open it in a password manager, because a spreadsheet can run a saved value as a formula.",
+                ),
+                Json => (
+                    "Export to JSON",
+                    "Anyone with this file can read every item, including attachments and Trash. It leaves out previous versions.",
+                ),
             };
-            section.child(
-                el("div")
+            list.child(
+                el("article")
                     .class("workflow-form")
-                    .child(s.status(self.store.refresh_required))
-                    .child(
-                        el("p")
-                            .class_if("workflow-notice danger", format != Backup)
-                            .text(warning),
-                    )
+                    .children(if format == Backup {
+                        vec![crate::pages::setting(title, warning)]
+                    } else {
+                        vec![
+                            el("strong").text(title),
+                            el("p").class("workflow-notice danger").text(warning),
+                        ]
+                    })
                     .child(s.proof_input("export-proof", "Master password"))
                     .child(
                         el("div")
-                            .class("workflow-actions")
+                            .class("workflow-actions form-end")
                             .child(s.button("export-cancel", "Cancel", "text-button", Cancel))
                             .child(s.button(
                                 "export-save",
-                                "Choose destination",
+                                "Choose where to save",
                                 "primary-button",
                                 ConfirmExport,
                             )),
                     ),
             )
         } else {
-            section.child(el("p").class("workflow-meta").text("Use an encrypted backup to keep a copy of your vault. CSV and JSON files are readable without a password."))
-                .child(el("div").class("workflow-actions").children([(Backup,"Encrypted backup"),(Csv,"Export CSV"),(Json,"Export JSON")].into_iter().enumerate().map(|(i,(format,label))|s.button(&format!("export-file-{i}"),label,"secondary-button",BeginExport(format)))))
-        }
+            list.children(
+                [
+                    (
+                        Backup,
+                        "Encrypted backup",
+                        "Your whole vault in one file that only you can open.",
+                        "Save backup",
+                    ),
+                    (
+                        Json,
+                        "JSON file",
+                        "Every item, readable by anyone who has the file.",
+                        "Export JSON",
+                    ),
+                    (
+                        Csv,
+                        "CSV file",
+                        "Logins and identities, readable by anyone who has the file.",
+                        "Export CSV",
+                    ),
+                ]
+                .map(|(format, title, detail, action)| {
+                    el("article")
+                        .key(title)
+                        .class("data-row")
+                        .child(crate::pages::setting(title, detail))
+                        .child(s.button(
+                            &format!("export-file-{}", format as usize),
+                            action,
+                            "secondary-button",
+                            BeginExport(format),
+                        ))
+                }),
+            )
+        };
+        el("section")
+            .class("settings-group")
+            .child(el("h3").text("Backup and export"))
+            .child(list)
+    }
+
+    fn import_picker(&self) -> El<Msg> {
+        let s = &self.store.connected;
+        let chosen = self.workflows.import_source;
+        let picker = self.workflows.import_picker.view_with(
+            chosen.as_ref(),
+            |e| Msg::Workflow(WorkflowMsg::PickImport(e)),
+            |option, _| option.child(el("span").class("menu-check").child(icon("check", 16, 1.8))),
+        );
+        let logins_only = chosen
+            .and_then(|i| backend::IMPORT_SOURCES.get(i))
+            .is_some_and(|(id, _)| *id == "bitwarden-csv");
+        let detail = if logins_only {
+            "Bitwarden CSV holds only logins. Choose Bitwarden JSON to bring everything."
+        } else {
+            "You see what the file contains before anything is saved."
+        };
+        el("div").class("settings-list").child(
+            el("article")
+                .class("data-row import-row")
+                .child(crate::pages::setting("Import from another app", detail))
+                .child(
+                    el("div")
+                        .class("import-choice")
+                        .child(
+                            el("div")
+                                .class("sort-control")
+                                .child(
+                                    picker
+                                        .trigger
+                                        .class("sort-select-trigger")
+                                        .children(chosen.is_none().then(|| {
+                                            el("span")
+                                                .class("picker-placeholder")
+                                                .text("Choose a format")
+                                        }))
+                                        .child(chevron_down()),
+                                )
+                                .children(picker.popup.map(|p| p.class("choice-menu sort-menu"))),
+                        )
+                        .child(
+                            s.button(
+                                "import-choose",
+                                "Choose file",
+                                "secondary-button",
+                                ServiceAction::ChooseImport(chosen.unwrap_or(usize::MAX)),
+                            )
+                            .attr_if("disabled", "", chosen.is_none()),
+                        ),
+                ),
+        )
     }
 
     fn import_panel(&self) -> El<Msg> {
@@ -793,8 +897,7 @@ impl Desktop {
         let s = &self.store.connected;
         let mut group = el("section")
             .class("settings-group")
-            .child(el("h3").text("Import"))
-            .child(s.status(self.store.refresh_required));
+            .child(el("h3").text("Import"));
         if let Some(plan) = &s.import_plan {
             let count = if s.include_duplicates {
                 plan.total
@@ -804,6 +907,7 @@ impl Desktop {
             let line = |label: &'static str, n: usize| {
                 el("article")
                     .key(label)
+                    .class("count-row")
                     .child(el("span").text(label))
                     .child(el("strong").text(n.to_string()))
             };
@@ -814,7 +918,7 @@ impl Desktop {
                         group
                             .reasons
                             .iter()
-                            .map(|&(label, n)| line(label, n).class("import-reason")),
+                            .map(|&(label, n)| line(label, n).class("count-row import-reason")),
                     )
                 });
                 group = group.child(
@@ -842,39 +946,56 @@ impl Desktop {
                 );
             if plan.duplicates > 0 {
                 list = list.child(
-                    el("article").child(el("span").text("Exact matches")).child(
-                        s.button(
+                    el("article")
+                        .class("data-row")
+                        .child(crate::pages::setting(
+                            "Already in your vault",
+                            &if s.include_duplicates {
+                                format!(
+                                    "Sesame adds {} again as copies.",
+                                    exact_matches(plan.duplicates)
+                                )
+                            } else {
+                                format!("Sesame skips {}.", exact_matches(plan.duplicates))
+                            },
+                        ))
+                        .child(s.button(
                             "include-matches",
                             if s.include_duplicates {
-                                "Include copies"
+                                "Skip them"
                             } else {
-                                "Skip copies"
+                                "Add anyway"
                             },
                             "secondary-button",
                             ToggleDuplicates,
-                        )
-                        .attr(
-                            "aria-pressed",
-                            if s.include_duplicates {
-                                "true"
-                            } else {
-                                "false"
-                            },
-                        ),
-                    ),
+                        )),
                 );
             }
-            group=group.child(list).child(el("div").class("workflow-form")
-                .children(plan.notes.iter().map(|note| el("p").key(note.clone()).class("workflow-meta").text(note)))
-                .child(el("p").class("workflow-meta").text("Logins you already have are never overwritten. Export files are not encrypted, so delete this one after you check the import."))
-                .child(s.proof_input("import-proof","Master password"))
-                .child(el("div").class("workflow-actions")
-                .child(s.button("import-cancel","Cancel","text-button",Cancel))
-                .child(s.button("import-commit",&format!("Import {count} {}",if count==1{"item"}else{"items"}),"primary-button",ConfirmImport).attr_if("disabled","",count==0))));
+            let confirm = el("article")
+                .class("workflow-form")
+                .children(plan.notes.iter().map(|note| el("p").key(note.clone()).text(note)))
+                .child(el("p").text("Logins you already have are never overwritten. Export files are not encrypted, so delete this one after you check the import."))
+                .child(s.proof_input("import-proof", "Master password"))
+                .child(
+                    el("div")
+                        .class("workflow-actions form-end")
+                        .child(s.button("import-cancel", "Cancel", "text-button", Cancel))
+                        .child(
+                            s.button(
+                                "import-commit",
+                                &format!(
+                                    "Import {count} {}",
+                                    if count == 1 { "item" } else { "items" }
+                                ),
+                                "primary-button",
+                                ConfirmImport,
+                            )
+                            .attr_if("disabled", "", count == 0),
+                        ),
+                );
+            group = group.child(list.child(confirm));
         } else {
-            group=group.child(el("p").class("workflow-meta").text("Choose your export format, then select the file. Sesame will show what it can import before saving anything. Bitwarden CSV holds only logins, so use Bitwarden JSON for everything else."))
-            .child(el("div").class("workflow-actions").children(backend::IMPORT_SOURCES.iter().enumerate().map(|(i,&(_,label))|
-                s.button(&format!("import-source-{i}"),label,"secondary-button",ChooseImport(i)))));
+            group = group.child(self.import_picker());
         }
         group
     }
@@ -970,19 +1091,6 @@ impl Desktop {
                     .text(err),
             );
         }
-        let mut danger_section = el("section")
-            .class("settings-group")
-            .child(el("h3").text("Local vault removal"))
-            .child(
-                el("div").class("workflow-actions").child(
-                    el("button")
-                        .id("delete-local-vault")
-                        .attr("type", "button")
-                        .class("secondary-button")
-                        .on_click(Msg::Workflow(WorkflowMsg::RequestDeleteVault))
-                        .text("Delete local vault"),
-                ),
-            );
         if let Some(err) = data.delete_error.filter(|_| !data.delete_confirm) {
             group = group.child(
                 el("p")
@@ -991,50 +1099,72 @@ impl Desktop {
                     .text(err),
             );
         }
-        if data.delete_confirm {
-            let mut box_el = el("div")
-                .class("workflow-confirm")
-                .child(el("strong").text("Delete this vault and its local backups?"))
-                .child(el("p").text("This removes every item, the history, saved browser pairings and backups in this profile. Copies you exported elsewhere stay on disk."))
-                .child(el("label").attr("for","delete-vault-proof").text("Master password"))
+        let removal = if data.delete_confirm {
+            el("article")
+                .class("workflow-form")
+                .child(crate::pages::setting("Delete this vault and its local backups?", "This removes every item, the history, saved browser pairings and backups in this profile. Copies you exported elsewhere stay on disk."))
                 .child(
                     el("input")
                         .id("delete-vault-proof")
+                        .class("proof-input")
                         .attr("type", "password")
+                        .attr("placeholder", "Master password")
+                        .attr("aria-label", "Master password")
                         .secret_value(&data.delete_proof)
                         .on_secret_input(|s| Msg::Workflow(WorkflowMsg::DeleteVaultProof(s))),
-                );
-            if let Some(err) = data.delete_error {
-                box_el = box_el.child(
+                )
+                .children(data.delete_error.map(|err| {
                     el("p")
                         .class("workflow-notice danger")
                         .attr("role", "alert")
-                        .text(err),
-                );
-            }
-            box_el = box_el.child(
-                el("div")
-                    .class("workflow-actions")
-                    .child(
-                        el("button")
-                            .id("confirm-delete-vault")
-                            .attr("type", "button")
-                            .class("primary-button")
-                            .on_click(Msg::Workflow(WorkflowMsg::ConfirmDeleteVault))
-                            .text("Delete permanently"),
-                    )
-                    .child(
-                        el("button")
-                            .attr("type", "button")
-                            .class("text-button")
-                            .on_click(Msg::Workflow(WorkflowMsg::CancelDeleteVault))
-                            .text("Cancel"),
-                    ),
-            );
-            danger_section = danger_section.child(box_el);
-        }
+                        .text(err)
+                }))
+                .child(
+                    el("div")
+                        .class("workflow-actions form-end")
+                        .child(
+                            el("button")
+                                .attr("type", "button")
+                                .class("text-button")
+                                .on_click(Msg::Workflow(WorkflowMsg::CancelDeleteVault))
+                                .text("Cancel"),
+                        )
+                        .child(
+                            el("button")
+                                .id("confirm-delete-vault")
+                                .attr("type", "button")
+                                .class("danger-button")
+                                .on_click(Msg::Workflow(WorkflowMsg::ConfirmDeleteVault))
+                                .text("Delete permanently"),
+                        ),
+                )
+        } else {
+            el("article")
+                .class("data-row")
+                .child(crate::pages::setting(
+                    "Delete this vault",
+                    "Removes the vault and its backups from this device.",
+                ))
+                .child(
+                    el("button")
+                        .id("delete-local-vault")
+                        .attr("type", "button")
+                        .class("secondary-button")
+                        .on_click(Msg::Workflow(WorkflowMsg::RequestDeleteVault))
+                        .text("Delete vault"),
+                )
+        };
+        let danger_section = el("section")
+            .class("settings-group")
+            .child(el("h3").text("This device"))
+            .child(el("div").class("settings-list").child(removal));
         if self.store.connected.data.is_some() {
             let s = &self.store.connected;
+            let group = if s.has_status(self.store.refresh_required) {
+                group.child(s.status(self.store.refresh_required))
+            } else {
+                group
+            };
             if s.export.is_some() {
                 return group.child(self.export_panel());
             }

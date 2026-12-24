@@ -4334,6 +4334,7 @@ fn screens_user_theme_choice_still_cancels_pending_copy() {
 }
 mod account;
 mod connected;
+mod data;
 mod items;
 mod sync;
 mod vault_key;
