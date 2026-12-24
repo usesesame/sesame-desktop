@@ -252,6 +252,7 @@ commands.allow = [
   "set_screen_capture_allowed",
   "get_require_password_for_secrets",
   "set_require_password_for_secrets",
+  "save_desktop_preferences",
 ]
 
 [[permission]]

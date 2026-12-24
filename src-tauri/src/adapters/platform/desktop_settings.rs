@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
+use sesame_app::carried_preferences::{CarriedPreferences, CARRIED_PREFERENCES_FILE};
 use tauri::{AppHandle, Manager, State};
 use zeroize::Zeroizing;
 
@@ -229,6 +230,21 @@ pub fn set_website_icons_enabled(
     presence: State<'_, ReleasePresence>,
 ) -> VaultResult<()> {
     set_website_icons_enabled_at(&settings_path(&app)?, enabled, &state, &presence)
+}
+
+#[tauri::command]
+pub async fn save_desktop_preferences(
+    app: AppHandle,
+    preferences: serde_json::Value,
+) -> VaultResult<()> {
+    crate::commands::off_window_thread(app, move |app| {
+        let path = settings_path(app)?.with_file_name(CARRIED_PREFERENCES_FILE);
+        let _guard = SETTINGS_FILE_LOCK
+            .lock()
+            .map_err(|_| "Sesame could not save your preferences.".to_string())?;
+        CarriedPreferences::from_untrusted(&preferences).write_at(&path)
+    })
+    .await
 }
 
 #[cfg(test)]

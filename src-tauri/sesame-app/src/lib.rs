@@ -7,6 +7,7 @@
 
 pub mod application;
 pub mod browser_protocol;
+pub mod carried_preferences;
 pub mod cli_protocol;
 pub mod diagnostics;
 pub mod network;
