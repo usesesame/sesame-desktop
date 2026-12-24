@@ -304,4 +304,4 @@ mod tests {
 }
 
 #[cfg(test)]
-mod approvals;
+pub(crate) mod approvals;

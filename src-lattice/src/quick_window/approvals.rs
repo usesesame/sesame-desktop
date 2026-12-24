@@ -45,15 +45,15 @@ fn sign_in(window: &mut NativeWindow, password: &str) {
     wait_for(window, |w| w.runtime.program.page().is_some());
 }
 
-struct Opened {
-    core: Arc<HostCore>,
-    row: String,
-    window: NativeWindow,
-    session: HostSession,
-    password: zeroize::Zeroizing<String>,
+pub(crate) struct Opened {
+    pub core: Arc<HostCore>,
+    pub row: String,
+    pub window: NativeWindow,
+    pub session: HostSession,
+    pub password: zeroize::Zeroizing<String>,
 }
 
-fn unlocked_window(dir: &TempDataDir) -> Opened {
+pub(crate) fn unlocked_window(dir: &TempDataDir) -> Opened {
     let core = HostCore::new(AppPaths::from_data_dir(dir.0.clone()));
     let password = zeroize::Zeroizing::new(fictional_password());
     let setup =

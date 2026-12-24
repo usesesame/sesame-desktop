@@ -1,5 +1,5 @@
 use super::*;
-use sesame_app::sync::coordinator::{Phase, Status};
+use sesame_app::sync::coordinator::{Phase, Status, Trouble};
 use sesame_native_ui::approval::Event;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -11,9 +11,15 @@ const RECHECK: Duration = Duration::from_secs(30 * 60);
 const BACKOFF_FIRST: Duration = Duration::from_secs(60);
 const IN_USE: Duration = Duration::from_secs(2);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Mark {
+    unlock: u64,
+    revision: u64,
+}
+
 #[derive(Default)]
 struct Asked {
-    revision: Option<(u64, u64)>,
+    vault: Option<Mark>,
     focused: bool,
     now: bool,
     devices: bool,
@@ -36,12 +42,12 @@ impl Background {
         }
     }
 
-    pub fn vault_is(&self, stamp: Stamp) {
-        let seen = Some((stamp.epoch, stamp.revision));
-        if self.asked.lock().is_ok_and(|asked| asked.revision == seen) {
+    pub fn vault_is(&self, unlock: u64, revision: u64) {
+        let seen = Some(Mark { unlock, revision });
+        if self.asked.lock().is_ok_and(|asked| asked.vault == seen) {
             return;
         }
-        self.ask(|asked| asked.revision = seen);
+        self.ask(|asked| asked.vault = seen);
     }
 
     pub fn focused(&self) {
@@ -72,7 +78,7 @@ impl Background {
         };
         asked.woken = false;
         Asked {
-            revision: asked.revision,
+            vault: asked.vault,
             focused: std::mem::take(&mut asked.focused),
             now: std::mem::take(&mut asked.now),
             devices: std::mem::take(&mut asked.devices),
@@ -90,7 +96,7 @@ enum Next {
 
 #[derive(Default)]
 struct Pace {
-    vault: Option<(u64, u64)>,
+    vault: Option<Mark>,
     started: bool,
     changed_at: Option<Instant>,
     asked: bool,
@@ -122,9 +128,9 @@ impl Pace {
         self.devices |= asked.devices;
         self.focused |= asked.focused;
         let before = self.vault;
-        self.vault = asked.revision;
+        self.vault = asked.vault;
         match (before, self.vault) {
-            (Some((epoch, _)), Some((current, _))) if epoch == current => {
+            (Some(held), Some(current)) if held.unlock == current.unlock => {
                 if before != self.vault {
                     self.changed_at = Some(now);
                 }
@@ -180,7 +186,10 @@ impl Pace {
         let due = if self.asked {
             now
         } else if failures > 0 {
-            since(backoff(failures))
+            since(match seen.status.trouble {
+                Some(Trouble::Unreachable) => BACKOFF_FIRST,
+                _ => backoff(failures),
+            })
         } else {
             let mut due = since(INTERVAL);
             if let Some(changed) = self.changed_at.filter(|_| seen.unsynced) {
@@ -233,10 +242,10 @@ impl HostCore {
         let asked = self.background.take(wait);
         let editing = asked.editing;
         pace.note(asked, Instant::now());
-        let Some(epoch) = pace.vault.map(|(epoch, _)| epoch) else {
+        let Some(unlock) = pace.vault.map(|vault| vault.unlock) else {
             return INTERVAL;
         };
-        let live = || self.state.session_epoch() == epoch && self.current().is_ok();
+        let live = || self.epoch_in(unlock).is_some();
         if !live() {
             return INTERVAL;
         }
@@ -244,10 +253,10 @@ impl HostCore {
             return INTERVAL;
         };
         if pace.devices && details.linked.is_some() {
-            match self.load_devices(epoch, &live) {
+            match self.load_devices(unlock) {
                 Some(()) => {
                     pace.devices = false;
-                    self.tell_sync(epoch);
+                    self.tell_sync(unlock);
                 }
                 None => return IN_USE,
             }
@@ -269,32 +278,34 @@ impl HostCore {
         if recheck {
             self.coordinator.recheck_stop();
         }
-        let applied = seen.status.downloads_applied;
         if !self.begin_transfer() {
             return IN_USE;
         }
-        self.tell_sync(epoch);
+        self.tell_sync(unlock);
         self.transfer(&live);
         let status = self.coordinator.status();
         pace.ran(&status, Instant::now());
         if live() {
-            self.tell_sync(epoch);
-            if status.downloads_applied != applied {
+            if status.downloads_applied != seen.status.downloads_applied {
+                pace.devices |= self.devices.lock().is_ok_and(|held| held.is_some());
                 self.bridge.send(Event::Refresh);
             }
+            self.tell_sync(unlock);
         }
         Duration::ZERO
     }
 
-    fn tell_sync(&self, epoch: u64) {
-        if let Ok(details) = self.sync_details_now()
-            && self.state.session_epoch() == epoch
+    fn tell_sync(&self, unlock: u64) {
+        if let Ok((stamp, _)) = self.current()
+            && let Ok(details) = self.sync_details(stamp)
+            && self.epoch_in(unlock) == Some(stamp.epoch)
         {
-            self.bridge.send(Event::Sync(epoch, Box::new(details)));
+            self.bridge
+                .send(Event::Sync(stamp.epoch, Box::new(details)));
         }
     }
 
-    fn load_devices(&self, epoch: u64, live: &dyn Fn() -> bool) -> Option<()> {
+    fn load_devices(&self, unlock: u64) -> Option<()> {
         let _manual = self.coordinator.begin_manual()?;
         let store = SyncStore::new(self.paths().data_dir().to_owned());
         let result = tokio::runtime::Builder::new_current_thread()
@@ -304,7 +315,7 @@ impl HostCore {
             .and_then(|runtime| {
                 runtime.block_on(async {
                     let mut work = std::pin::pin!(self.fetch_status(&store));
-                    while live() {
+                    while self.epoch_in(unlock).is_some() {
                         if let Ok(result) =
                             tokio::time::timeout(Duration::from_millis(100), work.as_mut()).await
                         {
@@ -314,7 +325,7 @@ impl HostCore {
                     Err(sesame_app::sync::failure::LOCKED.to_owned())
                 })
             });
-        if live()
+        if let Some(epoch) = self.epoch_in(unlock)
             && let Ok(mut devices) = self.devices.lock()
         {
             match result {
@@ -334,7 +345,7 @@ mod tests {
     use super::*;
     use sesame_app::sync::coordinator::Halt;
 
-    fn seen(phase: Phase, failures: u32) -> Seen {
+    pub(super) fn seen(phase: Phase, failures: u32) -> Seen {
         Seen {
             ready: true,
             editing: false,
@@ -351,7 +362,10 @@ mod tests {
         let mut pace = Pace::default();
         pace.note(
             Asked {
-                revision: Some((3, 10)),
+                vault: Some(Mark {
+                    unlock: 3,
+                    revision: 10,
+                }),
                 ..Default::default()
             },
             now,
@@ -362,7 +376,10 @@ mod tests {
     fn changed(pace: &mut Pace, revision: u64, now: Instant) {
         pace.note(
             Asked {
-                revision: Some((3, revision)),
+                vault: Some(Mark {
+                    unlock: 3,
+                    revision,
+                }),
                 ..Default::default()
             },
             now,
@@ -452,6 +469,23 @@ mod tests {
     }
 
     #[test]
+    fn a_server_out_of_reach_never_waits_longer_than_a_minute() {
+        let start = Instant::now();
+        let mut pace = opened(start);
+        for failures in [1, 5, 6, 400] {
+            let mut failing = seen(Phase::GaveUp, failures);
+            failing.status.trouble = Some(Trouble::Unreachable);
+            pace.ran(&failing.status, start);
+            assert_eq!(pace.next(&failing, start), Next::Wait(BACKOFF_FIRST));
+            assert_eq!(pace.next(&failing, start + BACKOFF_FIRST), RUN);
+            for trouble in [Trouble::ServerError, Trouble::CertificateUntrusted] {
+                failing.status.trouble = Some(trouble);
+                assert_eq!(pace.next(&failing, start), Next::Wait(backoff(failures)));
+            }
+        }
+    }
+
+    #[test]
     fn a_busy_server_sets_the_next_try() {
         let start = Instant::now();
         let mut pace = opened(start);
@@ -474,7 +508,10 @@ mod tests {
         pace.ran(&idle.status, start);
         pace.note(
             Asked {
-                revision: Some((4, 10)),
+                vault: Some(Mark {
+                    unlock: 4,
+                    revision: 10,
+                }),
                 ..Default::default()
             },
             start,

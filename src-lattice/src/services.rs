@@ -228,6 +228,21 @@ impl HostCore {
         ))
     }
 
+    pub(crate) fn opened(&self) -> Option<(u64, u64)> {
+        let session = self.state.session.lock().ok()?;
+        let vault = session.as_ref().filter(|vault| vault.setup_complete)?;
+        Some((
+            vault.opened_in_lock_generation(),
+            self.state.session_epoch(),
+        ))
+    }
+
+    pub(crate) fn epoch_in(&self, unlock: u64) -> Option<u64> {
+        self.opened()
+            .filter(|(held, _)| *held == unlock)
+            .map(|(_, epoch)| epoch)
+    }
+
     fn pending_changes(&self) -> Result<Vec<BrowserChange>, Failure> {
         let list = pending_changes::list_pending_changes_in_state(&self.state)
             .map_err(|_| Failure::Storage)?;
@@ -256,7 +271,9 @@ impl HostCore {
 
     pub(crate) fn services(&self) -> Result<Services, Failure> {
         let (stamp, snapshot) = self.current()?;
-        self.background.vault_is(stamp);
+        if let Some((unlock, _)) = self.opened() {
+            self.background.vault_is(unlock, stamp.revision);
+        }
         let aliases = email_aliases::email_alias_status_in_state(&self.state)
             .map_err(|_| Failure::Storage)?;
         let excluded =

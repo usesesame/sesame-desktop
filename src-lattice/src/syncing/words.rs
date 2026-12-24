@@ -126,11 +126,11 @@ pub(super) fn problem(status: &SyncCoordinatorView) -> Option<String> {
     };
     match status.phase.as_str() {
         "halted" => Some(stop_text(status)),
-        "gave_up" => Some(format!(
+        "gave_up" if status.trouble != "unreachable" => Some(format!(
             "{} Sesame tries again every 30 minutes, and Sync now tries right away.",
             reason()
         )),
-        "retrying" => Some(format!("{} Sesame will try again soon.", reason())),
+        "gave_up" | "retrying" => Some(format!("{} Sesame will try again soon.", reason())),
         "busy" => Some("Sesame Sync is busy right now. Sesame will try again shortly.".into()),
         _ => None,
     }
@@ -154,7 +154,8 @@ pub(super) fn headline(standing: &Standing<'_>) -> SyncHeadline {
         match status.phase.as_str() {
             "working" => ("Syncing…", Busy, false),
             "busy" => ("Server busy, will retry", Busy, false),
-            "retrying" if status.trouble.is_empty() || status.trouble == "unreachable" => {
+            "retrying" if status.trouble.is_empty() => ("Offline, will retry", Trouble, false),
+            "retrying" | "gave_up" if status.trouble == "unreachable" => {
                 ("Offline, will retry", Trouble, false)
             }
             "retrying" | "gave_up" => ("Could not sync, will retry", Trouble, false),

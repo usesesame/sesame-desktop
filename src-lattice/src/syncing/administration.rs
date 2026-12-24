@@ -120,6 +120,7 @@ impl HostCore {
                 )
                 .map_err(said)?;
                 self.invalidate_membership();
+                self.background.soon(false);
                 return Ok(());
             }
             StopJoining if !details.enrolled && details.pairing => {
@@ -197,6 +198,7 @@ impl HostCore {
             .await
             .map_err(said)?;
             self.coordinator.key_taken();
+            self.background.soon(false);
             self.invalidate_membership();
             self.revoke_access();
             self.hold_new_kit(
@@ -269,6 +271,7 @@ impl HostCore {
         self.invalidate_membership();
         self.revoke_access();
         self.background.soon(true);
+        self.background.soon(false);
         result.map(|_| ()).map_err(said)
     }
 }

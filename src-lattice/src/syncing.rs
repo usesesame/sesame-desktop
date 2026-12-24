@@ -401,9 +401,13 @@ impl HostCore {
             if !details.enrolled || details.linked.is_none() {
                 return Err(Failure::RefreshRequired);
             }
+            let (unlock, _) = self
+                .opened()
+                .filter(|(_, epoch)| *epoch == stamp.epoch)
+                .ok_or(Failure::Conflict)?;
             self.coordinator.retry_after_user_action();
             if self.begin_transfer() {
-                self.transfer(&current);
+                self.transfer(&|| live() && self.epoch_in(unlock).is_some());
             } else if details.problem.is_none() {
                 return Err(Failure::Said(words::ALREADY_SYNCING.into()));
             }
@@ -534,6 +538,7 @@ impl HostCore {
                     self.revoke_presence();
                     self.forget_terminal_allowances();
                     *self.devices.lock().map_err(|_| Failure::Storage)? = None;
+                    self.background.soon(false);
                     self.hold_new_kit(
                         adopted.recovery_kit.into(),
                         "The synced vault replaced your local items. Your previous kit no longer opens this vault.",
