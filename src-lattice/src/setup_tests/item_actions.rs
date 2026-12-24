@@ -157,12 +157,12 @@ fn copying_details_and_codes_records_when_the_login_was_used() {
     wait_for(&mut w, |w| shown(w, "Email copied"));
     assert!(!kinds(&core).contains(&EntryKind::Copy));
 
-    let mid_period = || {
-        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
-        (2..27).contains(&(now % 30))
+    let fresh_code = |w: &Window| {
+        let left = 30 - std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() % 30;
+        (4..=28).contains(&left) && shown(w, &format!("{left}s"))
     };
     wait_for(&mut w, |w| {
-        mid_period()
+        fresh_code(w)
             && node(w, "copy-code").is_some_and(|n| {
                 w.runtime
                     .view()
