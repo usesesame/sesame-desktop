@@ -380,3 +380,98 @@ fn terminal_requests_report_how_they_ended_and_back_off_unless_allowed() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+fn settle(window: &mut NativeWindow, core: &HostCore) {
+    wait_for(window, |_| core.state.session.lock().unwrap().is_none());
+    let until = std::time::Instant::now() + Duration::from_millis(100);
+    wait_for(window, |_| std::time::Instant::now() > until);
+}
+
+fn tray_lock(window: &mut NativeWindow) {
+    window.event(&PlatformEvent::Shell(ShellEvent::TrayLock));
+    window.runtime.view_mut().update().unwrap();
+}
+
+#[test]
+fn a_password_typed_straight_after_locking_still_signs_in() {
+    #[cfg(target_os = "linux")]
+    if run_in_test_wallet() {
+        return;
+    }
+    let dir = TempDataDir::new("lock-once");
+    let Opened {
+        core,
+        mut window,
+        session: _session,
+        password,
+        ..
+    } = unlocked_window(&dir);
+
+    tray_lock(&mut window);
+    enter(&mut window, "master-password", &password);
+    settle(&mut window, &core);
+    sesame_app::application::lifecycle::unlock_vault_in_state(
+        &core.state,
+        &core.presence,
+        core.as_ref(),
+        password.clone(),
+    )
+    .unwrap();
+    LatticeVaultHost::new(core.clone()).lock();
+    settle(&mut window, &core);
+    click(&mut window, "unlock-vault");
+    wait_for(&mut window, |w| w.runtime.program.page().is_some());
+
+    let live = AtomicBool::new(true);
+    std::thread::scope(|scope| {
+        let (entered, started) = std::sync::mpsc::channel();
+        let (release, resume) = std::sync::mpsc::channel::<()>();
+        let (core, live) = (&core, &live);
+        let working = scope.spawn(move || {
+            core.write_session(&|| live.load(Ordering::Acquire), |_| {
+                entered.send(()).unwrap();
+                resume.recv().unwrap();
+                Ok(())
+            })
+        });
+        started.recv().unwrap();
+        tray_lock(&mut window);
+        live.store(false, Ordering::Release);
+        enter(&mut window, "master-password", &password);
+        release.send(()).unwrap();
+        assert!(working.join().unwrap().is_err());
+    });
+    settle(&mut window, &core);
+    click(&mut window, "unlock-vault");
+    std::thread::sleep(Duration::from_millis(40));
+    tray_lock(&mut window);
+    enter(&mut window, "master-password", &password);
+    settle(&mut window, &core);
+    click(&mut window, "unlock-vault");
+    wait_for(&mut window, |w| w.runtime.program.page().is_some());
+
+    let cancelled = std::cell::Cell::new(true);
+    assert!(
+        core.write_session(&|| cancelled.replace(false), |_| Ok(()))
+            .is_err()
+    );
+    assert!(window.runtime.advance(Duration::ZERO).session_reset);
+}
+
+#[test]
+fn a_lock_from_elsewhere_still_clears_the_window() {
+    #[cfg(target_os = "linux")]
+    if run_in_test_wallet() {
+        return;
+    }
+    let dir = TempDataDir::new("lock-elsewhere");
+    let Opened {
+        core,
+        mut window,
+        session: _session,
+        ..
+    } = unlocked_window(&dir);
+    sesame_app::application::lifecycle::lock_if_unlocked(&core.state, core.as_ref()).unwrap();
+    assert!(window.runtime.advance(Duration::ZERO).session_reset);
+    assert!(window.runtime.program.page().is_none());
+}
