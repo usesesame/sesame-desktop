@@ -34,7 +34,7 @@ impl HostCore {
     }
 
     fn icon_path(&self) -> PathBuf {
-        self.paths().data_dir().join("website-icons-v1")
+        self.paths().website_icons_dir()
     }
 
     pub(crate) fn icon_snapshot(&self, epoch: u64) -> SiteIcons {

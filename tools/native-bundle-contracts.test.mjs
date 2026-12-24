@@ -101,6 +101,15 @@ test('both apps open the profile in the same Windows folder', () => {
   assert.match(swap, /\$profileFolder = Join-Path \$env:LOCALAPPDATA 'app\.usesesame\.desktop'/)
 })
 
+test('both apps read the same startup switch and cache website icons in the same place', () => {
+  const launcher = read('src-lattice', 'src', 'launcher.rs')
+  assert.match(launcher, /#\[cfg\(windows\)\]\n\s+let shell = shell\.with_system_startup\(sesame_lattice::startup::WindowsStartup::default\(\)\);/)
+  const startup = read('src-lattice', 'src', 'startup.rs')
+  assert.match(startup, /Explorer\\StartupApproved\\Run"/)
+  const icons = read('src-tauri', 'src', 'adapters', 'network', 'website_icons.rs')
+  assert.match(icons, /\.app_cache_dir\(\)\n\s+\.map\(\|path\| path\.join\("website-icons-v1"\)\)/)
+})
+
 test('CI swaps the two apps in both directions on Windows and Linux', () => {
   const ci = read('.github', 'workflows', 'ci.yml')
   assert.match(ci, /test-windows-app-switch\.ps1 -CurrentInstaller \$current\[0\]\.FullName -NativeInstaller \$native\[0\]\.FullName/)

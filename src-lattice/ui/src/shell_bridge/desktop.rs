@@ -30,8 +30,14 @@ impl Activator {
     }
 }
 
+pub trait SystemStartup: Send {
+    fn enabled(&self, entry: bool) -> bool;
+    fn apply(&self, enabled: bool) -> Result<(), String>;
+}
+
 pub struct DesktopShell {
     native: NativeShellHost,
+    system: Option<Box<dyn SystemStartup>>,
     caps: ShellCapabilities,
     minimized: bool,
     installed: bool,
@@ -140,12 +146,18 @@ impl DesktopShell {
             .map_err(|_| "Sesame could not start desktop integration.")?;
         Ok(Self {
             native,
+            system: None,
             target,
             requests,
             minimized,
             installed,
             caps: capabilities(),
         })
+    }
+
+    pub fn with_system_startup(mut self, system: impl SystemStartup + 'static) -> Self {
+        self.system = Some(Box::new(system));
+        self
     }
 
     pub fn activator(&self) -> Activator {
@@ -164,13 +176,20 @@ impl ShellHost for DesktopShell {
         let enabled = Autostart::default_for_platform()
             .and_then(|a| a.is_enabled(&self.native.app_id))
             .unwrap_or(false);
+        let enabled = self
+            .system
+            .as_ref()
+            .map_or(enabled, |system| system.enabled(enabled));
         (enabled, self.installed || enabled && self.minimized)
     }
     fn open_external_url(&mut self, url: &str) -> Result<(), String> {
         self.native.open_external_url(url)
     }
     fn set_autostart(&mut self, enabled: bool, minimized: bool) -> Result<(), String> {
-        self.native.set_autostart(enabled, minimized)
+        self.native.set_autostart(enabled, minimized)?;
+        self.system
+            .as_ref()
+            .map_or(Ok(()), |system| system.apply(enabled))
     }
     fn set_tray(&mut self, enabled: bool) -> Result<(), String> {
         if !self.caps.system_tray {

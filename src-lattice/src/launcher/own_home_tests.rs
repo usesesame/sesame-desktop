@@ -170,6 +170,19 @@ fn the_trial_refuses_every_way_into_the_installed_profile() {
 }
 
 #[test]
+fn website_icons_share_the_cache_folder_of_the_current_app() {
+    let Some(home) = in_own_home() else { return };
+    let paths = AppPaths::installed().unwrap();
+    assert_eq!(paths.data_dir(), home.join("data").join(APP_IDENTIFIER));
+    assert_eq!(
+        paths.website_icons_dir(),
+        home.join(".cache")
+            .join(APP_IDENTIFIER)
+            .join("website-icons-v1")
+    );
+}
+
+#[test]
 fn the_installed_app_refuses_trial_arguments_before_it_touches_a_profile() {
     let Some(home) = in_own_home() else { return };
     let paths = profile_at(&home.join("data").join(APP_IDENTIFIER));

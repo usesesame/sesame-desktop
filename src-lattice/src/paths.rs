@@ -5,23 +5,36 @@ use sesame_core::{backup, storage};
 pub use sesame_platform::APP_IDENTIFIER;
 pub const VAULT_FILE: &str = "vault.sesame";
 const BACKUPS_FOLDER: &str = "backups";
+const WEBSITE_ICONS_FOLDER: &str = "website-icons-v1";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AppPaths {
     data_dir: PathBuf,
+    cache_dir: PathBuf,
 }
 
 impl AppPaths {
     pub fn from_data_dir(data_dir: PathBuf) -> Self {
-        Self { data_dir }
+        Self {
+            cache_dir: data_dir.clone(),
+            data_dir,
+        }
     }
 
     pub fn installed() -> Result<Self, String> {
-        installed_folders()
+        let paths = installed_folders()
             .into_iter()
             .next()
             .map(Self::from_data_dir)
-            .ok_or_else(|| "Sesame couldn't find your data folder.".into())
+            .ok_or("Sesame couldn't find your data folder.")?;
+        #[cfg(not(windows))]
+        let paths = Self {
+            cache_dir: cache_home()
+                .ok_or("Sesame couldn't find your cache folder.")?
+                .join(APP_IDENTIFIER),
+            ..paths
+        };
+        Ok(paths)
     }
 
     pub fn is_apart_from_the_installed_profile(&self) -> bool {
@@ -58,6 +71,10 @@ impl AppPaths {
 
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
+    }
+
+    pub fn website_icons_dir(&self) -> PathBuf {
+        self.cache_dir.join(WEBSITE_ICONS_FOLDER)
     }
 
     pub fn vault_path(&self) -> PathBuf {
@@ -112,6 +129,14 @@ fn data_homes() -> Vec<PathBuf> {
     let chosen = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
     let usual = std::env::home_dir().map(|home| home.join(".local").join("share"));
     chosen.into_iter().chain(usual).collect()
+}
+
+#[cfg(not(windows))]
+fn cache_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|folder| folder.is_absolute())
+        .or_else(|| std::env::home_dir().map(|home| home.join(".cache")))
 }
 
 #[cfg(windows)]
