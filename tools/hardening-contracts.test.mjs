@@ -1238,3 +1238,16 @@ test('the desktop app claims the profile before it touches anything in it', () =
   const setup = braceBody(lib, lib.indexOf('.setup(|app| {'), false)
   assert.match(setup, /^\s*\{?\s*if !adapters::platform::profile_access::claim\(app\) \{\s*return Ok\(\(\)\);\s*\}/)
 })
+
+test('a Windows step that runs several commands stops at the first failure', () => {
+  const jobs = read('.github', 'workflows', 'ci.yml').split(/^(?= {2}[\w-]+:$)/m)
+  const windows = jobs.filter((job) => /^ {4}runs-on: windows-/m.test(job))
+  assert.ok(windows.length > 0)
+  for (const job of windows) {
+    for (const step of job.split(/^(?= {6}- )/m)) {
+      const script = step.match(/^ {8}run: [|>][+-]?\n([\s\S]*)/m)?.[1] ?? ''
+      const commands = script.match(/^ {10}(?:cargo|node|npm|npx) /gm) ?? []
+      if (commands.length > 1) assert.match(step, /^ {8}shell: bash$/m, step.split('\n', 1)[0])
+    }
+  }
+})

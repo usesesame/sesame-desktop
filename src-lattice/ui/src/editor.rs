@@ -178,6 +178,7 @@ struct Editor {
     said: Option<std::sync::Arc<str>>,
     pending: Option<u64>,
     creating_alias: bool,
+    waiting: bool,
 }
 
 #[derive(Default)]
@@ -369,6 +370,7 @@ impl Desktop {
             said: None,
             pending: None,
             creating_alias: false,
+            waiting: false,
         });
     }
 
@@ -778,9 +780,26 @@ impl Desktop {
         })
     }
 
+    pub(super) fn submit_waiting_save(&mut self, cx: &mut Context<Msg>) {
+        if let Some(form) = self.editor.form.as_mut().filter(|form| form.waiting) {
+            form.waiting = false;
+            form.pending = None;
+            self.submit(cx);
+            if !self.saving() && self.store.take_queued_refresh() {
+                self.refresh_vault(cx);
+            }
+        }
+    }
+
     fn submit(&mut self, cx: &mut Context<Msg>) {
         if self.store.refresh_required {
             self.refresh_vault(cx);
+            return;
+        }
+        if let Some(ticket) = self.store.noting_use() {
+            let form = self.editor.form.as_mut().unwrap();
+            form.waiting = true;
+            form.pending = Some(ticket);
             return;
         }
         let form = self.editor.form.as_ref().unwrap();
