@@ -500,7 +500,10 @@ impl Desktop {
         let count = live.clone().count();
         let mut clear = Vec::new();
         let mut findings = el("div").class("findings-list");
-        let mut issues = false;
+        let mut issues = connected
+            .data
+            .as_ref()
+            .is_some_and(|data| !data.desktop.breach.findings.is_empty());
         if self.store.backed_by_vault() {
             if let Some(data) = &connected.data {
                 findings = findings.child(connected.status(self.store.refresh_required));

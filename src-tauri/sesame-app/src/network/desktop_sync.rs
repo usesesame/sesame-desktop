@@ -65,7 +65,11 @@ pub struct AccountStatus {
     pub account: Option<ServiceAccount>,
 }
 
-pub async fn account_status(directory: &Path, version: &str) -> VaultResult<AccountStatus> {
+fn relinked(current: Option<&str>, checked: &str, connected: bool) -> bool {
+    current.map_or(connected, |token| token != checked)
+}
+
+pub async fn account_status(directory: &Path, version: &str) -> VaultResult<Option<AccountStatus>> {
     let held = read(directory)?;
     let token = held.protected_token.clone();
     let remove = || {
@@ -77,15 +81,19 @@ pub async fn account_status(directory: &Path, version: &str) -> VaultResult<Acco
         connection_status(version, read(directory)?, read_service_token, remove).await?;
     let account = if connection.connected {
         let target = service_target(&held)?;
-        let token = Zeroizing::new(read_service_token(&held)?);
-        fetch_account(&target, &token).await
+        let secret = Zeroizing::new(read_service_token(&held)?);
+        fetch_account(&target, &secret).await
     } else {
         None
     };
-    Ok(AccountStatus {
+    let current = read(directory).map(|current| current.protected_token);
+    if relinked(current.as_deref().ok(), &token, connection.connected) {
+        return Ok(None);
+    }
+    Ok(Some(AccountStatus {
         connection,
         account,
-    })
+    }))
 }
 
 pub fn linked_time_source(directory: &Path) -> Option<super::trusted_time::LinkedTimeSource> {
@@ -203,4 +211,18 @@ pub async fn unlink(directory: &Path, version: &str, live: &dyn Fn() -> bool) ->
     std::fs::remove_file(directory.join("service-connection.json"))
         .map_err(|_| "Cannot remove the connection.")?;
     Ok(revoked)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_account_answer_for_an_earlier_link_is_dropped() {
+        assert!(!relinked(Some("first"), "first", true));
+        assert!(relinked(Some("second"), "first", true));
+        assert!(relinked(Some("second"), "first", false));
+        assert!(relinked(None, "first", true));
+        assert!(!relinked(None, "first", false));
+    }
 }

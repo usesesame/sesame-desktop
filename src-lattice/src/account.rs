@@ -219,7 +219,8 @@ impl HostCore {
                         runtime.block_on(desktop_sync::account_status(directory, VERSION))
                     });
                 let shown = match answer {
-                    Ok(found) => view(
+                    Ok(None) => return,
+                    Ok(Some(found)) => view(
                         found.connection,
                         found.account,
                         sesame_app::diagnostics::log::unix_now(),

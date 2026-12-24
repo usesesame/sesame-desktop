@@ -63,6 +63,15 @@ fn receive<T: serde::de::DeserializeOwned>(reader: &mut impl Read, max: u32) -> 
 
 type Keys = HashMap<Arc<str>, usize>;
 
+fn same_session(core: &HostCore, epoch: u64, generation: u64) -> bool {
+    core.state.session_epoch() == epoch
+        && core.bridge.generation.load(Ordering::Acquire) == generation
+}
+
+fn picker_open(core: &HostCore, epoch: u64, generation: u64) -> bool {
+    same_session(core, epoch, generation) && !core.bridge.quick_closed.load(Ordering::Acquire)
+}
+
 pub(crate) fn launch(core: Arc<HostCore>, stamp: Stamp, dark: bool, keys: Keys) -> bool {
     if core.bridge.quick_active.swap(true, Ordering::AcqRel) {
         core.bridge.quick_closed.store(true, Ordering::Release);
@@ -75,13 +84,10 @@ pub(crate) fn launch(core: Arc<HostCore>, stamp: Stamp, dark: bool, keys: Keys) 
     let result = std::thread::Builder::new()
         .name("quick-access".into())
         .spawn(move || {
-            let live = || {
-                worker.state.session_epoch() == stamp.epoch
-                    && worker.bridge.generation.load(Ordering::Acquire) == generation
-                    && !worker.bridge.quick_closed.load(Ordering::Acquire)
-            };
+            let session = || same_session(&worker, stamp.epoch, generation);
+            let live = || picker_open(&worker, stamp.epoch, generation);
             if live() {
-                match interact(&worker, stamp, dark, keys, &live) {
+                match interact(&worker, stamp, dark, keys, &live, &session) {
                     Ok(true) if away => {
                         worker.bridge.send(Event::StepBack);
                     }
@@ -140,6 +146,7 @@ fn interact(
     dark: bool,
     keys: Keys,
     live: &(dyn Fn() -> bool + Sync),
+    session: &(dyn Fn() -> bool + Sync),
 ) -> Result<bool, ()> {
     #[cfg(target_os = "linux")]
     let exe = std::path::PathBuf::from("/proc/self/exe");
@@ -222,7 +229,7 @@ fn interact(
     if Instant::now() >= deadline {
         return Err(());
     }
-    finish_selection(core, stamp, &keys, &item, choice, live)
+    finish_selection(core, stamp, &keys, &item, choice, live, session)
 }
 
 fn finish_selection(
@@ -232,6 +239,7 @@ fn finish_selection(
     item: &quick::QuickAccessItem,
     choice: Option<usize>,
     live: &dyn Fn() -> bool,
+    session: &dyn Fn() -> bool,
 ) -> Result<bool, ()> {
     if !live() || core.current().map_err(|_| ())?.0 != stamp {
         return Err(());
@@ -252,7 +260,7 @@ fn finish_selection(
         return Err(());
     }
     let copy = || {
-        core.write_session(live, |core| {
+        core.write_session(session, |core| {
             if !live() || core.current()?.0 != stamp {
                 return Err(Failure::Conflict);
             }
@@ -262,7 +270,7 @@ fn finish_selection(
                 &item.id,
                 action.field,
                 |value, expiry| {
-                    if !live() || !core.current().is_ok_and(|(current, _)| current == stamp) {
+                    if !session() || !core.current().is_ok_and(|(current, _)| current == stamp) {
                         return Err("The vault changed.".into());
                     }
                     core.bridge

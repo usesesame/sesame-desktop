@@ -138,10 +138,15 @@ fn native_approvals_need_focus_and_quick_access_records_only_a_delivered_copy() 
         .position(|action| action.field == "username")
         .unwrap();
     let (item, choice) = selected_row(search(), 7, 7, 0, Some(plain)).unwrap();
-    assert!(finish_selection(&core, stamp, &Keys::new(), &item, choice, &|| true).is_err());
+    assert!(
+        finish_selection(&core, stamp, &Keys::new(), &item, choice, &|| true, &|| {
+            true
+        })
+        .is_err()
+    );
     let mut stale = stamp;
     stale.revision += 1;
-    assert!(finish_selection(&core, stale, &keys, &item, choice, &|| true).is_err());
+    assert!(finish_selection(&core, stale, &keys, &item, choice, &|| true, &|| true).is_err());
     let secret = item
         .actions
         .iter()
@@ -157,6 +162,8 @@ fn native_approvals_need_focus_and_quick_access_records_only_a_delivered_copy() 
     };
     let before = releases();
     let pending = std::sync::atomic::AtomicBool::new(true);
+    let generation = core.bridge.generation.load(Ordering::Acquire);
+    let (core, keys, item) = (&core, &keys, &item);
     std::thread::scope(|scope| {
         let prompt = scope.spawn(|| {
             core.bridge.ask(
@@ -212,8 +219,8 @@ fn native_approvals_need_focus_and_quick_access_records_only_a_delivered_copy() 
         };
         for copied in [false, true] {
             focused(&mut window, false);
-            let copy =
-                scope.spawn(|| finish_selection(&core, stamp, &keys, &item, choice, &|| true));
+            let copy = scope
+                .spawn(|| finish_selection(core, stamp, keys, item, choice, &|| true, &|| true));
             for _ in 0..20 {
                 window.runtime.advance(Duration::from_millis(5));
                 assert!(window.clipboard().is_empty());
@@ -229,6 +236,29 @@ fn native_approvals_need_focus_and_quick_access_records_only_a_delivered_copy() 
             assert_eq!(releases(), before + usize::from(copied));
         }
 
+        focused(&mut window, false);
+        core.bridge.quick_closed.store(false, Ordering::Release);
+        assert!(picker_open(core, stamp.epoch, generation));
+        let copy = scope.spawn(|| {
+            let open = || picker_open(core, stamp.epoch, generation);
+            let session = || same_session(core, stamp.epoch, generation);
+            finish_selection(core, stamp, keys, item, choice, &open, &session)
+        });
+        focused(&mut window, true);
+        let until = Instant::now() + Duration::from_secs(3);
+        while window.clipboard().is_empty() {
+            assert!(Instant::now() < until, "missing clipboard job");
+            window.runtime.advance(Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        core.bridge.quick_active.store(true, Ordering::Release);
+        assert!(super::launch(core.clone(), stamp, false, Keys::new()));
+        core.bridge.quick_active.store(false, Ordering::Release);
+        window.clipboard_written(true);
+        assert_eq!(copy.join().unwrap(), Ok(true));
+        assert!(core.current().is_ok());
+        assert_eq!(releases(), before + 1);
+
         core.presence.set_strict_secret_presence(true);
         for proof in [
             None,
@@ -236,8 +266,9 @@ fn native_approvals_need_focus_and_quick_access_records_only_a_delivered_copy() 
             Some(password.as_str()),
         ] {
             core.presence.revoke();
-            let copy = scope
-                .spawn(|| finish_selection(&core, stamp, &keys, &item, Some(secret), &|| true));
+            let copy = scope.spawn(|| {
+                finish_selection(core, stamp, keys, item, Some(secret), &|| true, &|| true)
+            });
             wait_for(&mut window, |w| node(w, "live-proof").is_some());
             assert!(window.clipboard().is_empty());
             let right = proof == Some(password.as_str());
@@ -260,6 +291,26 @@ fn native_approvals_need_focus_and_quick_access_records_only_a_delivered_copy() 
             );
             assert_eq!(releases(), before + 1 + usize::from(right));
         }
+
+        core.presence.set_strict_secret_presence(false);
+        core.bridge.quick_closed.store(false, Ordering::Release);
+        let generation = core.bridge.generation.load(Ordering::Acquire);
+        let copy = scope.spawn(move || {
+            let open = || picker_open(core, stamp.epoch, generation);
+            let session = || same_session(core, stamp.epoch, generation);
+            finish_selection(core, stamp, keys, item, choice, &open, &session)
+        });
+        focused(&mut window, true);
+        let until = Instant::now() + Duration::from_secs(3);
+        while window.clipboard().is_empty() {
+            assert!(Instant::now() < until, "missing clipboard job");
+            window.runtime.advance(Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        core.bridge.revoke();
+        window.clipboard_written(true);
+        assert_eq!(copy.join().unwrap(), Err(()));
+        assert!(core.current().is_err());
     });
 }
 
