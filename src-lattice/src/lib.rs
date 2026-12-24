@@ -19,6 +19,8 @@ pub mod diagnostics;
 pub mod edition;
 mod preferences;
 pub mod profile;
+#[cfg(windows)]
+pub mod startup;
 mod website_icons;
 pub fn protect_helper() -> std::io::Result<()> {
     dll_search::harden_process()?;
