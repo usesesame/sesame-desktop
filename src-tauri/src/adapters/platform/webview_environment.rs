@@ -1,14 +1,13 @@
+use sesame_platform::certificate_environment::CERTIFICATE_OVERRIDES;
 use std::ffi::{OsStr, OsString};
 
-const BLOCKED_VARIABLES: [&str; 8] = [
+const BLOCKED_VARIABLES: [&str; 6] = [
     "TAURI_WEBVIEW_AUTOMATION",
     "WEBKIT_INSPECTOR_SERVER",
     "WEBKIT_INSPECTOR_HTTP_SERVER",
     "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS",
     "WEBKIT_ENABLE_DEBUG_PERMISSIONS_IN_SANDBOX",
     "WEBKIT_INJECTED_BUNDLE_PATH",
-    "SSL_CERT_FILE",
-    "SSL_CERT_DIR",
 ];
 
 const BLOCKED_PREFIXES: [&str; 1] = ["JSC_"];
@@ -18,6 +17,7 @@ fn is_blocked(name: &OsStr) -> bool {
         return false;
     };
     BLOCKED_VARIABLES.contains(&name)
+        || CERTIFICATE_OVERRIDES.contains(&name)
         || BLOCKED_PREFIXES
             .iter()
             .any(|prefix| name.starts_with(prefix))

@@ -58,6 +58,8 @@ In scope:
   PIN handling, throttling, backups, restore, import, secure deletion,
   inactivity locking, clipboard handling.
 - The desktop interface (`src/`) where it can expose or mishandle vault data.
+- The native desktop app (`src-lattice/`), which has not replaced the current
+  app yet.
 - The native-messaging host, local transport, and fill approval path under
   `src-tauri/src/bin/`, `src-tauri/src/adapters/platform/`, and
   `src-tauri/src/browser_fill*.rs`.
@@ -378,6 +380,16 @@ good-faith report that turns out to be out of scope is not held against you.
   type, as it can read a secret the window shows. Entering them in a native
   prompt would keep them out of the web process. The secrets the window shows
   would still be readable there, and Sesame has no such prompt.
+- The native desktop app in `src-lattice/` has not replaced the current app. It
+  draws its window in the same process that holds the vault key, so graphics
+  drivers and Vulkan layers installed on the computer run inside that process.
+  A harmful driver or layer could read the open vault. The current app keeps
+  drawing in the separate web process described above.
+- When a secret is hidden or the vault locks, the native app overwrites the text
+  it kept for drawing. It does not overwrite every other copy. Text in the
+  window's own structure is freed without being wiped, and on a computer without
+  a usable graphics card so are the drawn pixels. Those bytes stay in the
+  process's memory until something else uses the space.
 - On Linux, Sesame asks the kernel to keep the vault key out of swap and crash
   dumps. When the kernel refuses, for example under a low memory lock limit,
   the key stays in ordinary memory that Sesame wipes on lock, and the

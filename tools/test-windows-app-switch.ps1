@@ -50,6 +50,14 @@ function Get-TerminalPathCount {
 
 function Get-InstalledHash { (Get-FileHash -LiteralPath $program -Algorithm SHA256).Hash }
 
+Add-Type -Namespace Sesame -Name Capture -MemberDefinition '[DllImport("user32.dll")] public static extern bool GetWindowDisplayAffinity(IntPtr window, out uint affinity);'
+
+function Test-LeftOutOfCapture {
+  param([IntPtr]$Window)
+  $affinity = [uint32]0
+  return [Sesame.Capture]::GetWindowDisplayAffinity($Window, [ref]$affinity) -and $affinity -eq 0x11
+}
+
 function Test-ProfileHeld {
   $file = [IO.File]::Open($profileLock, 'Open', 'ReadWrite', 'ReadWrite, Delete')
   try {
@@ -95,6 +103,7 @@ function Test-Launch {
       $window = $process.MainWindowHandle -ne [IntPtr]::Zero
     } until (($registered -and $window) -or (Get-Date) -gt $deadline)
     Assert-True $window "$Name opens a window"
+    Assert-True (Test-LeftOutOfCapture $process.MainWindowHandle) "$Name keeps its window out of screenshots"
     Assert-True $registered "$Name registers its browser helper"
     $manifest = (Get-Item -LiteralPath $hostKey).GetValue('')
     $helper = (Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json).path

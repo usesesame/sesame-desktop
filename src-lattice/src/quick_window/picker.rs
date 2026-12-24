@@ -226,6 +226,9 @@ const FOCUS_GRACE: Duration = Duration::from_millis(1200);
 
 struct Popup(Runtime<Picker, SystemText>, Option<Instant>);
 impl App for Popup {
+    fn excluded_from_capture(&self) -> bool {
+        !self.0.program.page.capture
+    }
     fn connect(&mut self, waker: platform::Waker) {
         self.0.connect(waker)
     }

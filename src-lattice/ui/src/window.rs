@@ -128,6 +128,12 @@ impl App for Window {
         Some(crate::shell::TITLE_BAR)
     }
 
+    fn excluded_from_capture(&self) -> bool {
+        self.broker
+            .as_ref()
+            .is_some_and(|broker| broker.excluded_from_capture())
+    }
+
     fn title_bar_changed(&mut self, state: platform::TitleBarState) {
         if self.runtime.program.title_bar != state {
             let _ = self.runtime.sender().send(crate::Msg::TitleBar(state));
@@ -533,6 +539,30 @@ mod tests {
         let _ = vaulted.checkup();
         vaulted.document_retired();
         assert_eq!(vaulted.findings_count, 0);
+    }
+
+    #[test]
+    fn the_window_stays_out_of_screenshots_when_its_host_says_so() {
+        use latticeui::ui::{ResetSender, Sender};
+
+        struct Host(bool);
+        impl crate::approval::Bridge for Host {
+            fn bind(&self, _: Sender<crate::Msg>) {}
+            fn focus(&self, _: bool) {}
+            fn bind_reset(&self, _: ResetSender<crate::Msg>) {}
+            fn excluded_from_capture(&self) -> bool {
+                self.0
+            }
+        }
+
+        let style = crate::stylist(Stylesheet::parse(""), 1100., 800., false);
+        let mut window =
+            Application::new(Desktop::overview(false, true, 10)).window(style, SystemText::new());
+        assert!(!window.excluded_from_capture());
+        for hides in [true, false] {
+            window.bind_broker(std::sync::Arc::new(Host(hides)));
+            assert_eq!(window.excluded_from_capture(), hides);
+        }
     }
 
     #[test]

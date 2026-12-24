@@ -593,6 +593,7 @@ impl Desktop {
         self.quick = None;
         let draft = self.note_draft();
         self.retire_release(cx);
+        cx.forget_text();
         cx.cancel_press();
         self.account_menu = None;
         let Loaded {

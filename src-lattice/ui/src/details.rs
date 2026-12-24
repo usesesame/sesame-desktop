@@ -1289,6 +1289,47 @@ mod tests {
         rt.sender().send(result).unwrap();
     }
 
+    struct Forgets(std::rc::Rc<std::cell::Cell<usize>>);
+
+    impl latticeui::layout::TextMeasure for Forgets {
+        fn measure(
+            &mut self,
+            text: &str,
+            style: &latticeui::style::computed::ComputedStyle,
+            width: Option<f32>,
+        ) -> (f32, f32) {
+            latticeui::layout::FixedAdvance.measure(text, style, width)
+        }
+
+        fn forget(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    #[test]
+    fn hiding_a_password_forgets_the_text_that_was_drawn() {
+        let forgets = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut rt = Application::new(Desktop::scene(false, true, "detail")).into_runtime(
+            stylist(Stylesheet::parse(""), 1000., 760., false),
+            Forgets(forgets.clone()),
+        );
+        let click = |rt: &mut Runtime<Desktop, Forgets>| {
+            let node = input::node(rt, "reveal-password").unwrap();
+            rt.apply(vec![Action::Click(node)]);
+        };
+        click(&mut rt);
+        assert!(!rt.program.workflows.revealed.value.is_empty());
+        let shown = forgets.get();
+        click(&mut rt);
+        assert!(rt.program.workflows.revealed.value.is_empty());
+        assert_eq!(forgets.get(), shown + 1);
+        click(&mut rt);
+        let shown = forgets.get();
+        rt.advance(crate::workflows::REVEAL_TIMEOUT);
+        assert!(rt.program.workflows.revealed.value.is_empty());
+        assert_eq!(forgets.get(), shown + 1);
+    }
+
     #[test]
     fn copy_feedback_waits_for_publication_and_rejects_stale_results() {
         let mut rt = detail();

@@ -18,6 +18,9 @@ pub trait Bridge: Send + Sync {
     ) -> bool {
         false
     }
+    fn excluded_from_capture(&self) -> bool {
+        false
+    }
     fn sync_soon(&self) {}
     fn editing(&self, _editing: bool) {}
     fn bind(&self, sender: latticeui::ui::Sender<Msg>);
