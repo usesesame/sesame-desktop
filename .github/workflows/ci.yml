@@ -957,16 +957,16 @@ jobs:
             native=$(ls "$PWD"/src-lattice/target/bundle/release/bundle/$kind/*.$kind)
             (cd "$(dirname "$current")" && sha256sum "$(basename "$current")") > current-sums
             (cd "$(dirname "$native")" && sha256sum "$(basename "$native")") > native-sums
-            xvfb-run -a node tools/linux-shipped-package-gate.mjs --native --switch \
+            bash tools/run-in-login-session.sh xvfb-run -a node tools/linux-shipped-package-gate.mjs --native --switch \
               --package "$native" --previous "$current" --previous-sums current-sums --out "linux-app-switch/$kind-native"
-            xvfb-run -a node tools/linux-shipped-package-gate.mjs --switch \
+            bash tools/run-in-login-session.sh xvfb-run -a node tools/linux-shipped-package-gate.mjs --switch \
               --package "$current" --previous "$native" --previous-sums native-sums --out "linux-app-switch/$kind-back"
           done
 
       - name: Prove the native rpm and AppImage install, launch and answer a browser
         run: |
           for kind in rpm appimage; do
-            xvfb-run -a node tools/linux-shipped-package-gate.mjs --native \
+            bash tools/run-in-login-session.sh xvfb-run -a node tools/linux-shipped-package-gate.mjs --native \
               --package "$(ls src-lattice/target/bundle/release/bundle/$kind/*)" --out "linux-app-switch/$kind"
           done
 
