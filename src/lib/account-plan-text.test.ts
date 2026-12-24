@@ -7,7 +7,7 @@ const later = now + 3 * 24 * 60 * 60
 const earlier = now - 60 * 60
 
 function account(plan: ServiceAccount['plan']): ServiceAccount {
-  return { email: 'alex@example.test', plan }
+  return { email: 'alex@example.test', billing: true, plan }
 }
 
 describe('the plan line', () => {
@@ -35,6 +35,15 @@ describe('the plan line', () => {
     expect(describePlan(account({ state: 'email_unverified' }), now)).toMatchObject({ title: 'Email not verified', action: { page: 'account' } })
     expect(describePlan(account({ state: 'ended' }), now)).toMatchObject({ title: 'Sync plan ended', detail: '' })
     expect(describePlan(account({ state: 'none' }), now)).toMatchObject({ title: 'No Sync plan', detail: '' })
+  })
+
+  it('offers no billing page while billing is off, and still opens the account', () => {
+    for (const state of ['active', 'payment_due', 'included', 'ended', 'none', 'unavailable'] as const) {
+      const on = account({ state, interval: 'monthly', graceEndsAt: later })
+      const off = describePlan({ ...on, billing: false }, now)
+      expect(off, state).toEqual({ ...describePlan(on, now), action: null })
+    }
+    expect(describePlan({ ...account({ state: 'email_unverified' }), billing: false }, now).action).toEqual({ label: 'Open account', page: 'account', primary: false })
   })
 
   it('says until when an included plan lasts', () => {
