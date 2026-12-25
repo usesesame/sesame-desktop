@@ -285,6 +285,7 @@ fn the_page_is_asked_for_its_sharpest_icon_first() {
 fn an_address_is_asked_for_once_even_after_a_redirect() {
     let html = r#"<link rel="icon" href="/favicon.ico">
         <link rel="icon" sizes="32x32" href="/32.png">
+        <link rel="icon" sizes="64x64" href="/favicon.ico#v2">
         <link rel="icon" sizes="16x16" href="/favicon.ico?v=2">"#;
     let left = |asked: &[&str], page: &str| {
         let known = Asked::default();
@@ -304,6 +305,31 @@ fn an_address_is_asked_for_once_even_after_a_redirect() {
     assert_eq!(left(&[bare], "https://example.test/"), others);
     assert_eq!(left(&[bare, www], "https://www.example.test/"), others);
     assert_eq!(left(&[bare], "https://www.example.test/").len(), 3);
+}
+
+#[test]
+fn a_redirect_that_leads_to_the_same_address_again_is_not_followed() {
+    for location in [
+        "/static/favicon.ico",
+        "/en/",
+        "https://example.test/favicon.ico",
+        "https://EXAMPLE.test/other",
+    ] {
+        assert!(
+            redirect_target("example.test", location).is_err(),
+            "{location}"
+        );
+    }
+    for (saved, location, host) in [
+        (
+            "example.test",
+            "https://www.example.test/",
+            "www.example.test",
+        ),
+        ("www.example.test", "https://example.test/", "example.test"),
+    ] {
+        assert_eq!(redirect_target(saved, location).as_deref(), Ok(host));
+    }
 }
 
 const DAY: u64 = 24 * 60 * 60;
@@ -348,6 +374,7 @@ fn both_apps_look_for_a_sharp_icon_and_remember_the_lookup() {
     assert!(body.contains("sharpest_icon(") && body.contains("fetch_declared_icon("));
     assert_eq!(lookup.matches("asked.note(").count(), 2);
     assert_eq!(lookup.matches("asked.leave_out(").count(), 1);
+    assert_eq!(lookup.matches("Asked::default()").count(), 1);
     for app in [
         include_str!("website_icons.rs"),
         include_str!("../../../src/adapters/network/website_icons.rs"),

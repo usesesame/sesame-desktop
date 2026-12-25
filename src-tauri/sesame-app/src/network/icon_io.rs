@@ -349,9 +349,10 @@ fn declared_icon_urls(html: &str, page_url: &url::Url, site_host: &str) -> Vec<u
         if href.is_empty() || media_type.contains("svg") {
             continue;
         }
-        let Ok(candidate) = page_url.join(&href) else {
+        let Ok(mut candidate) = page_url.join(&href) else {
             continue;
         };
+        candidate.set_fragment(None);
         if candidate.path().to_ascii_lowercase().ends_with(".svg")
             || !allowed_icon_url(&candidate, site_host)
         {
@@ -475,9 +476,7 @@ fn redirect_target(original: &str, location: &str) -> VaultResult<String> {
     }
     let host = target.host_str().ok_or_else(refused)?.to_ascii_lowercase();
     let original = original.to_ascii_lowercase();
-    let same_site =
-        host == original || host == format!("www.{original}") || original == format!("www.{host}");
-    if !same_site {
+    if host != format!("www.{original}") && original != format!("www.{host}") {
         return Err(refused());
     }
     Ok(host)
