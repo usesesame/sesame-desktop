@@ -14,9 +14,11 @@ release cannot be published without saying what changed in it.
   you close the editor.
 - The update message shows only the version and Sesame's own words, because the
   text that used to follow it was not signed. **What's new** opens this
-  changelog.
-- The Windows installer and uninstaller keep their helper files, including the
-  WebView2 setup, in a folder that only administrators can write.
+  changelog. When Sesame cannot install a waiting update itself, the button
+  says **Releases** and opens the releases page.
+- The Windows installer and uninstaller keep their plugin files in a folder that
+  only administrators can write. The installer keeps the WebView2 setup there
+  too.
 
 ## 0.8.1
 

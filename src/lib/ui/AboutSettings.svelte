@@ -29,7 +29,7 @@
       <article>
         <div class="setting-copy"><strong>{vaultText(summary.title)}</strong>{#if downloading || summary.detail}<p>{vaultText(downloading || summary.detail)}</p>{/if}</div>
         <div class="about-actions">
-          {#if summary.releasesLink}<button type="button" class="text-button" on:click={() => onOpenPage(summary.canInstall ? 'changelog' : 'releases')}>{summary.attention ? 'What’s new' : 'Releases'} <Icon name="external" size={14} /></button>{/if}
+          {#if summary.releasesLink}<button type="button" class="text-button" on:click={() => onOpenPage(summary.canInstall ? 'changelog' : 'releases')}>{summary.canInstall ? 'What’s new' : 'Releases'} <Icon name="external" size={14} /></button>{/if}
           {#if installable}
             <button type="button" class="primary-button" disabled={updateWorking} on:click={onInstallUpdate}>{updateWorking ? 'Installing…' : 'Install and restart'}</button>
           {:else}
