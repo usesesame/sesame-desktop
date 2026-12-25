@@ -5,9 +5,10 @@ use crate::crypto::{
     bytes_match, decrypt_bytes, default_kdf_params, derive_key, encrypt_bytes,
     master_password_kdf_params, unwrap_with_password,
 };
+use crate::key_bytes::KeyBytes;
 use crate::platform::{ensure_device_protection, protect_for_device};
 use crate::types::{CipherBlob, KdfParams, PinWrap};
-use crate::util::{fill_secret, generate_recovery_kit};
+use crate::util::generate_recovery_kit;
 use crate::{UnlockedVault, VaultResult, PIN_WRAP_AAD, RECOVERY_WRAP_AAD, WRAP_AAD};
 
 pub const VAULT_CHANGED_DURING_CHECK: &str =
@@ -94,7 +95,7 @@ impl SecretProof {
             .as_ref()
             .ok_or("This vault does not have a recovery wrapper.")?;
         let normalized = Zeroizing::new(recovery_kit.trim().to_ascii_uppercase());
-        let wrapping_key = Zeroizing::new(derive_key(&normalized, kdf)?);
+        let wrapping_key = derive_key(&normalized, kdf)?;
         let candidate = decrypt_bytes(&wrapping_key, wrap, RECOVERY_WRAP_AAD).ok();
         Ok(Self {
             settings: settings.clone(),
@@ -126,13 +127,13 @@ impl SecretProof {
 
 pub struct NewMasterWrap {
     kdf: KdfParams,
-    wrapping_key: Zeroizing<[u8; 32]>,
+    wrapping_key: KeyBytes,
 }
 
 impl NewMasterWrap {
     pub fn derive(password: &str) -> VaultResult<Self> {
         let kdf = master_password_kdf_params();
-        let wrapping_key = Zeroizing::new(derive_key(password, &kdf)?);
+        let wrapping_key = derive_key(password, &kdf)?;
         Ok(Self { kdf, wrapping_key })
     }
 
@@ -145,14 +146,14 @@ impl NewMasterWrap {
 pub struct NewRecoveryKit {
     kit: Zeroizing<String>,
     kdf: KdfParams,
-    wrapping_key: Zeroizing<[u8; 32]>,
+    wrapping_key: KeyBytes,
 }
 
 impl NewRecoveryKit {
     pub fn generate() -> VaultResult<Self> {
         let kit = Zeroizing::new(generate_recovery_kit()?);
         let kdf = default_kdf_params();
-        let wrapping_key = Zeroizing::new(derive_key(&kit, &kdf)?);
+        let wrapping_key = derive_key(&kit, &kdf)?;
         Ok(Self {
             kit,
             kdf,
@@ -168,7 +169,7 @@ impl NewRecoveryKit {
     pub fn keeping(recovery_kit: &str) -> VaultResult<Self> {
         let kit = Zeroizing::new(recovery_kit.trim().to_ascii_uppercase());
         let kdf = default_kdf_params();
-        let wrapping_key = Zeroizing::new(derive_key(&kit, &kdf)?);
+        let wrapping_key = derive_key(&kit, &kdf)?;
         Ok(Self {
             kit,
             kdf,
@@ -184,19 +185,18 @@ impl NewRecoveryKit {
 pub struct NewPinWrap {
     kdf: KdfParams,
     protected_pepper: String,
-    wrapping_key: Zeroizing<[u8; 32]>,
+    wrapping_key: KeyBytes,
 }
 
 impl NewPinWrap {
     pub fn prepare(pin: &str) -> VaultResult<Self> {
         crate::storage::validate_new_unlock_pin(pin)?;
-        let mut pepper = Zeroizing::new([0_u8; 32]);
-        fill_secret(&mut *pepper)?;
+        let pepper = KeyBytes::random()?;
         ensure_device_protection()?;
         let protected_pepper = URL_SAFE_NO_PAD.encode(protect_for_device(&*pepper)?);
         let kdf = default_kdf_params();
         let secret = crate::storage::pin_secret(pin, &*pepper);
-        let wrapping_key = Zeroizing::new(derive_key(secret.as_str(), &kdf)?);
+        let wrapping_key = derive_key(secret.as_str(), &kdf)?;
         Ok(Self {
             kdf,
             protected_pepper,
@@ -205,11 +205,11 @@ impl NewPinWrap {
     }
 
     #[cfg(any(test, feature = "test-util"))]
-    pub fn for_tests(wrapping_key: [u8; 32]) -> Self {
+    pub fn for_tests(wrapping_key: &[u8; 32]) -> Self {
         Self {
             kdf: default_kdf_params(),
             protected_pepper: "fictional-protected-pepper".to_string(),
-            wrapping_key: Zeroizing::new(wrapping_key),
+            wrapping_key: KeyBytes::copy_of(wrapping_key),
         }
     }
 

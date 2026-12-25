@@ -1,10 +1,11 @@
 use std::path::PathBuf;
 use std::sync::MutexGuard;
 
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::application::DesktopEffects;
 use crate::release::ReleasePresence;
+use crate::vault::key_bytes::KeyBytes;
 use crate::vault::key_proof::KeySettings;
 use crate::vault::storage::persist_session;
 use crate::vault::{UnlockedVault, VaultFile, VaultResult, VaultSnapshot, VaultState};
@@ -13,13 +14,11 @@ pub fn install_unlocked_session(
     state: &VaultState,
     session: &mut Option<UnlockedVault>,
     path: PathBuf,
-    mut key_array: [u8; 32],
+    key: &[u8; 32],
     file: VaultFile,
     effects: &dyn DesktopEffects,
 ) -> VaultResult<(VaultSnapshot, u64)> {
-    let opened = sesame_core::api::open_vault_with_key(&file, key_array);
-    key_array.zeroize();
-    let opened = opened?;
+    let opened = sesame_core::api::open_vault_with_key(&file, key)?;
     let pin_unlock_available = opened.file.pin_wrap.is_some();
     let hello_unlock_available = opened.file.hello_wrap.is_some();
     // `OpenedVault` zeroizes on drop, so build the session without moving its fields out.
@@ -92,7 +91,7 @@ pub fn unlock_with_derived_key(
     state: &VaultState,
     effects: &dyn DesktopEffects,
     turn: &UnlockTurn<'_>,
-    derive: impl FnOnce(&VaultFile) -> VaultResult<[u8; 32]>,
+    derive: impl FnOnce(&VaultFile) -> VaultResult<KeyBytes>,
 ) -> VaultResult<(VaultSnapshot, u64)> {
     unlock_checked(state, effects, turn, derive, std::convert::identity)
 }
@@ -101,13 +100,13 @@ fn unlock_checked<E>(
     state: &VaultState,
     effects: &dyn DesktopEffects,
     turn: &UnlockTurn<'_>,
-    derive: impl FnOnce(&VaultFile) -> Result<[u8; 32], E>,
+    derive: impl FnOnce(&VaultFile) -> Result<KeyBytes, E>,
     failure: impl FnOnce(E) -> String,
 ) -> VaultResult<(VaultSnapshot, u64)> {
     let epoch = state.session_epoch();
     let path = effects.vault_path()?;
     let read = sesame_core::loader::VaultLoader::read(&path)?;
-    let key = derive(&read).map(Zeroizing::new);
+    let key = derive(&read);
     let mut session = state
         .session
         .lock()
@@ -120,7 +119,7 @@ fn unlock_checked<E>(
         return Err(LOCKED_DURING_UNLOCK.into());
     }
     let key = key.map_err(failure)?;
-    let installed = install_unlocked_session(state, &mut session, path, *key, current, effects);
+    let installed = install_unlocked_session(state, &mut session, path, &key, current, effects);
     drop(session);
     installed
 }
@@ -171,10 +170,7 @@ pub fn unlock_vault_in_state(
         state,
         effects,
         &turn,
-        |file| {
-            VaultLoader::unwrap_key(file, Credential::MasterPassword(&master_password))
-                .map(|key| *key)
-        },
+        |file| VaultLoader::unwrap_key(file, Credential::MasterPassword(&master_password)),
         |error| {
             if error == LoadFailure::WrongPassword {
                 attempts.failed();

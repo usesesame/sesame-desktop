@@ -57,7 +57,9 @@ fn locked_vault_with_pin() -> TestVault {
     vault
 }
 
-fn password_key(file: &crate::vault::VaultFile) -> crate::vault::VaultResult<[u8; 32]> {
+fn password_key(
+    file: &crate::vault::VaultFile,
+) -> crate::vault::VaultResult<crate::vault::key_bytes::KeyBytes> {
     sesame_core::api::unwrap_key_with_password(file, MASTER_PASSWORD)
 }
 
@@ -325,7 +327,7 @@ fn a_pin_checked_against_one_session_is_not_saved_into_the_next() {
         &vault.state,
         &FakeEffects::new(vault.path().to_path_buf()),
         &checked,
-        &crate::vault::key_proof::NewPinWrap::for_tests([4_u8; 32]),
+        &crate::vault::key_proof::NewPinWrap::for_tests(&[4_u8; 32]),
     );
 
     assert_eq!(saved, Err(VAULT_CHANGED_DURING_CHECK.to_string()));
@@ -719,7 +721,7 @@ fn checked_settings(vault: &TestVault) -> KeySettings {
 fn a_pin_saved_while_the_master_password_changes_never_leaves_a_stale_pin_flag() {
     let vault = TestVault::with_login("fictional-login", "https://northwind.example");
     without_recovery_wrap(&vault);
-    let wrap = crate::vault::key_proof::NewPinWrap::for_tests([4_u8; 32]);
+    let wrap = crate::vault::key_proof::NewPinWrap::for_tests(&[4_u8; 32]);
     let checked = checked_settings(&vault);
     let effects = FakeEffects::new(vault.path().to_path_buf());
     let (derived_tx, derived_rx) = mpsc::channel::<()>();
@@ -779,7 +781,7 @@ fn a_pin_saved_while_the_master_password_changes_never_leaves_a_stale_pin_flag()
 fn a_pin_prepared_before_a_key_change_is_refused() {
     let vault = TestVault::with_login("fictional-login", "https://northwind.example");
     without_recovery_wrap(&vault);
-    let wrap = crate::vault::key_proof::NewPinWrap::for_tests([4_u8; 32]);
+    let wrap = crate::vault::key_proof::NewPinWrap::for_tests(&[4_u8; 32]);
     let checked = checked_settings(&vault);
     change_password(&vault.state, vault.path(), NEW_PASSWORD);
     let before = std::fs::read(vault.path()).expect("vault bytes");
@@ -958,7 +960,7 @@ fn a_join_whose_password_was_checked_before_a_lock_and_unlock_stops_the_adoption
         &vault.state,
         &store,
         &FakeEffects::new(PathBuf::new()),
-        [5_u8; 32],
+        &[5_u8; 32],
         payload,
         MASTER_PASSWORD,
         &vault_id,
@@ -1000,7 +1002,7 @@ fn a_master_password_change_while_joining_stops_the_adoption() {
         &vault.state,
         &store,
         &FakeEffects::new(PathBuf::new()),
-        [5_u8; 32],
+        &[5_u8; 32],
         payload,
         MASTER_PASSWORD,
         &vault_id,

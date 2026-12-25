@@ -11,6 +11,7 @@ use super::devicelist::{DeviceList, DeviceListEntry};
 use super::key_change::PreparedRecovery;
 use super::request::KeyPackageV3;
 use crate::DeviceProtector;
+use sesame_core::key_bytes::KeyBytes;
 use sesame_core::VaultResult;
 
 pub const JOURNAL_FILE_NAME: &str = "sync-rekey-journal.sesame";
@@ -77,7 +78,7 @@ pub struct Journal {
     pub adopted_payload_digest: Option<String>,
     pub prospective_payload_digest: Option<String>,
     recovery_kit: Option<Zeroizing<String>>,
-    key: Zeroizing<[u8; 32]>,
+    key: KeyBytes,
 }
 
 pub fn journal_path(app_local_data_dir: &Path) -> PathBuf {
@@ -117,7 +118,7 @@ impl Journal {
             adopted_payload_digest: None,
             prospective_payload_digest: None,
             recovery_kit: None,
-            key: Zeroizing::new(*key),
+            key: KeyBytes::copy_of(key),
         }
     }
 
@@ -146,7 +147,7 @@ impl Journal {
             adopted_payload_digest: None,
             prospective_payload_digest: prospective_payload_digest.map(str::to_string),
             recovery_kit: Some(Zeroizing::new(recovery_kit)),
-            key: Zeroizing::new(*key),
+            key: KeyBytes::copy_of(key),
         })
     }
 
@@ -289,9 +290,7 @@ impl Journal {
         if secrets.len() < 32 {
             return Err(UNREADABLE.to_string());
         }
-        let key: [u8; 32] = secrets[..32]
-            .try_into()
-            .map_err(|_| UNREADABLE.to_string())?;
+        let key = KeyBytes::from_slice(&secrets[..32]).ok_or_else(|| UNREADABLE.to_string())?;
         let recovery_kit = if secrets.len() > 32 {
             let text = std::str::from_utf8(&secrets[32..]).map_err(|_| UNREADABLE.to_string())?;
             Some(Zeroizing::new(text.to_string()))
@@ -314,7 +313,7 @@ impl Journal {
             adopted_payload_digest: stored.adopted_payload_digest,
             prospective_payload_digest: stored.prospective_payload_digest,
             recovery_kit,
-            key: Zeroizing::new(key),
+            key,
         })
     }
 
@@ -341,8 +340,8 @@ impl Journal {
         Ok(purpose)
     }
 
-    pub fn key(&self) -> [u8; 32] {
-        *self.key
+    pub fn key(&self) -> &[u8; 32] {
+        &self.key
     }
 
     pub fn recovery_kit(&self) -> Option<String> {
@@ -425,9 +424,9 @@ impl Journal {
         let opened = protector.unprotect(&protected);
         protected.zeroize();
         let mut bytes = opened.map_err(|_| UNREADABLE.to_string())?;
-        let key: Result<[u8; 32], _> = bytes.as_slice().try_into();
+        let key = KeyBytes::from_slice(&bytes);
         bytes.zeroize();
-        let key = key.map_err(|_| UNREADABLE.to_string())?;
+        let key = key.ok_or_else(|| UNREADABLE.to_string())?;
         let recovery_kit = match stored.protected_recovery_kit {
             Some(encoded) => {
                 let mut protected = URL_SAFE_NO_PAD
@@ -462,7 +461,7 @@ impl Journal {
             adopted_payload_digest: stored.adopted_payload_digest,
             prospective_payload_digest: stored.prospective_payload_digest,
             recovery_kit,
-            key: Zeroizing::new(key),
+            key,
         })
     }
 
@@ -569,7 +568,7 @@ mod tests {
         let (path, entry) = saved(&world, "round-trip");
         assert!(is_pending(&path));
         let loaded = Journal::load_with(&path, &TestProtector).expect("loaded");
-        assert_eq!(loaded.key(), [4u8; 32]);
+        assert_eq!(*loaded.key(), [4u8; 32]);
         assert_eq!(loaded.vault_id, VAULT);
         assert_eq!(loaded.entry_index, entry.index);
         assert_eq!(loaded.entry_digest, entry.digest());
@@ -590,7 +589,7 @@ mod tests {
         });
         let loaded = Journal::load_with(&path, &TestProtector).expect("loaded");
         assert!(loaded.recovery.is_none());
-        assert_eq!(loaded.key(), [4u8; 32]);
+        assert_eq!(*loaded.key(), [4u8; 32]);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -632,7 +631,7 @@ mod tests {
         .save_with(&path, &TestProtector)
         .expect("saved");
         assert_eq!(
-            Journal::load_with(&path, &TestProtector)
+            *Journal::load_with(&path, &TestProtector)
                 .expect("loaded")
                 .key(),
             [5u8; 32]

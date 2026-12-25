@@ -1,6 +1,9 @@
 //! Windows Hello unlock via the CNG Passport KSP; the private key never leaves the device.
 //! `NCryptDecrypt` requires a fresh Hello gesture; Sesame only ever sees success or failure.
 
+#[cfg(windows)]
+use crate::key_bytes::with_cleared_stack;
+use crate::key_bytes::KeyBytes;
 use crate::{VaultResult, HELLO_KEY_NAME_PREFIX};
 
 const KEY_ID_CHARS: usize = 16;
@@ -30,7 +33,7 @@ const HELLO_OAEP_LABEL: &[u8] = b"sesame:hello-wrapped-vault-key:v1";
 
 #[cfg(windows)]
 mod win {
-    use super::{HelloWrapMaterial, VaultResult, HELLO_OAEP_LABEL};
+    use super::{HelloWrapMaterial, KeyBytes, VaultResult, HELLO_OAEP_LABEL};
     use std::ffi::c_void;
     use windows_sys::Win32::Security::Cryptography::{
         NCryptCreatePersistedKey, NCryptDecrypt, NCryptDeleteKey, NCryptEncrypt, NCryptFinalizeKey,
@@ -202,7 +205,7 @@ mod win {
     }
 
     /// The one call gated on a fresh gesture; every failure mode reads as a plain decrypt failure.
-    pub fn open_and_unwrap(key_name: &str, ciphertext: &[u8]) -> VaultResult<[u8; 32]> {
+    pub fn open_and_unwrap(key_name: &str, ciphertext: &[u8]) -> VaultResult<KeyBytes> {
         let provider = open_provider()?;
         let name_wide = wide(key_name);
         let mut key: NCRYPT_KEY_HANDLE = 0;
@@ -242,10 +245,8 @@ mod win {
             );
         }
         plain.truncate(written as usize);
-        let result: VaultResult<[u8; 32]> = plain
-            .as_slice()
-            .try_into()
-            .map_err(|_| "The Windows Hello unlock data for this vault is invalid.".to_string());
+        let result = KeyBytes::from_slice(&plain)
+            .ok_or_else(|| "The Windows Hello unlock data for this vault is invalid.".to_string());
         plain.zeroize();
         result
     }
@@ -296,11 +297,11 @@ pub fn create_and_wrap(key_name: &str, vault_key: &[u8; 32]) -> VaultResult<Hell
 }
 
 #[cfg(windows)]
-pub fn open_and_unwrap(key_name: &str, ciphertext: &[u8]) -> VaultResult<[u8; 32]> {
+pub fn open_and_unwrap(key_name: &str, ciphertext: &[u8]) -> VaultResult<KeyBytes> {
     if !is_sesame_key_name(key_name) {
         return Err(FOREIGN_KEY_NAME.into());
     }
-    win::open_and_unwrap(key_name, ciphertext)
+    with_cleared_stack(|| win::open_and_unwrap(key_name, ciphertext))
 }
 
 #[cfg(windows)]
@@ -322,7 +323,7 @@ pub fn create_and_wrap(_key_name: &str, _vault_key: &[u8; 32]) -> VaultResult<He
 }
 
 #[cfg(not(windows))]
-pub fn open_and_unwrap(_key_name: &str, _ciphertext: &[u8]) -> VaultResult<[u8; 32]> {
+pub fn open_and_unwrap(_key_name: &str, _ciphertext: &[u8]) -> VaultResult<KeyBytes> {
     Err("Windows Hello unlock is available on Windows only.".into())
 }
 

@@ -5,7 +5,6 @@ use std::time::Instant;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use serde::Serialize;
-use zeroize::Zeroize;
 
 use crate::sync::canonical::{ProofError, ProofKind};
 use crate::sync::client::{StateView, SyncClient, SyncError};
@@ -513,7 +512,7 @@ pub fn prepare_recovery(
 ) -> Result<(String, crate::sync::key_change::PreparedRecovery), String> {
     let kit = generate_recovery_kit()?;
     let kdf = default_kdf_params();
-    let wrapping_key = zeroize::Zeroizing::new(derive_key(&kit, &kdf)?);
+    let wrapping_key = derive_key(&kit, &kdf)?;
     let wrap = encrypt_bytes(&wrapping_key, key, RECOVERY_WRAP_AAD)?;
     Ok((kit, crate::sync::key_change::PreparedRecovery { wrap, kdf }))
 }
@@ -1272,15 +1271,10 @@ pub fn prepare_key_change_in_state(
         let unlocked = session.as_ref().ok_or(LOCKED)?;
         confirm_master_password(unlocked, &proof)?;
     }
-    let mut key = [0u8; 32];
-    crate::vault::util::fill_secret(&mut key)?;
-    let made = prepare_recovery(&key);
-    let result = made.map(|(kit, recovery)| {
-        prepared.stage_with_kit(&key, recovery, &kit, Instant::now());
-        SyncPreparedKit { recovery_kit: kit }
-    });
-    key.zeroize();
-    result
+    let key = crate::vault::key_bytes::KeyBytes::random()?;
+    let (kit, recovery) = prepare_recovery(&key)?;
+    prepared.stage_with_kit(&key, recovery, &kit, Instant::now());
+    Ok(SyncPreparedKit { recovery_kit: kit })
 }
 
 pub fn refuse_self_removal(device_id: &str, own_device_id: &str) -> Result<(), String> {

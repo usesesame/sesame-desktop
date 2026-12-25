@@ -40,6 +40,10 @@ mod engine_tests;
 mod fuzz_entry_tests;
 
 #[cfg(test)]
+#[path = "../../sesame-core/tests/support/stack_probe.rs"]
+mod stack_probe;
+
+#[cfg(test)]
 mod test_support;
 
 #[cfg(test)]

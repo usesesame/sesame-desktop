@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::{encrypt_bytes, serialize_payload};
+use crate::key_bytes::KeyBytes;
 use crate::last_vault::replace_vault;
 use crate::loader::{Credential, VaultLoader};
 use crate::platform::{
@@ -610,7 +611,7 @@ where
 
 pub struct PreparedRestore {
     file: VaultFile,
-    key: Zeroizing<[u8; 32]>,
+    key: KeyBytes,
     vault_id: Option<String>,
     revision: u64,
 }
@@ -717,7 +718,7 @@ pub fn prepare_backup_for_restore(
     }
     Ok(PreparedRestore {
         file,
-        key: Zeroizing::new(*opened.key),
+        key: KeyBytes::copy_of(&opened.key),
         vault_id: opened.payload.vault_id.clone(),
         revision: opened.payload.revision,
     })
