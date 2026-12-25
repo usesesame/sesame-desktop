@@ -308,7 +308,9 @@ test('the Rust checks need no staged helper, and every package still builds and 
     assert.doesNotMatch(jobBlock(ci, name), /continue-on-error:|desktop:host:stage|stage-browser-host|--release|--profile[= ]release/, name)
   }
   assert.match(jobBlock(ci, 'windows-installer'), /npx tauri build --bundles nsis/)
-  assert.match(jobBlock(ci, 'windows-installer'), /^ {8}run: npm run desktop:contracts$/m)
+  for (const command of ['desktop:contracts', 'desktop:check']) {
+    assert.ok(runScriptBlocks(jobBlock(ci, 'windows-installer')).includes(`npm run ${command}`), command)
+  }
   const configFile = JSON.parse(read('src-tauri', 'tauri.conf.json'))
   const windows = JSON.parse(read('src-tauri', 'tauri.windows.conf.json'))
   assert.equal(configFile.build.beforeBuildCommand, 'npm run desktop:bundle:prepare')

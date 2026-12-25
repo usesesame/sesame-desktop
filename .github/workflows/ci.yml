@@ -252,6 +252,9 @@ jobs:
       - name: Run the contracts on Windows
         run: npm run desktop:contracts
 
+      - name: Run the interface checks on Windows
+        run: npm run desktop:check
+
       # Catches a production build or installer template that only breaks
       # under release settings. Unsigned, with no updater artifacts.
       - name: Build the unsigned Windows installer
