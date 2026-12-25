@@ -6,12 +6,6 @@ release cannot be published without saying what changed in it.
 
 ## 0.8.2
 
-- If you decline a browser pairing request or it expires, choose **Pair browser**
-  to try again without closing the previous request yourself.
-- When you save your recovery kit to a file, Sesame asks for your password
-  before opening the file picker if you need to confirm your identity again.
-- If you choose **Add a login** during setup, the Sync prompt waits until
-  you close the editor.
 - When a device leaves Sync, one of your other devices now makes the next vault
   key, so the device that left cannot read what you save afterwards. If a device
   has already left your synced vault, Sesame may ask you to take a new key.
@@ -19,6 +13,12 @@ release cannot be published without saying what changed in it.
 - A device that joins Sync refuses a copy of the vault saved before the current
   vault key.
 - A late answer to an upload no longer undoes a newer Sync change on the device.
+- If you decline a browser pairing request or it expires, choose **Pair browser**
+  to try again without closing the previous request yourself.
+- When you save your recovery kit to a file, Sesame asks for your password
+  before opening the file picker if you need to confirm your identity again.
+- If you choose **Add a login** during setup, the Sync prompt waits until
+  you close the editor.
 
 ## 0.8.1
 
