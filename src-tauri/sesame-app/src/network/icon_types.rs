@@ -4,6 +4,7 @@ const MAX_ICON_BYTES: usize = 128 * 1024;
 const MAX_CACHED_ICON_BYTES: usize = 512 * 1024;
 const MAX_ICON_DIMENSION: u32 = 256;
 const SHARP_ICON_SIDE: u32 = 48;
+const USUAL_ICON_PATH: &str = "/favicon.ico";
 const MAX_SHOWN_SIDE: u32 = 96;
 const PNG_DECODE_MEMORY_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PAGE_BYTES: usize = 256 * 1024;

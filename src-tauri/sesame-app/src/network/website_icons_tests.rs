@@ -261,13 +261,14 @@ fn the_page_is_asked_for_its_sharpest_icon_first() {
             <link rel="icon" sizes="16x16 32x32 48x48" href="/many.ico">
             <link rel="apple-touch-icon" href="/touch.png">
             <link rel="icon" sizes="512x512" href="/huge.png">
+            <link rel="icon" sizes="256x256 1024x1024" href="/largest.png">
             <link rel="icon" sizes="192x192" href="/192.png">
             <link rel="icon" sizes="any" href="/any.ico">"#
         ),
         [
             "/many.ico",
             "/192.png",
-            "/huge.png",
+            "/largest.png",
             "/any.ico",
             "/touch.png",
             "/16.png"
@@ -281,18 +282,64 @@ fn the_page_is_asked_for_its_sharpest_icon_first() {
 }
 
 #[test]
+fn the_usual_icon_is_not_asked_for_again() {
+    let usual = |address: &str| {
+        let address = url::Url::parse(address).expect("address");
+        is_usual_icon(&address, "example.test")
+    };
+    assert!(usual("https://example.test/favicon.ico"));
+    assert!(!usual("https://example.test/favicon.ico?v=2"));
+    assert!(!usual("https://example.test/icons/favicon.ico"));
+    assert!(!usual("https://static.example.test/favicon.ico"));
+}
+
+const DAY: u64 = 24 * 60 * 60;
+
+#[test]
 fn a_small_icon_from_an_older_version_is_looked_up_once_more() {
-    let day = 24 * 60 * 60;
-    let at = 400 * day;
+    let at = 400 * DAY;
     let older: CacheMetadata = serde_json::from_str(&format!(
         r#"{{"fetchedAt":{},"mediaType":"image/png"}}"#,
-        at - day
+        at - DAY
     ))
     .expect("metadata from an older version");
     assert!(!cache_is_fresh(&older, &plain(16), at));
     assert!(cache_is_fresh(&older, &plain(180), at));
-    let stored = serde_json::to_vec(&fetched_metadata(at)).expect("stored");
-    let looked: CacheMetadata = serde_json::from_slice(&stored).expect("read back");
-    assert!(cache_is_fresh(&looked, &plain(16), at + 29 * day));
-    assert!(!cache_is_fresh(&looked, &plain(16), at + 31 * day));
+}
+
+#[test]
+fn a_saved_small_icon_is_shown_for_thirty_days_without_asking_the_site() {
+    let folder = std::env::temp_dir().join(format!("sesame-site-icon-{}", std::process::id()));
+    fs::create_dir_all(&folder).expect("folder");
+    let salt = cache_salt(&folder).expect("salt");
+    let paths = cache_paths(&folder, &salt, "example.test");
+    let load = || {
+        let icons = IconCache::default();
+        let shown = now(icons.load(&folder, 0, "example.test", || true));
+        let failed = read_metadata(&paths.metadata).failed_at;
+        (shown.expect("loaded").map(|icon| icon.width), failed)
+    };
+    save_icon(&paths, &plain(16), unix_time() - 29 * DAY).expect("saved");
+    assert_eq!(load(), (Some(16), None));
+    let stored = read_metadata(&paths.metadata);
+    let png = read_cached_png(&paths.image).expect("icon");
+    assert!(!cache_is_fresh(&stored, &png, unix_time() + 2 * DAY));
+    fs::remove_dir_all(&folder).expect("removed");
+}
+
+#[test]
+fn both_apps_look_for_a_sharp_icon_and_remember_the_lookup() {
+    let lookup = include_str!("icon_io.rs");
+    let start = lookup.find("async fn fetch_site_icon(").expect("lookup");
+    let body = lookup[start..].split("\n}").next().expect("its body");
+    assert!(body.contains("sharpest_icon(") && body.contains("fetch_declared_icon("));
+    for app in [
+        include_str!("website_icons.rs"),
+        include_str!("../../../src/adapters/network/website_icons.rs"),
+    ] {
+        let app = app.split("mod tests {").next().expect("the app code");
+        assert_eq!(app.matches("save_icon(").count(), 1);
+        assert_eq!(app.matches("cache_is_fresh(").count(), 1);
+        assert!(!app.contains("write_atomic(") && !app.contains("fetched_at"));
+    }
 }

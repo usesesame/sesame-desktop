@@ -202,7 +202,7 @@ impl Desktop {
             }
         };
         let description = format!(
-            "Sesame asks each saved site for its icon once and keeps it for 30 days. {status}"
+            "Sesame gets each icon from the saved site, which can see the request, and keeps it for 30 days. {status}"
         );
         let mut row = el("article")
             .class("settings-row-expandable")

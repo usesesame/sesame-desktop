@@ -116,16 +116,15 @@ impl IconCache {
         let _guard = gate()?;
         let icon = match fetched {
             Ok(bytes) => {
-                write_atomic(&paths.image, &bytes)?;
-                metadata = fetched_metadata(now);
+                save_icon(&paths, &bytes, now)?;
                 Some(shown_icon(&bytes)?)
             }
             Err(_) => {
                 metadata.failed_at = Some(now);
+                write_metadata(&paths.metadata, &metadata)?;
                 cached.as_deref().map(shown_icon).transpose()?
             }
         };
-        write_metadata(&paths.metadata, &metadata)?;
         prune_cache(dir, &paths.metadata, &paths.image);
         Ok(icon)
     }

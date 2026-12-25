@@ -114,7 +114,7 @@ async fn contain_panic<T: Send + 'static>(
 }
 
 async fn fetch_site_icon(validated: &ValidatedHost) -> VaultResult<Vec<u8>> {
-    let usual = async { read_icon(fetch_site_path(validated, "/favicon.ico").await?).await };
+    let usual = async { read_icon(fetch_site_path(validated, USUAL_ICON_PATH).await?).await };
     sharpest_icon(usual, fetch_declared_icon(validated)).await
 }
 
@@ -166,9 +166,16 @@ async fn fetch_declared_icon(validated: &ValidatedHost) -> VaultResult<Vec<u8>> 
     let page = fetch_site_path(validated, "/").await?;
     let page_url = page.url().clone();
     let html = read_limited(page, MAX_PAGE_BYTES).await?;
-    let candidates =
+    let mut candidates =
         declared_icon_urls(&String::from_utf8_lossy(&html), &page_url, &validated.host);
+    candidates.retain(|candidate| !is_usual_icon(candidate, &validated.host));
     sharpest_candidate(candidates, fetch_candidate).await
+}
+
+fn is_usual_icon(candidate: &url::Url, site_host: &str) -> bool {
+    candidate.path() == USUAL_ICON_PATH
+        && candidate.query().is_none()
+        && candidate.host_str() == Some(site_host)
 }
 
 async fn fetch_candidate(candidate: url::Url) -> VaultResult<Vec<u8>> {
@@ -333,12 +340,16 @@ fn declared_icon_urls(html: &str, page_url: &url::Url, site_host: &str) -> Vec<u
         {
             continue;
         }
-        let size = attribute(&attributes, "sizes")
+        let sizes: Vec<u32> = attribute(&attributes, "sizes")
             .unwrap_or_default()
             .split_ascii_whitespace()
-            .filter_map(|size| size.split(['x', 'X']).next()?.parse::<u32>().ok())
-            .filter(|size| *size <= MAX_ICON_DIMENSION)
-            .max();
+            .filter_map(|size| size.split(['x', 'X']).next()?.parse().ok())
+            .collect();
+        let accepted = sizes.iter().filter(|size| **size <= MAX_ICON_DIMENSION);
+        let size = accepted.max().copied();
+        if size.is_none() && !sizes.is_empty() {
+            continue;
+        }
         let blurry = size.is_some_and(|size| size < SHARP_ICON_SIDE);
         let distance = size.map_or(u32::MAX, |size| size.abs_diff(MAX_SHOWN_SIDE));
         if !ranked.iter().any(|(_, existing)| existing == &candidate) {
@@ -834,13 +845,15 @@ fn read_cached_png(path: &Path) -> Option<Vec<u8>> {
     Some(png)
 }
 
-fn fetched_metadata(now: u64) -> CacheMetadata {
-    CacheMetadata {
+fn save_icon(paths: &CachePaths, png: &[u8], now: u64) -> VaultResult<()> {
+    let metadata = CacheMetadata {
         fetched_at: Some(now),
         failed_at: None,
         media_type: Some(PNG_MEDIA_TYPE.to_string()),
         looked_for_larger: true,
-    }
+    };
+    write_atomic(&paths.image, png)?;
+    write_metadata(&paths.metadata, &metadata)
 }
 
 fn cache_is_fresh(metadata: &CacheMetadata, png: &[u8], now: u64) -> bool {

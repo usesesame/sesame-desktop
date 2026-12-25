@@ -88,8 +88,7 @@ pub async fn get_website_icon(
     match fetched {
         Ok(bytes) => {
             run_cache_work(move || {
-                write_atomic(&paths.image, &bytes)?;
-                write_metadata(&paths.metadata, &fetched_metadata(now))?;
+                save_icon(&paths, &bytes, now)?;
                 prune_cache(&cache_dir, &paths.metadata, &paths.image);
                 Ok(Some(png_data_url(&bytes)))
             })
