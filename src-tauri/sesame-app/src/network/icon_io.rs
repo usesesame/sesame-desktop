@@ -100,7 +100,7 @@ async fn resolve_public_host(host: String) -> VaultResult<ValidatedHost> {
     Ok(ValidatedHost { host, addresses })
 }
 
-/// One redirect only: HTTPS, same registrable domain, re-checked through the public-address pin.
+/// One redirect only: HTTPS, between the bare and the www name, re-checked through the public-address pin.
 async fn fetch_icon(validated: ValidatedHost) -> VaultResult<Vec<u8>> {
     contain_panic(async move { fetch_site_icon(&validated).await }).await
 }

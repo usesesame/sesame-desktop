@@ -308,12 +308,18 @@ fn an_address_is_asked_for_once_even_after_a_redirect() {
 }
 
 #[test]
-fn a_redirect_that_leads_to_the_same_address_again_is_not_followed() {
+fn a_redirect_is_followed_only_to_the_other_spelling_of_the_site_name() {
     for location in [
         "/static/favicon.ico",
         "/en/",
         "https://example.test/favicon.ico",
         "https://EXAMPLE.test/other",
+        "http://www.example.test/",
+        "https://www.example.test:8443/",
+        "https://cdn.example.test/",
+        "https://www.www.example.test/",
+        "https://evilexample.test/",
+        "https://other.test/",
     ] {
         assert!(
             redirect_target("example.test", location).is_err(),
