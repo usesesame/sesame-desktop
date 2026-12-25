@@ -30,6 +30,7 @@ crate-type = ["rlib", "staticlib", "cdylib"]
 
 [features]
 test-util = []
+low-cost-test-kdf = []
 
 [dependencies]
 argon2 = { version = "0.6", features = ["zeroize"] }

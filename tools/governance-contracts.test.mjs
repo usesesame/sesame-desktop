@@ -290,23 +290,23 @@ test('private signing jobs cannot compile application code or stage sidecars', (
   }
 })
 
-test('only Windows lint runs the Rust checks without staging the host and CLI', async () => {
+test('the Rust checks need no staged helper, and every package still builds and stages the real ones', async () => {
   const { UNSTAGED_TAURI_CONFIG } = await import('./browser-host.mjs')
   const { scripts } = JSON.parse(read('package.json'))
   const ci = read('.github', 'workflows', 'ci.yml')
-  const lint = jobBlock(ci, 'windows-rust-lint')
-  const checks = 'npm run desktop:lint:rust:checks'
-  assert.equal(scripts['desktop:lint:rust'], 'npm run desktop:host:stage && ' + checks)
-  assert.equal(scripts['desktop:lint:rust:checks'], 'cargo fmt --manifest-path src-tauri/Cargo.toml --all --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked')
-  const config = lint.match(/^ {10}TAURI_CONFIG: '(.+)'\n {8}run: npm run desktop:lint:rust:checks$/m)
+  const cargo = 'node tools/cargo-unstaged.mjs'
+  assert.equal(scripts['desktop:lint:rust'], `cargo fmt --manifest-path src-tauri/Cargo.toml --all --check && ${cargo} clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked`)
+  assert.equal(scripts['desktop:test:rust'], `${cargo} test --manifest-path src-tauri/Cargo.toml --locked`)
+  assert.match(read('tools', 'cargo-unstaged.mjs'), /TAURI_CONFIG: UNSTAGED_TAURI_CONFIG/)
+  assert.deepEqual(runScriptBlocks(jobBlock(ci, 'windows-rust-lint')), ['npm ci', 'npm run desktop:build', 'npm run desktop:lint:rust'])
+  assert.deepEqual(runScriptBlocks(jobBlock(ci, 'windows-rust-test')), ['npm ci', 'npm run desktop:build', 'npm run desktop:test:rust'])
+  const linux = jobBlock(ci, 'linux-rust')
+  const config = linux.match(/^ {6}TAURI_CONFIG: '(.+)'$/m)
   assert.deepEqual(JSON.parse(config?.[1] ?? 'null'), JSON.parse(UNSTAGED_TAURI_CONFIG))
-  assert.deepEqual(runScriptBlocks(lint), ['npm ci', 'npm run desktop:build', checks])
-  assert.equal(scripts['desktop:build'], 'vite build')
-  assert.doesNotMatch(lint, /continue-on-error:|desktop:host:stage|stage-browser-host/)
-  assert.doesNotMatch(ci.replace(lint, ''), /TAURI_CONFIG:/)
-  assert.doesNotMatch(ci.replace(lint, '').replace(jobBlock(ci, 'linux-rust'), ''), /desktop:lint:rust:checks/)
-  assert.match(jobBlock(ci, 'windows-rust-test'), /npm run desktop:test:rust/)
-  assert.match(scripts['desktop:test:rust'], /^npm run desktop:host:stage && cargo test /)
+  assert.doesNotMatch(ci.replace(linux, ''), /TAURI_CONFIG:/)
+  for (const name of ['windows-rust-lint', 'windows-rust-test', 'linux-rust']) {
+    assert.doesNotMatch(jobBlock(ci, name), /continue-on-error:|desktop:host:stage|stage-browser-host|--release|--profile[= ]release/, name)
+  }
   assert.match(jobBlock(ci, 'windows-installer'), /npx tauri build --bundles nsis/)
   const configFile = JSON.parse(read('src-tauri', 'tauri.conf.json'))
   const windows = JSON.parse(read('src-tauri', 'tauri.windows.conf.json'))
@@ -314,36 +314,17 @@ test('only Windows lint runs the Rust checks without staging the host and CLI', 
   assert.equal(windows.build?.beforeBuildCommand, undefined)
   assert.equal(scripts['desktop:bundle:prepare'], 'npm run desktop:build && npm run desktop:host:stage')
   assert.equal(scripts['desktop:host:stage'], 'node tools/stage-browser-host.mjs')
+  assert.match(read('tools', 'stage-browser-host.mjs'), /buildBrowserHost\(\{[^}]*release: true/)
 })
 
-test('Linux stages the development host before running all Rust checks', () => {
+test('Linux runs every Rust check and the Sync service checks', () => {
   const ci = read('.github', 'workflows', 'ci.yml')
   const linux = jobBlock(ci, 'linux-rust')
-  const { scripts } = JSON.parse(read('package.json'))
-  const commands = runScriptBlocks(linux).map(block => block.trim().split('\n').map(line => line.trim()).join('\n'))
+  const commands = runScriptBlocks(linux).map(block => block.trim())
   const build = commands.indexOf('npm run desktop:build')
   assert.ok(build >= 0)
-  assert.deepEqual(commands.slice(build + 1, build + 4), [
-    [
-      'npm run desktop:host:build',
-      'triple=$(rustc -vV | sed -n \'s/^host: //p\')',
-      'install -Dm755 src-tauri/target/debug/sesame-browser-host "src-tauri/binaries/sesame-browser-host-${triple:?}"',
-    ].join('\n'),
-    'npm run desktop:lint:rust:checks',
-    'cargo test --manifest-path src-tauri/Cargo.toml --locked',
-  ])
-  assert.equal(scripts['desktop:host:build'], 'node tools/build-browser-host.mjs')
-  assert.match(read('tools', 'build-browser-host.mjs'), /buildBrowserHost\(\{[^}]*release: false/)
-  assert.match(read('tools', 'stage-browser-host.mjs'), /buildBrowserHost\(\{[^}]*release: true/)
-  assert.doesNotMatch(linux, /^ +(?:- )?if:|continue-on-error:|stage-browser-host|--release|--profile[= ]release/m)
-  const scriptNames = commands.join('\n').match(/\b(?:desktop|release|tauri):[\w:-]+/g)
-  assert.deepEqual(scriptNames, [
-    'desktop:build',
-    'desktop:host:build',
-    'desktop:lint:rust:checks',
-  ])
-  assert.match(linux, /^ {4}env:\n {6}CARGO_PROFILE_DEV_DEBUG: '0'\n {6}CARGO_PROFILE_TEST_DEBUG: '0'\n {4}steps:$/m)
-  assert.match(linux, /shell: bash\n +run: \|\n +npm run desktop:host:build/)
+  assert.deepEqual(commands.slice(build + 1, build + 3), ['npm run desktop:lint:rust', 'npm run desktop:test:rust'])
+  assert.doesNotMatch(linux, /^ {6,}(?:- )?if:/m)
   assert.match(linux, /^ +npm run types:generate$/m)
   assert.equal(linux.match(/ -- --ignored 2>&1 \| tee "\$RUNNER_TEMP\/sync-e2e/g)?.length, 4)
   assert.equal(linux.match(/grep -q 'test result: ok\. 1 passed' "\$RUNNER_TEMP\/sync-e2e/g)?.length, 4)
@@ -351,6 +332,34 @@ test('Linux stages the development host before running all Rust checks', () => {
   assert.match(linux, /node tools\/test-browser-host-pipe\.mjs/)
   assert.match(linux, /node tools\/run-sync-joins\.mjs/)
   assert.match(linux, /node tools\/run-real-sync-station\.mjs/)
-  assert.doesNotMatch(ci.replace(linux, ''), /CARGO_PROFILE_(DEV|TEST)_DEBUG:|desktop:host:build/)
-  assert.match(jobBlock(ci, 'desktop-linux'), /^ {4}needs: \[linux-rust, linux-bundles, linux-installed, linux-app-switch\]$/m)
+})
+
+test('only checks and unshipped packages change the build profile', () => {
+  const ci = read('.github', 'workflows', 'ci.yml')
+  const tests = ['windows-rust-lint', 'windows-rust-test', 'windows-native', 'linux-rust']
+  const packages = ['windows-installer', 'windows-app-switch', 'linux-bundles', 'linux-installed', 'linux-app-switch']
+  for (const name of jobNames(ci)) {
+    const settings = [...jobBlock(ci, name).matchAll(/^ +(CARGO_PROFILE_\w+): '(\w+)'$/gm)].map(([, key, value]) => `${key}=${value}`)
+    if (tests.includes(name)) assert.deepEqual(settings, ['CARGO_PROFILE_DEV_DEBUG=0', 'CARGO_PROFILE_TEST_DEBUG=0'], name)
+    else assert.deepEqual(settings, packages.includes(name) ? ['CARGO_PROFILE_RELEASE_LTO=off'] : [], name)
+  }
+  for (const workflow of releaseWorkflows) assert.doesNotMatch(read('.github', 'workflows', workflow), /CARGO_PROFILE_/, workflow)
+})
+
+test('the cheaper key derivation is only ever a test dependency', () => {
+  const feature = 'low-cost-test-kdf'
+  const manifests = ['src-tauri', 'src-tauri/sesame-app', 'src-tauri/sesame-core', 'src-tauri/sesame-platform', 'src-tauri/sesame-sync', 'src-lattice', 'src-lattice/ui']
+  for (const folder of manifests) {
+    const sections = read(...folder.split('/'), 'Cargo.toml').split(/^(?=\[)/m)
+    for (const section of sections) {
+      const heading = section.split('\n', 1)[0]
+      if (heading === '[features]') {
+        assert.deepEqual(section.match(/^.*low-cost-test-kdf.*$/gm) ?? [], folder === 'src-tauri/sesame-core' ? [`${feature} = []`] : [], folder)
+      } else if (heading !== '[dev-dependencies]') {
+        assert.ok(!section.includes(feature), `${folder} ${heading} enables ${feature}`)
+      }
+    }
+  }
+  assert.match(read('src-tauri', 'sesame-core', 'src', 'test_kdf.rs'), /#\[cfg\(not\(debug_assertions\)\)\]\ncompile_error!\(/)
+  for (const workflow of workflows) assert.ok(!read(workflow).includes(feature), workflow)
 })
