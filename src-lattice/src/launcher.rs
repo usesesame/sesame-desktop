@@ -141,14 +141,22 @@ type ScreenLock = (Monitor, Option<HostSession>);
 
 #[cfg(target_os = "linux")]
 fn session_monitor() -> Result<ScreenLock, String> {
-    match Monitor::system_or_user_display() {
-        Ok(monitor) => Ok((monitor, None)),
-        Err(_) if login_session::is_absent(login_session::SystemLogind::connect()) => {
+    session_monitor_at(std::path::Path::new(login_session::SYSTEMD))
+}
+
+#[cfg(target_os = "linux")]
+fn session_monitor_at(systemd: &std::path::Path) -> Result<ScreenLock, String> {
+    let watched = login_session::watch(Monitor::system_or_user_display, |may_start| {
+        login_session::search(login_session::SystemLogind::connect(systemd), may_start)
+    })
+    .map_err(cannot_watch)?;
+    Ok(watched.map_or_else(
+        || {
             let (monitor, unwatched) = Monitor::from_host(HostState::Active);
-            Ok((monitor, Some(unwatched)))
-        }
-        Err(error) => Err(cannot_watch(error)),
-    }
+            (monitor, Some(unwatched))
+        },
+        |monitor| (monitor, None),
+    ))
 }
 
 #[cfg(windows)]

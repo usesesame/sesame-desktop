@@ -298,6 +298,23 @@ fn a_new_profile_logs_the_unwatched_screen_once_it_exists() {
 }
 
 #[test]
+fn a_logind_the_bus_can_start_is_started_and_watched() {
+    let services = TempDataDir::new("services");
+    let started = env::var_os(CHILD)
+        .is_none()
+        .then(|| TestBus::starting_logind(&services.0));
+    let address = started.as_ref().map_or("", |(bus, _)| bus.address());
+    if in_own_home_on(address).is_none() {
+        let (_bus, logind) = started.unwrap();
+        drop(logind.join().unwrap());
+        return;
+    }
+    let (monitor, unwatched) = session_monitor_at(Path::new("/nonexistent")).unwrap();
+    assert!(unwatched.is_none());
+    assert!(monitor.gate().generation().is_some());
+}
+
+#[test]
 fn a_second_graphical_login_keeps_the_vault_closed() {
     let bus = env::var_os(CHILD)
         .is_none()
