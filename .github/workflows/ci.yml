@@ -249,8 +249,8 @@ jobs:
 
       - run: npm ci
 
-      - name: Run the Windows installer script contracts
-        run: node --test tools/installer-contracts.test.mjs
+      - name: Run the contracts on Windows
+        run: npm run desktop:contracts
 
       # Catches a production build or installer template that only breaks
       # under release settings. Unsigned, with no updater artifacts.
