@@ -148,7 +148,7 @@ pub(super) fn kit_code(kit: &Secret) -> El<Msg> {
 }
 
 impl Desktop {
-    fn new_kit(&self) -> Option<&backend::NewKit> {
+    pub(super) fn new_kit(&self) -> Option<&backend::NewKit> {
         self.store.connected.data.as_ref()?.desktop.new_kit.as_ref()
     }
 

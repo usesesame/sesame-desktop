@@ -226,6 +226,9 @@ const FOCUS_GRACE: Duration = Duration::from_millis(1200);
 
 struct Popup(Runtime<Picker, SystemText>, Option<Instant>);
 impl App for Popup {
+    fn excluded_from_capture(&self) -> bool {
+        !self.0.program.page.capture
+    }
     fn connect(&mut self, waker: platform::Waker) {
         self.0.connect(waker)
     }
@@ -356,6 +359,14 @@ mod tests {
             ),
             None,
         )
+    }
+
+    #[test]
+    fn the_picker_stays_out_of_screenshots_unless_capture_is_allowed() {
+        let mut popup = popup();
+        assert!(!popup.excluded_from_capture());
+        Arc::get_mut(&mut popup.0.program.page).unwrap().capture = false;
+        assert!(popup.excluded_from_capture());
     }
 
     #[test]

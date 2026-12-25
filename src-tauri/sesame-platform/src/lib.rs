@@ -8,6 +8,7 @@ pub const APP_IDENTIFIER: &str = "app.usesesame.desktop";
 pub mod autotype;
 pub mod browser_host;
 pub mod browser_pipe;
+pub mod certificate_environment;
 pub mod crash_protection;
 pub mod dll_search;
 pub mod held_installer;
@@ -21,3 +22,4 @@ pub mod terminal_client;
 #[cfg(any(target_os = "linux", windows))]
 pub mod terminal_origin;
 mod terminal_text_tables;
+pub mod wiping_allocator;

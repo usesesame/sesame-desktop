@@ -1,6 +1,11 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+use sesame_platform::wiping_allocator::WipingAllocator;
+
+#[global_allocator]
+static ALLOCATOR: WipingAllocator = WipingAllocator(std::alloc::System);
+
 mod launcher;
 mod notes;
 mod sign_in;
@@ -36,6 +41,7 @@ fn main() -> std::process::ExitCode {
     if sesame_lattice::dll_search::harden_process().is_err() {
         return std::process::ExitCode::FAILURE;
     }
+    sesame_platform::certificate_environment::remove_certificate_overrides();
     #[cfg(target_os = "linux")]
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     #[cfg(target_os = "linux")]

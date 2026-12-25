@@ -64,9 +64,14 @@ impl Editor {
         true
     }
 
+    pub(super) fn custom(&self) -> &[LoginField] {
+        let saved = self.fields.options.as_ref().map(|o| o.custom.as_slice());
+        self.changes.custom.as_deref().or(saved).unwrap_or_default()
+    }
+
     pub(super) fn custom_fields(&self) -> El<Msg> {
         let options = self.fields.options.as_ref().unwrap();
-        let fields = self.changes.custom.as_deref().unwrap_or(&options.custom);
+        let fields = self.custom();
         let serial = self.serial;
         el("section")
             .class("editor-section login-fields-editor")

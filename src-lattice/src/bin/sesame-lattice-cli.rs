@@ -1,4 +1,8 @@
+use sesame_platform::wiping_allocator::WipingAllocator;
 use std::process::ExitCode;
+
+#[global_allocator]
+static ALLOCATOR: WipingAllocator = WipingAllocator(std::alloc::System);
 
 fn main() -> ExitCode {
     if sesame_lattice::protect_helper().is_err() {

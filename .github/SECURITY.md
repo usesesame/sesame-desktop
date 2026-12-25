@@ -58,6 +58,8 @@ In scope:
   PIN handling, throttling, backups, restore, import, secure deletion,
   inactivity locking, clipboard handling.
 - The desktop interface (`src/`) where it can expose or mishandle vault data.
+- The native desktop app (`src-lattice/`), which has not replaced the current
+  app yet.
 - The native-messaging host, local transport, and fill approval path under
   `src-tauri/src/bin/`, `src-tauri/src/adapters/platform/`, and
   `src-tauri/src/browser_fill*.rs`.
@@ -378,6 +380,21 @@ good-faith report that turns out to be out of scope is not held against you.
   type, as it can read a secret the window shows. Entering them in a native
   prompt would keep them out of the web process. The secrets the window shows
   would still be readable there, and Sesame has no such prompt.
+- The native desktop app in `src-lattice/` has not replaced the current app. It
+  draws its window in the same process that holds the vault key, so graphics
+  drivers and Vulkan layers installed on the computer run inside that process.
+  A harmful driver or layer could read the open vault. The current app keeps
+  drawing in the separate web process described above.
+- The native app wipes the heap memory its own code uses before it gives it
+  back, and it drops the text it drew when a secret is hidden, a form or page
+  closes, or the vault locks. It cannot wipe memory that belongs to graphics
+  drivers and other system libraries. Without a usable graphics card, the pixels
+  it shares with Windows or a Wayland desktop to show the window are not wiped
+  either, and a minimized window can keep its last picture until it draws again.
+- Opening a vault leaves working copies on the stack in the current app and the
+  native one, and they can include the vault key. Locking does not wipe them.
+  They stay until other code uses that space, so a program that can read
+  Sesame's memory might still find the key after a lock.
 - On Linux, Sesame asks the kernel to keep the vault key out of swap and crash
   dumps. When the kernel refuses, for example under a low memory lock limit,
   the key stays in ordinary memory that Sesame wipes on lock, and the

@@ -322,6 +322,11 @@ fn changing_the_password_checks_the_form_and_keeps_the_new_kit_on_screen() {
     rt.advance(Duration::from_secs(120));
     rt.view_mut().update().unwrap();
     assert!(input::node(&rt, "new-recovery-kit").is_some());
+    assert!(
+        rt.program
+            .shown_secrets()
+            .contains(&crate::shown_secrets::Shown::NewKit)
+    );
     click(&mut rt, "key-save-file");
     assert_eq!(text(&rt, "key-error"), "Enter your master password.");
     type_into(&mut rt, "key-file-proof", "fictional");

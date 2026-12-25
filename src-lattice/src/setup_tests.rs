@@ -252,3 +252,19 @@ fn unavailable_device_history_cannot_report_successful_pin_setup() {
 
 mod item_actions;
 mod mixed_records;
+
+#[test]
+fn the_window_stays_out_of_screenshots_until_capture_is_allowed() {
+    use sesame_native_ui::approval::Bridge;
+
+    let dir = TempDataDir::new("capture");
+    let paths = AppPaths::from_data_dir(dir.0.clone());
+    let core = HostCore::new(paths.clone());
+    assert_eq!(core.excluded_from_capture(), cfg!(windows));
+    sesame_app::desktop_settings::set_screen_capture_allowed_at(
+        &paths.desktop_settings_path(),
+        true,
+    )
+    .unwrap();
+    assert!(!core.excluded_from_capture());
+}

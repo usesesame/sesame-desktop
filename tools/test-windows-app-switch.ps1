@@ -50,6 +50,31 @@ function Get-TerminalPathCount {
 
 function Get-InstalledHash { (Get-FileHash -LiteralPath $program -Algorithm SHA256).Hash }
 
+Add-Type -Namespace Sesame -Name Windows -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool GetWindowDisplayAffinity(IntPtr window, out uint affinity);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string className, string title);
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+'@
+
+function Find-SesameWindow {
+  param([int]$ProcessId)
+  $window = [IntPtr]::Zero
+  while ($true) {
+    $window = [Sesame.Windows]::FindWindowExW([IntPtr]::Zero, $window, [NullString]::Value, 'Sesame')
+    if ($window -eq [IntPtr]::Zero) { return $window }
+    $owner = [uint32]0
+    $null = [Sesame.Windows]::GetWindowThreadProcessId($window, [ref]$owner)
+    if ($owner -eq $ProcessId -and [Sesame.Windows]::IsWindowVisible($window)) { return $window }
+  }
+}
+
+function Test-LeftOutOfCapture {
+  param([IntPtr]$Window)
+  $affinity = [uint32]0
+  return [Sesame.Windows]::GetWindowDisplayAffinity($Window, [ref]$affinity) -and $affinity -eq 0x11
+}
+
 function Test-ProfileHeld {
   $file = [IO.File]::Open($profileLock, 'Open', 'ReadWrite', 'ReadWrite, Delete')
   try {
@@ -92,9 +117,11 @@ function Test-Launch {
       $process.Refresh()
       if ($process.HasExited) { throw "Failed: $Name stopped by itself with exit code $($process.ExitCode)." }
       $registered = Test-Path -LiteralPath $hostKey
-      $window = $process.MainWindowHandle -ne [IntPtr]::Zero
-    } until (($registered -and $window) -or (Get-Date) -gt $deadline)
-    Assert-True $window "$Name opens a window"
+      $window = Find-SesameWindow $process.Id
+      $opened = $window -ne [IntPtr]::Zero
+    } until (($registered -and $opened) -or (Get-Date) -gt $deadline)
+    Assert-True $opened "$Name opens a window"
+    Assert-True (Test-LeftOutOfCapture $window) "$Name keeps its window out of screenshots"
     Assert-True $registered "$Name registers its browser helper"
     $manifest = (Get-Item -LiteralPath $hostKey).GetValue('')
     $helper = (Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json).path

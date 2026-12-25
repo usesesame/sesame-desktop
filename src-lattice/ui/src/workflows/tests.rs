@@ -31,14 +31,14 @@ fn make_monitored_runtime(model: Desktop) -> (TestRt, HostSession) {
     (rt, host)
 }
 
-pub(crate) fn click(rt: &mut TestRt, id: &str) {
+pub(crate) fn click<M: TextMeasure>(rt: &mut Runtime<Desktop, M>, id: &str) {
     rt.view_mut().update().unwrap();
     let node = input::node(rt, id).unwrap_or_else(|| panic!("missing node id `{id}`"));
     rt.apply(vec![Action::Click(node)]);
     rt.view_mut().update().unwrap();
 }
 
-fn type_into(rt: &mut TestRt, id: &str, text: &str) {
+fn type_into<M: TextMeasure>(rt: &mut Runtime<Desktop, M>, id: &str, text: &str) {
     rt.view_mut().update().unwrap();
     let node = input::node(rt, id).unwrap_or_else(|| panic!("missing node id `{id}`"));
     rt.view_mut().focus(Some(node), true);
@@ -51,11 +51,11 @@ fn type_into(rt: &mut TestRt, id: &str, text: &str) {
     rt.view_mut().update().unwrap();
 }
 
-fn type_secret(rt: &mut TestRt, id: &str, value: &str) {
+fn type_secret<M: TextMeasure>(rt: &mut Runtime<Desktop, M>, id: &str, value: &str) {
     type_into(rt, id, value);
 }
 
-fn pump_worker(rt: &mut TestRt) {
+fn pump_worker<M: TextMeasure>(rt: &mut Runtime<Desktop, M>) {
     for _ in 0..40 {
         std::thread::sleep(Duration::from_millis(5));
         rt.advance(Duration::ZERO);
@@ -4336,6 +4336,7 @@ mod account;
 mod connected;
 mod data;
 mod items;
+mod shown;
 mod sync;
 mod typing;
 mod vault_key;

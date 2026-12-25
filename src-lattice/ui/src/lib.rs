@@ -51,6 +51,7 @@ pub mod selection;
 mod settings;
 mod shell;
 pub mod shell_bridge;
+mod shown_secrets;
 mod store;
 pub mod updater;
 mod vault;

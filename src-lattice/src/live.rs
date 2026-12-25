@@ -86,6 +86,9 @@ impl Bridge for HostCore {
             self.background.focused();
         }
     }
+    fn excluded_from_capture(&self) -> bool {
+        self.screen_capture() == Some(false)
+    }
     fn sync_soon(&self) {
         self.background.soon(true);
     }
