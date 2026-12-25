@@ -1,14 +1,11 @@
 use latticeui::secret::Secret;
-use sesame_app::application::release::require_secret_read_presence_in_session;
 use sesame_app::release::ReleasePresence;
-use sesame_app::vault::{
-    TaggedItem, VaultResult, VaultState,
-    release_record::{EntryKind, Outcome, ReleaseDraft},
-};
+use sesame_app::vault::{VaultResult, VaultState};
 use sesame_native_ui::backend::Failure;
-use zeroize::Zeroizing;
-
-include!("../../src-tauri/src/adapters/platform/autotype/target.rs");
+use sesame_platform::autotype::{
+    ForegroundWindow, Typed, TypingTarget, WindowsKeyboard, ensure_still_focused,
+    login_credentials, record_auto_type, type_tracked,
+};
 
 struct Destination<'a> {
     window: ForegroundWindow,

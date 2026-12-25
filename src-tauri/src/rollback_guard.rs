@@ -1,13 +1,11 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex;
 
-use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 
-use crate::sync::state::{read_tagged, write_tagged};
 use crate::vault::{VaultResult, VaultSnapshot, VaultState};
 
-include!("rollback_record.rs");
+pub use sesame_platform::rollback_record::*;
 
 #[derive(Default)]
 pub struct RollbackGuard {

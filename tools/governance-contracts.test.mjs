@@ -349,5 +349,5 @@ test('Linux stages the development host before running all Rust checks', () => {
   assert.match(linux, /node tools\/run-sync-joins\.mjs/)
   assert.match(linux, /node tools\/run-real-sync-station\.mjs/)
   assert.doesNotMatch(ci.replace(linux, ''), /CARGO_PROFILE_(DEV|TEST)_DEBUG:|desktop:host:build/)
-  assert.match(jobBlock(ci, 'desktop-linux'), /^ {4}needs: \[linux-rust, linux-bundles, linux-installed\]$/m)
+  assert.match(jobBlock(ci, 'desktop-linux'), /^ {4}needs: \[linux-rust, linux-bundles, linux-installed, linux-app-switch\]$/m)
 })

@@ -246,6 +246,7 @@ pub enum SecretField {
     SecureNoteBody,
     BackupCodes,
     CustomField(usize),
+    Imported(usize),
 }
 
 impl SecretField {
@@ -267,6 +268,7 @@ impl SecretField {
             Self::SecureNoteBody => "Secure note",
             Self::BackupCodes => "Backup codes",
             Self::CustomField(_) => "Secret field",
+            Self::Imported(_) => "Imported field",
         }
     }
 }

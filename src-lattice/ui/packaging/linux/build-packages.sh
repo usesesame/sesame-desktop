@@ -5,12 +5,12 @@ VERSION="${1:?usage: build-packages.sh <version> <bin-dir> <out-dir>}"
 RAW_BIN_DIR="${2:?usage: build-packages.sh <version> <bin-dir> <out-dir>}"
 RAW_OUT_DIR="${3:?usage: build-packages.sh <version> <bin-dir> <out-dir>}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-APP_ID="app.usesesame.desktop"
+SUMMARY="A calm, local-first password and recovery vault"
 ARCH="$(uname -m)"
 
 case "$ARCH" in
-  x86_64) DEB_ARCH="amd64"; RPM_ARCH="x86_64" ;;
-  aarch64|arm64) DEB_ARCH="arm64"; RPM_ARCH="aarch64" ;;
+  x86_64) DEB_ARCH="amd64"; RPM_ARCH="x86_64"; APPIMAGE_ARCH="amd64" ;;
+  aarch64|arm64) DEB_ARCH="arm64"; RPM_ARCH="aarch64"; APPIMAGE_ARCH="aarch64" ;;
   *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;;
 esac
 
@@ -22,75 +22,83 @@ if [ ! -x "$BIN_DIR/sesame" ] || [ ! -x "$BIN_DIR/sesame-browser-host" ]; then
   echo "Expected executable sesame and sesame-browser-host in $BIN_DIR" >&2
   exit 1
 fi
-
-ICON_FILE=""
-if [ -f "$BIN_DIR/${APP_ID}.png" ]; then
-  ICON_FILE="$BIN_DIR/${APP_ID}.png"
-elif [ -f "$BIN_DIR/icon.png" ]; then
-  ICON_FILE="$BIN_DIR/icon.png"
+if [ ! -f "$BIN_DIR/icons/128x128.png" ]; then
+  echo "Expected icons/128x128.png in $BIN_DIR" >&2
+  exit 1
 fi
+
+available() {
+  if command -v "$1" >/dev/null 2>&1; then return 0; fi
+  if [ -n "${SESAME_REQUIRE_ALL_PACKAGES:-}" ]; then
+    echo "$1 is required to build every package." >&2
+    exit 1
+  fi
+  return 1
+}
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
-
 umask 022
-DEB_ROOT="$STAGE/deb"
-mkdir -p "$DEB_ROOT/DEBIAN" \
-  "$DEB_ROOT/usr/bin" \
-  "$DEB_ROOT/usr/share/applications"
 
-install -m 0755 "$BIN_DIR/sesame" "$DEB_ROOT/usr/bin/sesame"
-install -m 0755 "$BIN_DIR/sesame-browser-host" "$DEB_ROOT/usr/bin/sesame-browser-host"
-install -m 0644 "$SCRIPT_DIR/sesame.desktop" "$DEB_ROOT/usr/share/applications/${APP_ID}.desktop"
-install -m 0755 "$SCRIPT_DIR/pre-remove.sh" "$DEB_ROOT/DEBIAN/prerm"
-if [ -n "$ICON_FILE" ]; then
-  mkdir -p "$DEB_ROOT/usr/share/icons/hicolor/128x128/apps"
-  install -m 0644 "$ICON_FILE" "$DEB_ROOT/usr/share/icons/hicolor/128x128/apps/${APP_ID}.png"
-fi
+install_files() {
+  local destination="$1" icon size
+  mkdir -p "$destination/usr/bin" "$destination/usr/share/applications"
+  install -m 0755 "$BIN_DIR/sesame" "$destination/usr/bin/sesame"
+  install -m 0755 "$BIN_DIR/sesame-browser-host" "$destination/usr/bin/sesame-browser-host"
+  install -m 0644 "$SCRIPT_DIR/sesame.desktop" "$destination/usr/share/applications/Sesame.desktop"
+  for icon in "$BIN_DIR"/icons/*.png; do
+    size="$(basename "$icon" .png)"
+    install -D -m 0644 "$icon" "$destination/usr/share/icons/hicolor/$size/apps/sesame.png"
+  done
+}
 
-cat > "$DEB_ROOT/DEBIAN/control" <<EOF
+if available dpkg-deb; then
+  DEB_ROOT="$STAGE/deb"
+  install_files "$DEB_ROOT"
+  mkdir -p "$DEB_ROOT/DEBIAN" "$OUT_DIR/deb"
+  install -m 0755 "$SCRIPT_DIR/pre-remove.sh" "$DEB_ROOT/DEBIAN/prerm"
+  cat > "$DEB_ROOT/DEBIAN/control" <<EOF
 Package: sesame
 Version: ${VERSION}
 Section: utils
 Priority: optional
 Architecture: ${DEB_ARCH}
-Depends: libc6, libwayland-client0, libxkbcommon0, libfontconfig1
-Maintainer: Sesame <security@usesesame.com>
-Description: Local-first encrypted password and recovery vault
- Native Sesame desktop client built on Lattice without an embedded web engine.
+Installed-Size: $(du -sk "$DEB_ROOT/usr" | cut -f1)
+Depends: libc6, libgcc-s1, libfontconfig1, libwayland-client0, libxkbcommon0
+Recommends: libx11-6, libvulkan1
+Maintainer: Sesame
+Homepage: https://usesesame.app
+Description: ${SUMMARY}
 EOF
-
-if command -v dpkg-deb >/dev/null 2>&1; then
-  dpkg-deb --build --root-owner-group "$DEB_ROOT" "$OUT_DIR/sesame_${VERSION}_${DEB_ARCH}.deb"
+  dpkg-deb --build --root-owner-group "$DEB_ROOT" "$OUT_DIR/deb/Sesame_${VERSION}_${DEB_ARCH}.deb"
 fi
 
-if command -v rpmbuild >/dev/null 2>&1; then
+if available rpmbuild; then
   RPM_TOP="$STAGE/rpm"
-  mkdir -p "$RPM_TOP/BUILD" "$RPM_TOP/RPMS" "$RPM_TOP/SOURCES" "$RPM_TOP/SPECS" "$RPM_TOP/SRPMS"
-  ICON_INSTALL=""
-  ICON_FILES=""
-  if [ -n "$ICON_FILE" ]; then
-    ICON_INSTALL="mkdir -p %{buildroot}/usr/share/icons/hicolor/128x128/apps
-install -m 0644 \"${ICON_FILE}\" \"%{buildroot}/usr/share/icons/hicolor/128x128/apps/${APP_ID}.png\""
-    ICON_FILES="/usr/share/icons/hicolor/128x128/apps/${APP_ID}.png"
-  fi
+  RPM_FILES="$STAGE/rpm-files"
+  mkdir -p "$RPM_TOP/SPECS" "$OUT_DIR/rpm"
+  install_files "$RPM_FILES"
   cat > "$RPM_TOP/SPECS/sesame.spec" <<EOF
+%global debug_package %{nil}
+%global __os_install_post %{nil}
+%define _build_id_links none
 Name: sesame
 Version: ${VERSION}
 Release: 1
-Summary: Local-first encrypted password and recovery vault
-License: MIT
+Summary: ${SUMMARY}
+License: AGPL-3.0-or-later
+URL: https://usesesame.app
 BuildArch: ${RPM_ARCH}
+Requires: libwayland-client.so.0()(64bit)
+Requires: libxkbcommon.so.0()(64bit)
+Recommends: libX11.so.6()(64bit)
+Recommends: libvulkan.so.1()(64bit)
 
 %description
-Native Sesame desktop client built on Lattice without an embedded web engine.
+${SUMMARY}.
 
 %install
-mkdir -p %{buildroot}/usr/bin %{buildroot}/usr/share/applications
-install -m 0755 "${BIN_DIR}/sesame" "%{buildroot}/usr/bin/sesame"
-install -m 0755 "${BIN_DIR}/sesame-browser-host" "%{buildroot}/usr/bin/sesame-browser-host"
-install -m 0644 "${SCRIPT_DIR}/sesame.desktop" "%{buildroot}/usr/share/applications/${APP_ID}.desktop"
-${ICON_INSTALL}
+cp -a "${RPM_FILES}/." "%{buildroot}/"
 
 %preun
 if [ "\$1" = "0" ] && [ -x /usr/bin/sesame-browser-host ]; then
@@ -98,36 +106,27 @@ if [ "\$1" = "0" ] && [ -x /usr/bin/sesame-browser-host ]; then
 fi
 
 %files
-/usr/bin/sesame
-/usr/bin/sesame-browser-host
-/usr/share/applications/${APP_ID}.desktop
-${ICON_FILES}
+$(cd "$RPM_FILES" && find usr -type f -printf '/%p\n' | LC_ALL=C sort)
 EOF
-  rpmbuild --define "_topdir $RPM_TOP" -bb "$RPM_TOP/SPECS/sesame.spec"
-  cp "$RPM_TOP/RPMS/${RPM_ARCH}"/*.rpm "$OUT_DIR/"
+  rpmbuild --quiet --define "_topdir $RPM_TOP" -bb "$RPM_TOP/SPECS/sesame.spec"
+  cp "$RPM_TOP/RPMS/${RPM_ARCH}/sesame-${VERSION}-1.${RPM_ARCH}.rpm" "$OUT_DIR/rpm/Sesame-${VERSION}-1.${RPM_ARCH}.rpm"
 fi
 
-if command -v appimagetool >/dev/null 2>&1; then
+if available appimagetool; then
   APPDIR="$STAGE/Sesame.AppDir"
-  mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications"
-  install -m 0755 "$BIN_DIR/sesame" "$APPDIR/usr/bin/sesame"
-  install -m 0755 "$BIN_DIR/sesame-browser-host" "$APPDIR/usr/bin/sesame-browser-host"
-  install -m 0644 "$SCRIPT_DIR/sesame.desktop" "$APPDIR/${APP_ID}.desktop"
-  install -m 0644 "$SCRIPT_DIR/sesame.desktop" "$APPDIR/usr/share/applications/${APP_ID}.desktop"
-  if [ -n "$ICON_FILE" ]; then
-    install -m 0644 "$ICON_FILE" "$APPDIR/${APP_ID}.png"
-    mkdir -p "$APPDIR/usr/share/icons/hicolor/128x128/apps"
-    install -m 0644 "$ICON_FILE" "$APPDIR/usr/share/icons/hicolor/128x128/apps/${APP_ID}.png"
-  fi
+  mkdir -p "$OUT_DIR/appimage"
+  install_files "$APPDIR"
+  install -m 0644 "$SCRIPT_DIR/sesame.desktop" "$APPDIR/Sesame.desktop"
+  install -m 0644 "$BIN_DIR/icons/128x128.png" "$APPDIR/sesame.png"
   cat > "$APPDIR/AppRun" <<'EOF'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
 exec "$HERE/usr/bin/sesame" "$@"
 EOF
   chmod 0755 "$APPDIR/AppRun"
-  APPIMAGETOOL_ARGS=()
+  APPIMAGETOOL_ARGS=(--no-appstream)
   if [ -n "${APPIMAGE_RUNTIME_FILE:-}" ]; then
     APPIMAGETOOL_ARGS+=(--runtime-file "$APPIMAGE_RUNTIME_FILE")
   fi
-  ARCH="$ARCH" appimagetool "${APPIMAGETOOL_ARGS[@]}" "$APPDIR" "$OUT_DIR/Sesame_${VERSION}_${ARCH}.AppImage"
+  ARCH="$ARCH" appimagetool "${APPIMAGETOOL_ARGS[@]}" "$APPDIR" "$OUT_DIR/appimage/Sesame_${VERSION}_${APPIMAGE_ARCH}.AppImage"
 fi

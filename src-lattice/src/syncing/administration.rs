@@ -32,6 +32,15 @@ impl Membership {
     }
 }
 
+fn copy_origin(side: &str) -> &'static str {
+    match side {
+        "this-device" => "From this device",
+        "other-device" => "From another device",
+        "before-join" => "Saved before joining",
+        _ => "Saved copy",
+    }
+}
+
 impl HostCore {
     fn read_sync_copies(&self, store: &SyncStore) -> Result<Vec<SyncCopy>, Failure> {
         let rows = sync_recovery::list_conflict_backups_in_state(&self.state, store)
@@ -42,7 +51,10 @@ impl HostCore {
                 name: row.name,
                 description: format!(
                     "{} · {} items · revision {} · {}",
-                    row.side, row.entry_count, row.revision, row.created_at
+                    copy_origin(&row.side),
+                    row.entry_count,
+                    row.revision,
+                    stored_date(&row.created_at)
                 ),
             })
             .collect())
@@ -115,8 +127,9 @@ impl HostCore {
                     &self.coordinator,
                     proof.expose(),
                 )
-                .map_err(|_| Failure::Denied)?;
+                .map_err(said)?;
                 self.invalidate_membership();
+                self.background.soon(false);
                 return Ok(());
             }
             StopJoining if !details.enrolled && details.pairing => {
@@ -127,13 +140,19 @@ impl HostCore {
                 {
                     return Err(Failure::Conflict);
                 }
-                sync::forget_sync_in_state(&self.state, store, proof.expose())
-                    .map_err(|_| Failure::Denied)?;
+                sync::forget_sync_in_state(&self.state, store, proof.expose()).map_err(said)?;
                 self.invalidate_membership();
                 self.coordinator.resume();
                 return Ok(());
             }
-            ResetRemote if details.enrolled && !details.fork => {
+            TurnOff if details.forget.is_some() => {
+                sync::forget_sync_in_state(&self.state, store, proof.expose()).map_err(said)?;
+                self.invalidate_membership();
+                self.coordinator.resume();
+                self.coordinator.clear_fork();
+                return Ok(());
+            }
+            ResetRemote if (details.enrolled || details.older_keys) && !details.fork => {
                 if !self.bridge.sync_prompt("Delete the synced vault?","All devices will lose access to the server copy. Your local items will stay here.","Delete synced vault",None,current){return Err(Failure::Cancelled)}
                 sync::reset_vault_in_state(&self.state, store, proof.expose(), || async {
                     let client = account::connect(directory, VERSION)
@@ -145,7 +164,7 @@ impl HostCore {
                     Ok(client)
                 })
                 .await
-                .map_err(|_| Failure::Storage)?;
+                .map_err(said)?;
                 self.invalidate_membership();
                 self.coordinator.resume();
                 return Ok(());
@@ -156,9 +175,7 @@ impl HostCore {
         store
             .require_no_fork_alarm()
             .map_err(|_| Failure::Conflict)?;
-        let client = account::connect(directory, VERSION)
-            .await
-            .map_err(|_| Failure::Storage)?;
+        let client = account::connect(directory, VERSION).await.map_err(said)?;
         if !current() {
             return Err(Failure::Conflict);
         }
@@ -188,16 +205,17 @@ impl HostCore {
                 proof.expose().to_owned(),
             )
             .await
-            .map_err(|_| Failure::Storage)?;
+            .map_err(said)?;
             self.coordinator.key_taken();
+            self.background.soon(false);
             self.invalidate_membership();
             self.revoke_access();
-            let epoch = self.state.session_epoch();
-            let saved=self.bridge.sync_prompt("Save the new recovery kit","This device now uses the new vault key. Keep the new recovery kit somewhere private.","I saved the kit",Some(taken.recovery_kit.into()),&||live() && self.state.session_epoch()==epoch && self.state.new_kit_on_screen());
-            if !saved {
-                return Err(Failure::RefreshRequired);
-            }
-            self.state.confirm_new_kit(taken.kit_generation);
+            self.hold_new_kit(
+                taken.recovery_kit.into(),
+                "This device now uses the new vault key. Your old kit no longer opens this vault.",
+                None,
+                Some(taken.kit_generation),
+            )?;
             return Ok(());
         }
         if fresh.needs_key {
@@ -220,7 +238,7 @@ impl HostCore {
             }
             sync::upgrade_device_key_in_state(&self.state, store, &client)
                 .await
-                .map_err(|_| Failure::Storage)?;
+                .map_err(said)?;
             self.invalidate_membership();
             return Ok(());
         }
@@ -236,7 +254,7 @@ impl HostCore {
         };
         let prepared = PreparedKeyChange::default();
         let kit = sync::prepare_key_change_in_state(&self.state, store, &prepared, proof.expose())
-            .map_err(|_| Failure::Denied)?;
+            .map_err(said)?;
         let kit = Secret::from(kit.recovery_kit);
         let saved = self.bridge.sync_prompt(
             "Save the replacement recovery kit",
@@ -261,7 +279,9 @@ impl HostCore {
         prepared.discard();
         self.invalidate_membership();
         self.revoke_access();
-        result.map_err(|_| Failure::RefreshRequired)
+        self.background.soon(true);
+        self.background.soon(false);
+        result.map(|_| ()).map_err(said)
     }
 }
 
@@ -287,6 +307,8 @@ fn sync_targets_reject_replaced_copies_changed_devices_and_self_removal() {
     let mut fresh = Membership {
         epoch: 3,
         devices: details.devices.clone(),
+        standing: "approved".into(),
+        checks: Vec::new(),
         warning: None,
         verified: true,
         needs_key: false,
@@ -343,6 +365,12 @@ fn sync_host_rejects_stale_targets_before_requesting_a_password() {
     .unwrap();
     unlock::complete_recovery_setup_in_state(&core.state, Zeroizing::new(kit.recovery_kit))
         .unwrap();
+    SyncStore::new(dir.0.clone())
+        .save_state(&sesame_app::sync::state::SyncState::new(
+            "fictionalVault00000001",
+            "fictionalDevice00001",
+        ))
+        .unwrap();
     let stamp = host.services().unwrap().unwrap().stamp;
     *core.sync_copies.lock().unwrap() = Some((
         stamp,
@@ -353,6 +381,8 @@ fn sync_host_rejects_stale_targets_before_requesting_a_password() {
     ));
     *core.devices.lock().unwrap() = Some(Membership {
         epoch: stamp.epoch,
+        standing: "approved".into(),
+        checks: Vec::new(),
         warning: None,
         verified: true,
         needs_key: false,
@@ -382,10 +412,21 @@ fn sync_host_rejects_stale_targets_before_requesting_a_password() {
                 Err(Failure::RefreshRequired)
             ));
         }
-        assert!(matches!(
-            host.change(stamp, request(action.target(&screen)), &|| true),
-            Err(Failure::Denied)
-        ));
+        let refused = host.change(stamp, request(action.target(&screen)), &|| true);
+        assert!(matches!(refused, Err(Failure::Denied)), "{refused:?}");
     }
     assert!(core.current().unwrap().0 == stamp);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::copy_origin;
+
+    #[test]
+    fn a_recovery_copy_says_which_device_it_came_from() {
+        assert_eq!(copy_origin("this-device"), "From this device");
+        assert_eq!(copy_origin("other-device"), "From another device");
+        assert_eq!(copy_origin("before-join"), "Saved before joining");
+        assert_eq!(copy_origin("later-version"), "Saved copy");
+    }
 }

@@ -14,17 +14,29 @@ pub(super) enum MutationKind {
     Folder,
     Favourite,
     Bulk,
-    ChangePassword,
+    Key,
     Pin,
     RenameNote,
     SaveItem,
+    Used,
+    Item {
+        done: &'static str,
+        failed: &'static str,
+    },
     NoteText(u64),
+    LoginCheck,
     DeleteVault,
 }
 
 #[derive(Default)]
 pub(super) struct Store {
     pub(super) connected: connected::State,
+    pub(super) item_log: Option<item_activity::ItemLog>,
+    pub(super) peeking: Option<u64>,
+    pub(super) activity_item: Option<String>,
+    pub(super) login_check: Option<login_check::LoginCheck>,
+    pub(super) account: account::Account,
+    pub(super) new_vault: bool,
     next: u64,
     pub(super) folders: Option<Vec<Arc<Folder>>>,
     worker: Option<Worker>,
@@ -127,6 +139,27 @@ impl Store {
 
     pub(super) fn pin_busy(&self) -> bool {
         matches!(self.mutating, Some((_, MutationKind::Pin)))
+    }
+
+    pub(super) fn asks_password(&self) -> bool {
+        self.connected
+            .data
+            .as_ref()
+            .is_none_or(|data| data.desktop.asks_password)
+    }
+
+    pub(super) fn answers_in_background(&self, ticket: u64) -> bool {
+        self.connected.reading == Some(ticket)
+            || self.peeking == Some(ticket)
+            || self.account.asking == Some(ticket)
+            || self.noting_use() == Some(ticket)
+    }
+
+    pub(super) fn noting_use(&self) -> Option<u64> {
+        match self.mutating {
+            Some((ticket, MutationKind::Used)) => Some(ticket),
+            _ => None,
+        }
     }
 
     pub(super) fn mutation_blocked(&self) -> bool {
@@ -249,11 +282,11 @@ impl Store {
         &mut self,
         key: usize,
         revision: u64,
-        title: String,
+        details: backend::NoteDetails,
         cx: &mut Context<Msg>,
     ) -> Result<(), Failure> {
         self.submit_mutation(
-            Request::RenameNote(key, revision, title),
+            Request::RenameNote(key, revision, details),
             MutationKind::RenameNote,
             cx,
         )
@@ -279,6 +312,19 @@ impl Store {
             .submit(ticket, request, cx.sender())?;
         self.mutating = Some((ticket, kind));
         Ok(())
+    }
+
+    pub(super) fn submit(
+        &mut self,
+        request: Request,
+        cx: &mut Context<Msg>,
+    ) -> Result<u64, Failure> {
+        let ticket = self.ticket();
+        self.worker
+            .as_mut()
+            .ok_or(Failure::Denied)?
+            .submit(ticket, request, cx.sender())?;
+        Ok(ticket)
     }
 
     pub(super) fn submit_folder(
@@ -345,32 +391,6 @@ impl Store {
         }
     }
 
-    pub(super) fn submit_change_password(
-        &mut self,
-        current: Secret,
-        next: Secret,
-        cx: &mut Context<Msg>,
-    ) -> Result<(), Failure> {
-        if !self.allows_lifecycle() {
-            return Err(Failure::Denied);
-        }
-        if self.mutation_blocked() {
-            return Err(Failure::Busy);
-        }
-        let ticket = self.ticket();
-        if let Some(worker) = self.worker.as_mut() {
-            worker.submit(
-                ticket,
-                Request::ChangeMasterPassword(current, next),
-                cx.sender(),
-            )?;
-            self.mutating = Some((ticket, MutationKind::ChangePassword));
-            Ok(())
-        } else {
-            Err(Failure::Denied)
-        }
-    }
-
     pub(super) fn submit_delete_vault(
         &mut self,
         proof: Secret,
@@ -401,6 +421,10 @@ impl Store {
         self.refresh_again = true;
     }
 
+    pub(super) fn take_queued_refresh(&mut self) -> bool {
+        self.refreshing.is_none() && std::mem::take(&mut self.refresh_again)
+    }
+
     pub(super) fn ticket(&mut self) -> u64 {
         self.next += 1;
         self.next
@@ -427,6 +451,14 @@ impl Store {
     }
 }
 
+struct NoteDraft {
+    key: usize,
+    rev: u64,
+    ask: bool,
+    value: Secret,
+    error: Option<std::borrow::Cow<'static, str>>,
+}
+
 impl Desktop {
     pub fn fail_next_save(&mut self) {
         self.store.fail_next = true;
@@ -451,6 +483,8 @@ impl Desktop {
         model.integrations = crate::integrations::Integrations::attached();
         model.store.requires_password = true;
         model.workflows.security_prefs.windows_hello_available = vault.supports_windows_hello();
+        model.workflows.security_prefs.pin_offered =
+            access.as_ref().is_none_or(|host| host.pin_ready());
         model.store.supports_notes = notes.is_some();
         model.store.worker = Some(Worker::with_sign_in(Indexed::locked(vault, notes), access));
         model
@@ -482,6 +516,7 @@ impl Desktop {
         p.store.worker = Some(worker);
         p.store.connected.reset(loaded.services);
         p.apply_icons();
+        p.install_extras();
         p.store.folders = loaded.folders;
         p
     }
@@ -490,7 +525,7 @@ impl Desktop {
         let Some(stamp) = self.store.connected.data.as_ref().map(|data| data.stamp) else {
             return;
         };
-        if self.page != Some(Page::Authenticator)
+        if !self.wants_codes()
             || self.store.connected.reading.is_some()
             || !self.store.allows_secret_release()
         {
@@ -514,7 +549,7 @@ impl Desktop {
         }) {
             self.store.connected.reading = Some(id);
         } else {
-            self.store.connected.error = Some("Sesame couldn't load the codes.");
+            self.store.connected.error = Some("Sesame couldn't load the codes.".into());
         }
     }
 
@@ -556,6 +591,7 @@ impl Desktop {
 
     pub(super) fn apply_snapshot(&mut self, loaded: Loaded, cx: &mut Context<Msg>) {
         self.quick = None;
+        let draft = self.note_draft();
         self.retire_release(cx);
         cx.cancel_press();
         self.account_menu = None;
@@ -599,6 +635,11 @@ impl Desktop {
                 delay,
                 Msg::Live(crate::approval::Event::PairingExpired(revision.clone())),
             );
+        }
+        if let Some(enabled) = services.as_ref().and_then(|s| s.desktop.pin_enabled) {
+            let prefs = &mut self.workflows.security_prefs;
+            prefs.pin_enabled = enabled;
+            prefs.pin_offered = enabled;
         }
         if let Some(enabled) = services.as_ref().and_then(|s| s.desktop.hello_enabled) {
             self.workflows.security_prefs.windows_hello_available = enabled;
@@ -654,6 +695,7 @@ impl Desktop {
                 .collect(),
         );
         self.apply_icons();
+        self.install_extras();
         self.recompute_findings();
         self.load_activity(cx);
         if self
@@ -666,10 +708,61 @@ impl Desktop {
             cx.forget_item();
         }
         self.store.notice = None;
+        if let Some(draft) = draft {
+            self.keep_note_draft(draft, cx);
+        }
         self.recompute_findings();
         self.check_edit_after_refresh(cx);
         self.search_vault(cx);
         self.refresh_shown();
+    }
+
+    fn note_draft(&mut self) -> Option<NoteDraft> {
+        let shown = &mut self.workflows.revealed;
+        if !shown.dirty || shown.field != Some(SecretField::SecureNoteBody) {
+            return None;
+        }
+        Some(NoteDraft {
+            rev: self.logins.get(shown.key)?.rev,
+            key: shown.key,
+            ask: shown.ask,
+            value: std::mem::take(&mut shown.value),
+            error: shown.error.take(),
+        })
+    }
+
+    fn keep_note_draft(&mut self, draft: NoteDraft, cx: &mut Context<Msg>) {
+        let Some(note) = self
+            .logins
+            .get(draft.key)
+            .filter(|note| note.kind == backend::RecordKind::SecureNote && !note.deleted)
+        else {
+            self.store.notice =
+                Some("This note is no longer in the vault, so your changes were not saved.");
+            return;
+        };
+        let changed = note.rev != draft.rev;
+        if self.page != Some(Page::Vault)
+            || !self.list.detail
+            || self.list.selected != Some(draft.key)
+        {
+            return;
+        }
+        let shown = &mut self.workflows.revealed;
+        if !shown.arm(cx) {
+            return;
+        }
+        shown.key = draft.key;
+        shown.field = Some(SecretField::SecureNoteBody);
+        shown.value = draft.value;
+        shown.ask = draft.ask;
+        shown.dirty = true;
+        shown.error = changed
+            .then(|| {
+                "This note changed while you were typing. Saving replaces the newer text, which stays in History."
+                    .into()
+            })
+            .or(draft.error);
     }
 
     pub(super) fn request_attached_release(
@@ -726,7 +819,7 @@ impl Desktop {
             setup.error = None;
             cx.focus("cancel-unlock");
         } else {
-            setup.error = Some("Sesame could not start setup. Try again.");
+            setup.error = Some("Sesame could not start setup. Try again.".into());
         }
     }
 
@@ -744,7 +837,7 @@ impl Desktop {
                 self.unlock.error = None;
                 cx.focus("cancel-unlock");
             } else {
-                self.unlock.error = Some("The vault is busy. Try again.");
+                self.unlock.error = Some("The vault is busy. Try again.".into());
             }
         }
     }
@@ -763,7 +856,7 @@ impl Desktop {
                 self.unlock.error = None;
                 cx.focus("cancel-unlock");
             } else {
-                self.unlock.error = Some("The vault is busy. Try again.");
+                self.unlock.error = Some("The vault is busy. Try again.".into());
             }
         }
     }
@@ -782,7 +875,7 @@ impl Desktop {
                 self.unlock.error = None;
                 cx.focus("cancel-unlock");
             } else {
-                self.unlock.error = Some("The vault is busy. Try again.");
+                self.unlock.error = Some("The vault is busy. Try again.".into());
             }
         }
     }
@@ -805,7 +898,7 @@ impl Desktop {
                     cx.focus("cancel-unlock");
                 }
             } else {
-                self.unlock.error = Some("The vault is busy. Try again.");
+                self.unlock.error = Some("The vault is busy. Try again.".into());
                 cx.focus(PASSWORD_ID);
             }
         }
@@ -841,10 +934,20 @@ impl Desktop {
         ReplyMessage(ticket, result): ReplyMessage,
         cx: &mut Context<Msg>,
     ) {
+        if self.store.peeking == Some(ticket) {
+            self.store.peeking = None;
+            self.show_item_log(result);
+            return;
+        }
+        if self.store.account.asking == Some(ticket) {
+            self.account_asked(result);
+            return;
+        }
         if self.store.connected.reading == Some(ticket) {
+            let wanted = self.wants_codes();
             let state = &mut self.store.connected;
             state.reading = None;
-            if self.page == Some(Page::Authenticator) {
+            if wanted {
                 let now = workflows::current_unix_secs();
                 if let Ok(ResultData::Codes(codes)) = result {
                     if codes
@@ -855,7 +958,7 @@ impl Desktop {
                         state.error = None;
                     }
                 } else {
-                    state.error = Some("Sesame couldn't load the codes.");
+                    state.error = Some("Sesame couldn't load the codes.".into());
                     state.codes = Some(Vec::new());
                 }
             }
@@ -864,9 +967,11 @@ impl Desktop {
         if self.store.reopening == Some(ticket) {
             self.store.reopening = None;
             if let Ok(ResultData::Opened(rows, pin)) = result {
+                self.store.new_vault = self.is_setup_active() && pin == Some(false);
                 self.workflows.setup = Default::default();
                 if let Some(enabled) = pin {
                     self.workflows.security_prefs.pin_enabled = enabled;
+                    self.workflows.security_prefs.pin_offered = enabled;
                 }
                 self.workflows.security_prefs.pin_attempts = 0;
                 self.apply_snapshot(Arc::unwrap_or_clone(rows), cx);
@@ -880,37 +985,48 @@ impl Desktop {
                     }
                     Err(Failure::Cancelled) => cx.focus("kit-save-proof"),
                     Err(Failure::InvalidFile) => {
-                        setup.error = Some("Choose a new .txt file outside your vault folder.")
+                        setup.error = Some("Choose a new .txt file outside your vault folder.".into())
                     }
                     Err(Failure::Denied) => {
-                        setup.error = Some("Check your master password and try again.")
+                        setup.error = Some("Check your master password and try again.".into())
                     }
                     _ => {
                         setup.error = Some(
-                            "Sesame couldn't save the recovery kit. Keep a private copy before continuing.",
+                            "Sesame couldn't save the recovery kit. Keep a private copy before continuing.".into(),
                         )
                     }
                 }
             } else if self.workflows.setup.restoring {
                 match result {
-                    Ok(ResultData::BackupRestored) => {
+                    Ok(ResultData::BackupRestored { pin, .. }) => {
                         self.workflows.setup = Default::default();
                         self.workflows.unlock_method = UnlockMethod::Password;
+                        self.workflows.security_prefs.pin_offered = pin;
                         self.unlock.error = None;
+                        self.unlock.restored = Some(
+                            "Backup restored. Unlock with the password or recovery kit for that backup."
+                                .into(),
+                        );
                         cx.focus(PASSWORD_ID);
                     }
                     Err(Failure::Cancelled) => cx.focus("setup-password"),
                     Err(Failure::InvalidFile) => {
                         self.workflows.setup.error =
-                            Some("Choose an encrypted Sesame backup with a .sesame extension.")
+                            Some("Choose an encrypted Sesame backup with a .sesame extension.".into())
                     }
                     Err(Failure::Conflict) => {
                         self.workflows.setup.error =
-                            Some("This profile changed. Reopen Sesame before restoring.")
+                            Some("This profile changed. Reopen Sesame before restoring.".into())
+                    }
+                    Err(Failure::Said(reason)) => {
+                        self.workflows.setup.error = Some(reason.to_string().into())
+                    }
+                    Err(Failure::Denied) => {
+                        self.workflows.setup.error = Some("Check the password or recovery kit for that backup.".into())
                     }
                     _ => {
                         self.workflows.setup.error = Some(
-                            "Sesame couldn't restore the backup. Check its password or recovery kit and the profile folder.",
+                            "Sesame couldn't restore the backup. Check its password or recovery kit and the profile folder.".into(),
                         )
                     }
                 }
@@ -928,16 +1044,19 @@ impl Desktop {
                 };
                 cx.focus("setup-saved");
             } else if self.is_setup_active() {
-                self.workflows.setup.error = Some(match (self.workflows.setup.stage, result) {
-                    (workflows::SetupStage::CreatePassword, Err(Failure::Denied)) => {
-                        "Choose a stronger master password with more words."
+                self.workflows.setup.error = Some(
+                    match (self.workflows.setup.stage, result) {
+                        (workflows::SetupStage::CreatePassword, Err(Failure::Denied)) => {
+                            "Choose a stronger master password with more words."
+                        }
+                        (workflows::SetupStage::CreatePassword, _) => {
+                            "Sesame could not create the vault. Check the profile folder."
+                        }
+                        (_, Err(Failure::Denied)) => "Check your recovery kit and try again.",
+                        _ => "Sesame could not save recovery setup. Try again.",
                     }
-                    (workflows::SetupStage::CreatePassword, _) => {
-                        "Sesame could not create the vault. Check the profile folder."
-                    }
-                    (_, Err(Failure::Denied)) => "Check your recovery kit and try again.",
-                    _ => "Sesame could not save recovery setup. Try again.",
-                });
+                    .into(),
+                );
             } else if self.store.requires_password {
                 if self.workflows.unlock_method == UnlockMethod::Pin
                     && matches!(result, Err(Failure::Denied))
@@ -947,15 +1066,20 @@ impl Desktop {
                     if self.workflows.security_prefs.pin_attempts >= workflows::MAX_PIN_ATTEMPTS {
                         self.workflows.unlock_method = UnlockMethod::Password;
                         self.unlock.error =
-                            Some("Too many PIN attempts. Enter your master password.");
+                            Some("Too many PIN attempts. Enter your master password.".into());
                         cx.focus(PASSWORD_ID);
                         return;
                     }
-                    self.unlock.error = Some("Incorrect PIN. Try again.");
+                    self.unlock.error = Some("Incorrect PIN. Try again.".into());
                     cx.focus("unlock-pin");
                     return;
                 }
-                self.unlock.error = Some(match result {
+                if let Err(Failure::Said(reason)) = &result {
+                    self.unlock.error = Some(reason.to_string().into());
+                    cx.focus(self.unlock_target());
+                    return;
+                }
+                let message = match result {
                     Err(Failure::Denied)
                         if self.workflows.unlock_method == UnlockMethod::RecoveryKit =>
                     {
@@ -969,10 +1093,11 @@ impl Desktop {
                     Err(Failure::Denied) => "Check your master password and try again.",
                     Err(Failure::Busy) => "The vault is busy. Try again.",
                     _ => "Sesame couldn't open the vault. Try again.",
-                });
+                };
+                self.unlock.error = Some(message.into());
                 cx.focus(self.unlock_target());
             } else {
-                self.unlock.error = Some("The test vault couldn't reopen.");
+                self.unlock.error = Some("The test vault couldn't reopen.".into());
             }
             return;
         }
@@ -983,11 +1108,15 @@ impl Desktop {
                 self.workflows.presence.clear();
             }
             self.store.releasing = None;
+            let from_list = self.items.from_list.take() == Some(key);
             if self.page != Some(Page::Vault)
-                || !self.list.detail
-                || self.list.selected != Some(key)
+                || !from_list && (!self.list.detail || self.list.selected != Some(key))
             {
                 return;
+            }
+            if from_list && matches!(result, Err(Failure::Denied)) {
+                self.list.open(key);
+                self.markers_dirty = true;
             }
             match result {
                 Ok(ResultData::Released(reply))
@@ -1005,6 +1134,14 @@ impl Desktop {
                         }
                     }
                 }
+                Err(Failure::Said(reason)) if had_proof => {
+                    self.workflows.presence.key = key;
+                    self.workflows.presence.field = Some(field);
+                    self.workflows.presence.kind = Some(kind);
+                    self.workflows.presence.proof.wipe();
+                    self.workflows.presence.error = Some(reason.to_string().into());
+                    cx.focus("presence-proof");
+                }
                 Err(Failure::Denied) => {
                     if field == SecretField::SecureNoteBody {
                         self.workflows.revealed.clear(Some(cx));
@@ -1013,9 +1150,9 @@ impl Desktop {
                     self.workflows.presence.field = Some(field);
                     self.workflows.presence.kind = Some(kind);
                     self.workflows.presence.proof.wipe();
-                    self.workflows.presence.error = had_proof.then_some(
-                        "Verification failed. Check your master password and try again.",
-                    );
+                    self.workflows.presence.error = had_proof.then(|| {
+                        "Verification failed. Check your master password and try again.".into()
+                    });
                     cx.focus("presence-proof");
                 }
                 _ => {
@@ -1036,9 +1173,48 @@ impl Desktop {
                 self.finish_service(serial, message, result, cx);
                 return;
             }
+            if kind == MutationKind::LoginCheck {
+                self.login_check_started(result, cx);
+                return;
+            }
+            if kind == MutationKind::Used {
+                match result {
+                    Ok(ResultData::Changed(Ok(rows), _)) => {
+                        self.apply_use(Arc::unwrap_or_clone(rows), cx)
+                    }
+                    Ok(ResultData::Changed(Err(_), _)) => self.refresh_failed(cx),
+                    _ => self.refresh_vault(cx),
+                }
+                self.submit_waiting_save(cx);
+                return;
+            }
+            if let MutationKind::Item { done, failed } = kind {
+                if let Ok(ResultData::Changed(rows, _)) = result {
+                    match rows {
+                        Ok(rows) => {
+                            self.apply_snapshot(Arc::unwrap_or_clone(rows), cx);
+                            self.store.notice = Some(done);
+                        }
+                        Err(_) => self.refresh_failed(cx),
+                    }
+                } else {
+                    self.refresh_vault(cx);
+                    self.store.notice = Some(failed);
+                }
+                return;
+            }
+            if kind == MutationKind::Bulk {
+                let done = matches!(result, Ok(ResultData::Refreshed(_)));
+                self.items.trashed(done, cx);
+            }
+            if kind == MutationKind::Key {
+                self.finish_key_change(result, cx);
+                return;
+            }
             if let MutationKind::NoteText(serial) = kind {
                 match result {
                     Ok(ResultData::Refreshed(rows)) => {
+                        self.workflows.revealed.dirty = false;
                         self.apply_snapshot(Arc::unwrap_or_clone(rows), cx)
                     }
                     Err(Failure::Denied) => {
@@ -1046,23 +1222,40 @@ impl Desktop {
                         if shown.serial == serial
                             && shown.field == Some(SecretField::SecureNoteBody)
                         {
-                            shown.error = Some("Check your master password and try again.");
+                            shown.error = Some(
+                                if shown.ask {
+                                    "Check your master password and try again."
+                                } else {
+                                    "Enter your master password to save this note."
+                                }
+                                .into(),
+                            );
+                            shown.ask = true;
                             cx.focus("note-password");
                         }
                     }
+                    Err(Failure::Said(reason)) => {
+                        let shown = &mut self.workflows.revealed;
+                        if shown.serial == serial {
+                            shown.error = Some(reason.to_string().into());
+                        }
+                    }
                     _ => {
-                        self.retire_release(cx);
+                        let shown = &mut self.workflows.revealed;
+                        if shown.serial == serial {
+                            shown.error = Some(
+                                "Sesame couldn't confirm the change. Check the note, then save again."
+                                    .into(),
+                            );
+                        }
                         self.refresh_vault(cx);
-                        self.store.notice = Some(
-                            "Sesame couldn't confirm the change. Check the note before trying again.",
-                        );
                     }
                 }
                 return;
             }
             if kind == MutationKind::SaveItem {
                 match result {
-                    Ok(ResultData::Changed(rows)) => {
+                    Ok(ResultData::Changed(rows, _)) => {
                         let edited = self
                             .workflows
                             .typed_create
@@ -1085,15 +1278,27 @@ impl Desktop {
                     }
                     Err(Failure::Denied) => {
                         if let Some(form) = self.workflows.typed_create.as_mut() {
-                            form.error = Some("Check your master password and try again.");
+                            form.error = Some(
+                                if form.ask {
+                                    "Check your master password and try again."
+                                } else {
+                                    "Enter your master password to save this."
+                                }
+                                .into(),
+                            );
+                            form.ask = true;
                             cx.focus("typed-proof");
+                        }
+                    }
+                    Err(Failure::Said(reason)) => {
+                        if let Some(form) = self.workflows.typed_create.as_mut() {
+                            form.error = Some(reason.to_string().into());
                         }
                     }
                     _ => {
                         if let Some(form) = self.workflows.typed_create.as_mut() {
                             form.error = Some(
-                                "Check the vault before trying again. Sesame couldn't confirm the save.",
-                            );
+                                "Check the vault before trying again. Sesame couldn't confirm the save.".into());
                         }
                         self.refresh_vault(cx);
                     }
@@ -1107,8 +1312,7 @@ impl Desktop {
                 } else {
                     if let Some(form) = self.workflows.typed_create.as_mut() {
                         form.error = Some(
-                            "Sesame couldn't confirm the change. Close this window and check the note title.",
-                        );
+                            "Sesame couldn't confirm the change. Close this window and check the note title.".into());
                     }
                     self.refresh_vault(cx);
                 }
@@ -1121,11 +1325,9 @@ impl Desktop {
             match result {
                 Ok(ResultData::Refreshed(rows)) => {
                     self.apply_snapshot(Arc::unwrap_or_clone(rows), cx);
-                }
-                Ok(ResultData::PasswordChanged(kit)) => {
-                    self.workflows.security_prefs.recovery_kit = kit;
-                    self.workflows.security_prefs.error = None;
-                    self.workflows.security_prefs.notice = Some("Master password updated.".into());
+                    if kind == MutationKind::Folder {
+                        self.move_into_new_folder(cx);
+                    }
                 }
                 Ok(ResultData::VaultDeleted) => {
                     self.workflows.data.vault_deleted = true;
@@ -1147,23 +1349,22 @@ impl Desktop {
                 Err(Failure::RefreshRequired) if kind == MutationKind::DeleteVault => {
                     self.lock(cx);
                     self.unlock.error = Some(
-                        "Sesame couldn't finish local removal. Check the profile folder before starting again.",
-                    );
+                        "Sesame couldn't finish local removal. Check the profile folder before starting again.".into());
                 }
                 Err(Failure::Denied) => match kind {
-                    MutationKind::ChangePassword => {
-                        self.workflows.security_prefs.error =
-                            Some("Verification failed. Check your master password.");
-                    }
                     MutationKind::DeleteVault => {
                         self.workflows.data.delete_error =
                             Some("Verification failed. Check your master password.");
                     }
                     MutationKind::Service(..)
+                    | MutationKind::Key
                     | MutationKind::Pin
                     | MutationKind::NoteText(_)
                     | MutationKind::RenameNote
                     | MutationKind::SaveItem
+                    | MutationKind::Used
+                    | MutationKind::LoginCheck
+                    | MutationKind::Item { .. }
                     | MutationKind::Folder
                     | MutationKind::Favourite
                     | MutationKind::Bulk => {
@@ -1207,10 +1408,7 @@ impl Desktop {
         } else {
             self.finish_save(ticket, result, cx);
         }
-        if !self.saving()
-            && self.store.refreshing.is_none()
-            && std::mem::take(&mut self.store.refresh_again)
-        {
+        if !self.saving() && self.store.take_queued_refresh() {
             self.refresh_vault(cx);
         }
     }

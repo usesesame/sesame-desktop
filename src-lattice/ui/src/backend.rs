@@ -7,7 +7,9 @@ mod services;
 pub use services::*;
 pub mod types;
 pub(crate) use records::{BulkRequest, Indexed, Loaded, Source};
-pub use records::{Folder, NoteCatalog, NoteSummary, Record, RecordVault, SecureNotes, Snapshot};
+pub use records::{
+    Folder, NoteCatalog, NoteDetails, NoteSummary, Record, RecordVault, SecureNotes, Snapshot,
+};
 pub use types::*;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -36,6 +38,7 @@ impl LoginField {
 #[derive(Clone, Default, PartialEq)]
 pub struct LoginOptions {
     pub record_id: String,
+    pub typed_addresses: Vec<String>,
     pub issue_kinds: Vec<&'static str>,
     pub password_score: u8,
     pub email: String,
@@ -159,8 +162,9 @@ pub struct Row<F = &'static str> {
     pub favourite: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Failure {
+    Said(std::sync::Arc<str>),
     RefreshRequired,
     Cancelled,
     InvalidFile,
@@ -263,6 +267,9 @@ pub trait SignIn: Send + 'static {
     fn replace_pending_kit(&mut self, live: &dyn Fn() -> bool) -> Result<Secret, Failure>;
     fn confirm(&mut self, kit: Secret, live: &dyn Fn() -> bool) -> Result<(), Failure>;
     fn pin_enabled(&self) -> Result<bool, Failure>;
+    fn pin_ready(&self) -> bool {
+        self.pin_enabled().unwrap_or(false)
+    }
     fn change_pin(
         &mut self,
         change: PinChange,

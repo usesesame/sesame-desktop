@@ -1,0 +1,34 @@
+[package]
+name = "sesame-platform"
+version = "0.1.0"
+license = "AGPL-3.0-or-later"
+description = "Operating system integration shared by the Sesame desktop apps, with no dependency on Tauri or a window toolkit."
+authors = ["Sesame"]
+edition = "2021"
+
+[features]
+trial = []
+wdio = []
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "warn"
+panic = "warn"
+
+[dependencies]
+sesame-core = { path = "../sesame-core" }
+sesame-app = { path = "../sesame-app" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "=0.11.3"
+zeroize = { version = "1.8", features = ["derive"] }
+
+[dev-dependencies]
+sesame-app = { path = "../sesame-app", features = ["test-support"] }
+rand = "0.10"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Diagnostics", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ErrorReporting", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Time", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

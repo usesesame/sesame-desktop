@@ -1,4 +1,6 @@
 use super::*;
+use crate::{pages::setting, settings::switch};
+mod connection;
 mod preferences;
 use crate::integrations::{
     ApprovalDecision, BrowserApprovalKind, ForkChoice, IntegrationMsg, KeyRotationStage,
@@ -13,7 +15,7 @@ fn imsg(msg: IntegrationMsg) -> Msg {
 impl Desktop {
     pub(super) fn account_panel(&self) -> El<Msg> {
         if let Some(data) = &self.store.connected.data {
-            return self.connected_sync(data, true);
+            return self.account_settings(data);
         }
         let acct = &self.integrations.account;
         let status_text = if acct.linked {
@@ -129,7 +131,7 @@ impl Desktop {
 
     pub(super) fn sync_panel(&self) -> El<Msg> {
         if let Some(data) = &self.store.connected.data {
-            return self.connected_sync(data, false);
+            return self.connected_sync(data);
         }
         let sync = &self.integrations.sync;
         let mut group = el("div").class("settings-groups").key("sync");
@@ -738,17 +740,23 @@ impl Desktop {
         };
         let native = self.store.backed_by_vault();
         let checking = about.checking.is_some();
+        let available = about
+            .available
+            .as_ref()
+            .map(|version| crate::updater::available_message(version.as_ref()));
         let unavailable = native && self.store.connected.data.is_none();
+        let downloading = about.downloading().filter(|_| checking);
         let update_copy = if unavailable {
             "Update checks are unavailable for this vault."
         } else if native {
             if checking {
-                "Checking for a signed native release…"
+                downloading.as_deref().unwrap_or("Checking for updates…")
             } else {
                 about
                     .update_message
                     .as_deref()
-                    .unwrap_or("Check whether a newer native version of Sesame is available.")
+                    .or(available.as_deref())
+                    .unwrap_or("Check whether a newer version of Sesame is available.")
             }
         } else {
             update_copy
@@ -766,7 +774,12 @@ impl Desktop {
             el("div")
                 .class("setting-copy")
                 .child(el("strong").text("Desktop updates"))
-                .child(el("p").text(update_copy)),
+                .child(
+                    el("p")
+                        .attr_if("role", "status", downloading.is_none())
+                        .text(update_copy),
+                )
+                .children(about.details().filter(|_| native && !unavailable)),
         );
         if !unavailable && (native || about.updates_supported) {
             update_row = update_row.child(
@@ -777,9 +790,13 @@ impl Desktop {
                             .id("about-check-update")
                             .attr_if("disabled", "", checking)
                             .attr("type", "button")
-                            .class("secondary-button")
+                            .class("secondary-button settings-manage")
                             .on_click(imsg(IntegrationMsg::UpdateCheck))
-                            .text("Check for updates"),
+                            .text(if cfg!(windows) && available.is_some() {
+                                "Install update"
+                            } else {
+                                "Check for updates"
+                            }),
                     )
                     .child(
                         el("button")
@@ -792,6 +809,27 @@ impl Desktop {
                     ),
             );
         }
+        let checks = self
+            .store
+            .connected
+            .data
+            .as_ref()
+            .and_then(|data| data.desktop.update_checks)
+            .map(|enabled| {
+                el("article")
+                    .child(setting(
+                        "Check automatically",
+                        "Sesame looks for a new version once a day.",
+                    ))
+                    .child(switch(
+                        "automatic-updates",
+                        "Check automatically",
+                        enabled,
+                        self.store
+                            .connected
+                            .msg(ServiceAction::UpdateChecks(!enabled)),
+                    ))
+            });
         group.child(
             el("section")
                 .class("settings-group")
@@ -805,23 +843,48 @@ impl Desktop {
                                     el("div")
                                         .class("setting-copy")
                                         .child(el("strong").text("Sesame"))
-                                        .child(el("p").text(concat!(
-                                            "Native desktop ",
-                                            env!("CARGO_PKG_VERSION")
-                                        ))),
+                                        .child(
+                                            el("p").text(concat!(
+                                                "Version ",
+                                                env!("CARGO_PKG_VERSION")
+                                            )),
+                                        ),
                                 )
                                 .child(
                                     el("button")
-                                        .id("about-open-docs")
+                                        .id("about-releases")
                                         .attr("type", "button")
-                                        .class("secondary-button")
+                                        .class("text-button")
                                         .on_click(imsg(IntegrationMsg::OpenExternalUrl(
-                                            "https://usesesame.com".into(),
+                                            "https://github.com/usesesame/sesame-desktop/releases"
+                                                .into(),
                                         )))
-                                        .text("Open website"),
+                                        .text(if native && available.is_some() {
+                                            "What's new"
+                                        } else {
+                                            "Releases"
+                                        }),
                                 ),
                         )
-                        .child(update_row),
+                        .child(update_row)
+                        .children(checks)
+                        .child(
+                            el("article")
+                                .child(setting(
+                                    "Source code and licence",
+                                    "Sesame is open source under the AGPL 3.0.",
+                                ))
+                                .child(
+                                    el("button")
+                                        .id("about-source")
+                                        .attr("type", "button")
+                                        .class("text-button")
+                                        .on_click(imsg(IntegrationMsg::OpenExternalUrl(
+                                            "https://github.com/usesesame/sesame-desktop".into(),
+                                        )))
+                                        .text("Source"),
+                                ),
+                        ),
                 ),
         )
     }

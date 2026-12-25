@@ -33,9 +33,9 @@ export function cargoArguments(test) {
   return ['test', '--manifest-path', join('src-tauri', 'Cargo.toml'), '--locked', '-p', 'sesame-app', '--lib', test, '--', '--ignored']
 }
 
-export function runCargo(test, env) {
+export function runCargo(test, env, commandFor = cargoArguments) {
   return new Promise((resolveRun, reject) => {
-    const child = spawn('cargo', cargoArguments(test), { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn('cargo', commandFor(test), { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] })
     let output = ''
     const forward = (stream) => (chunk) => {
       output += chunk

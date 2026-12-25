@@ -12,8 +12,7 @@ fn hover_reuses_layout_respects_motion_preferences_and_preserves_clicks() {
     };
     use sesame_native_ui::{Application, Desktop};
     for reduced in [false, true] {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let assets = load(path.parent().unwrap()).unwrap();
+        let assets = load();
         let mut style = stylist(assets.sheet, 1280., 820., false);
         style.env.reduced_motion = reduced;
         let mut w =

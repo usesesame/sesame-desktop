@@ -12,7 +12,13 @@ use std::time::Duration;
 pub(super) enum Request {
     Codes(Stamp, std::sync::Weak<()>),
     Alias(Stamp, Option<String>),
-    Activity(Stamp, u32, bool, std::sync::Weak<()>),
+    Activity(Stamp, ActivityQuery, std::sync::Weak<()>),
+    ItemActivity(Stamp, String),
+    Compare(Stamp, Vec<String>, std::sync::Weak<()>),
+    CheckServer(String, std::sync::Weak<()>),
+    PrepareReport(Stamp, std::sync::Weak<()>),
+    SaveReport(Stamp, String),
+    SendReport(Stamp, String),
     ImportFile(Stamp, usize, std::sync::Weak<()>),
     Preview(Stamp, Version, std::sync::Weak<()>),
     Change(Stamp, Change),
@@ -27,13 +33,12 @@ pub(super) enum Request {
     Refresh,
     Search(String),
     ReplaceNote(usize, u64, Secret, Secret),
-    RenameNote(usize, u64, String),
+    RenameNote(usize, u64, crate::backend::NoteDetails),
     ManageFolder(FolderOp),
     SetFavourite(usize, bool),
     BulkMutate(BulkRequest),
     TypeLogin(usize, Secret, std::sync::Weak<()>, std::time::Instant),
     ReleaseSecret(usize, SecretField, ReleaseKind, Option<Secret>),
-    ChangeMasterPassword(Secret, Secret),
     DeleteLocalVault(Secret),
 }
 
@@ -42,9 +47,15 @@ pub(super) enum ResultData {
     Codes(Vec<CurrentCode>),
     Alias(String),
     Activity(Arc<ActivityPage>),
+    Comparison(Arc<sesame_core::MergeComparison>),
+    Server(ServerCheck),
+    Report(Arc<Report>),
+    ReportSaved(String),
+    ReportSent(ReportReceipt),
+    Started,
     ImportPlan(Arc<ImportPlan>),
     Preview(Preview),
-    Changed(Result<Arc<Loaded>, Failure>),
+    Changed(Result<Arc<Loaded>, Failure>, Option<String>),
     Memory,
     Saved(Row<Destination>, Option<Result<Arc<Loaded>, Failure>>),
     Opened(Arc<Loaded>, Option<bool>),
@@ -54,10 +65,9 @@ pub(super) enum ResultData {
     Refreshed(Arc<Loaded>),
     Matches(Vec<usize>),
     Released(ReleaseReply),
-    PasswordChanged(Secret),
     VaultDeleted,
     KitSaved,
-    BackupRestored,
+    BackupRestored { said: Option<String>, pin: bool },
 }
 
 pub(super) type Outcome = Result<ResultData, Failure>;
@@ -153,7 +163,10 @@ impl Worker {
                                 .map(|_| ResultData::KitSaved),
                             SetupRequest::RestoreNew(secret) => host
                                 .restore_new(secret, &live)
-                                .map(|_| ResultData::BackupRestored),
+                                .map(|_| ResultData::BackupRestored {
+                                    said: None,
+                                    pin: host.pin_ready(),
+                                }),
                             SetupRequest::Create(password) => {
                                 host.create(password, &live).map(ResultData::Kit)
                             }
@@ -195,11 +208,35 @@ impl Worker {
                     Request::Alias(stamp, site) => vault
                         .create_alias(stamp, site, &live)
                         .map(ResultData::Alias),
-                    Request::Activity(stamp, offset, refused, page) => vault
-                        .activity(stamp, offset, refused, &|| {
-                            live() && page.strong_count() > 0
-                        })
+                    Request::Activity(stamp, query, page) => vault
+                        .activity(stamp, query, &|| live() && page.strong_count() > 0)
                         .map(|p| ResultData::Activity(Arc::new(p))),
+                    Request::ItemActivity(stamp, id) => vault
+                        .activity(
+                            stamp,
+                            ActivityQuery {
+                                limit: 5,
+                                item: Some(id),
+                                ..Default::default()
+                            },
+                            &live,
+                        )
+                        .map(|p| ResultData::Activity(Arc::new(p))),
+                    Request::Compare(stamp, ids, page) => vault
+                        .compare(stamp, ids, &|| live() && page.strong_count() > 0)
+                        .map(|found| ResultData::Comparison(Arc::new(found))),
+                    Request::CheckServer(input, page) => vault
+                        .inspect_server(input, &|| live() && page.strong_count() > 0)
+                        .map(ResultData::Server),
+                    Request::PrepareReport(stamp, page) => vault
+                        .prepare_report(stamp, &|| live() && page.strong_count() > 0)
+                        .map(|report| ResultData::Report(Arc::new(report))),
+                    Request::SaveReport(stamp, id) => vault
+                        .save_report(stamp, id, &live)
+                        .map(ResultData::ReportSaved),
+                    Request::SendReport(stamp, id) => vault
+                        .send_report(stamp, id, &live)
+                        .map(ResultData::ReportSent),
                     Request::ImportFile(stamp, source, page) => vault
                         .import_file(stamp, source, &|| live() && page.strong_count() > 0)
                         .map(ResultData::ImportPlan),
@@ -209,12 +246,23 @@ impl Worker {
                     Request::Change(stamp, change @ Change::DeleteLocalVault(_)) => vault
                         .change(stamp, change, &live)
                         .map(|()| ResultData::VaultDeleted),
+                    Request::Change(
+                        stamp,
+                        change @ (Change::CheckLogin(..) | Change::CheckAccount),
+                    ) => vault
+                        .change(stamp, change, &live)
+                        .map(|()| ResultData::Started),
                     Request::Change(stamp, change @ Change::RestoreBackup { .. }) => vault
                         .change(stamp, change, &live)
-                        .map(|()| ResultData::BackupRestored),
-                    Request::Change(stamp, change) => vault
-                        .change(stamp, change, &live)
-                        .map(|()| ResultData::Changed(vault.refresh().map(Arc::new))),
+                        .map(|()| ResultData::BackupRestored {
+                            said: vault.report(),
+                            pin: access.as_ref().is_some_and(|host| host.pin_ready()),
+                        }),
+                    Request::Change(stamp, change) => {
+                        vault.change(stamp, change, &live).map(|()| {
+                            ResultData::Changed(vault.refresh().map(Arc::new), vault.report())
+                        })
+                    }
                     Request::Refresh => vault.refresh().map(Arc::new).map(ResultData::Refreshed),
                     Request::Unlock(password) => vault
                         .unlock(password, &live)
@@ -241,8 +289,8 @@ impl Worker {
                         .replace_note(key, revision, body, proof, &live)
                         .map(Arc::new)
                         .map(ResultData::Refreshed),
-                    Request::RenameNote(key, revision, title) => vault
-                        .rename_note(key, revision, title, &live)
+                    Request::RenameNote(key, revision, details) => vault
+                        .rename_note(key, revision, details, &live)
                         .map(Arc::new)
                         .map(ResultData::Refreshed),
                     Request::ManageFolder(op) => vault
@@ -294,9 +342,6 @@ impl Worker {
                                 secret,
                             })
                         }),
-                    Request::ChangeMasterPassword(current, next) => vault
-                        .change_master_password(current, next, &live)
-                        .map(ResultData::PasswordChanged),
                     Request::DeleteLocalVault(proof) => vault
                         .delete_local_vault(proof, &live)
                         .map(|()| ResultData::VaultDeleted),

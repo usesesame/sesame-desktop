@@ -9,14 +9,15 @@ latticeui = { git = "https://github.com/usesesame/lattice.git", rev = "1afd2d557
 [package]
 name = "sesame-lattice"
 default-run = "sesame-lattice"
-version = "0.9.0"
+version = "0.8.2"
 edition = "2024"
 publish = false
 license = "AGPL-3.0-or-later"
 description = "Native Lattice desktop host for Sesame built directly on sesame-app without Tauri"
 
 [features]
-default = ["gpu"]
+default = ["gpu", "trial"]
+trial = ["sesame-platform/trial"]
 gpu = ["latticeui/gpu", "sesame-native-ui/gpu"]
 
 [lints.clippy]
@@ -27,6 +28,7 @@ panic = "warn"
 [dependencies]
 sesame-core = { path = "../src-tauri/sesame-core" }
 sesame-app = { path = "../src-tauri/sesame-app" }
+sesame-platform = { path = "../src-tauri/sesame-platform" }
 latticeui.workspace = true
 sesame-native-ui = { path = "ui", default-features = false }
 ed25519-dalek = "3"
@@ -34,7 +36,6 @@ time = "0.3"
 tokio = { version = "=1.54.1", features = ["net", "rt", "time"] }
 zeroize = { version = "1.8", features = ["derive"] }
 
-sha2 = "=0.11.3"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 
@@ -42,7 +43,7 @@ serde_json = "=1.0.157"
 libc = "=0.2.192"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.101.0", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_DataExchange", "Win32_System_Diagnostics", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ErrorReporting", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "=0.101.0", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Diagnostics", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ErrorReporting", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Time", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 sesame-app = { path = "../src-tauri/sesame-app", features = ["test-support"] }

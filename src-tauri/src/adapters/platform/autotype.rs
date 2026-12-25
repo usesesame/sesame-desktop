@@ -1,15 +1,11 @@
 //! Auto-type: sends a login's credentials as keystrokes to the foreground window.
 //! Never targets a window by name; the caller must let the person switch focus first.
 
+use sesame_platform::autotype::{login_credentials, record_auto_type, Typed};
 use tauri::State;
-use zeroize::Zeroizing;
 
-use crate::commands::require_secret_read_presence_in_session;
 use crate::release::ReleasePresence;
-use crate::vault::release_record::{EntryKind, Outcome, ReleaseDraft};
-use crate::vault::{TaggedItem, VaultResult, VaultState};
-
-include!("autotype/target.rs");
+use crate::vault::{VaultResult, VaultState};
 
 #[tauri::command]
 pub fn auto_type(
@@ -29,7 +25,12 @@ pub fn auto_type(
 
 #[cfg(windows)]
 fn send_credentials(username: &str, password: &str, typed: &mut Typed) -> VaultResult<()> {
-    type_tracked(&mut WindowsKeyboard, username, password, typed)
+    sesame_platform::autotype::type_tracked(
+        &mut sesame_platform::autotype::WindowsKeyboard,
+        username,
+        password,
+        typed,
+    )
 }
 
 #[cfg(not(windows))]
@@ -45,6 +46,19 @@ mod tests {
     use super::*;
     use crate::commands::test_support::TestVault;
     use crate::release::PRESENCE_REQUIRED;
+    use crate::vault::release_record::EntryKind;
+    use sesame_platform::autotype::{
+        type_tracked, ForegroundWindow, TypingTarget, FOCUS_MOVED_MESSAGE, NO_WINDOW_MESSAGE,
+        OWN_WINDOW_MESSAGE, SEND_FAILED_MESSAGE,
+    };
+
+    fn type_credentials(
+        target: &mut impl TypingTarget,
+        username: &str,
+        password: &str,
+    ) -> VaultResult<()> {
+        type_tracked(target, username, password, &mut Typed::default())
+    }
 
     const BROWSER: ForegroundWindow = ForegroundWindow {
         window: 100,

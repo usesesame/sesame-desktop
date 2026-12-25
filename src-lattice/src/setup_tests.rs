@@ -10,12 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 fn open_window(dir: &TempDataDir, create: bool) -> (Window, HostSession, Arc<HostCore>) {
-    let assets = load(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap(),
-    )
-    .unwrap();
+    let assets = load();
     let core = HostCore::new(AppPaths::from_data_dir(dir.0.clone()));
     let (monitor, session) = Monitor::from_host(HostState::Active);
     let mut window = connect(false, core.clone(), monitor, create)
@@ -62,6 +57,7 @@ fn create_resume_confirm_and_revoke_through_native_window() {
     let password = Secret::from(fictional_password());
     let old = {
         let (mut window, mut session, core) = open_window(&dir, true);
+        click(&mut window, "setup-start");
         enter(&mut window, "setup-password", password.expose());
         enter(&mut window, "setup-confirm", password.expose());
         click(&mut window, "setup-create");
@@ -171,7 +167,7 @@ fn setup_and_pin_requests_require_live_authorized_state() {
         host.change_pin(set(password.clone(), "135790"), &|| false)
             .is_err()
     );
-    assert!(!host.pin_enabled().unwrap());
+    assert!(!host.pin_enabled().unwrap() && !host.pin_ready());
     host.change_pin(set(password.clone(), "135790"), &|| true)
         .unwrap();
     assert!(
@@ -188,7 +184,7 @@ fn setup_and_pin_requests_require_live_authorized_state() {
         )
         .is_err()
     );
-    assert!(host.pin_enabled().unwrap());
+    assert!(host.pin_enabled().unwrap() && host.pin_ready());
     let admitted = std::cell::Cell::new(false);
     assert!(matches!(
         host.change_pin(PinChange::Remove { password, kit }, &|| !admitted
@@ -254,4 +250,5 @@ fn unavailable_device_history_cannot_report_successful_pin_setup() {
     reopened.lock();
 }
 
+mod item_actions;
 mod mixed_records;

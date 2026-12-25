@@ -18,6 +18,8 @@ pub trait Bridge: Send + Sync {
     ) -> bool {
         false
     }
+    fn sync_soon(&self) {}
+    fn editing(&self, _editing: bool) {}
     fn bind(&self, sender: latticeui::ui::Sender<Msg>);
     fn focus(&self, focused: bool);
     fn bind_reset(&self, sender: latticeui::ui::ResetSender<Msg>);
@@ -26,6 +28,40 @@ pub trait Bridge: Send + Sync {
 pub struct Answer {
     pub index: usize,
     pub proof: Secret,
+    pub remember: bool,
+    pub text: String,
+    pub extra: bool,
+}
+
+pub enum Reply {
+    Answer(Answer),
+    Declined,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Choice {
+    pub label: String,
+    pub detail: String,
+    pub note: String,
+    pub action: &'static str,
+}
+
+impl From<String> for Choice {
+    fn from(label: String) -> Self {
+        Self {
+            label,
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Entry {
+    pub label: &'static str,
+    pub hint: &'static str,
+    pub value: String,
+    pub suggestions: Vec<String>,
 }
 
 pub struct ClipboardJob {
@@ -53,23 +89,45 @@ pub struct Offer {
     pub id: u64,
     pub title: String,
     pub detail: String,
-    pub choices: Vec<String>,
+    pub origin: String,
+    pub caution: String,
+    pub choices: Vec<Choice>,
+    pub entry: Option<Entry>,
+    pub extra: Option<&'static str>,
+    pub ends: Option<Instant>,
     pub proof: bool,
     pub sync: bool,
+    pub decline: &'static str,
     pub display: Option<Secret>,
+    pub remember: Option<&'static str>,
     pub active: AtomicBool,
-    pub reply: SyncSender<Option<Answer>>,
+    pub reply: SyncSender<Reply>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateProgress {
+    pub version: String,
+    pub notes: String,
+    pub percent: u8,
 }
 
 #[derive(Clone, Debug)]
 pub enum Event {
-    UpdateResult(u64, std::sync::Weak<()>, String),
+    UpdateResult(std::sync::Weak<()>, String),
+    UpdateProgress(std::sync::Weak<()>, UpdateProgress),
+    UpdateConfirmed(String),
     QuickOpen(u64, u64, usize),
     QuickStatus(&'static str),
     Icons(u64, backend::SiteIcons),
     ScanProgress(u64, usize, usize),
     ScanFinished(u64, backend::BreachSummary),
-    Scheduled(u64),
+    LoginChecked(u64, String, Option<u32>),
+    Account(u64, Box<backend::AccountView>),
+    ActivityChanged,
+    Sync(u64, Box<backend::SyncDetails>),
+    UpdateReady(String),
+    IdleCheck(u64),
+    StayUnlocked,
     PairingExpired(String),
     Tray(bool, bool),
     Shortcut(Option<String>),
@@ -79,20 +137,28 @@ pub enum Event {
     Close(u64),
     Choose(u64, usize),
     Proof(u64, Secret),
+    Remember(u64),
+    Type(u64, String),
+    Extra(u64),
+    Tick(u64),
+    Waiting(Option<String>),
     Decline(u64),
     Ready(u64),
     Focus(bool),
     Activate,
+    StepBack,
     Refresh,
 }
 
 #[derive(Default)]
 pub(super) struct Panel {
     current: Option<Arc<Offer>>,
-    sync_generation: u64,
-    pub automatic: bool,
+    pub(super) offered_conflict: Option<i64>,
     pub clipboard: Option<Arc<ClipboardJob>>,
     proof: Secret,
+    remember: bool,
+    text: String,
+    held: Vec<Arc<Offer>>,
     pub(super) focused: bool,
     pub(super) pending_icons: Option<(u64, backend::SiteIcons)>,
     ready: Option<Instant>,
@@ -100,22 +166,8 @@ pub(super) struct Panel {
 
 impl Panel {
     pub fn stop_sync(&mut self) {
-        self.sync_generation = self.sync_generation.wrapping_add(1);
         self.pending_icons = None;
-        self.automatic = false;
-    }
-    pub fn toggle_sync(&mut self, cx: &mut Context<Msg>) {
-        if self.automatic {
-            self.stop_sync();
-            return;
-        }
-        self.sync_generation = self.sync_generation.wrapping_add(1);
-        self.automatic = cx
-            .after(
-                Duration::from_secs(60),
-                Msg::Live(Event::Scheduled(self.sync_generation)),
-            )
-            .is_ok();
+        self.offered_conflict = None;
     }
     pub fn clipboard_result(&mut self, success: bool) -> bool {
         if let Some(job) = self.clipboard.take() {
@@ -127,12 +179,52 @@ impl Panel {
     pub fn visible(&self) -> bool {
         self.current.is_some()
     }
-    pub fn dismiss(&mut self) {
+    pub fn close(&mut self) {
+        self.dismiss(Reply::Unavailable);
+        for offer in self.held.drain(..) {
+            let _ = offer.reply.try_send(Reply::Unavailable);
+        }
+    }
+    fn dismiss(&mut self, reply: Reply) {
         if let Some(offer) = self.current.take() {
-            let _ = offer.reply.try_send(None);
+            let _ = offer.reply.try_send(reply);
         }
         self.ready = None;
         self.proof = Secret::new();
+        self.remember = false;
+        self.text.clear();
+    }
+    fn can_answer(&self) -> bool {
+        self.current.as_ref().is_some_and(|offer| {
+            self.ready()
+                && offer.active.load(Ordering::Acquire)
+                && offer.ends.is_none_or(|ends| Instant::now() < ends)
+        })
+    }
+    fn send_answer(&mut self, index: usize, extra: bool) {
+        let Some(offer) = &self.current else {
+            return;
+        };
+        let answer = Answer {
+            index,
+            extra,
+            proof: std::mem::take(&mut self.proof),
+            remember: self.remember && offer.remember.is_some(),
+            text: std::mem::take(&mut self.text),
+        };
+        self.dismiss(Reply::Answer(answer));
+    }
+    fn waiting_text(&self, offer: &Offer) -> Option<String> {
+        let left = offer.ends?.saturating_duration_since(Instant::now());
+        Some(if left.is_zero() {
+            "Request expired".into()
+        } else if !self.focused {
+            "Click this window to approve".into()
+        } else if self.ready() {
+            format!("Expires in {}s", left.as_secs_f32().ceil() as u32)
+        } else {
+            "Ready in a moment".into()
+        })
     }
     fn arm(&mut self, cx: &mut Context<Msg>) {
         self.ready = None;
@@ -151,14 +243,43 @@ impl Panel {
         let offer = self.current.as_ref()?;
         let id = offer.id;
         let cancel = Msg::Live(Event::Decline(id));
-        let mut fields = el("div")
-            .class("editor-fields")
-            .child(el("p").text(vault_text(&offer.detail)));
-        if self.focused
-            && let Some(value) = &offer.display
-        {
+        let mut fields = el("div").class("editor-fields").children(
+            offer
+                .detail
+                .lines()
+                .enumerate()
+                .map(|(index, line)| el("p").key(index).text(vault_text(line))),
+        );
+        if !offer.origin.is_empty() {
+            fields = fields.child(
+                el("div")
+                    .class("approval-origin")
+                    .child(el("span").text("Requesting page"))
+                    .child(
+                        el("code")
+                            .id("live-origin")
+                            .child(el("bdi").text(vault_text(&offer.origin))),
+                    ),
+            );
+        }
+        if !offer.caution.is_empty() {
+            fields = fields.child(
+                el("div")
+                    .id("live-caution")
+                    .class("approval-record")
+                    .attr("role", "alert")
+                    .children(offer.caution.lines().enumerate().map(|(index, line)| {
+                        el("p")
+                            .key(index)
+                            .class("approval-caution")
+                            .text(vault_text(line))
+                    })),
+            );
+        }
+        if let Some(value) = &offer.display {
             fields = fields.child(
                 el("input")
+                    .id("live-code")
                     .class("workflow-code")
                     .attr("type", "text")
                     .attr("aria-label", &offer.title)
@@ -180,10 +301,74 @@ impl Panel {
                     ),
             );
         }
-        let ready = self.ready()
-            && (!offer.proof || !self.proof.is_empty())
-            && offer.active.load(Ordering::Acquire);
-        fields = fields.children(offer.choices.iter().enumerate().map(|(i, name)| {
+        if let Some(label) = offer.remember {
+            fields = fields.child(
+                el("label")
+                    .class("recovery-confirm")
+                    .child(
+                        el("input")
+                            .id("live-remember")
+                            .attr("type", "checkbox")
+                            .checkbox(self.remember, false)
+                            .on_click(Msg::Live(Event::Remember(id))),
+                    )
+                    .child(el("span").text(label)),
+            );
+        }
+        if let Some(entry) = &offer.entry {
+            fields = fields
+                .child(
+                    el("label")
+                        .class("workflow-field")
+                        .child(el("span").text(entry.label))
+                        .child(
+                            el("input")
+                                .id("live-text")
+                                .attr("type", "text")
+                                .attr("placeholder", entry.hint)
+                                .attr("value", &self.text)
+                                .on_input(move |text| Msg::Live(Event::Type(id, text))),
+                        ),
+                )
+                .child(el("div").class("approval-suggestions").children(
+                    entry.suggestions.iter().enumerate().map(|(index, name)| {
+                        let chosen = *name == self.text;
+                        el("button")
+                            .key(index)
+                            .id(&format!("live-suggestion-{index}"))
+                            .attr("type", "button")
+                            .class(if chosen {
+                                "secondary-button active"
+                            } else {
+                                "secondary-button"
+                            })
+                            .attr("aria-pressed", if chosen { "true" } else { "false" })
+                            .on_click(Msg::Live(Event::Type(id, name.clone())))
+                            .child(el("bdi").text(vault_text(name)))
+                    }),
+                ));
+        }
+        let ready = self.can_answer() && (!offer.proof || !self.proof.is_empty());
+        fields = fields.children(offer.choices.iter().enumerate().map(|(i, choice)| {
+            if !choice.action.is_empty() {
+                return approval_row(choice).key(i).child(
+                    el("button")
+                        .id(&format!("live-choice-{i}"))
+                        .attr("type", "button")
+                        .class(if offer.choices.len() == 1 {
+                            "primary-button"
+                        } else {
+                            "secondary-button"
+                        })
+                        .attr(
+                            "aria-label",
+                            &format!("{} {}", choice.action, vault_text(&choice.label)),
+                        )
+                        .attr_if("disabled", "", !ready)
+                        .on_click(Msg::Live(Event::Choose(id, i)))
+                        .text(choice.action),
+                );
+            }
             el("button")
                 .key(i)
                 .id(&format!("live-choice-{i}"))
@@ -195,7 +380,7 @@ impl Panel {
                 })
                 .attr_if("disabled", "", !ready)
                 .on_click(Msg::Live(Event::Choose(id, i)))
-                .text(vault_text(name))
+                .text(vault_text(&choice.label))
         }));
         Some(
             el("div")
@@ -204,7 +389,7 @@ impl Panel {
                 .modal("live-heading", "live-decline", SEARCH_ID, cancel.clone())
                 .child(
                     el("section")
-                        .class("modal login-editor confirm-edit")
+                        .class("modal login-editor confirm-edit approval-modal")
                         .child(
                             el("header")
                                 .class("editor-header")
@@ -212,43 +397,128 @@ impl Panel {
                         )
                         .child(fields)
                         .child(
-                            el("footer").class("login-actions-bar").child(
-                                el("button")
-                                    .id("live-decline")
-                                    .attr("type", "button")
-                                    .class("text-button")
-                                    .on_click(cancel)
-                                    .text("Decline"),
-                            ),
+                            el("footer")
+                                .class("login-actions-bar")
+                                .children(self.waiting_text(offer).map(|text| {
+                                    el("span")
+                                        .id("live-expiry")
+                                        .class("approval-expiry")
+                                        .text(text)
+                                }))
+                                .children(offer.extra.map(|label| {
+                                    el("button")
+                                        .id("live-extra")
+                                        .attr("type", "button")
+                                        .class("text-button")
+                                        .attr_if("disabled", "", !self.can_answer())
+                                        .on_click(Msg::Live(Event::Extra(id)))
+                                        .text(label)
+                                }))
+                                .child(
+                                    el("button")
+                                        .id("live-decline")
+                                        .attr("type", "button")
+                                        .class("text-button")
+                                        .on_click(cancel)
+                                        .text(offer.decline),
+                                ),
                         ),
                 ),
         )
     }
 }
 
+fn approval_row(choice: &Choice) -> El<Msg> {
+    let mut text = el("span")
+        .class("approval-choice-text")
+        .child(el("strong").child(el("bdi").text(vault_text(&choice.label))));
+    for (index, line) in choice.detail.lines().chain(choice.note.lines()).enumerate() {
+        text = text.child(
+            el("small")
+                .key(index)
+                .child(el("bdi").text(vault_text(line))),
+        );
+    }
+    el("div").class("approval-choice").child(text)
+}
+
+const WAITING: &str = "A request is waiting. Finish or close this to see it.";
+const MOST_HELD: usize = 4;
+const MOST_TYPED: usize = 2048;
+
 impl Desktop {
+    fn can_show(&self, offer: &Offer) -> bool {
+        !self.approval.visible()
+            && !self.key_dialog_open()
+            && self.older_vault().is_none()
+            && !self.editor.active()
+            && self.workflows.typed_create.is_none()
+            && !self.workflows.presence.active()
+            && !self.workflows.revealed.dirty
+            && self.items.deleting.is_none()
+            && self.items.naming.is_none()
+            && (offer.sync || !self.store.mutation_blocked())
+    }
+
+    fn show_offer(&mut self, offer: Arc<Offer>, cx: &mut Context<Msg>) {
+        self.quick = None;
+        self.retire_release(cx);
+        cx.cancel_press();
+        self.window_command = Some(WindowCommand::ShowAndFocus);
+        if offer.ends.is_some() {
+            let _ = cx.after(Duration::from_secs(1), Msg::Live(Event::Tick(offer.id)));
+        }
+        self.approval.text = offer
+            .entry
+            .as_ref()
+            .map(|entry| entry.value.clone())
+            .unwrap_or_default();
+        self.approval.current = Some(offer);
+        self.approval.arm(cx);
+        cx.focus("live-decline");
+    }
+
+    pub(super) fn show_held(&mut self, cx: &mut Context<Msg>) {
+        if self.approval.held.is_empty() {
+            return;
+        }
+        self.approval
+            .held
+            .retain(|offer| offer.active.load(Ordering::Acquire));
+        if self.page.is_some()
+            && self
+                .approval
+                .held
+                .first()
+                .is_some_and(|offer| self.can_show(offer))
+        {
+            let offer = self.approval.held.remove(0);
+            self.show_offer(offer, cx);
+        }
+        if self.approval.held.is_empty() && self.store.notice == Some(WAITING) {
+            self.store.notice = None;
+        }
+    }
+
     pub(super) fn live_event(&mut self, event: Event, cx: &mut Context<Msg>) {
         let input = cx.from_input();
         let same = |id| self.approval.current.as_ref().is_some_and(|o| o.id == id);
         match event {
-            Event::UpdateResult(epoch, token, message)
-                if !input
-                    && self
-                        .store
-                        .connected
-                        .data
-                        .as_ref()
-                        .is_some_and(|s| s.stamp.epoch == epoch) =>
+            Event::UpdateResult(token, message)
+                if !input && self.integrations.about.waits_for(&token) =>
             {
                 let about = &mut self.integrations.about;
-                if about
-                    .checking
-                    .as_ref()
-                    .is_some_and(|t| std::sync::Weak::ptr_eq(&Arc::downgrade(t), &token))
-                {
-                    about.checking = None;
-                    about.update_message = Some(message);
-                }
+                about.checking = None;
+                about.progress = None;
+                about.update_message = Some(message);
+            }
+            Event::UpdateProgress(token, progress)
+                if !input && self.integrations.about.waits_for(&token) =>
+            {
+                self.integrations.about.progress = Some(progress);
+            }
+            Event::UpdateConfirmed(date) if !input => {
+                self.integrations.about.confirmed = Some(date);
             }
             Event::QuickOpen(epoch, revision, key)
                 if !input
@@ -276,48 +546,11 @@ impl Desktop {
                     self.store.connected.success = None;
                 }
             }
-            Event::Scheduled(token)
-                if !input && self.approval.automatic && token == self.approval.sync_generation =>
-            {
-                let Some(data) = self.store.connected.data.as_ref() else {
-                    self.approval.stop_sync();
-                    return;
-                };
-                let Some(info) = data
-                    .desktop
-                    .sync
-                    .as_ref()
-                    .filter(|s| s.enrolled && s.rollback.is_none())
-                else {
-                    self.approval.stop_sync();
-                    return;
-                };
-                self.approval.automatic = cx
-                    .after(Duration::from_secs(60), Msg::Live(Event::Scheduled(token)))
-                    .is_ok();
-                if !info.can_schedule
-                    || self.page != Some(Page::Vault)
-                    || !self.can_focus_search()
-                    || self.store.mutation_blocked()
-                    || self.store.connected.writing
-                    || self.store.connected.reading.is_some()
-                    || self.approval.clipboard.is_some()
-                {
-                    return;
-                }
-                let change = backend::Change::Sync {
-                    action: backend::SyncAction::Scheduled,
-                    target: None,
-                    proof: Secret::new(),
-                    code: Secret::new(),
-                    label: String::new(),
-                    server: String::new(),
-                    fingerprint: String::new(),
-                };
-                let request = worker::Request::Change(data.stamp, change);
-                let kind = store::MutationKind::Service(self.store.connected.serial, "");
-                let _ = self.store.submit_mutation(request, kind, cx);
+            Event::Sync(epoch, details) if !input => self.sync_changed(epoch, *details, cx),
+            Event::UpdateReady(version) if !input => {
+                self.integrations.about.available = Some(version);
             }
+            Event::IdleCheck(serial) if !input => self.check_idle(serial, cx),
             Event::Icons(epoch, icons) if !input => {
                 if let Some(data) = self.store.connected.data.as_mut().filter(|d| {
                     d.stamp.epoch == epoch
@@ -356,11 +589,17 @@ impl Desktop {
                     data.desktop.breach = report;
                 }
             }
+            Event::LoginChecked(epoch, id, found) if !input => {
+                self.login_checked(epoch, &id, found)
+            }
+            Event::Account(epoch, view) if !input => self.account_checked(epoch, *view),
+            Event::ActivityChanged if !input => self.activity_changed(cx),
             Event::Ready(id) if !input && same(id) => {}
             Event::Clipboard(job) if !input => {
                 if !job.active.load(Ordering::Acquire)
                     || !self.approval.focused
                     || self.approval.visible()
+                    || self.key_dialog_open()
                     || self.approval.clipboard.is_some()
                     || self.page.is_none()
                     || self.is_setup_active()
@@ -389,20 +628,28 @@ impl Desktop {
                 self.approval.clipboard = Some(job);
             }
             Event::Tray(enabled, ok) if !input => {
+                if std::mem::take(&mut self.hide_into_tray) && enabled {
+                    self.window_command = Some(WindowCommand::Hide);
+                }
                 let prefs = &mut self.integrations.shell;
                 prefs.tray_enabled = enabled;
                 prefs.registration_pending = false;
-                prefs.shortcut_error = (!ok).then_some("Sesame could not update the tray icon.");
+                if ok {
+                    self.remember(|choice| choice.keep_in_tray = enabled);
+                } else {
+                    prefs.shortcut_error = Some("Sesame could not update the tray icon.");
+                }
             }
             Event::Shortcut(label) if !input => {
                 let prefs = &mut self.integrations.shell;
+                let restored = std::mem::take(&mut prefs.restoring_shortcut);
                 prefs.registration_pending = false;
                 prefs.notice = None;
-                prefs.shortcut_error = None;
                 if let Some(label) = label {
-                    prefs.notice = Some(format!("{label} opens Sesame until you quit."));
-                    prefs.quick_access_shortcut = label.clone();
-                    prefs.shortcut_input = label;
+                    prefs.notice = (!restored).then(|| format!("{label} opens quick access."));
+                    prefs.quick_access_shortcut.clone_from(&label);
+                    prefs.shortcut_input.clone_from(&label);
+                    self.remember(|choice| choice.shortcut = label);
                 } else {
                     prefs.shortcut_error = Some("The desktop could not register that shortcut.");
                 }
@@ -411,20 +658,22 @@ impl Desktop {
                 self.lock(cx);
                 self.window_command = Some(WindowCommand::Close);
             }
-            Event::Activate if !input => self.window_command = Some(WindowCommand::ShowAndFocus),
+            Event::Activate if !input => {
+                self.hide_into_tray = false;
+                self.window_command = Some(WindowCommand::ShowAndFocus);
+            }
+            Event::StepBack if !input => {
+                self.window_command = Some(if self.closes_to_tray() {
+                    WindowCommand::Hide
+                } else {
+                    WindowCommand::Minimize
+                });
+            }
             Event::Refresh if !input => self.refresh_vault(cx),
             Event::Focus(active) if !input => {
                 self.approval.focused = active;
                 if !active {
                     self.quick = None;
-                    if self
-                        .approval
-                        .current
-                        .as_ref()
-                        .is_some_and(|o| o.display.is_some())
-                    {
-                        self.approval.dismiss();
-                    }
                     self.approval.clipboard_result(false);
                     self.workflows.release_armed = false;
                     self.approval.proof = Secret::new();
@@ -432,41 +681,53 @@ impl Desktop {
                 self.approval.arm(cx);
             }
             Event::Show(offer) if !input => {
+                let clear = self.can_show(&offer);
                 if !offer.active.load(Ordering::Acquire)
                     || self.page.is_none()
                     || self.is_setup_active()
-                    || self.approval.visible()
-                    || self.editor.active()
-                    || self.workflows.typed_create.is_some()
-                    || self.workflows.presence.active()
-                    || (self.store.mutation_blocked() && !offer.sync)
+                    || (!clear && (offer.sync || self.approval.held.len() >= MOST_HELD))
                 {
-                    let _ = offer.reply.try_send(None);
-                    return;
+                    let _ = offer.reply.try_send(Reply::Unavailable);
+                } else if clear {
+                    self.show_offer(offer, cx);
+                } else {
+                    self.window_command = Some(WindowCommand::ShowAndFocus);
+                    self.store.notice = Some(WAITING);
+                    self.approval.held.push(offer);
                 }
-                self.quick = None;
-                self.retire_release(cx);
-                cx.cancel_press();
-                self.window_command = Some(WindowCommand::ShowAndFocus);
-                self.approval.current = Some(offer);
-                self.approval.arm(cx);
-                cx.focus("live-decline");
+            }
+            Event::Type(id, text) if same(id) && input => {
+                self.approval.text = text.chars().take(MOST_TYPED).collect();
+            }
+            Event::Tick(id) if same(id) && !input => {
+                let _ = cx.after(Duration::from_secs(1), Msg::Live(Event::Tick(id)));
+            }
+            Event::Extra(id)
+                if input
+                    && same(id)
+                    && self.approval.can_answer()
+                    && self
+                        .approval
+                        .current
+                        .as_ref()
+                        .is_some_and(|offer| offer.extra.is_some()) =>
+            {
+                self.approval.send_answer(0, true);
             }
             Event::Proof(id, value) if same(id) && input => self.approval.proof = value,
-            Event::Choose(id, index) if input && same(id) && self.approval.ready() => {
-                if let Some(offer) = &self.approval.current
-                    && offer.active.load(Ordering::Acquire)
-                    && index < offer.choices.len()
-                    && (!offer.proof || !self.approval.proof.is_empty())
-                {
-                    let _ = offer.reply.try_send(Some(Answer {
-                        index,
-                        proof: std::mem::take(&mut self.approval.proof),
-                    }));
-                    self.approval.dismiss();
+            Event::Remember(id) if same(id) && input => {
+                self.approval.remember = !self.approval.remember;
+            }
+            Event::Waiting(reason) if !input => self.unlock.waiting = reason,
+            Event::Choose(id, index) if input && same(id) && self.approval.can_answer() => {
+                if self.approval.current.as_ref().is_some_and(|offer| {
+                    index < offer.choices.len() && (!offer.proof || !self.approval.proof.is_empty())
+                }) {
+                    self.approval.send_answer(index, false);
                 }
             }
-            Event::Close(id) | Event::Decline(id) if same(id) => self.approval.dismiss(),
+            Event::Close(id) if same(id) => self.approval.dismiss(Reply::Unavailable),
+            Event::Decline(id) if same(id) => self.approval.dismiss(Reply::Declined),
             _ => {}
         }
     }

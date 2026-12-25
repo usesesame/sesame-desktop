@@ -5,6 +5,7 @@ pub(super) struct VaultList {
     pub(super) selected: Option<usize>,
     pub(super) recent: Vec<usize>,
     pub(super) detail: bool,
+    pub(super) fix: Option<&'static str>,
     pub(super) sort: usize,
     pub(super) kind_filter: Option<backend::RecordKind>,
     pub(super) menu: Option<VaultMenu>,
@@ -20,6 +21,7 @@ impl VaultList {
     pub(super) fn open(&mut self, key: usize) {
         self.selected = Some(key);
         self.detail = true;
+        self.fix = None;
         self.recent.retain(|&other| other != key);
         self.recent.insert(0, key);
         self.recent.truncate(6);
@@ -38,6 +40,7 @@ impl Default for VaultList {
             query: String::new(),
             selected: None,
             recent: Vec::new(),
+            fix: None,
             detail: false,
             sort: 0,
             kind_filter: None,
@@ -56,6 +59,8 @@ impl Default for VaultList {
 pub enum Collection {
     All,
     Favourites,
+    Recent,
+    Tag(String),
     Folder(&'static str),
     Stored(Arc<backend::Folder>),
 }
@@ -65,6 +70,8 @@ impl Collection {
         match self {
             Self::All => "All items",
             Self::Favourites => "Favourites",
+            Self::Recent => "Recently used",
+            Self::Tag(tag) => tag,
             Self::Folder(name) => name,
             Self::Stored(folder) => &folder.name,
         }
@@ -74,6 +81,8 @@ impl Collection {
         match self {
             Self::All => true,
             Self::Favourites => login.favourite,
+            Self::Recent => login.used > 0,
+            Self::Tag(tag) => login.tags.contains(tag),
             Self::Folder(name) => login.folder.as_ref().and_then(Destination::named) == Some(*name),
             Self::Stored(folder) => {
                 matches!(&login.folder, Some(Destination::Stored(f)) if f.id == folder.id)
@@ -236,7 +245,12 @@ impl Desktop {
                 .title_lower
                 .cmp(&self.logins[*b].title_lower)
         };
-        match self.list.sort {
+        let sort = if self.list.collection == Collection::Recent && ranked.is_none() {
+            1
+        } else {
+            self.list.sort
+        };
+        match sort {
             1 => shown.sort_by(|a, b| {
                 self.logins[*b]
                     .used

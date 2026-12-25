@@ -157,8 +157,19 @@ pub fn reveal_item_field_in_state(
     kind: &str,
     field: &str,
 ) -> VaultResult<Zeroizing<String>> {
+    release_item_field_in_state(state, presence, EntryKind::Reveal, id, kind, field)
+}
+
+pub fn release_item_field_in_state(
+    state: &VaultState,
+    presence: &ReleasePresence,
+    entry: EntryKind,
+    id: &str,
+    kind: &str,
+    field: &str,
+) -> VaultResult<Zeroizing<String>> {
     let value = item_field_in_state(state, presence, id, kind, field)?;
-    record_field(state, EntryKind::Reveal, id, kind, field);
+    record_field(state, entry, id, kind, field);
     Ok(value)
 }
 

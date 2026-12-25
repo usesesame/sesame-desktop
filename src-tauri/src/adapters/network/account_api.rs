@@ -3,42 +3,24 @@ use serde::Serialize;
 use tauri::AppHandle;
 use zeroize::Zeroize;
 
-use super::server_address::{
-    normalized_fingerprint, parse_pairing_input, validate_pairing_code, PairingInput,
-};
-use super::server_trust::{inspect_server, verify_pinned_server, InstanceInfo, ServerFailure};
+use super::server_address::PairingInput;
+use super::server_trust::InstanceInfo;
 use crate::app_identity::APP_VERSION;
 use crate::vault::capabilities::require_desktop_linking;
 use crate::vault::platform::protect_for_device;
 use crate::vault::service::{
-    bind_token_to_server, client_for_base, read_limited, read_service_connection,
-    read_service_token, remove_service_connection, service_api_base_url, service_client,
-    service_target, write_service_connection, ServiceTarget,
+    bind_token_to_server, client_for_base, read_service_connection, read_service_token,
+    remove_service_connection, service_api_base_url, service_client, service_target,
+    write_service_connection, ServiceTarget,
 };
 use crate::vault::{
-    DesktopLinkResponse, DesktopServiceStatusResponse, ServiceConnectionFile,
-    ServiceConnectionStatus, VaultResult, SERVICE_CONNECTION_FORMAT_VERSION,
+    DesktopLinkResponse, ServiceConnectionFile, ServiceConnectionStatus, VaultResult,
+    SERVICE_CONNECTION_FORMAT_VERSION,
 };
 
-pub(crate) use crate::application::sync::connection_ended_state as ended_state;
-
-const LINK_CODE_MIN_LENGTH: usize = 32;
-const LINK_CODE_MAX_LENGTH: usize = 128;
-const MAX_SERVICE_RESPONSE_BYTES: usize = 64 * 1024;
-const MAX_RETRY_AFTER_SECONDS: u64 = 24 * 60 * 60;
-
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
-#[serde(rename_all = "camelCase")]
-pub struct ServerInspection {
-    pub address: String,
-    pub name: String,
-    pub version: String,
-    pub fingerprint: String,
-    pub fingerprint_in_link: bool,
-    pub code_in_link: bool,
-    pub plain_http: bool,
-}
+use sesame_app::network::connection;
+pub use sesame_app::network::connection::ServerInspection;
+pub(crate) use sesame_app::network::connection::*;
 
 #[derive(Serialize, ts_rs::TS)]
 #[ts(export)]
@@ -47,7 +29,35 @@ pub struct DisconnectOutcome {
     pub revoked_on_server: bool,
 }
 
-include!("../../../sesame-app/src/network/link_request.rs");
+pub(crate) async fn pair_with_server(
+    client: &reqwest::Client,
+    parsed: &PairingInput,
+    typed_code: &str,
+    confirmed_fingerprint: &str,
+    device_ready: impl FnOnce() -> VaultResult<()>,
+) -> VaultResult<(InstanceInfo, DesktopLinkResponse)> {
+    connection::pair_with_server(
+        APP_VERSION,
+        client,
+        parsed,
+        typed_code,
+        confirmed_fingerprint,
+        device_ready,
+    )
+    .await
+}
+
+async fn connection_status(
+    connection: ServiceConnectionFile,
+    read_token: impl FnOnce(&ServiceConnectionFile) -> VaultResult<String>,
+    remove: impl FnOnce(),
+) -> VaultResult<ServiceConnectionStatus> {
+    connection::connection_status(APP_VERSION, connection, read_token, remove).await
+}
+
+pub(crate) async fn revoke_on_server(target: &ServiceTarget, token: &str) -> bool {
+    connection::revoke_on_server(APP_VERSION, target, token).await
+}
 
 fn store_connection(
     app: &AppHandle,
@@ -128,74 +138,9 @@ pub async fn link_desktop_service(
     store_connection(&app, linked, api_base_url, token_bytes, None)
 }
 
-fn inspection_for(parsed: &PairingInput, info: &InstanceInfo) -> ServerInspection {
-    ServerInspection {
-        address: parsed.address.as_str().to_string(),
-        name: info.name.clone(),
-        version: info.version.clone(),
-        fingerprint: info.fingerprint.clone(),
-        fingerprint_in_link: parsed.fingerprint.is_some(),
-        code_in_link: parsed.code.is_some(),
-        plain_http: parsed.address.is_plain_http(),
-    }
-}
-
-fn parse_custom_input(input: &str) -> VaultResult<PairingInput> {
-    let parsed = parse_pairing_input(input)?;
-    parsed
-        .address
-        .refuse_official_host(service_api_base_url().ok().as_deref())?;
-    Ok(parsed)
-}
-
 #[tauri::command]
 pub async fn inspect_custom_server(input: String) -> VaultResult<ServerInspection> {
-    let parsed = parse_custom_input(&input)?;
-    let client = client_for_base(parsed.address.as_str())?;
-    let info = inspect_server(
-        &client,
-        &parsed.address,
-        parsed.fingerprint.as_deref(),
-        APP_VERSION,
-    )
-    .await?;
-    Ok(inspection_for(&parsed, &info))
-}
-
-pub(crate) async fn pair_with_server(
-    client: &reqwest::Client,
-    parsed: &PairingInput,
-    typed_code: &str,
-    confirmed_fingerprint: &str,
-    device_ready: impl FnOnce() -> VaultResult<()>,
-) -> VaultResult<(InstanceInfo, DesktopLinkResponse)> {
-    let confirmed = normalized_fingerprint(confirmed_fingerprint)
-        .ok_or("Confirm the server fingerprint before pairing.")?;
-    let code = match (&parsed.code, typed_code.trim()) {
-        (Some(from_link), "") => from_link.clone(),
-        (None, typed) => validate_pairing_code(typed)?,
-        (Some(from_link), typed) if validate_pairing_code(typed)? == *from_link => {
-            from_link.clone()
-        }
-        (Some(_), _) => {
-            return Err(
-                "The pairing link and the code you typed are different. Use one of them.".into(),
-            )
-        }
-    };
-    device_ready()?;
-    let info = inspect_server(
-        client,
-        &parsed.address,
-        parsed.fingerprint.as_deref(),
-        APP_VERSION,
-    )
-    .await?;
-    if info.fingerprint != confirmed {
-        return Err(ServerFailure::LinkMismatch.message());
-    }
-    let linked = request_link(client, parsed.address.as_str(), &code, false).await?;
-    Ok((info, linked))
+    connection::inspect_custom(APP_VERSION, &input).await
 }
 
 #[tauri::command]
@@ -238,33 +183,6 @@ pub async fn link_custom_server(
     Ok(status)
 }
 
-fn status_for(
-    connection: Option<&ServiceConnectionFile>,
-    state: &str,
-    connected: bool,
-    online: bool,
-    device_name: Option<String>,
-    sync_available: bool,
-    browser_helper_available: bool,
-) -> ServiceConnectionStatus {
-    let pin = connection.and_then(|connection| connection.custom_server.as_ref());
-    ServiceConnectionStatus {
-        state: state.into(),
-        connected,
-        online,
-        device_name,
-        sync_available,
-        browser_helper_available,
-        server_address: pin
-            .and(connection)
-            .map(|connection| connection.api_base_url.clone()),
-        server_fingerprint: pin.map(|pin| pin.fingerprint.clone()),
-        server_name: pin
-            .map(|pin| pin.name.clone())
-            .filter(|name| !name.is_empty()),
-    }
-}
-
 #[tauri::command]
 pub async fn get_service_connection_status(app: AppHandle) -> VaultResult<ServiceConnectionStatus> {
     let connection = match read_service_connection(&app) {
@@ -285,132 +203,6 @@ pub async fn get_service_connection_status(app: AppHandle) -> VaultResult<Servic
         let _ = remove_service_connection(&app);
     })
     .await
-}
-
-async fn connection_status(
-    connection: ServiceConnectionFile,
-    read_token: impl FnOnce(&ServiceConnectionFile) -> VaultResult<String>,
-    remove: impl FnOnce(),
-) -> VaultResult<ServiceConnectionStatus> {
-    let target = service_target(&connection)?;
-    let client = client_for_base(target.base_url())?;
-    let held = |state: &str, online: bool| {
-        status_for(
-            Some(&connection),
-            state,
-            true,
-            online,
-            Some(connection.device_name.clone()),
-            false,
-            false,
-        )
-    };
-    let proof_status = |failure| match failure {
-        ServerFailure::Unreachable => held("offline", false),
-        ServerFailure::RateLimited { .. } => held("rateLimited", true),
-        ServerFailure::ServerError => held("serviceUnavailable", true),
-        ServerFailure::KeyChanged => held("serverKeyChanged", true),
-        ServerFailure::Incompatible(_) | ServerFailure::ServerOutdated(_) => {
-            held("serverIncompatible", true)
-        }
-        ServerFailure::ClockDifference(_) => held("serverClockDiffers", true),
-        _ => held("needsAttention", true),
-    };
-    if let ServiceTarget::Custom { address, pin } = &target {
-        if let Err(failure) = verify_pinned_server(&client, address, pin, APP_VERSION).await {
-            return Ok(proof_status(failure));
-        }
-    }
-    let mut token = read_token(&connection)?;
-    let base_url = target.base_url();
-    // Heartbeat reports desktop capability, not extension installation.
-    let heartbeat = client
-        .post(format!("{base_url}/v1/desktop/heartbeat"))
-        .header("Authorization", format!("Sesame {token}"))
-        .json(&serde_json::json!({
-            "appVersion": APP_VERSION,
-            "platform": std::env::consts::OS,
-            "architecture": std::env::consts::ARCH,
-            "updateChannel": "beta",
-            "protocolVersion": 1,
-            "browserHelperCapable": true,
-            "browserHelperObserved": false,
-        }))
-        .send()
-        .await;
-    let ended = ended_state(
-        &connection,
-        time::OffsetDateTime::now_utc().unix_timestamp(),
-    );
-    if matches!(heartbeat, Ok(ref response) if response.status().as_u16() == 401) {
-        token.zeroize();
-        remove();
-        return Ok(status_for(None, ended, false, true, None, false, false));
-    }
-    if let ServiceTarget::Custom { pin, .. } = &target {
-        if let Err(failure) =
-            super::server_trust::refresh_server_proof(&client, base_url, pin).await
-        {
-            token.zeroize();
-            return Ok(proof_status(failure));
-        }
-    }
-    let result = client
-        .get(format!("{base_url}/v1/desktop/status"))
-        .header("Authorization", format!("Sesame {token}"))
-        .send()
-        .await;
-    token.zeroize();
-    match result {
-        Ok(response) if response.status().is_success() => {
-            let body = read_limited(response, MAX_SERVICE_RESPONSE_BYTES)
-                .await
-                .ok_or_else(|| "Sesame could not read the account service response.".to_string())?;
-            let status: DesktopServiceStatusResponse = serde_json::from_slice(&body)
-                .map_err(|_| "Sesame could not read the account service response.".to_string())?;
-            Ok(status_for(
-                Some(&connection),
-                if status.connected { "connected" } else { ended },
-                status.connected,
-                true,
-                Some(status.device.device_name),
-                status.sync_available,
-                status.browser_helper_available,
-            ))
-        }
-        Ok(response) if response.status().as_u16() == 401 => {
-            remove();
-            Ok(status_for(None, ended, false, true, None, false, false))
-        }
-        Ok(response) if response.status().as_u16() == 423 => Ok(held("suspended", true)),
-        Ok(response) if response.status().as_u16() == 429 => Ok(held("rateLimited", true)),
-        Ok(response) if response.status().is_server_error() => Ok(held("serviceUnavailable", true)),
-        Ok(_) => Ok(held("needsAttention", true)),
-        Err(_) => Ok(held("offline", false)),
-    }
-}
-
-pub(crate) async fn revoke_on_server(target: &ServiceTarget, token: &str) -> bool {
-    let Ok(client) = client_for_base(target.base_url()) else {
-        return false;
-    };
-    if let ServiceTarget::Custom { address, pin } = target {
-        if verify_pinned_server(&client, address, pin, APP_VERSION)
-            .await
-            .is_err()
-        {
-            return false;
-        }
-    }
-    match client
-        .delete(format!("{}/v1/desktop/connection", target.base_url()))
-        .header("Authorization", format!("Sesame {token}"))
-        .send()
-        .await
-    {
-        Ok(response) => response.status().is_success() || response.status().as_u16() == 401,
-        Err(_) => false,
-    }
 }
 
 #[tauri::command]
@@ -448,6 +240,8 @@ pub async fn disconnect_service(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::network::server_address::parse_pairing_input;
+    use crate::adapters::network::server_trust::ServerFailure;
 
     #[test]
     fn link_codes_outside_the_length_bounds_are_refused() {

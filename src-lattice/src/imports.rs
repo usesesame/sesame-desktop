@@ -1,15 +1,144 @@
-use crate::{attachments::choose_file, host::HostCore};
+use crate::{attachments::choose_file, host::HostCore, services::told};
 use sesame_app::application::{
     file_choices::{FilePurpose, FileSelectionState},
     imports,
 };
-use sesame_native_ui::backend::{Failure, IMPORT_SOURCES, ImportPlan, Stamp};
+use sesame_core::{
+    ImportAccounting, ImportItemOutcome, ImportItemReason, ImportPreview, ImportResult,
+};
+use sesame_native_ui::backend::{Failure, IMPORT_SOURCES, ImportGroup, ImportPlan, Stamp};
 use std::sync::{Arc, Weak};
 
 pub(crate) struct Pending {
     id: String,
     stamp: Stamp,
     plan: Weak<ImportPlan>,
+}
+
+fn counted(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+fn reason_label(reason: ImportItemReason) -> &'static str {
+    use ImportItemReason::*;
+    match reason {
+        CounterBasedCode => "Counter-based codes (HOTP)",
+        SteamCode => "Steam Guard codes",
+        UnsupportedCodeType => "Other code types",
+        TransferLink => "Transfer links, which can hold several codes each",
+        UnsupportedItemType => "Item types Sesame can't import yet",
+        UnsupportedAlgorithm => "Codes with an unsupported hash algorithm",
+        UnknownAlgorithm => "Codes with an unknown hash algorithm",
+        UnusableCode => "Codes whose secret or settings don't work",
+        MissingCredentials => "Rows with no name, username or password",
+        UnreadableRow => "Rows Sesame couldn't read",
+    }
+}
+
+fn groups(accounting: &ImportAccounting) -> Vec<ImportGroup> {
+    let because = |outcome: ImportItemOutcome| {
+        accounting
+            .reasons
+            .iter()
+            .filter(|known| known.count > 0 && known.reason.outcome() == outcome)
+            .map(|known| (reason_label(known.reason), known.count))
+            .collect()
+    };
+    [
+        ("Can be added", accounting.accepted, Vec::new()),
+        (
+            "Can be added, with extra fields kept",
+            accounting.retained,
+            Vec::new(),
+        ),
+        (
+            "Not supported yet",
+            accounting.unsupported,
+            because(ImportItemOutcome::Unsupported),
+        ),
+        (
+            "Couldn't be read",
+            accounting.malformed,
+            because(ImportItemOutcome::Malformed),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, count, _)| *count > 0)
+    .map(|(label, count, reasons)| ImportGroup {
+        label,
+        count,
+        reasons,
+    })
+    .collect()
+}
+
+fn notes(preview: &ImportPreview, codes: bool) -> Vec<String> {
+    let mut notes = Vec::new();
+    let left_out = preview.accounting.omitted();
+    if left_out > 0 {
+        let (one, many, owner) = if codes {
+            ("code", "codes", "authenticator")
+        } else {
+            ("item", "items", "password manager")
+        };
+        notes.push(format!(
+            "Sesame will leave out {}. Keep your old {owner} until you have moved {}.",
+            counted(left_out, one, many),
+            if left_out == 1 { "it" } else { "them" },
+        ));
+    }
+    if preview.passkeys_not_imported > 0 {
+        notes.push(format!(
+            "{} in your old manager until Sesame supports passkeys.",
+            counted(
+                preview.passkeys_not_imported,
+                "passkey stays",
+                "passkeys stay"
+            )
+        ));
+    }
+    if !codes {
+        notes.push(
+            "Exports leave out file attachments. Save them from your old manager separately."
+                .into(),
+        );
+    }
+    if preview.invalid_totp > 0 || preview.invalid_urls > 0 {
+        notes.push("Sesame skips 2FA secrets and web addresses it can't use.".into());
+    }
+    notes
+}
+
+fn outcome(result: &ImportResult) -> String {
+    let added: Vec<_> = [
+        (result.imported_entries, "login", "logins"),
+        (result.imported_secure_notes, "secure note", "secure notes"),
+        (result.imported_cards, "card", "cards"),
+        (result.imported_identities, "identity", "identities"),
+        (result.imported_ssh_keys, "SSH key", "SSH keys"),
+    ]
+    .into_iter()
+    .filter(|(n, ..)| *n > 0)
+    .map(|(n, one, many)| counted(n, one, many))
+    .collect();
+    let added = match added.as_slice() {
+        [] => "nothing new".into(),
+        [one] => one.clone(),
+        [others @ .., last] => format!("{} and {last}", others.join(", ")),
+    };
+    let skipped = match result.skipped_exact_duplicates {
+        0 => String::new(),
+        n => format!(
+            " It skipped {}.",
+            counted(n, "exact match", "exact matches")
+        ),
+    };
+    let undo = result
+        .revision_backup_name
+        .as_ref()
+        .map(|name| format!(" To undo this, restore {name} in Backups."))
+        .unwrap_or_default();
+    format!("Sesame imported {added}.{skipped}{undo}")
 }
 
 pub(crate) fn choose(
@@ -27,6 +156,11 @@ pub(crate) fn choose(
         return Err(Failure::InvalidFile);
     }
     let path = path.canonicalize().map_err(|_| Failure::InvalidFile)?;
+    let file = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let codes = matches!(format, "otpauth-txt" | "aegis-json" | "2fas-json");
     if path.starts_with(
         core.paths()
             .data_dir()
@@ -45,12 +179,18 @@ pub(crate) fn choose(
         }
         let result =
             imports::preview_import_in_state(&host.state, &choices, Some(&token), None, format)
-                .map_err(|_| Failure::InvalidFile)?;
+                .map_err(told)?;
         let p = result.preview;
         let owner = Arc::downgrade(core);
         let id = result.import_id.clone();
         let plan = Arc::new(ImportPlan {
             source: label,
+            file,
+            codes,
+            supplied: p.accounting.supplied,
+            left_out: p.accounting.omitted(),
+            groups: groups(&p.accounting),
+            notes: notes(&p, codes),
             total: p.total_entries + p.secure_notes + p.cards + p.identities + p.ssh_keys,
             duplicates: p.exact_duplicates,
             counts: vec![
@@ -64,7 +204,9 @@ pub(crate) fn choose(
                 ("Repeated logins in file", p.duplicate_entries),
                 ("Missing websites", p.missing_urls),
                 ("Invalid websites", p.invalid_urls),
+                ("No 2FA secret", p.no_totp),
                 ("Invalid 2FA secrets", p.invalid_totp),
+                ("Extra fields kept", p.preserved_legacy_fields),
                 ("Passkeys skipped", p.passkeys_not_imported),
                 ("Other items skipped", p.intentionally_omitted_items),
             ],
@@ -102,8 +244,14 @@ impl Pending {
         if self.stamp != stamp || !self.plan.ptr_eq(&Arc::downgrade(plan)) {
             return Err(Failure::Conflict);
         }
-        imports::commit_import_in_state(&core.state, &core.presence, &self.id, !include_duplicates)
-            .map(|_| ())
-            .map_err(|_| Failure::Conflict)
+        let result = imports::commit_import_in_state(
+            &core.state,
+            &core.presence,
+            &self.id,
+            !include_duplicates,
+        )
+        .map_err(told)?;
+        core.say(outcome(&result));
+        Ok(())
     }
 }

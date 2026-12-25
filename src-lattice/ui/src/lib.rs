@@ -9,7 +9,6 @@ use latticeui::ui::{
     Child, Choice, Context, El, Picker, PickerEvent, Program, RowHeight, Runtime, el, memo,
     virtual_list,
 };
-use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -26,17 +25,28 @@ mod details;
 pub mod editor;
 mod icons;
 mod input;
+mod item_actions;
+mod item_activity;
+mod list_drag;
+mod pending_changes;
+pub use item_actions::{ItemMsg, Plain, Shortcut};
+mod account;
 pub mod integrations;
 mod integrations_view;
 pub mod item_form;
+mod login_check;
 mod navigation;
+mod notices;
 mod opening;
 mod pages;
 mod program;
 mod quick;
+pub mod remembered;
+mod report;
 pub use quick::QuickAction;
 mod sample;
 mod security;
+mod security_fix;
 pub mod selection;
 mod settings;
 mod shell;
@@ -44,7 +54,9 @@ pub mod shell_bridge;
 mod store;
 pub mod updater;
 mod vault;
+mod vault_key;
 pub use vault::VaultMenu;
+pub use vault_key::{KeyForm, KeyMsg};
 mod views;
 mod widgets;
 pub use widgets::site_graphic;
@@ -108,6 +120,7 @@ pub enum Msg {
     TitleBar(TitleBarState),
     Window(WindowCommand),
     BeginEdit(Option<usize>),
+    NewLogin,
     Edit(u64, editor::Action),
     Finished(ReplyMessage),
     Reopen,
@@ -116,6 +129,11 @@ pub enum Msg {
     Password(Secret),
     Unlock,
     Lock,
+    OpenSync,
+    OpenSecurity,
+    OpenImport,
+    ListWidth(u32),
+    OpenAbout,
     Navigate(Page),
     Search(String),
     ClearSearch,
@@ -126,6 +144,7 @@ pub enum Msg {
     Grid(bool),
     Collection(Collection),
     KindFilter(Option<backend::RecordKind>),
+    Item(ItemMsg),
     Context(usize, ContextRequest),
     Account(u64, Command),
     ToggleMenu(VaultMenu),
@@ -142,6 +161,7 @@ pub enum Msg {
     ToggleFavourite(usize),
     ShowFlagged,
     OpenLogin(usize),
+    OpenFinding(usize, &'static str),
     ToggleClear,
     ToggleDiagnostics,
     DataTab(bool),
@@ -152,6 +172,7 @@ pub enum Msg {
     TypeAfter(u64),
     Quick(u64, QuickAction),
     Service(u64, ServiceAction),
+    Key(KeyMsg),
     Workflow(WorkflowMsg),
 }
 
@@ -179,6 +200,7 @@ pub struct Desktop {
     bulk: Option<Bulk>,
     shift_click: bool,
     account_menu: Option<AccountMenu>,
+    items: item_actions::ItemActions,
     menu_serial: u64,
     quick: Option<quick::PickerState>,
     quick_host: Option<std::sync::Weak<dyn approval::Bridge>>,
@@ -193,6 +215,13 @@ pub struct Desktop {
     workflows: workflows::Workflows,
     integrations: integrations::Integrations,
     shell_host: Option<Box<dyn shell_bridge::ShellHost>>,
+    memory: Option<remembered::Memory>,
+    blocked: Option<String>,
+    hide_into_tray: bool,
+    list_width: u32,
+    list_drag: list_drag::ListDrag,
+    idle: notices::Idle,
+    told_editing: bool,
     system_dark: bool,
     follow_system: bool,
     pub dark: bool,
@@ -207,6 +236,13 @@ impl Desktop {
         (prefs.autostart_enabled, prefs.start_minimized) = host.startup();
         self.shell_host = Some(Box::new(host));
         self
+    }
+
+    pub fn blocked(dark: bool, reason: impl Into<String>) -> Self {
+        Self {
+            blocked: Some(reason.into()),
+            ..Self::from_logins(dark, Vec::new(), ["Personal", "Work"])
+        }
     }
 
     fn from_logins(dark: bool, logins: Vec<Rc<Login>>, folders: [&'static str; 2]) -> Self {
@@ -224,6 +260,7 @@ impl Desktop {
             bulk: None,
             shift_click: false,
             account_menu: None,
+            items: Default::default(),
             menu_serial: 0,
             quick: None,
             quick_host: None,
@@ -239,6 +276,13 @@ impl Desktop {
             integrations: Default::default(),
             approval: Default::default(),
             shell_host: None,
+            memory: None,
+            blocked: None,
+            hide_into_tray: false,
+            list_width: remembered::LIST_WIDTH,
+            list_drag: Default::default(),
+            idle: Default::default(),
+            told_editing: false,
             system_dark: dark,
             follow_system: false,
             dark,
@@ -256,7 +300,6 @@ fn focus_account(cx: &mut Context<Msg>, i: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use assets::fetch_font;
     use input::node;
 
     #[test]
@@ -324,38 +367,5 @@ mod tests {
         assert_eq!(rt.program.selected_index(), Some(1));
         assert!(rt.program.detail_open());
         assert!(rt.take_clipboard().is_empty());
-    }
-
-    #[test]
-    fn fonts_load_only_from_inside_the_design_folder() {
-        struct Scratch(std::path::PathBuf);
-        impl Drop for Scratch {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let scratch =
-            Scratch(std::env::temp_dir().join(format!("lattice-fetch-{}", std::process::id())));
-        let base = &scratch.0;
-        let design = base.join("design");
-        std::fs::create_dir_all(design.join("fonts")).unwrap();
-        std::fs::write(design.join("fonts/inside.woff2"), b"inside").unwrap();
-        std::fs::write(base.join("outside.woff2"), b"outside").unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(base.join("outside.woff2"), design.join("fonts/link.woff2"))
-            .unwrap();
-        assert_eq!(
-            fetch_font(&design, "./fonts/inside.woff2").as_deref(),
-            Some(&b"inside"[..])
-        );
-        assert_eq!(fetch_font(&design, r"fonts\inside.woff2"), None);
-        assert_eq!(
-            fetch_font(&design, r"\\example.invalid\share\outside.woff2"),
-            None
-        );
-        #[cfg(unix)]
-        assert_eq!(fetch_font(&design, "./fonts/link.woff2"), None);
-        assert_eq!(fetch_font(&design, "../outside.woff2"), None);
-        assert_eq!(fetch_font(&design, "/etc/hostname"), None);
     }
 }

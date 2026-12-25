@@ -11,7 +11,7 @@ use crate::crypto_util::{
 };
 use std::time::Duration;
 
-pub const REVEAL_TIMEOUT: Duration = Duration::from_secs(15);
+pub const REVEAL_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_PIN_ATTEMPTS: u8 = 5;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -93,6 +93,7 @@ pub enum WorkflowMsg {
     TypedToggleLocked,
     SaveTypedCreate,
     CancelTypedCreate,
+    KeepTyping,
 
     RevealField(usize, SecretField),
     HideRevealed(u64),
@@ -112,6 +113,7 @@ pub enum WorkflowMsg {
     CreateFolder,
     RenameFolder(String, String),
     DeleteFolder(String),
+    KeepFolder,
 
     TotpSearch(String),
     TotpForm(bool),
@@ -138,6 +140,7 @@ pub enum WorkflowMsg {
     ToolsToggleNumber,
     ToolsRegenerate,
     ToolsCopyGenerated,
+    ToolsCopyRecent(usize),
 
     ActivityRetention(RetentionPolicy),
     ActivityClear,
@@ -169,6 +172,7 @@ pub enum WorkflowMsg {
 
     SelectSettingsTab(SettingsTab),
     PickSettings(PickerEvent),
+    PickImport(PickerEvent),
     SetAutoLockMinutes(u32),
     SetClipboardSeconds(u32),
     ToggleWebsiteIcons,
@@ -217,6 +221,7 @@ pub enum WorkflowMsg {
     SetupPassword(Secret),
     SetupConfirm(Secret),
     SetupSaveKit,
+    SetupStart,
     SetupRestoreMode(bool),
     SetupRestore,
     SetupCreateVault,
@@ -230,8 +235,9 @@ pub enum WorkflowMsg {
 #[derive(Default)]
 pub(super) struct RevealedSecret {
     pub(super) proof: Secret,
+    pub(super) ask: bool,
     pub(super) dirty: bool,
-    pub(super) error: Option<&'static str>,
+    pub(super) error: Option<std::borrow::Cow<'static, str>>,
     expiry: u64,
     pub(super) serial: u64,
     pub(super) key: usize,
@@ -267,6 +273,7 @@ impl RevealedSecret {
         self.proof.wipe();
         self.error = None;
         self.dirty = false;
+        self.ask = false;
         self.value.wipe();
     }
 }
@@ -277,7 +284,7 @@ pub(super) struct PresenceChallenge {
     pub(super) field: Option<SecretField>,
     pub(super) kind: Option<ReleaseKind>,
     pub(super) proof: Secret,
-    pub(super) error: Option<&'static str>,
+    pub(super) error: Option<std::borrow::Cow<'static, str>>,
 }
 
 impl PresenceChallenge {
@@ -300,6 +307,9 @@ pub(super) struct TypedCreateForm {
     pub(super) fields: backend::ItemDraft,
     stamp: Option<backend::Stamp>,
     pub(super) proof: Secret,
+    pub(super) ask: bool,
+    pub(super) dirty: bool,
+    pub(super) discarding: bool,
     revision: u64,
     pub(super) editing: Option<usize>,
     pub(super) kind: RecordKind,
@@ -307,9 +317,11 @@ pub(super) struct TypedCreateForm {
     pub(super) primary: String,
     pub(super) secondary: String,
     pub(super) extra: String,
+    saved_tags: String,
+    pub(super) shown: std::collections::BTreeSet<crate::item_form::Hidden>,
     pub(super) secret: Secret,
     pub(super) locked: bool,
-    pub(super) error: Option<&'static str>,
+    pub(super) error: Option<std::borrow::Cow<'static, str>>,
 }
 
 impl TypedCreateForm {
@@ -327,11 +339,16 @@ impl TypedCreateForm {
             revision: 0,
             stamp: None,
             proof: Secret::new(),
+            ask: false,
+            dirty: false,
+            discarding: false,
             kind,
             title: String::new(),
             primary: String::new(),
             secondary: String::new(),
             extra: String::new(),
+            saved_tags: String::new(),
+            shown: Default::default(),
             secret: Secret::new(),
             locked: false,
             error: None,
@@ -403,6 +420,8 @@ impl TypedCreateForm {
             }
             ItemPayload::SecureNote { locked, body } => {
                 form.locked = *locked;
+                form.extra = login.tags.join(", ");
+                form.saved_tags.clone_from(&form.extra);
                 if !*locked {
                     form.primary = body.clone();
                 }
@@ -443,12 +462,15 @@ impl Tool {
     }
 }
 
+const RECENT_GENERATIONS: usize = 5;
+
 pub(super) struct ToolsState {
     pub(super) mode: Tool,
     pub(super) checked: Secret,
     pub(super) password_opts: PasswordOptions,
     pub(super) passphrase_opts: PassphraseOptions,
     pub(super) generated: Secret,
+    pub(super) recent: std::collections::VecDeque<Secret>,
     pub(super) error: Option<&'static str>,
 }
 
@@ -462,6 +484,7 @@ impl Default for ToolsState {
             password_opts,
             passphrase_opts: PassphraseOptions::default(),
             generated,
+            recent: Default::default(),
             error: None,
         }
     }
@@ -554,6 +577,7 @@ pub(super) enum ScanStatus {
 pub(super) enum SetupStage {
     #[default]
     NotNeeded,
+    Welcome,
     CreatePassword,
     RecoveryKit,
     RecoveryInterrupted,
@@ -568,7 +592,7 @@ pub(super) struct SetupState {
     pub(super) password: Secret,
     pub(super) confirm: Secret,
     pub(super) recovery_kit: Secret,
-    pub(super) error: Option<&'static str>,
+    pub(super) error: Option<std::borrow::Cow<'static, str>>,
 }
 
 impl SetupState {
@@ -584,7 +608,7 @@ pub(super) struct DeviceFields {
     pub(super) pin: Secret,
     pub(super) confirm: Secret,
     pub(super) recovery: Secret,
-    pub(super) error: Option<&'static str>,
+    pub(super) error: Option<std::borrow::Cow<'static, str>>,
     pub(super) notice: Option<&'static str>,
 }
 
@@ -597,6 +621,7 @@ pub(super) struct SecurityPrefs {
     pub(super) screen_capture_allowed: bool,
     pub(super) strict_presence: bool,
     pub(super) pin_enabled: bool,
+    pub(super) pin_offered: bool,
     pub(super) stored_pin: Secret,
     pub(super) pin_attempts: u8,
     pub(super) windows_hello_available: bool,
@@ -622,6 +647,7 @@ impl Default for SecurityPrefs {
             screen_capture_allowed: false,
             strict_presence: false,
             pin_enabled: false,
+            pin_offered: false,
             stored_pin: Secret::new(),
             pin_attempts: 0,
             windows_hello_available: false,
@@ -715,6 +741,7 @@ pub(super) struct Workflows {
     pub(super) presence: PresenceChallenge,
     pub(super) folder_input: String,
     pub(super) folder_notice: Option<String>,
+    pub(super) folder_removing: Option<String>,
     pub(super) custom_folders: Vec<String>,
     pub(super) auth: AuthenticatorState,
     pub(super) tools: ToolsState,
@@ -740,7 +767,10 @@ pub(super) struct Workflows {
     pub(super) security_notice: Option<String>,
     pub(super) settings_tab: SettingsTab,
     pub(super) settings_picker: Picker<SettingsTab>,
+    pub(super) import_picker: Picker<usize>,
+    pub(super) import_source: Option<usize>,
     pub(super) security_prefs: SecurityPrefs,
+    pub(super) vault_key: vault_key::VaultKey,
     pub(super) data: DataState,
     pub(super) unlock_method: UnlockMethod,
     pub(super) unlock_pin: Secret,
@@ -759,6 +789,7 @@ impl Default for Workflows {
             presence: PresenceChallenge::default(),
             folder_input: String::new(),
             folder_notice: None,
+            folder_removing: None,
             custom_folders: Vec::new(),
             auth: AuthenticatorState::default(),
             tools: ToolsState::default(),
@@ -811,7 +842,17 @@ impl Default for Workflows {
                 "Settings section",
                 SettingsTab::ALL.map(|tab| Choice::new(tab, tab.label())),
             ),
+            import_picker: Picker::new(
+                "import-source",
+                "Import format",
+                backend::IMPORT_SOURCES
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (_, label))| Choice::new(index, *label)),
+            ),
+            import_source: None,
             security_prefs: SecurityPrefs::default(),
+            vault_key: Default::default(),
             data: DataState {
                 diagnostics_count: 7,
                 ..DataState::default()
@@ -856,10 +897,13 @@ impl Workflows {
     }
 
     pub(super) fn clear_settings_inputs(&mut self) {
+        self.import_picker.dismiss();
+        self.import_source = None;
         self.security_prefs.change_current.wipe();
         self.security_prefs.change_next.wipe();
         self.security_prefs.change_confirm.wipe();
         self.security_prefs.device = Default::default();
+        self.vault_key.leave();
         self.security_prefs.pin_draft.wipe();
         self.security_prefs.error = None;
         self.data.delete_confirm = false;
@@ -912,11 +956,14 @@ impl Workflows {
             cx.cancel(timer);
         }
         self.presence.clear();
+        self.vault_key = Default::default();
         self.release_armed = false;
         self.folder_panel_open = false;
+        self.folder_removing = None;
         self.typed_create = None;
         self.leave_page();
         self.tools.generated.wipe();
+        self.tools.recent.clear();
         self.tools.error = None;
         self.clear_settings_inputs();
         self.data.import_preview = None;
@@ -948,7 +995,10 @@ impl Workflows {
         self.auth.account_input.clear();
         self.folder_input.clear();
         self.activity.clear();
-        let creating = self.setup.stage == SetupStage::CreatePassword;
+        let creating = matches!(
+            self.setup.stage,
+            SetupStage::Welcome | SetupStage::CreatePassword
+        );
         self.setup = SetupState::default();
         if creating {
             self.setup.stage = SetupStage::CreatePassword;
@@ -982,6 +1032,7 @@ impl Workflows {
             SecretField::SecureNoteBody => 10,
             SecretField::BackupCodes => 11,
             SecretField::CustomField(idx) => 100u8.saturating_add((idx.min(100)) as u8),
+            SecretField::Imported(_) => 12,
         }
     }
 }
@@ -997,7 +1048,10 @@ impl Desktop {
     pub fn is_setup_active(&self) -> bool {
         matches!(
             self.workflows.setup.stage,
-            SetupStage::CreatePassword | SetupStage::RecoveryKit | SetupStage::RecoveryInterrupted
+            SetupStage::Welcome
+                | SetupStage::CreatePassword
+                | SetupStage::RecoveryKit
+                | SetupStage::RecoveryInterrupted
         )
     }
 
@@ -1106,6 +1160,9 @@ impl Desktop {
             WorkflowMsg::ToggleFolderPanel => {
                 if self.store.allows_folders() && self.bulk.is_none() && !self.list.pinned_list {
                     self.workflows.folder_panel_open = !self.workflows.folder_panel_open;
+                    self.workflows.folder_removing = None;
+                    self.workflows.folder_notice = None;
+                    self.items.stop_filing();
                     cx.focus(if self.workflows.folder_panel_open {
                         "folder-name-input"
                     } else {
@@ -1134,7 +1191,6 @@ impl Desktop {
                         return;
                     }
                     form.stamp = self.store.connected.data.as_ref().map(|data| data.stamp);
-                    form.locked = true;
                 }
                 self.list.menu = None;
                 self.workflows.typed_create = Some(form);
@@ -1176,6 +1232,7 @@ impl Desktop {
             WorkflowMsg::TypedTitle(v) => {
                 if let Some(form) = &mut self.workflows.typed_create {
                     form.title = v;
+                    form.dirty = true;
                     form.error = None;
                 }
             }
@@ -1184,24 +1241,28 @@ impl Desktop {
                     && let Some(form) = self.workflows.typed_create.as_mut()
                     && form.stamp.is_some()
                 {
+                    form.dirty = true;
                     form.update_item(edit, cx);
                 }
             }
             WorkflowMsg::TypedPrimary(v) => {
                 if let Some(form) = &mut self.workflows.typed_create {
                     form.primary = v;
+                    form.dirty = true;
                     form.error = None;
                 }
             }
             WorkflowMsg::TypedSecondary(v) => {
                 if let Some(form) = &mut self.workflows.typed_create {
                     form.secondary = v;
+                    form.dirty = true;
                     form.error = None;
                 }
             }
             WorkflowMsg::TypedExtra(v) => {
                 if let Some(form) = &mut self.workflows.typed_create {
                     form.extra = v;
+                    form.dirty = true;
                     form.error = None;
                 }
             }
@@ -1219,6 +1280,7 @@ impl Desktop {
             WorkflowMsg::TypedSecret(v) => {
                 if let Some(form) = &mut self.workflows.typed_create {
                     form.secret = v;
+                    form.dirty = true;
                     form.error = None;
                 }
             }
@@ -1227,10 +1289,27 @@ impl Desktop {
                     && form.editing.is_none()
                 {
                     form.locked = !form.locked;
+                    form.dirty = true;
                 }
             }
             WorkflowMsg::CancelTypedCreate => {
-                self.workflows.typed_create = None;
+                if let Some(form) = self
+                    .workflows
+                    .typed_create
+                    .as_mut()
+                    .filter(|form| form.dirty && !form.discarding)
+                {
+                    form.discarding = true;
+                    cx.focus("typed-keep");
+                } else {
+                    self.workflows.typed_create = None;
+                }
+            }
+            WorkflowMsg::KeepTyping => {
+                if let Some(form) = self.workflows.typed_create.as_mut() {
+                    form.discarding = false;
+                    cx.focus("typed-title");
+                }
             }
             WorkflowMsg::SaveTypedCreate => {
                 let Some(mut form) = self.workflows.typed_create.take() else {
@@ -1257,19 +1336,23 @@ impl Desktop {
                                 .as_ref()
                                 .is_none_or(|data| data.stamp != stamp)
                         {
-                            Some("Your vault changed. Close this form and start again.")
+                            Some("Your vault changed. Close this form and start again.".into())
                         } else if title.is_empty()
                             || title.chars().count() > 160
                             || title.chars().any(char::is_control)
                         {
-                            Some("Enter a title with 1 to 160 characters on one line.")
+                            Some("Enter a title with 1 to 160 characters on one line.".into())
                         } else if form.kind != RecordKind::SecureNote {
                             if let Err(message) = form.fields.validate(form.kind) {
-                                Some(message)
-                            } else if form.proof.is_empty() {
+                                Some(message.into())
+                            } else if (form.ask || self.store.asks_password())
+                                && form.proof.is_empty()
+                            {
+                                form.ask = true;
                                 cx.focus("typed-proof");
-                                Some("Enter your master password to save this item.")
+                                Some("Enter your master password to save this item.".into())
                             } else {
+                                form.ask |= !form.proof.is_empty();
                                 let change = backend::Change::SaveItem {
                                     target: form.target.clone(),
                                     kind: form.kind,
@@ -1284,18 +1367,27 @@ impl Desktop {
                                         cx,
                                     )
                                     .err()
-                                    .map(|_| "Sesame is busy. Try again after the vault refreshes.")
+                                    .map(|_| {
+                                        "Sesame is busy. Try again after the vault refreshes."
+                                            .into()
+                                    })
                             }
                         } else if form.secret.expose().trim().is_empty()
                             || form.secret.expose().chars().count() > 20_000
                         {
-                            Some("Enter a note with 1 to 20,000 characters.")
-                        } else if form.proof.is_empty() {
-                            Some("Enter your master password to save this note.")
+                            Some("Enter a note with 1 to 20,000 characters.".into())
+                        } else if (form.ask || self.store.asks_password()) && form.proof.is_empty()
+                        {
+                            form.ask = true;
+                            cx.focus("typed-proof");
+                            Some("Enter your master password to save this note.".into())
                         } else {
+                            form.ask |= !form.proof.is_empty();
                             let change = backend::Change::CreateNote {
                                 title,
                                 body: form.secret.clone(),
+                                locked: form.locked,
+                                tags: form.extra.clone(),
                                 proof: std::mem::take(&mut form.proof),
                             };
                             self.store
@@ -1305,7 +1397,9 @@ impl Desktop {
                                     cx,
                                 )
                                 .err()
-                                .map(|_| "Sesame is busy. Try again after the vault refreshes.")
+                                .map(|_| {
+                                    "Sesame is busy. Try again after the vault refreshes.".into()
+                                })
                         };
                         self.workflows.typed_create = Some(form);
                         return;
@@ -1314,17 +1408,26 @@ impl Desktop {
                     else {
                         return;
                     };
+                    let tags = (form.extra != form.saved_tags).then(|| {
+                        backend::Fields::<String> {
+                            tags: form.extra.clone(),
+                            ..Default::default()
+                        }
+                        .tags()
+                    });
                     form.error = if title.is_empty()
                         || title.chars().any(char::is_control)
                         || title.chars().count() > 160
                     {
-                        Some("Enter a title with 1 to 160 characters on one line.")
+                        Some("Enter a title with 1 to 160 characters on one line.".into())
+                    } else if tags.iter().flatten().any(|tag| tag.chars().count() > 100) {
+                        Some("Keep each tag under 101 characters.".into())
                     } else if self
                         .store
-                        .rename_note(key, form.revision, title, cx)
+                        .rename_note(key, form.revision, backend::NoteDetails { title, tags }, cx)
                         .is_err()
                     {
-                        Some("Sesame is busy. Try again after the vault refreshes.")
+                        Some("Sesame is busy. Try again after the vault refreshes.".into())
                     } else {
                         None
                     };
@@ -1332,7 +1435,7 @@ impl Desktop {
                     return;
                 }
                 if title.is_empty() {
-                    form.error = Some("Enter a name for this item.");
+                    form.error = Some("Enter a name for this item.".into());
                     self.workflows.typed_create = Some(form);
                     return;
                 }
@@ -1341,7 +1444,7 @@ impl Desktop {
                     && form.editing.is_none()
                     && form.secret.is_empty()
                 {
-                    form.error = Some("Enter text for the locked note.");
+                    form.error = Some("Enter text for the locked note.".into());
                     self.workflows.typed_create = Some(form);
                     return;
                 }
@@ -1684,14 +1787,17 @@ impl Desktop {
                             return;
                         }
                         if shown.value.expose().chars().count() > 20_000 {
-                            shown.error = Some("Use 20,000 characters or fewer.");
+                            shown.error = Some("Use 20,000 characters or fewer.".into());
                             return;
                         }
-                        if shown.proof.is_empty() {
-                            shown.error = Some("Enter your master password to save this note.");
+                        if (shown.ask || self.store.asks_password()) && shown.proof.is_empty() {
+                            shown.ask = true;
+                            shown.error =
+                                Some("Enter your master password to save this note.".into());
                             cx.focus("note-password");
                             return;
                         }
+                        shown.ask |= !shown.proof.is_empty();
                         let proof = std::mem::take(&mut shown.proof);
                         if self
                             .store
@@ -1707,13 +1813,14 @@ impl Desktop {
                             )
                             .is_err()
                         {
-                            shown.error = Some("The vault is busy. Try again.");
+                            shown.error = Some("The vault is busy. Try again.".into());
                         }
                     }
                 }
             }
             WorkflowMsg::HideRevealed(expiry) => {
-                if self.workflows.revealed.expiry == expiry {
+                let shown = &self.workflows.revealed;
+                if shown.expiry == expiry && !shown.dirty {
                     self.retire_release(cx);
                 }
             }
@@ -1775,7 +1882,8 @@ impl Desktop {
             }
             WorkflowMsg::SubmitPresence => {
                 if self.workflows.presence.proof.is_empty() {
-                    self.workflows.presence.error = Some("Enter your master password to continue.");
+                    self.workflows.presence.error =
+                        Some("Enter your master password to continue.".into());
                     return;
                 }
                 let Some(field) = self.workflows.presence.field else {
@@ -1910,6 +2018,7 @@ impl Desktop {
                 self.workflows.folder_input.clear();
                 if self.store.backed_by_vault() {
                     if self.store.allows_folders() {
+                        self.items.naming = Some(name.clone());
                         let _ = self.store.submit_folder(FolderOp::Create(name), cx);
                     }
                 } else if !self
@@ -1940,7 +2049,19 @@ impl Desktop {
                     *slot = name;
                 }
             }
+            WorkflowMsg::DeleteFolder(id)
+                if self.workflows.folder_removing.as_ref() != Some(&id) =>
+            {
+                self.workflows.folder_removing = Some(id);
+                self.workflows.folder_notice = None;
+                cx.focus("keep-folder");
+            }
+            WorkflowMsg::KeepFolder => {
+                self.workflows.folder_removing = None;
+                cx.focus("delete-folder");
+            }
             WorkflowMsg::DeleteFolder(id) => {
+                self.workflows.folder_removing = None;
                 if self.store.backed_by_vault() {
                     if self.store.allows_folders() {
                         let _ = self.store.submit_folder(FolderOp::Delete(id), cx);
@@ -2037,7 +2158,7 @@ impl Desktop {
             WorkflowMsg::TickTotp(unix_secs) => {
                 self.workflows.auth.totp_timer = None;
                 self.workflows.auth.now_secs = unix_secs;
-                if self.page == Some(Page::Authenticator) {
+                if self.wants_codes() {
                     self.sync_totp_timer(cx);
                 }
             }
@@ -2066,7 +2187,6 @@ impl Desktop {
             }
             WorkflowMsg::ToolsUse => {
                 if self.page == Some(Page::Tools)
-                    && !self.store.backed_by_vault()
                     && self.workflows.tools.mode != Tool::Strength
                     && !self.workflows.tools.generated.is_empty()
                     && !self.editor.active()
@@ -2084,7 +2204,8 @@ impl Desktop {
                 self.regenerate_tool_secret();
             }
             WorkflowMsg::ToolsWords(words) => {
-                self.workflows.tools.passphrase_opts.words = words.clamp(4, 10);
+                self.workflows.tools.passphrase_opts.words =
+                    words.clamp(4, crate::crypto_util::MAX_WORDS);
                 self.regenerate_tool_secret();
             }
             WorkflowMsg::ToolsToggleLower => {
@@ -2125,19 +2246,23 @@ impl Desktop {
             WorkflowMsg::ToolsRegenerate => {
                 self.regenerate_tool_secret();
             }
-            WorkflowMsg::ToolsCopyGenerated => {
+            WorkflowMsg::ToolsCopyGenerated | WorkflowMsg::ToolsCopyRecent(_) => {
+                let value = match msg {
+                    WorkflowMsg::ToolsCopyRecent(index) => self.workflows.tools.recent.get(index),
+                    _ => Some(&self.workflows.tools.generated),
+                };
                 if self.page != Some(Page::Tools)
                     || self.workflows.tools.mode == Tool::Strength
                     || !self.store.allows_secret_release()
                 {
                     return;
                 }
-                if !self.workflows.tools.generated.is_empty() {
+                if let Some(value) = value.filter(|value| !value.is_empty()) {
                     let clear_after = Duration::from_secs(u64::from(
                         self.workflows.security_prefs.clipboard_seconds,
                     ));
                     self.workflows.release_armed = true;
-                    cx.copy_secret(&self.workflows.tools.generated, Some(clear_after));
+                    cx.copy_secret(value, Some(clear_after));
                     self.copy.begin("Generated secret copied");
                 }
             }
@@ -2500,6 +2625,11 @@ impl Desktop {
                     self.handle_workflow(WorkflowMsg::SelectSettingsTab(tab), cx);
                 }
             }
+            WorkflowMsg::PickImport(event) => {
+                if let Some(index) = self.workflows.import_picker.update(event, cx) {
+                    self.workflows.import_source = Some(index);
+                }
+            }
             WorkflowMsg::SelectSettingsTab(tab) => {
                 if tab != self.workflows.settings_tab {
                     self.workflows.clear_settings_inputs();
@@ -2508,6 +2638,9 @@ impl Desktop {
                 }
                 self.workflows.settings_tab = tab;
                 self.preferences.data_tab = tab == SettingsTab::Data;
+                if tab == SettingsTab::Sync {
+                    self.sync_soon();
+                }
                 if self.compact_settings {
                     cx.focus("settings-picker");
                 } else if !self.pointer_action {
@@ -2542,7 +2675,7 @@ impl Desktop {
                 self.workflows.security_prefs.icon_cache_count = 0;
             }
             WorkflowMsg::ToggleStrictPresence | WorkflowMsg::ToggleScreenCapture
-                if self.store.has_sign_in() => {}
+                if self.store.connected.data.is_some() => {}
             WorkflowMsg::ToggleScreenCapture => {
                 self.workflows.security_prefs.screen_capture_allowed =
                     !self.workflows.security_prefs.screen_capture_allowed;
@@ -2555,7 +2688,7 @@ impl Desktop {
             | WorkflowMsg::ChangePassNext(_)
             | WorkflowMsg::ChangePassConfirm(_)
             | WorkflowMsg::SubmitChangePassword
-                if self.store.has_sign_in() => {}
+                if self.store.backed_by_vault() => {}
             WorkflowMsg::ChangePassCurrent(v) => {
                 self.workflows.security_prefs.change_current = v;
                 self.workflows.security_prefs.error = None;
@@ -2582,30 +2715,11 @@ impl Desktop {
                     prefs.error = Some("New master passwords do not match.");
                     return;
                 }
-                let current = std::mem::take(&mut prefs.change_current);
-                let next = std::mem::take(&mut prefs.change_next);
+                prefs.change_current.wipe();
+                prefs.change_next.wipe();
                 prefs.change_confirm.wipe();
-                if self.store.backed_by_vault() {
-                    if !self.store.allows_lifecycle() {
-                        prefs.error =
-                            Some("Master password change is not available for this vault.");
-                        return;
-                    }
-                    match self.store.submit_change_password(current, next, cx) {
-                        Ok(()) => {
-                            prefs.error = None;
-                        }
-                        Err(backend::Failure::Busy) => {
-                            prefs.error = Some("Another vault change is in progress. Try again.");
-                        }
-                        Err(_) => {
-                            prefs.error = Some("Couldn't update master password. Try again.");
-                        }
-                    }
-                } else {
-                    prefs.error = None;
-                    prefs.notice = Some("Master password updated.".into());
-                }
+                prefs.error = None;
+                prefs.notice = Some("Master password updated.".into());
             }
             WorkflowMsg::DevicePassword(_)
             | WorkflowMsg::DevicePin(_)
@@ -2740,6 +2854,7 @@ impl Desktop {
             WorkflowMsg::RequestDeleteVault => {
                 self.workflows.data.delete_confirm = true;
                 self.workflows.data.delete_error = None;
+                cx.focus("delete-vault-proof");
             }
             WorkflowMsg::DeleteVaultProof(v) => {
                 self.workflows.data.delete_proof = v;
@@ -2791,7 +2906,8 @@ impl Desktop {
                     && self.workflows.security_prefs.pin_attempts >= MAX_PIN_ATTEMPTS
                 {
                     self.workflows.unlock_method = UnlockMethod::Password;
-                    self.unlock.error = Some("Too many PIN attempts. Enter your master password.");
+                    self.unlock.error =
+                        Some("Too many PIN attempts. Enter your master password.".into());
                     return;
                 }
                 if method != self.workflows.unlock_method {
@@ -2818,17 +2934,18 @@ impl Desktop {
                 if self.workflows.security_prefs.pin_attempts >= MAX_PIN_ATTEMPTS {
                     self.workflows.unlock_method = UnlockMethod::Password;
                     self.workflows.unlock_pin.wipe();
-                    self.unlock.error = Some("Too many PIN attempts. Enter your master password.");
+                    self.unlock.error =
+                        Some("Too many PIN attempts. Enter your master password.".into());
                     return;
                 }
                 if self.workflows.unlock_pin.is_empty() {
-                    self.unlock.error = Some("Enter your PIN.");
+                    self.unlock.error = Some("Enter your PIN.".into());
                     return;
                 }
                 if self.store.backed_by_vault() {
                     if !self.store.requires_password {
                         self.workflows.unlock_pin.wipe();
-                        self.unlock.error = Some("Use Reopen for this test vault.");
+                        self.unlock.error = Some("Use Reopen for this test vault.".into());
                         return;
                     }
                     let pin = std::mem::take(&mut self.workflows.unlock_pin);
@@ -2836,7 +2953,7 @@ impl Desktop {
                     return;
                 }
                 if !self.workflows.security_prefs.pin_enabled {
-                    self.unlock.error = Some("PIN unlock is not enabled for this vault.");
+                    self.unlock.error = Some("PIN unlock is not enabled for this vault.".into());
                     self.workflows.unlock_pin.wipe();
                     return;
                 }
@@ -2851,9 +2968,9 @@ impl Desktop {
                     if self.workflows.security_prefs.pin_attempts >= MAX_PIN_ATTEMPTS {
                         self.workflows.unlock_method = UnlockMethod::Password;
                         self.unlock.error =
-                            Some("Too many PIN attempts. Enter your master password.");
+                            Some("Too many PIN attempts. Enter your master password.".into());
                     } else {
-                        self.unlock.error = Some("Incorrect PIN. Try again.");
+                        self.unlock.error = Some("Incorrect PIN. Try again.".into());
                     }
                     cx.focus(self.unlock_target());
                 }
@@ -2863,13 +2980,13 @@ impl Desktop {
                     return;
                 }
                 if self.workflows.unlock_recovery.is_empty() {
-                    self.unlock.error = Some("Enter your recovery kit.");
+                    self.unlock.error = Some("Enter your recovery kit.".into());
                     return;
                 }
                 if self.store.backed_by_vault() {
                     if !self.store.requires_password {
                         self.workflows.unlock_recovery.wipe();
-                        self.unlock.error = Some("Use Reopen for this test vault.");
+                        self.unlock.error = Some("Use Reopen for this test vault.".into());
                         return;
                     }
                     let kit = std::mem::take(&mut self.workflows.unlock_recovery);
@@ -2881,7 +2998,7 @@ impl Desktop {
                     self.enter_vault(cx);
                 } else {
                     self.workflows.unlock_recovery.wipe();
-                    self.unlock.error = Some("That recovery kit is invalid or obsolete.");
+                    self.unlock.error = Some("That recovery kit is invalid or obsolete.".into());
                     cx.focus("unlock-recovery");
                 }
             }
@@ -2891,7 +3008,7 @@ impl Desktop {
                 }
                 if self.store.backed_by_vault() {
                     if !self.store.requires_password {
-                        self.unlock.error = Some("Use Reopen for this test vault.");
+                        self.unlock.error = Some("Use Reopen for this test vault.".into());
                         return;
                     }
                     self.submit_hello_unlock(cx);
@@ -2899,7 +3016,7 @@ impl Desktop {
                 }
                 if !self.workflows.security_prefs.windows_hello_available {
                     self.unlock.error =
-                        Some("Windows Hello is unavailable. Use your master password.");
+                        Some("Windows Hello is unavailable. Use your master password.".into());
                     return;
                 }
                 self.enter_vault(cx);
@@ -2944,9 +3061,18 @@ impl Desktop {
                 let kit = setup.recovery_kit.clone();
                 self.submit_setup(backend::SetupRequest::SaveKit(kit, password), cx);
             }
+            WorkflowMsg::SetupStart => {
+                if self.workflows.setup.stage == SetupStage::Welcome {
+                    self.workflows.setup.stage = SetupStage::CreatePassword;
+                    cx.focus("setup-password");
+                }
+            }
             WorkflowMsg::SetupRestoreMode(restoring) => {
                 if !self.store.backed_by_vault()
-                    || self.workflows.setup.stage != SetupStage::CreatePassword
+                    || !matches!(
+                        self.workflows.setup.stage,
+                        SetupStage::Welcome | SetupStage::CreatePassword
+                    )
                 {
                     return;
                 }
@@ -2980,11 +3106,11 @@ impl Desktop {
                 let pwd = self.workflows.setup.password.expose();
                 if pwd.chars().count() < 12 {
                     self.workflows.setup.error =
-                        Some("Master password must be at least 12 characters.");
+                        Some("Master password must be at least 12 characters.".into());
                     return;
                 }
                 if self.workflows.setup.password != self.workflows.setup.confirm {
-                    self.workflows.setup.error = Some("Passwords do not match.");
+                    self.workflows.setup.error = Some("Passwords do not match.".into());
                     return;
                 }
                 if self.store.backed_by_vault() {
@@ -2993,7 +3119,7 @@ impl Desktop {
                     return;
                 }
                 let Ok(kit) = generate_recovery_kit() else {
-                    self.workflows.setup.error = Some("Could not generate a recovery kit.");
+                    self.workflows.setup.error = Some("Could not generate a recovery kit.".into());
                     return;
                 };
                 self.workflows.setup.wipe_inputs();
@@ -3019,7 +3145,7 @@ impl Desktop {
                     }
                     SetupStage::RecoveryInterrupted => {
                         if setup.confirm.is_empty() {
-                            setup.error = Some("Enter your saved recovery kit.");
+                            setup.error = Some("Enter your saved recovery kit.".into());
                             return;
                         }
                         let proof = std::mem::take(&mut setup.confirm);
@@ -3069,12 +3195,12 @@ impl Desktop {
             WorkflowMsg::DeviceRecovery(v) if enabled => fields.recovery = v,
             WorkflowMsg::SaveDevicePin => {
                 if fields.password.is_empty() {
-                    fields.error = Some("Enter your master password.");
+                    fields.error = Some("Enter your master password.".into());
                     return;
                 }
                 let change = if enabled {
                     if fields.recovery.is_empty() {
-                        fields.error = Some("Enter your recovery kit to remove the PIN.");
+                        fields.error = Some("Enter your recovery kit to remove the PIN.".into());
                         return;
                     }
                     backend::PinChange::Remove {
@@ -3083,7 +3209,7 @@ impl Desktop {
                     }
                 } else {
                     if fields.pin.is_empty() || fields.pin != fields.confirm {
-                        fields.error = Some("Enter the same PIN twice.");
+                        fields.error = Some("Enter the same PIN twice.".into());
                         return;
                     }
                     backend::PinChange::Set {
@@ -3093,7 +3219,7 @@ impl Desktop {
                 };
                 *fields = Default::default();
                 if self.store.change_pin(change, cx).is_err() {
-                    fields.error = Some("The vault is busy. Try again.");
+                    fields.error = Some("The vault is busy. Try again.".into());
                 }
             }
             _ => {}
@@ -3107,6 +3233,7 @@ impl Desktop {
         match result {
             Ok(worker::ResultData::Pin(outcome, refreshed)) => {
                 prefs.pin_enabled = matches!(outcome, PinOutcome::Enabled);
+                prefs.pin_offered = prefs.pin_enabled;
                 prefs.pin_attempts = 0;
                 prefs.device.notice = Some(match outcome {
                     PinOutcome::Enabled => "PIN saved.",
@@ -3127,15 +3254,22 @@ impl Desktop {
                 }
             }
             Err(backend::Failure::Denied) => {
-                prefs.device.error = Some(if prefs.pin_enabled {
-                    "Check your master password and recovery kit."
-                } else {
-                    "Check your master password and choose 6 to 12 digits without repeated or consecutive patterns."
-                })
+                prefs.device.error = Some(
+                    if prefs.pin_enabled {
+                        "Check your master password and recovery kit."
+                    } else {
+                        "Check your master password and try again."
+                    }
+                    .into(),
+                )
+            }
+            Err(backend::Failure::Said(reason)) => {
+                prefs.device.error = Some(reason.to_string().into())
             }
             _ => {
                 prefs.device.error = Some(
-                    "Sesame could not save the PIN change. Lock and reopen your vault to check it.",
+                    "Sesame could not save the PIN change. Lock and reopen your vault to check it."
+                        .into(),
                 )
             }
         }
@@ -3149,8 +3283,13 @@ impl Desktop {
         };
         match res {
             Ok(secret) => {
-                self.workflows.tools.generated = secret;
-                self.workflows.tools.error = None;
+                let tools = &mut self.workflows.tools;
+                let last = std::mem::replace(&mut tools.generated, secret);
+                if !last.is_empty() {
+                    tools.recent.push_front(last);
+                    tools.recent.truncate(RECENT_GENERATIONS);
+                }
+                tools.error = None;
             }
             Err(err) => {
                 self.workflows.tools.generated.wipe();
@@ -3251,6 +3390,7 @@ impl Desktop {
             SecretField::Password => "Password copied",
             _ => "Field copied",
         });
+        self.copy.used = Some((key, backend::UseKind::Field));
         if let Some(login) = self.logins.get(key) {
             let title = login.title.clone();
             let kind = if field == SecretField::Password {
@@ -3281,7 +3421,7 @@ impl Desktop {
         if let Some(timer) = self.workflows.auth.totp_timer.take() {
             cx.cancel(timer);
         }
-        if self.page == Some(Page::Authenticator) && self.store.connected.data.is_some() {
+        if self.wants_codes() && self.store.connected.data.is_some() {
             let now = current_unix_secs();
             self.workflows.auth.now_secs = now;
             self.load_codes(now, cx);
@@ -3378,4 +3518,4 @@ impl Desktop {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

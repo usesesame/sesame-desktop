@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
 Name=Sesame
-Comment=Local-first encrypted password and recovery vault
-Exec=/usr/bin/sesame %U
-Icon=app.usesesame.desktop
+Comment=A calm, local-first password and recovery vault
+Exec=sesame
+Icon=sesame
 Terminal=false
-Categories=System;Security;
-StartupWMClass=app.usesesame.desktop
+Categories=Utility;
+StartupWMClass=Sesame

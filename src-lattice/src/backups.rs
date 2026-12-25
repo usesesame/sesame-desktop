@@ -1,4 +1,7 @@
-use crate::{host::HostCore, services::when};
+use crate::{
+    host::HostCore,
+    services::{backup_refused, when},
+};
 use latticeui::secret::Secret;
 use sesame_app::application::{
     backups,
@@ -67,7 +70,7 @@ impl Selection {
                 return Err(Failure::Conflict);
             }
             backups::inspect_backup_in_state(&host.state, host, &choices, Some(&token), None)
-                .map_err(|_| Failure::InvalidFile)?;
+                .map_err(backup_refused)?;
             Ok(())
         })?;
         Ok(Self {
@@ -275,7 +278,7 @@ impl HostCore {
                 return Err(Failure::Conflict);
             }
             backups::inspect_backup_in_state(&core.state, core, &choices, Some(&token), None)
-                .map_err(|_| Failure::InvalidFile)?;
+                .map_err(backup_refused)?;
             if !live() || !empty() {
                 return Err(Failure::Conflict);
             }
@@ -292,7 +295,7 @@ impl HostCore {
                 },
                 |_, _, replaced| live() && replaced.is_none() && empty(),
             )
-            .map_err(|_| Failure::Denied)?;
+            .map_err(backup_refused)?;
             core.record_profile_created();
             Ok(())
         })
@@ -386,7 +389,7 @@ impl HostCore {
                     )
                     .map(|_| ()),
                 }
-                .map_err(|_| Failure::Storage)
+                .map_err(crate::services::told)
             })
         })
     }
@@ -470,9 +473,14 @@ impl HostCore {
             confirm_older: false,
         };
         let verified = backups::verify_backup_in_state(&self.state, self, &choices, request)
-            .map_err(|_| Failure::Denied)?;
-        if verified.vault_id.as_ref() != Some(&vault_id) || self.current()?.0 != stamp || !live() {
+            .map_err(backup_refused)?;
+        if self.current()?.0 != stamp || !live() {
             return Err(Failure::Conflict);
+        }
+        if verified.vault_id.as_ref() != Some(&vault_id) {
+            return Err(Failure::Said(
+                "That backup opens, but it belongs to a different vault.".into(),
+            ));
         }
         Ok(Verified {
             info: BackupInfo {
@@ -536,7 +544,7 @@ impl Verified {
             secret: secret.expose().to_owned(),
             confirm_older: allow_older,
         };
-        backups::restore_checked_backup_in_state(
+        let restored = backups::restore_checked_backup_in_state(
             &core.state,
             &core.presence,
             core,
@@ -550,8 +558,16 @@ impl Verified {
                     && core.state.session_epoch() == stamp.epoch
             },
         )
-        .map_err(|_| Failure::Conflict)?;
+        .map_err(backup_refused)?;
         core.revoke_access();
+        let kept = restored
+            .safety_backup_name
+            .map(|name| format!(" Sesame kept the previous vault as {name}."))
+            .unwrap_or_default();
+        core.say(format!(
+            "Backup restored.{kept} It holds revision {} and replaced revision {}.",
+            restored.restored_revision, stamp.revision
+        ));
         Ok(())
     }
 }

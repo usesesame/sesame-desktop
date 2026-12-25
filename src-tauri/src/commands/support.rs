@@ -1,16 +1,14 @@
-use serde::Serialize;
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 use crate::adapters::desktop_effects::DesktopHostEffects;
-use std::path::{Path, PathBuf};
 
 use crate::adapters::network::account_service::{
     read_service_token, service_api_base_url, service_connection_path,
 };
 use crate::adapters::network::support_report::{
-    destination_for, explain_refusal, link_fingerprint, post_report, read_link, SentReport,
-    SupportSendFailure,
+    self, sync_state_name_at, DiagnosticsReportView, ReportSources, SentReport,
 };
+use crate::app_identity::APP_VERSION;
 use crate::application::browser_fill::{
     never_save_browser_site_in_state, never_save_sites_in_state, remove_never_save_site_in_state,
     resolve_browser_card_fill_in_state, resolve_browser_change_in_state,
@@ -28,19 +26,6 @@ use crate::vault::ServiceConnectionFile;
 use crate::vault::{VaultResult, VaultState};
 use crate::{browser_fill, browser_host, diagnostics};
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export)]
-#[serde(rename_all = "camelCase")]
-pub struct DiagnosticsReportView {
-    report_id: String,
-    link_id: String,
-    text: String,
-    event_count: usize,
-    dropped_lines: u64,
-    linkage: diagnostics::ReportLinkage,
-    can_send: bool,
-}
-
 fn require_main_window(window: &WebviewWindow) -> VaultResult<()> {
     if window.label() != "main" {
         return Err("This window cannot use the diagnostics report.".into());
@@ -50,26 +35,6 @@ fn require_main_window(window: &WebviewWindow) -> VaultResult<()> {
 
 fn sync_state_name(app: &AppHandle) -> Option<String> {
     sync_state_name_at(&super::sync::local_data_dir(app).ok()?)
-}
-
-fn sync_state_name_at(local_data: &Path) -> Option<String> {
-    let store = crate::application::sync::SyncStore::new(local_data.to_path_buf());
-    let state = store.load_state().ok()?;
-    Some(
-        crate::application::sync::local_status_for(state.as_ref(), store.identity_present(), false)
-            .state,
-    )
-}
-
-fn unix_now() -> i64 {
-    time::OffsetDateTime::now_utc().unix_timestamp()
-}
-
-pub(crate) struct ReportSources {
-    pub log: PathBuf,
-    pub local_data: Option<PathBuf>,
-    pub connection: PathBuf,
-    pub official_base_url: Option<String>,
 }
 
 fn report_sources(app: &AppHandle) -> VaultResult<ReportSources> {
@@ -85,26 +50,7 @@ pub(crate) fn prepare_in(
     sources: &ReportSources,
     held: &diagnostics::DiagnosticReportState,
 ) -> VaultResult<DiagnosticsReportView> {
-    let sync_state = sources.local_data.as_deref().and_then(sync_state_name_at);
-    let (linkage, connection) =
-        read_link(&sources.connection, sources.official_base_url.as_deref());
-    let link_id = link_fingerprint(connection.as_ref());
-    let built = diagnostics::build_report_at(&sources.log, sync_state.as_deref(), linkage)?;
-    let report_id = held.hold(
-        built.text.clone(),
-        linkage,
-        built.event_count,
-        link_id.clone(),
-    )?;
-    Ok(DiagnosticsReportView {
-        report_id,
-        link_id,
-        text: built.text,
-        event_count: built.event_count,
-        dropped_lines: built.dropped_lines,
-        linkage,
-        can_send: sources.official_base_url.is_some(),
-    })
+    support_report::prepare(APP_VERSION, sources, held)
 }
 
 pub(crate) async fn send_in(
@@ -113,25 +59,14 @@ pub(crate) async fn send_in(
     report_id: &str,
     read_token: impl FnOnce(&ServiceConnectionFile) -> VaultResult<String>,
 ) -> VaultResult<SentReport> {
-    let report = held.held_for(report_id)?;
-    let (current, connection) =
-        read_link(&sources.connection, sources.official_base_url.as_deref());
-    if link_fingerprint(connection.as_ref()) != report.link_id {
-        return Err(SupportSendFailure::ConnectionChanged.into());
-    }
-    let destination = destination_for(
-        sources.official_base_url.as_deref(),
-        report.linkage,
-        current,
-        connection.as_ref(),
+    support_report::send(
+        option_env!("VITE_SESAME_SITE_ORIGIN"),
+        sources,
+        held,
+        report_id,
         read_token,
-    )?;
-    let mut sent = post_report(&destination, report.text.as_bytes(), unix_now())
-        .await
-        .map_err(|failure| explain_refusal(failure, report.linkage, report.event_count))?;
-    sent.support_url =
-        crate::adapters::platform::external_url::support_report_link(&sent.report_code);
-    Ok(sent)
+    )
+    .await
 }
 
 #[tauri::command]
@@ -258,7 +193,7 @@ pub fn manage_browser_pairing(
 pub fn repair_browser_integration(
     app: AppHandle,
 ) -> VaultResult<browser_host::BrowserIntegrationStatus> {
-    match browser_host::repair() {
+    match browser_host::install() {
         Ok(status) => {
             diagnostics::record_browser_host_registration(&app, "registration_ok");
             Ok(status)

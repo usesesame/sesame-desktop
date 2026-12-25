@@ -12,6 +12,7 @@ pub mod generator;
 pub mod history;
 pub mod imports;
 pub mod key_proof;
+pub mod last_vault;
 pub mod loader;
 pub mod migration;
 pub mod password_analysis;

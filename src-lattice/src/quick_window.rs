@@ -1,8 +1,8 @@
 mod picker;
 
-use crate::host::HostCore;
+use crate::{host::HostCore, services::refused};
 use serde::{Deserialize, Serialize};
-use sesame_app::{application::quick_access as quick, release::ReleasePresence};
+use sesame_app::application::quick_access as quick;
 use sesame_native_ui::{
     approval::Event,
     backend::{Failure, Stamp},
@@ -32,6 +32,7 @@ struct Row {
 struct Screen {
     serial: u64,
     dark: bool,
+    capture: bool,
     rows: Vec<Row>,
 }
 
@@ -62,24 +63,42 @@ fn receive<T: serde::de::DeserializeOwned>(reader: &mut impl Read, max: u32) -> 
 
 type Keys = HashMap<Arc<str>, usize>;
 
+fn same_session(core: &HostCore, epoch: u64, generation: u64) -> bool {
+    core.state.session_epoch() == epoch
+        && core.bridge.generation.load(Ordering::Acquire) == generation
+}
+
+fn picker_open(core: &HostCore, epoch: u64, generation: u64) -> bool {
+    same_session(core, epoch, generation) && !core.bridge.quick_closed.load(Ordering::Acquire)
+}
+
 pub(crate) fn launch(core: Arc<HostCore>, stamp: Stamp, dark: bool, keys: Keys) -> bool {
     if core.bridge.quick_active.swap(true, Ordering::AcqRel) {
+        core.bridge.quick_closed.store(true, Ordering::Release);
         return true;
     }
+    core.bridge.quick_closed.store(false, Ordering::Release);
+    let away = !core.bridge.focus.load(Ordering::Acquire);
     let generation = core.bridge.generation.load(Ordering::Acquire);
     let worker = core.clone();
     let result = std::thread::Builder::new()
         .name("quick-access".into())
         .spawn(move || {
-            let live = || {
-                worker.state.session_epoch() == stamp.epoch
-                    && worker.bridge.generation.load(Ordering::Acquire) == generation
-            };
-            if live() && interact(&worker, stamp, dark, keys, &live).is_err() && live() {
-                worker.bridge.send(Event::Activate);
-                worker.bridge.send(Event::QuickStatus(
-                    "Quick access could not finish. Open the item in Sesame.",
-                ));
+            let session = || same_session(&worker, stamp.epoch, generation);
+            let live = || picker_open(&worker, stamp.epoch, generation);
+            if live() {
+                match interact(&worker, stamp, dark, keys, &live, &session) {
+                    Ok(true) if away => {
+                        worker.bridge.send(Event::StepBack);
+                    }
+                    Err(()) if live() => {
+                        worker.bridge.send(Event::Activate);
+                        worker.bridge.send(Event::QuickStatus(
+                            "Quick access could not finish. Open the item in Sesame.",
+                        ));
+                    }
+                    _ => {}
+                }
             }
             worker.bridge.quick_active.store(false, Ordering::Release);
         });
@@ -127,7 +146,8 @@ fn interact(
     dark: bool,
     keys: Keys,
     live: &(dyn Fn() -> bool + Sync),
-) -> Result<(), ()> {
+    session: &(dyn Fn() -> bool + Sync),
+) -> Result<bool, ()> {
     #[cfg(target_os = "linux")]
     let exe = std::path::PathBuf::from("/proc/self/exe");
     #[cfg(not(target_os = "linux"))]
@@ -179,6 +199,7 @@ fn interact(
                         let screen = Screen {
                             serial,
                             dark,
+                            capture: core.screen_capture().unwrap_or(true),
                             rows: rows
                                 .iter()
                                 .map(|r| Row {
@@ -203,12 +224,12 @@ fn interact(
     })?;
     drop(window);
     let Some((item, choice)) = selection else {
-        return Ok(());
+        return Ok(false);
     };
     if Instant::now() >= deadline {
         return Err(());
     }
-    finish_selection(core, stamp, &keys, &item, choice, live)
+    finish_selection(core, stamp, &keys, &item, choice, live, session)
 }
 
 fn finish_selection(
@@ -218,7 +239,8 @@ fn finish_selection(
     item: &quick::QuickAccessItem,
     choice: Option<usize>,
     live: &dyn Fn() -> bool,
-) -> Result<(), ()> {
+    session: &dyn Fn() -> bool,
+) -> Result<bool, ()> {
     if !live() || core.current().map_err(|_| ())?.0 != stamp {
         return Err(());
     }
@@ -232,54 +254,58 @@ fn finish_selection(
             core.bridge
                 .send(Event::QuickOpen(stamp.epoch, stamp.revision, key));
         }
-        return Ok(());
+        return Ok(false);
     };
-    let detail = format!("{} for {}?", action.label, display(&item.title));
-    let Some(answer) = core.bridge.ask(
-        "Quick access",
-        detail,
-        vec![action.label.into()],
-        action.guarded,
-        live,
-    ) else {
-        return Ok(());
+    if !core.bridge.raise(live) {
+        return Err(());
+    }
+    let copy = || {
+        core.write_session(session, |core| {
+            if !live() || core.current()?.0 != stamp {
+                return Err(Failure::Conflict);
+            }
+            quick::copy_quick_access_with(
+                &core.state,
+                &core.presence,
+                &item.id,
+                action.field,
+                |value, expiry| {
+                    if !session() || !core.current().is_ok_and(|(current, _)| current == stamp) {
+                        return Err("The vault changed.".into());
+                    }
+                    core.bridge
+                        .copy_until(value, u64::from(core.timeouts().1) * 1000, expiry)
+                },
+            )
+            .map(|_| core.activity_changed())
+            .map_err(refused)
+        })
     };
-    core.write_session(live, |core| {
-        if !live() || core.current()?.0 != stamp {
-            return Err(Failure::Conflict);
+    match copy() {
+        Err(Failure::Denied) => {
+            let Some(answer) = core.bridge.ask(
+                "Quick access",
+                format!("{} for {}?", action.label, display(&item.title)),
+                vec![action.label.into()],
+                true,
+                live,
+            ) else {
+                return Ok(false);
+            };
+            if !live() || core.current().map_err(|_| ())?.0 != stamp {
+                return Err(());
+            }
+            core.accept_proof(Some(answer.proof.clone()))
+                .map_err(|_| ())?;
+            drop(answer);
+            copy().map_err(|_| ())?;
         }
-        let presence = ReleasePresence::default();
-        presence.set_strict_secret_presence(true);
-        if action.guarded {
-            presence
-                .grant_with_password_in(&core.state, answer.proof.expose())
-                .map_err(|_| Failure::Denied)?;
-        }
-        drop(answer);
-        if !live() || core.current()?.0 != stamp {
-            return Err(Failure::Conflict);
-        }
-        let result = quick::copy_quick_access_with(
-            &core.state,
-            &presence,
-            &item.id,
-            action.field,
-            |value, expiry| {
-                if !live() || !core.current().is_ok_and(|(current, _)| current == stamp) {
-                    return Err("The vault changed.".into());
-                }
-                core.bridge
-                    .copy_until(value, u64::from(core.timeouts().1) * 1000, expiry)
-            },
-        );
-        presence.revoke();
-        result.map(|_| ()).map_err(|_| Failure::Denied)
-    })
-    .map_err(|_| ())?;
+        other => other.map_err(|_| ())?,
+    }
     core.bridge.send(Event::QuickStatus(
         "Copied. Sesame will clear the clipboard automatically.",
     ));
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -302,4 +328,10 @@ mod tests {
 }
 
 #[cfg(test)]
-mod approvals;
+pub(crate) mod approvals;
+#[cfg(test)]
+mod browser_prompts;
+#[cfg(test)]
+mod own_server;
+#[cfg(test)]
+mod two_devices;

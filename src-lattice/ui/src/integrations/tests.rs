@@ -674,7 +674,7 @@ fn shell_prefs_shortcut_validation_external_urls_and_updates() {
     );
 
     let mut about_rt = make_runtime(Desktop::scene(false, true, "settings-about"));
-    click(&mut about_rt, "about-open-docs");
+    click(&mut about_rt, "about-source");
     assert_eq!(
         about_rt
             .program
@@ -682,7 +682,7 @@ fn shell_prefs_shortcut_validation_external_urls_and_updates() {
             .about
             .last_opened_url
             .as_deref(),
-        Some("https://usesesame.com")
+        Some("https://github.com/usesesame/sesame-desktop")
     );
     let mut cx = Context::default();
     for bad_url in [
@@ -1158,15 +1158,14 @@ fn all_integration_views_render_at_desktop_and_phone_in_light_and_dark() {
         "browser-approval",
     ];
     let sizes = [(1120usize, 760usize), (390usize, 800usize)];
-    let ui_dir = std::env::var_os("SESAME_UI").map(std::path::PathBuf::from);
     let out_dir = std::env::var_os("SESAME_RENDER_OUT").map(std::path::PathBuf::from);
 
-    if let (Some(ui), Some(out)) = (ui_dir, out_dir) {
+    if let Some(out) = out_dir {
         std::fs::create_dir_all(&out).unwrap();
         for scene in scenes {
             for dark in [false, true] {
                 for (w, h) in sizes {
-                    let loaded = crate::load(&ui).unwrap();
+                    let loaded = crate::load();
                     let model = Desktop::scene(dark, w > 960, scene);
                     let sheet = crate::stylist(loaded.sheet, w as f32, h as f32, dark);
                     let mut rt = Runtime::new(model, sheet, loaded.text);
@@ -1204,7 +1203,7 @@ fn all_integration_views_render_at_desktop_and_phone_in_light_and_dark() {
         for dark in [false, true] {
             for (w, h) in sizes {
                 let model = Desktop::scene(dark, w > 960, scene);
-                let sheet = Stylesheet::parse(include_str!("../workflows.css"));
+                let sheet = Stylesheet::parse(include_str!("../../design/workflows.css"));
                 let stylist = crate::stylist(sheet, w as f32, h as f32, dark);
                 let mut rt =
                     Application::new(model).into_runtime(stylist, latticeui::layout::FixedAdvance);

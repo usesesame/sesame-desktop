@@ -1,10 +1,10 @@
-use std::path::Path;
-
 use ed25519_dalek::{Signer, SigningKey};
+use latticeui::secret::Secret;
 use sesame_app::application;
 use sesame_app::vault::random_id;
 use sesame_native_ui::backend::{
-    BulkMutation, Draft, Failure, Fields, FolderOp, Password, RecordVault, ReleaseKind, SecretField,
+    BulkMutation, Change, Draft, Failure, Fields, FolderOp, KeyChange, Password, RecordVault,
+    ReleaseKind, SecretField,
 };
 use sesame_native_ui::updater::{
     MinisignAlgorithm, SignedReceiptExpectation, SignedSizeGuard, UpdateError, UpdateTransport,
@@ -13,10 +13,8 @@ use sesame_native_ui::updater::{
 use zeroize::Zeroizing;
 
 use crate::host::{HostCore, LatticeVaultHost};
-use crate::paths::{APP_IDENTIFIER, AppPaths, VAULT_FILE, resolve_assets_dir};
-use crate::updater_bridge::{
-    DalekEd25519Verifier, PINNED_MINISIGN_PUBKEY, pinned_release_pubkey, verify_update_for_host,
-};
+use crate::paths::{APP_IDENTIFIER, AppPaths, VAULT_FILE};
+use crate::updater_bridge::{DalekEd25519Verifier, pinned_release_pubkey, verify_update_for_host};
 
 #[path = "test_profile.rs"]
 pub(crate) mod test_profile;
@@ -24,7 +22,7 @@ pub(crate) mod test_profile;
 pub(crate) mod test_window;
 use test_profile::*;
 
-fn encode_base64(input: &[u8]) -> String {
+pub(crate) fn encode_base64(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
@@ -112,9 +110,6 @@ fn paths_match_tauri_app_identity_and_repo_assets_resolve() {
             .join(APP_IDENTIFIER)
             .join(sesame_core::backup::RECOVERY_HEALTH_FILE)
     );
-    let assets = resolve_assets_dir(None).expect("resolve repository design assets");
-    assert!(assets.join("design/tokens.css").is_file());
-    assert!(assets.join("src/app.css").is_file());
 }
 
 #[test]
@@ -123,7 +118,7 @@ fn lattice_vault_host_persists_full_lifecycle_on_disk() {
     if run_in_test_wallet() {
         return;
     }
-    let temp = TempDataDir::new("vault-lifecycle");
+    let temp = TempDataDir::new("vault-lifecycle").asking_for_password();
     let core = HostCore::new(AppPaths::from_data_dir(temp.0.clone()));
     let password = Zeroizing::new(fictional_password());
     let setup =
@@ -181,6 +176,7 @@ fn lattice_vault_host_persists_full_lifecycle_on_disk() {
     let reopened = host.unlock(password.as_str().into(), &|| true).unwrap();
     assert_eq!(reopened.folders.len(), 1);
     assert_eq!(reopened.folders[0].name, "Work");
+    core.presence.revoke();
     let item_secret = Zeroizing::new(format!("secret-{}", random_id()));
     assert!(matches!(
         host.save(
@@ -226,6 +222,7 @@ fn lattice_vault_host_persists_full_lifecycle_on_disk() {
     assert_eq!(created.row.fields.name, "Northwind");
     assert!(created.row.has_password);
 
+    core.presence.revoke();
     assert_eq!(
         host.release_secret(
             &created.id,
@@ -321,13 +318,19 @@ fn lattice_vault_host_persists_full_lifecycle_on_disk() {
     assert_eq!(recovered.records.len(), 1);
 
     let next_password = Zeroizing::new(fictional_password());
-    let replacement = host
-        .change_master_password(
-            recovery_kit.as_str().into(),
-            next_password.as_str().into(),
-            &|| true,
-        )
-        .unwrap();
+    let stamp = core.current().unwrap().0;
+    core.change_key_at(
+        stamp,
+        KeyChange::Password {
+            current: Secret::new(),
+            kit: recovery_kit.as_str().into(),
+            next: next_password.as_str().into(),
+        },
+        &|| true,
+        &|| Err(Failure::Busy),
+    )
+    .unwrap();
+    let replacement = core.held_kit().unwrap().kit;
     host.lock();
 
     assert!(matches!(
@@ -393,12 +396,7 @@ fn lattice_vault_host_persists_full_lifecycle_on_disk() {
 }
 
 #[test]
-fn real_ed25519_updater_verifies_ed_and_prehashed_ed_and_matches_tauri_conf_key() {
-    let tauri_conf = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../src-tauri/tauri.conf.json"),
-    )
-    .unwrap();
-    assert!(tauri_conf.contains(PINNED_MINISIGN_PUBKEY));
+fn real_ed25519_updater_verifies_ed_and_prehashed_ed() {
     let pinned = pinned_release_pubkey().unwrap();
     assert_eq!(
         pinned.key_id,
@@ -495,7 +493,10 @@ fn real_ed25519_updater_verifies_ed_and_prehashed_ed_and_matches_tauri_conf_key(
 }
 
 #[cfg(any(target_os = "linux", windows))]
+mod files;
 mod pin;
+mod sync;
+mod vault_key;
 
 #[test]
 fn alias_request_uses_saved_provider_and_stops_on_revocation() {
@@ -539,6 +540,22 @@ fn alias_request_uses_saved_provider_and_stops_on_revocation() {
     let data = host.services().unwrap().unwrap();
     assert_eq!(data.provider, Some(Provider::SimpleLogin));
     let stamp = data.stamp;
+    assert!(
+        host.change(
+            stamp,
+            Change::SaveAlias(
+                Provider::Addy,
+                String::new().as_str().into(),
+                "anonaddy.me".into(),
+                false,
+            ),
+            &|| true,
+        )
+        .is_err()
+    );
+    let kept = host.services().unwrap().unwrap();
+    assert_eq!(kept.provider, Some(Provider::SimpleLogin));
+    assert!(kept.stamp == stamp);
     let alias = core
         .alias_with(stamp, None, &|| true, |request| async move {
             assert!(request.token.as_str() == token.as_str());
@@ -551,6 +568,19 @@ fn alias_request_uses_saved_provider_and_stops_on_revocation() {
         })
         .unwrap();
     assert_eq!(alias, "relay@example.test");
+    use sesame_app::network::email_alias::AliasFailure;
+    for refused in [
+        AliasFailure::TokenRefused,
+        AliasFailure::ServiceDown,
+        AliasFailure::LimitReached,
+        AliasFailure::RateLimited,
+    ] {
+        let said = core.alias_with(stamp, None, &|| true, |_| async move { Err(refused) });
+        assert!(
+            matches!(&said, Err(Failure::Said(text)) if **text == *refused.message()),
+            "{refused:?} gave {said:?}"
+        );
+    }
     let active = Cell::new(true);
     let result = core.alias_with(stamp, None, &|| active.get(), |_| async {
         active.set(false);
@@ -605,7 +635,6 @@ fn website_icons_require_a_current_password_before_contacting_sites() {
     if run_in_test_wallet() {
         return;
     }
-    use sesame_native_ui::backend::Change;
     let dir = TempDataDir::new("website-icons");
     let core = HostCore::new(AppPaths::from_data_dir(dir.0.clone()));
     let password = Zeroizing::new(fictional_password());
@@ -644,7 +673,152 @@ fn website_icons_require_a_current_password_before_contacting_sites() {
     host.change(stamp, enable(), &|| true).unwrap();
     assert!(core.icon_snapshot(stamp.epoch).enabled);
     assert!(core.presence.require(stamp.epoch).is_err());
+    host.lock();
+    assert!(!core.icon_snapshot(stamp.epoch).enabled);
+    host.unlock(password.as_str().into(), &|| true).unwrap();
+    let services = host.services().unwrap().unwrap();
+    assert!(services.desktop.icons.enabled);
+    let stamp = services.stamp;
     host.change(stamp, Change::StopWebsiteIcons { clear: true }, &|| true)
         .unwrap();
+    let cleared = core.icon_snapshot(stamp.epoch);
+    assert!(cleared.enabled && !cleared.loading && cleared.images.is_empty());
+    assert_eq!(cleared.bytes, 0);
+    host.lock();
+    host.unlock(password.as_str().into(), &|| true).unwrap();
+    let services = host.services().unwrap().unwrap();
+    assert!(services.desktop.icons.enabled);
+    host.change(
+        services.stamp,
+        Change::StopWebsiteIcons { clear: false },
+        &|| true,
+    )
+    .unwrap();
+    host.lock();
+    host.unlock(password.as_str().into(), &|| true).unwrap();
+    assert!(!host.services().unwrap().unwrap().desktop.icons.enabled);
+}
+
+#[test]
+fn website_icons_follow_only_a_choice_that_was_saved() {
+    #[cfg(target_os = "linux")]
+    if run_in_test_wallet() {
+        return;
+    }
+    use sesame_native_ui::backend::Change;
+    let dir = TempDataDir::new("website-icons-choice");
+    let core = HostCore::new(AppPaths::from_data_dir(dir.0.clone()));
+    let password = Zeroizing::new(fictional_password());
+    let mut host = LatticeVaultHost::new(core.clone());
+    let kit =
+        application::unlock::create_vault_in_state(&core.state, core.as_ref(), password.clone())
+            .unwrap();
+    application::unlock::complete_recovery_setup_in_state(
+        &core.state,
+        Zeroizing::new(kit.recovery_kit),
+    )
+    .unwrap();
+    let stamp = host.services().unwrap().unwrap().stamp;
+    let enable = || Change::EnableWebsiteIcons(password.as_str().into());
+    let preferences = dir
+        .0
+        .join(sesame_app::carried_preferences::CARRIED_PREFERENCES_FILE);
+    std::fs::create_dir(&preferences).unwrap();
+    assert!(matches!(
+        host.change(stamp, enable(), &|| true),
+        Err(Failure::Storage)
+    ));
     assert!(!core.icon_snapshot(stamp.epoch).enabled);
+    assert!(!host.services().unwrap().unwrap().desktop.icons.enabled);
+
+    std::fs::remove_dir(&preferences).unwrap();
+    host.change(stamp, enable(), &|| true).unwrap();
+    std::fs::write(dir.0.join("website-icons-v1"), b"not a folder").unwrap();
+    host.change(stamp, Change::StopWebsiteIcons { clear: false }, &|| true)
+        .unwrap();
+    assert!(!crate::preferences::load(&dir.0).site_icons);
+    assert!(!host.services().unwrap().unwrap().desktop.icons.enabled);
+}
+
+#[test]
+fn a_profile_moves_to_the_native_app_and_back() {
+    #[cfg(target_os = "linux")]
+    if run_in_test_wallet() {
+        return;
+    }
+    use crate::profile::OpenProfile;
+    use sesame_app::carried_preferences::{CARRIED_PREFERENCES_FILE, CarriedPreferences};
+    use sesame_core::profile_lock::{PROFILE_IN_USE, ProfileLock};
+
+    let dir = TempDataDir::new("switch-rehearsal");
+    let paths = AppPaths::from_data_dir(dir.0.clone());
+    let password = Zeroizing::new(fictional_password());
+    let folder_names = |core: &std::sync::Arc<HostCore>| {
+        let mut host = LatticeVaultHost::new(core.clone());
+        let snapshot = host.unlock(password.as_str().into(), &|| true).unwrap();
+        host.lock();
+        let mut names: Vec<_> = snapshot.folders.into_iter().map(|f| f.name).collect();
+        names.sort();
+        names
+    };
+    let add_folder = |core: &std::sync::Arc<HostCore>, name: &str| {
+        let mut host = LatticeVaultHost::new(core.clone());
+        host.unlock(password.as_str().into(), &|| true).unwrap();
+        host.manage_folder(FolderOp::Create(name.into()), &|| true)
+            .unwrap();
+        host.lock();
+    };
+
+    let current_app = ProfileLock::acquire(&dir.0).unwrap();
+    let core = HostCore::new(paths.clone());
+    let kit =
+        application::unlock::create_vault_in_state(&core.state, core.as_ref(), password.clone())
+            .unwrap();
+    application::unlock::complete_recovery_setup_in_state(
+        &core.state,
+        Zeroizing::new(kit.recovery_kit),
+    )
+    .unwrap();
+    core.state.lock_for_lifecycle().unwrap();
+    add_folder(&core, "Before");
+    CarriedPreferences {
+        auto_lock_minutes: 1,
+        ..Default::default()
+    }
+    .write_at(&dir.0.join(CARRIED_PREFERENCES_FILE))
+    .unwrap();
+    let before = std::fs::read(paths.vault_path()).unwrap();
+    assert_eq!(OpenProfile::open(&paths).unwrap_err(), PROFILE_IN_USE);
+    drop((current_app, core));
+
+    let native = OpenProfile::open(&paths).unwrap();
+    assert!(ProfileLock::acquire(&dir.0).is_err());
+    let core = HostCore::new(paths.clone());
+    assert_eq!(core.timeouts().0, 1);
+    add_folder(&core, "Native");
+    drop((native, core));
+
+    let current_app = ProfileLock::acquire(&dir.0).unwrap();
+    let core = HostCore::new(paths.clone());
+    assert_eq!(folder_names(&core), ["Before", "Native"]);
+    add_folder(&core, "Back");
+    drop((current_app, core));
+
+    let native = OpenProfile::open(&paths).unwrap();
+    let core = HostCore::new(paths.clone());
+    assert_eq!(folder_names(&core), ["Back", "Before", "Native"]);
+    drop((native, core));
+
+    let copies: Vec<_> = std::fs::read_dir(dir.0.join("backups"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_string_lossy().contains("before-switch"))
+        .collect();
+    assert_eq!(copies.len(), 2);
+    let oldest = copies
+        .iter()
+        .find(|path| std::fs::read(path).unwrap() == before)
+        .unwrap();
+    std::fs::copy(oldest, paths.vault_path()).unwrap();
+    assert_eq!(folder_names(&HostCore::new(paths)), ["Before"]);
 }

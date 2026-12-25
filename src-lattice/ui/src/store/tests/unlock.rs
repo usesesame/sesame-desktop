@@ -170,7 +170,10 @@ fn only_live_input_can_unlock_and_lock_requires_a_fresh_password() {
     settle(&mut rt);
     assert_closed(&rt);
     enter(&mut rt);
-    assert_eq!(rt.program.unlock.error, Some("Enter your master password."));
+    assert_eq!(
+        rt.program.unlock.error.as_deref(),
+        Some("Enter your master password.")
+    );
     type_password(&mut rt, "incorrect");
     click(&mut rt, "unlock-vault");
     host.expect("denied");
@@ -178,7 +181,7 @@ fn only_live_input_can_unlock_and_lock_requires_a_fresh_password() {
     settle(&mut rt);
     assert_closed(&rt);
     assert_eq!(
-        rt.program.unlock.error,
+        rt.program.unlock.error.as_deref(),
         Some("Check your master password and try again.")
     );
     submit(&mut rt, &host);
@@ -361,7 +364,7 @@ fn an_adapter_without_authentication_cannot_use_its_fixture_reopen() {
     settle(&mut rt);
     assert_closed(&rt);
     assert_eq!(
-        rt.program.unlock.error,
+        rt.program.unlock.error.as_deref(),
         Some("Sesame couldn't open the vault. Try again.")
     );
 }

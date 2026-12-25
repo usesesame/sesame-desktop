@@ -33,8 +33,32 @@ impl HostCore {
             .map_err(|_| Failure::Storage)
     }
 
+    pub(crate) fn clear_icon_cache(&self, epoch: u64) -> Result<(), Failure> {
+        let kept = self
+            .icons
+            .current
+            .lock()
+            .ok()
+            .filter(|state| state.0 == epoch && state.1.enabled)
+            .map(|state| state.1.generation);
+        self.remove_icon_cache()?;
+        if let Some(generation) = kept
+            && let Ok(mut state) = self.icons.current.lock()
+        {
+            *state = (
+                epoch,
+                SiteIcons {
+                    enabled: true,
+                    generation: generation.wrapping_add(1),
+                    ..Default::default()
+                },
+            );
+        }
+        Ok(())
+    }
+
     fn icon_path(&self) -> PathBuf {
-        self.paths().data_dir().join("website-icons-v1")
+        self.paths().website_icons_dir()
     }
 
     pub(crate) fn icon_snapshot(&self, epoch: u64) -> SiteIcons {
@@ -60,6 +84,23 @@ impl HostCore {
         live: &dyn Fn() -> bool,
     ) -> Result<(), Failure> {
         self.confirm_change(stamp, proof, live, || self.start_icon_worker(stamp, live))
+    }
+
+    pub(crate) fn resume_icons(self: &Arc<Self>) {
+        if !self.preferences().site_icons {
+            return;
+        }
+        let Ok((stamp, _)) = self.current() else {
+            return;
+        };
+        let started = self
+            .icons
+            .current
+            .lock()
+            .is_ok_and(|state| state.0 == stamp.epoch && state.1.enabled);
+        if !started {
+            let _ = self.start_icon_worker(stamp, &|| true);
+        }
     }
 
     fn start_icon_worker(

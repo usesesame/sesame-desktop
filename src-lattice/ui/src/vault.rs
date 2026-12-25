@@ -267,6 +267,38 @@ impl Desktop {
         }
     }
 
+    fn list_resizer(&self) -> El<Msg> {
+        use crate::remembered::{LIST_WIDTH, LIST_WIDTHS};
+        let width = self.list_width;
+        el("div")
+            .id("list-resizer")
+            .class("panel-resizer")
+            .class_if("dragging", self.list_drag.active())
+            .attr("role", "separator")
+            .attr("tabindex", "0")
+            .attr("aria-orientation", "vertical")
+            .attr("aria-label", "Resize the item list")
+            .attr("title", "Drag or use the arrow keys to resize the list")
+            .attr("aria-valuemin", &LIST_WIDTHS.start().to_string())
+            .attr("aria-valuemax", &LIST_WIDTHS.end().to_string())
+            .attr("aria-valuenow", &width.to_string())
+            .on_input(move |value| Msg::ListWidth(value.parse().unwrap_or(width)))
+            .on_key(move |key| {
+                if !key.pressed {
+                    return None;
+                }
+                let step = if key.modifiers.shift { 64 } else { 16 };
+                Some(Msg::ListWidth(match key.key {
+                    Key::Left => width.saturating_sub(step),
+                    Key::Right => width + step,
+                    Key::Home => *LIST_WIDTHS.start(),
+                    Key::End => *LIST_WIDTHS.end(),
+                    Key::Enter => LIST_WIDTH,
+                    _ => return None,
+                }))
+            })
+    }
+
     fn results(&self) -> El<Msg> {
         if self.list.order.keys().is_empty() {
             if self.store.searching() {
@@ -403,13 +435,24 @@ impl Desktop {
             } else {
                 ("Add your first item", self.choices(VaultMenu::Add))
             };
-            return workspace.children(notice).child(
-                el("section")
-                    .class("empty-workspace state-panel")
-                    .child(brand_mark("empty-brand size-md"))
-                    .child(el("h2").text(heading))
-                    .child(action),
-            );
+            return workspace
+                .children(notice)
+                .children(self.first_steps())
+                .child(
+                    el("section")
+                        .class("empty-workspace state-panel")
+                        .child(brand_mark("empty-brand size-md"))
+                        .child(el("h2").text(heading))
+                        .child(action)
+                        .children(self.store.connected.data.as_ref().map(|_| {
+                            el("button")
+                                .id("empty-import")
+                                .attr("type", "button")
+                                .class("text-button")
+                                .on_click(Msg::OpenImport)
+                                .text("Import from another app")
+                        })),
+                );
         }
         let first = self.list.order.keys().first().copied();
         let editing_bulk = self
@@ -486,6 +529,45 @@ impl Desktop {
             && self.store.allows_folders()
             && self.workflows.folder_panel_open)
             .then(|| {
+                if let Collection::Stored(folder) = &self.list.collection
+                    && self.workflows.folder_removing.as_ref() == Some(&folder.id)
+                {
+                    let count = self
+                        .logins
+                        .iter()
+                        .filter(|row| {
+                            !row.deleted
+                                && matches!(&row.folder, Some(Destination::Stored(saved)) if saved.id == folder.id)
+                        })
+                        .count();
+                    return el("div")
+                        .class("vault-folder-bar")
+                        .attr("role", "group")
+                        .attr("aria-label", "Delete folder")
+                        .child(el("p").text(match count {
+                            0 => "Delete this empty folder?".to_owned(),
+                            1 => "Delete this folder? Its item moves to Unfiled.".to_owned(),
+                            count => format!("Delete this folder? Its {count} items move to Unfiled."),
+                        }))
+                        .child(
+                            el("button")
+                                .id("keep-folder")
+                                .attr("type", "button")
+                                .class("secondary-button")
+                                .on_click(Msg::Workflow(WorkflowMsg::KeepFolder))
+                                .text("Cancel"),
+                        )
+                        .child(
+                            el("button")
+                                .id("confirm-delete-folder")
+                                .attr("type", "button")
+                                .class("danger-button")
+                                .on_click(Msg::Workflow(WorkflowMsg::DeleteFolder(
+                                    folder.id.clone(),
+                                )))
+                                .text("Delete folder"),
+                        );
+                }
                 let mut bar = el("div")
                     .class("vault-folder-bar")
                     .child(
@@ -619,36 +701,49 @@ impl Desktop {
             }));
         if self.list.detail {
             if self.wide {
-                layout = layout.style("grid-template-columns:340px auto minmax(0,1fr)");
+                layout = layout.style(&format!(
+                    "grid-template-columns:{}px auto minmax(0,1fr)",
+                    self.list_width
+                ));
             }
-            layout = layout
-                .child(
-                    el("div")
-                        .class("panel-resizer")
-                        .attr("role", "separator")
-                        .attr("aria-orientation", "vertical")
-                        .attr("aria-label", "Resize the item list"),
-                )
-                .child(
-                    el("section")
-                        .class("login-card-area")
-                        .child(
-                            el("button")
-                                .id("back")
-                                .class("vault-back-button")
-                                .on_click(Msg::Back)
-                                .child(icon("chevron-left", 15, 1.8))
-                                .text(" Back to items"),
-                        )
-                        .children(self.recent_strip())
-                        .children(self.login_card()),
-                );
+            layout = layout.child(self.list_resizer()).child(
+                el("section")
+                    .class("login-card-area")
+                    .child(
+                        el("button")
+                            .id("back")
+                            .class("vault-back-button")
+                            .on_click(Msg::Back)
+                            .child(icon("chevron-left", 15, 1.8))
+                            .text(" Back to items"),
+                    )
+                    .children(self.recent_strip())
+                    .children(self.login_card()),
+            );
         }
-        workspace.child(header).children(notice).child(layout)
+        let copied = self.copy.status().filter(|_| !self.list.detail);
+        workspace
+            .child(header)
+            .children(notice)
+            .children(copied)
+            .children(self.first_steps())
+            .children(self.pending_changes(pending_changes::Place::List))
+            .child(layout.key("layout"))
     }
 
     pub(super) fn collections(&self) -> Vec<Collection> {
         let mut options = vec![Collection::All, Collection::Favourites];
+        if self.list.collection == Collection::Recent
+            || self
+                .logins
+                .iter()
+                .any(|login| !login.deleted && login.used > 0)
+        {
+            options.push(Collection::Recent);
+        }
+        if matches!(self.list.collection, Collection::Tag(_)) {
+            options.push(self.list.collection.clone());
+        }
         if let Some(folders) = &self.store.folders {
             options.extend(folders.iter().cloned().map(Collection::Stored));
         } else {

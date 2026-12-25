@@ -15,6 +15,9 @@ const files = {
   lock: path.join(workspace, 'package-lock.json'),
   cargo: path.join(workspace, 'src-tauri', 'Cargo.toml'),
   tauri: path.join(workspace, 'src-tauri', 'tauri.conf.json'),
+  native: path.join(workspace, 'src-lattice', 'Cargo.toml'),
+  nativeUi: path.join(workspace, 'src-lattice', 'ui', 'Cargo.toml'),
+  nativeLock: path.join(workspace, 'src-lattice', 'Cargo.lock'),
 }
 
 const semverPattern = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
@@ -42,36 +45,49 @@ function replaceExactlyOnce(source, pattern, replacement, label) {
   return source.replace(pattern, replacement)
 }
 
-async function desktopTargets(version) {
-  const [cargo, tauri] = await Promise.all([
-    readFile(files.cargo, 'utf8'),
-    readFile(files.tauri, 'utf8'),
-  ])
-
+function cargoTarget(label, file, cargo, version) {
   const packageHeader = /^\[package\]\s*$/m.exec(cargo)
   if (!packageHeader) {
-    throw new Error('src-tauri/Cargo.toml must contain a [package] section.')
+    throw new Error(`${label} must contain a [package] section.`)
   }
-  const packageSectionStart = packageHeader.index
-  const afterPackageHeader = packageSectionStart + packageHeader[0].length
-  const nextSection = /^\[/m.exec(cargo.slice(afterPackageHeader))
-  const packageSectionEnd = nextSection
-    ? afterPackageHeader + nextSection.index
-    : cargo.length
-  const cargoPackage = cargo.slice(packageSectionStart, packageSectionEnd)
-  const updatedCargoPackage = replaceExactlyOnce(
-    cargoPackage,
+  const start = packageHeader.index
+  const afterHeader = start + packageHeader[0].length
+  const nextSection = /^\[/m.exec(cargo.slice(afterHeader))
+  const end = nextSection ? afterHeader + nextSection.index : cargo.length
+  const section = replaceExactlyOnce(
+    cargo.slice(start, end),
     /^version\s*=\s*"[^"]+"$/gm,
     `version = "${version}"`,
-    'Cargo package',
+    `${label} package`,
+  )
+  return { label, file, current: cargo, expected: cargo.slice(0, start) + section + cargo.slice(end) }
+}
+
+async function desktopTargets(version) {
+  const [cargo, tauri, native, nativeUi, nativeLock] = await Promise.all(
+    [files.cargo, files.tauri, files.native, files.nativeUi, files.nativeLock].map((file) =>
+      readFile(file, 'utf8'),
+    ),
   )
 
   return [
+    cargoTarget('src-tauri/Cargo.toml', files.cargo, cargo, version),
+    cargoTarget('src-lattice/Cargo.toml', files.native, native, version),
+    cargoTarget('src-lattice/ui/Cargo.toml', files.nativeUi, nativeUi, version),
     {
-      label: 'src-tauri/Cargo.toml',
-      file: files.cargo,
-      current: cargo,
-      expected: cargo.slice(0, packageSectionStart) + updatedCargoPackage + cargo.slice(packageSectionEnd),
+      label: 'src-lattice/Cargo.lock',
+      file: files.nativeLock,
+      current: nativeLock,
+      expected: ['sesame-lattice', 'sesame-native-ui'].reduce(
+        (lock, name) =>
+          replaceExactlyOnce(
+            lock,
+            new RegExp(`(?<=^name = "${name}"\\r?\\nversion = ")[^"]+(?=")`, 'gm'),
+            version,
+            `native lockfile ${name}`,
+          ),
+        nativeLock,
+      ),
     },
     {
       label: 'src-tauri/tauri.conf.json',

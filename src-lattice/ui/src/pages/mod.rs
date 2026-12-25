@@ -68,6 +68,13 @@ fn quantity(n: usize, noun: &str) -> String {
     format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
 }
 
+pub(super) fn form_card(form: El<Msg>) -> El<Msg> {
+    el("div")
+        .class("settings-list")
+        .key("form")
+        .child(form.class("workflow-form settings-form"))
+}
+
 pub(super) fn setting(title: &str, detail: &str) -> El<Msg> {
     el("div")
         .class("setting-copy")

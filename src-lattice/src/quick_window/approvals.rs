@@ -26,13 +26,13 @@ use sesame_native_ui::{
 };
 use std::sync::{Mutex, atomic::AtomicBool};
 
-fn focused(window: &mut NativeWindow, active: bool) {
+pub(super) fn focused(window: &mut NativeWindow, active: bool) {
     window.event(&PlatformEvent::Focus(active));
     window.runtime.advance(Duration::ZERO);
     window.runtime.view_mut().update().unwrap();
 }
 
-fn allow(window: &mut NativeWindow) {
+pub(super) fn allow(window: &mut NativeWindow) {
     std::thread::sleep(Duration::from_millis(780));
     window.runtime.advance(Duration::from_millis(780));
     click(window, "live-choice-0");
@@ -45,15 +45,15 @@ fn sign_in(window: &mut NativeWindow, password: &str) {
     wait_for(window, |w| w.runtime.program.page().is_some());
 }
 
-struct Opened {
-    core: Arc<HostCore>,
-    row: String,
-    window: NativeWindow,
-    session: HostSession,
-    password: zeroize::Zeroizing<String>,
+pub(crate) struct Opened {
+    pub core: Arc<HostCore>,
+    pub row: String,
+    pub window: NativeWindow,
+    pub session: HostSession,
+    pub password: zeroize::Zeroizing<String>,
 }
 
-fn unlocked_window(dir: &TempDataDir) -> Opened {
+pub(crate) fn unlocked_window(dir: &TempDataDir) -> Opened {
     let core = HostCore::new(AppPaths::from_data_dir(dir.0.clone()));
     let password = zeroize::Zeroizing::new(fictional_password());
     let setup =
@@ -72,21 +72,17 @@ fn unlocked_window(dir: &TempDataDir) -> Opened {
                 fields: Fields {
                     name: "Orchard".into(),
                     username: "reader@example.invalid".into(),
+                    website: "https://orchard.example.com".into(),
                     ..Default::default()
                 },
-                password: Password::Create(latticeui::secret::Secret::new()),
+                password: Password::Create("fictional-orchard-password".into()),
             },
             None,
             &|| true,
         )
         .unwrap();
     host.lock();
-    let assets = load(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap(),
-    )
-    .unwrap();
+    let assets = load();
     let (monitor, session) = Monitor::from_host(HostState::Active);
     let mut window = Application::locked_records(false, host, monitor)
         .window(stylist(assets.sheet, 1100., 820., false), assets.text);
@@ -103,6 +99,14 @@ fn unlocked_window(dir: &TempDataDir) -> Opened {
     }
 }
 
+fn newest(item: Option<String>) -> sesame_native_ui::backend::ActivityQuery {
+    sesame_native_ui::backend::ActivityQuery {
+        limit: 50,
+        item,
+        ..Default::default()
+    }
+}
+
 #[test]
 fn native_approvals_need_focus_and_quick_access_records_only_a_delivered_copy() {
     #[cfg(target_os = "linux")]
@@ -115,7 +119,7 @@ fn native_approvals_need_focus_and_quick_access_records_only_a_delivered_copy() 
         row,
         mut window,
         session: _session,
-        ..
+        password,
     } = unlocked_window(&dir);
     let stamp = core.current().unwrap().0;
     let keys = Keys::from([(Arc::from(row.as_str()), 0)]);
@@ -128,22 +132,38 @@ fn native_approvals_need_focus_and_quick_access_records_only_a_delivered_copy() 
     ] {
         assert!(selected_row(search(), serial, id, index, choice).is_err());
     }
-    let (item, choice) = selected_row(search(), 7, 7, 0, Some(0)).unwrap();
-    assert_eq!(item.actions[0].field, "username");
-    assert!(finish_selection(&core, stamp, &Keys::new(), &item, choice, &|| true).is_err());
+    let plain = search()[0]
+        .actions
+        .iter()
+        .position(|action| action.field == "username")
+        .unwrap();
+    let (item, choice) = selected_row(search(), 7, 7, 0, Some(plain)).unwrap();
+    assert!(
+        finish_selection(&core, stamp, &Keys::new(), &item, choice, &|| true, &|| {
+            true
+        })
+        .is_err()
+    );
     let mut stale = stamp;
     stale.revision += 1;
-    assert!(finish_selection(&core, stale, &keys, &item, choice, &|| true).is_err());
+    assert!(finish_selection(&core, stale, &keys, &item, choice, &|| true, &|| true).is_err());
+    let secret = item
+        .actions
+        .iter()
+        .position(|action| action.guarded)
+        .unwrap();
     let releases = || {
-        core.activity_page(stamp, 0, false)
+        core.activity_page(stamp, newest(None))
             .unwrap()
             .rows
             .iter()
-            .filter(|r| r.action == "Quick access" && r.outcome == "Released")
+            .filter(|r| !r.refused && r.after.as_deref() == Some(" from quick access"))
             .count()
     };
     let before = releases();
     let pending = std::sync::atomic::AtomicBool::new(true);
+    let generation = core.bridge.generation.load(Ordering::Acquire);
+    let (core, keys, item) = (&core, &keys, &item);
     std::thread::scope(|scope| {
         let prompt = scope.spawn(|| {
             core.bridge.ask(
@@ -183,34 +203,114 @@ fn native_approvals_need_focus_and_quick_access_records_only_a_delivered_copy() 
         wait_for(&mut window, |w| node(w, "live-decline").is_none());
         assert!(terminal.join().unwrap().is_none());
 
-        for result in [None, Some(false), Some(true)] {
-            let copy =
-                scope.spawn(|| finish_selection(&core, stamp, &keys, &item, choice, &|| true));
-            wait_for(&mut window, |w| node(w, "live-choice-0").is_some());
-            if let Some(ok) = result {
+        let deliver = |window: &mut NativeWindow, copied: bool| {
+            let until = Instant::now() + Duration::from_secs(3);
+            loop {
+                window.runtime.advance(Duration::from_millis(5));
+                let jobs = window.clipboard();
+                if !jobs.is_empty() {
+                    assert_eq!(jobs.len(), 1);
+                    window.clipboard_written(copied);
+                    return;
+                }
+                assert!(Instant::now() < until, "missing clipboard job");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        for copied in [false, true] {
+            focused(&mut window, false);
+            let copy = scope
+                .spawn(|| finish_selection(core, stamp, keys, item, choice, &|| true, &|| true));
+            for _ in 0..20 {
+                window.runtime.advance(Duration::from_millis(5));
+                assert!(window.clipboard().is_empty());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(node(&window, "live-choice-0").is_none());
+            focused(&mut window, true);
+            deliver(&mut window, copied);
+            assert_eq!(
+                copy.join().unwrap(),
+                if copied { Ok(true) } else { Err(()) }
+            );
+            assert_eq!(releases(), before + usize::from(copied));
+        }
+
+        focused(&mut window, false);
+        core.bridge.quick_closed.store(false, Ordering::Release);
+        assert!(picker_open(core, stamp.epoch, generation));
+        let copy = scope.spawn(|| {
+            let open = || picker_open(core, stamp.epoch, generation);
+            let session = || same_session(core, stamp.epoch, generation);
+            finish_selection(core, stamp, keys, item, choice, &open, &session)
+        });
+        focused(&mut window, true);
+        let until = Instant::now() + Duration::from_secs(3);
+        while window.clipboard().is_empty() {
+            assert!(Instant::now() < until, "missing clipboard job");
+            window.runtime.advance(Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        core.bridge.quick_active.store(true, Ordering::Release);
+        assert!(super::launch(core.clone(), stamp, false, Keys::new()));
+        core.bridge.quick_active.store(false, Ordering::Release);
+        window.clipboard_written(true);
+        assert_eq!(copy.join().unwrap(), Ok(true));
+        assert!(core.current().is_ok());
+        assert_eq!(releases(), before + 1);
+
+        core.presence.set_strict_secret_presence(true);
+        for proof in [
+            None,
+            Some("fictional wrong password"),
+            Some(password.as_str()),
+        ] {
+            core.presence.revoke();
+            let copy = scope.spawn(|| {
+                finish_selection(core, stamp, keys, item, Some(secret), &|| true, &|| true)
+            });
+            wait_for(&mut window, |w| node(w, "live-proof").is_some());
+            assert!(window.clipboard().is_empty());
+            let right = proof == Some(password.as_str());
+            if let Some(proof) = proof {
+                enter(&mut window, "live-proof", proof);
                 allow(&mut window);
-                let until = Instant::now() + Duration::from_secs(3);
-                loop {
-                    window.runtime.advance(Duration::from_millis(5));
-                    let jobs = window.clipboard();
-                    if !jobs.is_empty() {
-                        assert_eq!(jobs.len(), 1);
-                        window.clipboard_written(ok);
-                        break;
-                    }
-                    assert!(
-                        !copy.is_finished() && Instant::now() < until,
-                        "missing clipboard job"
-                    );
-                    std::thread::sleep(Duration::from_millis(5));
+                if right {
+                    deliver(&mut window, true);
                 }
             } else {
                 click(&mut window, "live-decline");
-                assert!(window.clipboard().is_empty());
             }
-            assert_eq!(copy.join().unwrap().is_ok(), result != Some(false));
-            assert_eq!(releases(), before + usize::from(result == Some(true)));
+            assert_eq!(
+                copy.join().unwrap(),
+                match proof {
+                    None => Ok(false),
+                    Some(_) if right => Ok(true),
+                    Some(_) => Err(()),
+                }
+            );
+            assert_eq!(releases(), before + 1 + usize::from(right));
         }
+
+        core.presence.set_strict_secret_presence(false);
+        core.bridge.quick_closed.store(false, Ordering::Release);
+        let generation = core.bridge.generation.load(Ordering::Acquire);
+        let copy = scope.spawn(move || {
+            let open = || picker_open(core, stamp.epoch, generation);
+            let session = || same_session(core, stamp.epoch, generation);
+            finish_selection(core, stamp, keys, item, choice, &open, &session)
+        });
+        focused(&mut window, true);
+        let until = Instant::now() + Duration::from_secs(3);
+        while window.clipboard().is_empty() {
+            assert!(Instant::now() < until, "missing clipboard job");
+            window.runtime.advance(Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        core.bridge.revoke();
+        window.clipboard_written(true);
+        assert_eq!(copy.join().unwrap(), Err(()));
+        assert!(core.current().is_err());
     });
 }
 
@@ -232,12 +332,7 @@ impl CliHost for Caller<'_> {
     fn unlock_requested(&self, _: &CliUnlockRequestEvent) {}
     fn unlock_ended(&self, _: &'static str) {}
     fn approval_requested(&self, event: &CliApprovalRequestEvent) {
-        crate::live::answer_terminal_request(
-            self.core,
-            self.presence,
-            &|| self.peer_connected(),
-            event,
-        );
+        crate::terminal::answer(self.core, self.presence, &|| self.peer_connected(), event);
     }
     fn approval_cancelled(&self, _: &str, _: &'static str) {}
     fn allowances_changed(&self) {}
@@ -342,7 +437,9 @@ fn terminal_requests_report_how_they_ended_and_back_off_unless_allowed() {
         let connected = AtomicBool::new(true);
         let ending = std::thread::scope(|scope| {
             let request = scope.spawn(|| request_list(&core, serial, &connected));
-            wait_for(&mut window, |w| shows(w, "List vault items"));
+            wait_for(&mut window, |w| {
+                shows(w, "A terminal wants the names of all your items")
+            });
             if second {
                 allow(&mut window);
                 wait_for(&mut window, |w| shows(w, "Answer a terminal request"));
@@ -371,6 +468,18 @@ fn terminal_requests_report_how_they_ended_and_back_off_unless_allowed() {
         let blocked = core.cli.start(&format!("{:032x}", serial + 1)).is_err();
         if window.runtime.program.page().is_none() {
             sign_in(&mut window, &password);
+        }
+        if matches!(step, Step::TrayLock | Step::SessionLock) {
+            let last = sesame_app::application::release_record::release_record_page_in_state(
+                &core.state,
+                Default::default(),
+            )
+            .unwrap()
+            .entries
+            .remove(0);
+            if last.outcome != sesame_core::release_record::Outcome::Locked {
+                wrong.push(format!("{step:?} was recorded as {:?}", last.outcome));
+            }
         }
         if ending != expected || blocked != backs_off {
             wrong.push(format!(

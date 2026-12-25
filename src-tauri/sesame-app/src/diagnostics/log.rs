@@ -1,7 +1,24 @@
-const DIAGNOSTIC_FILE: &str = "sesame-diagnostics.jsonl";
-const MAX_DIAGNOSTIC_BYTES: u64 = 1024 * 1024;
+use std::{
+    collections::hash_map::DefaultHasher,
+    fs,
+    hash::{Hash, Hasher},
+    io::Write,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use serde::{Deserialize, Serialize};
+use sesame_core::{
+    create_private_dir, open_private_append, open_private_file, random_id, replace_file,
+};
+
+use super::{ensure_not_link, server_accepts_session, severity, DiagnosticResult};
+
+pub const DIAGNOSTIC_FILE: &str = "sesame-diagnostics.jsonl";
+pub const MAX_DIAGNOSTIC_BYTES: u64 = 1024 * 1024;
 // Routine events expire; error events stay until exported or cleared.
-const DIAGNOSTIC_RETENTION_SECS: u64 = 24 * 60 * 60;
+pub const DIAGNOSTIC_RETENTION_SECS: u64 = 24 * 60 * 60;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,17 +36,17 @@ struct DiagnosticEvent<'a> {
 
 /// Parsed loosely so current and older log lines classify the same way.
 #[derive(Deserialize)]
-struct StoredEvent {
+pub struct StoredEvent {
     #[serde(default)]
-    timestamp: u64,
+    pub timestamp: u64,
     #[serde(default)]
-    code: String,
+    pub code: String,
     #[serde(default)]
-    level: Option<String>,
+    pub level: Option<String>,
 }
 
 impl StoredEvent {
-    fn is_error(&self) -> bool {
+    pub fn is_error(&self) -> bool {
         self.level
             .as_deref()
             .map(|level| level == "error")
@@ -37,7 +54,7 @@ impl StoredEvent {
     }
 }
 
-fn unix_now() -> u64 {
+pub fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -45,21 +62,21 @@ fn unix_now() -> u64 {
 }
 
 /// Per-process correlation tag, never an identifier of machine, user, or vault.
-fn session_id() -> &'static str {
+pub fn session_id() -> &'static str {
     static SESSION_ID: OnceLock<String> = OnceLock::new();
     SESSION_ID.get_or_init(new_session_id)
 }
 
-fn new_session_id() -> String {
+pub fn new_session_id() -> String {
     loop {
         let candidate = random_id();
-        if report::server_accepts_session(&candidate) {
+        if server_accepts_session(&candidate) {
             return candidate;
         }
     }
 }
 
-fn install_panic_hook_at(panic_path: PathBuf) {
+pub fn install_panic_hook_at(panic_path: PathBuf, version: &'static str) {
     std::panic::set_hook(Box::new(move |info| {
         let crash_site = info.location().map(|location| {
             let mut hasher = DefaultHasher::new();
@@ -68,11 +85,11 @@ fn install_panic_hook_at(panic_path: PathBuf) {
             location.column().hash(&mut hasher);
             hasher.finish()
         });
-        let _ = append_event_with_site(&panic_path, "runtime", "panic", crash_site);
+        let _ = append_event_with_site(&panic_path, version, "runtime", "panic", crash_site);
     }));
 }
 
-fn prune_stale_at(path: &Path, now: u64) -> DiagnosticResult<()> {
+pub fn prune_stale_at(path: &Path, now: u64) -> DiagnosticResult<()> {
     ensure_not_link(path)?;
     let content = match bounded_log(path) {
         Ok(content) => content,
@@ -107,12 +124,12 @@ fn prune_stale_at(path: &Path, now: u64) -> DiagnosticResult<()> {
         .map_err(|_| "Sesame could not tidy its local diagnostic log.".to_string())
 }
 
-fn prepare_directory(directory: &Path) -> DiagnosticResult<()> {
+pub fn prepare_directory(directory: &Path) -> DiagnosticResult<()> {
     create_private_dir(directory)
         .map_err(|_| "Sesame could not create its local diagnostic folder.".to_string())
 }
 
-fn rewrite_log(path: &Path, content: &str) -> DiagnosticResult<()> {
+pub fn rewrite_log(path: &Path, content: &str) -> DiagnosticResult<()> {
     let directory = path
         .parent()
         .ok_or_else(|| "Sesame could not find its local diagnostic folder.".to_string())?;
@@ -129,12 +146,18 @@ fn rewrite_log(path: &Path, content: &str) -> DiagnosticResult<()> {
     replaced
 }
 
-fn append_event(path: &Path, operation: &str, code: &str) -> DiagnosticResult<()> {
-    append_event_with_site(path, operation, code, None)
+pub fn append_event(
+    path: &Path,
+    version: &str,
+    operation: &str,
+    code: &str,
+) -> DiagnosticResult<()> {
+    append_event_with_site(path, version, operation, code, None)
 }
 
 fn append_event_with_site(
     path: &Path,
+    version: &str,
     operation: &str,
     code: &str,
     crash_site: Option<u64>,
@@ -161,7 +184,7 @@ fn append_event_with_site(
     }
     let event = DiagnosticEvent {
         timestamp: unix_now(),
-        version: env!("CARGO_PKG_VERSION"),
+        version,
         platform: std::env::consts::OS,
         session: session_id(),
         operation,
@@ -177,7 +200,7 @@ fn append_event_with_site(
         .map_err(|_| "Sesame could not write its local diagnostic log.".to_string())
 }
 
-fn bounded_log(path: &Path) -> std::io::Result<String> {
+pub fn bounded_log(path: &Path) -> std::io::Result<String> {
     let bytes = sesame_core::read_file_with_limit(path, MAX_DIAGNOSTIC_BYTES * 2)?;
     String::from_utf8(bytes).map_err(std::io::Error::other)
 }

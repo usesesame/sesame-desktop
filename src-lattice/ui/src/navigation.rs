@@ -53,6 +53,9 @@ impl Desktop {
     }
 
     pub(super) fn screen(&self) -> El<Msg> {
+        if let Some(reason) = &self.blocked {
+            return self.blocked_screen(reason);
+        }
         if self.is_setup_active() && !self.store.unlocking() {
             return self.setup_screen();
         }
@@ -79,6 +82,7 @@ impl Desktop {
     pub(super) fn enter_vault(&mut self, cx: &mut Context<Msg>) {
         self.unlock.password.wipe();
         self.unlock.error = None;
+        self.unlock.restored = None;
         self.workflows.unlock_pin.wipe();
         self.workflows.unlock_recovery.wipe();
         self.workflows.security_prefs.pin_attempts = 0;
@@ -113,6 +117,11 @@ impl Desktop {
         self.workflows.wipe_secrets(Some(cx));
         self.integrations.wipe_transient();
         self.clear_open = false;
+        self.store.item_log = None;
+        self.store.activity_item = None;
+        self.store.login_check = None;
+        self.store.account = Default::default();
+        self.store.new_vault = false;
         self.preferences.diagnostics_open = false;
         self.preferences.data_tab = false;
         self.workflows.settings_tab = SettingsTab::General;

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 type TestRt = Runtime<Desktop, latticeui::layout::FixedAdvance>;
 
-fn make_runtime(model: Desktop) -> TestRt {
+pub(crate) fn make_runtime(model: Desktop) -> TestRt {
     let mut rt = Application::new(model).into_runtime(
         stylist(Stylesheet::parse(""), 1120., 760., false),
         latticeui::layout::FixedAdvance,
@@ -31,7 +31,7 @@ fn make_monitored_runtime(model: Desktop) -> (TestRt, HostSession) {
     (rt, host)
 }
 
-fn click(rt: &mut TestRt, id: &str) {
+pub(crate) fn click(rt: &mut TestRt, id: &str) {
     rt.view_mut().update().unwrap();
     let node = input::node(rt, id).unwrap_or_else(|| panic!("missing node id `{id}`"));
     rt.apply(vec![Action::Click(node)]);
@@ -84,7 +84,6 @@ struct CapableVaultState {
     master_password: String,
     pin: String,
     recovery_kit: String,
-    password_changed: bool,
     deleted_vault: bool,
     pause_release: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
 }
@@ -164,7 +163,6 @@ impl CapableVault {
             master_password: "correct-horse-master-pass".into(),
             pin: "246810".into(),
             recovery_kit: "SESAME-RK-VALID-0001".into(),
-            password_changed: false,
             deleted_vault: false,
             pause_release: None,
         }));
@@ -451,24 +449,6 @@ impl RecordVault for CapableVault {
         let mut secret = Secret::with_capacity(raw.len());
         secret.push_str(&raw);
         Ok(secret)
-    }
-
-    fn change_master_password(
-        &mut self,
-        current: Secret,
-        next: Secret,
-        live: &dyn Fn() -> bool,
-    ) -> Result<Secret, Failure> {
-        if !live() {
-            return Err(Failure::Conflict);
-        }
-        let mut st = self.state.lock().unwrap();
-        if current.expose() != st.master_password {
-            return Err(Failure::Denied);
-        }
-        st.master_password = next.expose().to_owned();
-        st.password_changed = true;
-        Ok(Secret::new())
     }
 
     fn delete_local_vault(
@@ -1364,7 +1344,7 @@ fn attached_settings_cannot_change_a_demo_pin() {
     rt.sender().send(Msg::Navigate(Page::Settings)).unwrap();
     rt.advance(Duration::ZERO);
     click(&mut rt, "settings-tab-security");
-    assert!(input::node(&rt, "submit-change-password").is_some());
+    assert!(input::node(&rt, "submit-change-password").is_none());
     assert!(input::node(&rt, "settings-pin-input").is_none());
     assert!(input::node(&rt, "settings-enable-pin").is_none());
     assert!(input::node(&rt, "settings-remove-pin").is_none());
@@ -1539,6 +1519,7 @@ fn attached_lifecycle_unlock_methods_and_folder_rename_delete() {
         .unwrap();
     rt.advance(Duration::ZERO);
     click(&mut rt, "delete-folder");
+    click(&mut rt, "confirm-delete-folder");
     pump_worker(&mut rt);
     assert!(
         rt.program
@@ -1552,25 +1533,9 @@ fn attached_lifecycle_unlock_methods_and_folder_rename_delete() {
 
     rt.sender().send(Msg::Navigate(Page::Settings)).unwrap();
     rt.advance(Duration::ZERO);
-    click(&mut rt, "settings-tab-security");
-    type_secret(&mut rt, "change-pass-current", "correct-horse-master-pass");
-    type_secret(&mut rt, "change-pass-next", "rotated-master-password-2026");
-    type_secret(
-        &mut rt,
-        "change-pass-confirm",
-        "rotated-master-password-2026",
-    );
-    click(&mut rt, "submit-change-password");
-    pump_worker(&mut rt);
-    assert!(state.lock().unwrap().password_changed);
-
     click(&mut rt, "settings-tab-data");
     click(&mut rt, "delete-local-vault");
-    type_secret(
-        &mut rt,
-        "delete-vault-proof",
-        "rotated-master-password-2026",
-    );
+    type_secret(&mut rt, "delete-vault-proof", "correct-horse-master-pass");
     click(&mut rt, "confirm-delete-vault");
     pump_worker(&mut rt);
     assert!(state.lock().unwrap().deleted_vault);
@@ -1805,18 +1770,6 @@ fn round2_fixes_lifecycle_guards_typed_edit_preservation_and_totp_catchup() {
     let mut def_rt = make_runtime(Desktop::with_records(false, snap, DefaultCapsVault).unwrap());
     def_rt.sender().send(Msg::Navigate(Page::Settings)).unwrap();
     def_rt.advance(Duration::ZERO);
-    click(&mut def_rt, "settings-tab-security");
-    type_secret(&mut def_rt, "change-pass-current", "any-old-pass");
-    type_secret(&mut def_rt, "change-pass-next", "brand-new-passphrase-2026");
-    type_secret(
-        &mut def_rt,
-        "change-pass-confirm",
-        "brand-new-passphrase-2026",
-    );
-    click(&mut def_rt, "submit-change-password");
-    assert!(def_rt.program.workflows.security_prefs.error.is_some());
-    assert!(def_rt.program.workflows.security_prefs.notice.is_none());
-
     click(&mut def_rt, "settings-tab-data");
     click(&mut def_rt, "delete-local-vault");
     type_secret(&mut def_rt, "delete-vault-proof", "any-proof");
@@ -1909,6 +1862,22 @@ fn round2_fixes_lifecycle_guards_typed_edit_preservation_and_totp_catchup() {
 }
 
 #[test]
+fn a_blocked_start_explains_itself_and_only_offers_to_quit() {
+    let mut rt = make_runtime(Desktop::blocked(false, "The vault copy failed."));
+    let doc = &rt.view().doc;
+    let text: String = doc
+        .descendants(doc.root())
+        .into_iter()
+        .filter_map(|node| doc.text(node))
+        .collect();
+    assert!(text.contains("Sesame can't open your vault"));
+    assert!(text.contains("The vault copy failed."));
+    assert!(input::node(&rt, "unlock-password").is_none());
+    click(&mut rt, "blocked-quit");
+    assert_eq!(rt.program.window_command, Some(WindowCommand::Close));
+}
+
+#[test]
 fn all_workflow_views_render_at_desktop_and_phone_in_light_and_dark() {
     use latticeui::raster::Canvas;
     use latticeui::style::value::Rgba;
@@ -1928,13 +1897,13 @@ fn all_workflow_views_render_at_desktop_and_phone_in_light_and_dark() {
         "settings-data",
     ];
     let sizes = [(1120usize, 760usize), (390usize, 800usize)];
-    let ui_dir = std::env::var_os("SESAME_UI").map(std::path::PathBuf::from);
     let out_dir = std::env::var_os("SESAME_RENDER_OUT").map(std::path::PathBuf::from);
 
-    if let (Some(ui), Some(out)) = (ui_dir, out_dir) {
+    if let Some(out) = out_dir {
         std::fs::create_dir_all(&out).unwrap();
         let capture_scenes = [
             "icons",
+            "blocked",
             "setup",
             "locked",
             "detail",
@@ -1947,9 +1916,11 @@ fn all_workflow_views_render_at_desktop_and_phone_in_light_and_dark() {
         for scene in capture_scenes {
             for dark in [false, true] {
                 for (w, h) in sizes {
-                    let loaded = crate::load(&ui).unwrap();
+                    let loaded = crate::load();
                     let model = if scene == "icons" {
                         connected::icon_prompt(dark, w > 960)
+                    } else if scene == "blocked" {
+                        Desktop::blocked(dark, sesame_core::profile_lock::PROFILE_IN_USE)
                     } else {
                         Desktop::scene(dark, w > 960, scene)
                     };
@@ -1990,7 +1961,7 @@ fn all_workflow_views_render_at_desktop_and_phone_in_light_and_dark() {
         for dark in [false, true] {
             for (w, h) in sizes {
                 let model = Desktop::scene(dark, w > 960, scene);
-                let sheet = Stylesheet::parse(include_str!("../workflows.css"));
+                let sheet = Stylesheet::parse(include_str!("../../design/workflows.css"));
                 let stylist = crate::stylist(sheet, w as f32, h as f32, dark);
                 let mut rt =
                     Application::new(model).into_runtime(stylist, latticeui::layout::FixedAdvance);
@@ -2300,7 +2271,7 @@ fn vault_design_warning_replaces_only_the_narrow_flagged_subtitle() {
     ",
     );
     let mut style = stylist(sheet, 390., 800., false);
-    style.add_stylesheet(Stylesheet::parse(include_str!("../compact.css")));
+    style.add_stylesheet(Stylesheet::parse(include_str!("../../design/compact.css")));
     let mut rt = Application::new(model).into_runtime(style, latticeui::layout::FixedAdvance);
     rt.view_mut().update().unwrap();
     let opacity = |rt: &TestRt, index| {
@@ -2369,7 +2340,7 @@ fn vault_design_sidebar_hover_follows_motion_preference() {
         ",
         );
         let mut style = stylist(sheet, 1120., 760., false);
-        style.add_stylesheet(Stylesheet::parse(include_str!("../compact.css")));
+        style.add_stylesheet(Stylesheet::parse(include_str!("../../design/compact.css")));
         style.env.reduced_motion = reduced;
         let mut rt = Application::new(Desktop::scene(false, true, "list"))
             .into_runtime(style, latticeui::layout::FixedAdvance);
@@ -2417,7 +2388,7 @@ fn vault_design_long_title_wraps_before_the_detail_actions() {
         .login-title-actions{display:flex;flex:none}
         .login-title-actions button{width:32px;height:32px}
     "),320.,600.,false);
-    style.add_stylesheet(Stylesheet::parse(include_str!("../compact.css")));
+    style.add_stylesheet(Stylesheet::parse(include_str!("../../design/compact.css")));
     let mut rt = Application::new(model).into_runtime(style, latticeui::text::SystemText::new());
     rt.view_mut().update().unwrap();
     let view = rt.view();
@@ -2630,6 +2601,7 @@ fn paused_sign_in(create: bool) -> (TestRt, HostSession, mpsc::Receiver<()>, mps
 fn setup_lock_discards_a_late_kit_and_prevents_repeated_creation() {
     let (mut rt, mut host, started, release) = paused_sign_in(true);
     let stale = rt.sender();
+    click(&mut rt, "setup-start");
     for id in ["setup-password", "setup-confirm"] {
         type_secret(&mut rt, id, "fictional-orchard-valley-393");
     }
@@ -3256,10 +3228,10 @@ fn native_pages_slider_paints_and_handles_keys_in_both_modes() {
         let css = concat!(
             ".tools-view .length-range {appearance:none}",
             "@media (min-width:1040px) { .tools-view :is(.generator-view, .passphrase-view) .generator-panel {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr)} }",
-            include_str!("../pages.css")
+            include_str!("../../design/pages.css")
         );
-        let sheet = if let Some(ui) = std::env::var_os("SESAME_UI") {
-            crate::load(std::path::Path::new(&ui)).unwrap().sheet
+        let sheet = if std::env::var_os("SESAME_RENDER_OUT").is_some() {
+            crate::load().sheet
         } else {
             Stylesheet::parse(css)
         };
@@ -3324,7 +3296,6 @@ fn native_pages_attached_vault_does_not_inherit_samples() {
                 ("nav-trash", "trash-empty"),
                 ("nav-backups", "backup-create"),
                 ("nav-security", "breach-start"),
-                ("nav-tools", "tools-use"),
             ] {
                 click(&mut rt, nav);
                 assert!(input::node(&rt, hidden).is_none());
@@ -3610,7 +3581,7 @@ fn attached_note_proof_outlives_the_previous_reveal_request() {
     }
     pump_worker(&mut rt);
     assert!(input::node(&rt, "note-text").is_some());
-    rt.advance(Duration::from_secs(16));
+    rt.advance(Duration::from_secs(31));
     assert!(rt.program.workflows.revealed.value.is_empty());
     click(&mut rt, "show-note");
     pump_worker(&mut rt);
@@ -3638,6 +3609,7 @@ fn setup_copy_key(rt: &mut TestRt, shift: bool) {
 #[test]
 fn attached_kit_copy_requires_the_focused_shortcut_and_confirmation() {
     let (mut rt, mut host, started, release) = paused_sign_in(true);
+    click(&mut rt, "setup-start");
     for id in ["setup-password", "setup-confirm"] {
         type_secret(&mut rt, id, "fictional-orchard-valley-393");
     }
@@ -3783,7 +3755,7 @@ fn screens_ring_paints_the_remaining_fraction() {
             ":root{--accent-link:red;--warn-text:blue;--border-soft:white;--surface:white}
              .sidebar,.app-chrome,.view-header,.workflow-actions{display:none}
              .authenticator-list {width:600px}",
-            include_str!("../pages.css")
+            include_str!("../../design/pages.css")
         ));
         let mut rt = Application::new(model).into_runtime(
             stylist(sheet, 900., 600., false),
@@ -3928,7 +3900,7 @@ fn screens_history_hover_covers_the_indent_only_on_the_active_row() {
         .history-group-header:hover,.history-row:hover{background:red}
         .history-row-detail{flex:1}
         .history-row-actions button{width:32px;height:32px}",
-        include_str!("../pages.css")
+        include_str!("../../design/pages.css")
     ));
     let mut rt = Application::new(Desktop::scene(false, true, "history")).into_runtime(
         stylist(sheet, 900., 600., false),
@@ -3986,7 +3958,7 @@ fn screens_unlock_uses_the_filled_field() {
     let sheet=Stylesheet::parse(concat!(
         ":root{--field-bg:green;--field-border:transparent;--surface-inset:white;--border-input:red}
         .unlock-card input:not([type=checkbox]){background:var(--field-bg);border:1px solid var(--field-border)}",
-        include_str!("../workflows.css")));
+        include_str!("../../design/workflows.css")));
     let mut rt = Application::new(Desktop::scene(false, true, "locked")).into_runtime(
         stylist(sheet, 900., 600., false),
         latticeui::layout::FixedAdvance,
@@ -4115,7 +4087,7 @@ fn screens_settings_preserves_keyboard_focus_after_a_pointer_selection() {
     let style = stylist(
         Stylesheet::parse(concat!(
             ":root{--focus-ring:green}.sidebar,.app-chrome,.settings-panel,.view-header{display:none}.settings-sections{display:flex;flex-direction:column}button{width:160px;height:40px}svg{width:14px;height:14px}",
-            include_str!("../pages.css")
+            include_str!("../../design/pages.css")
         )),
         1120.,
         760.,
@@ -4352,14 +4324,21 @@ fn screens_system_theme_preserves_only_an_authorized_pending_copy() {
 }
 
 #[test]
-fn screens_user_theme_shortcut_still_cancels_pending_copy() {
+fn screens_user_theme_choice_still_cancels_pending_copy() {
     let (mut rt, _host) = pending_password_copy();
-    vault_chord(&mut rt, 't');
+    click(&mut rt, "nav-settings");
+    click(&mut rt, "theme-dark");
     assert!(rt.program.dark);
     assert!(rt.clipboard().is_empty());
     assert!(rt.program.copy.result(true).is_none());
 }
+mod account;
 mod connected;
+mod data;
+mod items;
+mod sync;
+mod typing;
+mod vault_key;
 
 #[test]
 fn login_contact_fields_survive_reopening_the_editor() {

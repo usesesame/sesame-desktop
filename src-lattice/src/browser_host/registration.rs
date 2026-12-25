@@ -1,6 +1,7 @@
 use super::{HOST_NAME, firefox_manifest_bytes, manifest_bytes};
-use crate::host::HostCore;
-use sesame_native_ui::backend::{BrowserFamily, Failure, Registration};
+use crate::{edition, host::HostCore};
+use sesame_native_ui::backend::{BrowserFamily, BrowserProblem, Failure, Registration};
+use sesame_platform::browser_host::registration as shared;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -32,12 +33,52 @@ fn identical(path: &Path, bytes: &[u8]) -> bool {
         && fs::read(path).is_ok_and(|contents| contents == bytes)
 }
 
+struct Connection {
+    helper: bool,
+    listening: bool,
+    elsewhere: bool,
+    files: bool,
+    unregistered: Vec<BrowserFamily>,
+}
+
+impl Connection {
+    fn problem(self) -> Option<BrowserProblem> {
+        Some(if !self.helper {
+            BrowserProblem::HelperMissing
+        } else if !self.listening && self.elsewhere {
+            BrowserProblem::ServedElsewhere
+        } else if !self.listening {
+            BrowserProblem::Stopped
+        } else if !self.files {
+            BrowserProblem::Files
+        } else if !self.unregistered.is_empty() {
+            BrowserProblem::Registration(self.unregistered)
+        } else {
+            return None;
+        })
+    }
+}
+
+fn staged(profile: &Path, helper: &Path) -> bool {
+    let Some(browser) = profile.parent().map(|parent| parent.join("browser")) else {
+        return false;
+    };
+    [
+        (
+            browser.join("chromium").join("NativeMessagingHosts"),
+            manifest_bytes(helper),
+        ),
+        (browser.join("firefox"), firefox_manifest_bytes(helper)),
+    ]
+    .into_iter()
+    .all(|(folder, bytes)| {
+        bytes.is_ok_and(|bytes| identical(&folder.join(format!("{HOST_NAME}.json")), &bytes))
+    })
+}
+
 impl Manifest {
     fn load(profile: &Path, family: BrowserFamily) -> Option<Self> {
-        let helper = std::env::current_exe().ok()?.with_file_name(format!(
-            "sesame-lattice-browser-host{}",
-            std::env::consts::EXE_SUFFIX
-        ));
+        let helper = edition::browser_helper(&std::env::current_exe().ok()?);
         if !helper.is_file() || !ordinary(&helper) {
             return None;
         }
@@ -200,8 +241,53 @@ impl Manifest {
 }
 
 impl HostCore {
+    pub(crate) fn browser_problem(&self) -> Option<BrowserProblem> {
+        let helper = edition::browser_helper(&std::env::current_exe().ok()?);
+        let listening = self.bridge.browser_ready();
+        let mut connection = Connection {
+            helper: helper.is_file(),
+            listening,
+            elsewhere: sesame_platform::browser_pipe::served_elsewhere(),
+            files: true,
+            unregistered: Vec::new(),
+        };
+        if connection.helper && listening && edition::INSTALLED {
+            let status = shared::status();
+            connection.files = status.manifest_ready;
+            connection.unregistered = [
+                (BrowserFamily::Firefox, status.firefox_registered),
+                (BrowserFamily::Chrome, status.chrome_registered),
+                (BrowserFamily::Edge, status.edge_registered),
+            ]
+            .into_iter()
+            .filter_map(|(family, registered)| (!registered).then_some(family))
+            .collect();
+        } else if connection.helper && listening {
+            connection.files = staged(self.paths().data_dir(), &helper);
+        }
+        connection.problem()
+    }
+
+    pub(crate) fn repair_browser(&self) -> Result<(), Failure> {
+        if !self
+            .browser_problem()
+            .is_some_and(|problem| problem.can_repair())
+        {
+            return Err(Failure::Conflict);
+        }
+        if edition::INSTALLED {
+            return shared::install().map_err(|error| Failure::Said(error.message().into()));
+        }
+        let executable = std::env::current_exe().map_err(|_| Failure::Storage)?;
+        super::stage_manifests(
+            self.paths().data_dir(),
+            &edition::browser_helper(&executable),
+        )
+        .map_err(|error| Failure::Said(error.into()))
+    }
+
     pub(crate) fn registrations(&self) -> Vec<(BrowserFamily, Registration)> {
-        if !self.bridge.browser_ready() {
+        if edition::INSTALLED || !self.bridge.browser_ready() {
             return Vec::new();
         }
         let families = [
@@ -239,6 +325,9 @@ impl HostCore {
                 .map_err(|_| Failure::Storage)?
                 .is_some()
         {
+            return Err(Failure::Conflict);
+        }
+        if edition::INSTALLED {
             return Err(Failure::Conflict);
         }
         Manifest::load(self.paths().data_dir(), family)
@@ -303,4 +392,57 @@ fn registration_preserves_foreign_files_and_refuses_links() {
     assert!(manifest.update(true).is_err());
     assert!(!path.exists());
     fs::File::create_new(home.join("checked")).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn each_browser_problem_is_named_in_the_order_it_must_be_fixed() {
+    use BrowserProblem::*;
+    let problem = |helper, listening, elsewhere, files, unregistered: &[BrowserFamily]| {
+        Connection {
+            helper,
+            listening,
+            elsewhere,
+            files,
+            unregistered: unregistered.to_vec(),
+        }
+        .problem()
+    };
+    let edge = [BrowserFamily::Edge];
+    assert_eq!(
+        problem(false, false, true, false, &edge),
+        Some(HelperMissing)
+    );
+    assert_eq!(problem(true, false, true, true, &[]), Some(ServedElsewhere));
+    assert_eq!(problem(true, false, false, true, &[]), Some(Stopped));
+    assert_eq!(problem(true, true, true, false, &edge), Some(Files));
+    let unregistered = problem(true, true, false, true, &edge).unwrap();
+    assert_eq!(unregistered, Registration(edge.to_vec()));
+    assert!(unregistered.can_repair() && Files.can_repair());
+    assert!(!HelperMissing.can_repair() && !ServedElsewhere.can_repair() && !Stopped.can_repair());
+    assert_eq!(problem(true, true, true, true, &[]), None);
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn changed_browser_files_are_noticed_and_written_again() {
+    use crate::tests::test_profile::TempDataDir;
+    let root = TempDataDir::new("browser-files");
+    let profile = root.0.join("profile");
+    let helper = root.0.join("helper");
+    assert!(!staged(&profile, &helper));
+    super::stage_manifests(&profile, &helper).unwrap();
+    assert!(staged(&profile, &helper));
+    let file = root
+        .0
+        .join("browser/firefox")
+        .join(format!("{HOST_NAME}.json"));
+    fs::write(&file, "{}").unwrap();
+    assert!(!staged(&profile, &helper));
+    super::stage_manifests(&profile, &helper).unwrap();
+    assert!(staged(&profile, &helper));
+    fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(&helper, &file).unwrap();
+    assert!(!staged(&profile, &helper));
+    assert!(super::stage_manifests(&profile, &helper).is_err());
 }

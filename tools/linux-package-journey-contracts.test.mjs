@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -28,6 +28,7 @@ import {
   parseChecksums,
   requiredShippedSteps,
   requiredUpgradeSteps,
+  rpmPackages,
   validateLinuxShippedEvidence,
   verifyPreviousPackage,
 } from './linux-shipped-package-gate.mjs'
@@ -459,6 +460,55 @@ test('the shipped gate needs the previous release checksums whenever it is given
   const sumsAlone = await run('--package', 'Sesame_1.2.3_amd64.deb', '--out', 'unused', '--previous-sums', 'SHA256SUMS-linux')
   assert.equal(sumsAlone.code, 2)
   assert.match(sumsAlone.stderr, /only applies together with --previous/)
+  const rpmUpgrade = await run('--package', 'Sesame-1.2.3-1.x86_64.rpm', '--out', 'unused', '--previous', 'Sesame-1.2.2-1.x86_64.rpm', '--previous-sums', 'SHA256SUMS-linux')
+  assert.equal(rpmUpgrade.code, 2)
+  assert.match(rpmUpgrade.stderr, /--switch against deb or rpm/)
+  const mixed = await run('--package', 'Sesame-1.2.3-1.x86_64.rpm', '--out', 'unused', '--switch', '--previous', fictionalName, '--previous-sums', 'SHA256SUMS-linux')
+  assert.equal(mixed.code, 2)
+  assert.match(mixed.stderr, /same format/)
+})
+
+test('switching rpm apps reinstalls over the same version and proves which package stayed', { skip: process.platform === 'win32' }, async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'sesame-rpm-switch-'))
+  const previousPath = process.env.PATH
+  const headers = { 'current.rpm': 'a'.repeat(64), 'native.rpm': 'b'.repeat(64) }
+  try {
+    const log = path.join(directory, 'log')
+    const installed = path.join(directory, 'installed')
+    await writeFile(path.join(directory, 'sudo'), '#!/bin/sh\nshift\nexec "$@"\n')
+    await writeFile(path.join(directory, 'rpm'), `#!/bin/sh
+echo "$*" >> '${log}'
+for last; do :; done
+case " $* " in
+  *" -qp "*NAME*) printf 'sesame\\n1.2.3\\n1\\nx86_64' ;;
+  *" -qp "*current*) printf '${headers['current.rpm']}' ;;
+  *" -qp "*) printf '${headers['native.rpm']}' ;;
+  *" -q "*HEADER*) if grep -q current '${installed}'; then printf '${headers['current.rpm']}'; else printf '${headers['native.rpm']}'; fi ;;
+  *" -ql "*) printf '/usr/bin/sesame\\n/usr/bin/sesame-browser-host' ;;
+  *" -i "*|*" --replacepkgs "*) echo "$last" > '${installed}' ;;
+  *" -U "*) echo 'package sesame-1.2.3-1.x86_64 is already installed' >&2; exit 2 ;;
+esac
+`)
+    for (const name of ['sudo', 'rpm']) await chmod(path.join(directory, name), 0o755)
+    process.env.PATH = `${directory}${path.delimiter}${previousPath}`
+    const packages = rpmPackages('/fictional/rpmdb', 'x86_64')
+    assert.deepEqual(await packages.metadata('native.rpm'), { name: 'sesame', version: '1.2.3', release: '1', architecture: 'x86_64' })
+    const paths = { binary: '/usr/bin/sesame', host: '/usr/bin/sesame-browser-host' }
+    assert.deepEqual(await packages.install('current.rpm'), paths)
+    assert.deepEqual(await packages.switchTo('native.rpm'), paths)
+    assert.deepEqual(await packages.switchTo('current.rpm'), paths)
+    const changes = (await readFile(log, 'utf8')).split('\n').filter((line) => / -[iU] /.test(line))
+    assert.deepEqual(changes, [
+      '--dbpath /fictional/rpmdb -i --nodeps --force current.rpm',
+      '--dbpath /fictional/rpmdb -U --nodeps --replacepkgs native.rpm',
+      '--dbpath /fictional/rpmdb -U --nodeps --replacepkgs current.rpm',
+    ])
+    await writeFile(path.join(directory, 'sudo'), '#!/bin/sh\nexit 0\n')
+    await assert.rejects(packages.switchTo('native.rpm'), /exactly the requested package/)
+  } finally {
+    process.env.PATH = previousPath
+    await rm(directory, { recursive: true, force: true })
+  }
 })
 
 function workflowStep(workflow, jobStart, jobEnd, marker) {

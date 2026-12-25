@@ -53,7 +53,13 @@ fn toggle(id: &str, title: &str, selected: bool, message: WorkflowMsg) -> El<Msg
 
 fn length(value: usize, phrase: bool) -> El<Msg> {
     let (min, max, name, label, unit) = if phrase {
-        (4, 10, "words", "Word count", "words")
+        (
+            4,
+            crate::crypto_util::MAX_WORDS,
+            "words",
+            "Word count",
+            "words",
+        )
     } else {
         (8, 64, "len", "Password length", "characters")
     };
@@ -204,6 +210,35 @@ impl Desktop {
         }
     }
 
+    fn recently_generated(&self) -> El<Msg> {
+        let recent = &self.workflows.tools.recent;
+        el("section")
+            .class("recent-generations")
+            .child(el("h3").id("recent-generations").text("Recently generated"))
+            .child(
+                el("ul")
+                    .attr("aria-labelledby", "recent-generations")
+                    .children(recent.iter().enumerate().map(|(index, value)| {
+                        el("li")
+                            .key(index)
+                            .child(el("code").text(value.expose()))
+                            .child(
+                                symbol(
+                                    &format!("tools-recent-{index}"),
+                                    "copy",
+                                    "Copy this one",
+                                    WorkflowMsg::ToolsCopyRecent(index),
+                                )
+                                .attr_if(
+                                    "disabled",
+                                    "",
+                                    !self.store.allows_secret_release(),
+                                ),
+                            )
+                    })),
+            )
+    }
+
     pub(crate) fn tools_view(&self) -> El<Msg> {
         let state = &self.workflows.tools;
         let checking = state.mode == Tool::Strength;
@@ -303,10 +338,10 @@ impl Desktop {
                                         value.is_empty() || !self.store.allows_secret_release(),
                                     ),
                             )
-                            .children((!self.store.backed_by_vault()).then(|| {
+                            .child(
                                 button("tools-use", "Use in a login", WorkflowMsg::ToolsUse)
-                                    .attr_if("disabled", "", value.is_empty())
-                            })),
+                                    .attr_if("disabled", "", value.is_empty()),
+                            ),
                     );
         }
         workspace(
@@ -338,6 +373,9 @@ impl Desktop {
                                 .child(output)
                                 .children((!checking).then(|| self.generator_settings())),
                         ),
+                )
+                .children(
+                    (!checking && !state.recent.is_empty()).then(|| self.recently_generated()),
                 ),
         )
     }

@@ -1,22 +1,43 @@
 use std::env;
 use std::path::PathBuf;
 
+#[cfg(any(target_os = "linux", windows))]
+use latticeui::platform::session::Monitor;
+#[cfg(any(target_os = "linux", windows))]
+use latticeui::platform::shell::{ActivationKind, SingleInstance, SingleInstanceRole};
 use latticeui::platform::{self, WindowOptions};
+use sesame_lattice::edition;
 #[cfg(any(target_os = "linux", windows))]
 use sesame_lattice::host::HostCore;
-use sesame_lattice::paths::{AppPaths, resolve_assets_dir};
+use sesame_lattice::paths::{APP_IDENTIFIER, AppPaths};
+#[cfg(any(target_os = "linux", windows))]
+use sesame_lattice::profile::OpenProfile;
 
-use sesame_native_ui::{Application, Desktop, load, stylist};
+use sesame_native_ui::remembered::Theme;
+#[cfg(any(target_os = "linux", windows))]
+use sesame_native_ui::shell_bridge::{Activator, DesktopShell};
+use sesame_native_ui::{Application, Desktop, Window, load, stylist};
 
+#[cfg(all(test, target_os = "linux"))]
+mod own_home_tests;
 #[cfg(any(target_os = "linux", windows))]
 mod trial;
 
+#[cfg(any(target_os = "linux", windows))]
+const NOT_APART: &str = "Choose a folder that is separate from the installed Sesame profile.";
+#[cfg(any(target_os = "linux", windows))]
+type Profile = OpenProfile;
+#[cfg(not(any(target_os = "linux", windows)))]
+type Profile = std::convert::Infallible;
+
 const PREVIEW_ID: &str = "app.usesesame.desktop.preview";
+const WINDOW_CLASS: &str = "Sesame";
+const WIDTH: u32 = 1280;
+const HEIGHT: u32 = 820;
 
 struct LaunchConfig {
     data_dir: Option<PathBuf>,
-    assets_dir: Option<PathBuf>,
-    theme: ThemeChoice,
+    theme: Option<Theme>,
     demo: bool,
     trial: bool,
     integrations: bool,
@@ -24,18 +45,10 @@ struct LaunchConfig {
     start_minimized: bool,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum ThemeChoice {
-    System,
-    Light,
-    Dark,
-}
-
 fn parse_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<LaunchConfig, String> {
     let mut config = LaunchConfig {
         data_dir: None,
-        assets_dir: None,
-        theme: ThemeChoice::System,
+        theme: None,
         demo: false,
         trial: false,
         integrations: false,
@@ -60,20 +73,14 @@ fn parse_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Laun
                 }
                 config.data_dir = Some(PathBuf::from(value));
             }
-            "--assets" => {
-                let value = args
-                    .next()
-                    .ok_or_else(|| "Expected a directory after --assets.".to_string())?;
-                config.assets_dir = Some(PathBuf::from(value));
-            }
             "--theme" => {
                 let value = args
                     .next()
                     .ok_or_else(|| "Expected light, dark, or system after --theme.".to_string())?;
                 config.theme = match value.to_str() {
-                    Some("light") => ThemeChoice::Light,
-                    Some("dark") => ThemeChoice::Dark,
-                    Some("system") => ThemeChoice::System,
+                    Some("light") => Some(Theme::Light),
+                    Some("dark") => Some(Theme::Dark),
+                    Some("system") => Some(Theme::System),
                     _ => return Err("Theme must be light, dark, or system.".into()),
                 };
             }
@@ -100,6 +107,7 @@ fn parse_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Laun
 
 #[cfg(any(target_os = "linux", windows))]
 fn create_profile(path: &std::path::Path) -> Result<(), String> {
+    #[cfg_attr(windows, allow(unused_mut))]
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -111,77 +119,219 @@ fn create_profile(path: &std::path::Path) -> Result<(), String> {
         .map_err(|_| "Choose a new folder name in an existing directory.".into())
 }
 
+#[cfg(any(target_os = "linux", windows))]
+struct Opening {
+    paths: AppPaths,
+    create: bool,
+    theme: Option<Theme>,
+    integrations: bool,
+    shell: Option<DesktopShell>,
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn session_monitor() -> Result<Monitor, String> {
+    #[cfg(target_os = "linux")]
+    let source = Monitor::system_or_user_display();
+    #[cfg(windows)]
+    let source = Monitor::system();
+    source.map_err(|error| format!("Sesame can't tell when this computer locks. {error}"))
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn open(
+    opening: Opening,
+    monitor: impl FnOnce() -> Result<Monitor, String>,
+) -> Result<(Window, Theme, OpenProfile), String> {
+    let profile = OpenProfile::open(&opening.paths)?;
+    let monitor = monitor()?;
+    sesame_lattice::diagnostics::start(&opening.paths);
+    let core = HostCore::new(opening.paths);
+    let remembered = core.remembered();
+    let theme = opening.theme.unwrap_or(remembered.theme);
+    let dark = theme == Theme::Dark;
+    let keeper = core.clone();
+    let mut app = super::connect(dark, core.clone(), monitor, opening.create)
+        .remembering(remembered, move |choice| keeper.remember(choice));
+    if let Some(shell) = opening.shell {
+        app = app.with_shell_host(shell);
+    }
+    let mut window = window_for(app, dark);
+    window.bind_broker(core.clone());
+    if opening.integrations {
+        core.start_integrations(window.runtime.sender())?;
+    }
+    Ok((window, theme, profile))
+}
+
+fn show(
+    _profile: Option<Profile>,
+    mut window: Window,
+    theme: Theme,
+    app_id: &str,
+    minimized: bool,
+) -> Result<(), String> {
+    window.follow_system = theme == Theme::System;
+    window.frame_log = env::var_os("LATTICE_FRAME_LOG").is_some();
+    window.runtime.view_mut().accessibility("Sesame", true);
+    let options = WindowOptions {
+        title: "Sesame".into(),
+        app_id: app_id.into(),
+        width: WIDTH,
+        height: HEIGHT,
+        start_minimized: minimized,
+    };
+    platform::run(options, &mut window).map_err(|error| format!("Window failed: {error}"))
+}
+
+fn window_for(app: Application, dark: bool) -> Window {
+    let loaded = load();
+    let stylist = stylist(loaded.sheet, WIDTH as f32, HEIGHT as f32, dark);
+    app.window(stylist, loaded.text)
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn blocked_window(theme: Theme, reason: String, activator: &Activator) -> Window {
+    let dark = theme == Theme::Dark;
+    let window = window_for(Application::new(Desktop::blocked(dark, reason)), dark);
+    activator.aim_at(window.runtime.sender());
+    window
+}
+
+#[cfg(any(target_os = "linux", windows))]
+const TRIAL_ARGUMENTS: [&str; 4] = ["--trial", "--demo", "--data-dir", "--new-profile"];
+
+#[cfg(any(target_os = "linux", windows))]
+fn starts_minimized(args: impl Iterator<Item = std::ffi::OsString>) -> Result<bool, String> {
+    let mut minimized = false;
+    for arg in args {
+        let text = arg.to_string_lossy();
+        let name = text.split('=').next().unwrap_or_default();
+        if TRIAL_ARGUMENTS.contains(&name) {
+            return Err(format!(
+                "This is the installed Sesame app, so it can't use {name}. Start the trial instead."
+            ));
+        }
+        minimized |= text == "--minimized";
+    }
+    Ok(minimized)
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn installed(_: impl Iterator<Item = std::ffi::OsString>) -> Result<(), String> {
+    Err("Sesame runs on Windows and Linux.".into())
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn installed(args: impl Iterator<Item = std::ffi::OsString>) -> Result<(), String> {
+    let minimized = starts_minimized(args)?;
+    let shell = DesktopShell::installed(edition::startup_executable()?, minimized)?;
+    #[cfg(windows)]
+    let shell = shell.with_system_startup(sesame_lattice::startup::WindowsStartup::default());
+    let activator = shell.activator();
+    let raise = activator.clone();
+    let instance =
+        SingleInstance::acquire_default(APP_IDENTIFIER, ActivationKind::Show, move |_| {
+            raise.activate()
+        });
+    if matches!(instance, Ok(SingleInstanceRole::Secondary)) {
+        return Ok(());
+    }
+    let opened = AppPaths::installed().and_then(|paths| {
+        sesame_core::platform::create_private_dir(paths.data_dir())
+            .map_err(|_| "Sesame couldn't open its data folder. Check its permissions.")?;
+        open(
+            Opening {
+                create: !paths.vault_path().try_exists().unwrap_or(true),
+                paths,
+                theme: None,
+                integrations: true,
+                shell: Some(shell),
+            },
+            session_monitor,
+        )
+    });
+    match opened {
+        Ok((window, theme, profile)) => show(Some(profile), window, theme, WINDOW_CLASS, minimized),
+        Err(reason) => show(
+            None,
+            blocked_window(Theme::System, reason, &activator),
+            Theme::System,
+            WINDOW_CLASS,
+            false,
+        ),
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn preview(config: LaunchConfig) -> Result<(), String> {
+    if !config.demo {
+        return Err("OS session monitoring requires Windows or Linux.".into());
+    }
+    preview_demo(config)
+}
+
+fn preview_demo(config: LaunchConfig) -> Result<(), String> {
+    let theme = config.theme.unwrap_or_default();
+    let dark = theme == Theme::Dark;
+    let window = window_for(Application::new(Desktop::new(dark)), dark);
+    show(None, window, theme, PREVIEW_ID, config.start_minimized)
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn preview(config: LaunchConfig) -> Result<(), String> {
+    if config.demo {
+        return preview_demo(config);
+    }
+    let trial = config.trial.then(trial::Trial::open).transpose()?;
+    let (paths, create) = if let Some(trial) = &trial {
+        if !trial.paths.is_apart_from_the_installed_profile() {
+            return Err(NOT_APART.into());
+        }
+        (trial.paths.clone(), trial.create)
+    } else {
+        let paths = AppPaths::from_data_dir(config.data_dir.ok_or("Choose a trial folder.")?);
+        if !paths.is_apart_from_the_installed_profile() {
+            return Err(NOT_APART.into());
+        }
+        if config.create {
+            create_profile(paths.data_dir())?;
+        } else if !paths.vault_path().is_file() {
+            return Err("Choose a disposable directory containing vault.sesame.".into());
+        }
+        (paths, config.create)
+    };
+    let shell = config
+        .trial
+        .then(|| DesktopShell::trial(PREVIEW_ID, config.start_minimized))
+        .transpose()?;
+    let (window, theme, profile) = open(
+        Opening {
+            paths,
+            create,
+            theme: config.theme,
+            integrations: config.integrations,
+            shell,
+        },
+        session_monitor,
+    )?;
+    show(
+        Some(profile),
+        window,
+        theme,
+        PREVIEW_ID,
+        config.start_minimized,
+    )
+}
+
 pub fn run() -> Result<(), String> {
     if env::args_os().len() == 2 && env::args_os().nth(1).is_some_and(|a| a == "--quick-window") {
         return sesame_lattice::quick_window::run();
     }
-    let config = parse_args(env::args_os().skip(1))?;
-    let assets_dir = resolve_assets_dir(config.assets_dir.as_deref())?;
-    let loaded = load(&assets_dir)?;
-    let dark = config.theme == ThemeChoice::Dark;
-    let width = 1280u32;
-    let height = 820u32;
-    let stylist = stylist(loaded.sheet, width as f32, height as f32, dark);
-
-    #[cfg(any(target_os = "linux", windows))]
-    let trial;
-    let mut window = if !config.demo {
-        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-        return Err("OS session monitoring requires Windows or Linux.".into());
-
-        #[cfg(any(target_os = "linux", target_os = "windows"))]
-        {
-            #[cfg(target_os = "linux")]
-            let source = platform::session::Monitor::system_or_user_display();
-            #[cfg(windows)]
-            let source = platform::session::Monitor::system();
-            let monitor =
-                source.map_err(|error| format!("Session monitoring unavailable: {error}"))?;
-            let (paths, create) = if config.trial {
-                trial = trial::Trial::open()?;
-                (trial.paths.clone(), trial.create)
-            } else {
-                let paths =
-                    AppPaths::from_data_dir(config.data_dir.ok_or("Choose a trial folder.")?);
-                if config.create {
-                    create_profile(paths.data_dir())?;
-                } else if !paths.vault_path().is_file() {
-                    return Err("Choose a disposable directory containing vault.sesame.".into());
-                }
-                (paths, config.create)
-            };
-            sesame_lattice::diagnostics::start(&paths);
-            let core = HostCore::new(paths);
-            let mut app = super::connect(dark, core.clone(), monitor, create);
-            if config.trial {
-                app = app.with_shell_host(sesame_native_ui::shell_bridge::TrialShell::new(
-                    PREVIEW_ID,
-                    config.start_minimized,
-                )?);
-            }
-            let mut window = app.window(stylist, loaded.text);
-            window.bind_broker(core.clone());
-            if config.integrations {
-                core.start_integrations(window.runtime.sender())?;
-            }
-            window
-        }
+    if edition::INSTALLED {
+        installed(env::args_os().skip(1))
     } else {
-        Application::new(Desktop::new(dark)).window(stylist, loaded.text)
-    };
-
-    window.follow_system = config.theme == ThemeChoice::System;
-    window.frame_log = env::var_os("LATTICE_FRAME_LOG").is_some();
-    window.runtime.view_mut().accessibility("Sesame", true);
-
-    let options = WindowOptions {
-        title: "Sesame".into(),
-        app_id: PREVIEW_ID.into(),
-        width,
-        height,
-        start_minimized: config.start_minimized,
-    };
-    platform::run(options, &mut window).map_err(|error| format!("Window failed: {error}"))
+        preview(parse_args(env::args_os().skip(1))?)
+    }
 }
 
 #[test]

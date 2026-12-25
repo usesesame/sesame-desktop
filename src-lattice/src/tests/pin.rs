@@ -20,7 +20,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let dir = TempDataDir::new("pin");
+        let dir = TempDataDir::new("pin").asking_for_password();
         let core = HostCore::new(AppPaths::from_data_dir(dir.0.clone()));
         let password = Zeroizing::new(fictional_password());
         let setup = application::unlock::create_vault_in_state(
@@ -88,7 +88,7 @@ fn pin_attempts_survive_restart_and_require_intact_device_state() {
     }
     assert!(matches!(
         fixture.restart().unlock_pin(PIN.into(), &|| true),
-        Err(Failure::Busy)
+        Err(Failure::Said(text)) if text.starts_with("Too many incorrect PIN attempts.")
     ));
     assert_eq!(fixture.failures(), 5);
     let path = fixture.core.paths().pin_throttle_path();
@@ -133,6 +133,24 @@ fn cancelled_unlocks_leave_no_readable_session() {
 
 use super::test_window::*;
 
+#[test]
+fn a_pin_dropped_by_a_key_change_is_reported_as_off() {
+    #[cfg(target_os = "linux")]
+    if super::run_in_test_wallet() {
+        return;
+    }
+    let fixture = Fixture::new();
+    let mut host = LatticeVaultHost::new(fixture.core.clone());
+    host.unlock(fixture.password.as_str().into(), &|| true)
+        .unwrap();
+    let shown = |host: &LatticeVaultHost| host.services().unwrap().unwrap().desktop.pin_enabled;
+    assert_eq!(shown(&host), Some(true));
+    let mut session = fixture.core.state.session.lock().unwrap();
+    session.as_mut().unwrap().pin_wrap.take();
+    drop(session);
+    assert_eq!(shown(&host), Some(false));
+}
+
 fn submit_pin(window: &mut Window, pin: &str) {
     click(window, "unlock-method-pin");
     enter(window, "unlock-pin", pin);
@@ -160,13 +178,7 @@ fn native_window_edits_locks_and_reopens_a_pin_vault() {
         .unwrap();
     let saved =
         application::logins::save_login_in_state(&core.state, &core.presence, login).unwrap();
-    let assets = load(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap(),
-    )
-    .unwrap();
-    assert!(assets.font_warnings.is_empty());
+    let assets = load();
     let (monitor, mut session) = Monitor::from_host(HostState::Active);
     let mut window = Application::locked_records(false, host, monitor)
         .window(stylist(assets.sheet, 1100., 750., false), assets.text);

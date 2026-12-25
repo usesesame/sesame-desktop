@@ -10,8 +10,9 @@ use backend::{LoginChanges, WebsiteMatch};
 pub use extra::FieldEdit;
 
 impl Failure {
-    fn message(self) -> (&'static str, &'static str) {
+    fn message(&self) -> (&'static str, &'static str) {
         match self {
+            Self::Said(_) => SAVE_FAILED,
             Self::RefreshRequired => ("login-title", "Refresh your vault and try again."),
             Self::Cancelled => ("login-title", "Cancelled."),
             Self::InvalidFile => ("login-title", "Choose a different file."),
@@ -33,7 +34,7 @@ impl Failure {
                 "login-title",
                 "This login changed or was removed. Close the editor and reopen it.",
             ),
-            Self::Storage => ("login-title", "Sesame couldn't save this login. Try again."),
+            Self::Storage => SAVE_FAILED,
             Self::Unsupported => (
                 "login-title",
                 "Sesame can't edit this login without losing information.",
@@ -115,6 +116,9 @@ pub enum Action {
     Save,
 }
 
+const SAVE_FAILED: (&str, &str) = ("login-title", "Sesame couldn't save this login. Try again.");
+const ALIAS_FAILED: &str =
+    "Sesame couldn't confirm the new alias. Check your provider before trying again.";
 const MISSING_FOLDER: (&str, &str) = (
     "login-folder",
     "The folder was removed. Choose another or select \"Unfiled\".",
@@ -171,8 +175,10 @@ struct Editor {
     step: Step,
     folders: Picker<Option<Destination>>,
     error: Option<(&'static str, &'static str)>,
+    said: Option<std::sync::Arc<str>>,
     pending: Option<u64>,
     creating_alias: bool,
+    waiting: bool,
 }
 
 #[derive(Default)]
@@ -183,6 +189,13 @@ pub(super) struct Session {
 impl Session {
     pub fn active(&self) -> bool {
         self.form.is_some()
+    }
+    pub(super) fn item_moved(&mut self, key: usize, from: u64, to: u64) {
+        if let Some(target) = self.form.as_mut().and_then(|form| form.target.as_mut())
+            && *target == (key, from)
+        {
+            target.1 = to;
+        }
     }
     pub fn retire(&mut self) {
         self.form = None;
@@ -315,7 +328,12 @@ impl Desktop {
         };
         let mut fields = fields;
         if self.store.allows_login_options() {
-            fields.options.get_or_insert_default();
+            let options = fields.options.get_or_insert_default();
+            let mut addresses = std::mem::take(&mut options.typed_addresses).into_iter();
+            if let Some(first) = addresses.next() {
+                fields.website = first;
+                options.websites = addresses.collect::<Vec<_>>().join("\n");
+            }
         }
         self.store.notice = None;
         self.editor.form = Some(Editor {
@@ -349,8 +367,10 @@ impl Desktop {
             can_delete: target.is_some() && self.store.allows_bulk_and_favourite(),
             missing_folder: false,
             error: None,
+            said: None,
             pending: None,
             creating_alias: false,
+            waiting: false,
         });
     }
 
@@ -760,9 +780,26 @@ impl Desktop {
         })
     }
 
+    pub(super) fn submit_waiting_save(&mut self, cx: &mut Context<Msg>) {
+        if let Some(form) = self.editor.form.as_mut().filter(|form| form.waiting) {
+            form.waiting = false;
+            form.pending = None;
+            self.submit(cx);
+            if !self.saving() && self.store.take_queued_refresh() {
+                self.refresh_vault(cx);
+            }
+        }
+    }
+
     fn submit(&mut self, cx: &mut Context<Msg>) {
         if self.store.refresh_required {
             self.refresh_vault(cx);
+            return;
+        }
+        if let Some(ticket) = self.store.noting_use() {
+            let form = self.editor.form.as_mut().unwrap();
+            form.waiting = true;
+            form.pending = Some(ticket);
             return;
         }
         let form = self.editor.form.as_ref().unwrap();
@@ -792,6 +829,7 @@ impl Desktop {
             Step::Verify(value) => Some(std::mem::take(value)),
             Step::Edit
                 if self.store.backed_by_vault()
+                    && self.store.asks_password()
                     && (!form.password.is_empty() || form.changes.requires_proof()) =>
             {
                 form.serial = ticket;
@@ -863,6 +901,10 @@ impl Desktop {
             };
             form.creating_alias = false;
             form.pending = None;
+            let said = match &result {
+                Err(Failure::Said(reason)) => Some(reason.clone()),
+                _ => None,
+            };
             if let Ok(ResultData::Alias(alias)) = result
                 && form
                     .fields
@@ -875,10 +917,8 @@ impl Desktop {
                 form.dirty = true;
                 form.error = None;
             } else {
-                form.error = Some((
-                    "login-email",
-                    "Sesame couldn't confirm the new alias. Check your provider before trying again.",
-                ));
+                form.said = said;
+                form.error = Some(("login-email", ALIAS_FAILED));
             }
             cx.focus("login-email");
             return;
@@ -912,8 +952,9 @@ impl Desktop {
                 let error = other.err().unwrap_or(Failure::Storage);
                 let form = self.editor.form.as_mut().unwrap();
                 form.pending = None;
+                let stale = error == Failure::Conflict;
                 form.failed(error, cx);
-                if error == Failure::Conflict {
+                if stale {
                     self.store.queue_refresh();
                 }
                 return;
@@ -1030,9 +1071,20 @@ impl Editor {
                 "confirm-password",
                 "Sesame couldn't confirm the password. Try again.",
             )
+        } else if failure == Failure::Denied {
+            self.reveal = false;
+            self.step = Step::Verify(Secret::new());
+            (
+                "confirm-password",
+                "Enter your master password to continue.",
+            )
         } else {
             self.step = Step::Edit;
             failure.message()
+        };
+        self.said = match failure {
+            Failure::Said(message) => Some(message),
+            _ => None,
         };
         self.error = Some(error);
         cx.focus(error.0);

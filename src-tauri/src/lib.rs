@@ -8,16 +8,12 @@ mod commands;
 #[cfg(feature = "wdio")]
 mod desktop_e2e;
 mod diagnostics;
-#[cfg(any(windows, test))]
-mod machine_path;
 #[cfg(test)]
 mod record_secret_save_tests;
 #[cfg(test)]
 mod record_writes_tests;
 mod rollback_guard;
 mod terminal;
-mod terminal_client;
-mod terminal_text_tables;
 mod vault;
 
 pub(crate) use sesame_app::{application, browser_protocol, cli_protocol, release, sync};
@@ -26,9 +22,10 @@ pub use sync::fuzz_entry as sync_fuzz;
 
 pub(crate) use adapters::network::website_icons;
 pub(crate) use adapters::platform::{
-    app_identity, browser_host, browser_pipe, capabilities, clipboard, crash_protection,
-    desktop_settings, desktop_shell, dll_search, session_guard,
+    app_identity, browser_host, capabilities, clipboard, desktop_settings, desktop_shell,
+    session_guard,
 };
+pub(crate) use sesame_platform::{browser_pipe, crash_protection, dll_search, terminal_client};
 
 #[allow(unused_imports)]
 use vault::*;
@@ -439,7 +436,10 @@ pub fn run_terminal_command() -> Option<i32> {
     {
         return None;
     }
-    Some(terminal_client::run_from_environment(&arguments))
+    Some(terminal_client::run_from_environment(
+        &arguments,
+        app_identity::APP_VERSION,
+    ))
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -457,10 +457,10 @@ pub fn run_terminal_client() -> i32 {
     }
     let arguments: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     #[cfg(windows)]
-    if let Some(request) = machine_path::requested(&arguments) {
-        return adapters::platform::system_path::run(request);
+    if let Some(request) = sesame_platform::machine_path::requested(&arguments) {
+        return sesame_platform::system_path::run(request);
     }
-    terminal_client::run_from_environment(&arguments)
+    terminal_client::run_from_environment(&arguments, app_identity::APP_VERSION)
 }
 
 pub fn run_browser_host() {

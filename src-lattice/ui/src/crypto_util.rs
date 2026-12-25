@@ -195,9 +195,11 @@ impl Default for PassphraseOptions {
     }
 }
 
+pub const MAX_WORDS: usize = 12;
+
 pub fn generate_passphrase(opts: PassphraseOptions) -> Result<Secret, &'static str> {
-    if !(4..=10).contains(&opts.words) {
-        return Err("Passphrase must have between 4 and 10 words.");
+    if !(4..=MAX_WORDS).contains(&opts.words) {
+        return Err("Passphrase must have between 4 and 12 words.");
     }
     if !matches!(opts.separator, '-' | ' ' | '.' | '_') {
         return Err("Choose a valid separator.");

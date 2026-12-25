@@ -423,6 +423,9 @@ impl Desktop {
                 backend::BulkRequest::Delete { keys: key_list }
             }
         };
+        if matches!(req, backend::BulkRequest::Delete { .. }) {
+            self.trash_items(&keys.iter().copied().collect::<Vec<_>>());
+        }
         self.store.submit_bulk(req, cx).is_ok()
     }
 

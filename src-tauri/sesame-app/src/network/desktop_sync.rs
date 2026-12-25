@@ -1,22 +1,19 @@
 use super::{
     account_service::*,
     capabilities::require_desktop_linking,
-    server_address::{normalized_fingerprint, parse_pairing_input, validate_pairing_code},
-    server_trust::{inspect_server, verify_pinned_server},
+    connection::{
+        connection_status, expiry_seconds, pair_with_server, parse_custom_input, request_link,
+        revoke_on_server, validated_link_code,
+    },
+    service_account::{fetch_account, ServiceAccount},
 };
 use crate::sync::{client::SyncClient, coordinator::Halt, failure::SyncFailure};
 use crate::vault::{
-    DesktopLinkResponse, ServiceConnectionFile, VaultResult, SERVICE_CONNECTION_FORMAT_VERSION,
+    ServiceConnectionFile, ServiceConnectionStatus, VaultResult, SERVICE_CONNECTION_FORMAT_VERSION,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use std::path::Path;
 use zeroize::{Zeroize, Zeroizing};
-
-const LINK_CODE_MIN_LENGTH: usize = 32;
-const LINK_CODE_MAX_LENGTH: usize = 128;
-const MAX_SERVICE_RESPONSE_BYTES: usize = 64 * 1024;
-const MAX_RETRY_AFTER_SECONDS: u64 = 24 * 60 * 60;
-include!("link_request.rs");
 
 use super::{account_service, ensure_crypto_provider};
 mod public_updates {
@@ -50,7 +47,60 @@ pub fn linked_device(directory: &Path) -> VaultResult<Option<String>> {
     {
         return Ok(None);
     }
-    Ok(Some(read(directory)?.device_name))
+    Ok(Some(
+        read(directory)
+            .map(|connection| connection.device_name)
+            .unwrap_or_default(),
+    ))
+}
+
+pub fn linked_server(directory: &Path) -> Option<ServiceConnectionFile> {
+    read(directory)
+        .ok()
+        .filter(|connection| connection.custom_server.is_some())
+}
+
+pub struct AccountStatus {
+    pub connection: ServiceConnectionStatus,
+    pub account: Option<ServiceAccount>,
+}
+
+fn relinked(current: Option<&str>, checked: &str, connected: bool) -> bool {
+    current.map_or(connected, |token| token != checked)
+}
+
+pub async fn account_status(directory: &Path, version: &str) -> VaultResult<Option<AccountStatus>> {
+    let held = read(directory)?;
+    let token = held.protected_token.clone();
+    let remove = || {
+        if read(directory).is_ok_and(|current| current.protected_token == token) {
+            let _ = std::fs::remove_file(directory.join("service-connection.json"));
+        }
+    };
+    let connection =
+        connection_status(version, read(directory)?, read_service_token, remove).await?;
+    let account = if connection.connected {
+        let target = service_target(&held)?;
+        let secret = Zeroizing::new(read_service_token(&held)?);
+        fetch_account(&target, &secret).await
+    } else {
+        None
+    };
+    let current = read(directory).map(|current| current.protected_token);
+    if relinked(current.as_deref().ok(), &token, connection.connected) {
+        return Ok(None);
+    }
+    Ok(Some(AccountStatus {
+        connection,
+        account,
+    }))
+}
+
+pub fn linked_time_source(directory: &Path) -> Option<super::trusted_time::LinkedTimeSource> {
+    let connection = read(directory).ok()?;
+    let source = super::trusted_time::linked_time_source(&connection)?;
+    drop(Zeroizing::new(read_service_token(&connection).ok()?));
+    Some(source)
 }
 
 pub async fn connect(directory: &Path, version: &str) -> Result<SyncClient, SyncFailure> {
@@ -102,28 +152,16 @@ pub async fn link(
         let bytes = Zeroizing::new(link.access_token.as_bytes().to_vec());
         (link, url, None, bytes)
     } else {
-        let parsed = parse_pairing_input(address)?;
-        parsed
-            .address
-            .refuse_official_host(service_api_base_url().ok().as_deref())?;
-        if parsed.code.is_some() || parsed.address.is_plain_http() {
-            return Err("Enter the HTTPS address separately from the pairing code.".into());
-        }
-        let expected =
-            normalized_fingerprint(fingerprint).ok_or("Check the server fingerprint.")?;
-        let code = Zeroizing::new(validate_pairing_code(code)?);
+        let parsed = parse_custom_input(address)?;
         let client = client_for_base(parsed.address.as_str())?;
-        let info = inspect_server(
-            &client,
-            &parsed.address,
-            parsed.fingerprint.as_deref(),
-            version,
-        )
+        let (info, link) = pair_with_server(version, &client, &parsed, code, fingerprint, || {
+            if available() {
+                Ok(())
+            } else {
+                Err("This account connection changed.".into())
+            }
+        })
         .await?;
-        if info.fingerprint != expected || !available() {
-            return Err("Check the server fingerprint and try again.".into());
-        }
-        let link = request_link(&client, parsed.address.as_str(), &code, false).await?;
         let bytes = Zeroizing::new(bind_token_to_server(&parsed.address, &link.access_token));
         (
             link,
@@ -150,31 +188,41 @@ pub async fn link(
     crate::vault::storage::atomic_replace(&path, &body)
 }
 
-pub async fn unlink(directory: &Path, version: &str, live: &dyn Fn() -> bool) -> VaultResult<()> {
-    let connection = read(directory)?;
-    let target = service_target(&connection)?;
-    let token = Zeroizing::new(read_service_token(&connection)?);
-    let client = client_for_base(target.base_url())?;
-    if let ServiceTarget::Custom { address, pin } = &target {
-        verify_pinned_server(&client, address, pin, version)
-            .await
-            .map_err(|e| e.message())?;
-    }
-    if !live() {
-        return Err("The vault changed.".into());
-    }
-    let response = client
-        .delete(format!("{}/v1/desktop/connection", target.base_url()))
-        .header("Authorization", format!("Sesame {}", token.as_str()))
-        .send()
-        .await
-        .map_err(|_| "Cannot reach the account service.")?;
-    if !response.status().is_success() && response.status().as_u16() != 401 {
-        return Err("The server did not disconnect this device.".into());
-    }
-    if !live() || read(directory)?.protected_token != connection.protected_token {
+pub async fn unlink(directory: &Path, version: &str, live: &dyn Fn() -> bool) -> VaultResult<bool> {
+    let held = read(directory);
+    let revoked = match &held {
+        Ok(connection) => match (service_target(connection), read_service_token(connection)) {
+            (Ok(target), Ok(token)) => {
+                let token = Zeroizing::new(token);
+                revoke_on_server(version, &target, &token).await
+            }
+            _ => false,
+        },
+        Err(_) => false,
+    };
+    let unchanged = match (&held, read(directory)) {
+        (Ok(before), Ok(now)) => before.protected_token == now.protected_token,
+        (Err(_), Err(_)) => true,
+        _ => false,
+    };
+    if !live() || !unchanged {
         return Err("The account connection changed.".into());
     }
     std::fs::remove_file(directory.join("service-connection.json"))
-        .map_err(|_| "Cannot remove the connection.".into())
+        .map_err(|_| "Cannot remove the connection.")?;
+    Ok(revoked)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_account_answer_for_an_earlier_link_is_dropped() {
+        assert!(!relinked(Some("first"), "first", true));
+        assert!(relinked(Some("second"), "first", true));
+        assert!(relinked(Some("second"), "first", false));
+        assert!(relinked(None, "first", true));
+        assert!(!relinked(None, "first", false));
+    }
 }

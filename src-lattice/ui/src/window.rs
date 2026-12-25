@@ -37,7 +37,7 @@ impl Application {
     ) -> Self {
         let mut model = Desktop::locked_with_access(dark, vault, Some(Box::new(sign_in)), notes);
         if create {
-            model.workflows.setup.stage = crate::workflows::SetupStage::CreatePassword;
+            model.workflows.setup.stage = crate::workflows::SetupStage::Welcome;
         }
         Self::new(model).watch_session(monitor)
     }
@@ -49,6 +49,15 @@ impl Application {
 
     pub fn with_shell_host(mut self, host: impl crate::shell_bridge::ShellHost) -> Self {
         self.model = self.model.with_shell_host(host);
+        self
+    }
+
+    pub fn remembering(
+        mut self,
+        choice: crate::remembered::Remembered,
+        save: impl Fn(&crate::remembered::Remembered) + 'static,
+    ) -> Self {
+        self.model = self.model.remembering(choice, save);
         self
     }
 
@@ -89,6 +98,7 @@ impl Window {
         self.runtime.program.quick_host = Some(std::sync::Arc::downgrade(&broker));
         self.broker = Some(broker);
         self.bind_senders();
+        self.runtime.program.restore_registrations();
     }
     fn rebound(&mut self, reply: Reply) -> Reply {
         if reply.session_reset {
@@ -149,11 +159,16 @@ impl App for Window {
         if let Some(broker) = &self.broker
             && let Event::Focus(active) = event
         {
-            broker.focus(*active);
+            if !*active {
+                broker.focus(false);
+            }
             let _ = self
                 .runtime
                 .sender()
                 .send(crate::Msg::Live(crate::approval::Event::Focus(*active)));
+            if *active {
+                broker.focus(true);
+            }
         }
         if let Event::Shell(shell_event) = event {
             let now = std::time::Instant::now();
@@ -598,6 +613,51 @@ mod tests {
             assert!(locks.0.lock().unwrap().is_some(), "{route}");
         }
         assert!(lock());
+    }
+
+    #[test]
+    fn a_copy_requested_the_moment_the_window_is_focused_is_delivered() {
+        use crate::approval::{Bridge, ClipboardJob, Event as Live};
+        use std::sync::{Arc, Mutex, atomic::AtomicBool, mpsc};
+
+        struct Waiting {
+            sender: Mutex<Option<latticeui::ui::Sender<crate::Msg>>>,
+            job: Arc<ClipboardJob>,
+        }
+        impl Bridge for Waiting {
+            fn bind(&self, sender: latticeui::ui::Sender<crate::Msg>) {
+                *self.sender.lock().unwrap() = Some(sender);
+            }
+            fn bind_reset(&self, _: latticeui::ui::ResetSender<crate::Msg>) {}
+            fn focus(&self, _: bool) {
+                let sender = self.sender.lock().unwrap();
+                let copy = crate::Msg::Live(Live::Clipboard(self.job.clone()));
+                sender.as_ref().unwrap().send(copy).unwrap();
+            }
+        }
+
+        let style = crate::stylist(Stylesheet::parse(""), 1100., 800., false);
+        let mut window =
+            Application::new(Desktop::overview(false, true, 10)).window(style, SystemText::new());
+        let (reply, answer) = mpsc::sync_channel(4);
+        window.bind_broker(Arc::new(Waiting {
+            sender: Mutex::new(None),
+            job: Arc::new(ClipboardJob {
+                value: "fictional-value".into(),
+                lifetime: std::time::Duration::from_secs(30),
+                expires: None,
+                active: AtomicBool::new(true),
+                reply,
+            }),
+        }));
+        window.event(&Event::Focus(true));
+        window.runtime.advance(std::time::Duration::ZERO);
+        assert_eq!(window.clipboard().len(), 1);
+        window.clipboard_written(true);
+        assert_eq!(answer.try_recv(), Ok(true));
+        window.event(&Event::Focus(false));
+        window.runtime.advance(std::time::Duration::ZERO);
+        assert_eq!(answer.try_recv(), Ok(false));
     }
 
     #[test]

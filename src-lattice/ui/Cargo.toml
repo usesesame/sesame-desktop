@@ -1,6 +1,6 @@
 [package]
 name = "sesame-native-ui"
-version = "0.1.0"
+version = "0.8.2"
 edition = "2024"
 publish = false
 license = "MIT"
@@ -13,3 +13,4 @@ bench-metrics = ["latticeui/bench-metrics"]
 [dependencies]
 latticeui.workspace = true
 sesame-core = { path = "../../src-tauri/sesame-core" }
+time = "0.3"

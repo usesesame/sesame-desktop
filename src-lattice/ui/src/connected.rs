@@ -3,6 +3,9 @@ use backend::{Change, Preview, Provider, Services, Version};
 use store::MutationKind;
 use worker::{Outcome, Request, ResultData};
 
+pub(super) const RESOLVED: &str =
+    "Sesame kept the version you chose. Copies of both are in Sync settings.";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocumentAction {
     Attach,
@@ -14,11 +17,17 @@ pub enum DocumentAction {
 pub enum ServiceAction {
     SyncForm(backend::SyncAction),
     SyncServer(String),
-    SyncFingerprint(String),
     SyncCode(Secret),
     SyncLabel(String),
     SubmitSync(backend::SyncAction),
-    AutoSync,
+    AllowOlder(bool),
+    CheckServer,
+    CheckAccount,
+    SkipPin,
+    KeepSyncOff,
+    KeepOlderVault,
+    UpdateChecks(bool),
+    RepairBrowser,
     RegisterBrowser(backend::BrowserFamily, bool),
     WebsiteIcons(Option<bool>),
     ConfigureHello(bool),
@@ -30,7 +39,6 @@ pub enum ServiceAction {
     StopPairing,
     ForgetBrowsers,
     ConfirmForgetBrowsers,
-    TerminalTimeout(u64),
     File(usize, DocumentAction),
     Proof(Secret),
     ConfirmFile(usize),
@@ -42,7 +50,6 @@ pub enum ServiceAction {
     Preview(usize),
     Purge(Option<usize>),
     ConfirmPurge,
-    UndoBrowser(usize),
     ResolveBrowser(usize, bool),
     Cancel,
     Restore(usize),
@@ -57,9 +64,12 @@ pub enum ServiceAction {
     RemoveAlias,
     Forget,
     Backup,
-    SaveKit,
     Timeouts(u32, u32),
-    ExportDiagnostics,
+    OpenReport,
+    OfferReport,
+    SendReport,
+    SaveReport,
+    CopyReportCode,
     ClearDiagnostics,
     ConfirmDiagnostics,
     PickBackup,
@@ -78,13 +88,21 @@ pub enum ServiceAction {
     ConfirmRetention,
     NoteLock(usize, bool),
     ConfirmNoteLock,
+    ShowFinding(&'static str),
+    ShowMore(&'static str),
     Compare(usize),
+    Pick(usize),
+    ComparePicked,
+    AllActivity,
     KeepLogin(usize),
     UseField(usize, usize),
     MergeLogins,
     ConfirmClear,
     Refresh,
 }
+
+const ACTIVITY_PAGE: u32 = 50;
+pub(super) const MOST_COMPARED: usize = 16;
 
 #[derive(Default)]
 pub(super) struct State {
@@ -98,9 +116,9 @@ pub(super) struct State {
     pub history_collapsed: bool,
     pub selection: Option<usize>,
     pub purge: Option<Option<usize>>,
-    pub undo_browser: Option<usize>,
     pub preview: Option<Preview>,
     pub site: String,
+    pub older_refused: bool,
     pub provider: Option<Provider>,
     pub alias_domain: String,
     pub name_site: bool,
@@ -111,13 +129,17 @@ pub(super) struct State {
     pub hello_form: Option<bool>,
     pub sync_form: Option<backend::SyncAction>,
     pub sync_server: String,
-    pub sync_fingerprint: String,
     pub sync_code: Secret,
     pub sync_label: String,
+    pub server_check: Option<backend::ServerCheck>,
+    pub report: Option<super::report::Shown>,
     pub forget_browsers: bool,
     pub choose_account: bool,
     pub activity: Option<Arc<backend::ActivityPage>>,
     pub merge: Option<super::security::Merge>,
+    pub picking: Option<(usize, Vec<bool>)>,
+    pub finding: Option<(&'static str, usize)>,
+    pub ask_scan: bool,
     pub clear_activity: bool,
     pub retention: Option<u32>,
     pub note_lock: Option<(usize, bool)>,
@@ -126,12 +148,11 @@ pub(super) struct State {
     pub include_duplicates: bool,
     pub backup_secret: Secret,
     pub clearing_diagnostics: bool,
-    saving_diagnostics: bool,
     pub backup: Option<(usize, bool)>,
     pub accept_rollback: bool,
     pub file: Option<(usize, DocumentAction)>,
-    pub error: Option<&'static str>,
-    pub success: Option<&'static str>,
+    pub error: Option<std::borrow::Cow<'static, str>>,
+    pub success: Option<std::borrow::Cow<'static, str>>,
 }
 
 impl State {
@@ -146,6 +167,15 @@ impl State {
         let data = self.data.take();
         self.reset(data);
     }
+    fn keeps_open(&self) -> bool {
+        self.report.is_some()
+            || self.provider.is_some()
+            || (self.sync_form == Some(backend::SyncAction::Pair) && self.server_check.is_none())
+    }
+    pub fn pairing_ready(&self) -> bool {
+        !self.sync_server.trim().is_empty()
+            && (super::account::carries_code(&self.sync_server) || !self.sync_code.is_empty())
+    }
     pub fn msg(&self, action: ServiceAction) -> Msg {
         Msg::Service(self.serial, action)
     }
@@ -158,10 +188,21 @@ impl State {
             .text(label)
             .on_click(self.msg(action))
     }
+    pub fn row_button(&self, id: &str, label: &str, title: &str, action: ServiceAction) -> El<Msg> {
+        self.button(id, label, "secondary-button settings-manage", action)
+            .attr("aria-label", title)
+    }
+    pub fn proof_field(&self, id: &str, label: &str) -> El<Msg> {
+        el("div")
+            .class("workflow-field")
+            .child(el("label").attr("for", id).text(label))
+            .child(self.proof_input(id, label).attr("placeholder", ""))
+    }
     pub fn proof_input(&self, id: &str, label: &str) -> El<Msg> {
         let serial = self.serial;
         el("input")
             .id(id)
+            .class("proof-input")
             .attr("type", "password")
             .attr("placeholder", label)
             .attr("aria-label", label)
@@ -170,32 +211,42 @@ impl State {
             .on_secret_input(move |s| Msg::Service(serial, ServiceAction::Proof(s)))
     }
 
+    pub fn news(&self, blocked: bool) -> Option<El<Msg>> {
+        (self.writing || self.success.is_some() || self.error.is_some() || blocked)
+            .then(|| self.status(blocked).key("news"))
+    }
+
     pub fn status(&self, blocked: bool) -> El<Msg> {
         let mut status = el("div").attr("role", "status");
         if self.writing {
             let message = match self.sync_form {
-                Some(backend::SyncAction::Join | backend::SyncAction::AddDevice) => {
-                    "Waiting for your other device. Lock Sesame to stop pairing."
-                }
+                Some(
+                    backend::SyncAction::Join
+                    | backend::SyncAction::AddDevice
+                    | backend::SyncAction::AddOlderDevice,
+                ) => "Waiting for your other device. Lock Sesame to stop pairing.",
                 Some(_) => "Contacting the server…",
+                None if self.report.as_ref().is_some_and(|report| report.sending) => {
+                    "Sending the report…"
+                }
                 _ => "Saving changes…",
             };
             return status.child(el("p").class("workflow-notice").text(message));
         }
-        if let Some(message) = self.success {
+        if let Some(message) = &self.success {
             status = status.child(
                 el("p")
                     .id("service-success")
                     .class("workflow-notice")
-                    .text(message),
+                    .text(vault_text(message)),
             );
         }
-        if let Some(error) = self.error {
+        if let Some(error) = &self.error {
             status = status.child(
                 el("p")
                     .id("service-error")
                     .class("workflow-notice")
-                    .text(error),
+                    .text(error.to_string()),
             );
         }
         if blocked || self.error.is_some() {
@@ -269,43 +320,75 @@ impl Desktop {
         s.error = None;
         s.success = None;
         let (request, success) = match action {
-            AutoSync
-                if sync
-                    && s.sync_form.is_none()
-                    && data
-                        .desktop
-                        .sync
-                        .as_ref()
-                        .is_some_and(|info| info.enrolled && info.rollback.is_none()) =>
-            {
-                self.approval.toggle_sync(cx);
-                return;
+            KeepOlderVault if data.desktop.rollback.is_some() => {
+                (Request::Change(stamp, Change::KeepOlderVault), "")
             }
-            SubmitSync(backend::SyncAction::Scheduled) => return,
+            UpdateChecks(enabled)
+                if settings
+                    && self.workflows.settings_tab == SettingsTab::About
+                    && data.desktop.update_checks == Some(!enabled) =>
+            {
+                (Request::Change(stamp, Change::UpdateChecks(enabled)), "")
+            }
             SyncForm(action) if sync && data.desktop.sync.is_some() => {
                 s.leave();
                 s.sync_form = Some(action);
                 s.sync_label = "My desktop".into();
                 cx.focus(match action {
                     backend::SyncAction::Link | backend::SyncAction::Join => "sync-code",
+                    backend::SyncAction::Pair => "sync-address",
                     backend::SyncAction::Create => "sync-label",
                     _ => "sync-proof",
                 });
                 return;
             }
-            SyncServer(value) if sync && s.sync_form == Some(backend::SyncAction::Link) => {
-                s.sync_server = value;
+            AllowOlder(allowed) if sync && s.older_refused => {
+                s.sync_form = Some(if allowed {
+                    backend::SyncAction::AddOlderDevice
+                } else {
+                    backend::SyncAction::AddDevice
+                });
                 return;
             }
-            SyncFingerprint(value) if sync && s.sync_form == Some(backend::SyncAction::Link) => {
-                s.sync_fingerprint = value;
+            SyncServer(value) if sync && s.sync_form == Some(backend::SyncAction::Pair) => {
+                s.sync_server = value;
+                s.server_check = None;
+                return;
+            }
+            CheckServer
+                if sync
+                    && s.sync_form == Some(backend::SyncAction::Pair)
+                    && s.server_check.is_none()
+                    && s.pairing_ready() =>
+            {
+                (
+                    Request::CheckServer(
+                        s.sync_server.trim().to_owned(),
+                        Arc::downgrade(&s.page_lifetime),
+                    ),
+                    "",
+                )
+            }
+            SkipPin => {
+                self.store.new_vault = false;
+                return;
+            }
+            KeepSyncOff if data.desktop.sync_unseen => {
+                (Request::Change(stamp, Change::SyncNoticeSeen), "")
+            }
+            CheckAccount if sync => {
+                self.store.account.stale();
                 return;
             }
             SyncCode(value)
                 if sync
                     && matches!(
                         s.sync_form,
-                        Some(backend::SyncAction::Link | backend::SyncAction::Join)
+                        Some(
+                            backend::SyncAction::Link
+                                | backend::SyncAction::Pair
+                                | backend::SyncAction::Join
+                        )
                     ) =>
             {
                 s.sync_code = value;
@@ -338,17 +421,18 @@ impl Desktop {
                     && s.sync_code.is_empty()
                     && !data.desktop.sync.as_ref().is_some_and(|i| i.resume_join)
                 {
-                    s.error = Some("Enter the code shown on your other device.");
+                    s.error = Some("Enter the code shown on your other device.".into());
                     return;
                 }
-                if action == Link
-                    && (s.sync_code.is_empty()
-                        || s.sync_server.trim().is_empty() != s.sync_fingerprint.trim().is_empty())
-                {
-                    s.error = Some(
-                        "Enter the code. For your own server, include its HTTPS address and fingerprint.",
-                    );
+                if action == Link && s.sync_code.is_empty() {
+                    s.error = Some("Enter the one-time code from your account.".into());
                     return;
+                }
+                if action == Pair && (s.server_check.is_none() || !s.pairing_ready()) {
+                    return;
+                }
+                if matches!(action, Link | Pair | Unlink) {
+                    self.store.account = Default::default();
                 }
                 (
                     Request::Change(
@@ -364,17 +448,22 @@ impl Desktop {
                             proof: std::mem::take(&mut s.proof),
                             code: std::mem::take(&mut s.sync_code),
                             server: s.sync_server.clone(),
-                            fingerprint: s.sync_fingerprint.clone(),
+                            fingerprint: s
+                                .server_check
+                                .as_ref()
+                                .map(|found| found.server.fingerprint.clone())
+                                .unwrap_or_default(),
                             label: s.sync_label.clone(),
                         },
                     ),
                     match action {
                         Link => "This desktop is linked.",
+                        Pair => "This desktop is paired with your server.",
                         Unlink => "This desktop is disconnected.",
                         Create => "Sesame set up Sync.",
                         Leave => "This device left Sync.",
                         Join => "This device joined Sync.",
-                        AddDevice => "Sesame approved the device.",
+                        AddDevice | AddOlderDevice => "Sesame approved the device.",
                         RemoveDevice(_) => "Sesame removed the device and changed the vault key.",
                         RotateKey => "The vault now uses your new key.",
                         UpgradeKey => "This device now uses the newer device key.",
@@ -385,8 +474,24 @@ impl Desktop {
                             "Sesame deleted the server copy. Your local vault is unchanged."
                         }
                         RestoreCopy(_) => "Sesame restored the selected Sync copy.",
-                        Run | Devices | Resolve | Scheduled | ListCopies => "",
+                        TurnOff => "Sync is off on this device. Your local vault is unchanged.",
+                        Resolve => RESOLVED,
+                        Run | Devices | ListCopies => "",
                     },
+                )
+            }
+            RepairBrowser
+                if browser
+                    && data.desktop.pairing.is_none()
+                    && data
+                        .desktop
+                        .browser_problem
+                        .as_ref()
+                        .is_some_and(backend::BrowserProblem::can_repair) =>
+            {
+                (
+                    Request::Change(stamp, Change::RepairBrowser),
+                    "Sesame repaired the browser connection.",
                 )
             }
             RegisterBrowser(family, enabled)
@@ -403,9 +508,9 @@ impl Desktop {
                 (
                     Request::Change(stamp, Change::RegisterBrowser(family, enabled)),
                     if enabled {
-                        "The browser can now find the trial helper. Pair it to use this vault."
+                        "The browser can now find Sesame. Pair it to use this vault."
                     } else {
-                        "Sesame removed the trial browser registration."
+                        "Sesame removed the browser registration."
                     },
                 )
             }
@@ -442,14 +547,6 @@ impl Desktop {
                     "Sesame disconnected all browsers.",
                 )
             }
-            TerminalTimeout(seconds)
-                if extras && data.desktop.cli_ready && [10, 30, 60].contains(&seconds) =>
-            {
-                (
-                    Request::Change(stamp, Change::TerminalTimeout(seconds)),
-                    "Clipboard timeout updated for this session.",
-                )
-            }
             WebsiteIcons(value)
                 if settings && self.workflows.settings_tab == SettingsTab::General =>
             {
@@ -476,7 +573,7 @@ impl Desktop {
                 (
                     Request::Change(stamp, change),
                     if value.is_none() {
-                        "Sesame cleared the cache and turned off website icons."
+                        "Sesame cleared the icon cache. Icons load again after your next unlock."
                     } else {
                         ""
                     },
@@ -500,25 +597,6 @@ impl Desktop {
                 (
                     Request::Change(stamp, Change::SaveTimeouts(minutes, seconds)),
                     "Sesame saved your timeouts on this device.",
-                )
-            }
-            SaveKit
-                if settings && self.workflows.settings_tab == SettingsTab::Security && release =>
-            {
-                let kit = &self.workflows.security_prefs.recovery_kit;
-                if s.hello_form.is_some() || kit.is_empty() {
-                    return;
-                }
-                if s.proof.is_empty() {
-                    cx.focus("save-kit-proof");
-                    return;
-                }
-                (
-                    Request::Change(
-                        stamp,
-                        Change::SaveKit(kit.clone(), std::mem::take(&mut s.proof)),
-                    ),
-                    "Sesame saved your recovery kit.",
                 )
             }
             SaveHello if settings && self.workflows.settings_tab == SettingsTab::Security => {
@@ -545,10 +623,14 @@ impl Desktop {
                 )
             }
             PrepareScan if self.page == Some(Page::Security) && !data.desktop.breach.running => {
-                s.leave();
-                s.confirm_scan = true;
-                cx.focus("scan-password");
-                return;
+                if data.desktop.asks_password {
+                    s.leave();
+                    s.confirm_scan = true;
+                    cx.focus("scan-password");
+                    return;
+                }
+                s.ask_scan = true;
+                (Request::Change(stamp, Change::BreachCheck(None)), "")
             }
             StartScan
                 if self.page == Some(Page::Security)
@@ -568,7 +650,24 @@ impl Desktop {
                 )
             }
             StopScan if self.page == Some(Page::Security) && data.desktop.breach.running => {
-                (Request::Change(stamp, Change::BreachCheck(None)), "")
+                (Request::Change(stamp, Change::StopBreachCheck), "")
+            }
+            ShowFinding(kind) if self.page == Some(Page::Security) => {
+                let open = s.finding.is_some_and(|(name, _)| name == kind);
+                s.finding = (!open).then_some((kind, security::LIST_STEP));
+                return;
+            }
+            ShowMore(kind) if self.page == Some(Page::Security) => {
+                if let Some((name, shown)) = s.finding.as_mut().filter(|(name, _)| *name == kind) {
+                    *shown += security::LIST_STEP;
+                    cx.focus(&format!("show-{}", name.to_lowercase().replace(' ', "-")));
+                }
+                return;
+            }
+            AllActivity if self.page == Some(Page::Activity) => {
+                self.store.activity_item = None;
+                self.load_activity(cx);
+                return;
             }
             Proof(value) => {
                 s.proof = value;
@@ -712,6 +811,11 @@ impl Desktop {
                     self.workflows.release_armed = true;
                     cx.copy_secret(&code.value, Some(std::time::Duration::from_secs(seconds)));
                     self.copy.begin_totp(code.title.clone());
+                    self.copy.used = data
+                        .desktop
+                        .row_keys
+                        .get(code.id.as_str())
+                        .map(|&key| (key, backend::UseKind::Code));
                 }
                 return;
             }
@@ -780,7 +884,12 @@ impl Desktop {
                     "",
                 )
             }
-            Restore(i) if s.preview.is_some() && s.selection == Some(i) => {
+            Restore(i)
+                if s.preview.is_some()
+                    && s.selection == Some(i)
+                    && (self.page == Some(Page::Trash)
+                        || data.history.get(i).is_some_and(|row| !row.removed)) =>
+            {
                 let Some(v) = version(i) else { return };
                 (
                     Request::Change(stamp, Change::Restore(v)),
@@ -788,8 +897,14 @@ impl Desktop {
                 )
             }
             Activity(offset, refused) if self.page == Some(Page::Activity) && !s.clear_activity => {
+                let query = backend::ActivityQuery {
+                    offset,
+                    limit: ACTIVITY_PAGE,
+                    refused,
+                    item: self.store.activity_item.clone(),
+                };
                 (
-                    Request::Activity(stamp, offset, refused, Arc::downgrade(&s.page_lifetime)),
+                    Request::Activity(stamp, query, Arc::downgrade(&s.page_lifetime)),
                     "",
                 )
             }
@@ -872,14 +987,50 @@ impl Desktop {
                 )
             }
             Compare(group) if self.page == Some(Page::Security) => {
-                let Some(comparison) = data.desktop.duplicates.get(group) else {
+                let Some(logins) = data.desktop.duplicates.get(group) else {
                     return;
                 };
-                let merge = super::security::Merge::new(comparison.clone());
-                s.leave();
-                s.merge = Some(merge);
-                cx.focus("keep-login-0");
+                if logins.len() > 2 {
+                    let picked = (0..logins.len()).map(|i| i < MOST_COMPARED).collect();
+                    s.leave();
+                    s.picking = Some((group, picked));
+                    cx.focus("pick-login-0");
+                    return;
+                }
+                let ids = logins.iter().map(|login| login.id.clone()).collect();
+                (
+                    Request::Compare(stamp, ids, Arc::downgrade(&s.page_lifetime)),
+                    "",
+                )
+            }
+            Pick(index) if self.page == Some(Page::Security) => {
+                if let Some((_, picked)) = s.picking.as_mut() {
+                    let full = picked.iter().filter(|on| **on).count() >= MOST_COMPARED;
+                    if let Some(on) = picked.get_mut(index).filter(|on| **on || !full) {
+                        *on = !*on;
+                    }
+                }
                 return;
+            }
+            ComparePicked if self.page == Some(Page::Security) => {
+                let Some((logins, picked)) = s.picking.as_ref().and_then(|(group, picked)| {
+                    Some((data.desktop.duplicates.get(*group)?, picked))
+                }) else {
+                    return;
+                };
+                let ids: Vec<_> = logins
+                    .iter()
+                    .zip(picked)
+                    .filter(|(_, on)| **on)
+                    .map(|(login, _)| login.id.clone())
+                    .collect();
+                if ids.len() < 2 {
+                    return;
+                }
+                (
+                    Request::Compare(stamp, ids, Arc::downgrade(&s.page_lifetime)),
+                    "",
+                )
             }
             KeepLogin(index) if self.page == Some(Page::Security) => {
                 if let Some(merge) = s.merge.as_mut() {
@@ -904,7 +1055,7 @@ impl Desktop {
                     return;
                 }
                 let Some(request) = merge.request() else {
-                    s.error = Some("Choose which login to use for each field.");
+                    s.error = Some("Choose which login to use for each field.".into());
                     return;
                 };
                 (
@@ -989,30 +1140,22 @@ impl Desktop {
                     "Sesame imported the selected items.",
                 )
             }
-            UndoBrowser(i) if browser => {
-                if !data
-                    .pending
-                    .as_ref()
-                    .and_then(|rows| rows.get(i))
-                    .is_some_and(|o| o.new_login || (o.can_revert && !o.superseded))
-                {
-                    return;
-                }
-                s.leave();
-                s.undo_browser = Some(i);
-                return;
-            }
-            ResolveBrowser(i, undo) if browser => {
+            ResolveBrowser(i, undo) if browser || self.page == Some(Page::Vault) => {
                 let Some(offer) = data.pending.as_ref().and_then(|rows| rows.get(i)).cloned()
                 else {
                     return;
                 };
-                if undo && s.undo_browser != Some(i) {
+                if undo && !offer.can_undo() {
                     return;
                 }
+                let done = match (undo, offer.new_login) {
+                    (false, _) => pending_changes::KEPT,
+                    (true, true) => pending_changes::TRASHED,
+                    (true, false) => pending_changes::RETURNED,
+                };
                 (
                     Request::Change(stamp, Change::ResolveBrowser { offer, undo }),
-                    "Sesame updated the browser changes.",
+                    done,
                 )
             }
             Site(value) if browser => {
@@ -1040,8 +1183,12 @@ impl Desktop {
                 s.name_site = !s.name_site;
                 return;
             }
-            Alias(provider) if extras && data.provider.is_none_or(|saved| saved == provider) => {
-                let domain = data.alias_domain.clone();
+            Alias(provider) if extras => {
+                let domain = if data.alias_domain.is_empty() && provider == Provider::Addy {
+                    "anonaddy.me".into()
+                } else {
+                    data.alias_domain.clone()
+                };
                 let enabled = data.name_site;
                 s.leave();
                 s.alias_domain = domain;
@@ -1053,8 +1200,12 @@ impl Desktop {
                 s.token = token;
                 return;
             }
-            SaveAlias if extras && (!s.token.is_empty() || data.provider.is_some()) => {
+            SaveAlias if extras => {
                 let Some(provider) = s.provider else { return };
+                if s.token.is_empty() && data.provider != Some(provider) {
+                    cx.focus("alias-token");
+                    return;
+                }
                 if provider == Provider::Addy && s.alias_domain.trim().is_empty() {
                     cx.focus("alias-domain");
                     return;
@@ -1095,19 +1246,52 @@ impl Desktop {
                     && s.clearing_diagnostics =>
             {
                 (
-                    Request::Change(stamp, Change::Diagnostics { clear: true }),
+                    Request::Change(stamp, Change::ClearDiagnostics),
                     "Sesame cleared the diagnostic log.",
                 )
             }
-            ExportDiagnostics
+            OpenReport
                 if settings
                     && self.workflows.settings_tab == SettingsTab::Data
+                    && s.report.is_none()
                     && !s.clearing_diagnostics =>
             {
                 (
-                    Request::Change(stamp, Change::Diagnostics { clear: false }),
-                    "Sesame saved the diagnostics report.",
+                    Request::PrepareReport(stamp, Arc::downgrade(&s.page_lifetime)),
+                    "",
                 )
+            }
+            OfferReport => {
+                if let Some(report) = s.report.as_mut() {
+                    report.offered = true;
+                    cx.focus("report-send");
+                }
+                return;
+            }
+            SendReport => {
+                let Some(report) = s.report.as_mut().filter(|report| report.sends()) else {
+                    return;
+                };
+                report.sending = true;
+                (Request::SendReport(stamp, report.held.id.clone()), "")
+            }
+            SaveReport => {
+                let Some(report) = s.report.as_ref().filter(|report| report.receipt.is_none())
+                else {
+                    return;
+                };
+                (Request::SaveReport(stamp, report.held.id.clone()), "")
+            }
+            CopyReportCode => {
+                let code = s
+                    .report
+                    .as_ref()
+                    .and_then(|report| report.receipt.as_ref())
+                    .map(|receipt| Secret::from(receipt.code.as_str()));
+                if let Some(code) = code {
+                    self.copy_for_a_while(&code, "Report code copied", cx);
+                }
+                return;
             }
             PickBackup if self.page == Some(Page::Backups) && s.backup.is_none() => (
                 Request::Change(stamp, Change::PickBackup),
@@ -1188,16 +1372,21 @@ impl Desktop {
             ),
             _ => return,
         };
-        s.saving_diagnostics = matches!(
+        s.writing = matches!(
             &request,
-            Request::Change(_, Change::Diagnostics { clear: false })
+            Request::Change(..)
+                | Request::ImportFile(..)
+                | Request::CheckServer(..)
+                | Request::PrepareReport(..)
+                | Request::SaveReport(..)
+                | Request::SendReport(..)
         );
-        s.writing = matches!(&request, Request::Change(..) | Request::ImportFile(..));
         s.serial = s.serial.wrapping_add(1);
         let kind = MutationKind::Service(s.serial, success);
         if self.store.submit_mutation(request, kind, cx).is_err() {
             self.store.connected.writing = false;
-            self.store.connected.error = Some("Sesame is busy. Refresh the vault and try again.");
+            self.store.connected.error =
+                Some("Sesame is busy. Refresh the vault and try again.".into());
         }
     }
 
@@ -1210,31 +1399,75 @@ impl Desktop {
     ) {
         let current = serial == self.store.connected.serial;
         match result {
-            Ok(ResultData::BackupRestored) => {
+            Ok(ResultData::BackupRestored { said, pin }) => {
                 self.lock(cx);
+                self.workflows.unlock_method = backend::UnlockMethod::Password;
+                self.workflows.security_prefs.pin_offered = pin;
+                self.unlock.restored = Some(said.map_or("Backup restored.".into(), Into::into));
             }
-            Ok(ResultData::Changed(updated)) => {
+            Ok(ResultData::Changed(updated, said)) => {
                 match updated {
                     Ok(rows) => self.apply_snapshot(Arc::unwrap_or_clone(rows), cx),
                     Err(_) => {
                         self.store.connected.leave();
                         self.refresh_failed(cx);
                         self.store.connected.error =
-                            Some("Sesame saved the change. Refresh the vault to see it.");
+                            Some("Sesame saved the change. Refresh the vault to see it.".into());
                         return;
                     }
                 }
                 if current {
-                    self.store.connected.success = (!message.is_empty()).then_some(message)
+                    self.store.connected.success = said
+                        .map(Into::into)
+                        .or((!message.is_empty()).then_some(message.into()));
+                    if [
+                        RESOLVED,
+                        pending_changes::KEPT,
+                        pending_changes::RETURNED,
+                        pending_changes::TRASHED,
+                    ]
+                    .contains(&message)
+                        && self.page != Some(Page::Settings)
+                    {
+                        self.store.notice = Some(message);
+                    }
                 }
             }
             Ok(ResultData::Activity(page)) if current => {
                 self.store.connected.activity = Some(page);
             }
+            Ok(ResultData::Comparison(comparison)) if current => {
+                self.store.connected.leave();
+                self.store.connected.merge = Some(super::security::Merge::new(comparison));
+                cx.focus("keep-login-0");
+            }
             Ok(ResultData::ImportPlan(plan)) if current => {
                 self.store.connected.import_plan = Some(plan);
                 self.store.connected.writing = false;
                 cx.focus("import-proof");
+            }
+            Ok(ResultData::Server(found)) if current => {
+                self.store.connected.writing = false;
+                self.store.connected.server_check = Some(found);
+                cx.focus("sync-proof");
+            }
+            Ok(ResultData::Report(held)) if current => {
+                self.store.connected.writing = false;
+                self.store.connected.report = Some(super::report::Shown::new(held));
+                cx.focus("report-text");
+            }
+            Ok(ResultData::ReportSaved(name)) if current => {
+                self.store.connected.writing = false;
+                self.store.connected.success =
+                    Some(format!("Sesame saved the report as {name}.").into());
+            }
+            Ok(ResultData::ReportSent(receipt)) if current => {
+                self.store.connected.writing = false;
+                if let Some(report) = self.store.connected.report.as_mut() {
+                    report.sending = false;
+                    report.receipt = Some(receipt);
+                    cx.focus("report-copy");
+                }
             }
             Ok(ResultData::Preview(preview)) if current => {
                 self.store.connected.preview = Some(preview);
@@ -1243,12 +1476,48 @@ impl Desktop {
                 self.store.connected.leave();
                 self.refresh_vault(cx);
             }
+            Err(failure)
+                if current
+                    && !matches!(failure, backend::Failure::Conflict)
+                    && self.store.connected.keeps_open() =>
+            {
+                let s = &mut self.store.connected;
+                s.writing = false;
+                if let Some(report) = s.report.as_mut() {
+                    report.sending = false;
+                }
+                s.error = match failure {
+                    backend::Failure::Cancelled => None,
+                    backend::Failure::Said(reason) => Some(reason.to_string().into()),
+                    backend::Failure::InvalidFile => {
+                        Some("Choose a new .json file outside this vault folder.".into())
+                    }
+                    _ => Some("Sesame couldn't do that. Try again.".into()),
+                };
+            }
             Err(backend::Failure::Cancelled) if current => self.store.connected.leave(),
             _ if current => {
                 let exporting = self.store.connected.export.is_some();
-                let saving_diagnostics = self.store.connected.saving_diagnostics;
+                let adding = self.store.connected.sync_form == Some(backend::SyncAction::AddDevice);
+                let scanning = self.page == Some(Page::Security)
+                    && (self.store.connected.confirm_scan || self.store.connected.ask_scan);
                 self.store.connected.leave();
-                self.store.connected.error = Some(match result {
+                if scanning && matches!(result, Err(backend::Failure::Denied)) {
+                    self.store.connected.confirm_scan = true;
+                    cx.focus("scan-password");
+                }
+                if message == RESOLVED && self.page != Some(Page::Settings) {
+                    self.open_sync_settings(cx);
+                }
+                if let Err(backend::Failure::Said(reason)) = &result {
+                    self.store.connected.error = Some(reason.to_string().into());
+                    if adding && reason.contains("older key exchange") {
+                        self.store.connected.older_refused = true;
+                        self.store.connected.sync_form = Some(backend::SyncAction::AddDevice);
+                    }
+                    return;
+                }
+                let message = match result {
                     Err(backend::Failure::Denied) if self.page == Some(Page::Backups) => {
                         "Check the backup password or recovery kit and your current master password."
                     }
@@ -1257,15 +1526,6 @@ impl Desktop {
                     }
                     Err(backend::Failure::InvalidFile) if self.page == Some(Page::Backups) => {
                         "Choose an encrypted .sesame backup outside this vault folder."
-                    }
-                    Err(backend::Failure::InvalidFile) if saving_diagnostics => {
-                        "Choose a new .json file outside this vault folder."
-                    }
-                    Err(backend::Failure::InvalidFile)
-                        if self.page == Some(Page::Settings)
-                            && self.workflows.settings_tab == SettingsTab::Security =>
-                    {
-                        "Choose a new .txt file outside your vault folder."
                     }
                     Err(backend::Failure::InvalidFile) if exporting => {
                         "Choose a new file name outside your vault folder and keep the suggested extension."
@@ -1285,7 +1545,8 @@ impl Desktop {
                     }
                     Err(backend::Failure::Busy) => "Wait one minute between backups.",
                     _ => "Sesame couldn't complete this request. Check the details and try again.",
-                });
+                };
+                self.store.connected.error = Some(message.into());
             }
             _ => {}
         }

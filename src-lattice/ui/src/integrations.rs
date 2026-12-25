@@ -581,6 +581,7 @@ pub(super) struct ShellPrefs {
     pub(super) start_minimized: bool,
     pub(super) quick_access_shortcut: String,
     pub(super) shortcut_editing: bool,
+    pub(super) restoring_shortcut: bool,
     pub(super) shortcut_input: String,
     pub(super) shortcut_error: Option<&'static str>,
     pub(super) notice: Option<String>,
@@ -595,6 +596,7 @@ impl Default for ShellPrefs {
             start_minimized: false,
             quick_access_shortcut: DEFAULT_QUICK_ACCESS_SHORTCUT.into(),
             shortcut_editing: false,
+            restoring_shortcut: false,
             shortcut_input: DEFAULT_QUICK_ACCESS_SHORTCUT.into(),
             shortcut_error: None,
             notice: None,
@@ -604,7 +606,10 @@ impl Default for ShellPrefs {
 
 pub(super) struct AboutState {
     pub(super) checking: Option<Arc<()>>,
+    pub(super) progress: Option<crate::approval::UpdateProgress>,
+    pub(super) confirmed: Option<String>,
     pub(super) update_message: Option<String>,
+    pub(super) available: Option<String>,
     pub(super) updates_supported: bool,
     pub(super) update_status: UpdateStatus,
     pub(super) last_opened_url: Option<String>,
@@ -617,7 +622,10 @@ impl Default for AboutState {
         Self {
             updates_supported,
             checking: None,
+            progress: None,
+            confirmed: None,
             update_message: None,
+            available: None,
             update_status: if updates_supported {
                 UpdateStatus::Idle
             } else {
@@ -626,6 +634,14 @@ impl Default for AboutState {
             last_opened_url: None,
             link_error: None,
         }
+    }
+}
+
+impl AboutState {
+    pub(super) fn waits_for(&self, token: &std::sync::Weak<()>) -> bool {
+        self.checking
+            .as_ref()
+            .is_some_and(|current| std::sync::Weak::ptr_eq(&Arc::downgrade(current), token))
     }
 }
 
@@ -668,10 +684,12 @@ impl Integrations {
             .shortcut_input
             .clone_from(&self.shell.quick_access_shortcut);
         self.shell.shortcut_error = None;
+        self.shell.notice = None;
     }
 
     pub(super) fn wipe_transient(&mut self) {
         self.about.checking = None;
+        self.about.progress = None;
         self.about.update_message = None;
         self.close_settings_forms();
         self.browser.pending_approval = None;
@@ -820,6 +838,7 @@ impl Desktop {
                 }
                 IntegrationMsg::UpdateCancel => {
                     self.integrations.about.checking = None;
+                    self.integrations.about.progress = None;
                     self.integrations.about.update_message = Some("Update check cancelled.".into());
                     return;
                 }

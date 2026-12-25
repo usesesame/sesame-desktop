@@ -88,7 +88,6 @@ mod listener {
         STATUS_CHANGED, STOPPED,
     };
     use crate::adapters::desktop_effects::DesktopHostEffects;
-    use crate::adapters::platform::terminal_origin::origin_of;
     use crate::application::cli_broker::{
         CliApprovalCancelledEvent, CliApprovalRequestEvent, CliUnlockEndedEvent,
         CliUnlockRequestEvent,
@@ -99,6 +98,7 @@ mod listener {
     use crate::cli_protocol::CliReply;
     use crate::release::ReleasePresence;
     use crate::vault::VaultState;
+    use sesame_platform::terminal_origin::origin_of;
 
     pub(crate) const APPROVAL_REQUEST: &str = "terminal-approval-request";
     pub(crate) const APPROVAL_CANCELLED: &str = "terminal-approval-cancelled";

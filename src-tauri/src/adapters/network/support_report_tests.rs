@@ -1,3 +1,5 @@
+use crate::diagnostics::ReportLinkage;
+use crate::vault::{ServiceConnectionFile, VaultResult};
 use std::collections::BTreeSet;
 
 use super::*;
@@ -468,7 +470,7 @@ fn an_expiry_in_the_past_or_too_far_ahead_is_left_out() {
 
 #[test]
 fn a_refusal_names_the_untied_limit_only_for_an_account_report_over_it() {
-    use crate::diagnostics::MAX_UNTIED_REPORT_EVENTS;
+    use sesame_app::diagnostics::MAX_UNTIED_REPORT_EVENTS;
     let over = MAX_UNTIED_REPORT_EVENTS + 140;
     assert_eq!(
         explain_refusal(SupportSendFailure::Refused, ReportLinkage::Account, over),

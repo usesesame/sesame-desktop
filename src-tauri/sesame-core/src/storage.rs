@@ -9,6 +9,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::{decrypt_bytes, derive_key, encrypt_bytes, serialize_payload};
 use crate::key_proof::{KeySettings, NewKeyWraps, NewPinWrap, NewRecoveryKit, SecretProof};
+use crate::last_vault::replace_vault;
 use crate::loader::VaultLoader;
 use crate::platform::{
     copy_private_file, create_private_dir, open_private_file, protect_for_device, replace_file,
@@ -159,7 +160,7 @@ fn write_vault_file_inner(
                     }
                 }
             }
-            replace_file(&tmp_path, path)
+            replace_vault(path, &bytes, || replace_file(&tmp_path, path))
         })()
     };
     if outcome.is_err() {

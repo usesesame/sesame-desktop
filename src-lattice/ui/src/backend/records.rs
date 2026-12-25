@@ -83,6 +83,24 @@ pub struct NoteCatalog {
     pub unsupported: Vec<String>,
 }
 
+#[derive(Clone, Debug)]
+pub struct NoteDetails {
+    pub title: String,
+    pub tags: Option<Vec<String>>,
+}
+
+impl From<&str> for NoteDetails {
+    fn from(title: &str) -> Self {
+        title.to_owned().into()
+    }
+}
+
+impl From<String> for NoteDetails {
+    fn from(title: String) -> Self {
+        Self { title, tags: None }
+    }
+}
+
 pub trait SecureNotes: Send + 'static {
     fn catalog(&self) -> Result<NoteCatalog, Failure>;
     fn read(
@@ -108,7 +126,7 @@ pub trait SecureNotes: Send + 'static {
         &self,
         id: &str,
         revision: u64,
-        title: String,
+        details: NoteDetails,
         live: &dyn Fn() -> bool,
     ) -> Result<(), Failure>;
 }
@@ -135,10 +153,47 @@ pub trait RecordVault: Send + 'static {
     fn activity(
         &mut self,
         _stamp: Stamp,
-        _offset: u32,
-        _refused: bool,
+        _query: ActivityQuery,
         _live: &dyn Fn() -> bool,
     ) -> Result<ActivityPage, Failure> {
+        Err(Failure::Unsupported)
+    }
+    fn inspect_server(
+        &mut self,
+        _input: String,
+        _live: &dyn Fn() -> bool,
+    ) -> Result<ServerCheck, Failure> {
+        Err(Failure::Unsupported)
+    }
+    fn prepare_report(
+        &mut self,
+        _stamp: Stamp,
+        _live: &dyn Fn() -> bool,
+    ) -> Result<Report, Failure> {
+        Err(Failure::Unsupported)
+    }
+    fn save_report(
+        &mut self,
+        _stamp: Stamp,
+        _id: String,
+        _live: &dyn Fn() -> bool,
+    ) -> Result<String, Failure> {
+        Err(Failure::Unsupported)
+    }
+    fn send_report(
+        &mut self,
+        _stamp: Stamp,
+        _id: String,
+        _live: &dyn Fn() -> bool,
+    ) -> Result<ReportReceipt, Failure> {
+        Err(Failure::Unsupported)
+    }
+    fn compare(
+        &mut self,
+        _stamp: Stamp,
+        _ids: Vec<String>,
+        _live: &dyn Fn() -> bool,
+    ) -> Result<sesame_core::MergeComparison, Failure> {
         Err(Failure::Unsupported)
     }
     fn import_file(
@@ -164,6 +219,9 @@ pub trait RecordVault: Send + 'static {
         _live: &dyn Fn() -> bool,
     ) -> Result<(), Failure> {
         Err(Failure::Unsupported)
+    }
+    fn report(&mut self) -> Option<String> {
+        None
     }
     fn capabilities(&self) -> VaultCapabilities {
         VaultCapabilities::default()
@@ -227,14 +285,6 @@ pub trait RecordVault: Send + 'static {
         _field: SecretField,
         _kind: ReleaseKind,
         _proof: Option<Secret>,
-        _live: &dyn Fn() -> bool,
-    ) -> Result<Secret, Failure> {
-        Err(Failure::Unsupported)
-    }
-    fn change_master_password(
-        &mut self,
-        _current: Secret,
-        _next: Secret,
         _live: &dyn Fn() -> bool,
     ) -> Result<Secret, Failure> {
         Err(Failure::Unsupported)
@@ -335,10 +385,47 @@ pub(crate) trait Source: Send + 'static {
     fn activity(
         &mut self,
         _stamp: Stamp,
-        _offset: u32,
-        _refused: bool,
+        _query: ActivityQuery,
         _live: &dyn Fn() -> bool,
     ) -> Result<ActivityPage, Failure> {
+        Err(Failure::Unsupported)
+    }
+    fn inspect_server(
+        &mut self,
+        _input: String,
+        _live: &dyn Fn() -> bool,
+    ) -> Result<ServerCheck, Failure> {
+        Err(Failure::Unsupported)
+    }
+    fn prepare_report(
+        &mut self,
+        _stamp: Stamp,
+        _live: &dyn Fn() -> bool,
+    ) -> Result<Report, Failure> {
+        Err(Failure::Unsupported)
+    }
+    fn save_report(
+        &mut self,
+        _stamp: Stamp,
+        _id: String,
+        _live: &dyn Fn() -> bool,
+    ) -> Result<String, Failure> {
+        Err(Failure::Unsupported)
+    }
+    fn send_report(
+        &mut self,
+        _stamp: Stamp,
+        _id: String,
+        _live: &dyn Fn() -> bool,
+    ) -> Result<ReportReceipt, Failure> {
+        Err(Failure::Unsupported)
+    }
+    fn compare(
+        &mut self,
+        _stamp: Stamp,
+        _ids: Vec<String>,
+        _live: &dyn Fn() -> bool,
+    ) -> Result<sesame_core::MergeComparison, Failure> {
         Err(Failure::Unsupported)
     }
     fn import_file(
@@ -364,6 +451,9 @@ pub(crate) trait Source: Send + 'static {
         _live: &dyn Fn() -> bool,
     ) -> Result<(), Failure> {
         Err(Failure::Unsupported)
+    }
+    fn report(&mut self) -> Option<String> {
+        None
     }
     fn refresh_after_save(&self) -> bool {
         false
@@ -412,7 +502,7 @@ pub(crate) trait Source: Send + 'static {
         &mut self,
         _key: usize,
         _revision: u64,
-        _title: String,
+        _details: NoteDetails,
         _live: &dyn Fn() -> bool,
     ) -> Result<Loaded, Failure> {
         Err(Failure::Unsupported)
@@ -445,14 +535,6 @@ pub(crate) trait Source: Send + 'static {
         _field: SecretField,
         _kind: ReleaseKind,
         _proof: Option<Secret>,
-        _live: &dyn Fn() -> bool,
-    ) -> Result<Secret, Failure> {
-        Err(Failure::Unsupported)
-    }
-    fn change_master_password(
-        &mut self,
-        _current: Secret,
-        _next: Secret,
         _live: &dyn Fn() -> bool,
     ) -> Result<Secret, Failure> {
         Err(Failure::Unsupported)
@@ -724,11 +806,44 @@ impl<V: RecordVault> Source for Indexed<V> {
     fn activity(
         &mut self,
         stamp: Stamp,
-        offset: u32,
-        refused: bool,
+        query: ActivityQuery,
         live: &dyn Fn() -> bool,
     ) -> Result<ActivityPage, Failure> {
-        self.vault.activity(stamp, offset, refused, live)
+        self.vault.activity(stamp, query, live)
+    }
+    fn inspect_server(
+        &mut self,
+        input: String,
+        live: &dyn Fn() -> bool,
+    ) -> Result<ServerCheck, Failure> {
+        self.vault.inspect_server(input, live)
+    }
+    fn prepare_report(&mut self, stamp: Stamp, live: &dyn Fn() -> bool) -> Result<Report, Failure> {
+        self.vault.prepare_report(stamp, live)
+    }
+    fn save_report(
+        &mut self,
+        stamp: Stamp,
+        id: String,
+        live: &dyn Fn() -> bool,
+    ) -> Result<String, Failure> {
+        self.vault.save_report(stamp, id, live)
+    }
+    fn send_report(
+        &mut self,
+        stamp: Stamp,
+        id: String,
+        live: &dyn Fn() -> bool,
+    ) -> Result<ReportReceipt, Failure> {
+        self.vault.send_report(stamp, id, live)
+    }
+    fn compare(
+        &mut self,
+        stamp: Stamp,
+        ids: Vec<String>,
+        live: &dyn Fn() -> bool,
+    ) -> Result<sesame_core::MergeComparison, Failure> {
+        self.vault.compare(stamp, ids, live)
     }
     fn import_file(
         &mut self,
@@ -754,6 +869,9 @@ impl<V: RecordVault> Source for Indexed<V> {
     ) -> Result<(), Failure> {
         self.vault.change(stamp, change, live)
     }
+    fn report(&mut self) -> Option<String> {
+        self.vault.report()
+    }
     fn refresh_after_save(&self) -> bool {
         self.notes.is_some() || self.vault.capabilities().extended_records
     }
@@ -770,11 +888,11 @@ impl<V: RecordVault> Source for Indexed<V> {
         &mut self,
         key: usize,
         revision: u64,
-        title: String,
+        details: NoteDetails,
         live: &dyn Fn() -> bool,
     ) -> Result<Loaded, Failure> {
         let (notes, id) = self.note_target(key, revision, live)?;
-        notes.rename(id, revision, title, live)?;
+        notes.rename(id, revision, details, live)?;
         if !live() {
             return Err(Failure::Conflict);
         }
@@ -994,10 +1112,14 @@ impl<V: RecordVault> Source for Indexed<V> {
         let secret = if let Some((_, ItemPayload::Stored { fields, .. })) =
             self.index.notes.get(&key)
         {
-            let SecretField::CustomField(index) = field else {
-                return Err(Failure::Denied);
+            let hidden = match field {
+                SecretField::CustomField(index) => {
+                    fields.get(index).is_some_and(|f| f.slot.is_some())
+                }
+                SecretField::Imported(_) => true,
+                _ => false,
             };
-            if kind == ReleaseKind::AutoType || fields.get(index).is_none_or(|f| f.slot.is_none()) {
+            if kind == ReleaseKind::AutoType || !hidden {
                 return Err(Failure::Denied);
             }
             self.vault.release_secret(
@@ -1008,14 +1130,15 @@ impl<V: RecordVault> Source for Indexed<V> {
                 proof,
                 live,
             )?
-        } else if self.index.notes.contains_key(&key) {
+        } else if self.index.notes.contains_key(&key) && !matches!(field, SecretField::Imported(_))
+        {
             if field != SecretField::SecureNoteBody || kind != ReleaseKind::Reveal {
                 return Err(Failure::Denied);
             }
             self.notes.as_deref().ok_or(Failure::Unsupported)?.read(
                 &id,
                 self.index.keys[id.as_str()].1.revision,
-                proof.ok_or(Failure::Denied)?,
+                proof.unwrap_or_default(),
                 live,
             )?
         } else {
@@ -1032,18 +1155,6 @@ impl<V: RecordVault> Source for Indexed<V> {
             return Err(Failure::Conflict);
         }
         Ok(secret)
-    }
-
-    fn change_master_password(
-        &mut self,
-        current: Secret,
-        next: Secret,
-        live: &dyn Fn() -> bool,
-    ) -> Result<Secret, Failure> {
-        if !live() {
-            return Err(Failure::Conflict);
-        }
-        self.vault.change_master_password(current, next, live)
     }
 
     fn delete_local_vault(
