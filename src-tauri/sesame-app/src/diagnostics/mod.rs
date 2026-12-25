@@ -46,7 +46,7 @@ pub fn severity(code: &str) -> &'static str {
         | "totp_fill_listener_failed"
         | "terminal_listener_failed"
         | "web_process_terminated" => "error",
-        "key_page_fallback" => "warn",
+        "key_page_fallback" | "screen_lock_unwatched" => "warn",
         "fill_locked"
         | "fill_no_match"
         | "fill_denied"
@@ -204,6 +204,7 @@ pub fn allowed_code(value: &str) -> bool {
             | "selection_verified"
             | "modal_refused"
             | "key_page_fallback"
+            | "screen_lock_unwatched"
             | "web_process_terminated"
     )
 }

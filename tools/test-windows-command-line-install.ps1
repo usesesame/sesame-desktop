@@ -627,7 +627,7 @@ function Wait-UninstallCopy {
   param([datetime]$Since)
   $watch = [Diagnostics.Stopwatch]::StartNew()
   $quiet = 0
-  while ($watch.Elapsed.TotalSeconds -lt 120) {
+  while ($watch.Elapsed.TotalSeconds -lt 120 -or $quiet -gt 0) {
     $quiet = if ((Get-UninstallCopies $Since).Count -eq 0) { $quiet + 1 } else { 0 }
     if ($quiet -eq 3) { return [math]::Round($watch.Elapsed.TotalSeconds, 1) }
     Start-Sleep -Milliseconds 500

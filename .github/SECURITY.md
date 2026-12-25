@@ -405,6 +405,10 @@ good-faith report that turns out to be out of scope is not held against you.
   them answered earlier and now neither they nor the desktop's idle time
   answer, Sesame locks the vault once the automatic lock delay passes. While
   the desktop still reports idle time, the idle lock covers it instead.
+- On Linux the native app follows the screen lock through systemd logind only.
+  With no login session to follow, it opens and warns that it will not lock when
+  the screen locks or the computer sleeps, and when it cannot tell whether there
+  is one, it does not open the vault.
 - The AppImage copies its browser helper to
   `~/.local/share/sesame/browser-host` because the mounted image has no stable
   path. Unlike the deb and rpm, that copy sits in a folder your own programs can

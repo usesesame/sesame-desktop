@@ -1,3 +1,4 @@
+use super::login_session_tests::{FakeSession, TestBus};
 use super::*;
 use crate::test_profile::TempDataDir;
 use latticeui::platform::App;
@@ -11,6 +12,10 @@ const VAULT: &[u8] = b"fictional vault saved by the current app";
 const CHILD: &str = "SESAME_TEST_OWN_HOME";
 
 fn in_own_home() -> Option<PathBuf> {
+    in_own_home_on("unix:path=/nonexistent")
+}
+
+fn in_own_home_on(system_bus: &str) -> Option<PathBuf> {
     if env::var_os(CHILD).is_some() {
         return Some(env::home_dir().unwrap());
     }
@@ -25,7 +30,7 @@ fn in_own_home() -> Option<PathBuf> {
         .env("TMPDIR", &home.0)
         .env("XDG_RUNTIME_DIR", home.0.join("runtime"))
         .env("XDG_DATA_HOME", home.0.join("data"))
-        .env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent")
+        .env("DBUS_SYSTEM_BUS_ADDRESS", system_bus)
         .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
         .env(CHILD, "1")
         .current_dir(&home.0)
@@ -60,6 +65,11 @@ fn names(folder: &Path) -> Vec<String> {
         .collect();
     names.sort();
     names
+}
+
+fn diagnostics(folder: &Path) -> String {
+    let file = sesame_app::diagnostics::log::DIAGNOSTIC_FILE;
+    fs::read_to_string(folder.join("logs").join(file)).unwrap()
 }
 
 fn copies(paths: &AppPaths) -> Vec<Vec<u8>> {
@@ -269,6 +279,50 @@ fn a_computer_without_a_login_session_opens_and_keeps_its_gate_open() {
     let monitor = window.session_monitor().unwrap();
     assert!(monitor.gate().generation().is_some());
     assert!(window.runtime.program.screen_lock_is_unwatched());
+    let log = diagnostics(&home.join("fictional"));
+    assert_eq!(log.matches("\"screen_lock_unwatched\"").count(), 1, "{log}");
+    assert!(!log.contains("nonexistent"), "{log}");
+}
+
+#[test]
+fn a_new_profile_logs_the_unwatched_screen_once_it_exists() {
+    let folder = TempDataDir::new("unwatched");
+    let paths = AppPaths::from_data_dir(folder.0.clone());
+    let core = HostCore::new(paths.clone());
+    core.record_unwatched_screen();
+    assert!(names(&folder.0).is_empty());
+    fs::write(paths.vault_path(), VAULT).unwrap();
+    core.record_profile_created();
+    let log = diagnostics(&folder.0);
+    assert_eq!(log.matches("\"screen_lock_unwatched\"").count(), 1, "{log}");
+}
+
+#[test]
+fn a_second_graphical_login_keeps_the_vault_closed() {
+    let bus = env::var_os(CHILD)
+        .is_none()
+        .then(|| TestBus::with_logind([FakeSession::wayland(), FakeSession::wayland()]));
+    let address = bus.as_ref().map_or("", |bus| bus.address());
+    let Some(home) = in_own_home_on(address) else {
+        return;
+    };
+    let paths = profile_at(&home.join("fictional"));
+    let refused = open(
+        Opening {
+            paths: paths.clone(),
+            create: false,
+            theme: None,
+            integrations: false,
+            shell: None,
+        },
+        session_monitor,
+    );
+    let reason = refused.err().unwrap();
+    assert!(
+        reason.contains("can't tell when this computer locks. ambiguous graphical session"),
+        "{reason}"
+    );
+    assert!(!paths.data_dir().join("logs").exists());
 }
 
 #[test]

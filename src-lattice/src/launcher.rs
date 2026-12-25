@@ -1,4 +1,6 @@
 use std::env;
+#[cfg(any(target_os = "linux", windows))]
+use std::io::Write;
 use std::path::PathBuf;
 
 #[cfg(target_os = "linux")]
@@ -20,6 +22,10 @@ use sesame_native_ui::remembered::Theme;
 use sesame_native_ui::shell_bridge::{Activator, DesktopShell};
 use sesame_native_ui::{Application, Desktop, Window, load, stylist};
 
+#[cfg(target_os = "linux")]
+mod login_session;
+#[cfg(all(test, target_os = "linux"))]
+mod login_session_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod own_home_tests;
 #[cfg(any(target_os = "linux", windows))]
@@ -135,20 +141,26 @@ type ScreenLock = (Monitor, Option<HostSession>);
 
 #[cfg(target_os = "linux")]
 fn session_monitor() -> Result<ScreenLock, String> {
-    Ok(match Monitor::system_or_user_display() {
-        Ok(monitor) => (monitor, None),
-        Err(_) => {
+    match Monitor::system_or_user_display() {
+        Ok(monitor) => Ok((monitor, None)),
+        Err(_) if login_session::is_absent(login_session::SystemLogind::connect()) => {
             let (monitor, unwatched) = Monitor::from_host(HostState::Active);
-            (monitor, Some(unwatched))
+            Ok((monitor, Some(unwatched)))
         }
-    })
+        Err(error) => Err(cannot_watch(error)),
+    }
 }
 
 #[cfg(windows)]
 fn session_monitor() -> Result<ScreenLock, String> {
     Monitor::system()
         .map(|monitor| (monitor, None))
-        .map_err(|error| format!("Sesame can't tell when this computer locks. {error}"))
+        .map_err(cannot_watch)
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn cannot_watch(error: impl std::fmt::Display) -> String {
+    format!("Sesame can't tell when this computer locks. {error}")
 }
 
 #[cfg(any(target_os = "linux", windows))]
@@ -167,6 +179,8 @@ fn open(
     let mut app = super::connect(dark, core.clone(), monitor, opening.create)
         .remembering(remembered, move |choice| keeper.remember(choice));
     if let Some(session) = unwatched {
+        core.record_unwatched_screen();
+        let _ = writeln!(std::io::stderr(), "screen_lock_unwatched");
         app = app.without_screen_lock(session);
     }
     if let Some(shell) = opening.shell {

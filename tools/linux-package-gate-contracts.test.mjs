@@ -8,7 +8,7 @@ import test from 'node:test'
 
 import { parseCargoLock } from './dependency-admission.mjs'
 import { PACKAGE_RUN_SCHEMA, disabledWebviewFeatures, judgeWebviewFeatures, requiredPackageSteps, validateLinuxPackageEvidence } from './linux-installed-package-gate.mjs'
-import { APPIMAGE_RUN_SCHEMA, RPM_RUN_SCHEMA, SHIPPED_RUN_SCHEMA, apprunHooksForceX11, evidenceFilenameByFormat, formatForPackage, judgeTerminalHelp, judgeTerminalNotRunning, requiredAppImageSteps, requiredRpmSteps, requiredShippedSteps, runTerminalVerb, shippedPackageRuntimeRootBase, shippedPackageWorkRootBase, terminalVerbEnvironment, validateLinuxAppImageShippedEvidence, validateLinuxRpmShippedEvidence, validateLinuxShippedEvidence } from './linux-shipped-package-gate.mjs'
+import { APPIMAGE_RUN_SCHEMA, RPM_RUN_SCHEMA, SHIPPED_RUN_SCHEMA, apprunHooksForceX11, evidenceFilenameByFormat, formatForPackage, judgeScreenLock, judgeTerminalHelp, judgeTerminalNotRunning, requiredAppImageSteps, requiredRpmSteps, requiredShippedSteps, runTerminalVerb, shippedPackageRuntimeRootBase, shippedPackageWorkRootBase, terminalVerbEnvironment, validateLinuxAppImageShippedEvidence, validateLinuxRpmShippedEvidence, validateLinuxShippedEvidence } from './linux-shipped-package-gate.mjs'
 import { digest, fetchTool, installPinnedTool, pinnedBundleTools, verifiedCliVersion } from './prepare-linux-bundle-tools.mjs'
 import { appProcessAlive, chromeHostManifestMatches, linuxBrowserEnvironment, pinnedChromeOrigin, storeChromeOrigin, trustedChromeOrigins } from './desktop-e2e-bridge.mjs'
 
@@ -239,6 +239,18 @@ test('the AppImage gate keeps the documented display backend trade', async () =>
   const source = await readFile(path.join(repository, 'tools', 'linux-shipped-package-gate.mjs'), 'utf8')
   assert.match(source, /apprun-hooks/, 'the AppImage gate does not read the apprun hooks')
   assert.match(source, /apprunHooksForceX11/, 'the AppImage gate does not assert the x11 hook')
+})
+
+test('the native package gate fails when the app warns about the screen lock', async () => {
+  const [gate, launcher] = await Promise.all([
+    'tools/linux-shipped-package-gate.mjs',
+    'src-lattice/src/launcher.rs',
+  ].map((file) => readFile(path.join(repository, file), 'utf8')))
+  const code = launcher.match(/core\.record_unwatched_screen\(\);\s+let _ = writeln!\(std::io::stderr\(\), "([^"]+)"\);/)?.[1]
+  assert.ok(code, 'the native app no longer prints its warning code')
+  assert.deepEqual(judgeScreenLock('Fictional driver notice.\n'), { ok: true })
+  assert.equal(judgeScreenLock(`Fictional driver notice.\n${code}\n`).ok, false)
+  assert.equal(gate.match(/recordStop\(steps, 'app\.stop', stop\)\n {2}recordScreenLock\(context, output\)/g)?.length, 3)
 })
 
 test('the shipped evidence filenames and format inference stay stable', () => {
