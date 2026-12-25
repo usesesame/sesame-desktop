@@ -30,7 +30,7 @@ export function summarizeUpdates(input: {
   if (status.available && status.version) {
     return {
       title: `Sesame ${status.version} is ready to install`,
-      detail: `You have ${installed}. Sesame restarts to finish, and the vault locks.${status.body ? ` ${status.body}` : ''}`,
+      detail: `You have ${installed}. Sesame restarts to finish, and the vault locks.`,
       footer: 'Update ready',
       unlockLine: `Sesame ${status.version} is available. Update after you unlock.`,
       attention: true,

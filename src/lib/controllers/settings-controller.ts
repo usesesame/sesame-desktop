@@ -513,7 +513,7 @@ export function createSettingsController({ stores, feedback, modal, presence, on
     state,
     refreshDiagnosticStatus,
     refreshServiceConnection,
-    openAccountPage: (page: 'account' | 'billing' | 'releases' | 'source') => { void openSesamePage(page).catch((error) => feedback.setError(error)) },
+    openAccountPage: (page: 'account' | 'billing' | 'releases' | 'changelog' | 'source') => { void openSesamePage(page).catch((error) => feedback.setError(error)) },
     checkForUpdate,
     setUpdateChecks,
     installUpdate,

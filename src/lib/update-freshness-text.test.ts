@@ -49,6 +49,13 @@ describe('the update summary', () => {
     expect(summarizeUpdates({ ...base, selfUpdates: true, status: reached({ state: 'newer_exists', version: '0.7.1' }) }).canInstall).toBe(false)
   })
 
+  it('shows only its own words for an update, whatever text the manifest carried', () => {
+    const status = { available: true, reached: true, supported: true, version: '0.7.1', body: 'Sign in at https://phish.example', notes: 'Sign in at https://phish.example' }
+    const summary = summarizeUpdates({ ...base, selfUpdates: true, status })
+    expect(summary.detail).toBe('You have 0.7.0. Sesame restarts to finish, and the vault locks.')
+    expect(JSON.stringify(summary)).not.toContain('phish')
+  })
+
   it('keeps the footer on Updates not checked while the switch is off, whatever a check said', () => {
     for (const status of [reached({ state: 'confirmed', at }), missed({ state: 'unconfirmed', at })]) {
       expect(summarizeUpdates({ ...base, enabled: false, selfUpdates: false, status }).footer).toBe('Updates not checked')

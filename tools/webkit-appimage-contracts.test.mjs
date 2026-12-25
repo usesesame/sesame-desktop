@@ -132,7 +132,7 @@ for (const workflow of ['ci.yml', 'release-linux-early-access.yml']) {
       '--bundles deb,rpm\n',
       'install-webkit-runtime.mjs --runtime webkit-runtime-output',
       '--bundles appimage\n',
-      'install-webkit-runtime.mjs --restore',
+      workflow === 'ci.yml' ? 'install-webkit-runtime.mjs --restore' : '\n  test-packages:\n',
       '--runtime webkit-runtime-output \\',
       'check-webkitgtk-advisories.mjs --sbom',
     ].map((marker) => [marker, body.indexOf(marker)])
@@ -144,6 +144,13 @@ for (const workflow of ['ci.yml', 'release-linux-early-access.yml']) {
     assert.doesNotMatch(body, /--bundles deb,rpm,appimage/)
   })
 }
+
+test('the release tests its packages on a runner that never had the pinned WebKitGTK installed', () => {
+  const body = read('.github', 'workflows', 'release-linux-early-access.yml')
+  const [build, tests] = body.split('\n  test-packages:\n')
+  assert.doesNotMatch(tests, /install-webkit-runtime\.mjs/)
+  assert.doesNotMatch(build, /linux-(?:shipped|installed)-package-gate\.mjs/)
+})
 
 const jobOf = (body, name, next) => body.slice(body.indexOf(`\n  ${name}:\n`), next ? body.indexOf(`\n  ${next}:\n`) : undefined)
 

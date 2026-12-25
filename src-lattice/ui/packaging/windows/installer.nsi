@@ -57,6 +57,8 @@ Function RunMainBinaryAsUser
 FunctionEnd
 
 Function .onInit
+  UnsafeStrCpy $TEMP "$PROGRAMFILES64"
+  InitPluginsDir
   SetShellVarContext all
   ${If} ${RunningX64}
     SetRegView 64
@@ -138,6 +140,11 @@ Function .onInstSuccess
       Call RunMainBinaryAsUser
     ${EndIf}
   ${EndIf}
+FunctionEnd
+
+Function un.onInit
+  UnsafeStrCpy $TEMP "$PROGRAMFILES64"
+  InitPluginsDir
 FunctionEnd
 
 Section "Uninstall"

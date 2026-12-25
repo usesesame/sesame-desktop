@@ -12,6 +12,13 @@ release cannot be published without saying what changed in it.
   before opening the file picker if you need to confirm your identity again.
 - If you choose **Add a login** during setup, the Sync prompt waits until
   you close the editor.
+- The update message shows only the version and Sesame's own words, because the
+  text that used to follow it was not signed. **What's new** opens this
+  changelog. When Sesame cannot install a waiting update itself, the button
+  says **Releases** and opens the releases page.
+- The Windows installer and uninstaller keep their plugin files in a folder that
+  only administrators can write. The installer keeps the WebView2 setup there
+  too.
 
 ## 0.8.1
 

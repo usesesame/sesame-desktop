@@ -744,6 +744,8 @@ impl Desktop {
             .available
             .as_ref()
             .map(|version| crate::updater::available_message(version.as_ref()));
+        let (releases_label, releases_url) =
+            crate::updater::release_link(native && available.is_some());
         let unavailable = native && self.store.connected.data.is_none();
         let downloading = about.downloading().filter(|_| checking);
         let update_copy = if unavailable {
@@ -856,14 +858,9 @@ impl Desktop {
                                         .attr("type", "button")
                                         .class("text-button")
                                         .on_click(imsg(IntegrationMsg::OpenExternalUrl(
-                                            "https://github.com/usesesame/sesame-desktop/releases"
-                                                .into(),
+                                            releases_url.into(),
                                         )))
-                                        .text(if native && available.is_some() {
-                                            "What's new"
-                                        } else {
-                                            "Releases"
-                                        }),
+                                        .text(releases_label),
                                 ),
                         )
                         .child(update_row)

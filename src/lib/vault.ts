@@ -1687,7 +1687,7 @@ export async function getServiceAccount(): Promise<import('./types').ServiceAcco
   return invoke('get_service_account')
 }
 
-export type SesamePage = 'account' | 'billing' | 'releases' | 'source'
+export type SesamePage = 'account' | 'billing' | 'releases' | 'changelog' | 'source'
 
 export async function openSesamePage(page: SesamePage): Promise<void> {
   if (previewMode) return

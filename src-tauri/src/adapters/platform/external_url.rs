@@ -290,6 +290,10 @@ mod tests {
     #[test]
     fn the_project_pages_are_fixed_addresses() {
         assert_eq!(
+            project_page_url("changelog").map(String::from).as_deref(),
+            Some("https://github.com/usesesame/sesame-desktop/blob/main/CHANGELOG.md")
+        );
+        assert_eq!(
             project_page_url("releases").map(String::from).as_deref(),
             Some("https://github.com/usesesame/sesame-desktop/releases")
         );
