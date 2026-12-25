@@ -12,6 +12,11 @@ release cannot be published without saying what changed in it.
   before opening the file picker if you need to confirm your identity again.
 - If you choose **Add a login** during setup, the Sync prompt waits until
   you close the editor.
+- A damaged website icon no longer closes Sesame. The login keeps its plain icon.
+- On Windows, auto-type refuses a login whose username or password holds a hidden
+  key press such as Enter, and tells you why.
+- The import preview counts the accounts you already saved without saying whether
+  their passwords match.
 
 ## 0.8.1
 
