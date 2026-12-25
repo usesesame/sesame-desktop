@@ -5,7 +5,7 @@ use zeroize::Zeroizing;
 
 use crate::release::{ReleasePresence, PRESENCE_REQUIRED};
 use crate::test_support::{grant, TestVault};
-use sesame_core::api::{open_vault_bytes, open_vault_with_key};
+use sesame_core::api::{open_vault_bytes, open_vault_with_key, unwrap_key_with_password};
 
 use crate::vault::crypto::{decrypt_bytes, default_kdf_params, derive_key, encrypt_bytes};
 use crate::vault::key_proof::VAULT_CHANGED_DURING_CHECK;
@@ -19,6 +19,7 @@ use crate::vault::{
     RemoveUnlockPinResult, SetUnlockPinRequest, VaultState, PIN_WRAP_AAD,
 };
 
+use super::lifecycle::unlock_vault_in_state;
 use super::tests::FakeEffects;
 use super::unlock::{
     disable_windows_hello_in_state, enable_windows_hello_in_state, remove_unlock_pin_in_state,
@@ -26,6 +27,10 @@ use super::unlock::{
 };
 use super::DesktopEffects;
 use crate::sync::coordinator::Coordinator;
+
+#[path = "../../../sesame-core/tests/support/stack_probe.rs"]
+mod stack_probe;
+use stack_probe::StackLeftovers;
 
 const PIN: &str = "135790";
 const MASTER_PASSWORD: &str = "fictional master password";
@@ -67,9 +72,7 @@ fn store_pin_wrap(vault: &TestVault) {
     let session = session.as_mut().expect("session");
     let kdf = default_kdf_params();
     let protected_pepper = URL_SAFE_NO_PAD.encode([9_u8; 32]);
-    let wrapping_key = Zeroizing::new(
-        derive_key(&format!("{PIN}:{protected_pepper}"), &kdf).expect("derived key"),
-    );
+    let wrapping_key = derive_key(&format!("{PIN}:{protected_pepper}"), &kdf).expect("derived key");
     let key_wrap = session
         .expose_vault_key(|key| encrypt_bytes(&wrapping_key, key, PIN_WRAP_AAD))
         .expect("wrapped key");
@@ -208,7 +211,7 @@ fn a_pin_survives_a_record_save_while_it_is_prepared() {
             &vault.state,
             &FakeEffects::new(vault.path().to_path_buf()),
             &checked,
-            &crate::vault::key_proof::NewPinWrap::for_tests([4_u8; 32]),
+            &crate::vault::key_proof::NewPinWrap::for_tests(&[4_u8; 32]),
         ),
         Ok(())
     );
@@ -314,9 +317,8 @@ fn stored_file(vault: &TestVault) -> VaultFile {
 
 fn old_key_from_pin(file: &VaultFile) -> [u8; 32] {
     let wrap = file.pin_wrap.as_ref().expect("pin wrap");
-    let wrapping_key = Zeroizing::new(
-        derive_key(&format!("{PIN}:{}", wrap.protected_pepper), &wrap.kdf).expect("derived key"),
-    );
+    let wrapping_key =
+        derive_key(&format!("{PIN}:{}", wrap.protected_pepper), &wrap.kdf).expect("derived key");
     decrypt_bytes(&wrapping_key, &wrap.key_wrap, PIN_WRAP_AAD)
         .expect("old vault key")
         .as_slice()
@@ -476,13 +478,42 @@ fn removing_a_pin_gives_the_vault_a_new_key_and_keeps_the_password_and_kit() {
     assert_ne!(after.key_wrap.ciphertext, copy_with_pin.key_wrap.ciphertext);
     assert!(open_vault_bytes(&vault_bytes(&vault), MASTER_PASSWORD).is_ok());
     assert!(open_vault_bytes(&vault_bytes(&vault), &vault.recovery_kit).is_ok());
-    assert!(open_vault_with_key(&after, old_key).is_err());
-    assert!(open_vault_with_key(&copy_with_pin, old_key).is_ok());
+    assert!(open_vault_with_key(&after, &old_key).is_err());
+    assert!(open_vault_with_key(&copy_with_pin, &old_key).is_ok());
     assert_ne!(vault.state.session_epoch(), epoch);
     assert_eq!(
         presence.require(vault.state.session_epoch()),
         Err(PRESENCE_REQUIRED.to_string())
     );
+}
+
+#[test]
+fn unlocking_and_changing_the_vault_key_leave_no_key_on_the_stack() {
+    let vault = vault();
+    store_pin_wrap(&vault);
+    let before = stored_file(&vault);
+    let old_key = unwrap_key_with_password(&before, MASTER_PASSWORD).expect("old key");
+    let effects = local_effects(&vault);
+    let presence = ReleasePresence::default();
+    *vault.state.session.lock().expect("session lock") = None;
+
+    let leftovers = StackLeftovers::after(|| {
+        unlock_vault_in_state(
+            &vault.state,
+            &presence,
+            &effects,
+            Zeroizing::new(MASTER_PASSWORD.to_string()),
+        )
+        .expect("unlocked vault");
+        grant(&vault, &presence);
+        remove_unlock_pin_in_state(&vault.state, &presence, &effects, right_removal(&vault))
+            .expect("changed key");
+    });
+
+    let new_key = unwrap_key_with_password(&stored_file(&vault), MASTER_PASSWORD).expect("new key");
+    assert_ne!(*old_key, *new_key);
+    assert!(!leftovers.contain_part_of(&old_key));
+    assert!(!leftovers.contain_part_of(&new_key));
 }
 
 #[test]
@@ -668,7 +699,7 @@ fn a_device_with_sync_drops_the_pin_and_keeps_its_vault_key() {
     let after = stored_file(&vault);
     assert!(after.pin_wrap.is_none());
     assert!(!session_has_pin(&vault));
-    assert!(open_vault_with_key(&after, old_key).is_ok());
+    assert!(open_vault_with_key(&after, &old_key).is_ok());
 }
 
 #[test]
@@ -714,7 +745,7 @@ fn a_pin_prepared_before_a_removal_is_not_saved_after_it() {
         &vault.state,
         &FakeEffects::new(vault.path().to_path_buf()),
         &checked,
-        &crate::vault::key_proof::NewPinWrap::for_tests([4_u8; 32]),
+        &crate::vault::key_proof::NewPinWrap::for_tests(&[4_u8; 32]),
     );
     assert_eq!(saved, Err(VAULT_CHANGED_DURING_CHECK.to_string()));
     assert!(!session_has_pin(&vault));
@@ -740,7 +771,7 @@ fn a_pin_prepared_before_a_removal_on_a_sync_device_is_not_saved_after_it() {
         &vault.state,
         &FakeEffects::new(vault.path().to_path_buf()),
         &checked,
-        &crate::vault::key_proof::NewPinWrap::for_tests([4_u8; 32]),
+        &crate::vault::key_proof::NewPinWrap::for_tests(&[4_u8; 32]),
     );
     assert_eq!(saved, Err(VAULT_CHANGED_DURING_CHECK.to_string()));
     assert!(!session_has_pin(&vault));
@@ -762,7 +793,7 @@ fn a_pin_setup_survives_a_record_save_that_leaves_the_pin_alone() {
         &vault.state,
         &FakeEffects::new(vault.path().to_path_buf()),
         &checked,
-        &crate::vault::key_proof::NewPinWrap::for_tests([4_u8; 32]),
+        &crate::vault::key_proof::NewPinWrap::for_tests(&[4_u8; 32]),
     );
     assert_eq!(saved, Ok(()));
     assert!(session_has_pin(&vault));

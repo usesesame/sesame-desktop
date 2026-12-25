@@ -6,6 +6,7 @@ use sha2::Sha256;
 use zeroize::Zeroizing;
 
 use sesame_core::crypto::{decrypt_bytes, encrypt_bytes};
+use sesame_core::key_bytes::{with_cleared_stack, KeyBytes};
 use sesame_core::types::CipherBlob;
 use sesame_core::VaultResult;
 
@@ -26,20 +27,24 @@ pub struct Sealed {
 }
 
 pub fn seal_id(vault_key: &[u8; 32]) -> String {
-    let hkdf = Hkdf::<Sha256>::new(None, vault_key);
-    let mut id = [0u8; SEAL_ID_BYTES];
-    let _ = hkdf.expand(SEAL_ID_LABEL, &mut id);
-    URL_SAFE_NO_PAD.encode(id)
+    with_cleared_stack(|| {
+        let hkdf = Hkdf::<Sha256>::new(None, vault_key);
+        let mut id = [0u8; SEAL_ID_BYTES];
+        let _ = hkdf.expand(SEAL_ID_LABEL, &mut id);
+        URL_SAFE_NO_PAD.encode(id)
+    })
 }
 
-fn sealing_key(vault_key: &[u8; 32], purpose: &str) -> VaultResult<Zeroizing<[u8; 32]>> {
-    let hkdf = Hkdf::<Sha256>::new(None, vault_key);
-    let mut info = SEAL_KEY_LABEL.to_vec();
-    info.extend_from_slice(purpose.as_bytes());
-    let mut key = Zeroizing::new([0u8; 32]);
-    hkdf.expand(&info, key.as_mut_slice())
-        .map_err(|_| "Sesame could not seal this device's Sync keys.".to_string())?;
-    Ok(key)
+fn sealing_key(vault_key: &[u8; 32], purpose: &str) -> VaultResult<KeyBytes> {
+    with_cleared_stack(|| {
+        let hkdf = Hkdf::<Sha256>::new(None, vault_key);
+        let mut info = SEAL_KEY_LABEL.to_vec();
+        info.extend_from_slice(purpose.as_bytes());
+        let mut key = KeyBytes::zeroed();
+        hkdf.expand(&info, &mut *key)
+            .map_err(|_| "Sesame could not seal this device's Sync keys.".to_string())?;
+        Ok(key)
+    })
 }
 
 pub fn seal(
@@ -93,8 +98,20 @@ pub fn keep_only(seals: &mut Vec<Sealed>, vault_key: &[u8; 32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stack_probe::StackLeftovers;
 
     const AAD: &[u8] = b"fictional aad";
+
+    #[test]
+    fn deriving_a_seal_leaves_no_key_on_the_stack() {
+        let vault_key = KeyBytes::random().expect("vault key");
+        let key = sealing_key(&vault_key, "identity").expect("sealing key");
+        let naming = StackLeftovers::after(|| drop(seal_id(&vault_key)));
+        assert!(!naming.contain_part_of(&vault_key));
+        let deriving = StackLeftovers::after(|| drop(sealing_key(&vault_key, "identity")));
+        assert!(!deriving.contain_part_of(&vault_key));
+        assert!(!deriving.contain_part_of(&key));
+    }
 
     #[test]
     fn a_seal_opens_only_with_its_own_vault_key() {

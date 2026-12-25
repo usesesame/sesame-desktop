@@ -393,13 +393,13 @@ pub fn verify_with_key(
     payload: &[u8],
     failure: ProofError,
 ) -> ProofResult<()> {
-    let key: [u8; KEY_BYTES] = decode_exact(encoded_key, KEY_BYTES)
+    let public_key: [u8; KEY_BYTES] = decode_exact(encoded_key, KEY_BYTES)
         .and_then(|bytes| bytes.try_into().ok())
         .ok_or_else(|| failure.clone())?;
     let signature: [u8; SIGNATURE_BYTES] = decode_exact(encoded_signature, SIGNATURE_BYTES)
         .and_then(|bytes| bytes.try_into().ok())
         .ok_or_else(|| failure.clone())?;
-    let verifying = VerifyingKey::from_bytes(&key).map_err(|_| failure.clone())?;
+    let verifying = VerifyingKey::from_bytes(&public_key).map_err(|_| failure.clone())?;
     verifying
         .verify_strict(payload, &Signature::from_bytes(&signature))
         .map_err(|_| failure)

@@ -80,11 +80,11 @@ fn a_vault_file_cannot_be_relabelled_into_another_format() {
         let mut relabelled = file.clone();
         relabelled.format_version = version;
         assert!(
-            open_vault_with_key(&relabelled, key).is_err(),
+            open_vault_with_key(&relabelled, &key).is_err(),
             "format {version} still authenticated the payload"
         );
     }
-    assert!(open_vault_with_key(&file, key).is_ok());
+    assert!(open_vault_with_key(&file, &key).is_ok());
 }
 
 #[test]
@@ -93,7 +93,7 @@ fn the_setup_flag_is_bound_into_the_payload_label() {
 
     let mut claimed_pending = file.clone();
     claimed_pending.setup_complete = false;
-    assert!(open_vault_with_key(&claimed_pending, key).is_err());
+    assert!(open_vault_with_key(&claimed_pending, &key).is_err());
 
     let mut pending_payload = VaultPayload::default();
     pending_payload.vault_name = "Vault A".to_string();
@@ -105,11 +105,11 @@ fn the_setup_flag_is_bound_into_the_payload_label() {
         PENDING_SETUP_PAYLOAD_AAD,
     )
     .expect("sealed payload");
-    assert!(open_vault_with_key(&honestly_pending, key).is_ok());
+    assert!(open_vault_with_key(&honestly_pending, &key).is_ok());
 
     let mut relabelled_complete = honestly_pending;
     relabelled_complete.setup_complete = true;
-    assert!(open_vault_with_key(&relabelled_complete, key).is_err());
+    assert!(open_vault_with_key(&relabelled_complete, &key).is_err());
 }
 
 #[test]
@@ -160,8 +160,8 @@ fn a_wrap_sealed_under_the_payload_label_never_unwraps() {
     confused.key_wrap = wrap(&[7_u8; 32], PASSWORD_A, &file.kdf, PAYLOAD_AAD);
 
     assert!(open_vault_with_password(&confused, PASSWORD_A).is_err());
-    assert!(open_vault_with_key(&confused, [7_u8; 32]).is_err());
-    assert!(open_vault_with_key(&file, real_key).is_ok());
+    assert!(open_vault_with_key(&confused, &[7_u8; 32]).is_err());
+    assert!(open_vault_with_key(&file, &real_key).is_ok());
 }
 
 #[test]
@@ -178,7 +178,7 @@ fn flipped_payload_and_nonce_bytes_never_authenticate() {
         let mut tampered = file.clone();
         tampered.payload.ciphertext = flip_char(&file.payload.ciphertext, index);
         assert!(
-            open_vault_with_key(&tampered, key).is_err(),
+            open_vault_with_key(&tampered, &key).is_err(),
             "a ciphertext flip at byte {index} still authenticated"
         );
     }
@@ -191,7 +191,7 @@ fn flipped_payload_and_nonce_bytes_never_authenticate() {
         let mut tampered = file.clone();
         tampered.payload.nonce = flip_char(&file.payload.nonce, index);
         assert!(
-            open_vault_with_key(&tampered, key).is_err(),
+            open_vault_with_key(&tampered, &key).is_err(),
             "a nonce flip at byte {index} still authenticated"
         );
     }
@@ -206,14 +206,14 @@ fn a_truncated_payload_is_rejected() {
         truncated.payload.ciphertext =
             file.payload.ciphertext[..file.payload.ciphertext.len() - cut].to_string();
         assert!(
-            open_vault_with_key(&truncated, key).is_err(),
+            open_vault_with_key(&truncated, &key).is_err(),
             "a cut of {cut} still authenticated"
         );
     }
 
     let mut emptied = file.clone();
     emptied.payload.ciphertext = String::new();
-    assert!(open_vault_with_key(&emptied, key).is_err());
+    assert!(open_vault_with_key(&emptied, &key).is_err());
 }
 
 #[test]
@@ -222,7 +222,7 @@ fn a_payload_nonce_reused_from_another_blob_is_rejected() {
 
     let mut reused = file.clone();
     reused.payload.nonce = file.key_wrap.nonce.clone();
-    assert!(open_vault_with_key(&reused, key).is_err());
+    assert!(open_vault_with_key(&reused, &key).is_err());
 }
 
 #[test]
@@ -377,7 +377,7 @@ fn a_backup_file_that_uses_the_wrong_label_is_refused() {
         PASSWORD_A
     )
     .is_err());
-    assert!(open_vault_with_key(&relabelled, key).is_err());
+    assert!(open_vault_with_key(&relabelled, &key).is_err());
 
     remove_backup(&path);
     remove_backup(&relabelled_path);

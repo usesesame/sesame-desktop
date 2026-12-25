@@ -10,9 +10,11 @@ use unicode_normalization::UnicodeNormalization;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
-    types::*, util::fill_random, VaultResult, MAX_KDF_ITERATIONS, MAX_KDF_MEMORY_KIB,
-    MAX_KDF_PARALLELISM, MAX_KDF_TOTAL_WORK, MAX_VAULT_FILE_BYTES, MIN_KDF_ITERATIONS,
-    MIN_KDF_MEMORY_KIB, VAULT_SIZE_LIMIT_MESSAGE,
+    key_bytes::{with_cleared_stack, KeyBytes},
+    types::*,
+    util::fill_random,
+    VaultResult, MAX_KDF_ITERATIONS, MAX_KDF_MEMORY_KIB, MAX_KDF_PARALLELISM, MAX_KDF_TOTAL_WORK,
+    MAX_VAULT_FILE_BYTES, MIN_KDF_ITERATIONS, MIN_KDF_MEMORY_KIB, VAULT_SIZE_LIMIT_MESSAGE,
 };
 
 const MASTER_PASSWORD_KDF_MEMORY_KIB: u32 = 131_072;
@@ -37,7 +39,7 @@ fn kdf_params_with_memory(memory_kib: u32) -> KdfParams {
     }
 }
 
-pub fn derive_key(password: &str, params: &KdfParams) -> VaultResult<[u8; 32]> {
+pub fn derive_key(password: &str, params: &KdfParams) -> VaultResult<KeyBytes> {
     let normalized = Zeroizing::new(password.nfc().collect::<String>());
     derive_key_from_exact(&normalized, params)
 }
@@ -63,7 +65,7 @@ pub fn unwrap_with_password(
     aad: &[u8],
 ) -> VaultResult<Option<Zeroizing<Vec<u8>>>> {
     for form in password_forms(password) {
-        let wrapping_key = Zeroizing::new(derive_key_from_exact(&form, params)?);
+        let wrapping_key = derive_key_from_exact(&form, params)?;
         if let Ok(bytes) = decrypt_bytes(&wrapping_key, blob, aad) {
             return Ok(Some(bytes));
         }
@@ -71,7 +73,7 @@ pub fn unwrap_with_password(
     Ok(None)
 }
 
-fn derive_key_from_exact(password: &str, params: &KdfParams) -> VaultResult<[u8; 32]> {
+fn derive_key_from_exact(password: &str, params: &KdfParams) -> VaultResult<KeyBytes> {
     validate_kdf_params(params)?;
     let salt = URL_SAFE_NO_PAD
         .decode(&params.salt)
@@ -90,7 +92,7 @@ fn derive_key_from_exact(password: &str, params: &KdfParams) -> VaultResult<[u8;
         .map_err(|_| "Sesame could not derive a local vault key.".to_string())?;
     memory.resize(block_count, Block::new());
     let mut memory = Zeroizing::new(memory);
-    derive_key_with_memory(password, &salt, config, &mut memory)
+    with_cleared_stack(|| derive_key_with_memory(password, &salt, config, &mut memory))
 }
 
 fn derive_key_with_memory(
@@ -98,11 +100,15 @@ fn derive_key_with_memory(
     salt: &[u8],
     config: Params,
     memory: &mut [Block],
-) -> VaultResult<[u8; 32]> {
+) -> VaultResult<KeyBytes> {
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, config);
-    let mut output = [0_u8; 32];
-    let result =
-        argon2.hash_password_into_with_memory(password.as_bytes(), salt, &mut output, &mut *memory);
+    let mut output = KeyBytes::zeroed();
+    let result = argon2.hash_password_into_with_memory(
+        password.as_bytes(),
+        salt,
+        &mut *output,
+        &mut *memory,
+    );
     memory.iter_mut().zeroize();
     result.map_err(|_| "Sesame could not derive a local vault key.".to_string())?;
     Ok(output)
@@ -132,6 +138,10 @@ pub fn validate_kdf_params(params: &KdfParams) -> VaultResult<()> {
 }
 
 pub fn encrypt_bytes(key: &[u8; 32], plaintext: &[u8], aad: &[u8]) -> VaultResult<CipherBlob> {
+    with_cleared_stack(|| encrypt_with_cipher(key, plaintext, aad))
+}
+
+fn encrypt_with_cipher(key: &[u8; 32], plaintext: &[u8], aad: &[u8]) -> VaultResult<CipherBlob> {
     let cipher = XChaCha20Poly1305::new_from_slice(key)
         .map_err(|_| "Sesame could not initialise local encryption.".to_string())?;
     let mut nonce = [0_u8; 24];
@@ -152,6 +162,14 @@ pub fn encrypt_bytes(key: &[u8; 32], plaintext: &[u8], aad: &[u8]) -> VaultResul
 }
 
 pub fn decrypt_bytes(
+    key: &[u8; 32],
+    blob: &CipherBlob,
+    aad: &[u8],
+) -> VaultResult<Zeroizing<Vec<u8>>> {
+    with_cleared_stack(|| decrypt_with_cipher(key, blob, aad))
+}
+
+fn decrypt_with_cipher(
     key: &[u8; 32],
     blob: &CipherBlob,
     aad: &[u8],
@@ -284,6 +302,8 @@ pub fn bytes_match(left: &[u8], right: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::key_bytes::CLEARED_STACK_BYTES;
+    use crate::stack_probe::StackLeftovers;
     use crate::types::{Attachment, DocumentMetadata};
     use crate::WRAP_AAD;
 
@@ -296,12 +316,52 @@ mod tests {
     }
 
     #[test]
+    fn key_work_stays_inside_the_cleared_stack() {
+        let key = KeyBytes::random().expect("key");
+        let params = owned_kdf_params();
+        let salt = URL_SAFE_NO_PAD.decode(&params.salt).expect("salt");
+        let config = Params::new(
+            params.memory_kib,
+            params.iterations,
+            params.parallelism,
+            Some(32),
+        )
+        .expect("config");
+        let mut memory = vec![Block::new(); config.block_count()];
+        let plaintext = [7; 4096];
+        let sealed = encrypt_with_cipher(&key, &plaintext, WRAP_AAD).expect("sealed");
+
+        let deriving = StackLeftovers::after(|| {
+            drop(derive_key_with_memory(
+                "fictional",
+                &salt,
+                config,
+                &mut memory,
+            ))
+        });
+        let sealing =
+            StackLeftovers::after(|| drop(encrypt_with_cipher(&key, &plaintext, WRAP_AAD)));
+        let opening = StackLeftovers::after(|| drop(decrypt_with_cipher(&key, &sealed, WRAP_AAD)));
+
+        for (work, depth) in [
+            ("deriving", deriving.depth()),
+            ("sealing", sealing.depth()),
+            ("opening", opening.depth()),
+        ] {
+            assert!(
+                depth < CLEARED_STACK_BYTES,
+                "{work} used {depth} bytes of stack"
+            );
+        }
+    }
+
+    #[test]
     fn an_ascii_password_derives_the_same_key_as_before_normalization() {
         let params = default_kdf_params();
         let password = "fictional ascii password 42";
         assert_eq!(
-            derive_key(password, &params).expect("normalized"),
-            derive_key_from_exact(password, &params).expect("exact")
+            *derive_key(password, &params).expect("normalized"),
+            *derive_key_from_exact(password, &params).expect("exact")
         );
         assert_eq!(password_forms(password).len(), 1);
     }
@@ -311,8 +371,8 @@ mod tests {
         assert_ne!(COMPOSED, DECOMPOSED);
         let params = default_kdf_params();
         assert_eq!(
-            derive_key(COMPOSED, &params).expect("composed"),
-            derive_key(DECOMPOSED, &params).expect("decomposed")
+            *derive_key(COMPOSED, &params).expect("composed"),
+            *derive_key(DECOMPOSED, &params).expect("decomposed")
         );
     }
 
@@ -399,7 +459,7 @@ mod tests {
         let key =
             derive_key_from_exact("fictional known-answer password", &params).expect("derivation");
         assert_eq!(
-            URL_SAFE_NO_PAD.encode(key),
+            URL_SAFE_NO_PAD.encode(*key),
             "aQEr0BRFnwIEgxLdH4-j6mzsP0QXTJHhwc5-p2Fx7iQ"
         );
     }

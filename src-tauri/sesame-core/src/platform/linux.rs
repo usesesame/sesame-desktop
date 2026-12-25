@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use crate::key_bytes::{with_cleared_stack, KeyBytes};
 use crate::VaultResult;
 
 const TRUSTED_BINARY_DIRECTORIES: [&str; 4] = [
@@ -202,7 +203,7 @@ where
     }
 }
 
-fn read_linux_device_key(secret_tool: &Path) -> VaultResult<Option<zeroize::Zeroizing<[u8; 32]>>> {
+fn read_linux_device_key(secret_tool: &Path) -> VaultResult<Option<KeyBytes>> {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 
     let output = lookup_linux_device_key(secret_tool)?;
@@ -218,7 +219,7 @@ fn read_linux_device_key(secret_tool: &Path) -> VaultResult<Option<zeroize::Zero
     let mut decoded = URL_SAFE_NO_PAD
         .decode(encoded)
         .map_err(|_| "The Sesame device key in the Linux credential store is invalid.")?;
-    let mut key = zeroize::Zeroizing::new([0_u8; 32]);
+    let mut key = KeyBytes::zeroed();
     let fits = decoded.len() == key.len();
     if fits {
         key.copy_from_slice(&decoded);
@@ -231,13 +232,12 @@ fn read_linux_device_key(secret_tool: &Path) -> VaultResult<Option<zeroize::Zero
     Ok(Some(key))
 }
 
-fn create_linux_device_key(secret_tool: &Path) -> VaultResult<zeroize::Zeroizing<[u8; 32]>> {
+fn create_linux_device_key(secret_tool: &Path) -> VaultResult<KeyBytes> {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    let mut key = zeroize::Zeroizing::new([0_u8; 32]);
-    crate::util::fill_secret(key.as_mut())?;
+    let key = KeyBytes::random()?;
     let mut encoded = URL_SAFE_NO_PAD.encode(key.as_slice());
     let mut child = Command::new(secret_tool)
         .args([
@@ -282,7 +282,7 @@ fn create_linux_device_key(secret_tool: &Path) -> VaultResult<zeroize::Zeroizing
     Ok(key)
 }
 
-fn linux_device_key(create: bool) -> VaultResult<zeroize::Zeroizing<[u8; 32]>> {
+fn linux_device_key(create: bool) -> VaultResult<KeyBytes> {
     let Some(secret_tool) = secret_tool_path() else {
         return Err("Linux PIN unlock requires Secret Service support from libsecret and your desktop wallet.".into());
     };
@@ -301,16 +301,16 @@ fn protect_with_linux_key(data: &[u8], key: &[u8; 32], nonce: &[u8; 24]) -> Vaul
         XChaCha20Poly1305, XNonce,
     };
 
-    let cipher = XChaCha20Poly1305::new(key.into());
-    let ciphertext = cipher
-        .encrypt(
+    let ciphertext = with_cleared_stack(|| {
+        XChaCha20Poly1305::new(key.into()).encrypt(
             &XNonce::from(*nonce),
             Payload {
                 msg: data,
                 aad: DEVICE_KEY_AAD,
             },
         )
-        .map_err(|_| "Sesame could not protect data with the Linux credential store.")?;
+    })
+    .map_err(|_| "Sesame could not protect data with the Linux credential store.")?;
     let mut protected =
         Vec::with_capacity(DEVICE_KEY_HEADER.len() + nonce.len() + ciphertext.len());
     protected.extend_from_slice(DEVICE_KEY_HEADER);
@@ -334,15 +334,16 @@ fn unprotect_with_linux_key(data: &[u8], key: &[u8; 32]) -> VaultResult<Vec<u8>>
     let nonce: [u8; 24] = nonce
         .try_into()
         .map_err(|_| "The Linux device-protected value is invalid.")?;
-    XChaCha20Poly1305::new(key.into())
-        .decrypt(
+    with_cleared_stack(|| {
+        XChaCha20Poly1305::new(key.into()).decrypt(
             &XNonce::from(nonce),
             Payload {
                 msg: ciphertext,
                 aad: DEVICE_KEY_AAD,
             },
         )
-        .map_err(|_| DEVICE_KEY_CHANGED.to_string())
+    })
+    .map_err(|_| DEVICE_KEY_CHANGED.to_string())
 }
 
 pub fn ensure_device_protection() -> VaultResult<()> {
@@ -588,7 +589,7 @@ mod tests {
     #[test]
     fn a_missing_device_key_is_none_and_a_wrong_length_key_is_refused() -> VaultResult<()> {
         let missing = fake_secret_tool("missing", "exit 1")?;
-        assert_eq!(read_linux_device_key(&missing)?, None);
+        assert!(read_linux_device_key(&missing)?.is_none());
 
         let short = fake_secret_tool("short", "printf 'AAAA'")?;
         assert!(read_linux_device_key(&short).is_err());

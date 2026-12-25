@@ -391,10 +391,12 @@ good-faith report that turns out to be out of scope is not held against you.
   drivers and other system libraries. Without a usable graphics card, the pixels
   it shares with Windows or a Wayland desktop to show the window are not wiped
   either, and a minimized window can keep its last picture until it draws again.
-- Opening a vault leaves working copies on the stack in the current app and the
-  native one, and they can include the vault key. Locking does not wipe them.
-  They stay until other code uses that space, so a program that can read
-  Sesame's memory might still find the key after a lock.
+- Sesame keeps the vault key and the keys that unwrap it in memory it wipes, and
+  it overwrites the stack those keys passed through after each use. It cannot
+  wipe copies in processor registers or copies the operating system makes. While
+  the vault is open the key is in memory, so a program that can read Sesame's
+  memory at that moment can still take it. Passwords you type and the records
+  you open can leave copies on the stack.
 - On Linux, Sesame asks the kernel to keep the vault key out of swap and crash
   dumps. When the kernel refuses, for example under a low memory lock limit,
   the key stays in ordinary memory that Sesame wipes on lock, and the

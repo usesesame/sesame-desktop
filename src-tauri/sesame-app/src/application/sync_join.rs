@@ -22,6 +22,7 @@ use crate::sync::pake::Offer;
 use crate::sync::rekey_journal::{Journal, Purpose};
 use crate::sync::request::KeyPackageV3;
 use crate::sync::state::SyncState;
+use crate::vault::key_bytes::KeyBytes;
 use crate::vault::VaultState;
 
 const APPROVAL_WAIT: Duration = Duration::from_secs(2 * 60);
@@ -384,10 +385,9 @@ pub async fn complete_join(
         .decode(&package.ciphertext)
         .map_err(|_| "The key package could not be read.".to_string())?;
     let mut opened = identity.open_key_package(&sealed, &approver.vault_id, package.vault_epoch)?;
-    let key: Result<[u8; 32], _> = opened.as_slice().try_into();
+    let key = KeyBytes::from_slice(&opened);
     opened.zeroize();
-    let key =
-        zeroize::Zeroizing::new(key.map_err(|_| "The synced vault key is invalid.".to_string())?);
+    let key = key.ok_or_else(|| "The synced vault key is invalid.".to_string())?;
     let list = crate::sync::devicelist::DeviceList::verify(&entries).map_err(present_proof)?;
     let (recovery_kit, recovery) = crate::application::sync::prepare_recovery(&key)?;
     let journal = Journal::for_join(
@@ -530,9 +530,9 @@ async fn adopt_join_journal(
         nonce: head.nonce.clone(),
         ciphertext: snapshot.ciphertext.clone(),
     };
-    let key = zeroize::Zeroizing::new(journal.key());
+    let key = journal.key();
     let authenticated =
-        sesame_core::loader::VaultLoader::open_snapshot(head.version, &key, &blob, &head.aad())?;
+        sesame_core::loader::VaultLoader::open_snapshot(head.version, key, &blob, &head.aad())?;
     let payload = authenticated.payload().clone();
     let entry_count = payload.entries.len();
     let digest = digest_after_commit(&payload)?;
@@ -576,7 +576,7 @@ async fn adopt_join_journal(
                 state,
                 store,
                 effects,
-                *key,
+                key,
                 payload,
                 master_password,
                 &vault_id,
@@ -611,8 +611,8 @@ fn adopted_before(
         .lock()
         .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
     let unlocked = session.as_ref().ok_or(UNLOCK_TO_JOIN)?;
-    let journal_key = zeroize::Zeroizing::new(journal.key());
-    if !unlocked.expose_vault_key(|key| Ok(key == &*journal_key))? {
+    let journal_key = journal.key();
+    if !unlocked.expose_vault_key(|key| Ok(key == journal_key))? {
         return Ok(None);
     }
     Ok(Some(AdoptedBefore {

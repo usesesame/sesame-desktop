@@ -82,7 +82,7 @@ fn a_key_change_moves_the_device_keys_to_the_new_vault_key() {
         let mut session = vault.state.session.lock().expect("session lock");
         adopt_with(
             session.as_mut().expect("unlocked"),
-            [41u8; 32],
+            &[41u8; 32],
             payload,
             PASSWORD,
             None,
@@ -115,7 +115,7 @@ fn a_key_change_whose_vault_write_fails_keeps_the_old_seal_and_the_next_unlock_d
         let original = std::mem::replace(&mut unlocked.path, blocked.join("vault.sesame"));
         assert!(adopt_with(
             unlocked,
-            [42u8; 32],
+            &[42u8; 32],
             payload,
             PASSWORD,
             None,
@@ -152,7 +152,7 @@ fn the_state_a_cut_after_the_vault_commit_leaves_opens_with_the_new_key_and_lose
         let elsewhere = folder.path.join("not-the-identity.sesame");
         adopt_with(
             session.as_mut().expect("unlocked"),
-            [43u8; 32],
+            &[43u8; 32],
             payload,
             PASSWORD,
             None,
@@ -184,7 +184,7 @@ fn a_key_change_on_a_device_without_sync_keys_creates_none() {
         let mut session = vault.state.session.lock().expect("session lock");
         adopt_with(
             session.as_mut().expect("unlocked"),
-            [44u8; 32],
+            &[44u8; 32],
             payload,
             PASSWORD,
             None,

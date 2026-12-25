@@ -6,6 +6,7 @@ use shake::{ExtendableOutput, Shake256, Update, XofReader};
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::{Zeroize, Zeroizing};
 
+use sesame_core::key_bytes::KeyBytes;
 use sesame_core::util::fill_secret;
 use sesame_core::VaultResult;
 
@@ -57,14 +58,16 @@ fn combine(
     x25519_secret: &[u8; 32],
     x25519_ciphertext: &[u8; 32],
     x25519_public: &[u8; 32],
-) -> Zeroizing<[u8; SHARED_SECRET_BYTES]> {
+) -> KeyBytes {
     let mut hasher = Sha3_256::new();
     Digest::update(&mut hasher, ml_kem_secret);
     Digest::update(&mut hasher, x25519_secret);
     Digest::update(&mut hasher, x25519_ciphertext);
     Digest::update(&mut hasher, x25519_public);
     Digest::update(&mut hasher, LABEL);
-    Zeroizing::new(hasher.finalize().into())
+    let mut shared = KeyBytes::zeroed();
+    Digest::finalize_into(hasher, (&mut *shared).into());
+    shared
 }
 
 impl SecretKey {
@@ -88,10 +91,7 @@ impl SecretKey {
         expand(&self.seed).public_key
     }
 
-    pub fn decapsulate(
-        &self,
-        ciphertext: &[u8],
-    ) -> VaultResult<Zeroizing<[u8; SHARED_SECRET_BYTES]>> {
+    pub fn decapsulate(&self, ciphertext: &[u8]) -> VaultResult<KeyBytes> {
         let ciphertext: &[u8; CIPHERTEXT_BYTES] = ciphertext
             .try_into()
             .map_err(|_| INVALID_PACKAGE.to_string())?;
@@ -124,9 +124,7 @@ impl SecretKey {
     }
 }
 
-pub fn encapsulate(
-    public_key: &[u8],
-) -> VaultResult<([u8; CIPHERTEXT_BYTES], Zeroizing<[u8; SHARED_SECRET_BYTES]>)> {
+pub fn encapsulate(public_key: &[u8]) -> VaultResult<([u8; CIPHERTEXT_BYTES], KeyBytes)> {
     let mut randomness = Zeroizing::new([0_u8; ENCAPSULATION_RANDOMNESS_BYTES]);
     fill_secret(randomness.as_mut_slice())?;
     encapsulate_with(public_key, &randomness)
@@ -135,7 +133,7 @@ pub fn encapsulate(
 fn encapsulate_with(
     public_key: &[u8],
     randomness: &[u8; ENCAPSULATION_RANDOMNESS_BYTES],
-) -> VaultResult<([u8; CIPHERTEXT_BYTES], Zeroizing<[u8; SHARED_SECRET_BYTES]>)> {
+) -> VaultResult<([u8; CIPHERTEXT_BYTES], KeyBytes)> {
     let public_key: &[u8; PUBLIC_KEY_BYTES] =
         public_key.try_into().map_err(|_| INVALID_KEY.to_string())?;
     let ml_kem_public: [u8; ML_KEM_PUBLIC_KEY_BYTES] = public_key[..ML_KEM_PUBLIC_KEY_BYTES]

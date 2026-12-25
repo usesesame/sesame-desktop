@@ -8,6 +8,7 @@ use zeroize::Zeroizing;
 use crate::{
     api::OpenedVault,
     crypto::{decrypt_bytes, derive_key, unwrap_with_password, validate_kdf_params},
+    key_bytes::KeyBytes,
     migration::{migrate_payload, migrate_vault_file, MIN_SUPPORTED_VAULT_FORMAT},
     payload_aad_for_file,
     storage::vault_file_digest,
@@ -222,22 +223,15 @@ impl VaultLoader {
         Self::open(&Self::parse(bytes)?, credential)
     }
 
-    pub fn unwrap_key(
-        file: &VaultFile,
-        credential: Credential<'_>,
-    ) -> LoadResult<Zeroizing<[u8; 32]>> {
+    pub fn unwrap_key(file: &VaultFile, credential: Credential<'_>) -> LoadResult<KeyBytes> {
         Self::validate(file)?;
         match credential {
-            Credential::VaultKey(key) => Ok(Zeroizing::new(*key)),
+            Credential::VaultKey(key) => Ok(KeyBytes::copy_of(key)),
             Credential::MasterPassword(password) => {
                 let bytes = unwrap_with_password(password, &file.kdf, &file.key_wrap, WRAP_AAD)
                     .map_err(|_| LoadFailure::UnsafeKdf)?
                     .ok_or(LoadFailure::WrongPassword)?;
-                bytes
-                    .as_slice()
-                    .try_into()
-                    .map(Zeroizing::new)
-                    .map_err(|_| LoadFailure::InvalidStructure)
+                KeyBytes::from_slice(&bytes).ok_or(LoadFailure::InvalidStructure)
             }
             Credential::RecoveryKit(kit) => {
                 let normalized = Zeroizing::new(kit.trim().to_ascii_uppercase());
@@ -349,15 +343,11 @@ fn unwrap(
     blob: &CipherBlob,
     aad: &[u8],
     failure: LoadFailure,
-) -> LoadResult<Zeroizing<[u8; 32]>> {
-    let wrapping_key = Zeroizing::new(derive_key(secret, kdf).map_err(|_| LoadFailure::UnsafeKdf)?);
+) -> LoadResult<KeyBytes> {
+    let wrapping_key = derive_key(secret, kdf).map_err(|_| LoadFailure::UnsafeKdf)?;
     // AEAD cannot distinguish an incorrect credential from a damaged wrapper.
     let bytes = decrypt_bytes(&wrapping_key, blob, aad).map_err(|_| failure)?;
-    bytes
-        .as_slice()
-        .try_into()
-        .map(Zeroizing::new)
-        .map_err(|_| LoadFailure::InvalidStructure)
+    KeyBytes::from_slice(&bytes).ok_or(LoadFailure::InvalidStructure)
 }
 
 fn validate_blob(blob: &CipherBlob) -> LoadResult<()> {

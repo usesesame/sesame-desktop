@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::{decrypt_bytes, derive_key, encrypt_bytes, serialize_payload};
+use crate::key_bytes::KeyBytes;
 use crate::key_proof::{KeySettings, NewKeyWraps, NewPinWrap, NewRecoveryKit, SecretProof};
 use crate::last_vault::replace_vault;
 use crate::loader::VaultLoader;
@@ -25,7 +26,7 @@ use crate::{
 };
 use crate::{
     types::*,
-    util::{fill_secret, random_id, unix_timestamp},
+    util::{random_id, unix_timestamp},
 };
 
 /// A PIN-enabled vault always has one; absence reads as tampering.
@@ -605,8 +606,7 @@ pub fn drop_unlock_pin_with(
 }
 
 fn rotate_vault_key_with(session: &mut UnlockedVault, wraps: &NewKeyWraps) -> VaultResult<String> {
-    let mut new_vault_key = Zeroizing::new([0_u8; 32]);
-    fill_secret(&mut *new_vault_key)?;
+    let new_vault_key = KeyBytes::random()?;
 
     let (new_kdf, new_key_wrap) = wraps.master().seal(&new_vault_key)?;
     let (new_recovery_kdf, new_recovery_wrap) = wraps.recovery().seal(&new_vault_key)?;
@@ -615,7 +615,7 @@ fn rotate_vault_key_with(session: &mut UnlockedVault, wraps: &NewKeyWraps) -> Va
     let vault_id = session.vault_id().unwrap_or_default().to_string();
     let next_pending =
         crate::pending_change::stage_for_new_key(session, &new_vault_key, &vault_id)?;
-    let protected_new_key = crate::vault_key::VaultKey::new(*new_vault_key)?;
+    let protected_new_key = crate::vault_key::VaultKey::new(&new_vault_key)?;
     let previous_key = session.replace_vault_key(protected_new_key);
     let previous_kdf = std::mem::replace(&mut session.kdf, new_kdf);
     let previous_key_wrap = std::mem::replace(&mut session.key_wrap, new_key_wrap);
@@ -751,7 +751,7 @@ pub(crate) fn pin_secret(pin: &str, pepper: &[u8]) -> Zeroizing<String> {
     secret
 }
 
-pub fn derive_pin_wrapping_key(pin: &str, pin_wrap: &PinWrap) -> VaultResult<[u8; 32]> {
+pub fn derive_pin_wrapping_key(pin: &str, pin_wrap: &PinWrap) -> VaultResult<KeyBytes> {
     validate_unlock_pin(pin)?;
     let protected_pepper = URL_SAFE_NO_PAD
         .decode(&pin_wrap.protected_pepper)
@@ -1355,7 +1355,7 @@ mod tests {
         write_vault_file(&path, &other.file).expect("another program's vault");
         let saved = fs::read(&path).expect("vault bytes");
 
-        let refused = set_pin_with(&mut session, &NewPinWrap::for_tests([7; 32]));
+        let refused = set_pin_with(&mut session, &NewPinWrap::for_tests(&[7; 32]));
 
         assert_eq!(refused.err().as_deref(), Some(VAULT_CHANGED_ON_DISK));
         assert!(session.pin_wrap.is_none());

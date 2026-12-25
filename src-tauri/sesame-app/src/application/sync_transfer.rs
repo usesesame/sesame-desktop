@@ -25,6 +25,7 @@ use crate::sync::key_change::PreparedKeyChange;
 use crate::sync::rekey_journal::{self, Journal, Outcome, Purpose};
 use crate::sync::request::KeyPackageV3;
 use crate::sync::state::{change_digest, payload_digest, StateNames, SyncState};
+use crate::vault::key_bytes::KeyBytes;
 use crate::vault::{VaultPayload, VaultResult, VaultState};
 
 fn decode_bytes(value: &str) -> Result<Vec<u8>, String> {
@@ -507,15 +508,9 @@ async fn take_new_key_checked(
         .map_err(present_proof)?;
     let sealed = decode_bytes(&package.ciphertext)?;
     let mut opened = identity.open_key_package(&sealed, &local.vault_id, epoch)?;
-    let mut key = [0u8; 32];
-    let opened_len = opened.len();
-    if opened_len != key.len() {
-        opened.zeroize();
-        return Err("The synced vault key is invalid.".to_string());
-    }
-    key.copy_from_slice(&opened);
+    let key = KeyBytes::from_slice(&opened);
     opened.zeroize();
-    let key = zeroize::Zeroizing::new(key);
+    let key = key.ok_or_else(|| "The synced vault key is invalid.".to_string())?;
     const LOCKED: &str = "Unlock Sesame before taking the new key.";
     let proof = master_password_proof(state, &master_password, LOCKED)?;
     {
@@ -526,7 +521,7 @@ async fn take_new_key_checked(
         confirm_master_password(session.as_ref().ok_or(LOCKED)?, &proof)?;
     }
     let (recovery_kit, recovery) = prepare_recovery(&key)?;
-    let wraps = AdoptionWraps::seal(*key, &master_password, Some(recovery.clone()))?;
+    let wraps = AdoptionWraps::seal(&key, &master_password, Some(recovery.clone()))?;
     state.pause_for_test("adoptionSealed");
     let (recovery_kit, kept) = {
         let mut session = state
@@ -659,7 +654,7 @@ pub async fn adopt_journal_key_in_state(
     master_password: &str,
 ) -> Result<SyncTakeKeyResult, String> {
     const LOCKED: &str = "Unlock Sesame before finishing the vault key change.";
-    let key = zeroize::Zeroizing::new(journal.key());
+    let key = journal.key();
     let proof = master_password_proof(state, master_password, LOCKED)?;
     {
         let session = state
@@ -668,9 +663,8 @@ pub async fn adopt_journal_key_in_state(
             .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
         confirm_master_password(session.as_ref().ok_or(LOCKED)?, &proof)?;
     }
-    let wraps = AdoptionWraps::seal(*key, master_password, journal.recovery.clone())?;
+    let wraps = AdoptionWraps::seal(key, master_password, journal.recovery.clone())?;
     state.pause_for_test("adoptionSealed");
-    drop(key);
     let adopted = {
         let mut session = state
             .session
@@ -846,11 +840,11 @@ pub async fn rekey_without_in_state(
         None => rotate_entry(&identity, list),
     }
     .map_err(present_proof)?;
-    let mut new_key = zeroize::Zeroizing::new([0u8; 32]);
+    let mut new_key = KeyBytes::zeroed();
     let mut staged_kit = None;
     let recovery = if adopt_locally {
         let taken = prepared.take_all_shown(shown_kit, std::time::Instant::now())?;
-        *new_key = *taken.key;
+        new_key = taken.key;
         staged_kit = taken.kit;
         Some(taken.recovery)
     } else {
@@ -911,7 +905,7 @@ pub async fn rekey_without_in_state(
     next.entries = entries;
     let mut clean = false;
     if adopt_locally {
-        let wraps = AdoptionWraps::seal(*new_key, master_password, recovery)?;
+        let wraps = AdoptionWraps::seal(&new_key, master_password, recovery)?;
         state.pause_for_test("adoptionSealed");
         {
             let mut session = state
