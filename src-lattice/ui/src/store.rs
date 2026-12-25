@@ -1155,11 +1155,15 @@ impl Desktop {
                     });
                     cx.focus("presence-proof");
                 }
-                _ => {
-                    self.store.notice = Some(if kind == ReleaseKind::AutoType {
-                        "Auto-type stopped. Check the target window before trying again."
-                    } else {
-                        "Couldn't release secret. Try again."
+                result => {
+                    self.store.notice = Some(match (kind, result) {
+                        (ReleaseKind::AutoType, Err(Failure::Unsupported)) => {
+                            "Sesame did not type this login because it contains a hidden key press, such as Enter. Check its username and password."
+                        }
+                        (ReleaseKind::AutoType, _) => {
+                            "Auto-type stopped. Check the target window before trying again."
+                        }
+                        _ => "Couldn't release secret. Try again.",
                     });
                 }
             }

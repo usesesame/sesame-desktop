@@ -51,13 +51,11 @@ impl UpdaterTrust {
 
 pub struct UpdateRelease {
     pub version: String,
-    pub body: Option<String>,
 }
 
 pub struct UpdateStatus {
     pub available: bool,
     pub version: Option<String>,
-    pub body: Option<String>,
 }
 
 pub fn updater_trust() -> VaultResult<UpdaterTrust> {
@@ -100,12 +98,10 @@ pub fn update_status(checked: Option<UpdateRelease>) -> UpdateStatus {
         Some(release) => UpdateStatus {
             available: true,
             version: Some(release.version),
-            body: release.body,
         },
         None => UpdateStatus {
             available: false,
             version: None,
-            body: None,
         },
     }
 }

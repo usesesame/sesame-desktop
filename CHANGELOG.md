@@ -15,10 +15,32 @@ release cannot be published without saying what changed in it.
 - A late answer to an upload no longer undoes a newer Sync change on the device.
 - If you decline a browser pairing request or it expires, choose **Pair browser**
   to try again without closing the previous request yourself.
+- A damaged website icon no longer stops other website icons from loading. The
+  login keeps its plain icon.
+- On Windows, auto-type refuses a login whose username or password holds a hidden
+  key press such as Enter, and tells you why.
+- The import preview counts the accounts you already saved without saying whether
+  their passwords match.
 - When you save your recovery kit to a file, Sesame asks for your password
   before opening the file picker if you need to confirm your identity again.
+- If another program changed your vault while Sesame was open, Sesame stops the
+  save instead of overwriting that change. Lock Sesame, unlock it again and
+  repeat your edit.
+- Theme, auto-lock, clipboard time and your other preferences are now also saved
+  in your Sesame profile, so a later version can keep them.
+- Sesame overwrites the working copies of the vault key it makes while opening
+  and saving your vault.
+- The AppImage includes WebKitGTK 2.54.4 with its security fixes. Sesame warns
+  you when an installed Linux package runs on an older one.
 - If you choose **Add a login** during setup, the Sync prompt waits until
   you close the editor.
+- The update message shows only the version and Sesame's own words, because the
+  text that used to follow it was not signed. **What's new** opens this
+  changelog. When Sesame cannot install a waiting update itself, the button
+  says **Releases** and opens the releases page.
+- The Windows installer and uninstaller keep their plugin files in a folder that
+  only administrators can write. The installer keeps the WebView2 setup there
+  too.
 
 ## 0.8.1
 

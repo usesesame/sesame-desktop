@@ -13,7 +13,10 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tauri::{async_runtime::spawn_blocking, AppHandle, Manager};
+use tauri::{
+    async_runtime::{spawn, spawn_blocking},
+    AppHandle, Manager,
+};
 
 include!("../../../sesame-app/src/network/icon_types.rs");
 
@@ -88,7 +91,7 @@ pub async fn get_website_icon(
     }
 
     let fetched = match resolve_public_host(host).await {
-        Ok(validated) => fetch_icon(&validated).await,
+        Ok(validated) => fetch_icon(validated).await,
         Err(error) => Err(error),
     };
     match fetched {

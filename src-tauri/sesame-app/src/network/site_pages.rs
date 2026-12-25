@@ -72,7 +72,11 @@ pub fn sesame_page_url(page: &str, configured_origin: Option<&str>) -> Option<ur
     .then_some(link)
 }
 
-const PROJECT_PAGES: [(&str, &str); 2] = [
+const PROJECT_PAGES: [(&str, &str); 3] = [
+    (
+        "changelog",
+        "https://github.com/usesesame/sesame-desktop/blob/main/CHANGELOG.md",
+    ),
     (
         "releases",
         "https://github.com/usesesame/sesame-desktop/releases",

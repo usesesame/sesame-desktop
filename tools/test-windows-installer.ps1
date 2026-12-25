@@ -51,7 +51,23 @@ function Get-InstallLocationKey {
   return $null
 }
 
+Add-Type -TypeDefinition @"
+public sealed class PluginFolderLog {
+  private readonly System.IO.FileSystemWatcher watcher;
+  private readonly System.Collections.Concurrent.ConcurrentQueue<string> names = new System.Collections.Concurrent.ConcurrentQueue<string>();
+  public PluginFolderLog(string directory) {
+    watcher = new System.IO.FileSystemWatcher(directory, "ns*.tmp");
+    watcher.NotifyFilter = System.IO.NotifyFilters.DirectoryName;
+    watcher.Created += (sender, created) => names.Enqueue(created.Name);
+    watcher.EnableRaisingEvents = true;
+  }
+  public string[] Names { get { return names.ToArray(); } }
+}
+"@
+
 $installer = (Resolve-Path -LiteralPath $InstallerPath).Path
+$userFolderLog = New-Object PluginFolderLog $env:TEMP
+$protectedFolderLog = New-Object PluginFolderLog $env:ProgramFiles
 Remove-Item -LiteralPath $decoyMarker -Force -ErrorAction SilentlyContinue
 
 Write-Host 'Fresh silent install'
@@ -136,4 +152,16 @@ Assert-True (Test-Path -LiteralPath (Join-Path $expectedDirectory $mainBinary)) 
 $code = Invoke-Installer (Join-Path $expectedDirectory 'uninstall.exe') @('/S', "_?=$expectedDirectory")
 Assert-True ($code -eq 0) "the final uninstall exits 0, got $code"
 Remove-Item -LiteralPath $expectedDirectory, $untrustedDirectory, $trustedOldDirectory -Recurse -Force -ErrorAction SilentlyContinue
+
+Write-Host 'Plugin folders of every run above'
+$controlFolder = Join-Path $env:TEMP 'nscontrol.tmp'
+New-Item -ItemType Directory -Path $controlFolder -Force | Out-Null
+Start-Sleep -Seconds 2
+Remove-Item -LiteralPath $controlFolder -Force
+Assert-True ($userFolderLog.Names -contains 'nscontrol.tmp') 'a new folder in the user temporary folder is noticed'
+$userFolders = @($userFolderLog.Names | Where-Object { $_ -ne 'nscontrol.tmp' })
+Assert-True ($userFolders.Count -eq 0) "no plugin folder appears where the user can write, got $($userFolders -join ', ')"
+Assert-True ($protectedFolderLog.Names.Count -gt 0) 'the plugin folders appear in Program Files'
+$left = @(Get-ChildItem -LiteralPath $env:ProgramFiles -Directory -Filter 'ns*.tmp')
+Assert-True ($left.Count -eq 0) "no plugin folder is left in Program Files, got $($left.Name -join ', ')"
 Write-Host 'Installer lifecycle passed'

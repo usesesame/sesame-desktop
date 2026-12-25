@@ -236,12 +236,11 @@ good-faith report that turns out to be out of scope is not held against you.
   check. Sesame keeps an older version if a secret in it has changed or is
   missing from the same field on the current item. The 30-day age limit still
   applies when Sesame prunes history.
-- The import preview counts the rows in a file that match a saved login
-  exactly, password included. Someone at an unlocked window who can choose a
-  file they wrote can put a guessed password in it and learn from that count
-  whether the guess is right, without a master password check. The row must
-  also match that login's 2FA secret, backup codes and secret custom fields, so
-  this works only for a login without them or when those values are known.
+- The import preview counts the logins in a file whose website and username
+  are already saved. It does not say whether their passwords match, so someone
+  with a file of guessed passwords learns nothing from it. Sesame says how
+  many exact copies it skipped only after the import, and importing a file
+  that holds passwords needs a master password check.
 - Saving a login shows whether its password matches another saved login,
   because the window marks reused passwords. Someone at an unlocked window can
   save a login with a guessed password and see whether another login turns

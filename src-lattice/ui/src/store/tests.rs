@@ -1063,3 +1063,26 @@ fn attached_kit_copy_requires_a_current_kit_and_host_permission() {
     model.workflows.setup.recovery_kit.wipe();
     assert!(!model.can_copy_setup_kit());
 }
+
+#[test]
+fn a_login_with_a_hidden_key_says_why_it_was_not_typed() {
+    let (mut rt, _) = editing(VecDeque::new());
+    click(&mut rt, "cancel-login");
+    click(&mut rt, "discard");
+    let key = rt.program.list.selected.unwrap();
+    for (failure, expected) in [
+        (Failure::Unsupported, "hidden key press, such as Enter"),
+        (Failure::Conflict, "Check the target window"),
+    ] {
+        let ticket = rt.program.store.ticket();
+        let (field, kind) = (SecretField::Password, ReleaseKind::AutoType);
+        rt.program.store.releasing = Some((ticket, key, field, kind, true));
+        rt.sender()
+            .send(Msg::Finished(ReplyMessage(ticket, Err(failure))))
+            .unwrap();
+        rt.advance(Duration::ZERO);
+        let notice = rt.program.store.notice.take().unwrap();
+        assert!(notice.contains(expected), "{notice}");
+        assert!(!rt.program.workflows.presence.active());
+    }
+}

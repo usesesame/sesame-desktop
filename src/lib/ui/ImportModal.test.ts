@@ -14,8 +14,7 @@ const sources = [
 function preview(overrides: Partial<ImportPreview> = {}): ImportPreview {
   return {
     totalEntries: 3,
-    exactDuplicates: 0,
-    accountConflicts: 0,
+    alreadySaved: 0,
     duplicateEntries: 0,
     missingUrls: 0,
     invalidUrls: 0,
@@ -96,7 +95,7 @@ test('a read in progress blocks closing and starting another read', async () => 
 test('a preview lists what will change and confirms only on request', async () => {
   const { stores, props } = renderImport()
   stores.imports.patch({
-    preview: preview({ accountConflicts: 1, invalidTotp: 1 }),
+    preview: preview({ alreadySaved: 1, invalidTotp: 1 }),
     fileName: 'fictional-export.csv',
     importId: 'fictional-import',
   })
@@ -105,7 +104,7 @@ test('a preview lists what will change and confirms only on request', async () =
   expect(screen.getByRole('heading', { name: 'Check this import' })).toBeTruthy()
   expect(screen.getByText(/fictional-export\.csv stays on this device/)).toBeTruthy()
   expect(screen.getByText('3 logins found')).toBeTruthy()
-  expect(screen.getByText('Conflicting account details stay separate.')).toBeTruthy()
+  expect(screen.getByText('Existing logins are never overwritten.')).toBeTruthy()
   expect(screen.getByText('Some values could not be used.')).toBeTruthy()
   expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true)
 

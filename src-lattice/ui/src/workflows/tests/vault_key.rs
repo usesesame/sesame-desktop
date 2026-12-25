@@ -35,7 +35,7 @@ impl RecordVault for KeyVault {
             left_out: 0,
             notes: vec![],
             counts: vec![("Logins", 3)],
-            duplicates: 1,
+            already_saved: 1,
             total: 3,
             cancel: Box::new(|| {}),
         }))

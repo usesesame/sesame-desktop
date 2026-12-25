@@ -427,18 +427,28 @@ test('Account carries a dot when asked to', () => {
   expect(screen.getByRole('tab', { name: 'About Sesame' })).toBeTruthy()
 })
 
-test('About Sesame links to the release notes when an update waits, and to the source', async () => {
+test('About Sesame links to the releases page when it cannot install the waiting update, and to the source', async () => {
   const props = renderSettings({ tab: 'about', updateSummary: summary({ available: false, reached: true, supported: true, freshness: { state: 'newer_exists', version: '0.7.1' } }, false) })
 
-  await fireEvent.click(screen.getByRole('button', { name: /What’s new/ }))
+  expect(screen.queryByRole('button', { name: /What’s new/ })).toBeNull()
+  await fireEvent.click(screen.getByRole('button', { name: /Releases/ }))
   expect(props.onOpenAccountPage).toHaveBeenCalledWith('releases')
   await fireEvent.click(screen.getByRole('button', { name: /Source/ }))
   expect(props.onOpenAccountPage).toHaveBeenCalledWith('source')
   cleanup()
 
   renderSettings({ tab: 'about', updateSummary: summary({ available: false, reached: true, supported: true, freshness: { state: 'confirmed', at: 1_800_000_000 } }, false) })
-  expect(screen.queryByRole('button', { name: /What’s new/ })).toBeNull()
+  expect(screen.queryByRole('button', { name: /What’s new|Releases/ })).toBeNull()
   expect(screen.getByText(/^The newest release was confirmed on /)).toBeTruthy()
+})
+
+test('What’s new beside an installable update opens the changelog, not the release page', async () => {
+  const props = renderSettings({ tab: 'about', updateSummary: summary({ available: true, reached: true, supported: true, version: '0.7.1' }, true) })
+
+  expect(screen.queryByRole('button', { name: /Releases/ })).toBeNull()
+  await fireEvent.click(screen.getByRole('button', { name: /What’s new/ }))
+  expect(props.onOpenAccountPage).toHaveBeenCalledWith('changelog')
+  expect(props.onOpenAccountPage).toHaveBeenCalledTimes(1)
 })
 
 test('compact settings keep attention labels and switch sections with the picker', async () => {

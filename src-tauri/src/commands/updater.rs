@@ -18,7 +18,6 @@ use tauri::{AppHandle, Emitter};
 pub struct DesktopUpdateStatus {
     pub available: bool,
     pub version: Option<String>,
-    pub body: Option<String>,
     pub freshness: Option<crate::adapters::network::update_freshness::UpdateFreshness>,
     pub reached: bool,
     pub problem: Option<String>,
@@ -169,7 +168,6 @@ fn reads_update_manifest(os: &str) -> bool {
 
 struct FetchedRelease {
     version: String,
-    body: Option<String>,
     raw_json: serde_json::Value,
     signature: String,
 }
@@ -193,7 +191,6 @@ fn classify_manifest(
             Err(refusal) => ManifestCheck::Refused(refusal),
             Ok(()) => ManifestCheck::Verified(UpdateRelease {
                 version: release.version,
-                body: release.body,
             }),
         },
     }
@@ -210,7 +207,6 @@ pub async fn check_desktop_update(app: AppHandle) -> VaultResult<DesktopUpdateSt
                     .map(|update| {
                         update.map(|update| FetchedRelease {
                             version: update.version,
-                            body: update.body,
                             raw_json: update.raw_json,
                             signature: update.signature,
                         })
@@ -281,7 +277,6 @@ fn combine_update_check(
     DesktopUpdateStatus {
         available: status.available,
         version: status.version.or(withheld),
-        body: status.body,
         freshness: freshness.map(|checked| checked.freshness),
         reached,
         problem,
@@ -1040,14 +1035,12 @@ mod check_tests {
     fn release(version: &str) -> UpdateRelease {
         UpdateRelease {
             version: version.into(),
-            body: None,
         }
     }
 
     fn fetched(version: &str) -> FetchedRelease {
         FetchedRelease {
             version: version.into(),
-            body: None,
             raw_json: serde_json::json!({}),
             signature: "fictional".into(),
         }

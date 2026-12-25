@@ -113,7 +113,6 @@ fn tell_confirmed(core: &HostCore) {
 #[cfg(any(windows, test))]
 fn each_percent<'a>(
     version: &'a str,
-    notes: &'a str,
     total: u64,
     report: &'a dyn Fn(UpdateProgress),
 ) -> impl Fn(u64) + 'a {
@@ -127,7 +126,6 @@ fn each_percent<'a>(
         if told.replace(Some(percent)) != Some(percent) {
             report(UpdateProgress {
                 version: version.into(),
-                notes: notes.into(),
                 percent,
             });
         }
@@ -199,13 +197,8 @@ async fn check(
 }
 
 #[cfg(any(windows, test))]
-fn download_question(version: &str, notes: &str) -> String {
-    let question = format!("Download Sesame {version} for Windows?");
-    if notes.is_empty() {
-        question
-    } else {
-        format!("{question}\nRelease notes: {notes}")
-    }
+fn download_question(version: &str) -> String {
+    format!("Download Sesame {version} for Windows?")
 }
 
 #[cfg(windows)]
@@ -235,13 +228,13 @@ async fn install(
     core.bridge
         .ask(
             "Download update",
-            download_question(version, &offer.notes),
+            download_question(version),
             vec!["Download".into()],
             false,
             live,
         )
         .ok_or(cancelled)?;
-    let received = each_percent(version, &offer.notes, offer.artifact.bytes, report);
+    let received = each_percent(version, offer.artifact.bytes, report);
     received(0);
     let bytes = offer.download(live, &received).await?;
     updater::verify_downloaded_artifact(&bytes, offer.artifact.bytes, &offer.artifact.sha256)
@@ -285,23 +278,18 @@ async fn install(
 
 #[cfg(test)]
 #[test]
-fn a_download_reports_each_percent_once_with_its_notes() {
+fn a_download_reports_each_percent_once_and_asks_with_the_version_alone() {
     let seen = std::cell::RefCell::new(Vec::new());
     let report = |progress: UpdateProgress| seen.borrow_mut().push(progress);
-    let received = each_percent("9.9.9", "Faster search.", 1000, &report);
+    let received = each_percent("9.9.9", 1000, &report);
     for bytes in [0, 4, 9, 10, 500, 505, 1000] {
         received(bytes);
     }
     let percents: Vec<_> = seen.borrow().iter().map(|p| p.percent).collect();
     assert_eq!(percents, [0, 1, 50, 100]);
     assert_eq!(seen.borrow()[0].version, "9.9.9");
-    assert_eq!(seen.borrow()[0].notes, "Faster search.");
     assert_eq!(
-        download_question("9.9.9", "Faster search."),
-        "Download Sesame 9.9.9 for Windows?\nRelease notes: Faster search."
-    );
-    assert_eq!(
-        download_question("9.9.9", ""),
+        download_question("9.9.9"),
         "Download Sesame 9.9.9 for Windows?"
     );
 }

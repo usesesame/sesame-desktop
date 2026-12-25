@@ -140,8 +140,7 @@
         <ImportAccountingList {accounting} {authenticator} />
       {/if}
       <dl>
-        <div><dt>Exact duplicates already saved</dt><dd>{$imports.preview.exactDuplicates}</dd></div>
-        <div><dt>Same account, different details</dt><dd>{$imports.preview.accountConflicts}</dd></div>
+        <div><dt>Accounts already saved</dt><dd>{$imports.preview.alreadySaved}</dd></div>
         <div><dt>Possible duplicates in this file</dt><dd>{$imports.preview.duplicateEntries}</dd></div>
         <div><dt>Website address missing</dt><dd>{$imports.preview.missingUrls}</dd></div>
         <div><dt>Website address unusable</dt><dd>{$imports.preview.invalidUrls}</dd></div>
@@ -157,8 +156,8 @@
       {#if $imports.preview.invalidTotp > 0 || $imports.preview.invalidUrls > 0}
         <div class="import-conflict-note"><Icon name="alert" size={16} /><p><strong>Some values could not be used.</strong><span>Unusable 2FA secrets or web addresses are skipped while everything else imports.</span></p></div>
       {/if}
-      {#if $imports.preview.accountConflicts > 0}
-        <div class="import-conflict-note"><Icon name="copy" size={16} /><p><strong>Conflicting account details stay separate.</strong><span>Existing logins are never overwritten.</span></p></div>
+      {#if $imports.preview.alreadySaved > 0}
+        <div class="import-conflict-note"><Icon name="copy" size={16} /><p><strong>Existing logins are never overwritten.</strong><span>A login that differs from the saved one is added separately.</span></p></div>
       {/if}
       {#if $imports.preview.preservedLegacyFields > 0}
         <div class="import-conflict-note"><Icon name="archive" size={16} /><p><strong>Extra imported fields are retained.</strong><span>Logins keep them as custom fields, and other items keep them in Legacy data.</span></p></div>
