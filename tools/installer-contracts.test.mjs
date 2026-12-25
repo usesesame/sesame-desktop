@@ -337,3 +337,19 @@ test('no command the elevated installer runs comes from the registry of the curr
   assert.deepEqual(reads, ['ReadRegStr $4 HKCU "SOFTWARE\\Microsoft\\EdgeUpdate\\Clients\\${WEBVIEW2APPGUID}" "pv"'])
   assert.ok(!lines.some((line) => /^Exec\w*\b.*\$4/.test(line) || /^StrCpy \$(?:6|R1) .*\$4/.test(line)), 'the version the user can write reaches a command')
 })
+
+const bundlerStrings = [
+  'addOrReinstall', 'alreadyInstalled', 'alreadyInstalledLong', 'appRunning', 'appRunningOkKill', 'chooseHowToInstall',
+  'chooseMaintenanceOption', 'createDesktop', 'deleteAppData', 'dontUninstall', 'dontUninstallDowngrade', 'failedToKillApp',
+  'installingWebview2', 'newerVersionInstalled', 'noPermissionToCloseApp', 'older', 'olderOrUnknownVersionInstalled',
+  'silentDowngrades', 'unableToUninstall', 'uninstallApp', 'uninstallBeforeInstalling', 'unknown', 'webview2AbortError',
+  'webview2DownloadError', 'webview2Downloading', 'webview2DownloadSuccess', 'webview2InstallError', 'webview2InstallSuccess',
+]
+
+test('every text the installer shows is defined by its template or by the Tauri bundler', () => {
+  const lines = instructions(read('src-tauri', 'nsis', 'installer.nsi'))
+  const defined = new Set([...bundlerStrings, ...lines.map((line) => line.match(/^LangString (\w+) /)?.[1]).filter(Boolean)])
+  const used = new Set(lines.flatMap((line) => [...line.matchAll(/\$\((\w+)\)/g)].map(([, name]) => name)))
+  assert.ok(used.has('chooseHowToInstall') && used.size > 10, 'the texts were not found, so this contract read nothing')
+  assert.deepEqual([...used].filter((name) => !defined.has(name)), [], 'the installer shows a text that nothing defines, so it appears blank')
+})
