@@ -154,7 +154,7 @@
     {
       "name": "ml-kem",
       "version": "0.3",
-      "reason": "ML-KEM-768, the post-quantum half of the hybrid X-Wing key exchange that wraps the vault key in Sync key packages. It is pure Rust and is pinned to the exact version 0.3.4."
+      "reason": "ML-KEM-768, the post-quantum half of the hybrid X-Wing key exchange that wraps the vault key in Sync key packages. It is pure Rust and is pinned to the exact version 0.3.7."
     },
     {
       "name": "png",
