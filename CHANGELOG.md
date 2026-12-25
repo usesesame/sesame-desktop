@@ -10,6 +10,15 @@ release cannot be published without saying what changed in it.
   to try again without closing the previous request yourself.
 - When you save your recovery kit to a file, Sesame asks for your password
   before opening the file picker if you need to confirm your identity again.
+- If another program changed your vault while Sesame was open, Sesame stops the
+  save instead of overwriting that change. Lock Sesame, unlock it again and
+  repeat your edit.
+- Theme, auto-lock, clipboard time and your other preferences are now also saved
+  in your Sesame profile, so a later version can keep them.
+- Sesame overwrites the working copies of the vault key it makes while opening
+  and saving your vault.
+- The AppImage includes WebKitGTK 2.54.4 with its security fixes. Sesame warns
+  you when an installed Linux package runs on an older one.
 - If you choose **Add a login** during setup, the Sync prompt waits until
   you close the editor.
 
