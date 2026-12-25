@@ -117,10 +117,13 @@ test('the Windows release build resolves the public keys without a signing key o
 
 test('the Linux release build resolves the capability key without a signing key or OIDC identity', () => {
   const body = read('.github', 'workflows', 'release-linux-early-access.yml')
-  const build = jobBlock(body, 'build-and-test')
-  assert.doesNotMatch(build, /^\s+environment:\s*release-build\s*$/m, 'the Linux release build must not run behind the signing environment')
-  assert.doesNotMatch(build, /id-token/, 'the Linux release build must not be able to mint an OIDC token')
-  assert.doesNotMatch(build, /SESAME_RELEASE_CANDIDATE_SIGNING_KEY/, 'the candidate signing key must not be available to the Linux release build')
+  for (const name of ['build-and-test', 'test-packages']) {
+    const job = jobBlock(body, name)
+    assert.doesNotMatch(job, /^\s+environment:/m, `the Linux ${name} job must not run behind a protected environment`)
+    assert.doesNotMatch(job, /id-token/, `the Linux ${name} job must not be able to mint an OIDC token`)
+    assert.doesNotMatch(job, /secrets\./, `the Linux ${name} job must not read a secret`)
+    assert.doesNotMatch(job, /SESAME_RELEASE_CANDIDATE_SIGNING_KEY/, `the candidate signing key must not be available to the Linux ${name} job`)
+  }
   const sign = jobBlock(body, 'sign-and-attest')
   assert.match(sign, /^\s+id-token:\s*write\s*$/m, 'the Linux signing job needs an OIDC token for keyless Sigstore')
   assert.match(sign, /^\s+environment:\s*release-build\s*$/m, 'the Linux signing job must run behind its protected environment')

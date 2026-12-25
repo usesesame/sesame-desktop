@@ -212,7 +212,8 @@ test('the Linux release workflow publishes only after both installed-package gat
   assert.match(workflow, /prepare-linux-release-evidence\.mjs/, 'the lane does not freeze the Linux release manifest')
   assert.match(workflow, /verify-linux-release-evidence\.mjs/, 'the lane does not independently verify the downloaded evidence')
   const publish = workflow.slice(workflow.indexOf('publish:'))
-  assert.match(publish, /needs: \[sign-and-attest, verify-fresh\]/, 'publication does not wait for the gates')
+  assert.match(publish, /needs: \[build-and-test, sign-and-attest, verify-fresh\]/, 'publication does not wait for the gates')
+  assert.match(workflow, /\n  sign-and-attest:\n    needs: \[build-and-test, test-packages\]\n/, 'signing does not wait for the installed-package gates')
   assert.match(publish, /submit-release-candidate\.mjs/, 'the lane does not submit the server candidate')
   const build = workflow.slice(workflow.indexOf('\n  build-and-test:\n'), workflow.indexOf('\n  sign-and-attest:\n'))
   assert.doesNotMatch(build, /id-token/, 'the Linux build job must not be able to mint an OIDC token')
@@ -315,7 +316,7 @@ test('the Linux release lane strips the AppImage before the gates bind its bytes
 
 test('the Linux release lane prepares the web view sandbox before its package gates', async () => {
   const workflow = await readFile(path.join(process.cwd(), '.github', 'workflows', 'release-linux-early-access.yml'), 'utf8')
-  const build = workflow.slice(workflow.indexOf('\n  build-and-test:\n'), workflow.indexOf('\n  sign-and-attest:\n'))
+  const build = workflow.slice(workflow.indexOf('\n  test-packages:\n'), workflow.indexOf('\n  sign-and-attest:\n'))
   const userns = build.indexOf('apparmor_restrict_unprivileged_userns')
   assert.match(build, /\n\s+bubblewrap \\\n\s+xdg-dbus-proxy \\\n/, 'the lane does not install bubblewrap and xdg-dbus-proxy')
   assert.ok(userns >= 0, 'the lane does not allow unprivileged user namespaces')
