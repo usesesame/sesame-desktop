@@ -34,8 +34,6 @@ pub(super) fn entry_avatar(item: &Login, large: bool) -> El<Msg> {
                     el("svg")
                         .attr("width", size)
                         .attr("height", size)
-                        .attr("viewBox", "0 0 16 16")
-                        .attr("stroke", "none")
                         .graphic(image.clone()),
                 )
             } else {
@@ -102,40 +100,10 @@ pub(super) fn brand_mark(class: &str) -> El<Msg> {
     svg
 }
 
-pub fn site_graphic(bytes: &[u8]) -> Option<Arc<Graphic>> {
-    use latticeui::style::value::Rgba;
-    use std::{collections::BTreeMap, fmt::Write};
-    if bytes.len() != 16 * 16 * 4 {
-        return None;
-    }
-    let mut paths = BTreeMap::<[u8; 4], String>::new();
-    for (y, row) in bytes.as_chunks::<64>().0.iter().enumerate() {
-        let mut x = 0;
-        while x < 16 {
-            let p = &row[4 * x..4 * x + 4];
-            let mut end = x + 1;
-            while end < 16 && &row[4 * end..4 * end + 4] == p {
-                end += 1
-            }
-            if p[3] >= 48 {
-                let level = |n: u8| ((u16::from(n) * 3 + 127) / 255 * 85) as u8;
-                let key = [level(p[0]), level(p[1]), level(p[2]), 255];
-                write!(paths.entry(key).or_default(), "M{x} {y}h{}v1H{x}Z", end - x).ok()?;
-            }
-            x = end;
-        }
-    }
-    if paths.is_empty() {
-        return None;
-    }
-    let mut image = Graphic::new(ViewBox::new(0., 0., 16., 16.).ok()?);
-    for ([r, g, b, a], path) in paths {
-        let paint = Paint::Color(Rgba::from_u8(r, g, b, a));
-        image = image
-            .with(Shape::path(&path).ok()?.fill(paint).stroke(Paint::None))
-            .ok()?;
-    }
-    Some(Arc::new(image))
+pub fn site_graphic(width: u32, height: u32, rgba: &[u8]) -> Option<Arc<Graphic>> {
+    let shows = rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] >= 48);
+    let image = Graphic::picture(width, height, rgba).ok()?;
+    shows.then(|| Arc::new(image))
 }
 
 impl Desktop {

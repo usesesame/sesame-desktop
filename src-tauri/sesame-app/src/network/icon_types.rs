@@ -3,6 +3,8 @@ const FAILURE_RETRY_SECS: u64 = 6 * 60 * 60;
 const MAX_ICON_BYTES: usize = 128 * 1024;
 const MAX_CACHED_ICON_BYTES: usize = 512 * 1024;
 const MAX_ICON_DIMENSION: u32 = 256;
+const SHARP_ICON_SIDE: u32 = 48;
+const MAX_SHOWN_SIDE: u32 = 96;
 const PNG_DECODE_MEMORY_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PAGE_BYTES: usize = 256 * 1024;
 const MAX_ICON_CANDIDATES: usize = 3;
@@ -25,6 +27,8 @@ const ALLOWED_ICON_MEDIA_TYPES: [&str; 3] =
 struct CacheMetadata {
     fetched_at: Option<u64>,
     failed_at: Option<u64>,
+    #[serde(default)]
+    looked_for_larger: bool,
     media_type: Option<String>,
 }
 

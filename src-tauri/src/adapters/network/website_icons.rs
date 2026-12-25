@@ -37,10 +37,6 @@ async fn run_cache_work<T: Send + 'static>(
         .map_err(|_| "Sesame could not complete the website icon request.".to_string())?
 }
 
-fn read_cached_icon(path: &Path) -> Option<String> {
-    read_cached_png(path).map(|png| png_data_url(&png))
-}
-
 fn png_data_url(bytes: &[u8]) -> String {
     format!("data:{PNG_MEDIA_TYPE};base64,{}", STANDARD.encode(bytes))
 }
@@ -74,20 +70,15 @@ pub async fn get_website_icon(
             let paths = cache_paths(&cache_dir, &salt, &host);
             let metadata = read_metadata(&paths.metadata);
             let now = unix_time();
-            let cached = read_cached_icon(&paths.image);
+            let cached = read_cached_png(&paths.image);
             Ok((paths, metadata, now, cached))
         })
         .await?
     };
 
-    if cache_is_fresh(&metadata, now) {
-        if let Some(icon) = cached.clone() {
-            return Ok(Some(icon));
-        }
-    }
-
-    if failure_is_recent(&metadata, now) {
-        return Ok(cached);
+    let fresh = |png: &Vec<u8>| cache_is_fresh(&metadata, png, now);
+    if cached.as_ref().is_some_and(fresh) || failure_is_recent(&metadata, now) {
+        return Ok(cached.as_deref().map(png_data_url));
     }
 
     let fetched = match resolve_public_host(host).await {
@@ -98,10 +89,7 @@ pub async fn get_website_icon(
         Ok(bytes) => {
             run_cache_work(move || {
                 write_atomic(&paths.image, &bytes)?;
-                metadata.fetched_at = Some(now);
-                metadata.failed_at = None;
-                metadata.media_type = Some(PNG_MEDIA_TYPE.to_string());
-                write_metadata(&paths.metadata, &metadata)?;
+                write_metadata(&paths.metadata, &fetched_metadata(now))?;
                 prune_cache(&cache_dir, &paths.metadata, &paths.image);
                 Ok(Some(png_data_url(&bytes)))
             })
@@ -112,7 +100,7 @@ pub async fn get_website_icon(
                 metadata.failed_at = Some(now);
                 write_metadata(&paths.metadata, &metadata)?;
                 prune_cache(&cache_dir, &paths.metadata, &paths.image);
-                Ok(read_cached_icon(&paths.image))
+                Ok(read_cached_png(&paths.image).as_deref().map(png_data_url))
             })
             .await
         }
@@ -284,7 +272,7 @@ mod tests {
     }
 
     #[test]
-    fn icons_are_ranked_by_kind_then_size() {
+    fn sharp_icons_come_first_and_then_the_usual_kind() {
         let html = r#"
             <LINK REL="apple-touch-icon" HREF="/apple.png">
             <link rel='icon' sizes='16x16' href='/16.png'>
@@ -295,9 +283,9 @@ mod tests {
             declared(html),
             [
                 "https://www.example.test/64.png",
+                "https://www.example.test/apple.png",
                 "https://www.example.test/32.png",
                 "https://www.example.test/16.png",
-                "https://www.example.test/apple.png",
             ]
         );
     }
@@ -762,8 +750,8 @@ mod tests {
         let jpeg_path = dir.join("jpeg.img");
         fs::write(&ico_path, ico_fixture(&[(32, 32, bmp_fixture(32, 32))])).expect("old ico");
         fs::write(&jpeg_path, b"\xff\xd8\xff\xe0\x00\x10JFIF\x00").expect("old jpeg");
-        assert!(read_cached_icon(&ico_path).is_none());
-        assert!(read_cached_icon(&jpeg_path).is_none());
+        assert!(read_cached_png(&ico_path).is_none());
+        assert!(read_cached_png(&jpeg_path).is_none());
         assert!(!ico_path.exists());
         assert!(!jpeg_path.exists());
         let _ = fs::remove_dir_all(&dir);
@@ -774,7 +762,8 @@ mod tests {
         let dir = test_dir("cached-png");
         let path = dir.join("entry.img");
         fs::write(&path, png_fixture(16, 16, true)).expect("cached png");
-        let url = read_cached_icon(&path).expect("cached png served");
+        let png = read_cached_png(&path).expect("cached png served");
+        let url = png_data_url(&png);
         assert!(url.starts_with("data:image/png;base64,"));
         let stored = fs::read(&path).expect("stored png");
         let (stored_width, stored_height, _, _) = png_metadata(&stored);
@@ -788,7 +777,7 @@ mod tests {
         let dir = test_dir("cached-huge");
         let path = dir.join("entry.img");
         fs::write(&path, png_header_fixture(1024, 1024)).expect("huge cache entry");
-        assert!(read_cached_icon(&path).is_none());
+        assert!(read_cached_png(&path).is_none());
         assert!(!path.exists());
         let _ = fs::remove_dir_all(&dir);
     }
