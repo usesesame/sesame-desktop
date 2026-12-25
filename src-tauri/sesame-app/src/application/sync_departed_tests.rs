@@ -219,6 +219,139 @@
         assert!(!fixture.newest_opens_with(&DEPARTED_KEY));
     }
 
+    fn laptop_saved_a_newer_version_under_the_departed_key(fixture: &AfterLeaving) {
+        fixture.put_on_the_departed_key(true);
+        fixture.put_on_the_departed_key(false);
+        fixture.devices.laptop.seed(|payload| {
+            payload.vault_name = "Fictional newer version".into();
+        });
+        let (vault, store, _) = fixture.side(true);
+        let laptop = store.this_identity(&vault.state).expect("laptop identity");
+        let payload = {
+            let session = vault.state.session.lock().expect("session");
+            session
+                .as_ref()
+                .expect("unlocked")
+                .open_payload()
+                .expect("payload")
+                .clone()
+        };
+        let mut world = fixture.world();
+        let list = DeviceList::verify(&world.entries).expect("list");
+        let previous: Header =
+            serde_json::from_value(world.headers.last().expect("header").clone()).expect("header");
+        let plan = plan_header(&laptop.device_id, &list, Some(&previous)).expect("plan");
+        let padded = crate::vault::crypto::serialize_payload(&payload).expect("padded");
+        let blob = crate::vault::crypto::encrypt_bytes(&DEPARTED_KEY, &padded, &plan.aad())
+            .expect("sealed");
+        let nonce = URL_SAFE_NO_PAD.decode(&blob.nonce).expect("nonce");
+        let ciphertext = URL_SAFE_NO_PAD.decode(&blob.ciphertext).expect("bytes");
+        let header = build_header(&laptop, &plan, &nonce, &ciphertext);
+        let (document, _) = served_header(&header, &world.instance);
+        world.revision = header.revision;
+        world.headers.push(document.clone());
+        world.snapshot = Some((document, blob.ciphertext));
+    }
+
+    #[test]
+    fn a_newer_version_under_a_departed_key_is_downloaded_before_the_key_changes() {
+        use crate::sync::coordinator::Outcome;
+
+        let fixture = after_leaving();
+        laptop_saved_a_newer_version_under_the_departed_key(&fixture);
+
+        fixture.take(false).expect("the desktop makes a new key");
+
+        assert_eq!(
+            vault_name_of(&fixture.devices.desktop),
+            "Fictional newer version"
+        );
+        assert_eq!(fixture.state(false).head_revision(), 2);
+        assert_eq!(
+            fixture.devices.run(false),
+            Ok(Outcome::Uploaded { revision: 3 })
+        );
+        assert!(!fixture.newest_opens_with(&DEPARTED_KEY));
+    }
+
+    #[test]
+    fn a_newer_version_is_kept_as_a_copy_when_this_device_has_its_own_edits() {
+        let fixture = after_leaving();
+        laptop_saved_a_newer_version_under_the_departed_key(&fixture);
+        fixture.devices.desktop.seed(|payload| {
+            payload.vault_name = "Fictional edit on the desktop".into();
+        });
+
+        fixture.take(false).expect("the desktop makes a new key");
+
+        assert_eq!(
+            vault_name_of(&fixture.devices.desktop),
+            "Fictional edit on the desktop"
+        );
+        let copies = crate::application::sync_recovery::list_conflict_backups_in_state(
+            &fixture.devices.desktop.state,
+            &fixture.devices.desktop_store,
+        )
+        .expect("copies");
+        assert_eq!(copies.len(), 1);
+        assert_eq!(copies[0].revision, 2);
+        let from_the_other_device = std::fs::read_dir(fixture.devices.desktop_store.backup_dir())
+            .expect("recovery copy folder")
+            .map(|entry| entry.expect("entry").file_name())
+            .filter(|name| name.to_string_lossy().contains("other-device"))
+            .count();
+        assert_eq!(from_the_other_device, 1);
+    }
+
+    #[test]
+    fn a_wrong_password_changes_nothing_after_a_device_left() {
+        let fixture = after_leaving();
+        let (vault, store, client) = fixture.side(false);
+        let refused = block_on(take_new_key_in_state(
+            &vault.state,
+            store,
+            &FakeEffects::new(PathBuf::new()),
+            &client,
+            "a wrong fictional password".into(),
+        ));
+        assert!(refused.is_err());
+        assert_eq!(vault_key(&fixture.devices.desktop), fixture.old_key);
+        assert_eq!(fixture.world().epoch, 2);
+        let requests = fixture.devices.server.paths();
+        assert!(!requests.iter().any(|path| path == "/v1/sync/activate"));
+    }
+
+    #[test]
+    fn an_upload_is_not_sent_once_a_key_change_is_unfinished() {
+        let fixture = after_removal();
+        {
+            let mut world = fixture.world();
+            world.entries.pop().expect("the removal");
+            world.epoch = 1;
+        }
+        fixture.devices.desktop.seed(|payload| {
+            payload.vault_name = "Fictional edit".into();
+        });
+        let uploads = fixture.devices.uploads();
+        let journal = fixture.devices.desktop_store.journal_path();
+        *fixture.devices.desktop.state.test_pause.lock().expect("pause") =
+            Some(Arc::new(move |_: &crate::vault::VaultState, point: &str| {
+                if point == "uploadSealing" {
+                    std::fs::write(&journal, b"fictional journal").expect("journal");
+                }
+            }));
+
+        let refused = block_on(upload_vault_in_state(
+            &fixture.devices.desktop.state,
+            &fixture.devices.desktop_store,
+            &fixture.client(false),
+        ));
+
+        assert!(refused.is_err());
+        assert_eq!(fixture.devices.uploads(), uploads);
+        assert_eq!(fixture.survivor_state().pending_upload, None);
+    }
+
     #[test]
     fn a_member_with_the_older_package_key_does_not_block_the_new_key() {
         let older = DeviceIdentity::generate()

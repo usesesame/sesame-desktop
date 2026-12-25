@@ -343,6 +343,17 @@ describe('changing keys', () => {
     expect(get(sync).loadError).toBe('Show and save the new recovery kit first.')
   })
 
+  it('keeps the shown recovery kit when a running sync delays the key change', async () => {
+    const sync = createSyncController()
+    const busy = new Error('Sesame is already syncing. Try again in a moment.')
+    answer({ sync_prepare_key_change: { recoveryKit: 'FICTIONAL-KIT' }, sync_remove_device: busy, sync_rotate_vault_key: busy })
+    await sync.prepareKeyChange('right')
+    await sync.removeDevice('d2', 'right')
+    expect(get(sync).preparedRecoveryKit).toBe('FICTIONAL-KIT')
+    await sync.rotateVaultKey('right')
+    expect(get(sync).preparedRecoveryKit).toBe('FICTIONAL-KIT')
+  })
+
   it('drops a kit that finishes preparing after the person cancelled', async () => {
     let finishPreparing: (value: { recoveryKit: string }) => void = () => {}
     answer({

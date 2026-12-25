@@ -1299,3 +1299,18 @@ test('vault keys travel in the wiped key type and never as plain arrays', () => 
       .filter(([, names]) => names.length > 0)))
   assert.deepEqual(found, NOT_VAULT_KEYS)
 })
+
+test('every Sync command that changes the key or saved state waits for a running sync', () => {
+  const transfer = withoutComments(read('src-tauri', 'src', 'commands', 'sync_transfer.rs'))
+  const settings = withoutComments(read('src-tauri', 'src', 'commands', 'sync.rs'))
+  const claimed = (source, name, before) => {
+    const body = braceBody(source, source.indexOf(`fn ${name}(`), false)
+    const claim = body.search(/let _?run = (?:super::sync_transfer::)?claim\(&coordinator\)\?;/)
+    return claim >= 0 && claim < body.indexOf(before)
+  }
+  for (const name of [
+    'sync_upload_vault', 'sync_download_vault', 'sync_take_new_key', 'sync_remove_device',
+    'sync_rotate_vault_key', 'sync_upgrade_device_key', 'sync_resolve_conflict',
+  ]) assert.ok(claimed(transfer, name, '.await'), name)
+  assert.ok(claimed(settings, 'sync_disable', 'leave_vault('), 'sync_disable')
+})

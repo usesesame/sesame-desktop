@@ -14,7 +14,7 @@ release cannot be published without saying what changed in it.
   you close the editor.
 - When a device leaves Sync, one of your other devices now makes the next vault
   key, so the device that left cannot read what you save afterwards. If a device
-  has already left your synced vault, Sesame asks you to take a new key.
+  has already left your synced vault, Sesame may ask you to take a new key.
   Update every synced device to get this protection.
 - A device that joins Sync refuses a copy of the vault saved before the current
   vault key.

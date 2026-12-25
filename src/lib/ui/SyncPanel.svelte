@@ -321,7 +321,7 @@
     {#if $syncPanel.needsNewKey}
       <div class="sync-own-code">
         <strong>Take the new vault key</strong>
-        <p>A device left or was removed, so this vault needs a new key. Enter your master password to get a new recovery kit.</p>
+        <p>The vault key changed or a device left. Enter your master password to get a new key and a new recovery kit.</p>
         <input type="password" bind:value={keyPassword} placeholder="Master password" aria-label="Master password" autocomplete="current-password" />
         <div class="modal-actions">
           <button type="button" class="primary-button" disabled={!keyPassword || $syncPanel.working} on:click={confirmKey}>

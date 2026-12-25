@@ -162,6 +162,7 @@ const initialState: SyncControllerState = {
 }
 
 const CACHE_KEY = 'sesame-sync-cache-v1'
+const ALREADY_SYNCING = 'Sesame is already syncing. Try again in a moment.'
 const BACKGROUND_INTERVAL_MS = 5 * 60 * 1000
 const BACKOFF_FIRST_MS = 60 * 1000
 const BACKOFF_MAX_MS = 30 * 60 * 1000
@@ -409,6 +410,8 @@ function refusedForPresence(error: unknown) {
 
 export function createSyncController() {
   const store = controllerStore({ ...initialState, ...(readCache() ?? {}) })
+  const kitAfterFailure = (error: unknown) =>
+    error === ALREADY_SYNCING ? store.value().preparedRecoveryKit : ''
   let keyChangeRequest = 0
   let presence: PresenceController | null = null
 
@@ -898,7 +901,7 @@ export function createSyncController() {
       } catch (error) {
         store.patch({
           working: false,
-          preparedRecoveryKit: '',
+          preparedRecoveryKit: kitAfterFailure(error),
           loadError: syncErrorText(error, 'Sesame could not remove that device.'),
         })
       }
@@ -929,7 +932,7 @@ export function createSyncController() {
       } catch (error) {
         store.patch({
           working: false,
-          preparedRecoveryKit: '',
+          preparedRecoveryKit: kitAfterFailure(error),
           loadError: syncErrorText(error, 'Sesame could not change the vault key.'),
         })
       }

@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use serde::Serialize;
@@ -6,9 +8,9 @@ use zeroize::Zeroize;
 use crate::application::sync::{
     confirm_master_password, local_payload_bytes, master_password_proof, prepare_recovery, present,
     present_proof, refresh, refresh_history, release_claim_after_failure, require_activated,
-    require_current_epoch, require_sync_size, signed_revision, transfer_result, unix_now,
-    vault_has_local_changes, vault_id_of, Refreshed, SyncFailure, SyncStore, SyncTransferResult,
-    SEAL_OVERHEAD_BYTES,
+    require_current_epoch, require_master_password_in_state, require_sync_size, signed_revision,
+    transfer_result, unix_now, vault_has_local_changes, vault_id_of, Refreshed, SyncFailure,
+    SyncStore, SyncTransferResult, SEAL_OVERHEAD_BYTES, UNLOCK_FOR_SYNC,
 };
 use crate::application::sync_adopt::{
     adopt_prepared, digest_after_commit, AdoptionWraps, KeptThroughAdoption,
@@ -27,7 +29,8 @@ use crate::sync::rekey_journal::{self, Journal, Outcome, Purpose};
 use crate::sync::request::KeyPackageV3;
 use crate::sync::state::{change_digest, payload_digest, StateNames, SyncState};
 use crate::vault::key_bytes::KeyBytes;
-use crate::vault::{VaultPayload, VaultResult, VaultState};
+use crate::vault::{UnlockedVault, VaultPayload, VaultResult, VaultState};
+use sesame_core::loader::AuthenticatedPayload;
 
 fn decode_bytes(value: &str) -> Result<Vec<u8>, String> {
     URL_SAFE_NO_PAD
@@ -268,7 +271,7 @@ pub fn decrypt_remote(
     key: &[u8; 32],
     header: &Header,
     ciphertext_b64: &str,
-) -> Result<sesame_core::loader::AuthenticatedPayload, SyncFailure> {
+) -> Result<AuthenticatedPayload, SyncFailure> {
     let ciphertext = decode_bytes(ciphertext_b64).map_err(SyncFailure::local)?;
     header
         .verify_ciphertext(&ciphertext)
@@ -365,7 +368,7 @@ pub async fn download_vault_in_state(
     effects: &dyn DesktopEffects,
 ) -> Result<SyncTransferResult, SyncFailure> {
     store.require_no_fork_alarm()?;
-    let result = download_checked(state, store, client, effects).await;
+    let result = download_checked(state, store, client, effects, require_activated).await;
     if let Err(failure) = &result {
         store.note_fork(failure);
     }
@@ -377,6 +380,7 @@ async fn download_checked(
     store: &SyncStore,
     client: &SyncClient,
     effects: &dyn DesktopEffects,
+    may_read: fn(&Refreshed, &SyncState) -> Result<(), SyncFailure>,
 ) -> Result<SyncTransferResult, SyncFailure> {
     store
         .require_no_pending_key_change()
@@ -392,7 +396,7 @@ async fn download_checked(
         .ok_or("Set up Sesame Sync on this device first.")
         .map_err(SyncFailure::local)?;
     let remote = fetch_remote(client, &local).await?;
-    require_activated(&remote.refreshed, &local)?;
+    may_read(&remote.refreshed, &local)?;
     let current_revision = local.head_revision();
     if remote.header.revision <= current_revision && local.head.is_some() {
         persist(store, local, remote.refreshed.update.entries).map_err(SyncFailure::local)?;
@@ -515,6 +519,16 @@ async fn take_new_key_checked(
         KeyChange::NotDone | KeyChange::Proceed => {}
     }
     if maker_left {
+        require_master_password_in_state(
+            state,
+            &master_password,
+            "Unlock Sesame before taking the new key.",
+        )?;
+        let kept = if local.is_at_epoch_of(list) {
+            keep_newest_before_new_key(state, store, effects, client, local).await?
+        } else {
+            None
+        };
         if refreshed.server.activated_epoch < epoch {
             let package = client.key_package().await.map_err(present)?;
             client
@@ -522,7 +536,11 @@ async fn take_new_key_checked(
                 .await
                 .map_err(present)?;
         }
-        return replace_departed_key(state, store, effects, client, &master_password).await;
+        let changed = replace_departed_key(state, store, effects, client, &master_password).await?;
+        if let Some(kept) = kept {
+            kept.save_under_current_key(state, store, effects);
+        }
+        return Ok(changed);
     }
     if local.activated_epoch >= epoch {
         return Err("This device already has the current vault key.".into());
@@ -602,8 +620,102 @@ async fn take_new_key_checked(
     })
 }
 
-pub const CHANGED_BY_ANOTHER_DEVICE: &str =
-    "Another device changed the vault key first. Try again.";
+pub const CHANGED_BY_ANOTHER_DEVICE: &str = "Another device changed Sync first. Try again.";
+
+struct KeptVersion {
+    revision: i64,
+    payload: AuthenticatedPayload,
+    path: PathBuf,
+}
+
+impl KeptVersion {
+    fn write(
+        directory: &Path,
+        unlocked: &UnlockedVault,
+        revision: i64,
+        payload: AuthenticatedPayload,
+    ) -> VaultResult<Self> {
+        let path = crate::sync::conflict_backup::write_verified(
+            directory,
+            unlocked,
+            crate::sync::conflict_backup::Side::OtherDevice,
+            revision,
+            payload.bytes(),
+            &backup_stamp(),
+        )?;
+        Ok(Self {
+            revision,
+            payload,
+            path,
+        })
+    }
+
+    fn save_under_current_key(
+        self,
+        state: &VaultState,
+        store: &SyncStore,
+        effects: &dyn DesktopEffects,
+    ) {
+        let directory = store.backup_dir();
+        let rewritten = state.session.lock().ok().and_then(|session| {
+            Self::write(&directory, session.as_ref()?, self.revision, self.payload).ok()
+        });
+        if rewritten.is_none() || std::fs::remove_file(&self.path).is_err() {
+            effects.report_backup_io_error();
+        }
+    }
+}
+
+async fn keep_newest_before_new_key(
+    state: &VaultState,
+    store: &SyncStore,
+    effects: &dyn DesktopEffects,
+    client: &SyncClient,
+    local: SyncState,
+) -> Result<Option<KeptVersion>, String> {
+    let local = reconcile_pending_upload_in_state(store, client, local).await?;
+    let refreshed = refresh_history(client, &local)
+        .await
+        .inspect_err(|failure| store.note_fork(failure))?;
+    let is_newer = refreshed.update.head.as_ref().is_some_and(|newest| {
+        newest.vault_epoch == local.activated_epoch && newest.revision > local.head_revision()
+    });
+    if !is_newer {
+        return Ok(None);
+    }
+    let edited_here = {
+        let session = state
+            .session
+            .lock()
+            .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
+        vault_has_local_changes(&local, session.as_ref().ok_or(UNLOCK_FOR_SYNC)?)?
+    };
+    if !edited_here {
+        download_checked(state, store, client, effects, require_current_epoch).await?;
+        return Ok(None);
+    }
+    let remote = fetch_remote(client, &local).await?;
+    let directory = store.backup_dir();
+    let session = state
+        .session
+        .lock()
+        .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
+    let unlocked = session.as_ref().ok_or(UNLOCK_FOR_SYNC)?;
+    let other = unlocked
+        .expose_vault_key(|key| Ok(decrypt_remote(key, &remote.header, &remote.ciphertext)))??;
+    let kept = KeptVersion::write(
+        &directory,
+        unlocked,
+        signed_revision(remote.header.revision),
+        other,
+    )?;
+    crate::application::sync_recovery::prune_and_report(
+        effects,
+        &directory,
+        std::slice::from_ref(&kept.path),
+    );
+    Ok(Some(kept))
+}
 
 async fn replace_departed_key(
     state: &VaultState,
