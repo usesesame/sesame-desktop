@@ -212,7 +212,11 @@ impl HostCore {
             self.revoke_access();
             self.hold_new_kit(
                 taken.recovery_kit.into(),
-                "This device now uses the new vault key. Your old kit no longer opens this vault.",
+                if taken.kept_other_version {
+                    "This device now uses the new vault key. Your old kit no longer opens this vault. The other device's version is in Recovery copies."
+                } else {
+                    "This device now uses the new vault key. Your old kit no longer opens this vault."
+                },
                 None,
                 Some(taken.kit_generation),
             )?;

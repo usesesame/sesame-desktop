@@ -811,7 +811,7 @@ export function createSyncController() {
     async takeNewKey(masterPassword: string) {
       store.patch({ working: true, error: '' })
       try {
-        const result = await invoke<{ recoveryKit: string; kitGeneration: number }>('sync_take_new_key', {
+        const result = await invoke<{ recoveryKit: string; kitGeneration: number; keptOtherVersion: boolean }>('sync_take_new_key', {
           masterPassword,
         })
         store.patch({
@@ -819,7 +819,9 @@ export function createSyncController() {
           removalRecoveryKit: result.recoveryKit,
           kitGeneration: result.kitGeneration,
           kitConfirmError: '',
-          lastTransfer: 'This device has the new vault key.',
+          lastTransfer: result.keptOtherVersion
+            ? "This device has the new vault key. The other device's version is in Recovery copies."
+            : 'This device has the new vault key.',
         })
         await refresh()
       } catch (error) {

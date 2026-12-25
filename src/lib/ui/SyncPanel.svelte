@@ -131,6 +131,7 @@
 
   async function confirmRemoval() {
     await syncPanel.removeDevice(removing, removalPassword)
+    if ($syncPanel.preparedRecoveryKit) return
     removalPassword = ''
     removing = ''
     kitSaved = false
@@ -138,6 +139,7 @@
 
   async function confirmRotation() {
     await syncPanel.rotateVaultKey(rotationPassword)
+    if ($syncPanel.preparedRecoveryKit) return
     rotationPassword = ''
     rotating = false
     kitSaved = false

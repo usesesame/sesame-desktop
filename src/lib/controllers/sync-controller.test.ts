@@ -267,6 +267,15 @@ describe('the Sync preview controller', () => {
     expect(get(sync).kitConfirmError).toBe('')
   })
 
+  it('says where the other version went when taking a new key kept one', async () => {
+    const sync = createSyncController()
+    for (const keptOtherVersion of [true, false]) {
+      answer({ sync_take_new_key: { recoveryKit: 'FICTIONAL-KIT', kitGeneration: 3, keptOtherVersion }, sync_status: status(), sync_coordinator_status: idle })
+      await sync.takeNewKey('fictional password')
+      expect(get(sync).lastTransfer.includes('Recovery copies')).toBe(keptOtherVersion)
+    }
+  })
+
   it('leaves a newer kit on screen when an older confirmation answers after it appears', async () => {
     let answerConfirm: () => void = () => undefined
     const confirming = new Promise<null>((resolve) => {

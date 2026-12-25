@@ -19,6 +19,13 @@
         }
 
         fn take(&self, on_laptop: bool) -> Result<String, String> {
+            self.take_result(on_laptop).map(|taken| taken.recovery_kit)
+        }
+
+        fn take_result(
+            &self,
+            on_laptop: bool,
+        ) -> Result<crate::application::sync_transfer::SyncTakeKeyResult, String> {
             let (vault, store, client) = self.side(on_laptop);
             let taken = block_on(take_new_key_in_state(
                 &vault.state,
@@ -28,7 +35,7 @@
                 PASSWORD.into(),
             ))?;
             vault.state.confirm_new_kit(taken.kit_generation);
-            Ok(taken.recovery_kit)
+            Ok(taken)
         }
 
         fn state(&self, on_laptop: bool) -> SyncState {
@@ -260,8 +267,9 @@
         let fixture = after_leaving();
         laptop_saved_a_newer_version_under_the_departed_key(&fixture);
 
-        fixture.take(false).expect("the desktop makes a new key");
+        let taken = fixture.take_result(false).expect("a new key");
 
+        assert!(!taken.kept_other_version);
         assert_eq!(
             vault_name_of(&fixture.devices.desktop),
             "Fictional newer version"
@@ -274,33 +282,78 @@
         assert!(!fixture.newest_opens_with(&DEPARTED_KEY));
     }
 
-    #[test]
-    fn a_newer_version_is_kept_as_a_copy_when_this_device_has_its_own_edits() {
-        let fixture = after_leaving();
-        laptop_saved_a_newer_version_under_the_departed_key(&fixture);
+    fn both_devices_edited(fixture: &AfterLeaving) {
+        laptop_saved_a_newer_version_under_the_departed_key(fixture);
         fixture.devices.desktop.seed(|payload| {
             payload.vault_name = "Fictional edit on the desktop".into();
         });
+    }
 
-        fixture.take(false).expect("the desktop makes a new key");
+    fn the_other_version_is_kept_and_the_desktop_can_upload(fixture: &AfterLeaving) {
+        use crate::sync::coordinator::Outcome;
 
         assert_eq!(
             vault_name_of(&fixture.devices.desktop),
             "Fictional edit on the desktop"
         );
-        let copies = crate::application::sync_recovery::list_conflict_backups_in_state(
-            &fixture.devices.desktop.state,
-            &fixture.devices.desktop_store,
+        let directory = fixture.devices.desktop_store.backup_dir();
+        let (_, kept) = crate::sync::conflict_backup::newest_from_other_device(
+            &directory,
+            &vault_key(&fixture.devices.desktop),
+            2,
         )
-        .expect("copies");
-        assert_eq!(copies.len(), 1);
-        assert_eq!(copies[0].revision, 2);
-        let from_the_other_device = std::fs::read_dir(fixture.devices.desktop_store.backup_dir())
+        .expect("a copy the new key opens");
+        assert_eq!(kept.payload().vault_name, "Fictional newer version");
+        let from_the_other_device = std::fs::read_dir(&directory)
             .expect("recovery copy folder")
             .map(|entry| entry.expect("entry").file_name())
             .filter(|name| name.to_string_lossy().contains("other-device"))
             .count();
         assert_eq!(from_the_other_device, 1);
+        assert_eq!(
+            fixture.devices.run(false),
+            Ok(Outcome::Uploaded { revision: 3 })
+        );
+        assert!(fixture.newest_opens_with(&vault_key(&fixture.devices.desktop)));
+        assert!(!fixture.newest_opens_with(&DEPARTED_KEY));
+    }
+
+    #[test]
+    fn a_newer_version_is_kept_as_a_copy_when_this_device_has_its_own_edits() {
+        let fixture = after_leaving();
+        both_devices_edited(&fixture);
+
+        let taken = fixture.take_result(false).expect("a new key");
+
+        assert!(taken.kept_other_version);
+        the_other_version_is_kept_and_the_desktop_can_upload(&fixture);
+    }
+
+    #[test]
+    fn a_kept_version_opens_with_the_new_key_after_a_lost_answer() {
+        let fixture = after_leaving();
+        both_devices_edited(&fixture);
+        fixture.world().drop_rekey_answer = true;
+        fixture.take(false).expect_err("the answer was lost");
+
+        let taken = fixture.take_result(false).expect("the change is finished");
+
+        assert!(taken.kept_other_version);
+        the_other_version_is_kept_and_the_desktop_can_upload(&fixture);
+    }
+
+    #[test]
+    fn a_kept_version_opens_with_the_new_key_after_a_change_that_never_arrived() {
+        let fixture = after_leaving();
+        both_devices_edited(&fixture);
+        fixture.world().drop_rekey_unapplied = true;
+        fixture.take(false).expect_err("nothing reached the service");
+        fixture.world().drop_rekey_unapplied = false;
+
+        let taken = fixture.take_result(false).expect("a new key");
+
+        assert!(taken.kept_other_version);
+        the_other_version_is_kept_and_the_desktop_can_upload(&fixture);
     }
 
     #[test]
