@@ -8,9 +8,14 @@ release cannot be published without saying what changed in it.
 
 ### Before you update
 
-If you use Sync, update Sesame on all your devices. If one of them has already
-left Sync, Sesame may ask you to take a new vault key. You also get a new
-recovery kit then. Save it, because the old kit stops working.
+If you use Sync, update Sesame on all your devices.
+
+When a device leaves Sync, or if one already has, Sesame may ask you to take a
+new vault key on each of the others. They stop syncing until you do. On each one:
+
+- Save the new recovery kit it shows you. The old kit stops working there, and
+  every device has its own.
+- Set up your PIN or Windows Hello again if you use them.
 
 ### Sync
 
@@ -24,8 +29,8 @@ recovery kit then. Save it, because the old kit stops working.
 
 - If another program changes your vault while Sesame is open, Sesame won't save
   over it. Lock and unlock Sesame, then make your edit again.
-- Sesame clears its working copies of your vault key from memory after opening
-  or saving your vault.
+- Sesame clears the extra copies of your vault key it makes while opening or
+  saving your vault. The key itself stays in memory until you lock.
 - Sesame may ask for your password before it saves your recovery kit to a file.
 - When you import logins, the preview no longer shows whether their passwords
   match the ones you already saved.
@@ -46,7 +51,7 @@ recovery kit then. Save it, because the old kit stops working.
 
 - Auto-type refuses a username or password that contains a hidden key press,
   such as Enter, and tells you why.
-- The installer keeps its temporary files where only administrators can change
+- The installer keeps its helper files where only administrators can change
   them. So does the uninstaller when you start it from Windows Settings, and
   its last file disappears when you restart Windows.
 
