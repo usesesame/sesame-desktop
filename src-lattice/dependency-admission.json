@@ -77,6 +77,11 @@
       "reason": "Already admitted for the shared Sesame libraries."
     },
     {
+      "name": "zbus",
+      "version": "5",
+      "reason": "Already admitted for the current desktop app and already locked here through Lattice."
+    },
+    {
       "name": "zeroize",
       "version": "1.9",
       "reason": "Already admitted for the shared Sesame libraries."

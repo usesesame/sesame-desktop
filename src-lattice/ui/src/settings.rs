@@ -453,7 +453,12 @@ impl Desktop {
                                                 } else {
                                                     format!("{} minutes", prefs.auto_lock_minutes)
                                                 }
-                                            ))),
+                                            )))
+                                            .children(self.screen_lock_is_unwatched().then(|| {
+                                                el("p")
+                                                    .id("screen-lock-warning")
+                                                    .text(notices::UNWATCHED_SCREEN)
+                                            })),
                                     )
                                     .child(
                                         el("div").class("auto-lock-options").child(marker()).children(

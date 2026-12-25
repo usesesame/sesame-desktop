@@ -9,7 +9,7 @@ use sesame_app::network::{
 };
 use sesame_core::open_private_file;
 use sesame_native_ui::backend::{Failure, Report, ReportLink, ReportReceipt, Stamp};
-use std::{fs, io::Write, path::PathBuf};
+use std::{fs, io::Write, path::PathBuf, sync::atomic::Ordering};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -51,7 +51,20 @@ pub(crate) fn record_browser_helper(code: &'static str) {
 impl HostCore {
     pub fn record_profile_created(&self) {
         self.record_event("app", "started");
+        self.log_unwatched_screen();
     }
+
+    pub fn record_unwatched_screen(&self) {
+        self.unwatched_screen.store(true, Ordering::Release);
+        self.log_unwatched_screen();
+    }
+
+    fn log_unwatched_screen(&self) {
+        if self.unwatched_screen.load(Ordering::Acquire) && self.paths().vault_path().is_file() {
+            self.record_event("app", "screen_lock_unwatched");
+        }
+    }
+
     pub(crate) fn record_event(&self, operation: &'static str, code: &'static str) {
         if report::reportable(operation, code)
             && let Ok(path) = log_path(self.paths())
