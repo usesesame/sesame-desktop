@@ -471,6 +471,7 @@ pub(super) struct ToolsState {
     pub(super) passphrase_opts: PassphraseOptions,
     pub(super) generated: Secret,
     pub(super) recent: std::collections::VecDeque<Secret>,
+    pub(super) discarded: u64,
     pub(super) error: Option<&'static str>,
 }
 
@@ -485,6 +486,7 @@ impl Default for ToolsState {
             passphrase_opts: PassphraseOptions::default(),
             generated,
             recent: Default::default(),
+            discarded: 0,
             error: None,
         }
     }
@@ -3287,13 +3289,18 @@ impl Desktop {
                 let last = std::mem::replace(&mut tools.generated, secret);
                 if !last.is_empty() {
                     tools.recent.push_front(last);
-                    tools.recent.truncate(RECENT_GENERATIONS);
+                    if tools.recent.len() > RECENT_GENERATIONS {
+                        tools.recent.truncate(RECENT_GENERATIONS);
+                        tools.discarded += 1;
+                    }
                 }
                 tools.error = None;
             }
             Err(err) => {
-                self.workflows.tools.generated.wipe();
-                self.workflows.tools.error = Some(err);
+                let tools = &mut self.workflows.tools;
+                tools.generated.wipe();
+                tools.discarded += 1;
+                tools.error = Some(err);
             }
         }
     }

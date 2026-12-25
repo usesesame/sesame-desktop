@@ -187,6 +187,19 @@ fn generated_passwords_are_forgotten_when_tools_closes() {
 }
 
 #[test]
+fn a_generated_password_that_leaves_the_recent_list_is_forgotten() {
+    let (mut rt, drawn) = watched(Desktop::scene(false, true, "tools"));
+    click(&mut rt, "tools-regenerate");
+    let value = rt.program.workflows.tools.generated.expose().to_owned();
+    for _ in 0..5 {
+        click(&mut rt, "tools-regenerate");
+    }
+    assert!(!value.is_empty() && drawn.holds(&value));
+    click(&mut rt, "tools-regenerate");
+    assert!(!drawn.holds(&value));
+}
+
+#[test]
 fn a_code_shown_in_a_prompt_is_forgotten_when_the_prompt_closes() {
     use crate::approval::{Event as Live, Offer};
     use std::sync::atomic::AtomicBool;

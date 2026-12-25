@@ -390,7 +390,7 @@ good-faith report that turns out to be out of scope is not held against you.
   closes, or the vault locks. It cannot wipe memory that belongs to graphics
   drivers and other system libraries. Without a usable graphics card, the pixels
   it shares with Windows or a Wayland desktop to show the window are not wiped
-  either.
+  either, and a minimized window can keep its last picture until it draws again.
 - Opening a vault leaves working copies on the stack in the current app and the
   native one, and they can include the vault key. Locking does not wipe them.
   They stay until other code uses that space, so a program that can read
