@@ -259,13 +259,7 @@ impl Login {
     ) {
         self.title = title;
         self.title_lower = self.title.to_lowercase();
-        self.initials = self
-            .title
-            .split_whitespace()
-            .take(2)
-            .filter_map(|s| s.chars().next())
-            .collect::<String>()
-            .to_uppercase();
+        self.initials = widgets::initials(&self.title);
         self.site = site;
         self.username = username;
         self.username_lower = self.username.to_lowercase();

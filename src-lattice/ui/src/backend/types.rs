@@ -52,6 +52,13 @@ impl RecordKind {
         }
     }
 
+    pub(crate) fn in_a_sentence(self) -> String {
+        match self {
+            Self::Wifi | Self::SshKey => self.label().into(),
+            _ => self.label().to_lowercase(),
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Login => "Login",

@@ -345,7 +345,7 @@ fn another_alias_service_needs_its_own_token() {
     rt.sender().send(Msg::Live(Event::Refresh)).unwrap();
     pump_worker(&mut rt);
     open(&mut rt, "settings-tab-extras");
-    assert!(page(&rt).contains("revoke it at SimpleLogin"));
+    assert!(page(&rt).contains("revoke the token at SimpleLogin"));
     click(&mut rt, "alias-edit");
     click(&mut rt, "alias-switch");
     click(&mut rt, "alias-save");
@@ -355,7 +355,7 @@ fn another_alias_service_needs_its_own_token() {
     click(&mut rt, "alias-save");
     pump_worker(&mut rt);
     assert_eq!(sent(&held), ["alias"]);
-    assert!(page(&rt).contains("revoke it at addy.io"));
+    assert!(page(&rt).contains("revoke the token at addy.io"));
 }
 
 #[test]

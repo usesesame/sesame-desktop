@@ -60,9 +60,11 @@ fn welcome_card() -> El<Msg> {
                 .on_click(Msg::Workflow(WorkflowMsg::SetupRestoreMode(true)))
                 .text("Restore a backup"),
         )
-        .child(el("p").class("tiny-note").text(
-            "Already use Sync? Finish setup, then open Sync in Settings to replace this vault with your synced one.",
-        ))
+        .child(
+            el("p")
+                .class("tiny-note")
+                .text("Already use Sync? Finish setup, then open Sync in Settings. Your synced vault replaces this one."),
+        )
 }
 
 impl Desktop {
@@ -72,15 +74,15 @@ impl Desktop {
             SetupStage::Welcome => welcome_card(),
             SetupStage::CreatePassword if setup.restoring => el("section").class("unlock-card")
                 .child(el("h1").text("Restore a backup"))
-                .child(el("p").text("Enter the password or recovery kit for the backup, then choose its .sesame file. Sesame will restore it in this empty profile."))
+                .child(el("p").text("Enter the backup's password or recovery kit, then choose its .sesame file."))
                 .child(el("form")
                     .child(el("label").attr("for","setup-password").text("Backup password or recovery kit"))
                     .child(el("input").id("setup-password").attr("type","password").secret_value(&setup.password)
                         .on_secret_input(|s|Msg::Workflow(WorkflowMsg::SetupPassword(s))))
                     .children(setup.error.as_ref().map(|err|el("p").class("form-error").attr("role","alert").text(err.to_string())))
                     .child(el("button").id("setup-restore").class("primary-button full").attr("type","submit")
-                        .on_click(Msg::Workflow(WorkflowMsg::SetupRestore)).text("Choose file and restore"))
-                    .child(el("button").class("text-button").attr("type","button").on_click(Msg::Workflow(WorkflowMsg::SetupRestoreMode(false))).text("Create a new vault instead"))),
+                        .on_click(Msg::Workflow(WorkflowMsg::SetupRestore)).text("Choose file"))
+                    .child(el("button").class("text-button").attr("type","button").on_click(Msg::Workflow(WorkflowMsg::SetupRestoreMode(false))).text("Create a new vault"))),
             SetupStage::CreatePassword => {
                 let (strength, _) = self.strength_label_for(setup.password.expose());
                 let mut form = el("form")
@@ -125,9 +127,9 @@ impl Desktop {
                 );
                 el("section")
                     .class("unlock-card")
-                    .child(el("h1").text("Create your local vault"))
+                    .child(el("h1").text("Create your vault"))
                     .child(el("p").text(
-                        "Choose a master password of at least 12 characters. You will save a recovery kit next.",
+                        "Use at least 12 characters. You'll save a recovery kit next.",
                     ))
                     .child(form)
                     .children(self.store.backed_by_vault().then(||el("button").id("setup-restore-mode").class("text-button").attr("type","button")
@@ -136,19 +138,19 @@ impl Desktop {
             SetupStage::RecoveryKit if self.store.backed_by_vault() => el("section")
                 .class("unlock-card")
                 .child(el("h1").text("Save your recovery kit"))
-                .child(el("p").text("Write down this kit with the hyphens and store it privately. Anyone with this kit can open your vault."))
+                .child(el("p").text("Write it down with the hyphens and keep it private. Anyone with this kit can open your vault."))
                 .child(vault_key::kit_code(&setup.recovery_kit).id("setup-recovery-kit"))
                 .children(self.can_copy_setup_kit().then(|| {
                     let keys = if cfg!(target_os = "macos") { "Command+Shift+C" } else { "Ctrl+Shift+C" };
-                    el("p").id("kit-shortcut").text(format!("To use a private reader, press {keys} on the button below to copy the kit. Your clipboard history may keep it."))
+                    el("p").id("kit-shortcut").text(format!("Press {keys} on the button below to copy the kit. Your clipboard history may keep it."))
                 }))
                 .children(self.can_copy_setup_kit().then(||if setup.kit_saved{
-                    el("p").attr("role","status").text("Sesame saved the recovery kit.")
+                    el("p").attr("role","status").text("Recovery kit saved.")
                 }else{el("div").class("workflow-form")
-                    .child(el("p").text("To save a readable text file, confirm your master password. Store the file somewhere private."))
+                    .child(el("p").text("Enter your master password to save a readable text file. Keep the file somewhere private."))
                     .child(el("input").id("kit-save-proof").attr("type","password").attr("aria-label","Master password").attr("placeholder","Master password").secret_value(&setup.password)
                         .on_secret_input(|s|Msg::Workflow(WorkflowMsg::SetupPassword(s))))
-                    .child(el("button").class("secondary-button").attr("type","button").on_click(Msg::Workflow(WorkflowMsg::SetupSaveKit)).text("Save kit to a file"))
+                    .child(el("button").class("secondary-button").attr("type","button").on_click(Msg::Workflow(WorkflowMsg::SetupSaveKit)).text("Save to a file"))
                     .children(setup.error.as_ref().map(|err|el("p").class("form-error").attr("role","alert").text(err.to_string())))
                 }))
                 .child(el("button").id("setup-saved").class("primary-button full")
@@ -165,7 +167,7 @@ impl Desktop {
             SetupStage::RecoveryInterrupted if self.store.backed_by_vault() => el("section")
                 .class("unlock-card")
                 .child(el("h1").text("Confirm your kit"))
-                .child(el("p").text("Enter your kit with the hyphens. If you replace a lost kit, the old one will stop working."))
+                .child(el("p").text("Enter it with the hyphens. If you replace a lost kit, the old one stops working."))
                 .child(el("form")
                     .child(el("label").attr("for","setup-proof").text("Recovery kit"))
                     .child(el("input").id("setup-proof").attr("type","password").secret_value(&setup.confirm)
@@ -197,7 +199,7 @@ impl Desktop {
                                 .attr("type", "button")
                                 .class("primary-button")
                                 .on_click(Msg::Workflow(WorkflowMsg::SetupCompleteRecovery))
-                                .text("I saved my recovery kit"),
+                                .text("I saved the kit"),
                         )
                         .child(
                             el("button")
@@ -212,7 +214,7 @@ impl Desktop {
                 .class("unlock-card")
                 .child(el("h1").text("Finish recovery setup"))
                 .child(el("p").text(
-                    "Your vault was created, but recovery kit setup was interrupted. Resume now to confirm your kit.",
+                    "Your vault is ready, but you still need to confirm your recovery kit.",
                 ))
                 .child(
                     el("button")
@@ -220,7 +222,7 @@ impl Desktop {
                         .attr("type", "button")
                         .class("primary-button full")
                         .on_click(Msg::Workflow(WorkflowMsg::SetupResumeRecovery))
-                        .text("Resume recovery setup"),
+                        .text("Resume setup"),
                 ),
             SetupStage::NotNeeded | SetupStage::Complete => self.unlock_screen(),
         };
@@ -237,7 +239,7 @@ impl Desktop {
         let (p_label, s_label, e_label, sec_label) = match form.kind {
             RecordKind::Login => ("Website", "Username", "Notes", Some("Password")),
             RecordKind::Identity => ("Full name", "Email", "Phone", None),
-            RecordKind::Card => ("Cardholder", "Brand", "Expiry MM/YY", Some("Card number")),
+            RecordKind::Card => ("Cardholder", "Brand", "Expiry", Some("Card number")),
             RecordKind::Wifi => ("Network name", "Security", "Notes", Some("Wi-Fi password")),
             RecordKind::SshKey => ("Key type", "Public key", "Fingerprint", Some("Private key")),
             RecordKind::SoftwareLicense => {
@@ -256,20 +258,6 @@ impl Desktop {
             RecordKind::Document => ("Description", "Attachment filename", "Notes", None),
         };
         let mut fields = el("div").class("editor-fields");
-        if !attached && form.editing.is_none() {
-            fields = fields.child(el("div").class("kind-pills").children(
-                RecordKind::ALL.into_iter().map(|kind| {
-                    el("button")
-                        .key(kind.id())
-                        .id(&format!("create-kind-{}", kind.id()))
-                        .attr("type", "button")
-                        .class("workflow-tab")
-                        .class_if("active", form.kind == kind)
-                        .on_click(Msg::Workflow(WorkflowMsg::OpenTypedCreate(kind)))
-                        .text(kind.label())
-                }),
-            ));
-        }
         fields = fields.child(
             el("label")
                 .child(el("span").text(if form.kind == RecordKind::Identity {
@@ -320,46 +308,55 @@ impl Desktop {
                         .child(el("span").text("Ask for my master password to open this note")),
                 );
         } else if !attached {
-            fields = fields
-                .child(
-                    el("label").child(el("span").text(p_label)).child(
-                        el("input")
-                            .id("typed-primary")
-                            .attr("type", "text")
-                            .attr("value", &form.primary)
-                            .on_input(|v| Msg::Workflow(WorkflowMsg::TypedPrimary(v))),
-                    ),
-                )
-                .child(
-                    el("label").child(el("span").text(s_label)).child(
-                        el("input")
-                            .id("typed-secondary")
-                            .attr("type", "text")
-                            .attr("value", &form.secondary)
-                            .on_input(|v| Msg::Workflow(WorkflowMsg::TypedSecondary(v))),
-                    ),
-                )
-                .child(
-                    el("label").child(el("span").text(e_label)).child(
-                        el("input")
-                            .id("typed-extra")
-                            .attr("type", "text")
-                            .attr("value", &form.extra)
-                            .on_input(|v| Msg::Workflow(WorkflowMsg::TypedExtra(v))),
-                    ),
-                );
-        }
-        if let Some(label) = sec_label
-            && !attached
-        {
-            fields = fields.child(
+            let text = |id: &'static str,
+                        label: &str,
+                        hint: Option<&str>,
+                        value: &str,
+                        update: fn(String) -> WorkflowMsg| {
+                let mut input = el("input").id(id).attr("type", "text").attr("value", value);
+                if let Some(hint) = hint {
+                    input = input.attr("placeholder", hint);
+                }
+                el("label")
+                    .child(el("span").text(label))
+                    .child(input.on_input(move |v| Msg::Workflow(update(v))))
+            };
+            let primary = text(
+                "typed-primary",
+                p_label,
+                None,
+                &form.primary,
+                WorkflowMsg::TypedPrimary,
+            );
+            let secondary = text(
+                "typed-secondary",
+                s_label,
+                None,
+                &form.secondary,
+                WorkflowMsg::TypedSecondary,
+            );
+            let hint = (form.kind == RecordKind::Card).then_some("MM/YY");
+            let extra = text(
+                "typed-extra",
+                e_label,
+                hint,
+                &form.extra,
+                WorkflowMsg::TypedExtra,
+            );
+            let secret = sec_label.map(|label| {
                 el("label").child(el("span").text(label)).child(
                     el("input")
                         .id("typed-secret")
                         .attr("type", "password")
                         .secret_value(&form.secret)
                         .on_secret_input(|s| Msg::Workflow(WorkflowMsg::TypedSecret(s))),
-                ),
+                )
+            });
+            fields = fields.child(primary).children(secret).child(
+                el("div")
+                    .class("editor-two-column")
+                    .child(secondary)
+                    .child(extra),
             );
         }
         if !attached && form.kind == RecordKind::SecureNote && form.editing.is_none() {
@@ -383,9 +380,9 @@ impl Desktop {
         } else if attached {
             "New secure note".into()
         } else if form.editing.is_some() {
-            format!("Edit {}", form.kind.label())
+            format!("Edit {}", form.kind.in_a_sentence())
         } else {
-            format!("New {}", form.kind.label())
+            format!("New {}", form.kind.in_a_sentence())
         };
         let return_focus = if item && form.editing.is_some() {
             "edit-item"
@@ -406,7 +403,7 @@ impl Desktop {
                 .child(
                     el("section")
                         .class("modal login-editor")
-                        .class_if("note-rename", attached && !item)
+                        .class("fits")
                         .child(
                             el("header")
                                 .class("editor-header")

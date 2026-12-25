@@ -19,9 +19,7 @@ impl Desktop {
         }
         let acct = &self.integrations.account;
         let status_text = if acct.linked {
-            acct.account_label
-                .as_deref()
-                .unwrap_or("Linked to Sesame service")
+            acct.account_label.as_deref().unwrap_or("Sesame account")
         } else {
             "Link an account to set up Sync."
         };
@@ -73,7 +71,7 @@ impl Desktop {
                                         .attr("type", "button")
                                         .class("primary-button")
                                         .on_click(imsg(IntegrationMsg::AccountLinkDefault))
-                                        .text("Link Sesame account")
+                                        .text("Link account")
                                 })),
                         ),
                     ),
@@ -113,7 +111,7 @@ impl Desktop {
                                             .attr("type", "button")
                                             .class("secondary-button")
                                             .on_click(imsg(IntegrationMsg::AccountInspectCustom))
-                                            .text("Inspect server"),
+                                            .text("Check server"),
                                     )
                                     .child(
                                         el("button")
@@ -121,7 +119,7 @@ impl Desktop {
                                             .attr("type", "button")
                                             .class("secondary-button")
                                             .on_click(imsg(IntegrationMsg::AccountLinkCustom))
-                                            .text("Link custom server"),
+                                            .text("Link server"),
                                     ),
                             ),
                     ),
@@ -177,9 +175,9 @@ impl Desktop {
                 .class("sync-step-body")
                 .child(el("strong").text("Start a synced vault"))
                 .child(el("p").text(if linked {
-                    "Try Sync with the sample vault on this device."
+                    "Try Sync with the sample vault."
                 } else {
-                    "You can do this once this desktop is linked."
+                    "Link this desktop first."
                 }))
                 .children(linked.then(|| {
                     el("div").class("sync-step-actions").child(
@@ -251,7 +249,7 @@ impl Desktop {
                     .attr("type", "button")
                     .class("text-button")
                     .on_click(imsg(IntegrationMsg::SyncRequestReset))
-                    .text("Reset Sync vault"),
+                    .text("Reset Sync"),
             );
         group = group.child(
             el("section")
@@ -274,8 +272,8 @@ impl Desktop {
             group = group.child(
                 el("div")
                     .class("workflow-confirm")
-                    .child(el("strong").text("Reset remote Sync vault?"))
-                    .child(el("p").text("This clears remote Sync history and unpairs other devices. Local vault entries stay intact."))
+                    .child(el("strong").text("Reset the synced vault?"))
+                    .child(el("p").text("This clears the synced history and unpairs your other devices. Items on this device stay."))
                     .child(
                         el("div")
                             .class("workflow-actions")
@@ -285,7 +283,7 @@ impl Desktop {
                                     .attr("type", "button")
                                     .class("secondary-button")
                                     .on_click(imsg(IntegrationMsg::SyncConfirmReset))
-                                    .text("Confirm reset"),
+                                    .text("Reset"),
                             )
                             .child(
                                 el("button")
@@ -303,7 +301,7 @@ impl Desktop {
                 el("div")
                     .id("sync-fork-panel")
                     .class("workflow-confirm")
-                    .child(el("strong").text("Sync conflict detected"))
+                    .child(el("strong").text("Sync conflict"))
                     .child(el("p").text(&sync.fork_local_summary))
                     .child(el("p").text(&sync.fork_remote_summary))
                     .child(
@@ -366,11 +364,7 @@ impl Desktop {
                             .child(el("small").text(format!(
                                 "Key v{}{}",
                                 dev.key_version,
-                                if dev.current {
-                                    " · Current device"
-                                } else {
-                                    ""
-                                }
+                                if dev.current { " · This device" } else { "" }
                             ))),
                     )
                     .child(actions)
@@ -388,7 +382,7 @@ impl Desktop {
                             .child(
                                 el("label")
                                     .attr("for", "sync-join-code")
-                                    .text("Pairing code from second device"),
+                                    .text("Code from your other device"),
                             )
                             .child(
                                 el("input")
@@ -454,7 +448,7 @@ impl Desktop {
                 pairing_section = pairing_section.child(
                     el("div")
                         .class("workflow-confirm")
-                        .child(el("strong").text("Confirm your replacement recovery kit"))
+                        .child(el("strong").text("Confirm your new recovery kit"))
                         .child(el("code").class("workflow-code").text(new_kit.expose()))
                         .child(
                             el("div")
@@ -465,7 +459,7 @@ impl Desktop {
                                         .attr("type", "button")
                                         .class("secondary-button")
                                         .on_click(imsg(IntegrationMsg::SyncConfirmKeyRotation))
-                                        .text("Confirm new kit"),
+                                        .text("Confirm"),
                                 )
                                 .child(
                                     el("button")
@@ -473,7 +467,7 @@ impl Desktop {
                                         .attr("type", "button")
                                         .class("text-button")
                                         .on_click(imsg(IntegrationMsg::SyncCancelKeyRotation))
-                                        .text("Cancel rotation"),
+                                        .text("Cancel"),
                                 ),
                         ),
                 );
@@ -546,24 +540,20 @@ impl Desktop {
                     .child(
                         el("div").class("settings-list").child(
                             el("article")
-                                .child(
-                                    el("div")
-                                        .class("setting-copy")
-                                        .child(el("strong").text(if br.paired {
-                                            br.paired_browser.as_deref().unwrap_or("Paired")
-                                        } else {
-                                            "Not paired"
-                                        }))
-                                        .child(el("p").text(format!(
-                                            "Native host: {}. Resolved approvals: {}.",
-                                            if br.installed {
-                                                "Ready"
-                                            } else {
-                                                "Needs repair"
-                                            },
-                                            br.resolved_count
-                                        ))),
-                                )
+                                .child(setting(
+                                    if br.paired {
+                                        br.paired_browser.as_deref().unwrap_or("Paired")
+                                    } else {
+                                        "Not paired"
+                                    },
+                                    if !br.installed {
+                                        "Repair the connection to fill logins."
+                                    } else if br.paired {
+                                        ""
+                                    } else {
+                                        "Pair your browser to fill logins."
+                                    },
+                                ))
                                 .child(
                                     el("div")
                                         .class("workflow-actions")
@@ -585,7 +575,7 @@ impl Desktop {
                                                 .attr("type", "button")
                                                 .class("secondary-button")
                                                 .on_click(imsg(IntegrationMsg::BrowserRepair))
-                                                .text("Repair host"),
+                                                .text("Repair connection"),
                                         ),
                                 ),
                         ),
@@ -594,62 +584,63 @@ impl Desktop {
             .child(
                 el("section")
                     .class("settings-group")
-                    .child(el("h3").text("Saving"))
+                    .child(el("h3").text("Never save on these sites"))
                     .child(
                         el("div")
-                            .class("workflow-form")
+                            .class("settings-list")
                             .child(
-                                el("div")
-                                    .class("workflow-field")
-                                    .child(
-                                        el("label")
-                                            .attr("for", "browser-never-save-input")
-                                            .text("Site URL"),
-                                    )
-                                    .child(
-                                        el("input")
-                                            .id("browser-never-save-input")
-                                            .attr("type", "text")
-                                            .attr("placeholder", "https://site.example")
-                                            .attr("value", &br.never_save_input)
-                                            .on_input(|v| {
-                                                imsg(IntegrationMsg::BrowserNeverSaveInput(v))
-                                            }),
-                                    ),
-                            )
-                            .child(
-                                el("div").class("workflow-actions").child(
-                                    el("button")
-                                        .id("browser-add-never-save")
-                                        .attr("type", "button")
-                                        .class("secondary-button")
-                                        .on_click(imsg(IntegrationMsg::BrowserAddNeverSave))
-                                        .text("Add site"),
-                                ),
-                            ),
-                    )
-                    .child(el("ul").class("workflow-list").children(
-                        br.never_save_sites.iter().enumerate().map(|(idx, site)| {
-                            el("li")
-                                .key(site.clone())
-                                .class("workflow-row")
-                                .child(
+                                el("article").class("workflow-form settings-form").child(
                                     el("div")
-                                        .class("workflow-row-main")
-                                        .child(el("strong").text(site)),
-                                )
-                                .child(
-                                    el("button")
-                                        .id(&format!("browser-remove-never-save-{idx}"))
-                                        .attr("type", "button")
-                                        .class("text-button")
-                                        .on_click(imsg(IntegrationMsg::BrowserRemoveNeverSave(
-                                            site.clone(),
-                                        )))
-                                        .text("Remove"),
-                                )
-                        }),
-                    )),
+                                        .class("workflow-form-row")
+                                        .child(
+                                            el("div")
+                                                .class("workflow-field")
+                                                .child(
+                                                    el("label")
+                                                        .attr("for", "browser-never-save-input")
+                                                        .text("Website"),
+                                                )
+                                                .child(
+                                                    el("input")
+                                                        .id("browser-never-save-input")
+                                                        .attr("type", "text")
+                                                        .attr("placeholder", "https://example.com")
+                                                        .attr("value", &br.never_save_input)
+                                                        .on_input(|v| {
+                                                            imsg(
+                                                                IntegrationMsg::BrowserNeverSaveInput(
+                                                                    v,
+                                                                ),
+                                                            )
+                                                        }),
+                                                ),
+                                        )
+                                        .child(
+                                            el("button")
+                                                .id("browser-add-never-save")
+                                                .attr("type", "button")
+                                                .class("secondary-button")
+                                                .on_click(imsg(IntegrationMsg::BrowserAddNeverSave))
+                                                .text("Add website"),
+                                        ),
+                                ),
+                            )
+                            .children(br.never_save_sites.iter().enumerate().map(|(idx, site)| {
+                                preferences::line(site)
+                                    .key(site.clone())
+                                    .child(
+                                        el("button")
+                                            .id(&format!("browser-remove-never-save-{idx}"))
+                                            .attr("type", "button")
+                                            .class("text-button")
+                                            .attr("aria-label", &format!("Remove {site}"))
+                                            .on_click(imsg(IntegrationMsg::BrowserRemoveNeverSave(
+                                                site.clone(),
+                                            )))
+                                            .text("Remove"),
+                                    )
+                            })),
+                    ),
             );
         if !br.pending_changes.is_empty() {
             group = group.child(
@@ -720,22 +711,18 @@ impl Desktop {
     pub(super) fn about_panel(&self) -> El<Msg> {
         let about = &self.integrations.about;
         let update_copy = match &about.update_status {
-            UpdateStatus::UnsupportedOnLinux => {
-                "In-app updates stay off on Linux. Update Sesame through your system package."
-            }
-            UpdateStatus::Idle => "Desktop update checks are not wired to a live server yet.",
-            UpdateStatus::Checking => "Preview: checking update state.",
-            UpdateStatus::UpToDate => {
-                "Preview check finished. No live update server was contacted."
-            }
+            UpdateStatus::UnsupportedOnLinux => "Update Sesame through your system package.",
+            UpdateStatus::Idle => "The preview doesn't check for updates.",
+            UpdateStatus::Checking => "Preview: checking…",
+            UpdateStatus::UpToDate => "Preview check finished. No update server was contacted.",
             UpdateStatus::Available {
                 receipt_verified: true,
                 ..
-            } => "A signed update receipt is ready to install.",
+            } => "A signed update receipt is ready.",
             UpdateStatus::Available {
                 receipt_verified: false,
                 ..
-            } => "Update receipt verification is required before install.",
+            } => "The update receipt needs checking first.",
             UpdateStatus::Cancelled => "Update check cancelled.",
         };
         let native = self.store.backed_by_vault();
@@ -747,7 +734,7 @@ impl Desktop {
         let unavailable = native && self.store.connected.data.is_none();
         let downloading = about.downloading().filter(|_| checking);
         let update_copy = if unavailable {
-            "Update checks are unavailable for this vault."
+            "Unavailable for this vault."
         } else if native {
             if checking {
                 downloading.as_deref().unwrap_or("Checking for updates…")
@@ -756,7 +743,7 @@ impl Desktop {
                     .update_message
                     .as_deref()
                     .or(available.as_deref())
-                    .unwrap_or("Check whether a newer version of Sesame is available.")
+                    .unwrap_or("See if there's a newer version.")
             }
         } else {
             update_copy
@@ -817,10 +804,7 @@ impl Desktop {
             .and_then(|data| data.desktop.update_checks)
             .map(|enabled| {
                 el("article")
-                    .child(setting(
-                        "Check automatically",
-                        "Sesame looks for a new version once a day.",
-                    ))
+                    .child(setting("Check automatically", "Sesame checks once a day."))
                     .child(switch(
                         "automatic-updates",
                         "Check automatically",
@@ -871,7 +855,7 @@ impl Desktop {
                         .child(
                             el("article")
                                 .child(setting(
-                                    "Source code and licence",
+                                    "Source code",
                                     "Sesame is open source under the AGPL 3.0.",
                                 ))
                                 .child(
@@ -891,125 +875,47 @@ impl Desktop {
 
     pub(super) fn approval_dialog(&self) -> Option<El<Msg>> {
         if let Some(pending) = &self.integrations.browser.pending_approval {
-            let id = pending.id;
-            let mut footer = el("footer").class("login-actions-bar").child(
-                el("button")
-                    .id("approval-decline")
-                    .attr("type", "button")
-                    .class("text-button")
-                    .on_click(imsg(IntegrationMsg::BrowserResolveApproval(
-                        id,
-                        ApprovalDecision::Decline,
-                    )))
-                    .text("Decline"),
-            );
-            if pending.kind.supports_never_save() {
-                footer = footer.child(
-                    el("button")
-                        .id("approval-never-save")
-                        .attr("type", "button")
-                        .class("secondary-button")
-                        .on_click(imsg(IntegrationMsg::BrowserResolveApproval(
-                            id,
-                            ApprovalDecision::NeverSave,
-                        )))
-                        .text("Never for this site"),
-                );
-            }
-            footer = footer.child(
-                el("button")
-                    .id("approval-approve")
-                    .attr("type", "button")
-                    .class("primary-button")
-                    .on_click(imsg(IntegrationMsg::BrowserResolveApproval(
-                        id,
-                        ApprovalDecision::Approve,
-                    )))
-                    .text("Approve"),
-            );
-            return Some(
-                el("div")
-                    .class("modal-backdrop native-editor")
-                    .modal(
-                        "approval-heading",
-                        "approval-decline",
-                        SEARCH_ID,
-                        imsg(IntegrationMsg::BrowserResolveApproval(
-                            id,
-                            ApprovalDecision::Decline,
-                        )),
-                    )
-                    .child(
-                        el("section")
-                            .class("modal login-editor confirm-edit")
-                            .child(
-                                el("header").class("editor-header").child(
-                                    el("h2").id("approval-heading").text(pending.kind.label()),
-                                ),
-                            )
-                            .child(
-                                el("div")
-                                    .class("editor-fields")
-                                    .child(el("p").text(format!("Origin: {}", pending.origin)))
-                                    .child(el("p").text(&pending.summary)),
-                            )
-                            .child(footer),
-                    ),
-            );
+            let answer =
+                |decision| imsg(IntegrationMsg::BrowserResolveApproval(pending.id, decision));
+            let site = pending
+                .origin
+                .split_once("://")
+                .map_or(pending.origin.as_str(), |(_, site)| site);
+            let (label, detail) = pending
+                .summary
+                .split_once('\n')
+                .unwrap_or((&pending.summary, ""));
+            return Some(sample_approval(SampleApproval {
+                title: pending.kind.question(site),
+                asks: ("Requesting page", &pending.origin),
+                choice: approval::Choice {
+                    kind: pending.kind.record(),
+                    label: label.into(),
+                    detail: detail.into(),
+                    note: String::new(),
+                    action: pending.kind.action(),
+                },
+                approve: answer(ApprovalDecision::Approve),
+                decline: answer(ApprovalDecision::Decline),
+                never: pending
+                    .kind
+                    .supports_never_save()
+                    .then(|| answer(ApprovalDecision::NeverSave)),
+            }));
         }
-        if let Some(req) = &self.integrations.terminal.pending_request {
-            let id = req.id;
-            return Some(
-                el("div")
-                    .class("modal-backdrop native-editor")
-                    .modal(
-                        "approval-heading",
-                        "approval-decline",
-                        SEARCH_ID,
-                        imsg(IntegrationMsg::TerminalResolve(id, false)),
-                    )
-                    .child(
-                        el("section")
-                            .class("modal login-editor confirm-edit")
-                            .child(
-                                el("header").class("editor-header").child(
-                                    el("h2").id("approval-heading").text("Terminal request"),
-                                ),
-                            )
-                            .child(
-                                el("div")
-                                    .class("editor-fields")
-                                    .child(el("p").text(format!("Command: {}", req.command)))
-                                    .child(el("p").text(format!("Item: {}", req.item_label))),
-                            )
-                            .child(
-                                el("footer")
-                                    .class("login-actions-bar")
-                                    .child(
-                                        el("button")
-                                            .id("approval-decline")
-                                            .attr("type", "button")
-                                            .class("text-button")
-                                            .on_click(imsg(IntegrationMsg::TerminalResolve(
-                                                id, false,
-                                            )))
-                                            .text("Deny"),
-                                    )
-                                    .child(
-                                        el("button")
-                                            .id("approval-approve")
-                                            .attr("type", "button")
-                                            .class("primary-button")
-                                            .on_click(imsg(IntegrationMsg::TerminalResolve(
-                                                id, true,
-                                            )))
-                                            .text("Approve"),
-                                    ),
-                            ),
-                    ),
-            );
-        }
-        None
+        let request = self.integrations.terminal.pending_request.as_ref()?;
+        Some(sample_approval(SampleApproval {
+            title: "A terminal wants to read an item".into(),
+            asks: ("Command", &request.command),
+            choice: approval::Choice {
+                label: request.item_label.clone(),
+                action: "Approve",
+                ..Default::default()
+            },
+            approve: imsg(IntegrationMsg::TerminalResolve(request.id, true)),
+            decline: imsg(IntegrationMsg::TerminalResolve(request.id, false)),
+            never: None,
+        }))
     }
 
     pub(super) fn trigger_sample_browser_approval(&mut self) {
@@ -1018,7 +924,80 @@ impl Desktop {
                 id: 99,
                 kind: BrowserApprovalKind::LoginFill,
                 origin: "https://github.com".into(),
-                summary: "Fill login GitHub for alex-example".into(),
+                summary: "GitHub\nalex-example".into(),
             });
     }
+}
+
+struct SampleApproval<'a> {
+    title: String,
+    asks: (&'a str, &'a str),
+    choice: approval::Choice,
+    approve: Msg,
+    decline: Msg,
+    never: Option<Msg>,
+}
+
+fn sample_approval(request: SampleApproval) -> El<Msg> {
+    let button = |id: &'static str, class: &'static str, message: Msg, text: &str| {
+        el("button")
+            .id(id)
+            .attr("type", "button")
+            .class(class)
+            .on_click(message)
+            .text(text)
+    };
+    let (label, value) = request.asks;
+    let choice = approval::approval_row(&request.choice).child(button(
+        "approval-approve",
+        "primary-button",
+        request.approve,
+        request.choice.action,
+    ));
+    el("div")
+        .class("modal-backdrop native-editor")
+        .modal(
+            "approval-heading",
+            "approval-decline",
+            SEARCH_ID,
+            request.decline.clone(),
+        )
+        .child(
+            el("section")
+                .class("modal login-editor confirm-edit approval-modal")
+                .child(
+                    el("header")
+                        .class("editor-header")
+                        .child(el("h2").id("approval-heading").text(&request.title)),
+                )
+                .child(
+                    el("div")
+                        .class("editor-fields")
+                        .child(
+                            el("div")
+                                .class("approval-origin")
+                                .child(el("span").text(label))
+                                .child(el("code").text(value)),
+                        )
+                        .child(choice),
+                )
+                .child(
+                    el("footer")
+                        .class("login-actions-bar")
+                        .children(request.never.map(|message| {
+                            button(
+                                "approval-never-save",
+                                "text-button",
+                                message,
+                                "Never for this site",
+                            )
+                        }))
+                        .child(button(
+                            "approval-decline",
+                            "text-button",
+                            request.decline,
+                            "Decline",
+                        )),
+                ),
+        )
 }

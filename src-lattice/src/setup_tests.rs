@@ -95,6 +95,7 @@ fn create_resume_confirm_and_revoke_through_native_window() {
         click(&mut w, "setup-complete-recovery");
         wait_for(&mut w, |w| w.runtime.program.page() == Some(Page::Vault));
         settings(&mut w);
+        click(&mut w, "open-pin");
         enter(&mut w, "device-password", password.expose());
         enter(&mut w, "device-pin", "135790");
         enter(&mut w, "device-confirm", "135791");
@@ -102,7 +103,7 @@ fn create_resume_confirm_and_revoke_through_native_window() {
         assert!(node(&w, "device-error").is_some());
         enter(&mut w, "device-confirm", "135790");
         click(&mut w, "save-device-pin");
-        wait_for(&mut w, |w| node(w, "device-recovery").is_some());
+        wait_for(&mut w, |w| node(w, "device-notice").is_some());
         assert!(node(&w, "device-notice").is_some());
         kit
     };
@@ -113,12 +114,13 @@ fn create_resume_confirm_and_revoke_through_native_window() {
         click(&mut w, "unlock-pin-submit");
         wait_for(&mut w, |w| w.runtime.program.page() == Some(Page::Vault));
         settings(&mut w);
+        click(&mut w, "open-pin");
         enter(&mut w, "device-password", password.expose());
         click(&mut w, "save-device-pin");
         assert!(node(&w, "device-error").is_some());
         enter(&mut w, "device-recovery", kit.expose());
         click(&mut w, "save-device-pin");
-        wait_for(&mut w, |w| node(w, "device-pin").is_some());
+        wait_for(&mut w, |w| node(w, "device-notice").is_some());
         assert!(node(&w, "device-notice").is_some());
     }
     let mut host = LatticeVaultHost::new(HostCore::new(AppPaths::from_data_dir(dir.0.clone())));

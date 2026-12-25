@@ -727,7 +727,7 @@ fn an_import_shows_what_is_left_out_before_saving() {
     rt.view_mut().update().unwrap();
     for text in [
         "codes.json",
-        "What happens to each code in this file",
+        "What happens to each code",
         "Steam Guard codes",
         "Sesame will leave out 1 code.",
     ] {
@@ -735,7 +735,10 @@ fn an_import_shows_what_is_left_out_before_saving() {
     }
     assert!(!screen_text(&rt, "Cards"));
     click(&mut rt, "nav-trash");
-    assert!(screen_text(&rt, "Deleted items stay here for 30 days."));
+    assert!(screen_text(
+        &rt,
+        "Sesame deletes these for good after 30 days."
+    ));
     assert!(screen_text(&rt, "2026-12-20 15:23 UTC · 2 days left"));
 }
 
@@ -762,6 +765,16 @@ fn codes_can_be_searched_and_imported_with_a_real_vault() {
     click(&mut rt, "nav-authenticator");
     pump_worker(&mut rt);
     assert!(input::node(&rt, "totp-copy-0").is_some());
+    assert!(input::node(&rt, "totp-search").is_none());
+    let codes = rt.program.store.connected.codes.as_mut().unwrap();
+    for _ in 0..6 {
+        let copy = codes[0].clone();
+        codes.push(copy);
+    }
+    rt.sender()
+        .send(Msg::Service(u64::MAX, ServiceAction::Cancel))
+        .unwrap();
+    rt.advance(Duration::ZERO);
     type_into(&mut rt, "totp-search", "nothing like it");
     assert!(input::node(&rt, "totp-copy-0").is_none());
     assert!(input::node(&rt, "totp-no-results").is_some());
@@ -972,6 +985,118 @@ fn one_login_can_be_checked_and_a_changed_password_drops_the_answer() {
 }
 
 #[test]
+fn a_breached_password_alone_still_counts_as_needing_a_look() {
+    let (mut rt, _) = setup(false);
+    saved_logins(&mut rt, 3);
+    for login in std::rc::Rc::make_mut(&mut rt.program.logins) {
+        let login = std::rc::Rc::make_mut(login);
+        login.options.as_mut().unwrap().issue_kinds.clear();
+    }
+    let data = rt.program.store.connected.data.as_mut().unwrap();
+    data.desktop.good_logins = 3;
+    let (epoch, report) = (
+        data.stamp.epoch,
+        BreachSummary {
+            finished: true,
+            findings: vec![("login-2".into(), 4)],
+            ..Default::default()
+        },
+    );
+    rt.sender()
+        .send(Msg::Live(crate::approval::Event::ScanFinished(
+            epoch, report,
+        )))
+        .unwrap();
+    rt.advance(Duration::ZERO);
+    click(&mut rt, "nav-security");
+    redraw(&mut rt);
+    assert_eq!(rt.program.findings(), 1);
+    assert!(rt.program.logins[2].needs_work);
+    assert!(screen_text(&rt, "1 login needs a look"));
+    assert!(screen_text(&rt, "2 of 3 in good shape"));
+}
+
+#[test]
+fn a_breach_check_that_finishes_beside_the_list_updates_the_list() {
+    for flagged in [false, true] {
+        let (mut rt, _) = setup(false);
+        saved_logins(&mut rt, 3);
+        for login in std::rc::Rc::make_mut(&mut rt.program.logins) {
+            let login = std::rc::Rc::make_mut(login);
+            login.options.as_mut().unwrap().issue_kinds.clear();
+        }
+        rt.program.recompute_findings();
+        rt.program.list.flagged = flagged;
+        rt.program.refresh_shown();
+        redraw(&mut rt);
+        assert!(vault_nodes(&rt, "entry-warning").is_empty());
+        assert_eq!(rt.program.shown_indices().is_empty(), flagged);
+        let epoch = rt
+            .program
+            .store
+            .connected
+            .data
+            .as_ref()
+            .unwrap()
+            .stamp
+            .epoch;
+        let mut finish = |found: &[&str]| {
+            let report = BreachSummary {
+                finished: true,
+                findings: found.iter().map(|id| ((*id).into(), 4)).collect(),
+                ..Default::default()
+            };
+            rt.sender()
+                .send(Msg::Live(crate::approval::Event::ScanFinished(
+                    epoch, report,
+                )))
+                .unwrap();
+            rt.advance(Duration::ZERO);
+            rt.view_mut().update().unwrap();
+            let marked: Vec<usize> = (0..3)
+                .filter(|i| input::node(&rt, &format!("entry-warning-{i}")).is_some())
+                .collect();
+            (marked, rt.program.shown_indices().to_vec())
+        };
+        let (marked, shown) = finish(&["login-2"]);
+        assert_eq!(marked, [2]);
+        assert_eq!(shown, if flagged { vec![2] } else { vec![0, 1, 2] });
+        let (marked, shown) = finish(&[]);
+        assert!(marked.is_empty());
+        assert_eq!(shown.is_empty(), flagged);
+    }
+}
+
+#[test]
+fn one_saved_code_confirms_when_two_share_a_title() {
+    let (mut rt, _) = setup(false);
+    click(&mut rt, "nav-authenticator");
+    pump_worker(&mut rt);
+    let codes = rt.program.store.connected.codes.as_mut().unwrap();
+    codes.push(CurrentCode {
+        id: "other-login".into(),
+        title: codes[0].title.clone(),
+        site: "harbor.example".into(),
+        value: "654321".into(),
+        period: 30,
+        expires_at: codes[0].expires_at,
+    });
+    redraw(&mut rt);
+    click(&mut rt, "totp-copy-1");
+    rt.clipboard();
+    rt.sender()
+        .send(rt.program.copy.result(true).unwrap())
+        .unwrap();
+    rt.advance(Duration::ZERO);
+    rt.view_mut().update().unwrap();
+    let confirmed = vault_nodes(&rt, "copied");
+    assert_eq!(confirmed.len(), 1);
+    let doc = &rt.view().doc;
+    let second = input::node(&rt, "totp-copy-1").unwrap();
+    assert!(confirmed[0] == second || doc.descendants(second).contains(&confirmed[0]));
+}
+
+#[test]
 fn security_opens_breached_logins_shortens_long_lists_and_merges_a_choice() {
     let (mut rt, events) = setup(false);
     saved_logins(&mut rt, 7);
@@ -1083,15 +1208,15 @@ fn each_browser_problem_gets_its_own_advice_and_only_some_can_be_repaired() {
     for (problem, advice) in [
         (
             HelperMissing,
-            "This copy of Sesame has no browser helper. Reinstall Sesame to connect a browser.",
+            "The browser helper is missing. Reinstall Sesame.",
         ),
         (
             ServedElsewhere,
-            "Another Sesame on this computer is using the browser connection. Quit it, then restart this one.",
+            "Another Sesame is using the browser connection. Quit it, then restart this one.",
         ),
         (
             Stopped,
-            "The browser connection stopped. Quit Sesame and open it again.",
+            "The browser connection stopped. Quit and reopen Sesame.",
         ),
     ] {
         let (rt, _) = browser_page(Some(problem));
@@ -1108,7 +1233,7 @@ fn each_browser_problem_gets_its_own_advice_and_only_some_can_be_repaired() {
     ])));
     assert!(screen_text(
         &rt,
-        "Sesame is not registered with Firefox and Microsoft Edge."
+        "Sesame isn't registered with Firefox and Microsoft Edge."
     ));
     let (mut rt, events) = browser_page(Some(Files));
     assert!(input::node(&rt, "pair-start").is_some());
@@ -1240,7 +1365,7 @@ fn a_login_opened_from_security_says_what_is_wrong_and_offers_the_fix() {
     open_finding(&mut rt, "Weak passwords");
     assert!(screen_text(
         &rt,
-        "This password is short or has too little variety. Another login uses the same password."
+        "This password is short or too simple. Another login uses the same password."
     ));
     assert!(input::node(&rt, "fix-change-on-site").is_none());
     click(&mut rt, "fix-add-website");

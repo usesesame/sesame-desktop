@@ -46,8 +46,7 @@ impl PickerState {
 impl Desktop {
     pub(super) fn open_quick_row(&mut self, key: usize, cx: &mut Context<Msg>) {
         self.retire_release(cx);
-        self.workflows.clear_settings_inputs();
-        self.integrations.close_settings_forms();
+        self.leave_settings();
         self.store.connected.leave();
         self.workflows.leave_page();
         self.page = Some(Page::Vault);

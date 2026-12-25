@@ -1,19 +1,10 @@
 use super::*;
 
 pub(super) fn marker() -> Child<Msg> {
-    segment(None)
-}
-
-pub(super) fn segment(position: Option<String>) -> Child<Msg> {
-    memo("selection", (), move || {
-        let marker = el("span")
+    memo("selection", (), || {
+        el("span")
             .class("segment-marker")
-            .attr("aria-hidden", "true");
-        if let Some(style) = position {
-            marker.style(&style)
-        } else {
-            marker
-        }
+            .attr("aria-hidden", "true")
     })
 }
 
@@ -24,7 +15,6 @@ pub fn place_markers<M: TextMeasure>(rt: &mut Runtime<Desktop, M>) {
     {
         return;
     }
-    let mut positions = rt.program.segment_positions.clone();
     let v = rt.view_mut();
     if v.update().is_err() {
         return;
@@ -71,13 +61,6 @@ pub fn place_markers<M: TextMeasure>(rt: &mut Runtime<Desktop, M>) {
             v.doc.set_inline_style(mark, None);
             continue;
         };
-        if let Some(group) = v
-            .doc
-            .element(group)
-            .filter(|e| e.has_class("vault-segments"))
-        {
-            positions[usize::from(!group.has_class("collections"))] = Some(style.clone());
-        }
         let prev = marker.get_attr("data-placed");
         if prev == Some(&id) && marker.inline_style.as_deref() == Some(&style) {
             continue;
@@ -87,5 +70,4 @@ pub fn place_markers<M: TextMeasure>(rt: &mut Runtime<Desktop, M>) {
         v.doc.set_attr(mark, "data-placed", Some(&id));
         v.doc.set_inline_style(mark, Some(&style));
     }
-    rt.program.segment_positions = positions;
 }

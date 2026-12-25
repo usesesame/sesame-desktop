@@ -1,9 +1,10 @@
 use super::*;
-use crate::workflows::{SettingsTab, WorkflowMsg};
+use crate::workflows::{AccessForm, SettingsTab, WorkflowMsg};
 
 #[derive(Default)]
 pub(super) struct Panels {
     pub(super) diagnostics_open: bool,
+    pub(super) shortcuts_open: bool,
     pub(super) data_tab: bool,
 }
 
@@ -25,7 +26,7 @@ pub(super) fn switch(id: &str, title: &str, enabled: bool, message: Msg) -> El<M
         .attr("aria-label", title)
         .attr("aria-checked", &enabled.to_string())
         .on_click(message)
-        .child(el("span"))
+        .child(widgets::knob())
 }
 
 fn exact_matches(count: usize) -> String {
@@ -34,6 +35,26 @@ fn exact_matches(count: usize) -> String {
     } else {
         format!("{count} exact matches")
     }
+}
+
+fn secret_field(
+    id: &'static str,
+    label: &'static str,
+    value: &Secret,
+    busy: bool,
+    update: fn(Secret) -> WorkflowMsg,
+) -> El<Msg> {
+    el("div")
+        .class("workflow-field")
+        .child(el("label").attr("for", id).text(label))
+        .child(
+            el("input")
+                .id(id)
+                .attr("type", "password")
+                .attr_if("disabled", "", busy)
+                .secret_value(value)
+                .on_secret_input(move |v| Msg::Workflow(update(v))),
+        )
 }
 
 impl Desktop {
@@ -59,8 +80,8 @@ impl Desktop {
                 el("article")
                     .class("workflow-form")
                     .child(crate::pages::setting(
-                        "Clear the log on this device?",
-                        "Your vault activity stays in Activity.",
+                        "Clear the diagnostic log?",
+                        "This keeps your vault activity.",
                     ))
                     .child(
                         el("div")
@@ -75,12 +96,12 @@ impl Desktop {
                     )
             } else {
                 let stored = match count {
-                    Some(0) => "No events stored.".to_owned(),
-                    Some(1) => "One event stored on this device.".to_owned(),
+                    Some(0) => "No events.".to_owned(),
+                    Some(1) => "One event on this device.".to_owned(),
                     Some(n) => {
-                        format!("{n} events stored on this device.")
+                        format!("{n} events on this device.")
                     }
-                    None => "Sesame couldn't read the log on this device.".to_owned(),
+                    None => "Sesame couldn't read the log.".to_owned(),
                 };
                 let mut actions = el("div").class("workflow-actions");
                 if count != Some(0) {
@@ -159,7 +180,7 @@ impl Desktop {
                                 .class("setting-copy")
                                 .child(el("strong").text("Local diagnostics"))
                                 .child(el("p").text(format!(
-                                    "{} events stored. Events record categories and timing only.",
+                                    "{} events with categories and timing only.",
                                     self.workflows.data.diagnostics_count
                                 ))),
                         )
@@ -193,15 +214,15 @@ impl Desktop {
         let Some(data) = connected.data.as_ref() else {
             return el("article").child(pages::setting(
                 "Website icons",
-                "Website icons are unavailable for this vault.",
+                "Unavailable for this vault.",
             ));
         };
         let icons = &data.desktop.icons;
         let status = if icons.loading {
-            "Loading icons.".to_owned()
+            "Loading icons…".to_owned()
         } else {
             match icons.count {
-                0 => "No icons saved.".to_owned(),
+                0 => String::new(),
                 count => format!(
                     "{count} {} saved, {:.1} KB.",
                     if count == 1 { "icon" } else { "icons" },
@@ -209,12 +230,10 @@ impl Desktop {
                 ),
             }
         };
-        let description = format!(
-            "Sesame asks each saved site for its icon once and keeps it for 30 days. {status}"
-        );
+        let description = format!("Sesame asks each saved site for its icon. {status}");
         let mut row = el("article")
             .class("settings-row-expandable")
-            .child(pages::setting("Website icons", &description));
+            .child(pages::setting("Website icons", description.trim_end()));
         if connected.confirm_icons {
             row = row.child(
                 el("div")
@@ -320,8 +339,7 @@ impl Desktop {
                     .child(
                         el("div")
                             .class("setting-copy")
-                            .child(el("strong").text("Theme"))
-                            .child(el("p").text("System follows your device's appearance.")),
+                            .child(el("strong").text("Theme")),
                     )
                     .child(themes),
             )
@@ -330,9 +348,9 @@ impl Desktop {
             } else {
                 let count = prefs.icon_cache_count;
                 let description = match count {
-                    0 => "The preview has no sample icons.".into(),
-                    1 => "The preview has one sample icon.".into(),
-                    _ => format!("The preview has {count} sample icons."),
+                    0 => "No sample icons.".into(),
+                    1 => "One sample icon.".into(),
+                    _ => format!("{count} sample icons."),
                 };
                 el("article")
                     .child(pages::setting("Website icons", &description))
@@ -420,10 +438,7 @@ impl Desktop {
             } else {
                 el("div").class("settings-list").child(
                     el("article")
-                        .child(crate::pages::setting(
-                            "Unlock with Windows Hello",
-                            "Use Windows Hello to open this vault on this device.",
-                        ))
+                        .child(crate::pages::setting("Unlock with Windows Hello", ""))
                         .child(switch(
                             "toggle-hello",
                             "Unlock with Windows Hello",
@@ -444,275 +459,280 @@ impl Desktop {
                 el("section")
                     .class("settings-group")
                     .child(el("h3").text("This device"))
-                    .children(self.store.connected.data.as_ref().map(|_|self.store.connected.status(self.store.refresh_required)))
+                    .children(
+                        self.store
+                            .connected
+                            .data
+                            .as_ref()
+                            .map(|_| self.store.connected.status(self.store.refresh_required)),
+                    )
                     .child(
                         el("div")
                             .class("settings-list")
                             .child(
                                 el("article")
+                                    .child(crate::pages::setting("Lock automatically", ""))
                                     .child(
                                         el("div")
-                                            .class("setting-copy")
-                                            .child(el("strong").text("Automatic lock"))
-                                            .child(el("p").text(format!(
-                                                "Locks after {} without using Sesame. Activity in other apps does not count.",
-                                                if prefs.auto_lock_minutes == 1 {
-                                                    "1 minute".into()
-                                                } else {
-                                                    format!("{} minutes", prefs.auto_lock_minutes)
-                                                }
-                                            ))),
-                                    )
-                                    .child(
-                                        el("div").class("auto-lock-options").child(marker()).children(
-                                            [1u32, 5, 15, 30].into_iter().map(|m| {
+                                            .class("auto-lock-options")
+                                            .child(marker())
+                                            .children([1u32, 5, 15, 30].into_iter().map(|m| {
                                                 el("button")
                                                     .key(m)
                                                     .id(&format!("autolock-{m}"))
                                                     .attr("type", "button")
-                                                    .attr("aria-pressed",&(prefs.auto_lock_minutes==m).to_string())
-                                                    .class_if("active", prefs.auto_lock_minutes == m)
+                                                    .attr(
+                                                        "aria-pressed",
+                                                        &(prefs.auto_lock_minutes == m).to_string(),
+                                                    )
+                                                    .class_if(
+                                                        "active",
+                                                        prefs.auto_lock_minutes == m,
+                                                    )
                                                     .on_click(Msg::Workflow(
                                                         WorkflowMsg::SetAutoLockMinutes(m),
                                                     ))
                                                     .text(format!("{m} min"))
-                                            }),
-                                        ),
+                                            })),
                                     ),
                             )
                             .child(
                                 el("article")
+                                    .child(crate::pages::setting("Clear copied secrets", ""))
                                     .child(
                                         el("div")
-                                            .class("setting-copy")
-                                            .child(el("strong").text("Clipboard timeout"))
-                                            .child(el("p").text(format!(
-                                                "Clears copied secrets after {} seconds.",
-                                                prefs.clipboard_seconds
-                                            ))),
-                                    )
-                                    .child(
-                                        el("div").class("clipboard-clear-options").child(marker()).children(
-                                            [10u32, 30, 60].into_iter().map(|s| {
+                                            .class("clipboard-clear-options")
+                                            .child(marker())
+                                            .children([10u32, 30, 60].into_iter().map(|s| {
                                                 el("button")
                                                     .key(s)
                                                     .id(&format!("clipboard-{s}"))
                                                     .attr("type", "button")
-                                                    .attr("aria-pressed",&(prefs.clipboard_seconds==s).to_string())
-                                                    .class_if("active", prefs.clipboard_seconds == s)
+                                                    .attr(
+                                                        "aria-pressed",
+                                                        &(prefs.clipboard_seconds == s).to_string(),
+                                                    )
+                                                    .class_if(
+                                                        "active",
+                                                        prefs.clipboard_seconds == s,
+                                                    )
                                                     .on_click(Msg::Workflow(
                                                         WorkflowMsg::SetClipboardSeconds(s),
                                                     ))
                                                     .text(format!("{s} s"))
-                                            }),
-                                        ),
+                                            })),
                                     ),
                             )
-                            .children(connected.data.iter().flat_map(|data| self.password_switches(&data.desktop)))
-                            .children((!self.store.backed_by_vault()).then(||
+                            .children(
+                                connected
+                                    .data
+                                    .iter()
+                                    .flat_map(|data| self.password_switches(&data.desktop)),
+                            )
+                            .children((!self.store.backed_by_vault()).then(|| {
+                                el("article")
+                                    .child(crate::pages::setting(
+                                        "Ask before showing passwords",
+                                        "",
+                                    ))
+                                    .child(switch(
+                                        "toggle-strict-presence",
+                                        "Presence confirmation",
+                                        prefs.strict_presence,
+                                        Msg::Workflow(WorkflowMsg::ToggleStrictPresence),
+                                    ))
+                            }))
+                            .children((!self.store.backed_by_vault()).then(|| {
                                 el("article")
                                     .child(
                                         el("div")
                                             .class("setting-copy")
-                                            .child(el("strong").text("Presence confirmation"))
-                                            .child(el("p").text(
-                                                "Require confirmation before revealing or copying secrets.",
-                                            )),
+                                            .child(el("strong").text("Allow screenshots"))
+                                            .child(
+                                                el("p").text(
+                                                    "The preview can't block screen capture.",
+                                                ),
+                                            ),
                                     )
-                                    .child(
-                                        switch("toggle-strict-presence","Presence confirmation",prefs.strict_presence,Msg::Workflow(WorkflowMsg::ToggleStrictPresence)),
-                                    )
-                            ))
-                            .children((!self.store.backed_by_vault()).then(||
-                                el("article")
-                                    .child(
-                                        el("div")
-                                            .class("setting-copy")
-                                            .child(el("strong").text("Screen capture preference"))
-                                            .child(el("p").text(
-                                                "This preview cannot block screen capture.",
-                                            )),
-                                    )
-                                    .child(
-                                        switch("toggle-screen-capture","Allow screen capture",prefs.screen_capture_allowed,Msg::Workflow(WorkflowMsg::ToggleScreenCapture)),
-                                    )
-                            )),
+                                    .child(switch(
+                                        "toggle-screen-capture",
+                                        "Allow screen capture",
+                                        prefs.screen_capture_allowed,
+                                        Msg::Workflow(WorkflowMsg::ToggleScreenCapture),
+                                    ))
+                            })),
                     ),
             )
             .children(self.store.has_sign_in().then(|| self.device_pin_form()))
-            .children(connected.data.as_ref().map(|data| self.vault_key_section(&data.desktop)))
-            .children((!self.store.backed_by_vault()).then(||
-                el("section")
-                    .class("settings-group")
-                    .child(el("h3").text("Your vault key"))
+            .children(
+                connected
+                    .data
+                    .as_ref()
+                    .map(|data| self.vault_key_section(&data.desktop)),
+            )
+            .children((!self.store.backed_by_vault()).then(|| self.sample_access()));
+        group
+    }
+
+    fn sample_access(&self) -> El<Msg> {
+        let prefs = &self.workflows.security_prefs;
+        let action = |id: &str, class: &str, label: &str, msg: WorkflowMsg| {
+            el("button")
+                .id(id)
+                .attr("type", "button")
+                .class(class)
+                .on_click(Msg::Workflow(msg))
+                .text(label)
+        };
+        let manage =
+            |id: &str, label: &str, msg| action(id, "secondary-button settings-manage", label, msg);
+        let field = |id, label, value, update| secret_field(id, label, value, false, update);
+        let editing = |form| prefs.form == Some(form);
+        let list = el("div")
+            .class("settings-list")
+            .child(
+                el("article")
+                    .key("password")
+                    .child(crate::pages::setting("Master password", ""))
+                    .children((!editing(AccessForm::Password)).then(|| {
+                        manage(
+                            "open-change-password",
+                            "Change",
+                            WorkflowMsg::AccessForm(Some(AccessForm::Password)),
+                        )
+                    })),
+            )
+            .children(editing(AccessForm::Password).then(|| {
+                el("article")
+                    .key("password-form")
+                    .class("workflow-form")
+                    .child(field(
+                        "change-pass-current",
+                        "Current password or recovery kit",
+                        &prefs.change_current,
+                        WorkflowMsg::ChangePassCurrent,
+                    ))
                     .child(
                         el("div")
-                            .class("workflow-form")
-                            .child(
-                                el("div")
-                                    .class("workflow-form-row")
-                                    .child(
-                                        el("div")
-                                            .class("workflow-field")
-                                            .child(
-                                                el("label")
-                                                    .attr("for", "change-pass-current")
-                                                    .text("Current password or recovery kit"),
-                                            )
-                                            .child(
-                                                el("input")
-                                                    .id("change-pass-current")
-                                                    .attr("type", "password")
-                                                    .secret_value(&prefs.change_current)
-                                                    .on_secret_input(|s| {
-                                                        Msg::Workflow(
-                                                            WorkflowMsg::ChangePassCurrent(s),
-                                                        )
-                                                    }),
-                                            ),
-                                    )
-                                    .child(
-                                        el("div")
-                                            .class("workflow-field")
-                                            .child(
-                                                el("label")
-                                                    .attr("for", "change-pass-next")
-                                                    .text("New password"),
-                                            )
-                                            .child(
-                                                el("input")
-                                                    .id("change-pass-next")
-                                                    .attr("type", "password")
-                                                    .secret_value(&prefs.change_next)
-                                                    .on_secret_input(|s| {
-                                                        Msg::Workflow(WorkflowMsg::ChangePassNext(
-                                                            s,
-                                                        ))
-                                                    }),
-                                            ),
-                                    )
-                                    .child(
-                                        el("div")
-                                            .class("workflow-field")
-                                            .child(
-                                                el("label")
-                                                    .attr("for", "change-pass-confirm")
-                                                    .text("Confirm new password"),
-                                            )
-                                            .child(
-                                                el("input")
-                                                    .id("change-pass-confirm")
-                                                    .attr("type", "password")
-                                                    .secret_value(&prefs.change_confirm)
-                                                    .on_secret_input(|s| {
-                                                        Msg::Workflow(
-                                                            WorkflowMsg::ChangePassConfirm(s),
-                                                        )
-                                                    }),
-                                            ),
-                                    )
-                                    .child(
-                                        el("button")
-                                            .id("submit-change-password")
-                                            .attr("type", "button")
-                                            .class("primary-button")
-                                            .on_click(Msg::Workflow(
-                                                WorkflowMsg::SubmitChangePassword,
-                                            ))
-                                            .text("Change password"),
-                                    ),
-                            )
-                            .children((!self.store.backed_by_vault()).then(|| {
-                                el("div")
-                                    .class("workflow-form-row")
-                                    .child(
-                                        el("div")
-                                            .class("workflow-field")
-                                            .child(
-                                                el("label")
-                                                    .attr("for", "settings-pin-input")
-                                                    .text("Unlock PIN"),
-                                            )
-                                            .child(
-                                                el("input")
-                                                    .id("settings-pin-input")
-                                                    .attr("type", "password")
-                                                    .secret_value(&prefs.pin_draft)
-                                                    .on_secret_input(|s| {
-                                                        Msg::Workflow(WorkflowMsg::PinDraft(s))
-                                                    }),
-                                            ),
-                                    )
-                                    .child(
-                                        el("button")
-                                            .id("settings-enable-pin")
-                                            .attr("type", "button")
-                                            .class("secondary-button")
-                                            .on_click(Msg::Workflow(WorkflowMsg::EnablePin))
-                                            .text(if prefs.pin_enabled {
-                                                "Update PIN"
-                                            } else {
-                                                "Enable PIN"
-                                            }),
-                                    )
-                                    .children(prefs.pin_enabled.then(|| {
-                                        el("button")
-                                            .id("settings-remove-pin")
-                                            .attr("type", "button")
-                                            .class("text-button")
-                                            .on_click(Msg::Workflow(WorkflowMsg::RemovePin))
-                                            .text("Remove PIN")
-                                    }))
-                            }))
-                            .children((!self.store.backed_by_vault()).then(||
-                                el("div")
-                                    .class("workflow-actions")
-                                    .child(
-                                        el("button")
-                                            .id("settings-export-recovery")
-                                            .attr("type", "button")
-                                            .class("secondary-button")
-                                            .on_click(Msg::Workflow(
-                                                WorkflowMsg::ExportRecoveryKit,
-                                            ))
-                                            .text("Export recovery kit"),
-                                    )
-                                    .child(
-                                        el("button")
-                                            .id("settings-replace-recovery")
-                                            .attr("type", "button")
-                                            .class("text-button")
-                                            .on_click(Msg::Workflow(
-                                                WorkflowMsg::ReplaceRecoveryKit,
-                                            ))
-                                            .text("Replace recovery kit"),
-                                    )
+                            .class("workflow-form-row")
+                            .child(field(
+                                "change-pass-next",
+                                "New password",
+                                &prefs.change_next,
+                                WorkflowMsg::ChangePassNext,
                             ))
+                            .child(field(
+                                "change-pass-confirm",
+                                "Confirm new password",
+                                &prefs.change_confirm,
+                                WorkflowMsg::ChangePassConfirm,
+                            )),
                     )
-            ));
-        group
+                    .child(
+                        el("div")
+                            .class("workflow-actions")
+                            .child(action(
+                                "cancel-change-password",
+                                "text-button",
+                                "Cancel",
+                                WorkflowMsg::AccessForm(None),
+                            ))
+                            .child(action(
+                                "submit-change-password",
+                                "primary-button",
+                                "Change password",
+                                WorkflowMsg::SubmitChangePassword,
+                            )),
+                    )
+            }))
+            .child(
+                el("article")
+                    .key("pin")
+                    .child(crate::pages::setting(
+                        "Unlock PIN",
+                        if prefs.pin_enabled { "On" } else { "Off" },
+                    ))
+                    .children((!editing(AccessForm::Pin)).then(|| {
+                        el("div")
+                            .class("workflow-actions")
+                            .children(prefs.pin_enabled.then(|| {
+                                action(
+                                    "settings-remove-pin",
+                                    "text-button",
+                                    "Remove PIN",
+                                    WorkflowMsg::RemovePin,
+                                )
+                            }))
+                            .child(manage(
+                                "open-pin",
+                                if prefs.pin_enabled {
+                                    "Change PIN"
+                                } else {
+                                    "Set PIN"
+                                },
+                                WorkflowMsg::AccessForm(Some(AccessForm::Pin)),
+                            ))
+                    })),
+            )
+            .children(editing(AccessForm::Pin).then(|| {
+                el("article")
+                    .key("pin-form")
+                    .class("workflow-form")
+                    .child(field(
+                        "settings-pin-input",
+                        "New PIN, 4 to 12 digits",
+                        &prefs.pin_draft,
+                        WorkflowMsg::PinDraft,
+                    ))
+                    .child(
+                        el("div")
+                            .class("workflow-actions")
+                            .child(action(
+                                "cancel-pin",
+                                "text-button",
+                                "Cancel",
+                                WorkflowMsg::AccessForm(None),
+                            ))
+                            .child(action(
+                                "settings-enable-pin",
+                                "primary-button",
+                                "Save PIN",
+                                WorkflowMsg::EnablePin,
+                            )),
+                    )
+            }))
+            .child(
+                el("article")
+                    .key("kit")
+                    .child(crate::pages::setting("Recovery kit", ""))
+                    .child(
+                        el("div")
+                            .class("workflow-actions")
+                            .child(action(
+                                "settings-replace-recovery",
+                                "text-button",
+                                "Replace",
+                                WorkflowMsg::ReplaceRecoveryKit,
+                            ))
+                            .child(manage(
+                                "settings-export-recovery",
+                                "Export",
+                                WorkflowMsg::ExportRecoveryKit,
+                            )),
+                    ),
+            );
+        el("section")
+            .class("settings-group")
+            .child(el("h3").text("Password and recovery"))
+            .child(list)
     }
 
     fn device_pin_form(&self) -> El<Msg> {
         let prefs = &self.workflows.security_prefs;
         let fields = &prefs.device;
         let busy = self.store.pin_busy();
-        let field = |id: &'static str,
-                     label: &'static str,
-                     value: &Secret,
-                     update: fn(Secret) -> WorkflowMsg| {
-            el("div")
-                .class("workflow-field")
-                .child(el("label").attr("for", id).text(label))
-                .child(
-                    el("input")
-                        .id(id)
-                        .attr("type", "password")
-                        .attr_if("disabled", "", busy)
-                        .secret_value(value)
-                        .on_secret_input(move |v| Msg::Workflow(update(v))),
-                )
-        };
+        let field = |id, label, value, update| secret_field(id, label, value, busy, update);
+        let editing = prefs.form == Some(AccessForm::Pin);
         let password = field(
             "device-password",
             "Master password",
@@ -743,12 +763,12 @@ impl Desktop {
         };
         let help = match (prefs.pin_enabled, prefs.windows_hello_available) {
             (true, true) => {
-                "Sesame changes the vault key, deletes the backups in this vault folder and turns off Windows Hello. With Sync on, it removes only the PIN."
+                "This also deletes the backups in this vault folder and turns off Windows Hello. With Sync on, it removes only the PIN."
             }
             (true, false) => {
-                "Sesame changes the vault key and deletes the backups in this vault folder. With Sync on, it removes only the PIN."
+                "This also deletes the backups in this vault folder. With Sync on, it removes only the PIN."
             }
-            (false, _) => "Choose 6 to 12 digits. Avoid sequences and repeated digits.",
+            (false, _) => "Use 6 to 12 digits. Avoid sequences and repeats.",
         };
         let save = if busy {
             "Saving…"
@@ -757,46 +777,84 @@ impl Desktop {
         } else {
             "Set PIN"
         };
-        let form = el("article")
-            .child(el("p").text(help))
-            .children(fields.error.as_ref().map(|err| {
-                el("p")
-                    .id("device-error")
-                    .key("error")
-                    .attr("role", "alert")
-                    .class("workflow-notice danger")
-                    .text(err.to_string())
-            }))
-            .children(fields.notice.map(|notice| {
-                el("p")
-                    .id("device-notice")
-                    .key("notice")
-                    .attr("role", "status")
-                    .class("workflow-notice")
-                    .text(notice)
-            }))
-            .child(password)
-            .child(row)
+        let button = |id: &str, class: &str, label: &str, msg: WorkflowMsg| {
+            el("button")
+                .id(id)
+                .attr("type", "button")
+                .class(class)
+                .attr_if("disabled", "", busy)
+                .on_click(Msg::Workflow(msg))
+                .text(label)
+        };
+        let list = el("div")
+            .class("settings-list")
             .child(
-                el("div").class("workflow-actions").child(
-                    el("button")
-                        .id("save-device-pin")
-                        .class("secondary-button")
-                        .attr("type", "button")
-                        .attr_if("disabled", "", busy)
-                        .on_click(Msg::Workflow(WorkflowMsg::SaveDevicePin))
-                        .text(save),
-                ),
-            );
+                el("article")
+                    .key("pin")
+                    .child(crate::pages::setting(
+                        "Unlock PIN",
+                        if prefs.pin_enabled { "On" } else { "Off" },
+                    ))
+                    .children((!editing).then(|| {
+                        button(
+                            "open-pin",
+                            "secondary-button settings-manage",
+                            save,
+                            WorkflowMsg::AccessForm(Some(AccessForm::Pin)),
+                        )
+                    })),
+            )
+            .children(fields.notice.map(|notice| {
+                el("article").key("notice").child(
+                    el("p")
+                        .id("device-notice")
+                        .attr("role", "status")
+                        .class("workflow-notice")
+                        .text(notice),
+                )
+            }))
+            .children(fields.error.as_ref().map(|err| {
+                el("article").key("error").child(
+                    el("p")
+                        .id("device-error")
+                        .attr("role", "alert")
+                        .class("workflow-notice danger")
+                        .text(err.to_string()),
+                )
+            }))
+            .children(editing.then(|| {
+                el("article")
+                    .key("pin-form")
+                    .class("workflow-form")
+                    .child(el("p").text(help))
+                    .child(password)
+                    .child(row)
+                    .child(
+                        el("div")
+                            .class("workflow-actions")
+                            .child(button(
+                                "cancel-pin",
+                                "text-button",
+                                "Cancel",
+                                WorkflowMsg::AccessForm(None),
+                            ))
+                            .child(button(
+                                "save-device-pin",
+                                if prefs.pin_enabled {
+                                    "danger-button"
+                                } else {
+                                    "primary-button"
+                                },
+                                save,
+                                WorkflowMsg::SaveDevicePin,
+                            )),
+                    )
+            }));
         el("section")
             .class("settings-group")
-            .key(if prefs.pin_enabled {
-                "remove-pin"
-            } else {
-                "set-pin"
-            })
-            .child(el("h3").text("Unlock PIN"))
-            .child(pages::form_card(form))
+            .key("device-pin-section")
+            .child(el("h3").text("Unlocking"))
+            .child(list)
     }
 
     fn export_panel(&self) -> El<Msg> {
@@ -808,11 +866,11 @@ impl Desktop {
             let (title, warning) = match format {
                 Backup => (
                     "Save an encrypted backup",
-                    "You need your master password or recovery kit to open it.",
+                    "It opens with your master password or recovery kit.",
                 ),
                 Csv => (
                     "Export to CSV",
-                    "Anyone with this file can read your passwords. It holds logins only, and identities go in a second file. Open it in a password manager, because a spreadsheet can run a saved value as a formula.",
+                    "Anyone with this file can read your passwords. It holds only logins, and identities go in a second file. Don't open it in a spreadsheet, which can run a saved value as a formula.",
                 ),
                 Json => (
                     "Export to JSON",
@@ -837,7 +895,7 @@ impl Desktop {
                             .child(s.button("export-cancel", "Cancel", "text-button", Cancel))
                             .child(s.button(
                                 "export-save",
-                                "Choose where to save",
+                                "Save…",
                                 "primary-button",
                                 ConfirmExport,
                             )),
@@ -849,19 +907,19 @@ impl Desktop {
                     (
                         Backup,
                         "Encrypted backup",
-                        "Your whole vault in one file. It opens with your master password or recovery kit.",
+                        "Your whole vault in one file.",
                         "Save backup",
                     ),
                     (
                         Json,
                         "JSON file",
-                        "Every item, readable by anyone who has the file.",
+                        "Every item, readable by anyone with the file.",
                         "Export JSON",
                     ),
                     (
                         Csv,
                         "CSV file",
-                        "Logins and identities, readable by anyone who has the file.",
+                        "Only logins and identities, readable by anyone with the file.",
                         "Export CSV",
                     ),
                 ]
@@ -897,9 +955,9 @@ impl Desktop {
             .and_then(|i| backend::IMPORT_SOURCES.get(i))
             .is_some_and(|(id, _)| *id == "bitwarden-csv");
         let detail = if logins_only {
-            "Sesame imports only logins from Bitwarden CSV. Bitwarden JSON also brings notes, cards, identities and SSH keys."
+            "Bitwarden CSV brings only logins. Bitwarden JSON also brings notes, cards, identities and SSH keys."
         } else {
-            "You see what the file contains before anything is saved."
+            ""
         };
         el("div").class("settings-list").child(
             el("article")
@@ -922,7 +980,7 @@ impl Desktop {
                                         }))
                                         .child(chevron_down()),
                                 )
-                                .children(picker.popup.map(|p| p.class("choice-menu sort-menu"))),
+                                .children(picker.popup.map(|p| p.class("choice-menu select-menu"))),
                         )
                         .child(
                             s.button(
@@ -970,9 +1028,10 @@ impl Desktop {
                     el("div")
                         .id("import-accounting")
                         .class("settings-list")
-                        .child(el("article").child(
-                            el("strong").text(format!("What happens to each {noun} in this file")),
-                        ))
+                        .child(
+                            el("article")
+                                .child(el("strong").text(format!("What happens to each {noun}"))),
+                        )
                         .children(rows)
                         .child(line("In this file", plan.supplied)),
                 );
@@ -996,10 +1055,7 @@ impl Desktop {
                         .child(crate::pages::setting(
                             "Already in your vault",
                             &if s.include_duplicates {
-                                format!(
-                                    "Sesame adds {} again as copies.",
-                                    exact_matches(plan.duplicates)
-                                )
+                                format!("Sesame adds {} again.", exact_matches(plan.duplicates))
                             } else {
                                 format!("Sesame skips {}.", exact_matches(plan.duplicates))
                             },
@@ -1019,7 +1075,7 @@ impl Desktop {
             let confirm = el("article")
                 .class("workflow-form")
                 .children(plan.notes.iter().map(|note| el("p").key(note.clone()).text(note)))
-                .child(el("p").text("Logins you already have are never overwritten. Export files are not encrypted, so delete this one after you check the import."))
+                .child(el("p").text("This never overwrites your logins. The file isn't encrypted, so delete it after you check the import."))
                 .child(s.proof_input("import-proof", "Master password"))
                 .child(
                     el("div")
@@ -1092,7 +1148,7 @@ impl Desktop {
                     .child(
                         el("label")
                             .attr("for", "import-csv-input")
-                            .text("CSV or JSON import"),
+                            .text("Paste CSV or JSON"),
                     )
                     .child(
                         el("textarea")
@@ -1147,7 +1203,7 @@ impl Desktop {
         let removal = if data.delete_confirm {
             el("article")
                 .class("workflow-form")
-                .child(crate::pages::setting("Delete this vault and its local backups?", "This removes every item, the history, saved browser pairings and backups in this profile. Copies you exported elsewhere stay on disk."))
+                .child(crate::pages::setting("Delete this vault and its local backups?", "This removes every item, its history, browser pairings and the backups in this profile. Copies you exported elsewhere stay."))
                 .child(
                     el("input")
                         .id("delete-vault-proof")
@@ -1188,7 +1244,7 @@ impl Desktop {
                 .class("data-row")
                 .child(crate::pages::setting(
                     "Delete this vault",
-                    "Removes the vault and the backups in its folder.",
+                    "This also deletes the backups in its folder.",
                 ))
                 .child(
                     el("button")
@@ -1218,32 +1274,47 @@ impl Desktop {
                 .child(self.diagnostics())
                 .child(danger_section);
         }
+        let exported = |id: &str, title: &str, detail: &str, label: &str, msg: WorkflowMsg| {
+            el("article")
+                .child(crate::pages::setting(title, detail))
+                .child(
+                    el("button")
+                        .id(id)
+                        .attr("type", "button")
+                        .class("secondary-button settings-manage")
+                        .on_click(Msg::Workflow(msg))
+                        .text(label),
+                )
+        };
         group
             .child(
                 el("section")
                     .class("settings-group")
-                    .child(el("h3").text("Import and export"))
-                    .child(import_section)
+                    .child(el("h3").text("Export"))
                     .child(
                         el("div")
-                            .class("workflow-actions")
-                            .child(
-                                el("button")
-                                    .id("export-csv")
-                                    .attr("type", "button")
-                                    .class("secondary-button")
-                                    .on_click(Msg::Workflow(WorkflowMsg::ExportCsv))
-                                    .text("Export CSV"),
-                            )
-                            .child(
-                                el("button")
-                                    .id("export-json")
-                                    .attr("type", "button")
-                                    .class("secondary-button")
-                                    .on_click(Msg::Workflow(WorkflowMsg::ExportJson))
-                                    .text("Export JSON"),
-                            ),
+                            .class("settings-list")
+                            .child(exported(
+                                "export-json",
+                                "JSON file",
+                                "Every item, readable by anyone with the file.",
+                                "Export JSON",
+                                WorkflowMsg::ExportJson,
+                            ))
+                            .child(exported(
+                                "export-csv",
+                                "CSV file",
+                                "Only logins, readable by anyone with the file.",
+                                "Export CSV",
+                                WorkflowMsg::ExportCsv,
+                            )),
                     ),
+            )
+            .child(
+                el("section")
+                    .class("settings-group")
+                    .child(el("h3").text("Import"))
+                    .child(import_section),
             )
             .child(self.diagnostics())
             .child(danger_section)
@@ -1291,7 +1362,7 @@ impl Desktop {
                         )
                         .child(chevron_down()),
                 )
-                .children(picker.popup.map(|p| p.class("choice-menu sort-menu")))
+                .children(picker.popup.map(|p| p.class("choice-menu select-menu")))
         } else {
             el("div")
                 .class("settings-sections")
@@ -1307,7 +1378,7 @@ impl Desktop {
                         SettingsTab::Account => "user",
                         SettingsTab::Sync => "refresh",
                         SettingsTab::Browser => "browser",
-                        SettingsTab::Extras => "plus",
+                        SettingsTab::Extras => "grid",
                         SettingsTab::Data => "folder",
                         SettingsTab::About => "info",
                     };

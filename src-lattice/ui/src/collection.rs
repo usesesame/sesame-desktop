@@ -10,7 +10,6 @@ pub(super) struct VaultList {
     pub(super) kind_filter: Option<backend::RecordKind>,
     pub(super) menu: Option<VaultMenu>,
     pub(super) flagged: bool,
-    pub(super) grid_preferred: bool,
     pub(super) pinned_list: bool,
     pub(super) collection: Collection,
     pub(super) revision: u64,
@@ -46,7 +45,6 @@ impl Default for VaultList {
             kind_filter: None,
             menu: None,
             flagged: false,
-            grid_preferred: true,
             pinned_list: false,
             collection: Collection::All,
             revision: 0,
@@ -284,8 +282,8 @@ impl Desktop {
     pub(super) fn findings_label(&self) -> String {
         match self.findings() {
             0 => "Checkup".into(),
-            1 => "1 finding".into(),
-            n => format!("{n} findings"),
+            1 => "1 login needs a look".into(),
+            n => format!("{n} logins need a look"),
         }
     }
 

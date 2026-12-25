@@ -146,9 +146,7 @@ impl Desktop {
                 .class("details-section item-activity")
                 .child(heading)
                 .child(if page.rows.is_empty() {
-                    el("p")
-                        .class("item-notes")
-                        .text("Nothing recorded for this item yet.")
+                    el("p").class("item-notes").text("No activity yet.")
                 } else {
                     self.activity_rows(&page.rows, true)
                 }),

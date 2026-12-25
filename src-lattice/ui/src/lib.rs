@@ -6,8 +6,8 @@ use latticeui::style::cascade::Stylist;
 use latticeui::svg::{Graphic, Paint, Shape, ViewBox};
 use latticeui::text::SystemText;
 use latticeui::ui::{
-    Child, Choice, Context, El, Picker, PickerEvent, Program, RowHeight, Runtime, el, memo,
-    virtual_list,
+    Child, Choice, Context, El, Picker, PickerEvent, PickerView, Program, RowHeight, Runtime, el,
+    memo, virtual_list,
 };
 use std::rc::Rc;
 use std::sync::Arc;
@@ -21,6 +21,8 @@ mod collection;
 mod connected;
 pub use connected::ServiceAction;
 pub mod crypto_util;
+#[cfg(test)]
+mod design_sheet;
 mod details;
 pub mod editor;
 mod icons;
@@ -60,7 +62,7 @@ pub use vault::VaultMenu;
 pub use vault_key::{KeyForm, KeyMsg};
 mod views;
 mod widgets;
-pub use widgets::site_graphic;
+pub use widgets::{glyph, record_avatar, site_graphic};
 mod window;
 mod worker;
 pub mod workflows;
@@ -142,7 +144,6 @@ pub enum Msg {
     Recent(usize),
     FocusSearch,
     Move(Option<usize>, Key),
-    Grid(bool),
     Collection(Collection),
     KindFilter(Option<backend::RecordKind>),
     Item(ItemMsg),
@@ -162,9 +163,11 @@ pub enum Msg {
     ToggleFavourite(usize),
     ShowFlagged,
     OpenLogin(usize),
+    OpenPass(usize),
     OpenFinding(usize, &'static str),
     ToggleClear,
     ToggleDiagnostics,
+    ToggleShortcuts,
     DataTab(bool),
     Theme(bool),
     FollowSystem,
@@ -209,7 +212,6 @@ pub struct Desktop {
     folders: [&'static str; 2],
     pointer_action: bool,
     markers_dirty: bool,
-    segment_positions: [Option<String>; 2],
     clear_open: bool,
     logins: Rc<Vec<Rc<Login>>>,
     findings_count: usize,
@@ -269,7 +271,6 @@ impl Desktop {
             folders,
             pointer_action: false,
             markers_dirty: true,
-            segment_positions: Default::default(),
             clear_open: false,
             logins: Rc::new(logins),
             findings_count,
@@ -306,7 +307,7 @@ mod tests {
     #[test]
     fn directional_controls_and_long_duplicate_titles_never_identify_a_row() {
         use latticeui::platform::App;
-        let mut p = Desktop::scene(false, true, "grid");
+        let mut p = Desktop::scene(false, true, "list");
         let title = format!("{}\u{202e}<button>", "A".repeat(256));
         for login in Rc::make_mut(&mut p.logins).iter_mut().take(2) {
             let login = Rc::make_mut(login);

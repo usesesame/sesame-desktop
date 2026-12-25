@@ -171,7 +171,7 @@ impl Desktop {
             ),
             KeyForm::RequestKit => (
                 "Request a new recovery kit",
-                "The new kit is ready in 72 hours. Sesame shows a reminder until then.",
+                "The new kit is ready in 72 hours.",
                 "Request kit",
             ),
             KeyForm::IssueKit => (
@@ -217,7 +217,7 @@ impl Desktop {
                         .class("text-button change-password-forgot")
                         .attr_if("disabled", "", busy)
                         .on_click(Msg::Key(KeyMsg::Open(KeyForm::RequestKit)))
-                        .text("Lost your kit? Request a new one"),
+                        .text("Lost your kit?"),
                 )
                 .child(field(
                     "key-next",
@@ -297,7 +297,7 @@ impl Desktop {
                 el("p")
                     .class("change-password-note")
                     .attr("role", "status")
-                    .text("Sesame saved the kit to a file."),
+                    .text("Saved to a file."),
             )
         } else {
             form.child(field(
@@ -382,7 +382,7 @@ impl Desktop {
                 el("article")
                     .child(setting(
                         "Allow screen capture",
-                        "Show Sesame in screenshots and screen sharing.",
+                        "This includes screen sharing.",
                     ))
                     .child(switch(
                         "toggle-screen-capture",
@@ -427,7 +427,7 @@ impl Desktop {
             None => el("article")
                 .child(setting(
                     "Recovery kit",
-                    "A new kit has a 72-hour waiting period.",
+                    "A new kit takes 72 hours.",
                 ))
                 .child(button(
                     "request-kit",

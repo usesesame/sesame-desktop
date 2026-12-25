@@ -78,55 +78,53 @@ impl Desktop {
         }
     }
 
-    pub(super) fn chrome_context(&self) -> El<Msg> {
-        let context = el("span").class("chrome-context");
-        if self.blocked.is_some() || !self.store.backed_by_vault() {
-            return context.text(if self.blocked.is_some() {
-                "Local vault"
-            } else {
-                "Preview mode"
-            });
-        }
-        let headline = self
-            .page
-            .and(self.store.connected.data.as_ref())
-            .and_then(|data| data.desktop.sync.as_ref())
-            .and_then(|sync| sync.headline.as_ref());
-        let Some(SyncHeadline {
-            label,
-            tone,
-            needs_attention,
-        }) = headline
-        else {
-            return context.text("Local vault");
-        };
-        let dot = el("span")
-            .class("chrome-sync-dot")
-            .class(match tone {
-                SyncTone::Fine => "ok",
-                SyncTone::Busy => "busy",
-                SyncTone::Trouble => "warn",
-            })
-            .attr("aria-hidden", "true");
-        let context = context
-            .class("chrome-sync")
-            .attr("role", "status")
-            .attr("aria-live", "polite");
-        if *needs_attention {
-            context.child(
-                el("button")
-                    .id("chrome-sync")
-                    .attr("type", "button")
-                    .class("chrome-sync-action")
-                    .attr("aria-label", &format!("{label}. Open Sync settings"))
-                    .attr("title", "Open Sync settings")
-                    .on_click(Msg::OpenSync)
-                    .child(dot)
-                    .child(el("span").text(label)),
-            )
-        } else {
-            context.child(dot).child(el("span").text(label))
-        }
+    pub(super) fn vault_status(&self) -> Option<El<Msg>> {
+        let SyncHeadline { label, tone, .. } = self
+            .store
+            .connected
+            .data
+            .as_ref()?
+            .desktop
+            .sync
+            .as_ref()?
+            .headline
+            .as_ref()?;
+        let words = label
+            .split_once(" · ")
+            .map_or(label.as_str(), |(_, words)| words);
+        let action = format!("{label}. Open Sync settings");
+        Some(
+            el("div")
+                .class("vault-status")
+                .class_if("trouble", *tone == SyncTone::Trouble)
+                .attr("role", "status")
+                .attr("aria-live", "polite")
+                .child(
+                    el("button")
+                        .id("sync-status")
+                        .attr("type", "button")
+                        .attr("aria-label", &action)
+                        .attr("title", &action)
+                        .on_click(Msg::OpenSync)
+                        .child(
+                            el("span")
+                                .class("nav-icon status-mark")
+                                .class(match tone {
+                                    SyncTone::Fine => "ok",
+                                    SyncTone::Busy => "busy",
+                                    SyncTone::Trouble => "warn",
+                                })
+                                .attr("aria-hidden", "true")
+                                .child(icon("refresh", 18, 1.7)),
+                        )
+                        .child(
+                            el("span")
+                                .class("nav-text")
+                                .text("Sync")
+                                .child(el("small").text(words)),
+                        ),
+                ),
+        )
     }
 
     pub(super) fn idle_alert(&self) -> Option<El<Msg>> {
@@ -165,17 +163,17 @@ impl Desktop {
                             el("header").class("editor-header").child(
                                 el("h2")
                                     .id("older-heading")
-                                    .text("This vault is older than the last one you opened"),
+                                    .text("This vault is older than last time"),
                             ),
                         )
                         .child(
                             el("div")
                                 .class("editor-fields")
                                 .child(el("p").text(format!(
-                                    "It is at revision {found}, and this device last opened revision {recorded}."
+                                    "It's at revision {found}. This device last opened revision {recorded}."
                                 )))
                                 .child(el("p").text(
-                                    "Keep it if you restored a backup. If you did not, lock Sesame and check your backups.",
+                                    "Keep it if you restored a backup. If not, lock Sesame and check your backups.",
                                 ))
                                 .children(state.error.as_ref().map(|error| {
                                     el("p")
@@ -193,14 +191,14 @@ impl Desktop {
                                         .attr("type", "button")
                                         .class("secondary-button")
                                         .on_click(Msg::Lock)
-                                        .text("Lock Sesame"),
+                                        .text("Lock"),
                                 )
                                 .child(state.button(
                                     "older-keep",
                                     if state.writing {
                                         "Saving…"
                                     } else {
-                                        "Keep using this vault"
+                                        "Keep this vault"
                                     },
                                     "primary-button",
                                     ServiceAction::KeepOlderVault,
@@ -216,7 +214,7 @@ impl Desktop {
         let (text, actions) = if self.store.new_vault && !self.workflows.security_prefs.pin_enabled
         {
             (
-                "Your vault is ready. You can set a PIN for everyday unlock.",
+                "Your vault is ready. You can unlock it with a PIN.",
                 [
                     el("button")
                         .id("first-pin")

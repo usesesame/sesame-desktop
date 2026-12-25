@@ -129,8 +129,8 @@ pub enum WorkflowMsg {
     ToolsCheck(Secret),
     ToolsSeparator(char),
     ToolsUse,
-    ToolsLength(usize),
-    ToolsWords(usize),
+    ToolsSlide(usize),
+    ToolsStep(usize),
     ToolsToggleLower,
     ToolsToggleUpper,
     ToolsToggleDigits,
@@ -185,6 +185,7 @@ pub enum WorkflowMsg {
     ChangePassConfirm(Secret),
     SubmitChangePassword,
 
+    AccessForm(Option<AccessForm>),
     DevicePassword(Secret),
     DevicePin(Secret),
     DeviceConfirmation(Secret),
@@ -470,6 +471,9 @@ pub(super) struct ToolsState {
     pub(super) password_opts: PasswordOptions,
     pub(super) passphrase_opts: PassphraseOptions,
     pub(super) generated: Secret,
+    pub(super) turn: u32,
+    pub(super) sizing: bool,
+    pub(super) slid: bool,
     pub(super) recent: std::collections::VecDeque<Secret>,
     pub(super) discarded: u64,
     pub(super) error: Option<&'static str>,
@@ -485,9 +489,22 @@ impl Default for ToolsState {
             password_opts,
             passphrase_opts: PassphraseOptions::default(),
             generated,
+            turn: 0,
+            sizing: false,
+            slid: false,
             recent: Default::default(),
             discarded: 0,
             error: None,
+        }
+    }
+}
+
+impl ToolsState {
+    fn resize(&mut self, size: usize) {
+        if self.mode == Tool::Passphrase {
+            self.passphrase_opts.words = size.clamp(4, crate::crypto_util::MAX_WORDS);
+        } else {
+            self.password_opts.length = size.clamp(8, 64);
         }
     }
 }
@@ -604,6 +621,12 @@ impl SetupState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccessForm {
+    Password,
+    Pin,
+}
+
 #[derive(Default)]
 pub(super) struct DeviceFields {
     pub(super) password: Secret,
@@ -614,7 +637,21 @@ pub(super) struct DeviceFields {
     pub(super) notice: Option<&'static str>,
 }
 
+impl DeviceFields {
+    fn wipe_typed(&mut self) {
+        for typed in [
+            &mut self.password,
+            &mut self.pin,
+            &mut self.confirm,
+            &mut self.recovery,
+        ] {
+            typed.wipe();
+        }
+    }
+}
+
 pub(super) struct SecurityPrefs {
+    pub(super) form: Option<AccessForm>,
     pub(super) device: DeviceFields,
     pub(super) auto_lock_minutes: u32,
     pub(super) clipboard_seconds: u32,
@@ -641,6 +678,7 @@ impl Default for SecurityPrefs {
     fn default() -> Self {
         let kit = generate_recovery_kit().unwrap_or_default();
         Self {
+            form: None,
             device: DeviceFields::default(),
             auto_lock_minutes: 5,
             clipboard_seconds: 30,
@@ -898,15 +936,20 @@ impl Workflows {
         self.activity.truncate(200);
     }
 
-    pub(super) fn clear_settings_inputs(&mut self) {
-        self.import_picker.dismiss();
-        self.import_source = None;
+    fn forget_access_drafts(&mut self) {
         self.security_prefs.change_current.wipe();
         self.security_prefs.change_next.wipe();
         self.security_prefs.change_confirm.wipe();
-        self.security_prefs.device = Default::default();
-        self.vault_key.leave();
         self.security_prefs.pin_draft.wipe();
+        self.security_prefs.device.wipe_typed();
+    }
+
+    pub(super) fn clear_settings_inputs(&mut self) {
+        self.import_picker.dismiss();
+        self.import_source = None;
+        self.security_prefs.form = None;
+        self.forget_access_drafts();
+        self.vault_key.leave();
         self.security_prefs.error = None;
         self.data.delete_confirm = false;
         self.data.delete_proof.wipe();
@@ -966,8 +1009,10 @@ impl Workflows {
         self.leave_page();
         self.tools.generated.wipe();
         self.tools.recent.clear();
+        self.tools.sizing = false;
         self.tools.error = None;
         self.clear_settings_inputs();
+        self.security_prefs.device = Default::default();
         self.data.import_preview = None;
         self.data.import_input.clear();
         self.data.last_export = None;
@@ -1036,6 +1081,30 @@ impl Workflows {
             SecretField::CustomField(idx) => 100u8.saturating_add((idx.min(100)) as u8),
             SecretField::Imported(_) => 12,
         }
+    }
+}
+
+pub(super) struct SampleFindings {
+    pub(super) weak: Vec<usize>,
+    pub(super) reused: Vec<usize>,
+    pub(super) missing: Vec<usize>,
+    pub(super) duplicates: Vec<Vec<usize>>,
+}
+
+impl SampleFindings {
+    pub(super) fn issues(&self, key: usize) -> Vec<&'static str> {
+        [
+            ("weak-password", self.weak.contains(&key)),
+            ("reused-password", self.reused.contains(&key)),
+            (
+                "duplicate",
+                self.duplicates.iter().any(|group| group.contains(&key)),
+            ),
+            ("url", self.missing.contains(&key)),
+        ]
+        .into_iter()
+        .filter_map(|(kind, found)| found.then_some(kind))
+        .collect()
     }
 }
 
@@ -2154,7 +2223,7 @@ impl Desktop {
                     ));
                     self.workflows.release_armed = true;
                     cx.copy_secret(&secret, Some(clear_after));
-                    self.copy.begin_totp(issuer);
+                    self.copy.begin_totp(issuer, id.to_string());
                 }
             }
             WorkflowMsg::TickTotp(unix_secs) => {
@@ -2176,6 +2245,9 @@ impl Desktop {
             }
             WorkflowMsg::ToolsCheck(value) => {
                 if self.page == Some(Page::Tools) && self.workflows.tools.mode == Tool::Strength {
+                    if value.is_empty() {
+                        cx.focus("tools-check");
+                    }
                     self.workflows.tools.checked = value;
                 }
             }
@@ -2201,13 +2273,14 @@ impl Desktop {
                     cx.focus("login-title");
                 }
             }
-            WorkflowMsg::ToolsLength(len) => {
-                self.workflows.tools.password_opts.length = len.clamp(8, 64);
+            WorkflowMsg::ToolsSlide(size) => {
+                self.workflows.tools.resize(size);
                 self.regenerate_tool_secret();
+                self.workflows.tools.sizing = true;
+                self.workflows.tools.slid = true;
             }
-            WorkflowMsg::ToolsWords(words) => {
-                self.workflows.tools.passphrase_opts.words =
-                    words.clamp(4, crate::crypto_util::MAX_WORDS);
+            WorkflowMsg::ToolsStep(size) => {
+                self.workflows.tools.resize(size);
                 self.regenerate_tool_secret();
             }
             WorkflowMsg::ToolsToggleLower => {
@@ -2634,9 +2707,8 @@ impl Desktop {
             }
             WorkflowMsg::SelectSettingsTab(tab) => {
                 if tab != self.workflows.settings_tab {
-                    self.workflows.clear_settings_inputs();
+                    self.leave_settings();
                     self.store.connected.leave();
-                    self.integrations.close_settings_forms();
                 }
                 self.workflows.settings_tab = tab;
                 self.preferences.data_tab = tab == SettingsTab::Data;
@@ -2720,9 +2792,12 @@ impl Desktop {
                 prefs.change_current.wipe();
                 prefs.change_next.wipe();
                 prefs.change_confirm.wipe();
+                prefs.form = None;
                 prefs.error = None;
+                cx.focus("open-change-password");
                 prefs.notice = Some("Master password updated.".into());
             }
+            WorkflowMsg::AccessForm(form) => self.show_access_form(form, cx),
             WorkflowMsg::DevicePassword(_)
             | WorkflowMsg::DevicePin(_)
             | WorkflowMsg::DeviceConfirmation(_)
@@ -2749,6 +2824,8 @@ impl Desktop {
                 self.workflows.security_prefs.pin_attempts = 0;
                 self.workflows.security_prefs.error = None;
                 self.workflows.security_prefs.notice = Some("PIN unlock enabled.".into());
+                self.workflows.security_prefs.form = None;
+                cx.focus("open-pin");
             }
             WorkflowMsg::RemovePin => {
                 self.workflows.security_prefs.stored_pin.wipe();
@@ -3178,6 +3255,39 @@ impl Desktop {
         }
     }
 
+    pub(super) fn leave_settings(&mut self) {
+        if self.page == Some(Page::Settings) && self.workflows.settings_tab == SettingsTab::Security
+        {
+            self.workflows.security_prefs.device = Default::default();
+        }
+        self.workflows.clear_settings_inputs();
+        self.integrations.close_settings_forms();
+    }
+
+    fn show_access_form(&mut self, form: Option<AccessForm>, cx: &mut Context<Msg>) {
+        if self.store.pin_busy()
+            || self.page != Some(Page::Settings)
+            || self.workflows.settings_tab != SettingsTab::Security
+        {
+            return;
+        }
+        let device = self.store.has_sign_in();
+        let closed = self.workflows.security_prefs.form;
+        self.workflows.forget_access_drafts();
+        let prefs = &mut self.workflows.security_prefs;
+        prefs.device = Default::default();
+        prefs.form = form;
+        prefs.error = None;
+        prefs.notice = None;
+        cx.focus(match (form, closed) {
+            (Some(AccessForm::Password), _) => "change-pass-current",
+            (Some(AccessForm::Pin), _) if device => "device-password",
+            (Some(AccessForm::Pin), _) => "settings-pin-input",
+            (None, Some(AccessForm::Pin)) => "open-pin",
+            (None, _) => "open-change-password",
+        });
+    }
+
     fn device_pin_action(&mut self, msg: WorkflowMsg, cx: &mut Context<Msg>) {
         if !self.store.has_sign_in()
             || self.store.pin_busy()
@@ -3234,6 +3344,7 @@ impl Desktop {
         prefs.device = Default::default();
         match result {
             Ok(worker::ResultData::Pin(outcome, refreshed)) => {
+                prefs.form = None;
                 prefs.pin_enabled = matches!(outcome, PinOutcome::Enabled);
                 prefs.pin_offered = prefs.pin_enabled;
                 prefs.pin_attempts = 0;
@@ -3278,6 +3389,7 @@ impl Desktop {
     }
 
     pub(super) fn regenerate_tool_secret(&mut self) {
+        self.workflows.tools.slid = false;
         let res = if self.workflows.tools.mode == Tool::Passphrase {
             generate_passphrase(self.workflows.tools.passphrase_opts)
         } else {
@@ -3286,8 +3398,11 @@ impl Desktop {
         match res {
             Ok(secret) => {
                 let tools = &mut self.workflows.tools;
+                tools.turn = tools.turn.wrapping_add(1);
                 let last = std::mem::replace(&mut tools.generated, secret);
-                if !last.is_empty() {
+                if tools.sizing {
+                    tools.discarded += 1;
+                } else if !last.is_empty() {
                     tools.recent.push_front(last);
                     if tools.recent.len() > RECENT_GENERATIONS {
                         tools.recent.truncate(RECENT_GENERATIONS);
@@ -3391,12 +3506,14 @@ impl Desktop {
         } else {
             cx.copy_text(secret.expose());
         }
-        self.copy.begin(match field {
+        let label = match field {
             SecretField::Username => "Username copied",
             SecretField::Website => "Website copied",
             SecretField::Password => "Password copied",
             _ => "Field copied",
-        });
+        };
+        self.copy
+            .begin_from(label, details::CopiedFrom::Secret(key, field));
         self.copy.used = Some((key, backend::UseKind::Field));
         if let Some(login) = self.logins.get(key) {
             let title = login.title.clone();
@@ -3467,7 +3584,10 @@ impl Desktop {
                             | crate::crypto_util::StrengthLevel::Fair
                     )
                 }
-                None => login.needs_work,
+                None => login
+                    .options
+                    .as_ref()
+                    .map_or(login.needs_work, |options| options.password_score < 2),
             };
             if is_weak {
                 weak.push(i);
@@ -3484,17 +3604,36 @@ impl Desktop {
         (weak, reused)
     }
 
+    pub(super) fn sample_findings(&self) -> SampleFindings {
+        let (weak, reused) = self.password_audit();
+        SampleFindings {
+            weak,
+            reused: reused.into_iter().flatten().collect(),
+            missing: self
+                .logins
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| !l.deleted && l.kind == RecordKind::Login && l.site.is_empty())
+                .map(|(i, _)| i)
+                .collect(),
+            duplicates: self.duplicate_login_groups(),
+        }
+    }
+
     pub(super) fn recompute_findings(&mut self) {
         if self.store.backed_by_vault() {
             self.findings_count = 0;
-            for login in Rc::make_mut(&mut self.logins)
+            let breached = self.breached_logins();
+            for (key, login) in Rc::make_mut(&mut self.logins)
                 .iter_mut()
-                .filter(|row| !row.deleted && row.kind == RecordKind::Login)
+                .enumerate()
+                .filter(|(_, row)| !row.deleted && row.kind == RecordKind::Login)
             {
                 let Some(options) = login.options.as_ref() else {
                     continue;
                 };
-                let (flag, score) = (!options.issue_kinds.is_empty(), options.password_score);
+                let flag = !options.issue_kinds.is_empty() || breached.contains(&key);
+                let score = options.password_score;
                 self.findings_count += usize::from(flag);
                 if login.needs_work != flag || login.score != score {
                     let row = Rc::make_mut(login);
@@ -3504,18 +3643,25 @@ impl Desktop {
             }
             return;
         }
-        let (weak, _) = self.password_audit();
-        let weak_set: std::collections::HashSet<usize> = weak.iter().copied().collect();
-        let logins = Rc::make_mut(&mut self.logins);
-        for (i, slot) in logins.iter_mut().enumerate() {
-            if !slot.deleted && slot.kind == RecordKind::Login {
-                let flag = weak_set.contains(&i);
-                if slot.needs_work != flag {
-                    Rc::make_mut(slot).needs_work = flag;
+        let found = self.sample_findings();
+        self.findings_count = 0;
+        for (key, login) in Rc::make_mut(&mut self.logins)
+            .iter_mut()
+            .enumerate()
+            .filter(|(_, row)| !row.deleted && row.kind == RecordKind::Login)
+        {
+            let issues = found.issues(key);
+            let flag = !issues.is_empty();
+            self.findings_count += usize::from(flag);
+            let known = login.options.as_ref().map(|options| &options.issue_kinds);
+            if login.needs_work != flag || known.is_some_and(|known| *known != issues) {
+                let row = Rc::make_mut(login);
+                row.needs_work = flag;
+                if let Some(options) = &mut row.options {
+                    options.issue_kinds = issues;
                 }
             }
         }
-        self.findings_count = weak.len();
     }
 
     pub(super) fn strength_label_for(&self, text: &str) -> (&'static str, u8) {

@@ -217,7 +217,7 @@ impl State {
     }
 
     pub fn status(&self, blocked: bool) -> El<Msg> {
-        let mut status = el("div").attr("role", "status");
+        let mut status = el("div").class("service-status").attr("role", "status");
         if self.writing {
             let message = match self.sync_form {
                 Some(
@@ -810,7 +810,7 @@ impl Desktop {
                         .min(self.workflows.security_prefs.clipboard_seconds.into());
                     self.workflows.release_armed = true;
                     cx.copy_secret(&code.value, Some(std::time::Duration::from_secs(seconds)));
-                    self.copy.begin_totp(code.title.clone());
+                    self.copy.begin_totp(code.title.clone(), code.id.clone());
                     self.copy.used = data
                         .desktop
                         .row_keys

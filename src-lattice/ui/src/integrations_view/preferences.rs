@@ -36,7 +36,7 @@ fn copy_text(description: &str) -> El<Msg> {
         .children((!detail.is_empty()).then(|| el("p").text(detail)))
 }
 
-fn line(text: &str) -> El<Msg> {
+pub(super) fn line(text: &str) -> El<Msg> {
     el("article").child(
         el("div")
             .class("setting-copy")
@@ -47,36 +47,29 @@ fn line(text: &str) -> El<Msg> {
 fn shortcut_list() -> El<Msg> {
     let bindings = [
         ("Lock the vault", "Ctrl L"),
-        ("Search within the current vault filters", "Ctrl F"),
-        ("Search every item", "Ctrl K"),
-        ("Search every item when no field is focused", "/"),
-        ("Jump to the search results", "Ctrl J"),
+        ("Search this list", "Ctrl F"),
+        ("Search every item", "Ctrl K or /"),
+        ("Go to the results", "Ctrl J"),
         ("Add a login", "Ctrl N"),
-        ("Edit the selected item", "Ctrl E"),
-        ("Close the detail view or clear the search", "Esc"),
-        (
-            "Copy the password, or the first hidden field of any other kind of item",
-            "Ctrl C",
-        ),
+        ("Edit the item", "Ctrl E"),
+        ("Close the item or clear the search", "Esc"),
+        ("Copy the password or first hidden field", "Ctrl C"),
         ("Copy the username", "Ctrl Shift C"),
         ("Copy the one-time code", "Ctrl T"),
-        ("Open the selected login's site", "Ctrl O"),
-        ("Run the second action in quick access", "Shift Enter"),
+        ("Open the website", "Ctrl O"),
+        ("Use the second action in quick access", "Shift Enter"),
     ];
-    el("article").child(
-        el("div")
-            .class("setting-copy")
-            .child(el("strong").text("Keyboard shortcuts"))
-            .child(
-                el("dl")
-                    .class("shortcut-list")
-                    .children(bindings.into_iter().map(|(label, keys)| {
-                        el("div").child(el("dt").text(label)).child(
-                            el("dd").children(keys.split_whitespace().map(|k| el("kbd").text(k))),
-                        )
-                    })),
-            ),
-    )
+    el("dl")
+        .id("shortcut-list")
+        .class("shortcut-list")
+        .children(bindings.into_iter().map(|(label, keys)| {
+            el("div").child(el("dt").text(label)).child(
+                el("dd").children(
+                    keys.split_whitespace()
+                        .map(|key| el(if key == "or" { "span" } else { "kbd" }).text(key)),
+                ),
+            )
+        }))
 }
 
 fn notice(text: &str, error: bool) -> El<Msg> {
@@ -89,12 +82,8 @@ fn notice(text: &str, error: bool) -> El<Msg> {
 
 fn token_help(provider: backend::Provider) -> &'static str {
     match provider {
-        backend::Provider::Addy => {
-            "Create an API key in your addy.io account under Settings, then API Keys."
-        }
-        backend::Provider::SimpleLogin => {
-            "Create an API key in your SimpleLogin account under API Keys."
-        }
+        backend::Provider::Addy => "Create an API key in addy.io under Settings, then API Keys.",
+        backend::Provider::SimpleLogin => "Create an API key in SimpleLogin under API Keys.",
     }
 }
 
@@ -145,9 +134,9 @@ impl Desktop {
                 if no_tray {
                     "The system tray is unavailable."
                 } else if attached {
-                    "Closing the window keeps Sesame running. Turn off to quit on close."
+                    "Closing the window keeps Sesame running."
                 } else {
-                    "Closing this window still quits the preview."
+                    "Closing the window still quits the preview."
                 },
                 shell.tray_enabled,
                 IntegrationMsg::ShellToggleTray,
@@ -156,15 +145,15 @@ impl Desktop {
                 "shell-toggle-autostart",
                 "Start at sign-in",
                 if unavailable {
-                    "Startup settings are unavailable for this vault."
+                    "Unavailable for this vault."
                 } else if always_minimized && !shell.tray_enabled {
-                    "Opens minimized when you sign in. The vault stays locked until you unlock it."
+                    "Sesame opens minimized and locked."
                 } else if always_minimized {
-                    "Opens in the tray when you sign in. The vault stays locked until you unlock it."
+                    "Sesame opens in the tray, locked."
                 } else if self.shell_host.is_some() {
-                    "Open Sesame when you sign in to your desktop."
+                    ""
                 } else {
-                    "You can try the startup options here without changing your desktop."
+                    "The preview doesn't change your desktop."
                 },
                 shell.autostart_enabled,
                 IntegrationMsg::ShellToggleAutostart,
@@ -172,11 +161,7 @@ impl Desktop {
             (
                 "shell-toggle-minimized",
                 "Start minimized",
-                if self.shell_host.is_some() {
-                    "Keep the window hidden when Sesame starts."
-                } else {
-                    "Preview a minimized start."
-                },
+                "",
                 shell.start_minimized,
                 IntegrationMsg::ShellToggleMinimized,
             ),
@@ -208,7 +193,7 @@ impl Desktop {
                     el("input")
                         .attr("type", "text")
                         .attr("value", &shell.shortcut_input)
-                        .attr("placeholder", "Press the keys you want")
+                        .attr("placeholder", "Press the keys")
                         .on_key(|event| match event.key {
                             _ if event.pressed
                                 && !event.repeat
@@ -248,11 +233,11 @@ impl Desktop {
             setting(
                 "Quick access shortcut",
                 if no_shortcut {
-                    "Quick access is unavailable for this vault."
+                    "Unavailable for this vault."
                 } else if self.shell_host.is_some() {
-                    "Opens quick access from anywhere, even while Sesame is in the tray."
+                    "This opens quick access from anywhere."
                 } else {
-                    "Try a shortcut without registering it on your desktop."
+                    "The preview doesn't register shortcuts."
                 },
             )
         };
@@ -262,6 +247,7 @@ impl Desktop {
         if let Some(message) = shell.shortcut_error.filter(|_| !shell.shortcut_editing) {
             groups = groups.child(notice(message, true).key("shell-error"));
         }
+        let listed = self.preferences.shortcuts_open;
         groups
             .child(group("This app", settings).key("this-app"))
             .child(group(
@@ -286,7 +272,21 @@ impl Desktop {
                                 )
                             })),
                     )
-                    .child(shortcut_list()),
+                    .child(
+                        el("article")
+                            .child(setting("Keyboard shortcuts", ""))
+                            .child(
+                                el("button")
+                                    .id("show-shortcuts")
+                                    .attr("type", "button")
+                                    .class("text-button")
+                                    .attr("aria-expanded", if listed { "true" } else { "false" })
+                                    .attr_if("aria-controls", "shortcut-list", listed)
+                                    .on_click(Msg::ToggleShortcuts)
+                                    .text(if listed { "Hide" } else { "Show" }),
+                            ),
+                    )
+                    .children(listed.then(|| el("article").child(shortcut_list()))),
             ))
     }
 
@@ -334,7 +334,7 @@ impl Desktop {
                     ))
                     .child(action(
                         "alias-save",
-                        "Save alias settings",
+                        "Save",
                         "primary-button",
                         IntegrationMsg::AliasSave,
                     )),
@@ -347,11 +347,11 @@ impl Desktop {
         let unavailable = self.store.backed_by_vault();
         let title = "Create aliases from the login editor";
         let hint = if unavailable {
-            "Email aliases are unavailable for this vault."
+            "Unavailable for this vault."
         } else if aliases.configured {
             &aliases.provider
         } else {
-            "Preview forwarding addresses with a fictional API token for addy.io or SimpleLogin."
+            "Use a made-up API token to try this."
         };
         let toggle = if aliases.configured {
             switch(
@@ -428,20 +428,20 @@ impl Desktop {
             "Off"
         };
         let description = if unavailable {
-            "Terminal requests are unavailable for this vault."
+            "Unavailable for this vault."
         } else {
-            "Preview how Sesame asks for permission when a terminal requests a login or a one-time code."
+            "See how Sesame asks before a terminal gets a login."
         };
         let options = action(
             "terminal-toggle",
             status,
-            "status-pill neutral terminal-options",
+            "sort-select-trigger terminal-options",
             IntegrationMsg::TerminalOptions,
         )
         .attr_if("disabled", "", unavailable)
         .attr("aria-label", &format!("Command line options, {status}"))
         .attr("aria-expanded", &term.options.to_string())
-        .child(icon("chevron-down", 14, 1.8));
+        .child(widgets::chevron_down());
         let mut list = el("div").class("settings-list").child(
             el("article")
                 .child(setting("Command line tool", description))
@@ -456,7 +456,7 @@ impl Desktop {
                     el("article")
                         .child(setting(
                             "Allow terminal requests",
-                            "Ask before sharing a field with a terminal.",
+                            "Sesame asks before it shares a field.",
                         ))
                         .child(switch(
                             "terminal-enabled",
@@ -466,44 +466,40 @@ impl Desktop {
                         )),
                 )
                 .child(
-                    el("article")
-                        .child(setting(
-                            "Clear clipboard",
-                            "Choose how long copied fields stay on the clipboard.",
-                        ))
-                        .child(el("div").class("workflow-actions").children(
-                            [15, 30, 60].into_iter().map(|secs| {
+                    el("article").child(setting("Clear clipboard", "")).child(
+                        el("div")
+                            .class("clipboard-clear-options")
+                            .attr("role", "group")
+                            .attr("aria-label", "Clear clipboard")
+                            .child(selection::marker())
+                            .children([15, 30, 60].into_iter().map(|secs| {
                                 action(
                                     &format!("terminal-clip-{secs}"),
                                     &format!("{secs} s"),
-                                    "workflow-tab",
+                                    "",
                                     IntegrationMsg::TerminalClipboardSecs(secs),
                                 )
+                                .key(secs)
                                 .attr(
                                     "aria-pressed",
                                     &(term.clipboard_clear_secs == secs).to_string(),
                                 )
                                 .class_if("active", term.clipboard_clear_secs == secs)
-                            }),
-                        )),
+                            })),
+                    ),
                 );
             if term.enabled {
-                list = list.child(
-                    el("article")
-                        .child(setting(
-                            "Sample request",
-                            "Try approving or declining a request for a fictional login.",
-                        ))
-                        .child(action(
-                            "terminal-example",
-                            "Try request",
-                            "secondary-button",
-                            IntegrationMsg::TerminalEnqueue(
-                                "sesame get studio".into(),
-                                "Studio".into(),
-                            ),
-                        )),
-                );
+                list = list.child(el("article").child(setting("Sample request", "")).child(
+                    action(
+                        "terminal-example",
+                        "Try request",
+                        "secondary-button",
+                        IntegrationMsg::TerminalEnqueue(
+                            "sesame get studio".into(),
+                            "Studio".into(),
+                        ),
+                    ),
+                ));
             }
         }
         let empty = term.permissions.is_empty();
@@ -512,9 +508,9 @@ impl Desktop {
             if !term.enabled {
                 "Terminal requests are off."
             } else if empty {
-                "No sample requests have been approved."
+                "None yet."
             } else {
-                "These sample approvals never skip a prompt."
+                "These never skip a prompt."
             },
         )))
         .children(term.permissions.iter().map(|perm| {
@@ -530,14 +526,11 @@ impl Desktop {
         }))
         .child(el("article").child(setting(
             "Answered without asking",
-            "None since Sesame was unlocked.",
+            "None since you unlocked Sesame.",
         )))
         .child(
             el("article")
-                .child(setting(
-                    "Forget sample approvals",
-                    "Remove all approvals from this list.",
-                ))
+                .child(setting("Forget sample approvals", ""))
                 .child(
                     action(
                         "terminal-forget-all",
@@ -560,9 +553,10 @@ impl Desktop {
             .key("sync")
             .children(s.news(self.store.refresh_required));
         let Some(info) = &data.desktop.sync else {
-            return panel
-                .child(el("p").text("Sesame could not read this profile's Sync settings."))
-                .child(s.button("sync-refresh", "Refresh", "secondary-button", Refresh));
+            return panel.child(crate::account::unreadable(
+                s,
+                "Sesame couldn't read your Sync settings.",
+            ));
         };
         if let Some(message) = &info.problem {
             panel = panel.child(el("p").class("workflow-notice danger").text(message));
@@ -571,72 +565,72 @@ impl Desktop {
             let (title, detail, submit) = match action {
                 RemoveDevice(_) => (
                     "Remove a device",
-                    "The device will lose access to future changes. Keep the replacement recovery kit safe before Sesame removes the device.",
-                    "Prepare replacement kit",
+                    "It loses access to future changes. You save a new recovery kit first.",
+                    "Get new kit",
                 ),
                 RotateKey => (
                     "Change the vault key",
-                    "Every device will need the new vault key. Keep your current recovery kit until the change finishes.",
-                    "Prepare replacement kit",
+                    "Every device will need the new key. Keep your current recovery kit until this finishes.",
+                    "Get new kit",
                 ),
                 UpgradeKey => (
                     "Upgrade this device",
-                    "Update the device key used to receive future vault keys.",
-                    "Upgrade device key",
+                    "This updates the key that receives future vault keys.",
+                    "Upgrade key",
                 ),
                 TakeKey => (
                     "Get the new vault key",
-                    "Save the new recovery kit after this device receives its key.",
+                    "Save the new recovery kit afterwards.",
                     "Get new key",
                 ),
                 RecheckHistory => (
                     "Check histories again",
-                    "This clears the saved warning on this device. Compare your devices before continuing. Sesame will stop again if their histories disagree.",
+                    "Compare your devices first. This clears the warning here, and Sync stops again if their histories disagree.",
                     "Clear warning",
                 ),
                 StopJoining => (
                     "Stop joining",
-                    "Sesame will forget the pending join here. If your other device approved this one, remove it there too.",
+                    "If your other device approved this one, remove it there too.",
                     "Stop joining",
                 ),
                 TurnOff => (
                     "Turn Sync off on this device",
-                    "Sesame forgets its Sync keys here and keeps your local vault.",
+                    "This removes the Sync keys here. Your vault stays on this device.",
                     "Turn Sync off",
                 ),
                 ResetRemote if info.older_keys => (
                     "Set Sync up again",
-                    "This deletes the synced copy on the server and keeps your local vault. If another device already did this, turn Sync off here instead.",
+                    "This deletes the server copy and keeps your vault here. If another device already did this, turn Sync off here instead.",
                     "Delete and start again",
                 ),
                 ResetRemote => (
                     "Delete the synced vault",
-                    "This deletes the server copy for every device. Local copies stay on their devices.",
+                    "This deletes the server copy for every device. Each device keeps its own copy.",
                     "Continue",
                 ),
                 RestoreCopy(_) => (
                     "Restore a Sync copy",
-                    "This replaces the local items. Check the revision and item count before continuing.",
+                    "This replaces the items on this device. Check the revision and item count first.",
                     "Restore copy",
                 ),
                 Join => (
                     "Join a synced vault",
-                    "This replaces the items on this device with the synced vault. Sesame backs up the current items first. Keep this window open and save your new recovery kit.",
+                    "This backs up the items on this device, then replaces them with the synced vault. Keep this window open and save your new recovery kit.",
                     "Replace and join",
                 ),
                 AddDevice | AddOlderDevice => (
                     "Add a device",
-                    "Enter your master password to show a short lived code. Type it on the device you want to add, then confirm the device here.",
+                    "Type the code on the new device before it expires, then confirm that device here.",
                     "Show code",
                 ),
                 Create => (
                     "Set up Sync",
-                    "This creates a synced vault for this device. Use Sync now to transfer changes.",
+                    "This creates a synced vault. Use Sync now to transfer changes.",
                     "Set up Sync",
                 ),
                 Leave => (
                     "Leave Sync",
-                    "This device will leave the synced vault. Your local copy stays here.",
+                    "This device stops syncing. Your copy stays here.",
                     "Leave Sync",
                 ),
                 _ => return panel,
@@ -717,8 +711,8 @@ impl Desktop {
         }
         let blocked = info.rollback.is_some();
         let review = el("article").child(setting(
-            "Not independently reviewed",
-            "Sync has not had an independent security review. Keep backups while you use it.",
+            "No independent security review",
+            "Keep backups while you use Sync.",
         ));
         let Some(device) = &info.linked else {
             return panel
@@ -730,7 +724,7 @@ impl Desktop {
                             el("article")
                                 .child(setting(
                                     "Link this desktop",
-                                    "Connect a Sesame account or your own server to use Sync.",
+                                    "Link a Sesame account or your own server.",
                                 ))
                                 .child(
                                     el("button")
@@ -784,7 +778,7 @@ impl Desktop {
                 el("article")
                     .child(setting(
                         "History warning",
-                        "Resolve the discrepancy before you resume Sync.",
+                        "Resolve this before you sync again.",
                     ))
                     .child(s.button(
                         "sync-recheck",
@@ -797,10 +791,7 @@ impl Desktop {
         if take_key {
             rows = rows.child(
                 el("article")
-                    .child(setting(
-                        "New vault key",
-                        "Another device changed the vault key.",
-                    ))
+                    .child(setting("New vault key", "Another device changed it."))
                     .child(s.button(
                         "sync-take",
                         "Get new key",
@@ -851,10 +842,7 @@ impl Desktop {
         if can_create {
             rows = rows.child(
                 el("article")
-                    .child(setting(
-                        "Start a synced vault",
-                        "Create a synced copy of this vault.",
-                    ))
+                    .child(setting("Start a synced vault", ""))
                     .child(s.button(
                         "sync-create",
                         "Set up Sync",
@@ -868,7 +856,7 @@ impl Desktop {
                 el("article")
                     .child(setting(
                         "Join a synced vault",
-                        "Use a code from a device that already has this vault.",
+                        "You need a code from a device that has it.",
                     ))
                     .child(
                         s.button(
@@ -921,7 +909,7 @@ impl Desktop {
                     el("article")
                         .child(setting(
                             "Vault key",
-                            "Replace the vault key and recovery kit for this vault.",
+                            "Changing it also replaces your recovery kit.",
                         ))
                         .child(s.row_button(
                             "sync-rotate",
@@ -939,10 +927,7 @@ impl Desktop {
                     .class("settings-list")
                     .child(
                         el("article")
-                            .child(setting(
-                                "Leave Sync",
-                                "Sync any local changes before leaving.",
-                            ))
+                            .child(setting("Leave Sync", "Sync your changes first."))
                             .child(
                                 s.button("sync-leave", "Leave", "text-button", SyncForm(Leave))
                                     .attr("aria-label", "Leave Sync")
@@ -953,7 +938,7 @@ impl Desktop {
                         el("article")
                             .child(setting(
                                 "Delete the synced vault",
-                                "Remove the server copy for every device.",
+                                "This deletes the server copy for every device.",
                             ))
                             .child(
                                 s.button(
@@ -981,9 +966,9 @@ impl Desktop {
                 .child(setting(
                     "Recovery copies",
                     if empty {
-                        "No recovery copies are available."
+                        "None yet."
                     } else {
-                        "Local copies saved before a join or conflict resolution."
+                        "Saved before you join or resolve a conflict."
                     },
                 ))
                 .child(
@@ -1083,21 +1068,13 @@ impl Desktop {
                 }
             }))
             .children(info.devices.is_empty().then(|| {
-                el("article").child(setting(
-                    "No devices shown",
-                    "Refresh to see which devices can use this vault.",
-                ))
+                el("article").child(setting("No devices shown", "Refresh to see your devices."))
             }))
             .children(info.enrolled.then(|| {
-                el("article")
-                    .child(setting(
-                        "Add a device",
-                        "Pair another device with this vault.",
-                    ))
-                    .child(
-                        s.row_button("sync-add", "Add", "Add a device", SyncForm(AddDevice))
-                            .attr_if("disabled", "", info.rollback.is_some()),
-                    )
+                el("article").child(setting("Add a device", "")).child(
+                    s.row_button("sync-add", "Add", "Add a device", SyncForm(AddDevice))
+                        .attr_if("disabled", "", info.rollback.is_some()),
+                )
             }));
         el("section")
             .class("settings-group")
@@ -1145,7 +1122,7 @@ impl Desktop {
             ))),
             Some(rows) if rows.is_empty() => list().child(el("article").child(setting(
                 "No changes to review",
-                "Saved browser changes appear here until you decide what to keep.",
+                "Changes saved from your browser appear here.",
             ))),
             Some(_) => list().children(self.pending_changes(pending_changes::Place::Settings)),
         };
@@ -1157,30 +1134,15 @@ impl Desktop {
             .on_input(move |value| Msg::Service(serial, Site(value)));
         let sites = list()
             .child(
-                el("article")
-                    .class("workflow-form settings-form")
-                    .child(setting(
-                        "Never save on these sites",
-                        "Sesame skips save prompts on the websites you add here.",
-                    ))
-                    .child(
-                        el("div")
-                            .class("workflow-form-row")
-                            .child(field("excluded-site", "Website", input))
-                            .child(
-                                s.button(
-                                    "exclude-site",
-                                    "Add website",
-                                    "secondary-button",
-                                    Exclude,
-                                )
-                                .attr_if(
-                                    "disabled",
-                                    "",
-                                    s.site.trim().is_empty(),
-                                ),
-                            ),
-                    ),
+                el("article").class("workflow-form settings-form").child(
+                    el("div")
+                        .class("workflow-form-row")
+                        .child(field("excluded-site", "Website", input))
+                        .child(
+                            s.button("exclude-site", "Add website", "secondary-button", Exclude)
+                                .attr_if("disabled", "", s.site.trim().is_empty()),
+                        ),
+                ),
             )
             .children(data.excluded.iter().enumerate().map(|(i, site)| {
                 line(site).key(i).child(
@@ -1195,9 +1157,7 @@ impl Desktop {
             }));
         if s.forget_browsers {
             let form = el("article")
-                .child(el("p").text(
-                    "Disconnect every paired browser from this vault? Each one will need to pair again.",
-                ))
+                .child(el("p").text("Every browser will need to pair again."))
                 .child(s.proof_field("forget-browser-proof", "Master password"))
                 .child(
                     el("div")
@@ -1213,13 +1173,13 @@ impl Desktop {
             return panel
                 .child(group("Disconnect browsers", form_card(form)))
                 .child(group("Browser changes", pending))
-                .child(group("Saving", sites));
+                .child(group("Never save on these sites", sites));
         }
         let pairing = connected.pairing.is_some();
         let stopped = connection::advice(connected.browser_problem.as_ref());
         let (detail, link) = if pairing {
             (
-                "Start pairing in the extension and confirm the matching request here.",
+                "Start in the extension, then confirm the matching request here.",
                 s.button(
                     "pair-stop",
                     "Stop pairing",
@@ -1229,7 +1189,7 @@ impl Desktop {
             )
         } else if connected.browser_ready {
             (
-                "Pair the extension before filling from this vault.",
+                "Pair it to fill logins from this vault.",
                 s.button(
                     "pair-start",
                     "Pair browser",
@@ -1261,10 +1221,7 @@ impl Desktop {
             )
             .child(
                 el("article")
-                    .child(setting(
-                        "Paired browsers",
-                        "Remove browser access to this vault.",
-                    ))
+                    .child(setting("Paired browsers", ""))
                     .child(s.button(
                         "browser-forget",
                         "Disconnect all",
@@ -1279,7 +1236,7 @@ impl Desktop {
                 list()
                     .child(el("article").child(setting(
                         "Browser registration",
-                        "This lets a browser find Sesame. Remove it before you move or delete Sesame.",
+                        "This lets a browser find Sesame. Remove it before you move or delete the app.",
                     )))
                     .children(rows.map(|(index, &(family, status))| {
                         use backend::Registration::*;
@@ -1294,7 +1251,7 @@ impl Desktop {
                             Occupied => {
                                 return row.child(setting(
                                     family.name(),
-                                    "Unavailable or already registered. Sesame left it unchanged.",
+                                    "Unavailable or already registered.",
                                 ));
                             }
                         };
@@ -1315,7 +1272,7 @@ impl Desktop {
             .child(group("Browser pairing", extension))
             .child(group("Browser changes", pending))
             .children(browsers)
-            .child(group("Saving", sites))
+            .child(group("Never save on these sites", sites))
     }
 
     fn connected_aliases(&self, data: &backend::Services) -> El<Msg> {
@@ -1331,7 +1288,7 @@ impl Desktop {
                     .child(setting(
                         name(provider),
                         &format!(
-                            "Your API token stays in your vault. Older backups and synced devices keep it, so revoke it at {} if you turn this off.",
+                            "If you remove this, revoke the token at {} too. Older backups and synced devices keep it.",
                             name(provider)
                         ),
                     ))
@@ -1355,7 +1312,7 @@ impl Desktop {
                 el("article")
                     .child(setting(
                         "Forwarding service",
-                        "Choose a provider to save its API token in this vault.",
+                        "Sesame saves its API token in this vault.",
                     ))
                     .child(el("div").class("settings-service-actions").children(
                         [SimpleLogin, Addy].into_iter().map(|p| {
@@ -1391,11 +1348,7 @@ impl Desktop {
                         .attr("maxlength", "512")
                         .attr(
                             "placeholder",
-                            if saved {
-                                "Leave blank to keep it"
-                            } else {
-                                ""
-                            },
+                            if saved { "Leave blank to keep it" } else { "" },
                         )
                         .attr_if("disabled", "", s.writing)
                         .secret_value(&s.token)
@@ -1417,7 +1370,7 @@ impl Desktop {
                         .class("workflow-form-row setting-row")
                         .child(setting(
                             "Name the site",
-                            "Include the login's domain in the description sent to the alias provider.",
+                            "This sends the login's domain to the provider.",
                         ))
                         .child(
                             switch(
@@ -1442,14 +1395,14 @@ impl Desktop {
                         }))
                         .child(s.button("alias-cancel", "Cancel", "text-button", Cancel))
                         .child(
-                            s.button("alias-save", "Save settings", "primary-button", SaveAlias)
+                            s.button("alias-save", "Save", "primary-button", SaveAlias)
                                 .attr_if(
                                     "disabled",
                                     "",
                                     (s.token.is_empty() && !saved)
                                         || (provider == Addy && s.alias_domain.trim().is_empty()),
                                 ),
-                        )
+                        ),
                 ),
         )
     }
@@ -1462,9 +1415,9 @@ impl Desktop {
             .child(el("article").child(setting(
                 "Command line tool",
                 if data.desktop.cli_ready {
-                    "Sesame asks before answering unless you allow a terminal for five minutes. Hidden fields still need your approval."
+                    "Sesame asks first unless you allow a terminal for five minutes. Hidden fields still need your approval."
                 } else {
-                    "The terminal listener is not running for this profile."
+                    "The terminal listener isn't running."
                 },
             )))
             .child(
@@ -1472,9 +1425,9 @@ impl Desktop {
                     .child(setting(
                         "Allowed terminals",
                         if data.terminals.is_empty() {
-                            "No terminal has permission to use this vault."
+                            "None right now."
                         } else {
-                            "These permissions expire automatically."
+                            "These expire automatically."
                         },
                     ))
                     .child(
@@ -1495,9 +1448,9 @@ impl Desktop {
             .child(el("article").child(setting(
                 "Answered without asking",
                 if data.terminal_requests.is_empty() {
-                    "None since Sesame was unlocked."
+                    "None since you unlocked Sesame."
                 } else {
-                    "These requests used a terminal permission."
+                    "An allowed terminal asked for these."
                 },
             )))
             .children(data.terminal_requests.iter().map(|request| line(request)))

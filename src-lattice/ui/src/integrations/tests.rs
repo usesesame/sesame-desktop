@@ -261,6 +261,10 @@ fn browser_pairing_approvals_never_save_pending_changes_and_lock_cancel() {
         );
         assert!(rt.program.integrations.browser.pending_approval.is_some());
 
+        assert!(crate::workflows::tests::screen_text(
+            &rt,
+            &kind.question(origin.split_once("://").unwrap().1)
+        ));
         match decision {
             ApprovalDecision::Approve => click(&mut rt, "approval-approve"),
             ApprovalDecision::Decline => click(&mut rt, "approval-decline"),
@@ -1203,7 +1207,7 @@ fn all_integration_views_render_at_desktop_and_phone_in_light_and_dark() {
         for dark in [false, true] {
             for (w, h) in sizes {
                 let model = Desktop::scene(dark, w > 960, scene);
-                let sheet = Stylesheet::parse(include_str!("../../design/workflows.css"));
+                let sheet = Stylesheet::parse(include_str!("../../design/base.css"));
                 let stylist = crate::stylist(sheet, w as f32, h as f32, dark);
                 let mut rt =
                     Application::new(model).into_runtime(stylist, latticeui::layout::FixedAdvance);

@@ -1,191 +1,90 @@
 use super::*;
-
-const KEYHOLE: &str =
-    "M180 14a89 89 0 0 1 41 168l27 67q4 10-7 10H119q-11 0-7-10l27-67A89 89 0 0 1 180 14Z";
+use std::f32::consts::TAU;
 
 fn layer(name: &str) -> El<Msg> {
     el("div").class(name)
 }
 
-fn graphic(path: &str) -> El<Msg> {
-    let graphic = Graphic::new(ViewBox::new(0., 0., 360., 276.).unwrap())
-        .path(path)
-        .expect("opening scene path");
-    el("svg")
-        .attr("focusable", "false")
+const MARKS: usize = 48;
+
+fn needing_care(affected: usize, count: usize) -> usize {
+    if count <= MARKS {
+        affected.min(MARKS)
+    } else {
+        (affected * MARKS).div_ceil(count).min(MARKS)
+    }
+}
+
+fn marks(range: std::ops::Range<usize>) -> Option<El<Msg>> {
+    let mut path = String::new();
+    for index in range {
+        let (sin, cos) = (index as f32 / MARKS as f32 * TAU).sin_cos();
+        let point = |radius: f32| (80. + sin * radius, 80. - cos * radius);
+        let ((x, y), (to_x, to_y)) = (point(64.), point(74.));
+        path.push_str(&format!("M{x:.2} {y:.2}L{to_x:.2} {to_y:.2}"));
+    }
+    if path.is_empty() {
+        return None;
+    }
+    let graphic = Graphic::new(ViewBox::new(0., 0., 160., 160.).unwrap())
+        .path(&path)
+        .expect("dial marks");
+    Some(
+        el("svg")
+            .attr("focusable", "false")
+            .attr("aria-hidden", "true")
+            .graphic(Arc::new(graphic)),
+    )
+}
+
+pub(super) fn dial(affected: usize, count: usize) -> El<Msg> {
+    let marked = needing_care(affected, count);
+    layer("dial")
         .attr("aria-hidden", "true")
-        .graphic(Arc::new(graphic))
-}
-
-fn fill(color: &str, path: &str) -> El<Msg> {
-    graphic(path).style(&format!("fill:{color};stroke:none"))
-}
-
-fn stroke(color: &str, width: &str, path: &str) -> El<Msg> {
-    graphic(path).style(&format!(
-        "fill:none;stroke:{color};stroke-width:{width};stroke-linecap:round"
-    ))
-}
-
-fn orb() -> El<Msg> {
-    layer("orb")
-        .child(fill(
-            "#fff5cf",
-            "M165 78a26 26 0 1 1 52 0a26 26 0 1 1 -52 0Z",
-        ))
-        .child(stroke(
-            "#fff1bc",
-            "1.8",
-            "M191 44V31m-12 15-3-9m-8 16-9-10m1 19-9-4m72 8 13-5m-20-6 6-7m-17 0 4-10",
-        ))
-}
-
-fn stars() -> El<Msg> {
-    layer("stars")
-        .child(fill("#ffe5a0", "M145 58.6Q145.8 64.2 149.8 65Q145.8 65.8 145 71.4Q144.2 65.8 140.2 65Q144.2 64.2 145 58.6M227 55.4Q227.7 60.3 231.2 61Q227.7 61.7 227 66.6Q226.3 61.7 222.8 61Q226.3 60.3 227 55.4M176 31.36Q176.58 35.42 179.48 36Q176.58 36.58 176 40.64Q175.42 36.58 172.52 36Q175.42 35.42 176 31.36"))
-        .child(stroke("#fff0bd", "2.5", "M126 54h.1M158 44h.1M162 78h.1M135 82h.1M192 30h.1M209 69h.1M217 42h.1M235 74h.1M161 57h.1M110 85h.1M246 93h.1"))
-}
-
-fn day() -> El<Msg> {
-    layer("day")
-        .child(fill("#f7cf71", "M86 10h188v145H86z"))
-        .child(fill("#ffe2a0", "M86 86q48-19 112-5t76-6v74H86Z"))
-        .child(orb())
-        .child(fill("#ffefc0", "M86 89h24q5-6 12-4 8-10 18 0 7 0 10 4h15l-7 2H86Zm121 7h15q5-8 11-6 6-7 15 1 9-1 11 5h14v2h-66Zm-87-33h8q6-7 12 0h8l-3 2h-25Z").class("clouds"))
-        .child(stroke("#375741", "1.8", "M133 75q6-1 9 3 2-5 8-6m-2-14q5 1 7 4 2-4 6-4m62 17q4-1 6 2 0-3 4-5").class("birds"))
-}
-
-fn night() -> El<Msg> {
-    layer("night")
-        .child(fill("#1c3938", "M86 10h188v145H86z"))
-        .child(fill("#2c514a", "M86 97q47-20 102-8t86-16v80H86Z"))
-        .child(fill("#ffebae", "M203 46a27 27 0 1 0 21 41q-18 7-29-8-10-17 8-33").class("orb"))
-        .child(stars())
         .child(
-            fill(
-                "#658475",
-                "M98 96h22q7-7 16-4 4-5 13 2l16 2-3 1H98Zm123-8h11q6-8 12-3l11 3Z",
-            )
-            .class("clouds"),
+            layer("dial-marks")
+                .children(marks(marked..MARKS).map(|svg| svg.class("dial-quiet")))
+                .children(marks(0..marked).map(|svg| svg.class("dial-due"))),
         )
+        .child(layer("dial-face").child(widgets::keyhole()))
 }
 
-fn peaks() -> El<Msg> {
-    layer("peaks")
-        .child(fill(
-            "var(--ridge)",
-            "m87 112 27-16 15 11 14-7 12 7 14-13 27 21 20-13 8 5 20-13 28 11v70H87Z",
-        ))
-        .child(fill(
-            "var(--rock)",
-            "m94 127 32-19 10 6 33-20-16 21 5-2-10 16 42 3 26-30-6 15 34-23-15 24 30-7 11 6v52H94Z",
-        ))
-        .child(fill(
-            "var(--snow)",
-            "m147 108 22-14 21 16-17-7 2 5-10-7-5 6-1-3Zm79-2 18-12 14 6-11-1 1 3-6-3-6 6 1-4Z",
-        ))
-}
-
-fn hills() -> El<Msg> {
-    layer("hills")
-        .child(fill(
-            "#68866a",
-            "M87 116q24 0 69 14l30-9 26 3 34-9 27-11v84H87Z",
-        ))
-        .child(fill("#406650", "M82 112q57 10 99 30 55-23 96-20v84H82Z"))
-        .child(fill("var(--meadow)", "M96 167q62-39 166-14v55H96Z"))
-        .child(fill("#608153", "M104 165q104-11 171 19v70H98Z"))
-        .child(stroke(
-            "var(--snow)",
-            "1.3",
-            "m148 151 14-3m-12 6 7-1m53-6 8 2m-13-1 4 1",
-        ))
-}
-
-fn river() -> El<Msg> {
-    layer("river")
-        .child(fill("#f5c85f", "M181 143c-19 8 40 9 11 17-52 10-11 10 10 19 39 18-68 22-41 38 14 9 53 12 38 47h-62c29-25 46-15 13-34-50-31 86-37 39-48-29-8-50-16-3-24 32-5-27-7-5-15Z"))
-        .child(fill("#ffe8a4", "M193 181c47 14-74 18-46 43-13-20 102-28 46-43Zm-33 42q35 16 11 30l-12 11h-19c23-20 55-17 20-41Zm5-54q-4-5 19-9-18 4-19 9Z"))
-        .child(stroke("#fff3c3", "1.6", "M180 232q15 7 8 17m-11-48 14-4m-29 12 6-3"))
-}
-
-fn valley() -> El<Msg> {
-    layer("valley")
-        .child(fill(
-            "#345c42",
-            "M83 146q67 10 86 37l-21 25-63 7Zm190-7q-48 21-74 39l12 24 58-19Z",
-        ))
-        .child(fill("#264934", "M110 210q100-14 148-36v95H104Z"))
-        .child(fill(
-            "#183d30",
-            "M93 184q56 7 64 42l-16 39H90Zm123 21 50-16v78h-39l-29-33Z",
-        ))
-        .child(river())
-        .child(fill("#f4d791", "M202 156 210 149 218 156V165H202V156Z"))
-        .child(fill("#9d7642", "M218 156H228V165H218V156Z"))
-        .child(fill(
-            "#2a4a39",
-            "M199 157 210 147H220L231 157H217L210 151L203 157H199ZM207 165V158H212V165H207Z",
-        ))
-        .child(stroke("#fff1ba", "2.5", "M221 160V163M225 160V163"))
-}
-
-fn trees() -> El<Msg> {
-    layer("trees")
-        .child(fill("#244c37", concat!(
-            "M110 86 103.25 106.25 107.3 104.9 97.85 122.45 104.6 119.75 92.45 141.35 100.55 138.65 88.4 158.9 108.65 154.85V164.3H111.35V154.85L131.6 158.9L119.45 138.65L127.55 141.35L115.4 119.75L122.15 122.45L112.7 104.9L116.75 106.25L110 86Z",
-            "M135 113 130.9 125.3 133.36 124.48 127.62 135.14 131.72 133.5 124.34 146.62 129.26 144.98 121.88 157.28 134.18 154.82V160.56H135.82V154.82L148.12 157.28L140.74 144.98L145.66 146.62L138.28 133.5L142.38 135.14L136.64 124.48L139.1 125.3L135 113Z",
-            "M150 134 147.55 141.35 149.02 140.86 145.59 147.23 148.04 146.25 143.63 154.09 146.57 153.11 142.16 160.46 149.51 158.99V162.42H150.49V158.99L157.84 160.46L153.43 153.11L156.37 154.09L151.96 146.25L154.41 147.23L150.98 140.86L152.45 141.35L150 134Z",
-            "M236 101 230.5 117.5 233.8 116.4 226.1 130.7 231.6 128.5 221.7 146.1 228.3 143.9 218.4 160.4 234.9 157.1V164.8H237.1V157.1L253.6 160.4L243.7 143.9L250.3 146.1L240.4 128.5L245.9 130.7L238.2 116.4L241.5 117.5L236 101Z",
-            "M222 122 219.25 130.25 220.9 129.7 217.05 136.85 219.8 135.75 214.85 144.55 218.15 143.45 213.2 151.7 221.45 150.05V153.9H222.55V150.05L230.8 151.7L225.85 143.45L229.15 144.55L224.2 135.75L226.95 136.85L223.1 129.7L224.75 130.25L222 122Z"
-        )))
-        .child(fill("#123329", concat!(
-            "M249 83 241.4 105.8 245.96 104.28 235.32 124.04 242.92 121 229.24 145.32 238.36 142.28 224.68 165.08 247.48 160.52V171.16H250.52V160.52L273.32 165.08L259.64 142.28L268.76 145.32L255.08 121L262.68 124.04L252.04 104.28L256.6 105.8L249 83Z",
-            "M231 129 226.35 142.95 229.14 142.02 222.63 154.11 227.28 152.25 218.91 167.13 224.49 165.27 216.12 179.22 230.07 176.43V182.94H231.93V176.43L245.88 179.22L237.51 165.27L243.09 167.13L234.72 152.25L239.37 154.11L232.86 142.02L235.65 142.95L231 129Z",
-            "M121 111 114.15 131.55 118.26 130.18 108.67 147.99 115.52 145.25 103.19 167.17 111.41 164.43 99.08 184.98 119.63 180.87V190.46H122.37V180.87L142.92 184.98L130.59 164.43L138.81 167.17L126.48 145.25L133.33 147.99L123.74 130.18L127.85 131.55L121 111Z",
-            "M141 144 137.15 155.55 139.46 154.78 134.07 164.79 137.92 163.25 130.99 175.57 135.61 174.03 128.68 185.58 140.23 183.27V188.66H141.77V183.27L153.32 185.58L146.39 174.03L151.01 175.57L144.08 163.25L147.93 164.79L142.54 154.78L144.85 155.55L141 144Z",
-            "M86 158q49 18 74 40l-27 4H86Zm189-2q-50 13-68 36l41-2h28Z"
-        )))
-        .child(stroke("#82a473", "1.7", "m134 187 4 5m1-5 2 3m7 4 3 2m55 19 3-5m0 7 5-6m2 14 3-2m-18 2 2-3m-71 11-4-3m11 9-1-4m84 10 5-6"))
-}
-
-fn rim() -> El<Msg> {
-    layer("rim")
-        .child(layer("trace-down").child(stroke(
-            "#ffdf88",
-            "2",
-            "M180 14a89 89 0 0 1 41 168l27 67q4 10-7 10H180",
-        )))
-        .child(layer("trace-up").child(stroke(
-            "#ffdf88",
-            "2",
-            "M180 259H119q-11 0-7-10l27-67A89 89 0 0 1 180 14",
-        )))
-}
-
-pub(super) fn scene() -> El<Msg> {
-    let keyhole = layer("keyhole")
-        .child(fill("#16392f", "M76 10H284V271H76Z"))
-        .child(day())
-        .child(night())
-        .child(peaks())
-        .child(hills())
-        .child(valley())
-        .child(trees())
-        .child(fill(
-            "var(--vault-panel)",
-            &format!("M0 0V276H360V0Z{KEYHOLE}"),
-        ))
-        .child(stroke("#ba8d39", "2.5", KEYHOLE))
-        .child(rim());
-    let sparkles = layer("sparkles")
-        .child(fill("#d7a53d", concat!(
-            "M76 74.2Q77.35 83.65 84.1 85Q77.35 86.35 76 95.8Q74.65 86.35 67.9 85Q74.65 83.65 76 74.2",
-            "M276 53.04Q277.12 60.88 282.72 62Q277.12 63.12 276 70.96Q274.88 63.12 269.28 62Q274.88 60.88 276 53.04",
-            "M288 96Q288.75 101.25 292.5 102Q288.75 102.75 288 108Q287.25 102.75 283.5 102Q287.25 101.25 288 96"
-        )));
-    layer("illustration opening-scene arriving")
+pub(super) fn door_key() -> El<Msg> {
+    layer("door-key")
         .attr("aria-hidden", "true")
-        .child(keyhole)
-        .child(sparkles)
+        .child(widgets::keyhole())
+}
+
+pub(super) fn door_steps() -> impl Iterator<Item = El<Msg>> {
+    ["step-4", "step-3", "step-2", "step-1", "door-face"]
+        .into_iter()
+        .map(|step| layer("door-step").class(step).attr("aria-hidden", "true"))
+}
+
+pub(super) fn door_opening() -> El<Msg> {
+    layer("door-opening").attr("aria-hidden", "true")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_dial_marks_one_login_each_until_the_vault_outgrows_it() {
+        assert_eq!(needing_care(0, 12), 0);
+        assert_eq!(needing_care(3, 12), 3);
+        assert_eq!(needing_care(MARKS, MARKS), MARKS);
+        assert_eq!(needing_care(0, 90), 0);
+        assert_eq!(needing_care(1, 5000), 1);
+        assert_eq!(needing_care(45, 90), MARKS / 2);
+        assert_eq!(needing_care(90, 90), MARKS);
+        assert_eq!(needing_care(3, 0), 3);
+    }
+
+    #[test]
+    fn the_dial_draws_when_every_login_or_none_needs_care() {
+        for affected in [0, 1, 5, MARKS] {
+            dial(affected, affected.max(5));
+        }
+    }
 }

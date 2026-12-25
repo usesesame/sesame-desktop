@@ -1,4 +1,5 @@
 use super::*;
+use latticeui::platform::AccessAction;
 
 pub(super) fn node<M: TextMeasure>(rt: &Runtime<Desktop, M>, id: &str) -> Option<usize> {
     let doc = &rt.view().doc;
@@ -107,8 +108,22 @@ pub fn dispatch<M: TextMeasure>(rt: &mut Runtime<Desktop, M>, event: &Event) -> 
                     .state(n)
                     .contains(latticeui::dom::State::FOCUS_VISIBLE)
             }));
+    let sliding = match event {
+        Event::PointerMoved { .. } | Event::TouchMoved { .. } | Event::Modifiers(_) => true,
+        Event::Key(key) => focused == Some("tools-range") && key.key != Key::Tab,
+        Event::Access(request) => matches!(
+            request.action,
+            AccessAction::Increment | AccessAction::Decrement
+        ),
+        _ => false,
+    };
+    let grabbing = matches!(
+        event,
+        Event::PointerButton { pressed: true, .. } | Event::TouchDown { .. }
+    );
     let dark = rt.program.dark;
     rt.program.pointer_action = pointer;
+    rt.program.workflows.tools.sizing &= sliding;
     if notices::deliberate(event) {
         rt.program.idle.active(std::time::Instant::now());
     }
@@ -119,6 +134,7 @@ pub fn dispatch<M: TextMeasure>(rt: &mut Runtime<Desktop, M>, event: &Event) -> 
         reply.close |= moved.close;
     }
     rt.program.pointer_action = false;
+    rt.program.workflows.tools.sizing &= sliding || grabbing;
     if let Some((wait, message)) = rt.program.plan_idle_warning(std::time::Instant::now()) {
         let _ = rt.context().after(wait, message);
     }

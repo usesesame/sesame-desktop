@@ -13,10 +13,7 @@ pub enum Step {
 }
 
 const PASSWORDS: [(&str, &str); 5] = [
-    (
-        "weak-password",
-        "This password is short or has too little variety.",
-    ),
+    ("weak-password", "This password is short or too simple."),
     ("common-password", "This is a commonly guessed password."),
     ("reused-password", "Another login uses the same password."),
     (
@@ -63,7 +60,7 @@ impl Desktop {
         let blocked = self.store.mutation_blocked();
         let step = |step, label: &str, class: &str| {
             el("button")
-                .id(&format!("fix-{}", label.to_lowercase().replace(' ', "-")))
+                .id(&format!("fix-{}", security::slug(label)))
                 .attr("type", "button")
                 .class(class)
                 .attr_if("disabled", "", blocked && step != Step::Site)
@@ -76,12 +73,11 @@ impl Desktop {
         let text = match kind {
             Some("url") if has("url") => {
                 actions = actions.child(step(Step::Website, "Add website", main));
-                "This login has no website. Add its sign-in page so Sesame can open and fill it."
-                    .to_owned()
+                "Add this login's sign-in page so Sesame can open and fill it.".to_owned()
             }
             Some("totp") if has("totp") => {
                 actions = actions.child(step(Step::Code, "Add 2FA", main));
-                "This login has no 2FA code. Add one if the site supports it.".to_owned()
+                "Add a 2FA code if the site supports it.".to_owned()
             }
             Some("recovery") if has("recovery") => {
                 actions = actions
@@ -100,8 +96,7 @@ impl Desktop {
             Some("duplicate") if has("duplicate") => {
                 self.duplicate_group(key)?;
                 actions = actions.child(step(Step::Compare, "Compare and merge", main));
-                "Another login may be for the same account. Compare them and keep the details you trust."
-                    .to_owned()
+                "Another login may be for the same account. Keep the details you trust.".to_owned()
             }
             None if name == TWO_FACTOR => {
                 let id = self.record_id(key)?;
@@ -141,10 +136,6 @@ impl Desktop {
                         .child(actions),
                 ),
         )
-    }
-
-    pub(super) fn fixes_recovery(&self) -> bool {
-        self.list.fix.and_then(security::finding_kind) == Some("recovery")
     }
 
     pub(super) fn follow_fix(&mut self, key: usize, step: Step, cx: &mut Context<Msg>) {

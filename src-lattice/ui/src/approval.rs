@@ -44,6 +44,7 @@ pub enum Reply {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Choice {
+    pub kind: backend::RecordKind,
     pub label: String,
     pub detail: String,
     pub note: String,
@@ -435,7 +436,7 @@ impl Panel {
     }
 }
 
-fn approval_row(choice: &Choice) -> El<Msg> {
+pub(super) fn approval_row(choice: &Choice) -> El<Msg> {
     let mut text = el("span")
         .class("approval-choice-text")
         .child(el("strong").child(el("bdi").text(vault_text(&choice.label))));
@@ -446,7 +447,10 @@ fn approval_row(choice: &Choice) -> El<Msg> {
                 .child(el("bdi").text(vault_text(line))),
         );
     }
-    el("div").class("approval-choice").child(text)
+    el("div")
+        .class("approval-choice")
+        .child(widgets::title_avatar(&choice.label, Some(choice.kind)))
+        .child(text)
 }
 
 const WAITING: &str = "A request is waiting. Finish or close this to see it.";
@@ -594,6 +598,8 @@ impl Desktop {
                     .filter(|d| d.stamp.epoch == epoch)
                 {
                     data.desktop.breach = report;
+                    self.recompute_findings();
+                    self.refresh_shown();
                 }
             }
             Event::LoginChecked(epoch, id, found) if !input => {
@@ -644,7 +650,7 @@ impl Desktop {
                 if ok {
                     self.remember(|choice| choice.keep_in_tray = enabled);
                 } else {
-                    prefs.shortcut_error = Some("Sesame could not update the tray icon.");
+                    prefs.shortcut_error = Some("Sesame couldn't update the tray icon.");
                 }
             }
             Event::Shortcut(label) if !input => {
@@ -658,7 +664,8 @@ impl Desktop {
                     prefs.shortcut_input.clone_from(&label);
                     self.remember(|choice| choice.shortcut = label);
                 } else {
-                    prefs.shortcut_error = Some("The desktop could not register that shortcut.");
+                    prefs.shortcut_error =
+                        Some("Sesame couldn't register that shortcut. Try another one.");
                 }
             }
             Event::Quit if !input => {

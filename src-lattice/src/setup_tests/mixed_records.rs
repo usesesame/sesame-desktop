@@ -763,6 +763,7 @@ fn first_login_survives_a_window_restart() {
     enter(&mut w, "excluded-site", "https://harbor.example");
     click(&mut w, "exclude-site");
     wait_for(&mut w, |w| node(w, "allow-site-0").is_some());
+    click(&mut w, "nav-history");
     click(&mut w, "nav-backups");
     click(&mut w, "backup-create");
     wait_for(&mut w, |w| node(w, "service-success").is_some());

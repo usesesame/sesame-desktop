@@ -27,11 +27,10 @@ impl Desktop {
                 .class_if("native-hover", self.title_bar.hovered == Some(action))
                 .attr("aria-label", label)
                 .attr("title", label)
-                .child(window_glyph(glyph));
+                .child(window_glyph(glyph))
+                .on_click(Msg::Window(action));
             if cfg!(target_os = "windows") {
-                button
-                    .style(&format!("width:{}px", TITLE_BAR.button_width))
-                    .on_click(Msg::Window(action))
+                button.style(&format!("width:{}px", TITLE_BAR.button_width))
             } else {
                 button
             }
@@ -49,9 +48,7 @@ impl Desktop {
                 el("div")
                     .class("chrome-brand")
                     .child(brand_mark("chrome-mark"))
-                    .child(el("span").text("Sesame"))
-                    .child(el("span").class("chrome-separator").text("/"))
-                    .child(self.chrome_context()),
+                    .child(el("span").class("chrome-name").text("Sesame")),
             )
             .child(el("div").class("chrome-drag-space"))
             .children(self.kit_request_alert())
@@ -127,7 +124,7 @@ impl Desktop {
         if self.store.unlocking() {
             return opening_panel(
                 el("section")
-                    .class("unlock-card")
+                    .class("unlock-card unlocking")
                     .attr("aria-labelledby", "unlock-heading")
                     .child(el("h1").id("unlock-heading").attr("role", "status").text(
                         if self.is_setup_active() {
@@ -163,17 +160,11 @@ impl Desktop {
         }
         let method = self.workflows.unlock_method;
         let (heading, hint) = match method {
-            backend::UnlockMethod::Password => (
-                "Enter your master password",
-                Some("This vault opens with the master password you chose."),
-            ),
-            backend::UnlockMethod::Pin => (
-                "Enter your PIN",
-                Some("Use the PIN you set up on this device."),
-            ),
+            backend::UnlockMethod::Password => ("Open Sesame", None),
+            backend::UnlockMethod::Pin => ("Enter your PIN", None),
             backend::UnlockMethod::RecoveryKit => (
                 "Use your recovery kit",
-                Some("Enter the recovery kit for this vault."),
+                Some("Use the newest kit you saved."),
             ),
             backend::UnlockMethod::WindowsHello => ("Use Windows Hello", None),
         };
@@ -200,7 +191,7 @@ impl Desktop {
                 ),
                 (
                     backend::UnlockMethod::RecoveryKit,
-                    "Use recovery kit instead",
+                    "Forgot your password?",
                     "unlock-method-recovery",
                     true,
                 ),
@@ -224,11 +215,17 @@ impl Desktop {
         match method {
             backend::UnlockMethod::Password => {
                 form = form
-                    .child(el("label").attr("for", PASSWORD_ID).text("Master password"))
+                    .child(
+                        el("label")
+                            .class("sr-only")
+                            .attr("for", PASSWORD_ID)
+                            .text("Master password"),
+                    )
                     .child(
                         el("input")
                             .id(PASSWORD_ID)
                             .attr("name", PASSWORD_ID)
+                            .attr("placeholder", "Master password")
                             .attr("type", "password")
                             .attr_if("aria-invalid", "true", self.unlock.error.is_some())
                             .attr_if(
@@ -247,6 +244,7 @@ impl Desktop {
                     .child(
                         el("label")
                             .id("unlock-method-pin")
+                            .class("sr-only")
                             .attr("for", "unlock-pin")
                             .on_click(Msg::Workflow(WorkflowMsg::SelectUnlockMethod(
                                 backend::UnlockMethod::Pin,
@@ -257,6 +255,7 @@ impl Desktop {
                         el("input")
                             .id("unlock-pin")
                             .attr("type", "password")
+                            .attr("placeholder", "PIN")
                             .attr_if("aria-invalid", "true", self.unlock.error.is_some())
                             .attr_if(
                                 "aria-describedby",
@@ -272,6 +271,7 @@ impl Desktop {
                 form = form
                     .child(
                         el("label")
+                            .class("sr-only")
                             .attr("for", "unlock-recovery")
                             .text("Recovery kit"),
                     )
@@ -279,6 +279,7 @@ impl Desktop {
                         el("input")
                             .id("unlock-recovery")
                             .attr("type", "password")
+                            .attr("placeholder", "Recovery kit")
                             .attr_if("aria-invalid", "true", self.unlock.error.is_some())
                             .attr_if(
                                 "aria-describedby",
@@ -295,9 +296,9 @@ impl Desktop {
             backend::UnlockMethod::WindowsHello => {
                 form = form.child(el("p").class("workflow-meta").text(
                     if self.workflows.security_prefs.windows_hello_available {
-                        "Use Windows Hello biometric or device verification."
+                        "Confirm it's you to open your vault."
                     } else {
-                        "Windows Hello is unavailable on this platform. Use your master password."
+                        "Windows Hello isn't available here. Use your master password."
                     },
                 ));
             }
@@ -312,21 +313,21 @@ impl Desktop {
             );
         }
         let (submit_id, submit_msg, submit_label) = match method {
-            backend::UnlockMethod::Password => ("unlock-vault", Msg::Unlock, "Unlock vault"),
+            backend::UnlockMethod::Password => ("unlock-vault", Msg::Unlock, "Unlock"),
             backend::UnlockMethod::Pin => (
                 "unlock-pin-submit",
                 Msg::Workflow(WorkflowMsg::SubmitPinUnlock),
-                "Unlock with PIN",
+                "Unlock",
             ),
             backend::UnlockMethod::RecoveryKit => (
                 "unlock-recovery-submit",
                 Msg::Workflow(WorkflowMsg::SubmitRecoveryUnlock),
-                "Unlock with recovery kit",
+                "Unlock",
             ),
             backend::UnlockMethod::WindowsHello => (
                 "unlock-hello-submit",
                 Msg::Workflow(WorkflowMsg::SubmitWindowsHello),
-                "Verify with Windows Hello",
+                "Unlock",
             ),
         };
         form = form
@@ -369,7 +370,7 @@ impl Desktop {
                 .children((!self.store.requires_password).then(|| {
                     el("p")
                         .class("tiny-note")
-                        .text("Use fictional details in this preview.")
+                        .text("This is a preview. Nothing you add is saved.")
                 })),
         )
     }
@@ -397,13 +398,15 @@ impl Desktop {
                         let current = self.page;
                         button = button.on_key(move |key| input::vault_shortcut(key, current));
                     }
+                    let current = self.page.is_some_and(|shown| shown.home() == page);
+                    let findings = page == Page::Security && self.findings() > 0;
                     button
                         .attr("type", "button")
-                        .class_if("active", self.page == Some(page))
-                        .attr_if("aria-current", "page", self.page == Some(page))
+                        .class_if("active", current)
+                        .attr_if("aria-current", "page", current)
                         .attr(
                             "aria-label",
-                            &if page == Page::Security && self.findings() > 0 {
+                            &if findings {
                                 format!("{label}, {}", self.findings_label())
                             } else if attention {
                                 format!("{label}, needs attention")
@@ -417,76 +420,84 @@ impl Desktop {
                             el("span")
                                 .class("nav-icon")
                                 .attr("aria-hidden", "true")
-                                .child(icon(glyph, 16, 1.9))
+                                .child(icon(glyph, 18, 1.7))
                                 .children(attention.then(|| el("span").class("nav-attention"))),
                         )
                         .child(el("span").class("nav-text").text(label))
-                        .children((page == Page::Security && self.findings() > 0).then(|| {
+                        .children(findings.then(|| {
                             el("span")
                                 .class("nav-count")
                                 .attr("aria-hidden", "true")
                                 .text(self.findings().to_string())
                         }))
+                        .children(
+                            findings
+                                .then(|| el("span").class("nav-flag").attr("aria-hidden", "true")),
+                        )
                 }))
             }));
-        el("aside")
-            .class("sidebar")
-            .child(
-                el("div")
-                    .class("brand")
-                    .child(brand_mark("sesame-mark"))
-                    .child(el("span").text("Sesame")),
-            )
-            .child(nav)
-            .child(
-                el("div")
-                    .class("sidebar-bottom")
-                    .children(self.update_notice("sidebar-update"))
-                    .child(
-                        el("button")
-                            .attr("type", "button")
-                            .class("lock-button")
-                            .attr("aria-label", "Lock vault")
-                            .attr(
-                                "title",
-                                if cfg!(target_os = "macos") {
-                                    "Lock vault (Cmd+L)"
-                                } else {
-                                    "Lock vault (Ctrl+L)"
-                                },
-                            )
-                            .attr(
-                                "aria-keyshortcuts",
-                                if cfg!(target_os = "macos") {
-                                    "Meta+L"
-                                } else {
-                                    "Control+L"
-                                },
-                            )
-                            .on_click(Msg::Lock)
-                            .child(
-                                el("span")
-                                    .class("nav-icon")
+        let minutes = self.workflows.security_prefs.auto_lock_minutes;
+        el("aside").class("sidebar").child(nav).child(
+            el("div")
+                .class("sidebar-bottom")
+                .children(self.update_notice("sidebar-update"))
+                .children(self.vault_status())
+                .child(
+                    el("button")
+                        .attr("type", "button")
+                        .class("lock-button")
+                        .attr("aria-label", "Lock vault")
+                        .attr(
+                            "title",
+                            if cfg!(target_os = "macos") {
+                                "Lock vault (Cmd+L)"
+                            } else {
+                                "Lock vault (Ctrl+L)"
+                            },
+                        )
+                        .attr(
+                            "aria-keyshortcuts",
+                            if cfg!(target_os = "macos") {
+                                "Meta+L"
+                            } else {
+                                "Control+L"
+                            },
+                        )
+                        .on_click(Msg::Lock)
+                        .child(
+                            el("span")
+                                .class("nav-icon")
+                                .attr("aria-hidden", "true")
+                                .child(icon("lock", 18, 1.7)),
+                        )
+                        .attr("aria-describedby", "lock-delay")
+                        .child(
+                            el("span").class("nav-text").text("Lock").child(
+                                el("small")
+                                    .class("lock-time")
                                     .attr("aria-hidden", "true")
-                                    .child(icon("lock", 15, 1.8)),
-                            )
-                            .attr("aria-describedby", "lock-delay")
-                            .child(el("span").class("nav-text").text("Lock vault").child(
-                                el("small").id("lock-delay").text(format!(
-                                    "Auto-lock after {} min",
-                                    self.workflows.security_prefs.auto_lock_minutes
-                                )),
-                            )),
-                    ),
-            )
+                                    .text(format!("{minutes} min")),
+                            ),
+                        )
+                        .child(
+                            el("span")
+                                .id("lock-delay")
+                                .class("sr-only")
+                                .text(format!("Auto-lock after {minutes} min")),
+                        ),
+                ),
+        )
     }
 }
 
 pub(super) fn opening_panel(card: El<Msg>) -> El<Msg> {
     el("main").class("opening-frame").child(
-        el("div")
-            .class("opening-panel")
-            .child(memo("illustration", (), opening::scene))
-            .child(card),
+        el("div").class("opening-hall").child(
+            el("div")
+                .class("opening-panel")
+                .children(opening::door_steps())
+                .child(opening::door_key())
+                .child(card),
+        ),
     )
 }

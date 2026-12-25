@@ -223,6 +223,38 @@ impl BrowserApprovalKind {
         }
     }
 
+    pub fn question(self, site: &str) -> String {
+        match self {
+            Self::LoginFill | Self::IdentityFill | Self::CardFill => format!("Fill {site}?"),
+            Self::TotpFill => format!("Fill a one-time code on {site}?"),
+            Self::SaveLogin => "Save this login?".into(),
+            Self::ChangeLogin => "Update this login?".into(),
+            Self::CreateLogin => format!("Create a login for {site}?"),
+            Self::Unlock => format!("Unlock Sesame for {site}?"),
+        }
+    }
+
+    pub fn action(self) -> &'static str {
+        match self {
+            Self::LoginFill => "Fill login",
+            Self::IdentityFill => "Fill identity",
+            Self::CardFill => "Fill card",
+            Self::TotpFill => "Fill code",
+            Self::SaveLogin => "Save login",
+            Self::ChangeLogin => "Update login",
+            Self::CreateLogin => "Create login",
+            Self::Unlock => "Unlock",
+        }
+    }
+
+    pub fn record(self) -> backend::RecordKind {
+        match self {
+            Self::IdentityFill => backend::RecordKind::Identity,
+            Self::CardFill => backend::RecordKind::Card,
+            _ => backend::RecordKind::Login,
+        }
+    }
+
     pub fn supports_never_save(self) -> bool {
         matches!(self, Self::SaveLogin | Self::CreateLogin)
     }

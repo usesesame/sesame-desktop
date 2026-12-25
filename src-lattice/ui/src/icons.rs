@@ -135,9 +135,9 @@ pub const ICONS: &[(&str, &[Part])] = &[
     (
         "more",
         &[
-            Part::Solid(&Part::Circle(5.0, 12.0, 1.0)),
-            Part::Solid(&Part::Circle(12.0, 12.0, 1.0)),
-            Part::Solid(&Part::Circle(19.0, 12.0, 1.0)),
+            Part::Solid(&Part::Circle(5.0, 12.0, 1.6)),
+            Part::Solid(&Part::Circle(12.0, 12.0, 1.6)),
+            Part::Solid(&Part::Circle(19.0, 12.0, 1.6)),
         ],
     ),
     (
@@ -300,6 +300,27 @@ pub const ICONS: &[(&str, &[Part])] = &[
         &[
             Part::Rect(2.5, 6.0, 19.0, 12.5, 2.2),
             Part::Path("M6 10h.01M9.5 10h.01M13 10h.01M16.5 10h.01M6 14h9.5"),
+        ],
+    ),
+    (
+        "code",
+        &[
+            Part::Rect(3.0, 6.0, 18.0, 12.0, 3.4),
+            Part::Path("M7.8 12h.01M12 12h.01M16.2 12h.01"),
+        ],
+    ),
+    (
+        "history",
+        &[Part::Path(
+            "M4.3 5v3.8h3.8M4.7 8.6A8 8 0 1 1 4 12.6M12 7.8v4.6l3.1 1.8",
+        )],
+    ),
+    ("sort", &[Part::Path("M4.5 7.5h15M7.5 12h9M10.3 16.5h3.4")]),
+    (
+        "select",
+        &[
+            Part::Circle(12.0, 12.0, 8.2),
+            Part::Path("m8.6 12.2 2.4 2.4 4.5-5"),
         ],
     ),
     (

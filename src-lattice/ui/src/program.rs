@@ -11,8 +11,7 @@ pub(super) fn demo_password(login: &Login) -> Secret {
 
 impl Desktop {
     pub(super) fn focus_all_items(&mut self, cx: &mut Context<Msg>) {
-        self.workflows.clear_settings_inputs();
-        self.integrations.close_settings_forms();
+        self.leave_settings();
         self.retire_release(cx);
         self.integrations.about.link_error = None;
         self.store.connected.leave();
@@ -520,6 +519,7 @@ impl Desktop {
                 | Msg::CopyPassword(_)
                 | Msg::CopyUsername(_)
                 | Msg::OpenLogin(_)
+                | Msg::OpenPass(_)
                 | Msg::OpenFinding(..)
                 | Msg::Item(_)
         ) || (matches!(msg, Msg::Workflow(_)) && !is_timer_workflow))
@@ -527,7 +527,11 @@ impl Desktop {
         {
             return;
         }
-        cx.cancel_press();
+        let sliding = matches!(msg, Msg::Workflow(WorkflowMsg::ToolsSlide(_)));
+        if !sliding {
+            cx.cancel_press();
+        }
+        self.workflows.tools.sizing &= sliding;
         if matches!(
             msg,
             Msg::Account(..)
@@ -644,8 +648,7 @@ impl Desktop {
             }
             Msg::ShellQuickAccess => self.focus_all_items(cx),
             Msg::Navigate(view) => {
-                self.workflows.clear_settings_inputs();
-                self.integrations.close_settings_forms();
+                self.leave_settings();
                 self.bulk = None;
                 self.retire_release(cx);
                 self.integrations.about.link_error = None;
@@ -738,11 +741,7 @@ impl Desktop {
                 let Some(&first) = self.list.order.keys().first() else {
                     return;
                 };
-                let Some(target) =
-                    self.list
-                        .order
-                        .navigate(from.unwrap_or(first), self.columns(), &key)
-                else {
+                let Some(target) = self.list.order.navigate(from.unwrap_or(first), 1, &key) else {
                     return;
                 };
                 if let Some(b) = &mut self.bulk {
@@ -766,7 +765,7 @@ impl Desktop {
             Msg::Select(i) | Msg::Recent(i) => {
                 let recent = matches!(msg, Msg::Recent(_));
                 let available = if recent {
-                    self.list.detail && self.bulk.is_none() && self.recent_item(i).is_some()
+                    self.bulk.is_none() && self.recent_item(i).is_some()
                 } else {
                     self.result_position(i).is_some()
                 };
@@ -805,17 +804,6 @@ impl Desktop {
                 } else {
                     cx.forget_item();
                     cx.focus(SEARCH_ID);
-                }
-            }
-            Msg::Grid(grid) => {
-                self.list.grid_preferred = grid;
-                if let Some(i) = self
-                    .bulk
-                    .as_ref()
-                    .and_then(|b| b.selection.focused())
-                    .or(self.list.selected)
-                {
-                    focus_account(cx, i);
                 }
             }
             Msg::ToggleMenu(menu) => {
@@ -881,6 +869,13 @@ impl Desktop {
                     cx.focus("back");
                 }
             }
+            Msg::OpenPass(key) => {
+                if self.result_position(key).is_none() {
+                    self.handle(Msg::OpenLogin(key), cx);
+                } else {
+                    self.handle(Msg::Select(key), cx);
+                }
+            }
             Msg::OpenFinding(key, name) => {
                 self.handle(Msg::OpenLogin(key), cx);
                 if self.list.selected == Some(key) {
@@ -902,8 +897,7 @@ impl Desktop {
             }
             Msg::DataTab(data) => {
                 self.store.connected.leave();
-                self.workflows.clear_settings_inputs();
-                self.integrations.close_settings_forms();
+                self.leave_settings();
                 self.preferences.data_tab = data;
                 self.workflows.settings_tab = if data {
                     workflows::SettingsTab::Data
@@ -915,6 +909,9 @@ impl Desktop {
                 } else {
                     settings_tab_id(data)
                 });
+            }
+            Msg::ToggleShortcuts => {
+                self.preferences.shortcuts_open = !self.preferences.shortcuts_open
             }
             Msg::ToggleDiagnostics => {
                 self.preferences.diagnostics_open = !self.preferences.diagnostics_open
@@ -959,11 +956,17 @@ impl Desktop {
                 match msg {
                     Msg::CopyUsername(_) if !login.username.is_empty() => {
                         cx.copy_text(&login.username);
-                        self.copy.begin("Username copied");
+                        self.copy.begin_from(
+                            "Username copied",
+                            details::CopiedFrom::Secret(i, backend::SecretField::Username),
+                        );
                     }
                     Msg::CopyWebsite(_) if !login.site.is_empty() => {
                         cx.copy_text(&login.site);
-                        self.copy.begin("Website copied");
+                        self.copy.begin_from(
+                            "Website copied",
+                            details::CopiedFrom::Secret(i, backend::SecretField::Website),
+                        );
                     }
                     Msg::CopyPassword(_) if login.has_password => {
                         if self.workflows.security_prefs.strict_presence {
@@ -986,7 +989,10 @@ impl Desktop {
                         } else {
                             cx.copy_secret(&demo_password(login), Some(clear_after));
                         }
-                        self.copy.begin("Password copied");
+                        self.copy.begin_from(
+                            "Password copied",
+                            details::CopiedFrom::Secret(i, backend::SecretField::Password),
+                        );
                     }
                     _ => {}
                 }

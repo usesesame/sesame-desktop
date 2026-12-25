@@ -81,6 +81,19 @@ fn facts(server: &OwnServer, named: bool) -> El<Msg> {
         ))
 }
 
+pub(super) fn unreadable(services: &connected::State, problem: &str) -> El<Msg> {
+    el("div").class("settings-list").child(
+        el("article")
+            .child(crate::pages::setting(problem, ""))
+            .child(services.button(
+                "sync-refresh",
+                "Refresh",
+                "secondary-button",
+                ServiceAction::Refresh,
+            )),
+    )
+}
+
 impl Desktop {
     pub(super) fn watch_account(&mut self, cx: &mut Context<Msg>) {
         let shown = self.page == Some(Page::Settings)
@@ -170,9 +183,7 @@ impl Desktop {
             .key("account")
             .children(s.news(self.store.refresh_required));
         let Some(info) = &data.desktop.sync else {
-            return panel
-                .child(el("p").text("Sesame could not read this profile's account link."))
-                .child(s.button("sync-refresh", "Refresh", "secondary-button", Refresh));
+            return panel.child(unreadable(s, "Sesame couldn't read your account link."));
         };
         match s.sync_form {
             Some(SyncAction::Link) => return panel.child(self.link_form()),
@@ -192,7 +203,7 @@ impl Desktop {
                     .child(setting(
                         "Not linked",
                         &self.ended().unwrap_or_else(|| {
-                            "Link this desktop with a one-time code from your Sesame account. This does not upload your vault.".into()
+                            "Use a one-time code from your Sesame account. This doesn't upload your vault.".into()
                         }),
                     ))
                     .child(el("div").class("settings-service-actions").child(s.button(
@@ -256,13 +267,10 @@ impl Desktop {
             Some(server) => self.link_row(info, Some(server)),
             None if linked => el("article").child(setting(
                 "Not paired",
-                "Disconnect your Sesame account before pairing with a server you run.",
+                "Disconnect your Sesame account first.",
             )),
             None => el("article")
-                .child(setting(
-                    "Pair with a server",
-                    "Use a pairing link, or your server's address and a one-time code.",
-                ))
+                .child(setting("Pair with a server", ""))
                 .child(s.row_button(
                     "server-pair",
                     "Pair",
@@ -303,7 +311,7 @@ impl Desktop {
         let copy = el("div")
             .class("setting-copy")
             .child(el("strong").text(title))
-            .child(el("p").text(format!("This desktop is linked as {device}.")))
+            .child(el("p").text(format!("Linked as {device}.")))
             .children(
                 trouble
                     .map(|view| el("p").class("server-problem").text(&view.detail))
@@ -411,7 +419,7 @@ impl Desktop {
         section(
             "Link this desktop",
             form_card(
-                self.form("Enter the one-time desktop code from your Sesame account.")
+                self.form("Enter the one-time code from your Sesame account.")
                     .child(self.code_field("Desktop code"))
                     .child(
                         self.store
@@ -433,7 +441,7 @@ impl Desktop {
             } else {
                 "Disconnect account"
             },
-            form_card(self.form("You will need a new one-time code to connect again. Your vault stays on this computer.")
+            form_card(self.form("Your vault stays on this computer. You'll need a new one-time code to reconnect.")
                 .child(
                     self.store
                         .connected
@@ -456,7 +464,7 @@ impl Desktop {
                     el("p").text("The fingerprint matches your pairing link.")
                 } else {
                     el("p").class("server-problem").text(
-                        "Your link had no fingerprint. Compare this one with your server before you continue.",
+                        "Your link had no fingerprint. Compare this one with your server first.",
                     )
                 })
                 .children(
@@ -465,18 +473,18 @@ impl Desktop {
                         .then(|| el("p").text("This address uses plain http on this computer.")),
                 )
                 .child(el("p").text(
-                    "Pairing sends the one-time code and this device's name, not your vault. Pair only with a server you trust.",
+                    "This sends the code and this device's name, not your vault. Pair only with a server you trust.",
                 ))
                 .child(s.proof_field("sync-proof", "Master password"))
                 .child(self.form_actions(Some((
-                    "Pair with this server",
+                    "Pair",
                     ServiceAction::SubmitSync(SyncAction::Pair),
                 ))));
-            return section("Check this server before you pair", form_card(form));
+            return section("Check this server", form_card(form));
         }
         let typed = !s.sync_server.trim().is_empty();
         let mut form = self
-            .form("Paste a pairing link, or your server's address and a one-time code. Sesame checks the server before pairing.")
+            .form("Paste a pairing link, or enter your server's address and a one-time code.")
             .child(
                 el("div")
                     .class("workflow-field")

@@ -4,7 +4,6 @@ type Seed = (
     &'static str,
     &'static str,
     &'static str,
-    &'static str,
     Option<&'static str>,
     bool,
     bool,
@@ -15,7 +14,6 @@ const SEEDS: [Seed; 14] = [
         "Figma",
         "figma.com",
         "alex@studio.test",
-        "F",
         Some("Work"),
         false,
         true,
@@ -24,7 +22,6 @@ const SEEDS: [Seed; 14] = [
         "Google",
         "google.com",
         "alex@home.test",
-        "G",
         Some("Personal"),
         false,
         true,
@@ -33,7 +30,6 @@ const SEEDS: [Seed; 14] = [
         "Harbor Bank",
         "harbor.example",
         "alex@home.test",
-        "HB",
         Some("Personal"),
         false,
         false,
@@ -42,7 +38,6 @@ const SEEDS: [Seed; 14] = [
         "Spotify",
         "spotify.com",
         "alex@home.test",
-        "S",
         Some("Personal"),
         false,
         false,
@@ -51,7 +46,6 @@ const SEEDS: [Seed; 14] = [
         "GitHub",
         "github.com",
         "alex-example",
-        "GH",
         Some("Personal"),
         false,
         true,
@@ -60,7 +54,6 @@ const SEEDS: [Seed; 14] = [
         "Google",
         "google.com",
         "alex@studio.test",
-        "G",
         Some("Work"),
         false,
         false,
@@ -69,7 +62,6 @@ const SEEDS: [Seed; 14] = [
         "Willow Office",
         "",
         "alex@studio.test",
-        "WO",
         Some("Work"),
         false,
         false,
@@ -78,7 +70,6 @@ const SEEDS: [Seed; 14] = [
         "Slack",
         "slack.com",
         "alex@home.test",
-        "S",
         Some("Personal"),
         true,
         false,
@@ -87,7 +78,6 @@ const SEEDS: [Seed; 14] = [
         "Figma",
         "figma.com",
         "alex@home.test",
-        "F",
         Some("Personal"),
         false,
         false,
@@ -96,7 +86,6 @@ const SEEDS: [Seed; 14] = [
         "GitHub",
         "github.com",
         "alex-studio",
-        "GH",
         Some("Work"),
         false,
         false,
@@ -105,7 +94,6 @@ const SEEDS: [Seed; 14] = [
         "Linden Library",
         "linden.example",
         "alex-reader",
-        "LL",
         Some("Personal"),
         false,
         false,
@@ -114,7 +102,6 @@ const SEEDS: [Seed; 14] = [
         "Orbit Travel",
         "orbit.example",
         "alex@home.test",
-        "OT",
         Some("Personal"),
         false,
         false,
@@ -123,7 +110,6 @@ const SEEDS: [Seed; 14] = [
         "Slack",
         "slack.com",
         "alex@studio.test",
-        "S",
         Some("Work"),
         true,
         false,
@@ -132,7 +118,6 @@ const SEEDS: [Seed; 14] = [
         "Studio Wiki",
         "wiki.example",
         "alex@studio.test",
-        "SW",
         Some("Work"),
         false,
         false,
@@ -191,11 +176,11 @@ pub(super) fn seeded() -> Vec<Rc<Login>> {
         .iter()
         .enumerate()
         .map(
-            |(i, (title, site, username, initials, folder, needs_work, favourite))| {
+            |(i, (title, site, username, folder, needs_work, favourite))| {
                 Rc::new(Login {
                     kind: backend::RecordKind::Login,
                     payload: backend::ItemPayload::Login,
-                    options: Some(Box::default()),
+                    options: Some(password_scored(if *needs_work { 1 } else { 4 })),
                     deleted: false,
                     has_password: true,
                     notes: String::new(),
@@ -205,7 +190,7 @@ pub(super) fn seeded() -> Vec<Rc<Login>> {
                     site: site.to_string(),
                     username: username.to_string(),
                     username_lower: username.to_lowercase(),
-                    initials: initials.to_string(),
+                    initials: widgets::initials(title),
                     folder: folder.map(Destination::Named),
                     needs_work: *needs_work,
                     favourite: *favourite,
@@ -223,6 +208,13 @@ pub(super) fn seeded() -> Vec<Rc<Login>> {
             },
         )
         .collect()
+}
+
+fn password_scored(password_score: u8) -> Box<backend::LoginOptions> {
+    Box::new(backend::LoginOptions {
+        password_score,
+        ..Default::default()
+    })
 }
 
 pub(super) fn fictional_list(count: usize) -> Vec<Rc<Login>> {
@@ -248,7 +240,7 @@ pub(super) fn fictional_list(count: usize) -> Vec<Rc<Login>> {
             Rc::new(Login {
                 kind: backend::RecordKind::Login,
                 payload: backend::ItemPayload::Login,
-                options: Some(Box::default()),
+                options: Some(password_scored(if i % 11 == 0 { 1 } else { 4 })),
                 deleted: false,
                 has_password: true,
                 notes: String::new(),
@@ -284,7 +276,7 @@ impl Desktop {
 
     pub fn with_logins(dark: bool, long: bool) -> Desktop {
         let logins = if long { long_list() } else { seeded() };
-        Self::from_logins(
+        let mut p = Self::from_logins(
             dark,
             logins,
             if long {
@@ -292,7 +284,10 @@ impl Desktop {
             } else {
                 ["Personal", "Work"]
             },
-        )
+        );
+        p.recompute_findings();
+        p.refresh_shown();
+        p
     }
 
     pub fn overview(dark: bool, wide: bool, count: usize) -> Self {
@@ -303,15 +298,8 @@ impl Desktop {
         p
     }
 
-    pub fn collection(dark: bool, wide: bool, grid: bool, count: usize) -> Self {
-        let mut p = Self::overview(dark, wide, count);
-        p.list.grid_preferred = grid;
-        p
-    }
-
     pub fn with_count(dark: bool, wide: bool, count: usize) -> Self {
         let mut p = Self::overview(dark, wide, count);
-        p.list.grid_preferred = false;
         p.list.pinned_list = true;
         p.refresh_shown();
         p.list.selected = p.list.order.keys().first().copied();
@@ -325,13 +313,12 @@ impl Desktop {
         } else {
             Self::new(dark)
         };
+        p.recompute_findings();
         p.page = Some(Page::Vault);
         p.wide = wide;
         p.compact_settings = !wide;
         match name {
             "locked" => p.page = None,
-            "grid" | "long-grid" => p.list.grid_preferred = true,
-            "list" | "long-list" => p.list.grid_preferred = false,
             "detail" | "long-detail" => {
                 p.list.selected = Some(1);
                 p.list.detail = true;

@@ -325,6 +325,10 @@ impl App for Window {
     }
 
     fn presented(&mut self, backend: platform::FrameBackend) {
+        if backend == platform::FrameBackend::Cpu && !self.reduce_motion {
+            self.reduce_motion = true;
+            self.runtime.view_mut().stylist.env.reduced_motion = true;
+        }
         if self.frame_log {
             eprintln!("frame presented {backend:?}");
         }
@@ -441,7 +445,7 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn window_buttons_work_while_locked_and_respect_modals() {
         use latticeui::view::Action;
@@ -464,6 +468,48 @@ mod tests {
         runtime.apply(vec![Action::Click(node)]);
         assert!(runtime.program.window_command.is_none());
         assert!(!runtime.event(&Event::CloseRequested).close);
+    }
+
+    #[test]
+    fn the_window_keeps_still_once_the_processor_has_to_draw_it() {
+        use platform::FrameBackend::{Cpu, Vulkan};
+        for (frames, moving) in [
+            (vec![Vulkan], true),
+            (vec![Cpu], false),
+            (vec![Vulkan, Cpu], false),
+            (vec![Cpu, Vulkan], false),
+        ] {
+            let sheet = Stylesheet::parse(&crate::assets::styles());
+            let style = crate::stylist(sheet, 1100., 800., false);
+            let mut window = Application::new(Desktop::new(false)).window(style, SystemText::new());
+            window.runtime.view_mut().update().unwrap();
+            let wants_frames = |window: &Window| {
+                let view = window.runtime.view();
+                view.wake_time().is_some_and(|at| at < view.clock() + 0.03)
+            };
+            assert!(wants_frames(&window));
+            for frame in frames {
+                window.presented(frame);
+            }
+            let step = |window: &mut Window| {
+                for _ in 0..3 {
+                    window.runtime.advance(std::time::Duration::from_millis(20));
+                    window.runtime.view_mut().update().unwrap();
+                }
+                wants_frames(window)
+            };
+            assert_eq!(step(&mut window), moving);
+            window.runtime.program.page = Some(crate::Page::Vault);
+            window
+                .runtime
+                .sender()
+                .send(crate::Msg::Theme(true))
+                .unwrap();
+            assert_eq!(step(&mut window), moving);
+            let settings = Event::Settings(platform::Settings::default());
+            window.event(&settings);
+            assert_eq!(window.runtime.view().stylist.env.reduced_motion, !moving);
+        }
     }
 
     #[test]

@@ -16,18 +16,14 @@ pub enum Page {
 pub(super) const GROUPS: &[(&str, &[Page])] = &[
     (
         "Workspace",
-        &[Page::Vault, Page::Authenticator, Page::Security],
-    ),
-    (
-        "Manage",
         &[
+            Page::Vault,
+            Page::Authenticator,
+            Page::Security,
             Page::Tools,
-            Page::Backups,
-            Page::Activity,
-            Page::History,
-            Page::Trash,
         ],
     ),
+    ("Manage", &[Page::History, Page::Trash]),
     ("", &[Page::Settings]),
 ];
 
@@ -35,14 +31,21 @@ impl Page {
     pub(super) fn item(self) -> (&'static str, &'static str, &'static str) {
         match self {
             Self::Vault => ("vault", "Vault", "vault"),
-            Self::Authenticator => ("authenticator", "Authenticator", "shield"),
-            Self::Security => ("security", "Security", "shield-alert"),
-            Self::Tools => ("tools", "Tools", "key"),
+            Self::Authenticator => ("authenticator", "Codes", "code"),
+            Self::Security => ("security", "Security", "shield"),
+            Self::Tools => ("tools", "Generator", "key"),
             Self::Backups => ("backups", "Backups", "archive"),
             Self::Activity => ("activity", "Activity", "eye"),
-            Self::History => ("history", "History", "refresh"),
+            Self::History => ("history", "History", "history"),
             Self::Trash => ("trash", "Trash", "trash"),
             Self::Settings => ("settings", "Settings", "settings"),
+        }
+    }
+
+    pub(super) fn home(self) -> Self {
+        match self {
+            Self::Backups | Self::Activity => Self::History,
+            page => page,
         }
     }
 }
@@ -77,6 +80,7 @@ impl Desktop {
             .class("app-shell")
             .child(self.sidebar())
             .child(body.key(page.item().0))
+            .child(opening::door_opening().key("door"))
     }
 
     pub(super) fn enter_vault(&mut self, cx: &mut Context<Msg>) {
@@ -111,7 +115,6 @@ impl Desktop {
         self.bulk = None;
         self.shift_click = false;
         self.page = None;
-        self.segment_positions = Default::default();
         self.unlock.password.wipe();
         self.passwords.clear();
         self.workflows.wipe_secrets(Some(cx));
@@ -123,6 +126,7 @@ impl Desktop {
         self.store.account = Default::default();
         self.store.new_vault = false;
         self.preferences.diagnostics_open = false;
+        self.preferences.shortcuts_open = false;
         self.preferences.data_tab = false;
         self.workflows.settings_tab = SettingsTab::General;
         self.list.query.clear();

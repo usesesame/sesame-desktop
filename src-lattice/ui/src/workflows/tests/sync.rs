@@ -78,40 +78,70 @@ fn tell(rt: &mut TestRt, epoch: u64, details: SyncDetails) {
     rt.view_mut().update().unwrap();
 }
 
-fn chrome(rt: &TestRt) -> String {
+fn status(rt: &TestRt) -> Option<(String, String)> {
     let doc = &rt.view().doc;
-    let bar = doc
-        .descendants(doc.root())
-        .into_iter()
-        .find(|&node| {
-            doc.element(node)
-                .is_some_and(|el| el.has_class("chrome-context"))
-        })
-        .unwrap();
-    doc.descendants(bar)
+    let button = input::node(rt, "sync-status")?;
+    let words = doc
+        .descendants(button)
         .into_iter()
         .filter_map(|node| doc.text(node))
-        .collect()
+        .collect();
+    let label = doc.element(button).unwrap().get_attr("aria-label");
+    Some((words, label.unwrap().into()))
 }
 
 #[test]
-fn the_title_bar_follows_sync_and_leads_to_its_settings() {
+fn the_sidebar_follows_sync_and_leads_to_its_settings() {
     let (mut rt, _, host) = opened(DesktopServices::default());
-    assert_eq!(chrome(&rt), "Local vault");
+    assert_eq!(status(&rt), None);
     tell(&mut rt, 3, synced(headline("Up to date", false)));
-    assert_eq!(chrome(&rt), "Synced vault · Up to date");
-    assert!(input::node(&rt, "chrome-sync").is_none());
+    let fine = Some((
+        "SyncUp to date".into(),
+        "Synced vault · Up to date. Open Sync settings".into(),
+    ));
+    assert_eq!(status(&rt), fine);
     tell(&mut rt, 2, synced(headline("From an old session", false)));
-    assert_eq!(chrome(&rt), "Synced vault · Up to date");
+    assert_eq!(status(&rt), fine);
     tell(
         &mut rt,
         3,
         synced(headline("Payment did not go through", true)),
     );
-    click(&mut rt, "chrome-sync");
+    let trouble = Some((
+        "SyncPayment did not go through".into(),
+        "Synced vault · Payment did not go through. Open Sync settings".into(),
+    ));
+    assert_eq!(status(&rt), trouble);
+    click(&mut rt, "sync-status");
     assert_eq!(rt.program.page, Some(Page::Settings));
     assert!(input::node(&rt, "sync-run").is_some());
     assert_eq!(host.asked.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_narrow_window_shows_sync_only_when_something_is_wrong() {
+    let sheet = |width| {
+        let styles = latticeui::css::sheet::Stylesheet::parse(&crate::assets::styles());
+        crate::stylist(styles, width, 800., false)
+    };
+    let (mut rt, _, _) = opened(DesktopServices::default());
+    let shown = |rt: &TestRt| {
+        let button = input::node(rt, "sync-status").unwrap();
+        rt.view()
+            .visible_bounds(button)
+            .is_some_and(|b| b.width > 30.)
+    };
+    for (width, always) in [(1280., true), (820., true), (390., false)] {
+        rt.view_mut().stylist = sheet(width);
+        tell(&mut rt, 3, synced(headline("Up to date", false)));
+        assert_eq!(shown(&rt), always, "{width}");
+        for needs_attention in [false, true] {
+            let mut trouble = headline("Offline, will retry", needs_attention);
+            trouble.tone = SyncTone::Trouble;
+            tell(&mut rt, 3, synced(trouble));
+            assert!(shown(&rt), "{width}");
+        }
+    }
 }
 
 #[test]
@@ -282,7 +312,7 @@ fn an_update_shows_progress_plain_notes_and_the_last_confirmation() {
     assert!(screen_text(&rt, "Checking for updates…"));
     assert!(input::node(&rt, "update-notes").is_none());
     live(&mut rt, Event::UpdateProgress(token.clone(), progress(42)));
-    assert!(screen_text(&rt, "Downloading Sesame 9.9.9, 42% complete."));
+    assert!(screen_text(&rt, "Downloading Sesame 9.9.9, 42%."));
     assert_eq!(
         text(&rt, "update-notes"),
         "Release notes: Faster ?search. <b>Bold</b>"

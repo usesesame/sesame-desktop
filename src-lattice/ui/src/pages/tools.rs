@@ -3,39 +3,34 @@ use crate::workflows::Tool;
 
 fn tabs(active: Tool) -> El<Msg> {
     let tabs = [
-        (Tool::Password, "Password", "key"),
-        (Tool::Passphrase, "Passphrase", "file-key"),
-        (Tool::Strength, "Strength", "shield-alert"),
+        (Tool::Password, "Password"),
+        (Tool::Passphrase, "Passphrase"),
+        (Tool::Strength, "Strength"),
     ];
     el("div")
-        .class("settings-tabs")
+        .class("settings-tabs tool-tabs")
         .attr("role", "tablist")
         .attr("aria-label", "Tools")
         .child(selection::marker())
-        .children(
-            tabs.into_iter()
-                .enumerate()
-                .map(|(i, (mode, label, glyph))| {
-                    action(mode.id(), "", WorkflowMsg::ToolsMode(mode))
-                        .key(mode.id())
-                        .class_if("active", active == mode)
-                        .attr("role", "tab")
-                        .attr("aria-controls", "tools-panel")
-                        .attr("aria-selected", &(active == mode).to_string())
-                        .attr("tabindex", if active == mode { "0" } else { "-1" })
-                        .on_key(move |key| {
-                            Some(Msg::Workflow(WorkflowMsg::ToolsMode(match key.key {
-                                Key::Home => Tool::Password,
-                                Key::End => Tool::Strength,
-                                Key::Left => tabs[(i + 2) % 3].0,
-                                Key::Right => tabs[(i + 1) % 3].0,
-                                _ => return None,
-                            })))
-                        })
-                        .child(icon(glyph, 15, 1.9))
-                        .child(el("span").text(label))
-                }),
-        )
+        .children(tabs.into_iter().enumerate().map(|(i, (mode, label))| {
+            action(mode.id(), "", WorkflowMsg::ToolsMode(mode))
+                .key(mode.id())
+                .class_if("active", active == mode)
+                .attr("role", "tab")
+                .attr("aria-controls", "tools-panel")
+                .attr("aria-selected", &(active == mode).to_string())
+                .attr("tabindex", if active == mode { "0" } else { "-1" })
+                .on_key(move |key| {
+                    Some(Msg::Workflow(WorkflowMsg::ToolsMode(match key.key {
+                        Key::Home => Tool::Password,
+                        Key::End => Tool::Strength,
+                        Key::Left => tabs[(i + 2) % 3].0,
+                        Key::Right => tabs[(i + 1) % 3].0,
+                        _ => return None,
+                    })))
+                })
+                .text(label)
+        }))
 }
 
 fn toggle(id: &str, title: &str, selected: bool, message: WorkflowMsg) -> El<Msg> {
@@ -63,18 +58,17 @@ fn length(value: usize, phrase: bool) -> El<Msg> {
     } else {
         (8, 64, "len", "Password length", "characters")
     };
-    let change = if phrase {
-        WorkflowMsg::ToolsWords
-    } else {
-        WorkflowMsg::ToolsLength
-    };
     let stepper = el("div")
         .class("length-stepper")
         .child(
-            action(&format!("tools-{name}-minus"), "", change(value - 1))
-                .attr("aria-label", &format!("Fewer {unit}"))
-                .attr_if("disabled", "", value == min)
-                .text("−"),
+            action(
+                &format!("tools-{name}-minus"),
+                "",
+                WorkflowMsg::ToolsStep(value - 1),
+            )
+            .attr("aria-label", &format!("Fewer {unit}"))
+            .attr_if("disabled", "", value == min)
+            .text("−"),
         )
         .child(
             el("output")
@@ -82,11 +76,16 @@ fn length(value: usize, phrase: bool) -> El<Msg> {
                 .text(value.to_string()),
         )
         .child(
-            action(&format!("tools-{name}-plus"), "", change(value + 1))
-                .attr("aria-label", &format!("More {unit}"))
-                .attr_if("disabled", "", value == max)
-                .text("+"),
+            action(
+                &format!("tools-{name}-plus"),
+                "",
+                WorkflowMsg::ToolsStep(value + 1),
+            )
+            .attr("aria-label", &format!("More {unit}"))
+            .attr_if("disabled", "", value == max)
+            .text("+"),
         );
+    let at = (value.clamp(min, max) - min) as f32 * 100. / (max - min) as f32;
     el("div")
         .child(
             el("div")
@@ -95,19 +94,51 @@ fn length(value: usize, phrase: bool) -> El<Msg> {
                 .child(stepper),
         )
         .child(
-            el("input")
-                .class("length-range")
-                .id("tools-range")
-                .attr("aria-label", label)
-                .range(min as f64, max as f64, 1., value as f64)
-                .on_input(move |v| Msg::Workflow(change(v.parse().unwrap_or(value)))),
-        )
-        .child(
             el("div")
-                .class("range-ends")
-                .child(el("span").text(min.to_string()))
-                .child(el("span").text(max.to_string())),
+                .class("slider")
+                .child(
+                    el("input")
+                        .class("length-range")
+                        .id("tools-range")
+                        .attr("aria-label", label)
+                        .range(min as f64, max as f64, 1., value as f64)
+                        .on_input(move |v| {
+                            Msg::Workflow(WorkflowMsg::ToolsSlide(v.parse().unwrap_or(value)))
+                        }),
+                )
+                .child(
+                    el("div")
+                        .class("slider-face")
+                        .attr("aria-hidden", "true")
+                        .child(
+                            el("span")
+                                .class("slider-fill")
+                                .style(&format!("width:{at}%")),
+                        )
+                        .child(
+                            widgets::knob()
+                                .style(&format!("left:calc({at}% - {:.2}px)", at * 0.26)),
+                        ),
+                ),
         )
+}
+
+fn characters_by_kind(value: &str) -> Vec<El<Msg>> {
+    let kind = |c: char| match c {
+        _ if c.is_ascii_digit() => "digit",
+        _ if c.is_alphabetic() => "letter",
+        _ => "symbol",
+    };
+    value
+        .chars()
+        .collect::<Vec<_>>()
+        .chunk_by(|a, b| kind(*a) == kind(*b))
+        .map(|run| {
+            el("span")
+                .class(kind(run[0]))
+                .text(run.iter().collect::<String>())
+        })
+        .collect()
 }
 
 impl Desktop {
@@ -118,27 +149,40 @@ impl Desktop {
         let toggles = el("div").class("generator-toggles");
         if tools.mode == Tool::Passphrase {
             let opts = tools.passphrase_opts;
-            let separator = el("div").class("generator-toggles").children(
-                [
-                    ("dash", "Dash", '-'),
-                    ("space", "Space", ' '),
-                    ("dot", "Dot", '.'),
-                    ("underscore", "Underscore", '_'),
-                ]
-                .into_iter()
-                .map(|(name, label, value)| {
-                    toggle(
-                        &format!("separator-{name}"),
-                        label,
-                        opts.separator == value,
-                        WorkflowMsg::ToolsSeparator(value),
-                    )
-                }),
-            );
+            let separator = el("div")
+                .class("auto-lock-options")
+                .attr("role", "group")
+                .attr("aria-label", "Separator")
+                .child(selection::marker())
+                .children(
+                    [
+                        ("dash", "Dash", '-'),
+                        ("space", "Space", ' '),
+                        ("dot", "Dot", '.'),
+                        ("underscore", "Underscore", '_'),
+                    ]
+                    .into_iter()
+                    .map(|(name, label, value)| {
+                        let chosen = opts.separator == value;
+                        action(
+                            &format!("tools-separator-{name}"),
+                            "",
+                            WorkflowMsg::ToolsSeparator(value),
+                        )
+                        .key(name)
+                        .class_if("active", chosen)
+                        .attr("aria-pressed", &chosen.to_string())
+                        .text(label)
+                    }),
+                );
             settings.child(length(opts.words, true)).child(
                 choices
-                    .child(el("div").child(el("strong").text("Separator")))
-                    .child(separator)
+                    .child(
+                        el("div")
+                            .class("length-setting")
+                            .child(el("strong").text("Separator"))
+                            .child(separator),
+                    )
                     .child(
                         toggles
                             .class("phrase-options")
@@ -200,12 +244,8 @@ impl Desktop {
                     .class_if("active", opts.exclude_ambiguous)
                     .attr("role", "switch")
                     .attr("aria-checked", &opts.exclude_ambiguous.to_string())
-                    .child(el("span").class("toggle-switch").child(el("span")))
-                    .child(
-                        el("span")
-                            .child(el("strong").text("Avoid similar characters"))
-                            .child(el("small").text("Skip letters and numbers that look alike.")),
-                    ),
+                    .child(el("span").class("toggle-switch").child(widgets::knob()))
+                    .child(el("strong").text("Avoid similar characters")),
                 )
         }
     }
@@ -248,22 +288,29 @@ impl Desktop {
             &state.generated
         };
         let (strength, score) = self.strength_label_for(value.expose());
-        let title = match state.mode {
-            Tool::Password => "Generated password",
-            Tool::Passphrase => "Generated passphrase",
-            Tool::Strength => "Password strength",
-        };
-        let heading = el("div")
+        let characters = quantity(value.expose().chars().count(), "character");
+        let mut heading = el("div")
             .class("output-heading")
-            .child(el("span").text(title))
-            .children((!value.is_empty()).then(|| {
+            .class_if("idle", checking && value.is_empty())
+            .child(widgets::pins(strength, score))
+            .child(
                 el("span")
                     .class("strength-label")
-                    .class_if("weak", strength == "Weak")
-                    .class_if("fair", strength == "Fair")
                     .attr("role", "status")
-                    .text(strength)
-            }));
+                    .text(if value.is_empty() { "" } else { strength }),
+            )
+            .children(
+                (!value.is_empty() && state.mode != Tool::Password)
+                    .then(|| el("span").class("output-meta").text(characters)),
+            );
+        if !checking {
+            heading = heading.child(symbol(
+                "tools-regenerate",
+                "refresh",
+                "Generate again",
+                WorkflowMsg::ToolsRegenerate,
+            ));
+        }
         let field = if checking {
             el("div")
                 .class("strength-input-row")
@@ -277,50 +324,38 @@ impl Desktop {
                         .secret_value(value)
                         .on_secret_input(|s| Msg::Workflow(WorkflowMsg::ToolsCheck(s))),
                 )
-                .child(button(
-                    "tools-clear",
-                    "Clear",
-                    WorkflowMsg::ToolsCheck(Secret::new()),
-                ))
-        } else {
-            el("div")
-                .class("output-value")
                 .child(
-                    el("code")
-                        .id("tools-output")
-                        .class_if("placeholder", value.is_empty())
-                        .text(if value.is_empty() {
-                            "Generate a new value"
-                        } else {
-                            value.expose()
-                        }),
+                    button(
+                        "tools-clear",
+                        "Clear",
+                        WorkflowMsg::ToolsCheck(Secret::new()),
+                    )
+                    .attr_if("disabled", "", value.is_empty()),
                 )
-                .child(symbol(
-                    "tools-regenerate",
-                    "refresh",
-                    "Generate again",
-                    WorkflowMsg::ToolsRegenerate,
-                ))
+        } else {
+            el("div").class("output-value").child(
+                el("code")
+                    .key(state.turn)
+                    .id("tools-output")
+                    .class_if("slid", state.slid)
+                    .class_if("placeholder", value.is_empty())
+                    .class_if("long", value.expose().chars().count() > 28)
+                    .children(if value.is_empty() {
+                        vec![el("span").text("Generate a new value")]
+                    } else {
+                        characters_by_kind(value.expose())
+                    }),
+            )
         };
-        let meter = el("div").class("strength-track").child(
-            el("span")
-                .class(&strength.to_ascii_lowercase())
-                .style(&format!("width:{score}%")),
-        );
         let mut output = el("div")
             .class("password-output")
             .child(heading)
-            .child(field)
-            .child(meter)
-            .child(
-                el("div")
-                    .class("output-meta")
-                    .child(el("span").text(quantity(value.expose().chars().count(), "character"))),
-            );
+            .child(field);
         if checking {
-            output=output.child(
-                el("p").class("strength-privacy-note")
-                   .text("This estimate uses length and character variety. Leaving this tab clears the password."),
+            output = output.child(
+                el("p")
+                    .class("strength-privacy-note")
+                    .text("This is an estimate. Leaving this tab clears the password."),
             );
         } else {
             output =
@@ -353,7 +388,7 @@ impl Desktop {
                         .child(
                             el("header")
                                 .class("view-header")
-                                .child(el("h2").text("Password tools")),
+                                .child(el("h2").text("Generator")),
                         )
                         .child(tabs(state.mode)),
                 )

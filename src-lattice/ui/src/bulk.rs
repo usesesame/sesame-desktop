@@ -221,7 +221,7 @@ impl Desktop {
             .children(
                 destination
                     .popup
-                    .map(|p| p.class("choice-menu sort-menu opens-up")),
+                    .map(|p| p.class("choice-menu select-menu opens-up")),
             )
     }
 
@@ -280,7 +280,7 @@ impl Desktop {
                 }
             }
             Extend(i, key) => {
-                if let Some(target) = order.navigate(i, self.columns(), &key) {
+                if let Some(target) = order.navigate(i, 1, &key) {
                     if selection.anchor().is_none() {
                         selection.apply(order, rev, Change::Focus(i));
                     }

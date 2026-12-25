@@ -96,6 +96,7 @@ impl Desktop {
                     .child(
                         el("span")
                             .class("entry-avatar")
+                            .class(widgets::tone(&login.title_lower))
                             .attr("aria-hidden", "true")
                             .text(vault_text(&login.initials)),
                     )
@@ -113,11 +114,12 @@ impl Desktop {
             };
             let release = self.store.allows_secret_release();
             let email = login.options.as_ref().is_some_and(|o| !o.email.is_empty());
-            let copy = |id: &str, label: &str, text: &str, action, available: bool| {
+            let copy = |id: &str, glyph: &str, text: &str, action, available: bool| {
                 button(id, "menuitem", action)
-                    .attr("aria-label", label)
+                    .attr("aria-label", &format!("Copy {}", text.to_lowercase()))
                     .attr_if("disabled", "", !release || !available)
-                    .text(text)
+                    .child(icon(glyph, 18, 1.7))
+                    .child(el("span").text(text))
             };
             menu = menu
                 .children(m.request.is_some().then(|| {
@@ -131,28 +133,28 @@ impl Desktop {
                         .attr("role", "group")
                         .attr("aria-label", "Copy")
                         .child(
-                            el("span")
+                            el("p")
+                                .class("filter-group-label")
                                 .attr("aria-hidden", "true")
-                                .child(icon("copy", 14, 1.8))
                                 .text("Copy"),
                         )
                         .child(copy(
                             "account-copy-username",
-                            "Copy username",
+                            "user",
                             "Username",
                             Command::CopyUsername,
                             !login.username.is_empty(),
                         ))
                         .child(copy(
                             "account-copy-password",
-                            "Copy password",
+                            "key",
                             "Password",
                             Command::CopyPassword,
                             login.has_password,
                         ))
                         .child(copy(
                             "account-copy-email",
-                            "Copy email",
+                            "mail",
                             "Email",
                             Command::CopyEmail,
                             email,

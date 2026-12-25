@@ -63,6 +63,7 @@ fn typing_goes_on_after_a_pin_message_clears() {
     click(&mut rt, "unlock-vault");
     pump_worker(&mut rt);
     open(&mut rt, "settings-tab-security");
+    click(&mut rt, "open-pin");
     click(&mut rt, "save-device-pin");
     assert_eq!(text(&rt, "device-error"), "Enter your master password.");
     keys(&mut rt, "device-password", "abcd");

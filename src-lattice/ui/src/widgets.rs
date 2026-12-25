@@ -1,6 +1,10 @@
 use super::*;
 
 pub(super) fn icon(name: &str, size: u32, stroke_width: f32) -> El<Msg> {
+    glyph(name, size, stroke_width)
+}
+
+pub fn glyph<M: 'static>(name: &str, size: u32, stroke_width: f32) -> El<M> {
     let size = size.to_string();
     let mut svg = el("svg")
         .class("svelte-icon")
@@ -21,10 +25,59 @@ pub(super) fn icon(name: &str, size: u32, stroke_width: f32) -> El<Msg> {
     svg
 }
 
+const TONES: [&str; 8] = [
+    "tone-sun",
+    "tone-pine",
+    "tone-lake",
+    "tone-clay",
+    "tone-moss",
+    "tone-plum",
+    "tone-rose",
+    "tone-dusk",
+];
+
+pub(super) fn tone(name: &str) -> &'static str {
+    let sum = name.bytes().fold(7usize, |sum, byte| {
+        sum * 31 % 9973 + usize::from(byte.to_ascii_lowercase())
+    });
+    TONES[sum % TONES.len()]
+}
+
+pub(super) fn initials(title: &str) -> String {
+    title
+        .split_whitespace()
+        .take(2)
+        .filter_map(|word| word.chars().next())
+        .collect::<String>()
+        .to_uppercase()
+}
+
+pub(super) fn title_avatar(title: &str, kind: Option<backend::RecordKind>) -> El<Msg> {
+    record_avatar(title, kind)
+}
+
+pub fn record_avatar<M: 'static>(title: &str, kind: Option<backend::RecordKind>) -> El<M> {
+    el("span")
+        .class("entry-avatar")
+        .class(tone(&title.to_lowercase()))
+        .attr("aria-hidden", "true")
+        .child(match kind {
+            None | Some(backend::RecordKind::Login) => el("span")
+                .class("website-icon-content")
+                .text(vault_text(&initials(title))),
+            Some(kind) => glyph(kind.icon(), 18, 1.7),
+        })
+}
+
 pub(super) fn entry_avatar(item: &Login, large: bool) -> El<Msg> {
     el("span")
         .class("entry-avatar")
         .class_if("large-entry", large)
+        .class_if(
+            "pictured",
+            item.kind == backend::RecordKind::Login && item.icon.is_some(),
+        )
+        .class(tone(&item.title_lower))
         .attr("aria-hidden", "true")
         .child(if item.kind == backend::RecordKind::Login {
             let content = el("span").class("website-icon-content");
@@ -42,8 +95,16 @@ pub(super) fn entry_avatar(item: &Login, large: bool) -> El<Msg> {
                 content.text(vault_text(&item.initials))
             }
         } else {
-            icon(item.kind.icon(), if large { 20 } else { 16 }, 1.8)
+            icon(item.kind.icon(), if large { 28 } else { 18 }, 1.7)
         })
+}
+
+pub(super) fn spaced(code: &str) -> String {
+    let middle = code.len().div_ceil(2);
+    if !code.is_ascii() || middle < 3 {
+        return code.to_owned();
+    }
+    format!("{} {}", &code[..middle], &code[middle..])
 }
 
 pub(super) fn chevron_down() -> El<Msg> {
@@ -161,4 +222,69 @@ impl Desktop {
             }
         }
     }
+}
+
+fn drawing(width: f32, height: f32, path: &str) -> El<Msg> {
+    let view = ViewBox::new(0., 0., width, height).expect("drawing size");
+    let graphic = Graphic::new(view).path(path).expect("drawing path");
+    el("svg")
+        .attr("width", &width.to_string())
+        .attr("height", &height.to_string())
+        .attr("aria-hidden", "true")
+        .attr("focusable", "false")
+        .style("fill:currentColor;stroke:none")
+        .graphic(std::sync::Arc::new(graphic))
+}
+
+pub(super) fn keyhole() -> El<Msg> {
+    drawing(
+        10.,
+        14.,
+        "M5 .5a3.6 3.6 0 0 1 1.7 6.8L8 13H2l1.3-5.7A3.6 3.6 0 0 1 5 .5Z",
+    )
+    .class("keyhole-mark")
+}
+
+pub(super) fn hidden_value() -> El<Msg> {
+    let path = (0..10)
+        .map(|i| format!("M{} 5a3.5 3.5 0 1 1 7 0a3.5 3.5 0 1 1 -7 0Z", 1 + i * 12))
+        .collect::<String>();
+    el("span")
+        .class("hidden-value")
+        .attr("role", "img")
+        .attr("aria-label", "Hidden")
+        .child(drawing(118., 10., &path))
+}
+
+pub(super) fn strength(score: u8) -> (&'static str, El<Msg>) {
+    let level = match score {
+        0 | 1 => "Weak",
+        2 => "Fair",
+        3 => "Strong",
+        _ => "Very strong",
+    };
+    (level, pins(level, score.max(1)))
+}
+
+pub(super) fn knob() -> El<Msg> {
+    el("span").class("knob")
+}
+
+pub(super) fn pins(level: &str, score: u8) -> El<Msg> {
+    let set = match level {
+        _ if score == 0 => 0,
+        "Weak" => 1,
+        "Fair" => 2,
+        "Strong" => 3,
+        _ => 4,
+    };
+    el("div")
+        .class("pins")
+        .class(match set {
+            0 | 1 => "weak",
+            2 => "fair",
+            _ => "strong",
+        })
+        .attr("aria-hidden", "true")
+        .children((0..4).map(|i| el("span").key(i).class("pin").class_if("set", i < set)))
 }

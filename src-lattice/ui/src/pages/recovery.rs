@@ -56,9 +56,8 @@ fn version_row(index: usize, version: &HistoryVersion, preview: bool, summary: &
             .collect::<Vec<_>>()
             .join(" · ");
         row.child(
-            details("history-row-detail", &version.title, &detail).child(
-                el("small").text("Restores login details and notes. Your password stays the same."),
-            ),
+            details("history-row-detail", &version.title, &detail)
+                .child(el("small").text("Your password stays the same.")),
         )
         .child(actions.child(button(&id, "Cancel", toggle)).child(primary(
             &format!("history-restore-{index}"),
@@ -100,7 +99,7 @@ fn health_summary(health: &backend::BackupHealth, current: u64) -> String {
             if *revision == current {
                 done
             } else {
-                format!("{done} Export a new copy to include recent changes.")
+                format!("{done} Export again to include recent changes.")
             }
         }
         (Some((revision, at)), _) => format!(
@@ -111,7 +110,7 @@ fn health_summary(health: &backend::BackupHealth, current: u64) -> String {
             "You verified {}. Export a copy to another device.",
             dated(*revision, at)
         ),
-        (None, None) => "Save a copy on another device with Export in Settings.".into(),
+        (None, None) => "Export a copy to another device from Settings.".into(),
     }
 }
 
@@ -119,24 +118,22 @@ impl Desktop {
     fn stored_versions(&self, view: Page, rows: &[backend::SavedVersion]) -> El<Msg> {
         let state = &self.store.connected;
         let trash = view == Page::Trash;
-        let label = if trash {
-            "deleted item"
-        } else {
-            "saved version"
-        };
         let mut panel = page(
             view,
             if rows.is_empty() {
                 ""
             } else if trash {
-                "Deleted items stay here for 30 days."
+                "Sesame deletes these for good after 30 days."
             } else {
-                "Sesame keeps previous versions for 30 days."
+                "Previous versions stay here for 30 days."
             },
-            (!rows.is_empty()).then(|| {
-                el("span")
-                    .class("view-count")
-                    .text(quantity(rows.len(), label))
+            (trash && !rows.is_empty() && state.purge.is_none()).then(|| {
+                state.button(
+                    "empty-trash",
+                    "Empty Trash",
+                    "secondary-button",
+                    ServiceAction::Purge(None),
+                )
             }),
         )
         .child(state.status(self.store.refresh_required));
@@ -153,7 +150,7 @@ impl Desktop {
                         .child(el("strong").text(warning))
                         .child(
                             el("p").text(
-                                "You cannot undo this. Existing backups keep their copies, and other synced devices may too.",
+                                "You can't undo this. Backups keep their copies, and other synced devices may too.",
                             ),
                         )
                         .child(state.proof_input("purge-proof", "Master password"))
@@ -176,26 +173,18 @@ impl Desktop {
                 ),
             );
         }
-        if trash && !rows.is_empty() {
-            panel = panel.child(el("div").class("workflow-actions").child(state.button(
-                "empty-trash",
-                "Empty Trash",
-                "text-button",
-                ServiceAction::Purge(None),
-            )));
-        }
         if rows.is_empty() {
             panel = panel.child(if trash {
                 empty(
                     "trash",
                     "Trash is empty",
-                    "Deleted items stay here for 30 days before Sesame removes them for good.",
+                    "Deleted items stay here for 30 days, then Sesame deletes them for good.",
                 )
             } else {
                 empty(
                     "refresh",
                     "No saved versions yet",
-                    "When you edit an item, Sesame keeps the previous version here for 30 days.",
+                    "Previous versions stay here for 30 days.",
                 )
             });
         } else {
@@ -232,12 +221,9 @@ impl Desktop {
                             "This item was merged or deleted, so this version can't be restored."
                                 .into()
                         } else if trash {
-                            format!(
-                                "Return this item to the vault. {}.",
-                                left.as_deref().unwrap_or_default()
-                            )
+                            left.clone().unwrap_or_default()
                         } else {
-                            "This replaces the current item, including any saved password.".into()
+                            "This replaces the current item, including any password.".into()
                         }));
                         if trash {
                             actions = actions.child(state.button(
@@ -270,19 +256,20 @@ impl Desktop {
                         copy = copy.child(el("small").text(vault_text(&row.changed)));
                     }
                     actions = actions.child(
-                        el("button")
-                            .class("icon-button")
-                            .attr("type", "button")
-                            .id(&format!("{prefix}-preview-{i}"))
-                            .attr_if("disabled", "", state.writing)
-                            .attr("aria-label", "Preview item")
-                            .on_click(state.msg(ServiceAction::Preview(i)))
-                            .child(icon("eye", 17, 1.8)),
+                        state
+                            .button(
+                                &format!("{prefix}-preview-{i}"),
+                                "View",
+                                "secondary-button",
+                                ServiceAction::Preview(i),
+                            )
+                            .attr("aria-label", &format!("View {}", vault_text(&row.title))),
                     );
                 }
                 el("li")
                     .key(i)
                     .class("history-row")
+                    .children(trash.then(|| widgets::title_avatar(&row.title, row.kind)))
                     .child(copy)
                     .child(actions)
             };
@@ -317,11 +304,7 @@ impl Desktop {
                             .attr("aria-expanded", if open { "true" } else { "false" })
                             .attr_if("disabled", "", state.writing)
                             .on_click(state.msg(ServiceAction::HistoryGroup(first, !open)))
-                            .child(el("span").class("item-symbol").child(icon(
-                                row.kind.map_or("refresh", |k| k.icon()),
-                                20,
-                                1.8,
-                            )))
+                            .child(widgets::title_avatar(&row.title, row.kind))
                             .child(details(
                                 "history-row-detail",
                                 &row.title,
@@ -377,22 +360,14 @@ impl Desktop {
                     "No saved versions yet"
                 },
                 if self.store.backed_by_vault() {
-                    "This preview cannot read previous versions from this vault."
+                    "The preview can't read this vault's history."
                 } else {
-                    "Edit a login to keep its previous details here."
+                    "Edited logins keep their old version here."
                 },
             )));
         }
-        let panel = page(
-            Page::History,
-            "Preview a previous version before restoring it.",
-            Some(
-                el("span")
-                    .class("view-count")
-                    .text(quantity(count, "saved version")),
-            ),
-        )
-        .children(state.history_notice.as_deref().map(notice));
+        let panel =
+            page(Page::History, "", None).children(state.history_notice.as_deref().map(notice));
         let list = el("ul")
             .class("history-groups utility-list")
             .children(groups.into_iter().map(|(i, versions)| {
@@ -404,11 +379,7 @@ impl Desktop {
                     WorkflowMsg::HistoryGroup(i),
                 )
                 .attr("aria-expanded", if open { "true" } else { "false" })
-                .child(
-                    el("span")
-                        .class("item-symbol")
-                        .child(icon(login.kind.icon(), 20, 1.8)),
-                )
+                .child(widgets::entry_avatar(login, false))
                 .child(details(
                     "history-row-detail",
                     &login.title,
@@ -463,19 +434,19 @@ impl Desktop {
                     "Trash is empty"
                 },
                 if self.store.backed_by_vault() {
-                    "This preview cannot read deleted items from this vault."
+                    "The preview can't read this vault's Trash."
                 } else {
-                    "Deleted items appear here until you restore or permanently delete them."
+                    "Deleted items appear here."
                 },
             )));
         }
         let panel = page(
             Page::Trash,
-            "Preview an item before restoring it.",
+            "",
             state
                 .trash_confirm_empty
                 .is_none()
-                .then(|| button("trash-empty", "Empty trash", WorkflowMsg::TrashRequestEmpty)),
+                .then(|| button("trash-empty", "Empty Trash", WorkflowMsg::TrashRequestEmpty)),
         );
         if state.trash_confirm_empty.is_some() {
             return workspace(
@@ -493,7 +464,7 @@ impl Desktop {
                                 ))
                                 .child(primary(
                                     "trash-confirm-empty",
-                                    "Empty trash",
+                                    "Empty Trash",
                                     WorkflowMsg::TrashConfirmEmpty,
                                 )),
                         ),
@@ -536,12 +507,14 @@ impl Desktop {
                                         WorkflowMsg::TrashRestore(i),
                                     ))
                             } else {
-                                actions.child(symbol(
-                                    &format!("trash-preview-{i}"),
-                                    "eye",
-                                    "Preview item",
-                                    WorkflowMsg::TrashPreview(Some(i)),
-                                ))
+                                actions.child(
+                                    button(
+                                        &format!("trash-preview-{i}"),
+                                        "View",
+                                        WorkflowMsg::TrashPreview(Some(i)),
+                                    )
+                                    .attr("aria-label", &format!("View {}", login.title)),
+                                )
                             };
                             actions.child(symbol(
                                 &format!("trash-purge-{i}"),
@@ -551,7 +524,7 @@ impl Desktop {
                             ))
                         };
                         let detail = if purge {
-                            "You cannot undo this."
+                            "You can't undo this."
                         } else if preview && !login.username.is_empty() {
                             &login.username
                         } else {
@@ -560,22 +533,8 @@ impl Desktop {
                         el("li")
                             .class("trash-row")
                             .key(i)
-                            .child(el("span").class("item-symbol").child(icon(
-                                login.kind.icon(),
-                                20,
-                                1.8,
-                            )))
-                            .child(if preview {
-                                details("trash-row-detail", &login.title, detail)
-                            } else {
-                                el("div")
-                                    .class("trash-row-detail")
-                                    .child(el("strong").text(format!(
-                                        "Deleted {}",
-                                        login.kind.label().to_lowercase()
-                                    )))
-                                    .children(purge.then(|| el("small").text(detail)))
-                            })
+                            .child(widgets::entry_avatar(login, false))
+                            .child(details("trash-row-detail", &login.title, detail))
                             .child(actions)
                     })),
             ),
@@ -591,13 +550,13 @@ impl Desktop {
             return workspace(page(Page::Backups, "", None).child(empty(
                 "archive",
                 "Backups unavailable",
-                "This preview cannot save or restore backups for this vault.",
+                "The preview can't back up this vault.",
             )));
         }
         let state = &self.workflows;
         let mut panel = page(
             Page::Backups,
-            "Snapshots stay in memory while this demo is open.",
+            "Snapshots disappear when you close the demo.",
             None,
         )
         .children(state.backup_notice.as_deref().map(notice));
@@ -651,10 +610,7 @@ impl Desktop {
             .child(
                 el("article")
                     .child(icon("folder", 21, 1.8))
-                    .child(setting(
-                        "Save a snapshot",
-                        "Keep a copy of your current demo items.",
-                    ))
+                    .child(setting("Save a snapshot", ""))
                     .child(primary(
                         "backup-create",
                         "Save snapshot",
@@ -713,8 +669,20 @@ impl Desktop {
         let serial = s.serial;
         let mut panel = page(
             Page::Backups,
-            "Keep two copies in separate places. Backups here share this disk with your vault.",
-            Some(s.button("backup-create", "Create backup", "primary-button", Backup)),
+            "These share a disk with your vault. Keep a copy elsewhere too.",
+            Some(
+                el("div")
+                    .class("workflow-actions")
+                    .children(s.backup.is_none().then(|| {
+                        s.button(
+                            "backup-open",
+                            "Open a backup",
+                            "secondary-button",
+                            PickBackup,
+                        )
+                    }))
+                    .child(s.button("backup-create", "Create backup", "primary-button", Backup)),
+            ),
         )
         .child(s.status(self.store.refresh_required));
         if let Some(health) = &data.desktop.backup_health {
@@ -724,14 +692,6 @@ impl Desktop {
                     .class("workflow-notice")
                     .text(health_summary(health, data.stamp.revision)),
             );
-        }
-        if s.backup.is_none() {
-            panel = panel.child(s.button(
-                "backup-open",
-                "Choose a backup file",
-                "secondary-button",
-                PickBackup,
-            ));
         }
         if let Some((i, restore)) = s.backup
             && let Some(file) = data.backups.as_ref().and_then(|files| files.get(i))
@@ -763,13 +723,15 @@ impl Desktop {
                         ),
                 );
             if restore {
-                form=form.child(el("p").text("Sesame will save a safety copy, replace the current vault and lock it. Unlock with the password for the backup."))
+                form=form.child(el("p").text("Sesame saves a safety copy first, then locks. Unlock with the backup's password."))
                     .child(el("label").class("workflow-field").child(el("span").text("Current master password")).child(s.proof_input("backup-proof","Current master password")));
                 if older {
                     form = form
-                        .child(el("p").class("workflow-notice danger").text(
-                            "This copy is older. Restoring it will replace your newer changes.",
-                        ))
+                        .child(
+                            el("p").class("workflow-notice danger").text(
+                                "This copy is older. Restoring it replaces your newer changes.",
+                            ),
+                        )
                         .child(
                             s.button(
                                 "backup-accept-rollback",
@@ -820,7 +782,7 @@ impl Desktop {
             return workspace(panel.child(empty(
                 "archive",
                 "No backups yet",
-                "Create a backup to save a copy of this vault.",
+                "Create one to save a copy of this vault.",
             )));
         }
         workspace(

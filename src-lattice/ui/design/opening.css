@@ -1,142 +1,68 @@
-.opening-frame {
-  position: fixed;
-  inset: 36px 0 0;
-  display: flex;
-  overflow: auto;
-  padding: var(--space-5);
-  --text-heading: var(--vault-ink);
-  --text-muted: var(--vault-muted);
-  --text: var(--vault-ink);
-  --text-2: var(--vault-muted);
-  --field-bg: var(--vault-control);
-  --field-bg-focus: var(--vault-control);
-  color: var(--vault-ink);
-  background: var(--vault-backdrop);
-}
-.opening-panel {
-  display: grid;
-  grid-template-columns: minmax(0, .9fr) minmax(0, 1fr);
-  gap: var(--space-7);
-  align-items: center;
-  width: min(100%, 56rem);
-  min-height: min(28rem, calc(100dvh - 36px - 2 * var(--space-5)));
-  flex: none;
-  margin: auto;
-  padding: var(--space-7);
-  background: var(--vault-panel);
-  border-radius: var(--radius-2xl);
-  box-shadow: var(--shadow-btn);
-}
-.illustration { width: 100%; max-width: 23rem; justify-self: center; }
-.opening-panel .tiny-note { margin-bottom: 1em; }
-.opening-panel #cancel-unlock {
-  width: 100%;
-  min-height: var(--control-h-lg);
-  margin-top: var(--space-5);
-}
-.opening-panel .primary-button.full {
-  color: var(--gold-mark-text);
-  background: var(--gold);
-  font-size: var(--type-3);
-  box-shadow: none;
-}
-.opening-panel .primary-button.full:not(:disabled):hover { filter: brightness(.96); }
-@media (max-width: 48rem) {
-  .opening-frame { padding: var(--space-3); }
-  .opening-panel {
-    max-width: 29rem;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-5);
-    padding: var(--space-5);
-  }
-  .illustration { width: min(100%, 13rem, 24vh); flex: none; }
-  .unlock-card { width: 100%; }
-}
-@media (max-width: 48rem) and (max-height: 42rem) {
-  .illustration { display: none; }
-  .opening-panel { padding: var(--space-4); }
-}
+#app:has(.opening-frame) .app-chrome { background: transparent; }
+.opening-frame { position: fixed; inset: 0; overflow: auto; background: var(--hall); }
+.opening-hall { position: relative; display: flex; min-height: 100%; overflow: hidden; padding: 52px var(--space-4) var(--space-4); }
+.opening-panel { position: relative; width: min(100%, 372px); flex: none; margin: auto; padding: 42px 34px 26px; color: var(--text); }
+.opening-panel > :not(.door-step) { position: relative; }
+.door-step { position: absolute; pointer-events: none; }
+.door-face { inset: 0; border-radius: 186px 186px 30px 30px; background: var(--surface); box-shadow: 0 18px 40px -16px rgba(0, 0, 0, .4); }
+.step-1 { inset: -46px; border-radius: 232px 232px 76px 76px; background: var(--step-1); }
+.step-2 { inset: -102px; border-radius: 288px 288px 132px 132px; background: var(--step-2); }
+.step-3 { inset: -170px; border-radius: 356px 356px 200px 200px; background: var(--step-3); }
+.step-4 { inset: -252px; border-radius: 438px 438px 282px 282px; background: var(--step-4); }
+.door-key { display: grid; width: 66px; height: 66px; place-items: center; margin: 0 auto; border-radius: var(--radius-pill); color: var(--gold-ink); background: var(--gold); box-shadow: var(--edge-gold); }
+.door-key .keyhole-mark { width: 21px; height: 30px; }
+.opening-panel:has(.unlocking) .door-key { animation: turn .5s var(--ease-out) both; }
 
-.opening-scene { position: relative; aspect-ratio: 360 / 276; }
-.opening-scene div, .opening-scene svg {
-  display: block;
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-}
-.opening-scene :is(.keyhole, .river, .trace-down, .trace-up) { overflow: hidden; }
-.opening-scene :is(.river, .trace-up), .opening-scene :is(.river, .trace-up) svg { top: auto; }
-.opening-scene :is(.river, .trace-down, .trace-up) svg { height: auto; aspect-ratio: 360 / 276; }
-.opening-scene {
-  --ridge: #b6b989;
-  --rock: #8c9f79;
-  --snow: #fff0bc;
-  --meadow: #a4b86e;
-}
-:root[data-theme="dark"] .opening-scene {
-  --ridge: #718877;
-  --rock: #526e64;
-  --snow: #b4cab0;
-  --meadow: #81975c;
-}
-.opening-scene .night, .opening-scene .rim, :root[data-theme="dark"] .opening-scene .day { display: none; }
-:root[data-theme="dark"] .opening-scene .night { display: block; }
-@media (prefers-reduced-motion: no-preference) {
-  .arriving .keyhole {
-    transform-origin: 50% 49.64%;
-    animation: open-keyhole var(--t-slow) var(--ease-out) backwards;
-  }
-  .arriving .rim {
-    display: block;
-    animation: trace var(--t-slow) var(--ease-inout) both;
-  }
-  .arriving .trace-down { animation: trace-down var(--t-slow) linear both; }
-  .arriving .trace-up { animation: trace-up var(--t-slow) linear both; }
-  .arriving .orb { animation: sunrise var(--t-slow) var(--ease-out) backwards; }
-  .arriving .clouds { animation: drift var(--t-slow) var(--ease-out) backwards; }
-  .arriving .peaks { animation: rise var(--t-mid) var(--ease-out) backwards; }
-  .arriving .hills, .arriving .valley, .arriving .trees { animation: rise var(--t-slow) var(--ease-out) backwards; }
-  .arriving .river { animation: follow-river var(--t-slow) var(--ease-inout) backwards; }
-  .arriving .sparkles, .arriving .stars, .arriving .birds {
-    animation: appear var(--t-mid) var(--ease-out) var(--t-mid) backwards;
-  }
-  .arriving .birds { animation-name: glide; animation-duration: calc(2 * var(--t-mid)); }
-}
-@keyframes open-keyhole { from { opacity: .55; transform: scale(.9); } }
-@keyframes trace {
-  65% { opacity: 1; }
-  to { opacity: 0; }
-}
-@keyframes trace-down {
-  from { height: 0%; }
-  50%, to { height: 100%; }
-}
-@keyframes trace-up {
-  from, 50% { height: 0%; }
-  to { height: 100%; }
-}
-@keyframes sunrise { from { transform: translateY(21%); } }
-@keyframes drift { from { transform: translateX(-4.44%); } }
-@keyframes rise { from { transform: translateY(3.62%); } }
-@keyframes follow-river {
-  from { height: 0%; }
-  to { height: 100%; }
-}
-@keyframes appear { from { opacity: 0; } }
-@keyframes glide { from { opacity: 0; transform: translate(-10px, 5px); } }
+.door-opening { position: fixed; z-index: 90; top: calc(50% - 214px); left: calc(50% - 186px); width: 372px; height: 464px; border-radius: 186px 186px 30px 30px; pointer-events: none; visibility: hidden; box-shadow: 0 0 0 46px var(--step-1), 0 0 0 102px var(--step-2), 0 0 0 170px var(--step-3), 0 0 0 252px var(--step-4), 0 0 0 2400px var(--hall); }
 
-.setup-kit {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  margin: var(--space-5) 0;
-  font-family: var(--font-mono, monospace);
-  font-size: var(--type-3);
-  color: var(--text);
-}
+.unlock-card { display: flex; min-width: 0; flex-direction: column; align-items: stretch; gap: var(--space-3); margin-top: 22px; text-align: center; overflow-wrap: anywhere; }
+.unlock-card h1 { font-size: 2.125rem; line-height: 1.14; }
+.unlock-card > p { color: var(--text-2); font-size: var(--type-3); line-height: 1.5; }
+.unlock-card form { display: flex; flex-direction: column; gap: var(--space-3); margin-top: var(--space-3); text-align: left; }
+.unlock-card form label:not(.sr-only) { margin-bottom: -6px; color: var(--text-2); font-size: var(--type-2); font-weight: var(--weight-medium); }
+.unlock-card input:not([type="checkbox"]):not([type="range"]) { min-height: 3.125rem; border-radius: 14px; padding-inline: var(--space-4); font-size: 1rem; }
+.unlock-card .primary-button.full { min-height: 3.125rem; border-radius: 14px; font-size: 1rem; }
+.unlock-card .secondary-button { min-height: 2.75rem; }
+.unlock-card .form-error { text-align: center; }
+.unlock-card .form-error { animation: shake .4s ease both; }
+.unlock-card .tiny-note { font-size: var(--type-2); }
+.unlock-methods { display: flex; flex-direction: column; align-items: center; gap: 0; }
+.unlock-alternative { align-self: center; }
+.welcome-steps { display: grid; gap: 10px; margin: var(--space-1) 0 var(--space-2); border-radius: var(--radius-lg); padding: var(--space-4); background: var(--surface-inset); text-align: left; font-size: var(--type-3); }
+.welcome-steps li { display: flex; align-items: center; gap: var(--space-3); }
+.welcome-steps svg { flex: none; color: var(--accent-link); }
+.setup-kit { display: flex; flex-wrap: wrap; justify-content: center; border-radius: var(--radius-lg); padding: var(--space-4) var(--space-3); color: var(--text); background: var(--field-bg); box-shadow: var(--well); font-family: var(--font-code); font-size: var(--type-4); line-height: 1.7; }
 .setup-kit code { display: flex; }
-.unlock-card #setup-resume-recovery { margin-top: var(--space-3); width: 100%; }
+.unlock-card .workflow-actions { justify-content: center; }
+.unlock-card .workflow-form { gap: var(--space-3); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .door-opening { animation: door-open .6s cubic-bezier(.6, .02, .3, 1) both; }
+  .opening-panel { animation: door-in .36s var(--ease-out) both; }
+  .door-step { animation: step-in .5s var(--ease-out) both; }
+  .door-step.door-face { animation: none; }
+}
+@keyframes door-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes step-in { from { opacity: 0; transform: scale(.92); } to { opacity: 1; transform: none; } }
+@keyframes door-open { from { visibility: visible; transform: none; } to { visibility: hidden; transform: scale(7); } }
+@keyframes turn { from { transform: none; } to { transform: rotate(90deg); } }
+@keyframes shake { from { transform: translateX(-5px); } 35% { transform: translateX(4px); } 70% { transform: translateX(-2px); } to { transform: none; } }
+
+@media (max-height: 600px) {
+  .opening-panel { padding: 24px 28px 20px; }
+  .door-step, .door-face { border-radius: 30px; }
+  .step-1 { border-radius: 76px; }
+  .step-2 { border-radius: 132px; }
+  .step-3 { border-radius: 200px; }
+  .step-4 { border-radius: 282px; }
+  .door-key { width: 48px; height: 48px; }
+  .door-key .keyhole-mark { width: 15px; height: 22px; }
+  .unlock-card { margin-top: 14px; }
+}
+@media (max-height: 400px) {
+  .door-key { display: none; }
+  .unlock-card { margin-top: 0; }
+}
+@media (max-width: 420px) {
+  .opening-panel { padding-inline: 26px; }
+}

@@ -310,11 +310,11 @@ impl TypedCreateForm {
         let number = self.fields.value("number");
         match key {
             "number" => (number.len() >= 12 && !passes_check_digit(number))
-                .then(|| "Check this number. A digit looks mistyped.".into()),
+                .then(|| "Check this number for a typo.".into()),
             "expiry_month" => {
                 let month = self.fields.value(key);
                 (!month.is_empty() && !matches!(month.parse(), Ok(1..=12)))
-                    .then(|| "A month runs from 01 to 12.".into())
+                    .then(|| "Use 01 to 12.".into())
             }
             "expiry_year" => card_expired(
                 self.fields.value("expiry_month"),

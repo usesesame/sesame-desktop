@@ -1,0 +1,72 @@
+.app-chrome { position: fixed; z-index: 100; top: 0; right: 0; left: 0; display: flex; height: 36px; align-items: center; justify-content: space-between; color: var(--frame-ink); user-select: none; }
+.chrome-brand { display: flex; min-width: 0; height: 100%; align-items: center; gap: var(--space-2); overflow: hidden; padding-left: 18px; white-space: nowrap; font-size: var(--type-2); }
+.chrome-mark { display: block; width: 18px; height: 18px; flex: none; }
+.chrome-name { font-family: var(--font-display); font-size: 1rem; font-variation-settings: var(--font-display-settings); letter-spacing: -.01em; }
+.chrome-drag-space { height: 100%; flex: 1; }
+.idle-warning, .undo-notice { display: flex; height: 26px; flex: none; align-items: center; gap: var(--space-2); margin-right: var(--space-2); border-radius: 9px; padding: 0 3px 0 var(--space-3); color: var(--gold-ink); background: var(--gold); box-shadow: var(--edge-gold); font-size: var(--type-1); font-weight: var(--weight-bold); animation: toast-in .24s var(--ease-out) both; }
+.undo-notice { color: var(--frame-ink); background: var(--frame-key); box-shadow: var(--edge-dark); }
+.idle-warning button, .undo-notice button { height: 20px; border-radius: 6px; padding: 0 10px; color: var(--frame-ink); background: var(--frame); font: inherit; }
+.app-chrome button:focus-visible { outline-color: #f5c64f; outline-offset: -2px; }
+.window-controls { display: flex; height: 100%; flex: none; }
+.window-control { display: grid; width: 46px; height: 100%; place-items: center; color: var(--frame-ink-2); }
+.window-control:hover, .window-control.native-hover { color: var(--frame-ink); background: var(--frame-key); }
+.window-control.close:hover, .window-control.close.native-hover { color: #fff; background: #c2453a; }
+.window-control svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.1; stroke-linecap: round; }
+.windows-title-bar { z-index: 101; }
+.windows-title-bar .window-control svg { width: 16px; height: 16px; stroke-width: .75; }
+
+.app-shell { display: grid; height: 100%; min-height: 0; grid-template-columns: 208px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); overflow: hidden; padding-top: 36px; background: var(--frame); }
+.sidebar { position: relative; display: flex; min-height: 0; flex-direction: column; overflow: hidden; padding: var(--space-2) 10px 10px; color: var(--frame-ink-2); }
+.sidebar nav { position: relative; display: flex; min-height: 0; flex: 1; flex-direction: column; gap: 14px; overflow: hidden auto; scrollbar-width: none; }
+.nav-group { display: grid; gap: 2px; }
+.nav-group:last-child { margin-top: auto; }
+.sidebar nav button, .lock-button, .vault-status button { position: relative; z-index: 1; display: flex; width: 100%; min-height: 2.375rem; align-items: center; gap: 12px; border-radius: var(--radius-key); padding: 0 12px; color: var(--frame-ink-2); text-align: left; font-size: var(--type-3); font-weight: var(--weight-medium); }
+.sidebar nav button:hover:not(.active), .lock-button:hover, .vault-status button:hover { color: var(--frame-ink); background: var(--frame-hover); }
+.sidebar nav button:active, .lock-button:active, .vault-status button:active { transform: scale(.97); transition-duration: var(--t-press); }
+.sidebar nav button.active { color: var(--frame-ink); font-weight: var(--weight-bold); }
+.sidebar nav button.active .nav-icon { color: #f5c64f; }
+.sidebar button:focus-visible { outline-color: #f5c64f; outline-offset: -2px; }
+.sidebar nav .segment-marker { border-radius: var(--radius-key); background-color: var(--frame-key); box-shadow: none; }
+.nav-icon { position: relative; display: grid; width: 18px; height: 18px; flex: none; place-items: center; line-height: 0; }
+.nav-icon svg { width: 18px; height: 18px; }
+.nav-attention { position: absolute; top: -2px; right: -3px; width: 7px; height: 7px; border-radius: var(--radius-pill); background: #f0a06f; box-shadow: 0 0 0 2px var(--frame); }
+.nav-count { display: grid; min-width: 22px; height: 20px; place-items: center; margin-left: auto; border-radius: 7px; padding: 0 6px; color: var(--gold-ink); background: #f5c64f; font-size: var(--type-1); font-weight: var(--weight-bold); line-height: 1; font-variant-numeric: tabular-nums; }
+.nav-flag { display: none; }
+.sidebar-bottom { position: relative; flex: none; margin-top: 2px; }
+.vault-status .nav-text { display: flex; min-width: 0; flex: 1; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--space-2); padding-block: 5px; line-height: 1.3; }
+.vault-status small { color: var(--frame-ink-2); font-size: var(--type-1); font-weight: var(--weight-regular); }
+.vault-status.trouble small { color: #f3b183; }
+.status-mark.busy svg { animation: spin 1.1s linear infinite; }
+.status-mark.ok { color: #8fd3ab; }
+.status-mark.warn { color: #f0a06f; }
+.lock-time { margin-left: auto; color: var(--frame-ink-2); font-size: var(--type-1); font-weight: var(--weight-regular); font-variant-numeric: tabular-nums; }
+.lock-button .nav-text { display: flex; flex: 1; align-items: center; }
+.sidebar .update-notice { display: flex; width: 100%; min-height: 2.25rem; justify-content: flex-start; gap: 11px; border-radius: var(--radius-md); padding: 0 11px; color: #f5c64f; text-align: left; font-size: var(--type-2); }
+.sidebar .update-notice:hover { background: var(--frame-hover); }
+
+.workspace { position: relative; min-width: 0; min-height: 0; margin: 0 8px 8px 0; overflow: auto; overscroll-behavior: contain; border-radius: 18px; color: var(--text); background: var(--sheet); box-shadow: var(--shadow-sheet); }
+
+@media (max-width: 1040px) {
+  .app-shell { grid-template-columns: 56px minmax(0, 1fr); }
+  .sidebar { padding-inline: 8px; }
+  .sidebar nav button, .lock-button, .vault-status button, .sidebar .update-notice { width: 40px; min-height: 40px; justify-content: center; gap: 0; padding: 0; }
+  .nav-text, .nav-count { position: absolute; width: 1px; height: 1px; min-width: 0; overflow: hidden; padding: 0; clip-path: inset(50%); }
+  .nav-flag { position: absolute; display: block; top: 7px; right: 6px; width: 8px; height: 8px; border-radius: var(--radius-pill); background: #f5c64f; box-shadow: 0 0 0 2px var(--frame); }
+  .chrome-brand { padding-left: 19px; }
+}
+@media (max-height: 520px) {
+  .sidebar nav { gap: var(--space-2); }
+  .sidebar nav button, .lock-button, .vault-status button, .sidebar .update-notice { min-height: 2rem; }
+}
+@media (max-width: 600px) {
+  .app-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+  .workspace { grid-row: 1; margin: 0 6px; }
+  .sidebar { grid-row: 2; flex-direction: row; padding: 6px; }
+  .sidebar nav { flex-direction: row; gap: 0; overflow: hidden; }
+  .nav-group { display: flex; min-width: 0; flex: auto; justify-content: space-around; gap: 0; }
+  .nav-group:last-child { margin-top: 0; flex: 0 1 auto; }
+  .sidebar nav button, .lock-button, .vault-status button, .sidebar .update-notice { width: 44px; min-width: 0; flex: 0 1 44px; }
+  .sidebar-bottom { display: flex; margin: 0; }
+  .sidebar .update-notice, .vault-status:not(.trouble) { display: none; }
+  .vault-status { display: flex; min-width: 0; flex: 0 1 44px; }
+}

@@ -1,5 +1,6 @@
 use super::*;
 use crate::backend::{Change, ItemPayload, SecretField, UseKind};
+use crate::details::CopiedFrom;
 use std::time::Duration;
 
 const UNDO_TIME: Duration = Duration::from_secs(12);
@@ -239,6 +240,7 @@ impl Desktop {
         }
         self.store.connected.data = Some(services);
         self.install_extras();
+        self.recompute_findings();
         self.refresh_shown();
     }
 
@@ -280,13 +282,13 @@ impl Desktop {
         let label = current.map_or("Loading code".to_owned(), |(_, left)| {
             format!("{left} seconds left")
         });
+        let copied = self.copy.confirms(&Msg::Item(ItemMsg::CopyCode(key)));
         el("div")
             .key("login-code")
             .class("credential-row")
             .child(
                 el("div")
                     .class("credential-label")
-                    .child(icon("shield", 16, 1.8))
                     .child(el("span").text("One-time code")),
             )
             .child(
@@ -294,28 +296,47 @@ impl Desktop {
                     .id("login-code")
                     .class("login-code")
                     .class_if("expiring", current.is_some_and(|(_, left)| left <= 5))
-                    .text(current.map_or("------", |(code, _)| code.value.expose())),
+                    .text(current.map_or("--- ---".into(), |(code, _)| {
+                        widgets::spaced(code.value.expose())
+                    })),
             )
             .child(
                 el("div")
                     .class("workflow-actions")
                     .child(
-                        el("small")
-                            .class("login-code-left")
+                        el("span")
+                            .class("code-countdown")
+                            .class_if("expiring", current.is_some_and(|(_, left)| left <= 5))
+                            .style(&format!(
+                                "--totp-progress:{}%",
+                                current.map_or(0., |(code, left)| {
+                                    left as f64 * 100. / code.period.max(1) as f64
+                                })
+                            ))
                             .attr("role", "img")
                             .attr("aria-label", &label)
-                            .text(current.map_or(String::new(), |(_, left)| format!("{left}s"))),
+                            .child(
+                                el("small").text(
+                                    current.map_or(String::new(), |(_, left)| left.to_string()),
+                                ),
+                            ),
                     )
                     .child(
                         el("button")
                             .id("copy-code")
                             .attr("type", "button")
-                            .class("credential-button")
+                            .class("copy-button")
+                            .class_if("copied", copied)
                             .attr("aria-label", "Copy one-time code")
                             .attr("title", "Copy one-time code")
                             .attr_if("disabled", "", current.is_none())
                             .on_click(Msg::Item(ItemMsg::CopyCode(key)))
-                            .child(icon("copy", 15, 1.8)),
+                            .child(if copied {
+                                icon("check", 15, 2.2)
+                            } else {
+                                icon("copy", 17, 1.7)
+                            })
+                            .children(copied.then(|| el("span").text("Copied"))),
                     ),
             )
     }
@@ -323,7 +344,7 @@ impl Desktop {
     pub(super) fn delete_dialog(&self) -> Option<El<Msg>> {
         let key = self.items.deleting?;
         let login = self.logins.get(key).filter(|login| !login.deleted)?;
-        let name = login.kind.label().to_lowercase();
+        let name = login.kind.in_a_sentence();
         Some(
             el("div")
                 .class("modal-backdrop native-editor")
@@ -460,6 +481,7 @@ impl Desktop {
                         _ => "Field copied",
                     };
                     self.copy_for_a_while(&value, label, cx);
+                    self.copy.from(CopiedFrom::Plain(key, field));
                     self.copy.used = Some((key, UseKind::Field));
                 }
             }
@@ -483,7 +505,8 @@ impl Desktop {
                     let value = code.value.clone();
                     self.workflows.release_armed = true;
                     cx.copy_secret(&value, Some(Duration::from_secs(seconds)));
-                    self.copy.begin("One-time code copied");
+                    self.copy
+                        .begin_from("One-time code copied", CopiedFrom::Code(key));
                     self.copy.used = Some((key, UseKind::Code));
                 }
             }

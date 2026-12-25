@@ -1,0 +1,103 @@
+.settings-layout { display: grid; grid-template-columns: 168px minmax(0, 1fr); align-items: start; gap: 36px; }
+.settings-sections { position: relative; display: flex; min-width: 0; flex-direction: column; gap: 2px; margin-left: -12px; }
+.settings-sections hr { width: calc(100% - 24px); margin: var(--space-2) 12px; border: 0; border-top: 1px solid var(--border-soft); }
+.settings-sections .segment-marker { border-radius: var(--radius-key); background-color: var(--field-bg); box-shadow: none; }
+.settings-sections button { position: relative; z-index: 1; display: flex; min-height: 2.375rem; align-items: center; gap: 11px; border-radius: var(--radius-key); padding: 0 12px; color: var(--text-2); text-align: left; font-weight: var(--weight-medium); }
+.settings-sections button:hover:not(.active) { color: var(--text); background: var(--control-hover); }
+.settings-sections button.active { color: var(--text); font-weight: var(--weight-bold); }
+.settings-sections button svg { flex: none; }
+.settings-sections button.active svg { color: var(--accent-link); }
+.settings-sections button:active { transform: scale(.97); transition-duration: var(--t-press); }
+.settings-sections button:focus-visible { outline-offset: -2px; }
+.settings-section-attention { width: 7px; height: 7px; flex: none; margin-left: auto; border-radius: var(--radius-pill); background: var(--warn-text); }
+.settings-panel, .settings-group, .settings-groups, .settings-list { min-width: 0; }
+.settings-groups { display: grid; gap: 28px; }
+.settings-panel > .settings-groups > * { animation: rise .24s var(--ease-out) both; }
+.settings-group { display: grid; gap: 10px; }
+.settings-group > :is(h2, h3), .settings-group-head h3 { font-size: var(--type-4); font-weight: var(--weight-bold); line-height: 1.3; }
+.settings-group > :is(h2, h3) { padding: 0 4px; }
+.settings-group > p { padding: 0 4px; color: var(--text-muted); }
+.settings-group-head { display: flex; min-height: var(--control-sm); align-items: center; justify-content: space-between; gap: var(--space-3); padding: 0 4px; }
+.settings-list { border-radius: 20px; padding: 3px 20px; background: var(--surface); box-shadow: var(--shadow-card); }
+.settings-list article { display: flex; min-width: 0; min-height: 3.5rem; align-items: center; gap: var(--space-2) var(--space-4); padding: 10px 0; }
+.settings-list > * + * { border-top: 1px solid var(--border-soft); }
+.settings-list article > button, .settings-list article > .workflow-actions { flex: none; }
+.settings-list article > .workflow-actions { justify-content: flex-end; }
+.settings-list article > .workflow-notice { flex: 1; }
+.setting-copy { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.setting-copy strong, .setting-copy > bdi { font-weight: var(--weight-medium); }
+.setting-copy p { margin-top: 1px; color: var(--text-muted); font-size: var(--type-2); line-height: 1.4; }
+.setting-copy small { display: block; margin-top: 1px; color: var(--text-muted); font-size: var(--type-2); overflow-wrap: anywhere; }
+.setting-copy p.recovery-request-warning { color: var(--warn-text); }
+.settings-list .settings-row-expandable { flex-wrap: wrap; }
+.settings-row-expandable > :is(.diagnostics-detail, .workflow-form, .server-facts, .server-problem, .workflow-notice) { flex: 1 0 100%; }
+.settings-list .workflow-form { width: 100%; padding: 14px 0; }
+.settings-list article.workflow-form { flex-direction: column; align-items: stretch; }
+.settings-list article .workflow-form { padding: 4px 0 8px; }
+.settings-list article.settings-form:not(.workflow-form) { flex-wrap: nowrap; }
+.settings-list .workflow-form > .workflow-actions { justify-content: flex-end; }
+.settings-view .workflow-actions .form-aside { margin-right: auto; }
+.settings-list .workflow-form-row.setting-row { flex-flow: row nowrap; align-items: center; }
+.settings-group > .workflow-form, .authenticator-results > .workflow-form, .checkup-view > .workflow-form { border-radius: var(--radius-xl); padding: 18px; background: var(--surface); box-shadow: var(--shadow-card); }
+.settings-list > .pending-changes { overflow: visible; margin: 0 -20px; border-radius: 0; background: transparent; box-shadow: none; }
+.settings-list .pending-change { padding-inline: 20px; }
+.settings-service-actions, .website-icon-actions { display: flex; flex: none; align-items: center; gap: var(--space-2); }
+.settings-list .settings-manage, .settings-list article > .secondary-button { min-height: 2.125rem; border-radius: 10px; padding-inline: 14px; font-size: var(--type-2); white-space: nowrap; }
+.settings-list .text-button { font-size: var(--type-2); white-space: nowrap; }
+.settings-list article > .text-button:last-child, .settings-list article > .workflow-actions > .text-button:last-child, .settings-list .diagnostic-actions > .text-button:last-child { margin-right: calc(-1 * var(--space-3)); }
+.settings-group > :empty { display: none; }
+.server-facts { display: grid; gap: 2px; color: var(--text-muted); font-size: var(--type-2); overflow-wrap: anywhere; }
+.server-problem { color: var(--warn-text); font-size: var(--type-2); }
+.diagnostic-actions { display: flex; max-width: 100%; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2); }
+.diagnostics-detail summary { display: inline-flex; min-height: 1.75rem; align-items: center; gap: 6px; color: var(--text-2); font-size: var(--type-2); font-weight: var(--weight-medium); list-style: none; cursor: pointer; }
+.diagnostics-detail summary:focus-visible { border-radius: var(--radius-sm); outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.diagnostics-detail summary svg { flex: none; color: var(--text-muted); transition: transform var(--t-fast) ease; }
+.diagnostics-detail[open] summary svg { transform: rotate(90deg); }
+.diagnostics-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-5); margin-top: var(--space-3); border-radius: var(--radius-lg); padding: var(--space-4); background: var(--surface-inset); }
+.diagnostics-breakdown { display: grid; align-content: start; gap: 6px; font-size: var(--type-2); }
+.diagnostics-breakdown strong { font-weight: var(--weight-bold); }
+.diagnostics-breakdown li { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); padding: 3px 0; }
+.diagnostics-breakdown li small { color: var(--text-muted); font-size: var(--type-2); white-space: nowrap; }
+.diagnostics-detail .tiny-note { margin-top: var(--space-3); }
+.report-panel > p { max-width: 62ch; }
+.report-panel .workflow-code { align-self: flex-start; }
+.report-text { max-height: 18rem; overflow: auto; margin: 0; border-radius: var(--radius-lg); padding: var(--space-3) var(--space-4); background: var(--surface-inset); font-family: var(--font-code); font-size: var(--type-1); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.shortcut-list { display: grid; width: 100%; padding: 2px 0 6px; }
+.shortcut-list > div { display: flex; min-height: 2.125rem; align-items: center; justify-content: space-between; gap: var(--space-4); }
+.shortcut-list dt { min-width: 0; color: var(--text-2); }
+.shortcut-list dd { display: flex; flex: none; align-items: center; gap: 4px; color: var(--text-muted); font-size: var(--type-2); }
+.sync-steps { padding-block: 4px; }
+.sync-step { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 14px; padding: 16px 0; }
+.sync-step-number { display: grid; width: 26px; height: 26px; place-items: center; border-radius: var(--radius-pill); color: var(--text-muted); background: var(--field-bg); font-size: var(--type-2); font-weight: var(--weight-bold); line-height: 1; font-variant-numeric: tabular-nums; }
+.sync-step.current .sync-step-number { color: var(--on-accent); background: var(--accent); box-shadow: var(--edge-dark); }
+.sync-step-body > strong { display: block; padding-top: 3px; font-weight: var(--weight-bold); }
+.sync-step:not(.current) .sync-step-body > strong { color: var(--text-muted); font-weight: var(--weight-medium); }
+.sync-step-body p { margin-top: 2px; color: var(--text-muted); font-size: var(--type-2); }
+.sync-step-actions { margin-top: var(--space-3); }
+.settings-list article.count-row { min-height: 2.5rem; justify-content: space-between; padding-block: 6px; }
+.settings-list article.import-reason { padding-left: var(--space-4); color: var(--text-muted); font-size: var(--type-2); }
+.settings-group > .settings-list + .settings-list { margin-top: 2px; }
+.import-choice { display: flex; flex: none; align-items: center; gap: var(--space-2); }
+.import-choice .sort-control { width: 12.5rem; }
+.picker-placeholder { flex: 1; color: var(--text-muted); text-align: left; }
+.settings-list .terminal-options { height: 2.125rem; border-radius: 10px; font-size: var(--type-2); font-weight: var(--weight-bold); }
+.settings-list .theme-toggle button, .settings-list :is(.auto-lock-options, .clipboard-clear-options) button { min-height: 1.75rem; padding-inline: 12px; }
+.recovery-confirm { display: flex; align-items: center; gap: 10px; color: var(--text); }
+
+@container (max-width: 760px) {
+  .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  .settings-layout > .sort-control, .settings-layout > .sort-control > button { width: 100%; }
+}
+@container (max-width: 560px) {
+  .settings-list { padding-inline: 16px; }
+  .settings-list article { flex-wrap: wrap; }
+  .settings-list article .setting-copy { flex-basis: 9rem; }
+  .settings-list article:has(.theme-toggle, .auto-lock-options, .clipboard-clear-options, .settings-service-actions, .import-choice) .setting-copy { flex-basis: 100%; }
+  .settings-list article > :is(.theme-toggle, .auto-lock-options, .clipboard-clear-options) { width: 100%; }
+  .settings-list :is(.theme-toggle, .auto-lock-options, .clipboard-clear-options) button { padding-inline: 4px; }
+  .settings-list .workflow-form-row:not(.setting-row) { flex-direction: column; align-items: stretch; }
+  .diagnostics-columns { grid-template-columns: minmax(0, 1fr); }
+  .import-choice, .import-choice .sort-control { width: 100%; flex: 1; }
+}
+.settings-groups > button { justify-self: start; }
+.settings-group > .workflow-list { border-radius: var(--radius-xl); padding: 2px 18px; background: var(--surface); box-shadow: var(--shadow-card); }

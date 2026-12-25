@@ -6,6 +6,7 @@ use sesame_app::application::{
 };
 use sesame_core::unix_timestamp;
 use sesame_native_ui::approval::{Choice, Entry};
+use sesame_native_ui::backend::RecordKind;
 
 pub(crate) struct Prompt {
     pub title: String,
@@ -113,6 +114,7 @@ fn logins(
         .map(|row| {
             (
                 Choice {
+                    kind: RecordKind::Login,
                     label: row.title.clone(),
                     detail: account(row),
                     note: joined(matched(row.match_kind, &row.saved_origin), note(row)),
@@ -240,6 +242,7 @@ fn describe(event: &ApprovalEvent, hint: Option<&ReleaseRecordHint>) -> Prompt {
                     logins(&e.candidates, "Update login", |_| String::new());
             } else {
                 prompt.choices = vec![Choice {
+                    kind: RecordKind::Login,
                     label: e.title.clone(),
                     detail: if e.username.is_empty() {
                         "No username captured".into()
@@ -268,6 +271,7 @@ fn describe(event: &ApprovalEvent, hint: Option<&ReleaseRecordHint>) -> Prompt {
                     };
                     (
                         Choice {
+                            kind: RecordKind::Card,
                             label: card.title().into(),
                             detail: if card.last_four.is_empty() {
                                 brand.into()
@@ -293,6 +297,7 @@ fn describe(event: &ApprovalEvent, hint: Option<&ReleaseRecordHint>) -> Prompt {
                 .map(|identity| {
                     (
                         Choice {
+                            kind: RecordKind::Identity,
                             label: identity.label.clone(),
                             detail: String::new(),
                             note: history(hint, &identity.id),
@@ -314,6 +319,7 @@ fn describe(event: &ApprovalEvent, hint: Option<&ReleaseRecordHint>) -> Prompt {
                 .map(|row| {
                     (
                         Choice {
+                            kind: RecordKind::Login,
                             label: if row.title.is_empty() {
                                 row.username.clone()
                             } else {
