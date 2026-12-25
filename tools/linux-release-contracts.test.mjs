@@ -213,7 +213,7 @@ test('the Linux release workflow publishes only after both installed-package gat
   assert.match(workflow, /verify-linux-release-evidence\.mjs/, 'the lane does not independently verify the downloaded evidence')
   const publish = workflow.slice(workflow.indexOf('publish:'))
   assert.match(publish, /needs: \[build-and-test, sign-and-attest, verify-fresh\]/, 'publication does not wait for the gates')
-  assert.match(workflow, /\n  sign-and-attest:\n    needs: \[build-and-test, test-packages\]\n/, 'signing does not wait for the installed-package gates')
+  assert.match(workflow, /\n {2}sign-and-attest:\n {4}needs: \[build-and-test, test-packages\]\n/, 'signing does not wait for the installed-package gates')
   assert.match(publish, /submit-release-candidate\.mjs/, 'the lane does not submit the server candidate')
   const build = workflow.slice(workflow.indexOf('\n  build-and-test:\n'), workflow.indexOf('\n  sign-and-attest:\n'))
   assert.doesNotMatch(build, /id-token/, 'the Linux build job must not be able to mint an OIDC token')

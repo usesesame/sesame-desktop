@@ -396,23 +396,23 @@ jobs:
         with:
           node-version-file: .node-version
 
+      - name: Install the pinned Sigstore client
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4, Cosign v3.1.5
+
       - name: Download the frozen Linux handoff
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sesame-linux-build-${{ github.ref_name }}
           path: release-handoff
 
-      - name: Re-hash every downloaded package against the frozen manifest
-        run: node tools/verify-linux-handoff.mjs release-handoff "$(basename "$(ls release-handoff/*.release.json)")"
-
-      - name: Install the pinned Sigstore client
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4, Cosign v3.1.5
-
       - name: Check the packages against the digests the build job recorded
         env:
           SESAME_DEB_RPM_DIGESTS: ${{ needs.build-and-test.outputs.deb-rpm-digests }}
           SESAME_APPIMAGE_DIGESTS: ${{ needs.build-and-test.outputs.appimage-digests }}
         run: node tools/linux-package-digests.mjs verify release-handoff
+
+      - name: Re-hash every downloaded package against the frozen manifest
+        run: node tools/verify-linux-handoff.mjs release-handoff "$(basename "$(ls release-handoff/*.release.json)")"
 
       - name: Keylessly sign every package and the release manifest
         run: |
@@ -456,11 +456,11 @@ jobs:
         with:
           node-version-file: .node-version
 
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4, Cosign v3.1.5
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sesame-linux-release-${{ github.ref_name }}
-
-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4, Cosign v3.1.5
 
       - name: Check the packages against the digests the build job recorded
         env:

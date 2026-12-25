@@ -134,7 +134,68 @@ test('the build job records each package in the step after it is finished', () =
   assert.match(job('build-and-test'), /outputs:\n\s+deb-rpm-digests: \$\{\{ steps\.deb-rpm\.outputs\.packages \}\}\n\s+appimage-digests: \$\{\{ steps\.appimage\.outputs\.packages \}\}\n/)
 })
 
-const verifies = (directory) => new RegExp(`env:\\n\\s+SESAME_DEB_RPM_DIGESTS: \\$\\{\\{ needs\\.build-and-test\\.outputs\\.deb-rpm-digests \\}\\}\\n\\s+SESAME_APPIMAGE_DIGESTS: \\$\\{\\{ needs\\.build-and-test\\.outputs\\.appimage-digests \\}\\}\\n\\s+run: node tools/linux-package-digests\\.mjs verify ${directory}\\s*$`)
+const verifies = (directory) => new RegExp(`^ {6}- name: [^\\n]+\\n {8}env:\\n {10}SESAME_DEB_RPM_DIGESTS: \\$\\{\\{ needs\\.build-and-test\\.outputs\\.deb-rpm-digests \\}\\}\\n {10}SESAME_APPIMAGE_DIGESTS: \\$\\{\\{ needs\\.build-and-test\\.outputs\\.appimage-digests \\}\\}\\n {8}run: node tools/linux-package-digests\\.mjs verify ${directory}\\s*$`)
+
+const downloads = {
+  'sesame-linux-packages': { path: undefined, directory: 'release-packages' },
+  'sesame-linux-build': { path: 'release-handoff', directory: 'release-handoff' },
+  'sesame-linux-release': { path: undefined, directory: 'release-handoff' },
+}
+const downloadStep = /^ {6}- (?:name: [^\n]+\n {8})?uses: actions\/download-artifact@[0-9a-f]{40}(?: # [^\n]+)?\n {8}with:\n {10}name: (sesame-linux-[a-z]+)-\$\{\{ github\.ref_name \}\}(?:\n {10}path: (\S+))?\s*$/
+
+const reviewDownloads = (text) => {
+  const problems = []
+  let checked = 0
+  for (const block of text.slice(text.indexOf('\njobs:\n') + 6).split(/\n(?= {2}[A-Za-z0-9_-]+:)/)) {
+    const list = block.split(/\n(?= {6}- )/)
+    const name = list[0].trim().split(':')[0]
+    for (const [index, step] of list.entries()) {
+      if (!/download-artifact|gh run download|actions\/artifacts/.test(step)) continue
+      const [, artifact, target] = step.match(downloadStep) ?? []
+      const expected = downloads[artifact]
+      if (!expected || target !== expected.path) problems.push(`${name} downloads an artifact in a form this contract does not know`)
+      else if (!verifies(expected.directory).test(list[index + 1] ?? '')) problems.push(`${name} does not check the digests in the step after its download`)
+      else if (!/\n {4}needs: (?:build-and-test|\[build-and-test, [^\]\n]+\])\n/.test(list[0])) problems.push(`${name} cannot read the digests from the build job`)
+      else checked += 1
+    }
+  }
+  return { checked, problems }
+}
+
+test('every job that downloads the packages checks their digests in the next step', () => {
+  assert.deepEqual(reviewDownloads(workflow), { checked: 4, problems: [] })
+})
+
+test('a job or step that uses downloaded packages before the check is refused', () => {
+  const inJob = (name, change) => {
+    const before = job(name)
+    const after = change(before)
+    assert.notEqual(after, before, `the sample did not change ${name}`)
+    return workflow.replace(before, () => after)
+  }
+  const beforeCheck = (step) => (body) => body.replace('      - name: Check the packages against', (check) => `${step}\n${check}`)
+  const download = steps('publish').find((step) => step.includes('download-artifact')).trimEnd()
+  const newJob = (needs, ...list) => `${workflow.trimEnd()}\n\n  install-rpm:\n    needs: ${needs}\n    runs-on: ubuntu-24.04\n    steps:\n${list.join('\n\n')}\n`
+  const install = '      - run: sudo rpm --install release-handoff/*.rpm'
+  const check = steps('publish').find((step) => step.includes('linux-package-digests.mjs')).trimEnd()
+  assert.deepEqual(reviewDownloads(newJob('[build-and-test, sign-and-attest]', download, check, install)), { checked: 5, problems: [] })
+  const samples = {
+    'a new job installs an unchecked rpm': newJob('[build-and-test, sign-and-attest]', download, install),
+    'publish uploads before the check': inJob('publish', beforeCheck('      - run: gh release upload "$GITHUB_REF_NAME" release-handoff/*.deb\n')),
+    'signing attests before the check': inJob('sign-and-attest', beforeCheck('      - run: cosign attest-blob --yes --predicate predicate.json release-handoff/*.deb\n')),
+    'a new job checks after it installs': newJob('[build-and-test, sign-and-attest]', download, install, check),
+    'a new job cannot read the digests': newJob('sign-and-attest', download, check, install),
+    'a second download follows the check': newJob('[build-and-test, sign-and-attest]', download, check, download, install),
+    'a download goes to another folder': newJob('[build-and-test, sign-and-attest]', `${download}\n          path: elsewhere`, check),
+    'a download takes every artifact': newJob('[build-and-test, sign-and-attest]', download.replace(/\n {8}with:[\s\S]*$/, ''), check),
+    'a script downloads the artifact': newJob('[build-and-test, sign-and-attest]', '      - run: gh run download "$GITHUB_RUN_ID"', install),
+    'the check may be skipped': newJob('[build-and-test, sign-and-attest]', download, check.replace('\n        env:', '\n        if: false\n        env:'), install),
+    'the check may fail': newJob('[build-and-test, sign-and-attest]', download, `${check}\n        continue-on-error: true`, install),
+  }
+  for (const [label, sample] of Object.entries(samples)) {
+    assert.equal(reviewDownloads(sample).problems.length, 1, `${label}, and the contract accepted it`)
+  }
+})
 
 test('the test job checks the packages before any other code runs and again before it freezes them', () => {
   const tests = steps('test-packages')
@@ -152,14 +213,16 @@ test('signing, fresh verification and publication each check the digests from th
     ['publish', /publish-linux-release\.mjs/],
   ]) {
     const list = steps(name)
-    assert.match(list[at(list, action) - 1], verifies('release-handoff'), `${name} does not check the packages in the step before it uses them`)
-    assert.match(job(name), /\n {4}needs: \[build-and-test, /, `${name} cannot read the digests from the build job`)
+    const use = at(list, action)
+    const check = at(list, verifies('release-handoff'))
+    assert.ok(check < use, `${name} uses the packages before it checks them`)
+    for (const step of list.slice(check + 1, use)) assert.match(step, /\n {8}run: node tools\/verify-linux-handoff\.mjs release-handoff [^\n]+\s*$/, `${name} runs something else between the check and its use of the packages`)
   }
 })
 
 test('recorded digests reach every job as environment data and never as script text', () => {
   const lines = workflow.split('\n').filter((entry) => /outputs\.(?:packages|[a-z-]*digests)/.test(entry))
-  assert.equal(lines.length, 12)
+  assert.ok(lines.length >= 12)
   for (const line of lines) {
     assert.match(line, /^\s+(?:SESAME_(?:DEB_RPM|APPIMAGE)_DIGESTS|deb-rpm-digests|appimage-digests): \$\{\{ [a-z.-]+ \}\}$/, line)
   }
