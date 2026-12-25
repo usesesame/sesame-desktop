@@ -23,7 +23,8 @@ fn an_import_starts_from_the_chosen_format() {
     click(&mut rt, "import-choose");
     pump_worker(&mut rt);
     assert_eq!(sent(&held), ["firefox-csv"]);
-    assert!(page(&rt).contains("Import 2 items"));
+    assert!(page(&rt).contains("Import up to 3 items"));
+    assert!(page(&rt).contains("Sesame skips exact copies"));
     click(&mut rt, "include-matches");
     assert!(page(&rt).contains("Import 3 items"));
     click(&mut rt, "import-cancel");

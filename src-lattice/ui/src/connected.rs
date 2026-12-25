@@ -1125,7 +1125,7 @@ impl Desktop {
                 let Some(plan) = s.import_plan.clone() else {
                     return;
                 };
-                if !s.include_duplicates && plan.total <= plan.duplicates {
+                if plan.total == 0 {
                     return;
                 }
                 (

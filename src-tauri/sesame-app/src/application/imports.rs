@@ -5,13 +5,12 @@ use crate::vault::backup::snapshot_vault_revision;
 use crate::vault::imports::{parse_import_entries, read_import_file, validate_import_entries};
 use crate::vault::pending_import::{take_matching, PendingImport};
 use crate::vault::snapshot::{
-    duplicate_key, entries_by_duplicate_key, existing_import_relation, is_duplicate_key_eligible,
-    should_skip_exact_duplicate,
+    duplicate_key, entries_by_duplicate_key, is_duplicate_key_eligible, should_skip_exact_duplicate,
 };
 use crate::vault::storage::{commit_payload_change, materialize_entry_folder};
 use crate::vault::{
-    Card, ExistingImportRelation, Identity, ImportPreview, ImportPreviewResult, ImportResult,
-    SecureNote, SshKey, TaggedItem, VaultEntry, VaultPayload, VaultResult, VaultState,
+    Card, Identity, ImportPreview, ImportPreviewResult, ImportResult, SecureNote, SshKey,
+    TaggedItem, VaultEntry, VaultPayload, VaultResult, VaultState,
 };
 
 /// Same global ID namespace as editor, history, and trash mutations.
@@ -107,16 +106,13 @@ pub fn preview_import_in_state(
     let payload = session.open_payload()?;
     let existing_by_key = entries_by_duplicate_key(&payload.entries);
     let mut seen_import_keys = HashSet::new();
-    let mut exact_duplicates = 0;
-    let mut account_conflicts = 0;
+    let mut already_saved = 0;
     let mut duplicate_entries = 0;
     for entry in &parsed.entries {
         if is_duplicate_key_eligible(entry) {
             let key = duplicate_key(entry);
-            match existing_import_relation(entry, &existing_by_key) {
-                ExistingImportRelation::ExactDuplicate => exact_duplicates += 1,
-                ExistingImportRelation::AccountConflict => account_conflicts += 1,
-                ExistingImportRelation::None => {}
+            if existing_by_key.contains_key(&key) {
+                already_saved += 1;
             }
             if !seen_import_keys.insert(key) {
                 duplicate_entries += 1;
@@ -125,8 +121,7 @@ pub fn preview_import_in_state(
     }
     let preview = ImportPreview {
         total_entries: parsed.entries.len(),
-        exact_duplicates,
-        account_conflicts,
+        already_saved,
         duplicate_entries,
         missing_urls,
         invalid_urls: issues.invalid_urls,

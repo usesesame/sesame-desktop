@@ -558,8 +558,7 @@ pub struct MergeDuplicateLoginsResult {
 #[serde(rename_all = "camelCase")]
 pub struct ImportPreview {
     pub total_entries: usize,
-    pub exact_duplicates: usize,
-    pub account_conflicts: usize,
+    pub already_saved: usize,
     pub duplicate_entries: usize,
     pub missing_urls: usize,
     pub invalid_urls: usize,
