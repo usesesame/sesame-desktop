@@ -396,16 +396,23 @@ mod hybrid_tests {
         }
     }
 
-    fn leaves_none_of(keys: &[&[u8; 32]], operation: impl FnOnce()) -> bool {
-        let leftovers = StackLeftovers::after(operation);
-        keys.iter().all(|key| !leftovers.contain_part_of(key))
+    #[track_caller]
+    fn assert_none_left(leftovers: &StackLeftovers, keys: [&[u8; 32]; 3]) {
+        assert!(keys.iter().all(|key| !leftovers.contain_part_of(key)));
     }
 
     #[test]
     fn a_hybrid_package_leaves_no_key_on_the_stack() {
         let key = KeyBytes::random().expect("key");
         let (recipient, public) = pair();
-        let package = seal_vault_key_hybrid(&*key, &public, VAULT, 4).expect("package");
+        let mut package = Vec::new();
+        let sealing = StackLeftovers::after(|| {
+            package = seal_vault_key_hybrid(&*key, &public, VAULT, 4).expect("package");
+        });
+        let opening = StackLeftovers::after(|| {
+            drop(open_vault_key_hybrid(&package, &recipient, VAULT, 4));
+        });
+
         let (kem_ciphertext, rest) = package[1..].split_at(CIPHERTEXT_BYTES);
         let shared = recipient.decapsulate(kem_ciphertext).expect("shared");
         let wrapping_key = hybrid_wrapping_key(
@@ -414,13 +421,8 @@ mod hybrid_tests {
             &hybrid_context(VAULT, 4),
         )
         .expect("wrapping key");
-
-        assert!(leaves_none_of(&[&key], || {
-            drop(seal_vault_key_hybrid(&*key, &public, VAULT, 4));
-        }));
-        assert!(leaves_none_of(&[&key, &shared, &wrapping_key], || {
-            drop(open_vault_key_hybrid(&package, &recipient, VAULT, 4));
-        }));
+        assert_none_left(&sealing, [&key, &shared, &wrapping_key]);
+        assert_none_left(&opening, [&key, &shared, &wrapping_key]);
     }
 
     #[test]
@@ -428,7 +430,12 @@ mod hybrid_tests {
         let key = KeyBytes::random().expect("key");
         let device = EncryptionKeypair::generate().expect("device");
         let public = device.public_key();
-        let package = seal_vault_key(&*key, &public, VAULT).expect("package");
+        let mut package = Vec::new();
+        let sealing = StackLeftovers::after(|| {
+            package = seal_vault_key(&*key, &public, VAULT).expect("package");
+        });
+        let opening = StackLeftovers::after(|| drop(open_vault_key(&package, &device, VAULT)));
+
         let (ephemeral, rest) = package.split_at(X25519_KEY_BYTES);
         let ephemeral: [u8; X25519_KEY_BYTES] = ephemeral.try_into().expect("ephemeral");
         let shared = contributory_shared_secret(&device.secret, &PublicKey::from(ephemeral))
@@ -441,13 +448,8 @@ mod hybrid_tests {
             &rest[..KEY_PACKAGE_NONCE_BYTES],
         )
         .expect("wrapping key");
-
-        assert!(leaves_none_of(&[&key], || {
-            drop(seal_vault_key(&*key, &public, VAULT));
-        }));
-        assert!(leaves_none_of(&[&key, &shared, &wrapping_key], || {
-            drop(open_vault_key(&package, &device, VAULT));
-        }));
+        assert_none_left(&sealing, [&key, &shared, &wrapping_key]);
+        assert_none_left(&opening, [&key, &shared, &wrapping_key]);
     }
 
     #[test]

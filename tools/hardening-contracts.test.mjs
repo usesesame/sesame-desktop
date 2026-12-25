@@ -1253,9 +1253,10 @@ test('a Windows step that runs several commands stops at the first failure', () 
 })
 
 const PLAIN_RETURN = /fn (\w+)(?:<[^>]*>)?\([^{]*?\) -> [^{]*?(?<!&)(?<!&mut )\[u8; (?:32|\w*KEY_BYTES|SHARED_SECRET_BYTES)\]/g
-const PLAIN_VALUE = /\b(\w+): (?:Zeroizing<)?\[u8; (?:32|\w*KEY_BYTES|SHARED_SECRET_BYTES)\]/g
-const PLAIN_LOCAL = /let (?:mut )?(\w*key) = (?:Zeroizing::new\()?\[0/g
+const PLAIN_VALUE = /\b(\w+): (?:[\w:]+<)*\[u8; (?:32|\w*KEY_BYTES(?: as usize)?|SHARED_SECRET_BYTES)\]/g
+const PLAIN_LOCAL = /let (?:mut )?(\w*key) = (?:(?:\w+::)*Zeroizing::new\()?\[0/g
 const NOT_VAULT_KEYS = {
+  'sesame-core/src/vault_key.rs': ['bytes'],
   'sesame-core/src/release_record.rs': ['line_hash', 'prev'],
   'sesame-app/src/network/freshness.rs': ['key_bytes'],
   'sesame-app/src/application/updater.rs': ['public_key_array'],
@@ -1280,6 +1281,9 @@ test('vault keys travel in the wiped key type and never as plain arrays', () => 
     ['key', 'pub fn new(mut key: [u8; KEY_BYTES]) -> VaultResult<Self> {'],
     ['key_array', 'fn adopt(session: &mut UnlockedVault, mut key_array: [u8; 32]) -> VaultResult<()> {'],
     ['vault_key', 'struct Held { vault_key: Zeroizing<[u8; 32]>, }'],
+    ['key', 'pub struct AdoptionWraps { key: zeroize::Zeroizing<[u8; 32]>, }'],
+    ['key', 'pub fn new(mut key: [u8; KEY_BYTES as usize]) -> VaultResult<Self> {'],
+    ['new_key', 'let mut new_key = zeroize::Zeroizing::new([0u8; 32]);'],
     ['derive_key', 'fn derive_key(vault_key: &[u8; 32], salt: &[u8; 16]) -> VaultResult<Zeroizing<[u8; 32]>> {'],
     ['open_and_unwrap', 'pub fn open_and_unwrap(key_name: &str, ciphertext: &[u8]) -> VaultResult<[u8; 32]> {'],
     ['take', 'pub fn take(&mut self, now: u64) -> Option<([u8; 32], DeviceListEntry)> {'],
