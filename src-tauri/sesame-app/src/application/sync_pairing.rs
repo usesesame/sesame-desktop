@@ -331,9 +331,10 @@ where
             "This device must take the current vault key before it can add another device.".into(),
         );
     }
-    let mut state = local.clone();
-    state.entries = refreshed.update.entries.clone();
-    store.save_state(&state)?;
+    let state = store.change_state(|current| {
+        current.extend_entries(refreshed.update.entries.clone());
+        Ok(())
+    })?;
     let list = refreshed.update.list;
     if refreshed.server.current_revision == 0 {
         return Err("Sync this vault once before adding a device.".into());
@@ -497,9 +498,12 @@ where
         return Err(fork.into());
     }
     deliver_key_package(vault, client, identity, &entry, &package).await?;
-    let mut next = state;
-    next.entries.push(entry);
-    store.save_state(&next)?;
+    let mut entries = state.entries;
+    entries.push(entry);
+    store.change_state(|current| {
+        current.extend_entries(entries);
+        Ok(())
+    })?;
     Ok(ApprovedDeviceView {
         label: newcomer.label,
     })

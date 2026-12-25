@@ -122,6 +122,11 @@ impl Journal {
         }
     }
 
+    pub fn with_unseen_kit(mut self, kit: Option<&str>) -> Self {
+        self.recovery_kit = kit.map(|kit| Zeroizing::new(kit.to_string()));
+        self
+    }
+
     pub fn for_adoption(
         package: &KeyPackageV3,
         list: &DeviceList,

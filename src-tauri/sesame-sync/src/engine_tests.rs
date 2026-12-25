@@ -1241,3 +1241,56 @@ fn a_header_that_lands_after_the_state_answer_is_left_for_the_next_run() {
     let gap = vec![served(&world, &first), served(&world, &third)];
     assert!(verify_server_view(&behind, &instance_key(&world), &view(&gap, 2)).is_err());
 }
+
+#[test]
+fn a_key_made_by_a_device_that_left_is_never_the_current_one() {
+    let mut world = world();
+    let mut state = SyncState::new(VAULT, &world.laptop.device_id);
+    state.activated_epoch = 1;
+    assert!(state.holds_key_for(&world.list));
+
+    let left = remove_entry(&world.desktop, &world.list, &world.desktop.device_id).expect("leave");
+    world.list.extend(&left).expect("extend");
+    state.activated_epoch = world.list.epoch();
+    assert!(world.list.key_maker_left());
+    assert!(state.is_at_epoch_of(&world.list));
+    assert!(!state.holds_key_for(&world.list));
+
+    let rotated = rotate_entry(&world.laptop, &world.list).expect("rotate");
+    world.list.extend(&rotated).expect("extend");
+    state.activated_epoch = world.list.epoch();
+    assert!(!world.list.key_maker_left());
+    assert!(state.holds_key_for(&world.list));
+}
+
+#[test]
+fn a_key_made_by_the_device_that_removed_another_stays_current() {
+    let mut world = world();
+    let removed =
+        remove_entry(&world.laptop, &world.list, &world.desktop.device_id).expect("remove");
+    world.list.extend(&removed).expect("extend");
+    assert!(!world.list.key_maker_left());
+}
+
+#[test]
+fn a_saved_state_never_loses_entries_or_moves_its_head_back() {
+    let world = world();
+    let mut state = SyncState::new(VAULT, &world.laptop.device_id);
+    state.entries = world.entries.clone();
+    state.extend_entries(world.entries[..1].to_vec());
+    assert_eq!(state.entries, world.entries);
+    let mut other = world.entries.clone();
+    other.reverse();
+    other.push(world.entries[0].clone());
+    state.extend_entries(other);
+    assert_eq!(state.entries, world.entries);
+
+    let first = plan_header(&world.laptop.device_id, &world.list, None).expect("plan");
+    let first = build_header(&world.laptop, &first, &[1; 24], &[2; 64]);
+    let second = plan_header(&world.laptop.device_id, &world.list, Some(&first)).expect("plan");
+    let second = build_header(&world.laptop, &second, &[3; 24], &[4; 64]);
+    state.advance_head(&second, "newer", None);
+    state.advance_head(&first, "older", None);
+    assert_eq!(state.head, Some(second));
+    assert_eq!(state.payload_digest, "newer");
+}

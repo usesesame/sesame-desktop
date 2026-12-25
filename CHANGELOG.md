@@ -12,6 +12,13 @@ release cannot be published without saying what changed in it.
   before opening the file picker if you need to confirm your identity again.
 - If you choose **Add a login** during setup, the Sync prompt waits until
   you close the editor.
+- When a device leaves Sync, one of your other devices now makes the next vault
+  key, so the device that left cannot read what you save afterwards. If a device
+  has already left your synced vault, Sesame asks you to take a new key.
+  Update every synced device to get this protection.
+- A device that joins Sync refuses a copy of the vault saved before the current
+  vault key.
+- A late answer to an upload no longer undoes a newer Sync change on the device.
 
 ## 0.8.1
 

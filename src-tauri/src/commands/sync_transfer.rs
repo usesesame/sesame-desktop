@@ -16,6 +16,14 @@ pub use crate::application::sync_transfer::{
 
 const ALREADY_SYNCING: &str = "Sesame is already syncing. Try again in a moment.";
 
+pub(super) fn claim(
+    coordinator: &crate::sync::coordinator::Coordinator,
+) -> Result<crate::sync::coordinator::ManualRun, String> {
+    coordinator
+        .begin_manual()
+        .ok_or_else(|| ALREADY_SYNCING.to_string())
+}
+
 fn release_manual_run(
     app: &AppHandle,
     state: &VaultState,
@@ -52,9 +60,7 @@ pub async fn sync_upload_vault(
     state: tauri::State<'_, VaultState>,
     coordinator: tauri::State<'_, crate::sync::coordinator::Coordinator>,
 ) -> Result<SyncTransferResult, String> {
-    let run = coordinator
-        .begin_manual()
-        .ok_or_else(|| ALREADY_SYNCING.to_string())?;
+    let run = claim(&coordinator)?;
     let result = upload_vault(app.clone(), state.clone()).await;
     release_manual_run(&app, &state, run, result.is_err());
     result
@@ -85,9 +91,7 @@ pub async fn sync_download_vault(
     state: tauri::State<'_, VaultState>,
     coordinator: tauri::State<'_, crate::sync::coordinator::Coordinator>,
 ) -> Result<SyncTransferResult, String> {
-    let run = coordinator
-        .begin_manual()
-        .ok_or_else(|| ALREADY_SYNCING.to_string())?;
+    let run = claim(&coordinator)?;
     let result = download_vault(app.clone(), state.clone()).await;
     release_manual_run(&app, &state, run, result.is_err());
     result
@@ -100,6 +104,7 @@ pub async fn sync_take_new_key(
     coordinator: tauri::State<'_, crate::sync::coordinator::Coordinator>,
     master_password: String,
 ) -> Result<SyncTakeKeyResult, String> {
+    let _run = claim(&coordinator)?;
     let store = SyncStore::new(local_data_dir(&app)?);
     crate::application::sync::require_unlocked(&state, "Unlock Sesame before taking the new key.")?;
     store.require_no_fork_alarm()?;
@@ -147,10 +152,12 @@ pub async fn sync_remove_device(
     app: AppHandle,
     state: tauri::State<'_, VaultState>,
     prepared: tauri::State<'_, PreparedKeyChange>,
+    coordinator: tauri::State<'_, crate::sync::coordinator::Coordinator>,
     device_id: String,
     master_password: String,
     recovery_kit: String,
 ) -> Result<(), String> {
+    let _run = claim(&coordinator)?;
     let recovery_kit = zeroize::Zeroizing::new(recovery_kit);
     let store = SyncStore::new(local_data_dir(&app)?);
     let identity = store.this_identity(&state)?;
@@ -178,9 +185,11 @@ pub async fn sync_rotate_vault_key(
     app: AppHandle,
     state: tauri::State<'_, VaultState>,
     prepared: tauri::State<'_, PreparedKeyChange>,
+    coordinator: tauri::State<'_, crate::sync::coordinator::Coordinator>,
     master_password: String,
     recovery_kit: String,
 ) -> Result<(), String> {
+    let _run = claim(&coordinator)?;
     let recovery_kit = zeroize::Zeroizing::new(recovery_kit);
     let store = SyncStore::new(local_data_dir(&app)?);
     crate::application::sync::require_unlocked(
@@ -209,7 +218,9 @@ pub async fn sync_rotate_vault_key(
 pub async fn sync_upgrade_device_key(
     app: AppHandle,
     state: tauri::State<'_, VaultState>,
+    coordinator: tauri::State<'_, crate::sync::coordinator::Coordinator>,
 ) -> Result<(), String> {
+    let _run = claim(&coordinator)?;
     crate::application::sync::require_unlocked(
         &state,
         "Unlock Sesame before upgrading this device's key.",
@@ -259,9 +270,7 @@ pub async fn sync_resolve_conflict(
     coordinator: tauri::State<'_, crate::sync::coordinator::Coordinator>,
     keep: String,
 ) -> Result<SyncResolutionResult, String> {
-    let _run = coordinator
-        .begin_manual()
-        .ok_or_else(|| ALREADY_SYNCING.to_string())?;
+    let _run = claim(&coordinator)?;
     crate::application::sync_transfer::conflict_choice(&keep)?;
     let store = SyncStore::new(local_data_dir(&app)?);
     store.require_no_fork_alarm()?;
