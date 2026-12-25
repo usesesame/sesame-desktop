@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 
 const run = promisify(execFile)
 
-export const verifiedCliVersion = '2.13.0'
+export const verifiedCliVersion = '2.13.1'
 
 export const pinnedBundleTools = {
   x86_64: [
@@ -27,12 +27,6 @@ export const pinnedBundleTools = {
       name: 'linuxdeploy-plugin-appimage.AppImage',
       url: 'https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-appimage-x86_64.AppImage',
       sha256: '992d502a248e14ab185448ddf6f6e7d25558cb84d4623c354c3af350c25fccb3',
-    },
-    {
-      directory: 'gstreamer-1.0/x86_64',
-      name: 'libgsttauriasset.so',
-      url: 'https://github.com/tauri-apps/tauri-gstreamer-plugin/releases/download/gst-plugin-tauri-v0.0.2/libgsttauriasset-x86_64.so',
-      sha256: '7e94585bd146e20022df4fee574f10967840bae9ded3b5099a13b182cdb0d2f8',
     },
   ],
 }

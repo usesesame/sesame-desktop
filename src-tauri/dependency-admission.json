@@ -98,7 +98,7 @@
     },
     {
       "name": "eslint",
-      "version": "10.16",
+      "version": "10.17",
       "source": "npm",
       "reason": "In use before this gate was adopted."
     },
@@ -137,7 +137,7 @@
     },
     {
       "name": "jsdom",
-      "version": "31.0",
+      "version": "31.3",
       "source": "npm",
       "reason": "In use before this gate was adopted."
     },
@@ -223,13 +223,13 @@
     },
     {
       "name": "svelte",
-      "version": "5.60",
+      "version": "5.61",
       "source": "npm",
       "reason": "In use before this gate was adopted."
     },
     {
       "name": "svelte-check",
-      "version": "4.7",
+      "version": "4.8",
       "source": "npm",
       "reason": "In use before this gate was adopted."
     },
@@ -301,13 +301,13 @@
     },
     {
       "name": "typescript",
-      "version": "7.0",
+      "version": "7.1",
       "source": "npm",
       "reason": "In use before this gate was adopted."
     },
     {
       "name": "typescript-eslint",
-      "version": "8.74",
+      "version": "8.76",
       "source": "npm",
       "reason": "In use before this gate was adopted."
     },
@@ -340,8 +340,8 @@
     },
     {
       "name": "webkit2gtk",
-      "version": "3.0",
-      "reason": "The Linux webview hardening needs the WebKitGTK settings and process signals that Tauri does not re-export. It is already locked through Tauri at 3.0.0, so naming it directly adds no crate or version."
+      "version": "3.1",
+      "reason": "The Linux webview hardening needs the WebKitGTK settings and process signals that Tauri does not re-export. It is already locked through Tauri at 3.1.0, so naming it directly adds no crate or version."
     },
     {
       "name": "webview2-com",

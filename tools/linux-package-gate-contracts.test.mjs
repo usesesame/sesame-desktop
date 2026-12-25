@@ -18,7 +18,6 @@ const bundlerFetchedToolNames = [
   'AppRun-x86_64',
   'linuxdeploy-07333c6-x86_64.AppImage',
   'linuxdeploy-plugin-appimage.AppImage',
-  'libgsttauriasset.so',
 ]
 
 function shippedRecord(overrides = {}) {
@@ -366,9 +365,6 @@ test('every tool the Tauri bundler can fetch is pinned by version and hash', asy
   assert.equal(linuxdeploy.url, 'https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy-07333c6/linuxdeploy-x86_64.AppImage')
   const plugin = pins.find((pin) => pin.name === 'linuxdeploy-plugin-appimage.AppImage')
   assert.equal(plugin.url, 'https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-appimage-x86_64.AppImage')
-  const media = pins.find((pin) => pin.name === 'libgsttauriasset.so')
-  assert.equal(media.url, 'https://github.com/tauri-apps/tauri-gstreamer-plugin/releases/download/gst-plugin-tauri-v0.0.2/libgsttauriasset-x86_64.so')
-  assert.equal(media.sha256, '7e94585bd146e20022df4fee574f10967840bae9ded3b5099a13b182cdb0d2f8')
   for (const pin of pins) {
     assert.doesNotMatch(pin.url, /\/releases\/download\/continuous\//, `${pin.name} comes from a rolling release whose bytes change under the pin`)
   }
@@ -400,7 +396,6 @@ test('the verified tools occupy the cache paths read by the Linux bundler', asyn
     'AppRun-x86_64': 'AppRun-x86_64',
     'linuxdeploy-07333c6-x86_64.AppImage': 'linuxdeploy-07333c6-x86_64/linuxdeploy-07333c6-x86_64.AppImage',
     'linuxdeploy-plugin-appimage.AppImage': 'linuxdeploy-plugin-appimage-x86_64/linuxdeploy-plugin-appimage.AppImage',
-    'libgsttauriasset.so': 'gstreamer-1.0/x86_64/libgsttauriasset.so',
   }
   const toolsDir = await mkdtemp(path.join(tmpdir(), 'sesame-bundle-tools-'))
   const originalFetch = globalThis.fetch
