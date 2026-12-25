@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use argon2::Params;
@@ -11,8 +11,8 @@ compile_error!("low-cost-test-kdf weakens key derivation and must never reach an
 const TEST_SALT_PREFIX: &[u8; 16] = b"sesame-test-salt";
 const TEST_BLOCKS_PER_LANE: u32 = 8;
 
-static IN_TEST_PROGRAM: LazyLock<bool> =
-    LazyLock::new(|| std::env::current_exe().is_ok_and(|program| is_test_program(&program)));
+static RUNNING_PROGRAM: LazyLock<PathBuf> =
+    LazyLock::new(|| std::env::current_exe().unwrap_or_default());
 
 fn is_test_program(program: &Path) -> bool {
     program
@@ -25,10 +25,13 @@ fn is_test_program(program: &Path) -> bool {
 }
 
 pub(crate) fn mark_salt(salt: &mut [u8; 32]) {
-    if !*IN_TEST_PROGRAM {
-        return;
+    mark_salt_made_by(&RUNNING_PROGRAM, salt);
+}
+
+fn mark_salt_made_by(program: &Path, salt: &mut [u8; 32]) {
+    if is_test_program(program) {
+        salt[..TEST_SALT_PREFIX.len()].copy_from_slice(TEST_SALT_PREFIX);
     }
-    salt[..TEST_SALT_PREFIX.len()].copy_from_slice(TEST_SALT_PREFIX);
 }
 
 pub(crate) fn lower_cost(salt: &mut Vec<u8>, params: &KdfParams, config: Params) -> Params {
@@ -86,7 +89,9 @@ mod tests {
             "/work/target/debug/build/sesame-core/0a1b2c3d4e5f6071/out/sesame_core-0a1b2c3d4e5f6071",
             "/work/target/debug/deps/sesame_core-0a1b2c3d4e5f6071.exe",
         ] {
-            assert!(is_test_program(Path::new(program)), "{program}");
+            let mut salt = [0x2a; 32];
+            mark_salt_made_by(Path::new(program), &mut salt);
+            assert!(salt.starts_with(TEST_SALT_PREFIX), "{program}");
         }
         for program in [
             "/work/target/debug/sesame",
@@ -94,8 +99,11 @@ mod tests {
             "/work/target/debug/sesame-browser-host",
             "/usr/bin/sesame",
             "sesame",
+            "",
         ] {
-            assert!(!is_test_program(Path::new(program)), "{program}");
+            let mut salt = [0x2a; 32];
+            mark_salt_made_by(Path::new(program), &mut salt);
+            assert_eq!(salt, [0x2a; 32], "{program}");
         }
     }
 
