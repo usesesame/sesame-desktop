@@ -596,6 +596,13 @@ async function runRpmGate(context) {
   })
 }
 
+export const nativeBetaPrefix = 'native-beta-'
+
+export function appImageNames({ version, architecture, native = false }) {
+  const name = `Sesame_${version}_${architecture}.AppImage`
+  return native ? [name, `${nativeBetaPrefix}${name}`] : [name]
+}
+
 async function runAppImageGate(context) {
   const { staging, environment, platform, architecture, version, expectedElfMachine, expectedAppImageArchitecture, packagePath, packageBytes, packageSha256, steps, startedAt } = context
   const filename = path.basename(packagePath)
@@ -605,9 +612,9 @@ async function runAppImageGate(context) {
   const host = path.join(appDir, 'usr/bin/sesame-browser-host')
   const binaryBytes = await readFile(binary).catch(() => null)
   if (!binaryBytes) throw new Error('The AppImage extraction did not produce usr/bin/sesame.')
-  const expectedFilename = `Sesame_${version}_${expectedAppImageArchitecture}.AppImage`
-  const metadataOk = filename === expectedFilename && elfMachine(binaryBytes) === expectedElfMachine
-  record(steps, 'package.metadata', metadataOk, { filename, version, architecture }, metadataOk ? undefined : `The AppImage identity is not ${expectedFilename} on ${architecture}.`)
+  const expectedNames = appImageNames({ version, architecture: expectedAppImageArchitecture, native: context.options.native })
+  const metadataOk = expectedNames.includes(filename) && elfMachine(binaryBytes) === expectedElfMachine
+  record(steps, 'package.metadata', metadataOk, { filename, version, architecture }, metadataOk ? undefined : `The AppImage identity is not ${expectedNames.join(' or ')} on ${architecture}.`)
   const installOk = await executableFile(path.join(appDir, 'AppRun')) && await executableFile(binary)
   record(steps, 'package.install', installOk, { installKind: 'appimage-extract', binary }, installOk ? undefined : 'The AppImage extraction did not produce an executable AppRun and application binary.')
 

@@ -1,0 +1,289 @@
+name: Native beta packages
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: native-beta
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  VITE_SESAME_SITE_ORIGIN: https://usesesame.app
+  SESAME_API_BASE_URL: https://api.usesesame.app
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      sbom: ${{ steps.sbom.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - name: Require a tested commit on main and a published app to go back to
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/native-beta.mjs gate
+
+      - uses: dtolnay/rust-toolchain@f8be11a05b1d4f3fcebe6410cc16743212b999b0 # 1.98.0
+
+      - run: npm ci
+
+      - name: List every dependency and audit the list
+        id: sbom
+        run: |
+          version=$(node -p "require('./package.json').version")
+          npm run supply-chain:sbom:native
+          npm run supply-chain:sbom:audit -- --sbom "release-evidence/sesame-native-$version.cdx.json"
+          echo "sha256=$(sha256sum "release-evidence/sesame-native-$version.cdx.json" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-beta-part-sbom
+          path: release-evidence/sesame-native-*.cdx.json
+          if-no-files-found: error
+          retention-days: 7
+
+  linux:
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    outputs:
+      packages: ${{ steps.freeze.outputs.packages }}
+    env:
+      SESAME_CAPABILITY_PUBLIC_KEY: ${{ vars.SESAME_CAPABILITY_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - uses: dtolnay/rust-toolchain@f8be11a05b1d4f3fcebe6410cc16743212b999b0 # 1.98.0
+
+      - name: Install the packaging tools and what the current app needs to start
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            libwebkit2gtk-4.1-0 \
+            libgtk-3-0t64 \
+            libayatana-appindicator3-1 \
+            libfontconfig1-dev \
+            libsecret-tools \
+            xdg-utils \
+            rpm \
+            dbus \
+            bubblewrap \
+            xdg-dbus-proxy \
+            xvfb
+
+      - name: Allow unprivileged user namespaces for the web view sandbox
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
+      - name: Require the account key and refuse test settings
+        run: node tools/native-beta.mjs settings
+
+      - name: Refuse a build environment that weakens update transport
+        run: node tools/refuse-insecure-update-build.mjs
+
+      - name: Build the native packages
+        run: npm run desktop:lattice:bundle
+
+      - name: Freeze the packages before testing them
+        id: freeze
+        run: node tools/native-beta.mjs freeze linux src-lattice/target/bundle/release/bundle native-beta
+
+      - uses: ./.github/actions/package-browser
+
+      - name: Swap the frozen packages with the published app in both directions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          gh release download "v$version" --repo "$GITHUB_REPOSITORY" --dir published \
+            --pattern "Sesame_${version}_amd64.deb" --pattern "Sesame-$version-1.x86_64.rpm" --pattern SHA256SUMS-linux
+          for kind in deb rpm; do
+            current=$(ls "$PWD"/published/*.$kind)
+            native=$(ls "$PWD"/native-beta/*.$kind)
+            (cd native-beta && sha256sum "$(basename "$native")") > native-sums
+            bash tools/run-in-login-session.sh xvfb-run -a node tools/linux-shipped-package-gate.mjs --native --switch \
+              --package "$native" --previous "$current" --previous-sums published/SHA256SUMS-linux --out "native-beta-checks/$kind-native"
+            bash tools/run-in-login-session.sh xvfb-run -a node tools/linux-shipped-package-gate.mjs --switch \
+              --package "$current" --previous "$native" --previous-sums native-sums --out "native-beta-checks/$kind-back"
+          done
+
+      - name: Prove the frozen rpm and AppImage install, launch and answer a browser
+        run: |
+          for package in native-beta/*.rpm native-beta/*.AppImage; do
+            bash tools/run-in-login-session.sh xvfb-run -a node tools/linux-shipped-package-gate.mjs --native \
+              --package "$package" --out "native-beta-checks/${package##*.}"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: native-beta-checks
+          path: native-beta-checks
+          if-no-files-found: warn
+          retention-days: 30
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-beta-part-linux
+          path: native-beta
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    needs: gate
+    runs-on: windows-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    outputs:
+      packages: ${{ steps.freeze.outputs.packages }}
+    env:
+      SESAME_CAPABILITY_PUBLIC_KEY: ${{ vars.SESAME_CAPABILITY_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - uses: dtolnay/rust-toolchain@f8be11a05b1d4f3fcebe6410cc16743212b999b0 # 1.98.0
+
+      - run: npm ci
+
+      - name: Require the account key and refuse test settings
+        run: node tools/native-beta.mjs settings
+
+      - name: Refuse a build environment that weakens update transport
+        run: node tools/refuse-insecure-update-build.mjs
+
+      - name: Build the native packages
+        run: npm run desktop:lattice:bundle
+
+      - name: Freeze the packages before testing them
+        id: freeze
+        run: node tools/native-beta.mjs freeze windows src-lattice/target/bundle/release/bundle native-beta
+
+      - name: Fetch the published installer and check its digest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          gh release download "v$version" --repo "$GITHUB_REPOSITORY" --dir published \
+            --pattern "Sesame_${version}_x64-setup.exe" --pattern SHA256SUMS
+          cd published
+          grep -F "  Sesame_${version}_x64-setup.exe" SHA256SUMS | grep -v '\.sig$' > installer-sum
+          test "$(wc -l < installer-sum)" -eq 1
+          sha256sum --check --strict installer-sum
+
+      - name: Swap the frozen installer with the published app in both directions
+        shell: powershell
+        run: |
+          $current = @(Get-ChildItem -Path published -Filter '*-setup.exe' -File)
+          $native = @(Get-ChildItem -Path native-beta -Filter '*-setup.exe' -File)
+          if ($current.Count -ne 1 -or $native.Count -ne 1) { throw "Expected one installer for each app, found $($current.Count) and $($native.Count)." }
+          ./tools/test-windows-app-switch.ps1 -CurrentInstaller $current[0].FullName -NativeInstaller $native[0].FullName
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-beta-part-windows
+          path: native-beta
+          if-no-files-found: error
+          retention-days: 7
+
+  sign:
+    needs: [gate, linux, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-beta-part-*
+          merge-multiple: true
+          path: native-beta
+
+      - name: Compare every file with what the build jobs recorded
+        env:
+          LINUX_PACKAGES: ${{ needs.linux.outputs.packages }}
+          WINDOWS_PACKAGES: ${{ needs.windows.outputs.packages }}
+          SBOM_SHA256: ${{ needs.gate.outputs.sbom }}
+        run: node tools/native-beta.mjs assemble native-beta
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4, Cosign v3.1.5
+
+      - name: Sign every package and the manifest without a stored key
+        run: node tools/native-beta.mjs sign native-beta
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-beta-unverified
+          path: native-beta
+          if-no-files-found: error
+          retention-days: 7
+
+  verify:
+    needs: sign
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-beta-unverified
+          path: native-beta
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4, Cosign v3.1.5
+
+      - name: Verify every file and signature from the downloaded bytes
+        run: node tools/native-beta.mjs verify native-beta
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sesame-native-beta
+          path: native-beta
+          if-no-files-found: error
+          retention-days: 30
