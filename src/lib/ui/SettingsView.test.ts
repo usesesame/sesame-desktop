@@ -441,6 +441,14 @@ test('About Sesame links to the release notes when an update waits, and to the s
   expect(screen.getByText(/^The newest release was confirmed on /)).toBeTruthy()
 })
 
+test('What’s new beside an installable update opens the changelog, not the release page', async () => {
+  const props = renderSettings({ tab: 'about', updateSummary: summary({ available: true, reached: true, supported: true, version: '0.7.1' }, true) })
+
+  await fireEvent.click(screen.getByRole('button', { name: /What’s new/ }))
+  expect(props.onOpenAccountPage).toHaveBeenCalledWith('changelog')
+  expect(props.onOpenAccountPage).toHaveBeenCalledTimes(1)
+})
+
 test('compact settings keep attention labels and switch sections with the picker', async () => {
   const original = window.matchMedia
   window.matchMedia = vi.fn().mockReturnValue({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() })

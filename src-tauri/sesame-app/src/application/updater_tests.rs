@@ -471,16 +471,13 @@ fn download_failures_report_the_size_and_timeout_messages() {
 fn a_verified_update_becomes_an_available_status_and_no_update_becomes_unavailable() {
     let available = update_status(Some(UpdateRelease {
         version: "1.2.3".to_owned(),
-        body: Some("fictional release notes".to_owned()),
     }));
     assert!(available.available);
     assert_eq!(available.version.as_deref(), Some("1.2.3"));
-    assert_eq!(available.body.as_deref(), Some("fictional release notes"));
 
     let up_to_date = update_status(None);
     assert!(!up_to_date.available);
     assert!(up_to_date.version.is_none());
-    assert!(up_to_date.body.is_none());
 }
 
 #[test]
