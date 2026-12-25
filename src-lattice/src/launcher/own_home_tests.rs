@@ -1,7 +1,6 @@
 use super::*;
 use crate::test_profile::TempDataDir;
 use latticeui::platform::App;
-use latticeui::platform::session::HostState;
 use sesame_core::profile_lock::{PROFILE_IN_USE, ProfileLock};
 use std::ffi::OsString;
 use std::fs;
@@ -162,10 +161,7 @@ fn the_trial_refuses_every_way_into_the_installed_profile() {
     let apart = home.join("fictional");
     let parsed = parse_args(arguments(["--new-profile", apart.to_str().unwrap()])).unwrap();
     let stopped = preview(parsed).unwrap_err();
-    assert!(
-        stopped.contains("can't tell when this computer locks"),
-        "{stopped}"
-    );
+    assert!(stopped.contains("Window failed"), "{stopped}");
     assert!(apart.is_dir());
 }
 
@@ -218,6 +214,7 @@ fn the_installed_app_opens_the_profile_with_its_lock_and_a_copy() {
             .unwrap_err()
             .contains("Window failed")
     );
+    assert!(paths.data_dir().join("logs").exists());
     assert_eq!(copies(&paths), [VAULT]);
     assert_eq!(fs::read(paths.vault_path()).unwrap(), VAULT);
 }
@@ -246,12 +243,32 @@ fn nothing_opens_the_profile_before_its_lock_and_copy() {
         assert!(!paths.data_dir().join("logs").exists());
         let (monitor, host) = Monitor::from_host(HostState::Active);
         session = Some(host);
-        Ok(monitor)
+        Ok((monitor, None))
     })
     .unwrap();
     assert!(ProfileLock::acquire(paths.data_dir()).is_err());
     drop((window, session, profile));
     assert!(ProfileLock::acquire(paths.data_dir()).is_ok());
+}
+
+#[test]
+fn a_computer_without_a_login_session_opens_and_keeps_its_gate_open() {
+    let Some(home) = in_own_home() else { return };
+    let paths = profile_at(&home.join("fictional"));
+    let (window, _, _profile) = open(
+        Opening {
+            paths,
+            create: false,
+            theme: None,
+            integrations: false,
+            shell: None,
+        },
+        session_monitor,
+    )
+    .unwrap();
+    let monitor = window.session_monitor().unwrap();
+    assert!(monitor.gate().generation().is_some());
+    assert!(window.runtime.program.screen_lock_is_unwatched());
 }
 
 #[test]

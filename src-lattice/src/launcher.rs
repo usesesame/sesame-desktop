@@ -1,8 +1,10 @@
 use std::env;
 use std::path::PathBuf;
 
+#[cfg(target_os = "linux")]
+use latticeui::platform::session::HostState;
 #[cfg(any(target_os = "linux", windows))]
-use latticeui::platform::session::Monitor;
+use latticeui::platform::session::{HostSession, Monitor};
 #[cfg(any(target_os = "linux", windows))]
 use latticeui::platform::shell::{ActivationKind, SingleInstance, SingleInstanceRole};
 use latticeui::platform::{self, WindowOptions};
@@ -129,21 +131,33 @@ struct Opening {
 }
 
 #[cfg(any(target_os = "linux", windows))]
-fn session_monitor() -> Result<Monitor, String> {
-    #[cfg(target_os = "linux")]
-    let source = Monitor::system_or_user_display();
-    #[cfg(windows)]
-    let source = Monitor::system();
-    source.map_err(|error| format!("Sesame can't tell when this computer locks. {error}"))
+type ScreenLock = (Monitor, Option<HostSession>);
+
+#[cfg(target_os = "linux")]
+fn session_monitor() -> Result<ScreenLock, String> {
+    Ok(match Monitor::system_or_user_display() {
+        Ok(monitor) => (monitor, None),
+        Err(_) => {
+            let (monitor, unwatched) = Monitor::from_host(HostState::Active);
+            (monitor, Some(unwatched))
+        }
+    })
+}
+
+#[cfg(windows)]
+fn session_monitor() -> Result<ScreenLock, String> {
+    Monitor::system()
+        .map(|monitor| (monitor, None))
+        .map_err(|error| format!("Sesame can't tell when this computer locks. {error}"))
 }
 
 #[cfg(any(target_os = "linux", windows))]
 fn open(
     opening: Opening,
-    monitor: impl FnOnce() -> Result<Monitor, String>,
+    monitor: impl FnOnce() -> Result<ScreenLock, String>,
 ) -> Result<(Window, Theme, OpenProfile), String> {
     let profile = OpenProfile::open(&opening.paths)?;
-    let monitor = monitor()?;
+    let (monitor, unwatched) = monitor()?;
     sesame_lattice::diagnostics::start(&opening.paths);
     let core = HostCore::new(opening.paths);
     let remembered = core.remembered();
@@ -152,6 +166,9 @@ fn open(
     let keeper = core.clone();
     let mut app = super::connect(dark, core.clone(), monitor, opening.create)
         .remembering(remembered, move |choice| keeper.remember(choice));
+    if let Some(session) = unwatched {
+        app = app.without_screen_lock(session);
+    }
     if let Some(shell) = opening.shell {
         app = app.with_shell_host(shell);
     }
