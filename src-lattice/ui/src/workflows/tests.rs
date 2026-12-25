@@ -1862,6 +1862,31 @@ fn round2_fixes_lifecycle_guards_typed_edit_preservation_and_totp_catchup() {
 }
 
 #[test]
+fn a_computer_that_cannot_report_its_screen_lock_warns_and_still_opens() {
+    use latticeui::platform::session::{HostState, Monitor};
+
+    let warnings = |unwatched| {
+        let mut model = Desktop::overview(false, true, 4);
+        model.unwatched_screen = unwatched;
+        let mut rt = make_runtime(model);
+        rt.sender().send(Msg::Navigate(Page::Settings)).unwrap();
+        rt.advance(Duration::ZERO);
+        click(&mut rt, "settings-tab-security");
+        let in_settings = input::node(&rt, "screen-lock-warning").is_some();
+        rt.sender().send(Msg::Lock).unwrap();
+        rt.advance(Duration::ZERO);
+        assert!(input::node(&rt, "unlock-heading").is_some());
+        [
+            in_settings,
+            input::node(&rt, "screen-lock-warning").is_some(),
+        ]
+    };
+    let (_monitor, session) = Monitor::from_host(HostState::Active);
+    assert_eq!(warnings(None), [false, false]);
+    assert_eq!(warnings(Some(session)), [true, true]);
+}
+
+#[test]
 fn a_blocked_start_explains_itself_and_only_offers_to_quit() {
     let mut rt = make_runtime(Desktop::blocked(false, "The vault copy failed."));
     let doc = &rt.view().doc;

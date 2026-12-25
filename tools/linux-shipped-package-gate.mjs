@@ -60,6 +60,8 @@ export const requiredAppImageSteps = [
   'browser.host_reaches_app',
 ]
 
+export const unwatchedScreenCode = 'screen_lock_unwatched'
+
 export const evidenceFilenameByFormat = {
   deb: 'linux-shipped-package.json',
   rpm: 'linux-rpm-shipped-package.json',
@@ -176,6 +178,18 @@ function recordStop(steps, name, stop) {
   const step = record(steps, name, judged.ok, judged.value, judged.error)
   step.evidence = true
   return step
+}
+
+export function judgeScreenLock(output) {
+  return output.includes(unwatchedScreenCode)
+    ? { ok: false, error: 'The native app warned that it cannot follow the screen lock. Run this gate in a login session.' }
+    : { ok: true }
+}
+
+function recordScreenLock({ options, steps }, output) {
+  if (!options.native) return
+  const judged = judgeScreenLock(output)
+  record(steps, 'app.screen_lock', judged.ok, undefined, judged.error)
 }
 
 export function parseChecksums(text) {
@@ -353,8 +367,9 @@ async function launchAndStop(binary, { launchSeconds, logPath, environment, extr
   const alive = appProcessAlive(child)
   if (alive && whileRunning) await whileRunning()
   const stop = await stopApp(child)
-  await writeFile(logPath, log.join(''))
-  return { alive, stop }
+  const output = log.join('')
+  await writeFile(logPath, output)
+  return { alive, stop, output }
 }
 
 async function installPackage(packagePath) {
@@ -499,9 +514,10 @@ async function runDebGate(context) {
   await checkTerminalVerbs(steps, binary, environment)
 
   let reach = appNotRunning
-  const { alive, stop } = await launchAndStop(binary, { launchSeconds: options.launchSeconds, logPath: path.join(out, 'linux-launch.log'), environment, whileRunning: async () => { reach = await hostReachesApp(environment, context.capabilitiesRequest) } })
+  const { alive, stop, output } = await launchAndStop(binary, { launchSeconds: options.launchSeconds, logPath: path.join(out, 'linux-launch.log'), environment, whileRunning: async () => { reach = await hostReachesApp(environment, context.capabilitiesRequest) } })
   record(steps, 'app.launch', alive, undefined, alive ? undefined : 'The installed app exited before the launch window closed.')
   recordStop(steps, 'app.stop', stop)
+  recordScreenLock(context, output)
   const registration = browserRegistration(binary, environment)
   record(steps, 'browser.registration', registration.ok, registration.value, registration.error)
   record(steps, 'browser.host_reaches_app', reach.ok, reach.value, reach.error)
@@ -562,9 +578,10 @@ async function runRpmGate(context) {
   await checkTerminalVerbs(steps, binary, environment)
 
   let reach = appNotRunning
-  const { alive, stop } = await launchAndStop(binary, { launchSeconds: context.options.launchSeconds, logPath: path.join(out, 'linux-rpm-launch.log'), environment, whileRunning: async () => { reach = await hostReachesApp(environment, context.capabilitiesRequest) } })
+  const { alive, stop, output } = await launchAndStop(binary, { launchSeconds: context.options.launchSeconds, logPath: path.join(out, 'linux-rpm-launch.log'), environment, whileRunning: async () => { reach = await hostReachesApp(environment, context.capabilitiesRequest) } })
   record(steps, 'app.launch', alive, undefined, alive ? undefined : 'The installed app exited before the launch window closed.')
   recordStop(steps, 'app.stop', stop)
+  recordScreenLock(context, output)
   const registration = browserRegistration(binary, environment)
   record(steps, 'browser.registration', registration.ok, registration.value, registration.error)
   record(steps, 'browser.host_reaches_app', reach.ok, reach.value, reach.error)
@@ -633,9 +650,10 @@ async function runAppImageGate(context) {
 
   await removeBrowserRegistration(environment)
   let reach = appNotRunning
-  const { alive, stop } = await launchAndStop(packagePath, { launchSeconds: context.options.launchSeconds, logPath: path.join(context.out, 'linux-appimage-launch.log'), environment, extraEnv: { APPIMAGE_EXTRACT_AND_RUN: '1' }, whileRunning: async () => { reach = await hostReachesApp(environment, context.capabilitiesRequest) } })
+  const { alive, stop, output } = await launchAndStop(packagePath, { launchSeconds: context.options.launchSeconds, logPath: path.join(context.out, 'linux-appimage-launch.log'), environment, extraEnv: { APPIMAGE_EXTRACT_AND_RUN: '1' }, whileRunning: async () => { reach = await hostReachesApp(environment, context.capabilitiesRequest) } })
   record(steps, 'app.launch', alive, undefined, alive ? undefined : 'The AppImage exited before the launch window closed.')
   recordStop(steps, 'app.stop', stop)
+  recordScreenLock(context, output)
   const staged = await registrationStaged(environment, await realpath(packagePath))
   record(steps, 'browser.registration_staged', staged.ok, staged.value, staged.error)
   record(steps, 'browser.host_reaches_app', reach.ok, reach.value, reach.error)

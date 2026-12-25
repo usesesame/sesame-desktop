@@ -218,6 +218,7 @@ pub struct Desktop {
     shell_host: Option<Box<dyn shell_bridge::ShellHost>>,
     memory: Option<remembered::Memory>,
     blocked: Option<String>,
+    unwatched_screen: Option<latticeui::platform::session::HostSession>,
     hide_into_tray: bool,
     list_width: u32,
     list_drag: list_drag::ListDrag,
@@ -237,6 +238,10 @@ impl Desktop {
         (prefs.autostart_enabled, prefs.start_minimized) = host.startup();
         self.shell_host = Some(Box::new(host));
         self
+    }
+
+    pub fn screen_lock_is_unwatched(&self) -> bool {
+        self.unwatched_screen.is_some()
     }
 
     pub fn blocked(dark: bool, reason: impl Into<String>) -> Self {
@@ -279,6 +284,7 @@ impl Desktop {
             shell_host: None,
             memory: None,
             blocked: None,
+            unwatched_screen: None,
             hide_into_tray: false,
             list_width: remembered::LIST_WIDTH,
             list_drag: Default::default(),
