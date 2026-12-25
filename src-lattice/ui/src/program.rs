@@ -223,13 +223,14 @@ impl Program for Desktop {
 
     fn update(&mut self, msg: Msg, cx: &mut Context<Self::Msg>) {
         let before = self.shown_secrets();
+        let redrawn = cx.from_input() && self.edits_or_filters_secrets();
         self.handle(msg, cx);
         self.show_held(cx);
         self.watch_item_log(cx);
         self.watch_account(cx);
         self.tell_editing();
         let after = self.shown_secrets();
-        if before.iter().any(|secret| !after.contains(secret)) {
+        if redrawn || before.iter().any(|secret| !after.contains(secret)) {
             cx.forget_text();
         }
     }

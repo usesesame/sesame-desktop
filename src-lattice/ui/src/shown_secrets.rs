@@ -28,6 +28,13 @@ pub(super) enum Shown {
 }
 
 impl Desktop {
+    pub(super) fn edits_or_filters_secrets(&self) -> bool {
+        self.editor.active()
+            || self.workflows.typed_create.is_some()
+            || self.workflows.revealed.field.is_some()
+            || self.page == Some(Page::Authenticator)
+    }
+
     pub(super) fn shown_secrets(&self) -> Vec<Shown> {
         let mut shown = Vec::new();
         shown.extend(self.page.map(Shown::Page));

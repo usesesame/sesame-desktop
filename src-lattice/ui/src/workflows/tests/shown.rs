@@ -150,6 +150,7 @@ fn a_note_emptied_and_then_discarded_is_forgotten() {
     assert!(drawn.holds("Fictional gate code"));
     type_secret(&mut rt, "note-text", "");
     assert!(rt.program.workflows.revealed.value.is_empty());
+    assert!(!drawn.holds("Fictional gate code"));
     click(&mut rt, "hide-note");
     assert!(!drawn.holds("Fictional gate code"));
 }
@@ -244,6 +245,37 @@ fn a_custom_login_field_switched_to_hidden_is_forgotten() {
     assert!(drawn.holds("fictional-answer"));
     click(&mut rt, "extra-hidden-0");
     assert!(!drawn.holds("fictional-answer"));
+}
+
+#[test]
+fn a_shown_value_that_is_replaced_or_covered_is_forgotten() {
+    let (mut rt, drawn) = watched(Desktop::scene(false, true, "detail"));
+    click(&mut rt, "edit-login");
+    click(&mut rt, "login-add-field");
+    type_secret(&mut rt, "extra-value-0", "fictional-answer");
+    assert!(drawn.holds("fictional-answer"));
+    type_secret(&mut rt, "extra-value-0", "fictional-change");
+    assert!(!drawn.holds("fictional-answer") && drawn.holds("fictional-change"));
+    click(&mut rt, "editor-close");
+    assert!(rt.program.editing());
+    assert!(!drawn.holds("fictional-change"));
+}
+
+#[test]
+fn a_code_left_out_by_a_search_is_forgotten() {
+    fn holds_a_code(drawn: &Drawn) -> bool {
+        drawn.0.borrow().iter().any(|text| {
+            text.chars().filter(char::is_ascii_digit).count() == 6
+                && text
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || c.is_whitespace())
+        })
+    }
+    let (mut rt, drawn) = watched(Desktop::scene(false, true, "authenticator"));
+    assert!(holds_a_code(&drawn));
+    type_into(&mut rt, "totp-search", "nothing like it");
+    assert!(input::node(&rt, "totp-copy-0").is_none());
+    assert!(!holds_a_code(&drawn));
 }
 
 #[test]
