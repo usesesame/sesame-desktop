@@ -78,26 +78,36 @@ test('the installer fills in every value its messages show', () => {
   }
 })
 
-test('Windows starts the uninstaller in place instead of from a temporary copy', () => {
-  const code = read('src-tauri', 'nsis', 'installer.nsi')
-    .split('\n')
-    .filter((line) => !/^\s*;/.test(line))
-    .join('\n')
+test('an uninstall from Windows Settings runs its copy from Program Files', () => {
+  const lines = instructions(read('src-tauri', 'nsis', 'installer.nsi'))
+  const macro = (name) => {
+    const start = lines.indexOf(`!macro ${name}`)
+    assert.ok(start >= 0, `${name} was not found, so this contract read nothing`)
+    return lines.slice(start + 1, lines.indexOf('!macroend', start))
+  }
 
-  const commands = [...code.matchAll(/WriteRegStr SHCTX "\$\{UNINSTKEY\}" "(\w*UninstallString)" (.+)$/gm)]
-  assert.deepEqual(commands.map((match) => [match[1], match[2]]), [
-    ['UninstallString', String.raw`"$\"$INSTDIR\uninstall.exe$\" _?=$INSTDIR"`],
-    ['QuietUninstallString', String.raw`"$\"$INSTDIR\uninstall.exe$\" /S _?=$INSTDIR"`],
+  assert.deepEqual(lines.filter((line) => /"\w*UninstallString"/.test(line) && line.startsWith('Write')), [
+    String.raw`WriteRegStr SHCTX "${'$'}{UNINSTKEY}" "UninstallString" "$\"$INSTDIR\uninstall.exe$\" /WINDOWS _?=$INSTDIR"`,
+    String.raw`WriteRegStr SHCTX "${'$'}{UNINSTKEY}" "QuietUninstallString" "$\"$INSTDIR\uninstall.exe$\" /WINDOWS /S _?=$INSTDIR"`,
   ])
 
-  const onInit = code.match(/Function un\.onInit\b([\s\S]*?)FunctionEnd/)
-  assert.ok(onInit, 'the uninstaller has no un.onInit function, so this contract read nothing')
-  assert.match(onInit[1], /!insertmacro SESAME_READ_UNINSTALL_OPTIONS \$R0/)
-  assert.doesNotMatch(onInit[1], /GetOptions\} \$CMDLINE/)
+  const start = macro('SESAME_LEAVE_INSTALL_FOLDER_TO_UNINSTALL')
+  assert.equal(start[1], "System::Call 'kernel32::GetCommandLine() t .r0'")
+  assert.equal(start[2], '${GetOptions} $0 "/WINDOWS" $1')
+  for (const option of ['/S', '/P', '/UPDATE']) {
+    assert.ok(start.includes(`\${GetOptions} $0 "${option}" $1`) && start.includes(`StrCpy $2 "$2 ${option}"`), `${option} is not passed on`)
+  }
+  assert.ok(start.includes('StrCpy $3 "$PROGRAMFILES64\\${PRODUCTNAME}-uninstall-$0"'))
+  assert.deepEqual(start.filter((line) => /\bExec\w* '/.test(line)), [String.raw`Exec '"$3\uninstall-copy.exe"$2 _?=$EXEDIR'`])
 
-  const section = code.slice(code.indexOf('Section Uninstall'))
-  assert.match(section, /\$SesameProgramLeft <> 1\s*!insertmacro SESAME_REMOVE_UNINSTALLER\s*\$\{EndIf\}/)
-  assert.doesNotMatch(section, /Delete "\$INSTDIR\\uninstall\.exe"/)
+  const body = functionBody(read('src-tauri', 'nsis', 'installer.nsi'), 'un.onInit')
+  assert.equal(body[1], '!insertmacro SESAME_LEAVE_INSTALL_FOLDER_TO_UNINSTALL')
+
+  const section = lines.slice(lines.indexOf('Section Uninstall'))
+  const removal = section.indexOf('!insertmacro SESAME_REMOVE_UNINSTALLER')
+  assert.equal(section[removal - 1], '${If} $SesameProgramLeft <> 1')
+  assert.ok(section.slice(removal).includes('DeleteRegKey HKLM "${UNINSTKEY}"'), 'the uninstall key goes before the uninstaller')
+  assert.ok(!section.includes(String.raw`Delete "$INSTDIR\uninstall.exe"`))
 })
 
 test('the installer pins the install directory instead of offering a choice', () => {
@@ -121,7 +131,7 @@ test('the installer pins the install directory instead of offering a choice', ()
   )
 
   const assignments = [...code.matchAll(/StrCpy\s+\$INSTDIR\s+("[^"]*"|\S+)/g)].map((match) => match[1])
-  assert.deepEqual(assignments, ['$1', '"$PROGRAMFILES64\\${PRODUCTNAME}"', '"$LOCALAPPDATA\\${PRODUCTNAME}"'])
+  assert.deepEqual(assignments, ['"$PROGRAMFILES64\\${PRODUCTNAME}"', '"$LOCALAPPDATA\\${PRODUCTNAME}"'])
 })
 
 test('the installer only runs a pre-existing uninstaller from an administrator-owned location', () => {
@@ -355,7 +365,7 @@ test('the elevated installer and uninstaller load plugins only from a folder und
     const uses = instructions(`${script}\n${hooks}`).filter((line) => /\$TEMP\b|%TEMP%|GetTempFileName|\$EXEDIR/i.test(line))
     const expected = script === standalone
       ? ['UnsafeStrCpy $TEMP "$PROGRAMFILES64"', 'UnsafeStrCpy $TEMP "$PROGRAMFILES64"']
-      : ['UnsafeStrCpy $TEMP "$PROGRAMFILES64"', 'StrLen $0 $EXEDIR', '${If} $1 == $EXEDIR', 'GetTempFileName $0 "$PROGRAMFILES64"']
+      : ['UnsafeStrCpy $TEMP "$PROGRAMFILES64"', String.raw`Exec '"$3\uninstall-copy.exe"$2 _?=$EXEDIR'`]
     assert.deepEqual(uses, expected, 'an elevated script touches a folder the user can write')
   }
 })

@@ -32,6 +32,12 @@ function Invoke-Installer {
   return $process.ExitCode
 }
 
+function Get-ProtectedCopies {
+  Get-ChildItem -LiteralPath $env:ProgramFiles -Directory -Filter "$productName-uninstall-*" |
+    ForEach-Object { Join-Path $_.FullName 'uninstall-copy.exe' } |
+    Where-Object { Test-Path -LiteralPath $_ }
+}
+
 function Invoke-RegisteredUninstall {
   param([string]$Name, [string]$Suffix = '')
   $command = (Get-ItemProperty -LiteralPath (Get-UninstallKey)).$Name
@@ -39,8 +45,16 @@ function Invoke-RegisteredUninstall {
   $path = $Matches.path
   $arguments = $Matches.arguments + $Suffix
   Assert-True ($path -eq (Join-Path $expectedDirectory 'uninstall.exe')) "$Name starts the installed uninstaller"
+  $copiesBefore = @(Get-ProtectedCopies)
   $code = Invoke-Installer $path @($arguments)
   Assert-True ($code -eq 0) "$Name$Suffix exits 0, got $code"
+  $copies = @(Get-ProtectedCopies | Where-Object { $copiesBefore -notcontains $_ })
+  Assert-True ($copies.Count -eq 1) "$Name$Suffix starts one copy from Program Files, got $($copies.Count)"
+  $deadline = (Get-Date).AddSeconds(120)
+  while ((Get-Process -Name 'uninstall-copy' -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) {
+    Start-Sleep -Milliseconds 500
+  }
+  Assert-True ($null -eq (Get-Process -Name 'uninstall-copy' -ErrorAction SilentlyContinue)) "$Name$Suffix finishes by itself"
   Assert-True ($null -eq (Get-UninstallKey)) "$Name$Suffix removes the uninstall key"
   Assert-True (-not (Test-Path -LiteralPath $expectedDirectory)) "$Name$Suffix removes the install folder"
 }
@@ -112,11 +126,18 @@ Invoke-RegisteredUninstall 'QuietUninstallString'
 $code = Invoke-Installer $installer @('/S')
 Assert-True ($code -eq 0) "the install before the plain command exits 0, got $code"
 Invoke-RegisteredUninstall 'UninstallString' ' /S'
-$moved = @(Get-ChildItem -LiteralPath $env:ProgramFiles -File -Filter 'ns*.tmp' | ForEach-Object { $_.FullName })
-Assert-True ($moved.Count -gt 0) 'the uninstaller moves itself out of the install folder'
+$copies = @(Get-ProtectedCopies)
+foreach ($copy in $copies) {
+  $writers = @((Get-Acl -LiteralPath $copy).Access | Where-Object {
+    $_.AccessControlType -eq 'Allow' -and
+    $_.IdentityReference.Value -match '^(BUILTIN\\Users|Everyone|NT AUTHORITY\\Authenticated Users)$' -and
+    ($_.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::Write)
+  })
+  Assert-True ($writers.Count -eq 0) 'an ordinary user cannot write to the uninstaller copy'
+}
 $pending = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager').PendingFileRenameOperations
-$waiting = @($moved | Where-Object { $pending -contains "\??\$_" })
-Assert-True ($waiting.Count -eq $moved.Count) 'Windows removes every moved uninstaller at the next restart'
+$waiting = @($copies | Where-Object { $pending -contains "\??\$_" -and $pending -contains "\??\$(Split-Path -Parent $_)" })
+Assert-True ($waiting.Count -eq $copies.Count) 'Windows removes every uninstaller copy and its folder at the next restart'
 
 Write-Host 'Reinstall over an old record outside Program Files'
 New-Item -ItemType Directory -Path $untrustedDirectory -Force | Out-Null
