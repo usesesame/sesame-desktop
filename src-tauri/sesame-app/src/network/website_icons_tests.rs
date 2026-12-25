@@ -282,15 +282,28 @@ fn the_page_is_asked_for_its_sharpest_icon_first() {
 }
 
 #[test]
-fn the_usual_icon_is_not_asked_for_again() {
-    let usual = |address: &str| {
-        let address = url::Url::parse(address).expect("address");
-        is_usual_icon(&address, "example.test")
+fn an_address_is_asked_for_once_even_after_a_redirect() {
+    let html = r#"<link rel="icon" href="/favicon.ico">
+        <link rel="icon" sizes="32x32" href="/32.png">
+        <link rel="icon" sizes="16x16" href="/favicon.ico?v=2">"#;
+    let left = |asked: &[&str], page: &str| {
+        let known = Asked::default();
+        for address in asked {
+            assert_eq!(known.note((*address).to_owned()), *address);
+        }
+        let page = url::Url::parse(page).expect("page");
+        known
+            .leave_out(declared_icon_urls(html, &page, "example.test"))
+            .iter()
+            .map(|address| address.path().to_owned())
+            .collect::<Vec<_>>()
     };
-    assert!(usual("https://example.test/favicon.ico"));
-    assert!(!usual("https://example.test/favicon.ico?v=2"));
-    assert!(!usual("https://example.test/icons/favicon.ico"));
-    assert!(!usual("https://static.example.test/favicon.ico"));
+    let bare = "https://example.test/favicon.ico";
+    let www = "https://www.example.test/favicon.ico";
+    let others = ["/32.png", "/favicon.ico"];
+    assert_eq!(left(&[bare], "https://example.test/"), others);
+    assert_eq!(left(&[bare, www], "https://www.example.test/"), others);
+    assert_eq!(left(&[bare], "https://www.example.test/").len(), 3);
 }
 
 const DAY: u64 = 24 * 60 * 60;
@@ -333,6 +346,8 @@ fn both_apps_look_for_a_sharp_icon_and_remember_the_lookup() {
     let start = lookup.find("async fn fetch_site_icon(").expect("lookup");
     let body = lookup[start..].split("\n}").next().expect("its body");
     assert!(body.contains("sharpest_icon(") && body.contains("fetch_declared_icon("));
+    assert_eq!(lookup.matches("asked.note(").count(), 2);
+    assert_eq!(lookup.matches("asked.leave_out(").count(), 1);
     for app in [
         include_str!("website_icons.rs"),
         include_str!("../../../src/adapters/network/website_icons.rs"),
@@ -340,6 +355,7 @@ fn both_apps_look_for_a_sharp_icon_and_remember_the_lookup() {
         let app = app.split("mod tests {").next().expect("the app code");
         assert_eq!(app.matches("save_icon(").count(), 1);
         assert_eq!(app.matches("cache_is_fresh(").count(), 1);
+        assert_eq!(app.matches("write_metadata(").count(), 1);
         assert!(!app.contains("write_atomic(") && !app.contains("fetched_at"));
     }
 }

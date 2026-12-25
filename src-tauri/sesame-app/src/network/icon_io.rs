@@ -114,8 +114,10 @@ async fn contain_panic<T: Send + 'static>(
 }
 
 async fn fetch_site_icon(validated: &ValidatedHost) -> VaultResult<Vec<u8>> {
-    let usual = async { read_icon(fetch_site_path(validated, USUAL_ICON_PATH).await?).await };
-    sharpest_icon(usual, fetch_declared_icon(validated)).await
+    let asked = Asked::default();
+    let usual =
+        async { read_icon(fetch_site_path(validated, "/favicon.ico", &asked).await?).await };
+    sharpest_icon(usual, fetch_declared_icon(validated, &asked)).await
 }
 
 async fn sharpest_icon(
@@ -144,8 +146,13 @@ fn larger_icon(first: Vec<u8>, second: Vec<u8>) -> Vec<u8> {
     }
 }
 
-async fn fetch_site_path(validated: &ValidatedHost, path: &str) -> VaultResult<reqwest::Response> {
-    let mut response = request_url(validated, &format!("https://{}{path}", validated.host)).await?;
+async fn fetch_site_path(
+    validated: &ValidatedHost,
+    path: &str,
+    asked: &Asked,
+) -> VaultResult<reqwest::Response> {
+    let address = asked.note(format!("https://{}{path}", validated.host));
+    let mut response = request_url(validated, &address).await?;
     if response.status().is_redirection() {
         let location = response
             .headers()
@@ -154,7 +161,8 @@ async fn fetch_site_path(validated: &ValidatedHost, path: &str) -> VaultResult<r
             .ok_or_else(|| "That website did not provide an icon.".to_string())?;
         let target = redirect_target(&validated.host, location)?;
         let hop = resolve_public_host(target).await?;
-        response = request_url(&hop, &format!("https://{}{path}", hop.host)).await?;
+        let address = asked.note(format!("https://{}{path}", hop.host));
+        response = request_url(&hop, &address).await?;
     }
     if !response.status().is_success() {
         return Err("That website did not provide an icon.".to_string());
@@ -162,20 +170,29 @@ async fn fetch_site_path(validated: &ValidatedHost, path: &str) -> VaultResult<r
     Ok(response)
 }
 
-async fn fetch_declared_icon(validated: &ValidatedHost) -> VaultResult<Vec<u8>> {
-    let page = fetch_site_path(validated, "/").await?;
+async fn fetch_declared_icon(validated: &ValidatedHost, asked: &Asked) -> VaultResult<Vec<u8>> {
+    let page = fetch_site_path(validated, "/", asked).await?;
     let page_url = page.url().clone();
     let html = read_limited(page, MAX_PAGE_BYTES).await?;
-    let mut candidates =
-        declared_icon_urls(&String::from_utf8_lossy(&html), &page_url, &validated.host);
-    candidates.retain(|candidate| !is_usual_icon(candidate, &validated.host));
+    let html = String::from_utf8_lossy(&html);
+    let candidates = asked.leave_out(declared_icon_urls(&html, &page_url, &validated.host));
     sharpest_candidate(candidates, fetch_candidate).await
 }
 
-fn is_usual_icon(candidate: &url::Url, site_host: &str) -> bool {
-    candidate.path() == USUAL_ICON_PATH
-        && candidate.query().is_none()
-        && candidate.host_str() == Some(site_host)
+impl Asked {
+    fn note(&self, address: String) -> String {
+        if let Ok(mut asked) = self.0.lock() {
+            asked.push(address.clone());
+        }
+        address
+    }
+
+    fn leave_out(&self, mut candidates: Vec<url::Url>) -> Vec<url::Url> {
+        if let Ok(asked) = self.0.lock() {
+            candidates.retain(|candidate| !asked.iter().any(|known| known == candidate.as_str()));
+        }
+        candidates
+    }
 }
 
 async fn fetch_candidate(candidate: url::Url) -> VaultResult<Vec<u8>> {
