@@ -490,9 +490,7 @@ async fn adopt_join_journal(
         return Err(JOIN_OVERTAKEN.into());
     }
     if server.current_revision == 0 {
-        return Err(
-            "The other device has not uploaded the vault yet. Try again in a moment.".into(),
-        );
+        return Err(NOT_UPLOADED_YET.into());
     }
     let known = u64::try_from(pending.entries.len())
         .map_err(|_| "The stored device list is too long.".to_string())?;
@@ -518,6 +516,9 @@ async fn adopt_join_journal(
         return Err(JOIN_OVERTAKEN.into());
     }
     let head = update.head.clone().ok_or("The service sent no snapshot.")?;
+    if head.vault_epoch != journal.epoch_after {
+        return Err(NOT_UPLOADED_YET.into());
+    }
     let snapshot = client.snapshot().await.map_err(present)?;
     if snapshot.header.digest() != head.digest() {
         return Err("The snapshot the service sent is not the one its history names.".into());
@@ -592,6 +593,9 @@ async fn adopt_join_journal(
         recovery_kit,
     })
 }
+
+pub const NOT_UPLOADED_YET: &str =
+    "The other device has not uploaded the vault yet. Try again in a moment.";
 
 struct AdoptedBefore {
     entry_count: usize,

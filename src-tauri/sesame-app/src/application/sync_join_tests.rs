@@ -85,6 +85,10 @@ fn journal_is_sealed(path: &std::path::Path, key: &[u8; 32], package_digest: &st
 }
 
 fn join_world() -> JoinWorld {
+    join_world_with(false)
+}
+
+fn join_world_with(snapshot_from_a_departed_device: bool) -> JoinWorld {
     let synced = TestVault::with_login("fictional-synced", "https://contoso.example");
     synced.seed(|payload| payload.vault_name = "Fictional synced vault".into());
     let synced_key = key_of(&synced);
@@ -114,7 +118,30 @@ fn join_world() -> JoinWorld {
             .expect("sealed identity");
     }
     let first = create_entry(&approver, &vault_id, &URL_SAFE_NO_PAD.encode([7; 40]));
-    let before = DeviceList::verify(std::slice::from_ref(&first)).expect("list");
+    let mut earlier = vec![first];
+    let mut before = DeviceList::verify(&earlier).expect("list");
+    let departed = DeviceIdentity::generate().expect("departed device");
+    let mut signed_by_the_departed = None;
+    if snapshot_from_a_departed_device {
+        let joined = add_entry(
+            &approver,
+            &before,
+            &NewDevice {
+                device_id: &departed.device_id,
+                signing_key: &URL_SAFE_NO_PAD.encode(departed.signing_public_key()),
+                package_key: &URL_SAFE_NO_PAD.encode(departed.package_public_key()),
+            },
+            &URL_SAFE_NO_PAD.encode([6; 40]),
+            0,
+        )
+        .expect("add");
+        before.extend(&joined).expect("extend");
+        signed_by_the_departed = Some(before.clone());
+        let removed = remove_entry(&approver, &before, &departed.device_id).expect("remove");
+        before.extend(&removed).expect("extend");
+        earlier.extend([joined, removed]);
+    }
+    let epoch = before.epoch();
     let added = add_entry(
         &approver,
         &before,
@@ -127,27 +154,32 @@ fn join_world() -> JoinWorld {
         1,
     )
     .expect("add");
-    let entries: Vec<DeviceListEntry> = vec![first, added.clone()];
+    earlier.push(added.clone());
+    let entries = earlier;
     let list = DeviceList::verify(&entries).expect("list");
 
     let sealed = crate::sync::keys::seal_for_recipient(
         &synced_key,
         &identity.package_public_key(),
         &vault_id,
-        1,
+        epoch,
     )
     .expect("sealed key");
     let package = approver.sign_key_package(KeyPackageV3 {
         vault_id: vault_id.clone(),
         sender_device_id: approver.device_id.clone(),
         recipient_device_id: identity.device_id.clone(),
-        vault_epoch: 1,
+        vault_epoch: epoch,
         entry_digest: added.digest(),
         ciphertext: URL_SAFE_NO_PAD.encode(sealed),
         signature: String::new(),
     });
 
-    let plan = plan_header(&approver.device_id, &list, None).expect("plan");
+    let (snapshot_signer, snapshot_list) = match &signed_by_the_departed {
+        Some(before_leaving) => (&departed, before_leaving),
+        None => (&approver, &list),
+    };
+    let plan = plan_header(&snapshot_signer.device_id, snapshot_list, None).expect("plan");
     let padded = crate::vault::crypto::serialize_payload(&payload).expect("padded");
     let blob =
         crate::vault::crypto::encrypt_bytes(&synced_key, &padded, &plan.aad()).expect("encrypted");
@@ -155,7 +187,7 @@ fn join_world() -> JoinWorld {
     let ciphertext = URL_SAFE_NO_PAD
         .decode(&blob.ciphertext)
         .expect("ciphertext");
-    let header = build_header(&approver, &plan, &nonce, &ciphertext);
+    let header = build_header(snapshot_signer, &plan, &nonce, &ciphertext);
     let instance_key = SigningKey::from_bytes(&[7u8; 32]);
     let signature = instance_key.sign(
         &Receipt {
@@ -224,10 +256,10 @@ fn join_world() -> JoinWorld {
                 200,
                 &json!({
                     "vaultId": handler_vault,
-                    "vaultEpoch": if served.key_changed_elsewhere { 2 } else { 1 },
+                    "vaultEpoch": if served.key_changed_elsewhere { epoch + 1 } else { epoch },
                     "currentRevision": 1,
                     "deviceState": "approved",
-                    "activatedEpoch": if served.activated { 1 } else { 0 },
+                    "activatedEpoch": if served.activated { epoch } else { 0 },
                 }),
             ),
             ("GET", path) if path.starts_with("/v1/sync/device-list") => {
@@ -623,4 +655,26 @@ fn a_join_whose_key_is_older_than_the_verified_list_adopts_nothing_whatever_the_
         .expect("state")
         .expect("pending join");
     assert_eq!(pending.activated_epoch, 0);
+}
+
+#[test]
+fn a_join_refuses_a_snapshot_saved_before_the_current_key() {
+    let world = join_world_with(true);
+
+    let Err(refused) = world.join() else {
+        panic!("a departed device made that snapshot");
+    };
+
+    assert_eq!(refused, crate::application::sync_join::NOT_UPLOADED_YET);
+    assert_ne!(world.vault_name(), world.synced_name);
+    assert_eq!(key_of(&world.joiner), world.joiner_key);
+    assert_eq!(world.served().snapshot_fetches, 0);
+    assert!(!world.served().activated);
+    let pending = world
+        .store
+        .load_join_state()
+        .expect("join state")
+        .expect("still joining");
+    assert!(pending.pending_join.is_some());
+    assert_eq!(pending.head, None);
 }

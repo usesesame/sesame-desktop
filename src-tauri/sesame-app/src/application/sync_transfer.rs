@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use serde::Serialize;
@@ -6,8 +8,9 @@ use zeroize::Zeroize;
 use crate::application::sync::{
     confirm_master_password, local_payload_bytes, master_password_proof, prepare_recovery, present,
     present_proof, refresh, refresh_history, release_claim_after_failure, require_activated,
-    require_sync_size, signed_revision, transfer_result, unix_now, vault_has_local_changes,
-    vault_id_of, Refreshed, SyncFailure, SyncStore, SyncTransferResult, SEAL_OVERHEAD_BYTES,
+    require_current_epoch, require_master_password_in_state, require_sync_size, signed_revision,
+    transfer_result, unix_now, vault_has_local_changes, vault_id_of, Refreshed, SyncFailure,
+    SyncStore, SyncTransferResult, SEAL_OVERHEAD_BYTES, UNLOCK_FOR_SYNC,
 };
 use crate::application::sync_adopt::{
     adopt_prepared, digest_after_commit, AdoptionWraps, KeptThroughAdoption,
@@ -26,7 +29,8 @@ use crate::sync::rekey_journal::{self, Journal, Outcome, Purpose};
 use crate::sync::request::KeyPackageV3;
 use crate::sync::state::{change_digest, payload_digest, StateNames, SyncState};
 use crate::vault::key_bytes::KeyBytes;
-use crate::vault::{VaultPayload, VaultResult, VaultState};
+use crate::vault::{UnlockedVault, VaultPayload, VaultResult, VaultState};
+use sesame_core::loader::AuthenticatedPayload;
 
 fn decode_bytes(value: &str) -> Result<Vec<u8>, String> {
     URL_SAFE_NO_PAD
@@ -92,13 +96,22 @@ pub async fn upload_on_in_state(
     let nonce = decode_bytes(&blob.nonce).map_err(SyncFailure::local)?;
     let ciphertext = decode_bytes(&blob.ciphertext).map_err(SyncFailure::local)?;
     let header = build_header(&identity, &plan, &nonce, &ciphertext);
-    let mut staged = base.clone();
-    staged.pending_upload = Some(crate::sync::state::PendingUpload {
+    let pending = crate::sync::state::PendingUpload {
         header: header.clone(),
-        payload_digest: plaintext_digest.clone(),
-    });
+        payload_digest: plaintext_digest,
+    };
     store
-        .save_state_while_on(&staged)
+        .change_state(|current| {
+            store.require_no_pending_key_change()?;
+            if current.activated_epoch != base.activated_epoch
+                || current.head_revision() > base.head_revision()
+            {
+                return Err(CHANGED_BEFORE_UPLOAD.into());
+            }
+            current.head = base.head.clone();
+            current.pending_upload = Some(pending.clone());
+            Ok(())
+        })
         .map_err(SyncFailure::local)?;
     let accepted = client
         .upload(&identity, &header, &ciphertext)
@@ -119,14 +132,12 @@ pub async fn upload_on_in_state(
         client.instance_key(),
     )
     .map_err(SyncFailure::from_proof)?;
-    let mut next = base.clone();
-    next.pending_upload = None;
-    next.entries = refreshed.update.entries;
-    next.head = Some(header.clone());
-    next.payload_digest = plaintext_digest;
-    next.receipt = Some(receipt);
     store
-        .save_state_while_on(&next)
+        .change_state(|current| {
+            current.extend_entries(refreshed.update.entries);
+            current.settle_upload(&pending, receipt);
+            Ok(())
+        })
         .map_err(SyncFailure::local)?;
     Ok(transfer_result(
         header.revision,
@@ -134,6 +145,8 @@ pub async fn upload_on_in_state(
         entry_count,
     ))
 }
+
+pub const CHANGED_BEFORE_UPLOAD: &str = "Sync changed on this device. Try again in a moment.";
 
 /// An earlier upload may have reached the service while its answer was lost or the app stopped.
 /// This settles that before anything is compared, so the upload is not mistaken for a conflict.
@@ -258,7 +271,7 @@ pub fn decrypt_remote(
     key: &[u8; 32],
     header: &Header,
     ciphertext_b64: &str,
-) -> Result<sesame_core::loader::AuthenticatedPayload, SyncFailure> {
+) -> Result<AuthenticatedPayload, SyncFailure> {
     let ciphertext = decode_bytes(ciphertext_b64).map_err(SyncFailure::local)?;
     header
         .verify_ciphertext(&ciphertext)
@@ -314,6 +327,20 @@ async fn fetch_remote(client: &SyncClient, local: &SyncState) -> Result<Remote, 
     })
 }
 
+fn record_applied(
+    store: &SyncStore,
+    update: crate::sync::engine::VerifiedUpdate,
+    header: &Header,
+    payload_digest: &str,
+) -> VaultResult<()> {
+    store.change_state(|current| {
+        current.extend_entries(update.entries);
+        current.advance_head(header, payload_digest, update.receipt);
+        Ok(())
+    })?;
+    Ok(())
+}
+
 fn save_copy_before_replacing(
     unlocked: &crate::vault::UnlockedVault,
     store: &SyncStore,
@@ -341,7 +368,7 @@ pub async fn download_vault_in_state(
     effects: &dyn DesktopEffects,
 ) -> Result<SyncTransferResult, SyncFailure> {
     store.require_no_fork_alarm()?;
-    let result = download_checked(state, store, client, effects).await;
+    let result = download_checked(state, store, client, effects, require_activated).await;
     if let Err(failure) = &result {
         store.note_fork(failure);
     }
@@ -353,6 +380,7 @@ async fn download_checked(
     store: &SyncStore,
     client: &SyncClient,
     effects: &dyn DesktopEffects,
+    may_read: fn(&Refreshed, &SyncState) -> Result<(), SyncFailure>,
 ) -> Result<SyncTransferResult, SyncFailure> {
     store
         .require_no_pending_key_change()
@@ -368,7 +396,7 @@ async fn download_checked(
         .ok_or("Set up Sesame Sync on this device first.")
         .map_err(SyncFailure::local)?;
     let remote = fetch_remote(client, &local).await?;
-    require_activated(&remote.refreshed, &local)?;
+    may_read(&remote.refreshed, &local)?;
     let current_revision = local.head_revision();
     if remote.header.revision <= current_revision && local.head.is_some() {
         persist(store, local, remote.refreshed.update.entries).map_err(SyncFailure::local)?;
@@ -400,14 +428,13 @@ async fn download_checked(
         applied
     };
     effects.cancel_pending_approvals();
-    let mut next = local;
-    next.entries = remote.refreshed.update.entries;
-    next.head = Some(remote.header.clone());
-    next.payload_digest = applied_digest;
-    next.receipt = remote.refreshed.update.receipt;
-    store
-        .save_state_while_on(&next)
-        .map_err(SyncFailure::local)?;
+    record_applied(
+        store,
+        remote.refreshed.update,
+        &remote.header,
+        &applied_digest,
+    )
+    .map_err(SyncFailure::local)?;
     Ok(transfer_result(
         remote.header.revision,
         remote.header.vault_epoch,
@@ -420,6 +447,7 @@ async fn download_checked(
 pub struct SyncTakeKeyResult {
     pub recovery_kit: String,
     pub kit_generation: u64,
+    pub kept_other_version: bool,
 }
 
 pub async fn take_new_key_in_state(
@@ -466,6 +494,7 @@ async fn take_new_key_checked(
     }
     let list = &refreshed.update.list;
     let epoch = list.epoch();
+    let maker_left = list.key_maker_left();
     match reconcile_key_change(state, store, list, local.activated_epoch)? {
         KeyChange::Adopt(mut journal) => {
             if journal.purpose == Purpose::Adoption
@@ -476,7 +505,8 @@ async fn take_new_key_checked(
                 })?;
                 client.activate(&identity, digest).await.map_err(present)?;
             }
-            return adopt_journal_key_in_state(
+            let kept = KeptVersion::find(state, store, &local)?;
+            let mut taken = adopt_journal_key_in_state(
                 state,
                 store,
                 effects,
@@ -485,10 +515,40 @@ async fn take_new_key_checked(
                 &mut journal,
                 &master_password,
             )
-            .await;
+            .await?;
+            if let Some(kept) = kept {
+                taken.kept_other_version = kept.save_under_current_key(state, store, effects);
+            }
+            return Ok(taken);
         }
-        KeyChange::NotDone => return Err(KEY_CHANGE_NOT_DONE.into()),
-        KeyChange::Proceed => {}
+        KeyChange::NotDone if !maker_left => return Err(KEY_CHANGE_NOT_DONE.into()),
+        KeyChange::NotDone | KeyChange::Proceed => {}
+    }
+    if maker_left {
+        require_master_password_in_state(
+            state,
+            &master_password,
+            "Unlock Sesame before taking the new key.",
+        )?;
+        let local = if local.is_at_epoch_of(list) {
+            keep_newest_before_new_key(state, store, effects, client, local).await?
+        } else {
+            local
+        };
+        let kept = KeptVersion::find(state, store, &local)?;
+        if refreshed.server.activated_epoch < epoch {
+            let package = client.key_package().await.map_err(present)?;
+            client
+                .activate(&identity, &package.digest())
+                .await
+                .map_err(present)?;
+        }
+        let mut taken =
+            replace_departed_key(state, store, effects, client, &master_password).await?;
+        if let Some(kept) = kept {
+            taken.kept_other_version = kept.save_under_current_key(state, store, effects);
+        }
+        return Ok(taken);
     }
     if local.activated_epoch >= epoch {
         return Err("This device already has the current vault key.".into());
@@ -522,6 +582,7 @@ async fn take_new_key_checked(
     }
     let (recovery_kit, recovery) = prepare_recovery(&key)?;
     let wraps = AdoptionWraps::seal(&key, &master_password, Some(recovery.clone()))?;
+    let other_version = KeptVersion::find(state, store, &local)?;
     state.pause_for_test("adoptionSealed");
     let (recovery_kit, kept) = {
         let mut session = state
@@ -541,9 +602,7 @@ async fn take_new_key_checked(
             kept.adopted_payload_digest(),
             unix_now(),
         )?;
-        let mut named = local.clone();
-        named.remember_names(kept.names())?;
-        store.save_state(&named)?;
+        store.change_state(|current| current.remember_names(kept.names()))?;
         store.save_journal_for(unlocked, &journal)?;
         adopt_prepared(unlocked, wraps, payload, &store.identity_path())?;
         state.advance_session_epoch();
@@ -554,6 +613,8 @@ async fn take_new_key_checked(
         }
         (recovery_kit, kept)
     };
+    let kept_other_version =
+        other_version.is_some_and(|other| other.save_under_current_key(state, store, effects));
     state.cache_pin_unlock(false);
     state.cache_hello_unlock(false);
     crate::application::unlock::discard_pin_throttle_state(state, effects);
@@ -562,15 +623,195 @@ async fn take_new_key_checked(
         .activate(&identity, &package.digest())
         .await
         .map_err(present)?;
-    let mut next = local;
-    next.entries = refreshed.update.entries;
-    next.activated_epoch = epoch;
-    kept.apply(&mut next);
-    store.save_state(&next)?;
+    record_adoption(store, refreshed.update.entries, epoch, kept)?;
     rekey_journal::forget(&store.journal_path())?;
     Ok(SyncTakeKeyResult {
         recovery_kit,
         kit_generation: 0,
+        kept_other_version,
+    })
+}
+
+pub const CHANGED_BY_ANOTHER_DEVICE: &str = "Another device changed Sync first. Try again.";
+
+struct KeptVersion {
+    revision: i64,
+    payload: AuthenticatedPayload,
+    path: PathBuf,
+}
+
+impl KeptVersion {
+    fn find(
+        state: &VaultState,
+        store: &SyncStore,
+        local: &SyncState,
+    ) -> Result<Option<Self>, String> {
+        let session = state
+            .session
+            .lock()
+            .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
+        let unlocked = session.as_ref().ok_or(UNLOCK_FOR_SYNC)?;
+        if !vault_has_local_changes(local, unlocked)? {
+            return Ok(None);
+        }
+        let revision = signed_revision(local.head_revision());
+        let found = unlocked.expose_vault_key(|key| {
+            Ok(crate::sync::conflict_backup::newest_from_other_device(
+                &store.backup_dir(),
+                key,
+                revision,
+            ))
+        })?;
+        Ok(found.map(|(path, payload)| Self {
+            revision,
+            payload,
+            path,
+        }))
+    }
+
+    fn save_under_current_key(
+        self,
+        state: &VaultState,
+        store: &SyncStore,
+        effects: &dyn DesktopEffects,
+    ) -> bool {
+        let directory = store.backup_dir();
+        let rewritten = state.session.lock().ok().and_then(|session| {
+            crate::sync::conflict_backup::write_verified(
+                &directory,
+                session.as_ref()?,
+                crate::sync::conflict_backup::Side::OtherDevice,
+                self.revision,
+                self.payload.bytes(),
+                &backup_stamp(),
+            )
+            .ok()
+        });
+        if rewritten.is_none() || std::fs::remove_file(&self.path).is_err() {
+            effects.report_backup_io_error();
+        }
+        rewritten.is_some()
+    }
+}
+
+async fn keep_newest_before_new_key(
+    state: &VaultState,
+    store: &SyncStore,
+    effects: &dyn DesktopEffects,
+    client: &SyncClient,
+    local: SyncState,
+) -> Result<SyncState, String> {
+    let local = reconcile_pending_upload_in_state(store, client, local).await?;
+    let refreshed = refresh_history(client, &local)
+        .await
+        .inspect_err(|failure| store.note_fork(failure))?;
+    let is_newer = refreshed.update.head.as_ref().is_some_and(|newest| {
+        newest.vault_epoch == local.activated_epoch && newest.revision > local.head_revision()
+    });
+    if !is_newer {
+        return Ok(local);
+    }
+    let edited_here = {
+        let session = state
+            .session
+            .lock()
+            .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
+        vault_has_local_changes(&local, session.as_ref().ok_or(UNLOCK_FOR_SYNC)?)?
+    };
+    if edited_here {
+        let remote = fetch_remote(client, &local).await?;
+        keep_other_version(state, store, effects, remote)?;
+    } else {
+        download_checked(state, store, client, effects, require_current_epoch).await?;
+    }
+    store
+        .load_state()?
+        .ok_or_else(|| "Set up Sesame Sync on this device first.".to_string())
+}
+
+fn keep_other_version(
+    state: &VaultState,
+    store: &SyncStore,
+    effects: &dyn DesktopEffects,
+    remote: Remote,
+) -> Result<(), String> {
+    let directory = store.backup_dir();
+    let session = state
+        .session
+        .lock()
+        .map_err(|_| "Sesame could not read the unlocked vault.".to_string())?;
+    let unlocked = session.as_ref().ok_or(UNLOCK_FOR_SYNC)?;
+    let other = unlocked
+        .expose_vault_key(|key| Ok(decrypt_remote(key, &remote.header, &remote.ciphertext)))??;
+    let written = crate::sync::conflict_backup::write_verified(
+        &directory,
+        unlocked,
+        crate::sync::conflict_backup::Side::OtherDevice,
+        signed_revision(remote.header.revision),
+        other.bytes(),
+        &backup_stamp(),
+    )?;
+    crate::application::sync_recovery::prune_and_report(effects, &directory, &[written]);
+    record_applied(
+        store,
+        remote.refreshed.update,
+        &remote.header,
+        &change_digest(other.payload())?,
+    )
+}
+
+async fn replace_departed_key(
+    state: &VaultState,
+    store: &SyncStore,
+    effects: &dyn DesktopEffects,
+    client: &SyncClient,
+    master_password: &str,
+) -> Result<SyncTakeKeyResult, String> {
+    let key = KeyBytes::random()?;
+    let (recovery_kit, recovery) = prepare_recovery(&key)?;
+    let prepared = PreparedKeyChange::default();
+    prepared.stage_with_kit(&key, recovery, &recovery_kit, std::time::Instant::now());
+    drop(key);
+    change_key_in_state(
+        state,
+        store,
+        effects,
+        client,
+        RekeyRequest {
+            prepared: &prepared,
+            subject: None,
+            master_password,
+            adopt_locally: true,
+            shown_kit: None,
+        },
+        DepartedKey::Replace,
+    )
+    .await
+    .map_err(|message| {
+        if message == present(SyncError::Conflict) {
+            CHANGED_BY_ANOTHER_DEVICE.to_string()
+        } else {
+            message
+        }
+    })?;
+    Ok(SyncTakeKeyResult {
+        recovery_kit,
+        kit_generation: 0,
+        kept_other_version: false,
+    })
+}
+
+fn record_adoption(
+    store: &SyncStore,
+    entries: Vec<crate::sync::devicelist::DeviceListEntry>,
+    epoch: u64,
+    kept: KeptThroughAdoption,
+) -> VaultResult<SyncState> {
+    store.change_state(|current| {
+        current.extend_entries(entries);
+        current.activated_epoch = current.activated_epoch.max(epoch);
+        kept.apply(current);
+        Ok(())
     })
 }
 
@@ -678,9 +919,7 @@ pub async fn adopt_journal_key_in_state(
                 unlocked,
                 journal.adoption_digests(),
             )?;
-            let mut named = local.clone();
-            named.remember_names(kept.names())?;
-            store.save_state(&named)?;
+            store.change_state(|current| current.remember_names(kept.names()))?;
             let payload = unlocked.open_payload()?.clone();
             if kept.cleaned() {
                 journal.prospective_payload_digest =
@@ -706,15 +945,12 @@ pub async fn adopt_journal_key_in_state(
     state.cache_hello_unlock(false);
     crate::application::unlock::discard_pin_throttle_state(state, effects);
     effects.cancel_pending_approvals();
-    let mut next = local;
-    next.entries = refreshed.update.entries;
-    next.activated_epoch = journal.epoch_after;
-    kept.apply(&mut next);
-    store.save_state(&next)?;
+    record_adoption(store, refreshed.update.entries, journal.epoch_after, kept)?;
     rekey_journal::forget(&store.journal_path())?;
     Ok(SyncTakeKeyResult {
         recovery_kit,
         kit_generation: 0,
+        kept_other_version: false,
     })
 }
 
@@ -783,12 +1019,29 @@ pub struct RekeyRequest<'a> {
     pub shown_kit: Option<&'a str>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DepartedKey {
+    Refuse,
+    Replace,
+}
+
 pub async fn rekey_without_in_state(
     state: &VaultState,
     store: &SyncStore,
     effects: &dyn DesktopEffects,
     client: &SyncClient,
     request: RekeyRequest<'_>,
+) -> Result<(), String> {
+    change_key_in_state(state, store, effects, client, request, DepartedKey::Refuse).await
+}
+
+async fn change_key_in_state(
+    state: &VaultState,
+    store: &SyncStore,
+    effects: &dyn DesktopEffects,
+    client: &SyncClient,
+    request: RekeyRequest<'_>,
+    departed_key: DepartedKey,
 ) -> Result<(), String> {
     let RekeyRequest {
         prepared,
@@ -808,8 +1061,11 @@ pub async fn rekey_without_in_state(
     let refreshed = refresh_history(client, &local)
         .await
         .inspect_err(|failure| store.note_fork(failure))?;
-    require_activated(&refreshed, &local)?;
+    require_current_epoch(&refreshed, &local)?;
     let list = &refreshed.update.list;
+    if adopt_locally && list.key_maker_left() && departed_key == DepartedKey::Refuse {
+        return Err(SyncFailure::not_activated().into());
+    }
     if let Some(subject) = subject {
         if list
             .member(subject)
@@ -817,7 +1073,7 @@ pub async fn rekey_without_in_state(
         {
             return Err("That device is not part of this vault.".into());
         }
-    } else if !every_member_has_the_newer_key(list) {
+    } else if !list.key_maker_left() && !every_member_has_the_newer_key(list) {
         return Err(
             "Every device must have the newer key before the vault key can be changed.".into(),
         );
@@ -872,7 +1128,11 @@ pub async fn rekey_without_in_state(
             .ok_or_else(|| "Sesame could not prepare the new recovery kit.".to_string())
             .and_then(|recovery| {
                 let journal =
-                    Journal::new(&entry, list.head_digest(), &new_key, recovery, unix_now());
+                    Journal::new(&entry, list.head_digest(), &new_key, recovery, unix_now())
+                        .with_unseen_kit(match shown_kit {
+                            None => staged_kit.as_ref().map(|kit| kit.as_str()),
+                            Some(_) => None,
+                        });
                 save_journal_in_state(state, store, &journal)?;
                 Ok(journal)
             });
@@ -899,11 +1159,8 @@ pub async fn rekey_without_in_state(
         return Err(present(error));
     }
 
-    let mut entries = refreshed.update.entries.clone();
-    entries.push(entry.clone());
-    let mut next = local.clone();
-    next.entries = entries;
     let mut clean = false;
+    let mut kept_through = None;
     if adopt_locally {
         let wraps = AdoptionWraps::seal(&new_key, master_password, recovery)?;
         state.pause_for_test("adoptionSealed");
@@ -927,7 +1184,7 @@ pub async fn rekey_without_in_state(
             adopt_prepared(unlocked, wraps, payload, &store.identity_path())?;
             state.advance_session_epoch();
             crate::application::release_record::open_release_record(state, unlocked);
-            kept.apply(&mut next);
+            kept_through = Some(kept);
             if clean {
                 if let Some(journal) = journal.as_mut() {
                     journal.adopted_payload_digest = journal.prospective_payload_digest.take();
@@ -939,11 +1196,12 @@ pub async fn rekey_without_in_state(
         state.cache_hello_unlock(false);
         crate::application::unlock::discard_pin_throttle_state(state, effects);
         effects.cancel_pending_approvals();
-        next.activated_epoch = entry.epoch_after;
     }
     drop(new_key);
-    if adopt_locally {
-        store.save_state(&next)?;
+    if let Some(kept) = kept_through {
+        let mut entries = refreshed.update.entries.clone();
+        entries.push(entry.clone());
+        let next = record_adoption(store, entries, entry.epoch_after, kept)?;
         let _ = rekey_journal::forget(&journal_path);
         if clean
             && refreshed.update.head.as_ref().map(Header::digest)
@@ -1304,12 +1562,12 @@ async fn resolve_checked(
         digest
     };
     effects.cancel_pending_approvals();
-    let mut next = local;
-    next.entries = remote.refreshed.update.entries;
-    next.head = Some(remote.header.clone());
-    next.payload_digest = applied_digest;
-    next.receipt = remote.refreshed.update.receipt;
-    store.save_state(&next)?;
+    record_applied(
+        store,
+        remote.refreshed.update,
+        &remote.header,
+        &applied_digest,
+    )?;
     Ok(SyncResolutionResult {
         revision: signed_revision(remote.header.revision),
         vault_epoch: signed_revision(remote.header.vault_epoch),
@@ -1398,19 +1656,15 @@ pub async fn record_checkpoint_if_due_in_state(
     {
         return;
     }
-    let mut next = local.clone();
-    next.entries = refreshed.update.entries.clone();
-    next.last_checkpoint = Some(crate::sync::state::PostedCheckpoint {
-        device_list_index: checkpoint.device_list_index,
-        header_revision: checkpoint.header_revision,
-        at: now,
+    let _ = store.change_state(|current| {
+        current.extend_entries(refreshed.update.entries.clone());
+        current.last_checkpoint = Some(crate::sync::state::PostedCheckpoint {
+            device_list_index: checkpoint.device_list_index,
+            header_revision: checkpoint.header_revision,
+            at: now,
+        });
+        Ok(())
     });
-    if store
-        .load_state()
-        .is_ok_and(|stored| stored.as_ref() == Some(&local))
-    {
-        let _ = store.save_checkpoint_state(&next);
-    }
 }
 
 pub async fn run_one_transfer_in_state<Reconnect, Connecting>(
@@ -1558,13 +1812,12 @@ pub(crate) async fn leave_evidence_after_fork_in_state(
     {
         return;
     }
-    let Ok(Some(mut saved)) = store.load_state() else {
-        return;
-    };
-    saved.last_checkpoint = Some(crate::sync::state::PostedCheckpoint {
-        device_list_index: checkpoint.device_list_index,
-        header_revision: checkpoint.header_revision,
-        at: now,
+    let _ = store.change_state(|current| {
+        current.last_checkpoint = Some(crate::sync::state::PostedCheckpoint {
+            device_list_index: checkpoint.device_list_index,
+            header_revision: checkpoint.header_revision,
+            at: now,
+        });
+        Ok(())
     });
-    let _ = store.save_checkpoint_state(&saved);
 }

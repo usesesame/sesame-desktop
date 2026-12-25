@@ -162,6 +162,7 @@ const initialState: SyncControllerState = {
 }
 
 const CACHE_KEY = 'sesame-sync-cache-v1'
+const ALREADY_SYNCING = 'Sesame is already syncing. Try again in a moment.'
 const BACKGROUND_INTERVAL_MS = 5 * 60 * 1000
 const BACKOFF_FIRST_MS = 60 * 1000
 const BACKOFF_MAX_MS = 30 * 60 * 1000
@@ -409,6 +410,8 @@ function refusedForPresence(error: unknown) {
 
 export function createSyncController() {
   const store = controllerStore({ ...initialState, ...(readCache() ?? {}) })
+  const kitAfterFailure = (error: unknown) =>
+    error === ALREADY_SYNCING ? store.value().preparedRecoveryKit : ''
   let keyChangeRequest = 0
   let presence: PresenceController | null = null
 
@@ -808,7 +811,7 @@ export function createSyncController() {
     async takeNewKey(masterPassword: string) {
       store.patch({ working: true, error: '' })
       try {
-        const result = await invoke<{ recoveryKit: string; kitGeneration: number }>('sync_take_new_key', {
+        const result = await invoke<{ recoveryKit: string; kitGeneration: number; keptOtherVersion: boolean }>('sync_take_new_key', {
           masterPassword,
         })
         store.patch({
@@ -816,7 +819,9 @@ export function createSyncController() {
           removalRecoveryKit: result.recoveryKit,
           kitGeneration: result.kitGeneration,
           kitConfirmError: '',
-          lastTransfer: 'This device has the new vault key.',
+          lastTransfer: result.keptOtherVersion
+            ? "This device has the new vault key. The other device's version is in Recovery copies."
+            : 'This device has the new vault key.',
         })
         await refresh()
       } catch (error) {
@@ -898,7 +903,7 @@ export function createSyncController() {
       } catch (error) {
         store.patch({
           working: false,
-          preparedRecoveryKit: '',
+          preparedRecoveryKit: kitAfterFailure(error),
           loadError: syncErrorText(error, 'Sesame could not remove that device.'),
         })
       }
@@ -929,7 +934,7 @@ export function createSyncController() {
       } catch (error) {
         store.patch({
           working: false,
-          preparedRecoveryKit: '',
+          preparedRecoveryKit: kitAfterFailure(error),
           loadError: syncErrorText(error, 'Sesame could not change the vault key.'),
         })
       }

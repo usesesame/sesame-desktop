@@ -214,6 +214,28 @@ pub fn read_verified(path: &Path, key: &[u8; 32]) -> VaultResult<RecoveredBackup
     })
 }
 
+pub fn newest_from_other_device(
+    directory: &Path,
+    key: &[u8; 32],
+    revision: i64,
+) -> Option<(PathBuf, AuthenticatedPayload)> {
+    let mut matching: Vec<(String, PathBuf)> = std::fs::read_dir(directory)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let ((stamp, side), found) = parse_file_name(&name)?;
+            (side == Side::OtherDevice && found == revision && name.ends_with(".sesame"))
+                .then(|| (stamp.to_string(), entry.path()))
+        })
+        .collect();
+    matching.sort_by(|left, right| right.cmp(left));
+    matching.into_iter().find_map(|(_, path)| {
+        let recovered = read_verified(&path, key).ok()?;
+        Some((path, recovered.payload))
+    })
+}
+
 pub struct BackupListing {
     pub file_name: String,
     pub side: String,

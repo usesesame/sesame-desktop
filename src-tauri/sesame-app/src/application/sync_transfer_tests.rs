@@ -1965,6 +1965,9 @@ mod adoption_and_publish_tests {
         activated: HashMap<String, u64>,
         drop_activation_answer: bool,
         drop_rekey_unapplied: bool,
+        drop_rekey_answer: bool,
+        conflict_next_rekey: bool,
+        before_upload_answer: Option<Box<dyn FnOnce() + Send>>,
         fail_next_upload: bool,
         conflict_next_upload: bool,
         winner_next_upload: Option<(Value, String)>,
@@ -1990,6 +1993,9 @@ mod adoption_and_publish_tests {
                 activated: HashMap::new(),
                 drop_activation_answer: false,
                 drop_rekey_unapplied: false,
+                drop_rekey_answer: false,
+                conflict_next_rekey: false,
+                before_upload_answer: None,
                 fail_next_upload: false,
                 conflict_next_upload: false,
                 winner_next_upload: None,
@@ -2105,6 +2111,16 @@ mod adoption_and_publish_tests {
                 {
                     Reply::disconnect()
                 }
+                ("POST", "/v1/sync/devices/rotate" | "/v1/sync/devices/remove")
+                    if std::mem::take(&mut world.conflict_next_rekey) =>
+                {
+                    Reply::json(409, &json!({"error":{"code":"sync_conflict"}}))
+                }
+                ("POST", "/v1/sync/devices/rotate" | "/v1/sync/devices/remove")
+                    if activated != world.epoch =>
+                {
+                    Reply::json(403, &json!({"error":{"code":"sync_not_activated"}}))
+                }
                 ("POST", "/v1/sync/devices/rotate" | "/v1/sync/devices/remove") => {
                     let body: Value = serde_json::from_slice(&request.body).expect("rotate body");
                     let entry: DeviceListEntry =
@@ -2121,6 +2137,9 @@ mod adoption_and_publish_tests {
                         world
                             .packages
                             .insert(package.recipient_device_id.clone(), package);
+                    }
+                    if std::mem::take(&mut world.drop_rekey_answer) {
+                        return Reply::disconnect();
                     }
                     Reply::json(200, &json!({}))
                 }
@@ -2155,6 +2174,9 @@ mod adoption_and_publish_tests {
                     world.revision = header.revision;
                     world.headers.push(document.clone());
                     world.snapshot = Some((document, ciphertext));
+                    if let Some(before_answer) = world.before_upload_answer.take() {
+                        before_answer();
+                    }
                     Reply::json(200, &accepted)
                 }
                 ("GET", "/v1/sync/snapshot") => {
@@ -4337,6 +4359,7 @@ mod adoption_and_publish_tests {
 
     include!("sync_format_upgrade_tests.rs");
     include!("sync_epoch_tests.rs");
+    include!("sync_departed_tests.rs");
     include!("sync_fork_tests.rs");
 
     fn resolve_on_desktop(
