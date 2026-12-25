@@ -1,5 +1,7 @@
 use super::login_session::{LOGIND, LOGIND_PATH, Logind, Session, SystemLogind, is_absent};
+use crate::test_profile::TempDataDir;
 use std::io::{self, BufRead, BufReader};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use zbus::blocking::{Connection, connection::Builder};
 use zbus::zvariant::OwnedObjectPath;
@@ -15,6 +17,7 @@ const NO_REPLY: &str = "org.freedesktop.DBus.Error.NoReply";
 #[derive(Clone)]
 struct Answers {
     owner: zbus::Result<String>,
+    activatable_names: zbus::Result<Vec<String>>,
     own_session: zbus::Result<OwnedObjectPath>,
     user_sessions: zbus::Result<Vec<Session>>,
 }
@@ -22,6 +25,9 @@ struct Answers {
 impl Logind for Answers {
     fn owner(&self) -> zbus::Result<String> {
         self.owner.clone()
+    }
+    fn activatable_names(&self) -> zbus::Result<Vec<String>> {
+        self.activatable_names.clone()
     }
     fn own_session(&self, owner: &str) -> zbus::Result<OwnedObjectPath> {
         assert_eq!(owner, ":1.7");
@@ -53,6 +59,7 @@ fn unreachable(kind: io::ErrorKind) -> zbus::Result<Answers> {
 fn sessions<const N: usize>(found: [(&str, bool); N]) -> Answers {
     Answers {
         owner: Ok(":1.7".into()),
+        activatable_names: Ok(vec![LOGIND.into()]),
         own_session: Err(refused(NO_SESSION)),
         user_sessions: Ok(found
             .map(|(kind, remote)| Session {
@@ -80,12 +87,31 @@ fn a_bus_that_refuses_or_stalls_is_not_absence() {
     assert!(!is_absent(Err::<Answers, _>(timed_out())));
 }
 
-#[test]
-fn no_logind_owner_is_absence() {
-    assert!(is_absent(Ok(Answers {
+fn without_owner(activatable_names: zbus::Result<Vec<String>>) -> Answers {
+    Answers {
         owner: Err(refused(NO_OWNER)),
+        activatable_names,
         ..sessions([])
-    })));
+    }
+}
+
+#[test]
+fn no_logind_owner_and_nothing_to_start_is_absence() {
+    let others = vec!["org.freedesktop.login1.Fictional".into()];
+    assert!(is_absent(Ok(without_owner(Ok(others)))));
+    assert!(is_absent(Ok(without_owner(Ok(vec![])))));
+}
+
+#[test]
+fn a_logind_that_is_installed_but_not_up_is_not_absence() {
+    assert!(!is_absent(Ok(without_owner(Ok(vec![LOGIND.into()])))));
+}
+
+#[test]
+fn a_failed_or_timed_out_list_of_activatable_names_is_not_absence() {
+    for error in [timed_out(), refused(NO_REPLY), refused(DENIED)] {
+        assert!(!is_absent(Ok(without_owner(Err(error.clone())))), "{error}");
+    }
 }
 
 #[test]
@@ -150,6 +176,15 @@ fn the_probe_reads_a_real_bus() {
     let without_logind = TestBus::start();
     assert!(absent(&without_logind));
     drop(without_logind);
+    let services = TempDataDir::new("services");
+    let folder = services.0.join("dbus-1/services");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("org.freedesktop.login1.service"),
+        format!("[D-BUS Service]\nName={LOGIND}\nExec=/bin/false\n"),
+    )
+    .unwrap();
+    assert!(!absent(&TestBus::start_with_services(&services.0)));
     assert!(absent(&TestBus::with_logind([])));
     assert!(absent(&TestBus::with_logind([FakeSession("tty", false)])));
     assert!(absent(&TestBus::with_logind([FakeSession("x11", true)])));
@@ -234,7 +269,12 @@ pub(super) struct TestBus {
 
 impl TestBus {
     fn start() -> Self {
+        Self::start_with_services(Path::new("/nonexistent"))
+    }
+
+    fn start_with_services(data_home: &Path) -> Self {
         let mut daemon = Command::new("dbus-daemon")
+            .env("XDG_DATA_HOME", data_home)
             .args(["--session", "--nofork", "--print-address=1"])
             .stdout(Stdio::piped())
             .spawn()

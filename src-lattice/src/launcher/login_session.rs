@@ -29,6 +29,7 @@ impl Session {
 
 pub(super) trait Logind {
     fn owner(&self) -> Result<String>;
+    fn activatable_names(&self) -> Result<Vec<String>>;
     fn own_session(&self, owner: &str) -> Result<OwnedObjectPath>;
     fn user_sessions(&self, owner: &str) -> Result<Vec<Session>>;
 }
@@ -41,7 +42,12 @@ pub(super) fn is_absent(bus: Result<impl Logind>) -> bool {
     };
     let owner = match logind.owner() {
         Ok(owner) => owner,
-        Err(error) => return is_named(&error, NO_OWNER),
+        Err(error) => {
+            return is_named(&error, NO_OWNER)
+                && logind
+                    .activatable_names()
+                    .is_ok_and(|names| !names.iter().any(|name| name == LOGIND));
+        }
     };
     logind
         .own_session(&owner)
@@ -94,6 +100,13 @@ impl Logind for SystemLogind {
     fn owner(&self) -> Result<String> {
         self.0
             .call_method(Some(BUS), BUS_PATH, Some(BUS), "GetNameOwner", &(LOGIND,))?
+            .body()
+            .deserialize()
+    }
+
+    fn activatable_names(&self) -> Result<Vec<String>> {
+        self.0
+            .call_method(Some(BUS), BUS_PATH, Some(BUS), "ListActivatableNames", &())?
             .body()
             .deserialize()
     }
