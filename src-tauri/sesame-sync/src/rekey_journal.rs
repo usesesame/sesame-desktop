@@ -483,7 +483,6 @@ mod tests {
     use crate::engine::{add_entry, create_entry, remove_entry, seal_label, NewDevice};
     use crate::identity::DeviceIdentity;
     use crate::key_change::fictional_recovery;
-    use crate::stack_probe::StackLeftovers;
     use crate::test_support::{scratch_dir, TestProtector};
 
     const VAULT: &str = "vaultAAAAAAAAAAAA01";
@@ -561,38 +560,6 @@ mod tests {
         .save_with(&path, &TestProtector)
         .expect("saved");
         (path, entry)
-    }
-
-    #[test]
-    fn a_key_change_leaves_no_vault_key_on_the_stack() {
-        let world = world();
-        let entry = removal(&world, &world.base, &world.second);
-        let path = scratch("stack-copies");
-        let key = KeyBytes::random().expect("key");
-        let recipient = crate::xwing::SecretKey::generate().expect("recipient");
-        let public = recipient.public_key();
-
-        let leftovers = StackLeftovers::after(|| {
-            let package =
-                crate::keys::seal_vault_key_hybrid(&*key, &public, VAULT, 2).expect("package");
-            let mut opened = crate::keys::open_vault_key_hybrid(&package, &recipient, VAULT, 2)
-                .expect("opened package");
-            opened.zeroize();
-            Journal::new(
-                &entry,
-                world.base.head_digest(),
-                &key,
-                fictional_recovery(),
-                1_700_000_000,
-            )
-            .save_with(&path, &TestProtector)
-            .expect("saved");
-            drop(Journal::load_with(&path, &TestProtector).expect("loaded"));
-            let sealed = crate::seal::seal(&key, "fictional", b"", b"fictional").expect("sealed");
-            drop(crate::seal::open(&[sealed], &key, "fictional", b"").expect("opened"));
-        });
-
-        assert!(!leftovers.contain_part_of(&key));
     }
 
     #[test]

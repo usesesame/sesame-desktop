@@ -1252,28 +1252,46 @@ test('a Windows step that runs several commands stops at the first failure', () 
   }
 })
 
-const PLAIN_KEY = [
-  /\b(?:\w+_)?key: (?:mut )?(?:Zeroizing<)?\[u8; (?:32|KEY_BYTES)/,
-  /fn \w*key\w*(?:<[^>]*>)?\([^{;]*\) -> [^{;&]*\[u8; 32\]/,
-]
-const PUBLIC_KEY = /\bpublic_key\b|_public_key\b/
+const PLAIN_RETURN = /fn (\w+)(?:<[^>]*>)?\([^{]*?\) -> [^{]*?(?<!&)(?<!&mut )\[u8; (?:32|\w*KEY_BYTES|SHARED_SECRET_BYTES)\]/g
+const PLAIN_VALUE = /\b(\w+): (?:Zeroizing<)?\[u8; (?:32|\w*KEY_BYTES|SHARED_SECRET_BYTES)\]/g
+const PLAIN_LOCAL = /let (?:mut )?(\w*key) = (?:Zeroizing::new\()?\[0/g
+const NOT_VAULT_KEYS = {
+  'sesame-core/src/release_record.rs': ['line_hash', 'prev'],
+  'sesame-app/src/network/freshness.rs': ['key_bytes'],
+  'sesame-app/src/application/updater.rs': ['public_key_array'],
+  'sesame-app/src/application/browser_pairing/store.rs': ['secret'],
+  'sesame-sync/src/xwing.rs': ['ml_kem_public', 'ml_kem_secret_bytes', 'public_key', 'x25519_ciphertext', 'x25519_public'],
+  'sesame-sync/src/keys.rs': ['bytes', 'classical', 'ephemeral_array', 'public_key', 'secret_bytes'],
+  'sesame-sync/src/floor.rs': ['key_bytes'],
+  'sesame-sync/src/devicelist.rs': ['public_key'],
+  'sesame-sync/src/identity.rs': ['encryption_array', 'encryption_secret', 'signing_public_key'],
+}
 
-function plainKeys(text) {
+function plainArrays(text) {
   const shipped = text.split(/#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))? )?mod \w+ \{/)[0]
     .replace(/#\[cfg\(test\)\]\s*pub fn [^{]*\{/g, '')
-  return PLAIN_KEY.flatMap((pattern) => shipped.match(new RegExp(pattern, 'g')) ?? [])
-    .filter((found) => !PUBLIC_KEY.test(found))
+  return [...new Set([PLAIN_RETURN, PLAIN_VALUE, PLAIN_LOCAL]
+    .flatMap((pattern) => [...shipped.matchAll(pattern)].map((match) => match[1])))].sort()
 }
 
 test('vault keys travel in the wiped key type and never as plain arrays', () => {
-  assert.equal(plainKeys('pub fn new(mut key: [u8; 32]) {}').length, 1)
-  assert.equal(plainKeys('struct Held { vault_key: Zeroizing<[u8; 32]>, }').length, 1)
-  assert.equal(plainKeys('pub fn derive_key(password: &str) -> VaultResult<Zeroizing<[u8; 32]>> {').length, 1)
-  assert.equal(plainKeys('pub fn new(key: &[u8; 32]) -> VaultResult<KeyBytes> {').length, 0)
+  for (const [name, source] of [
+    ['key', 'pub fn new(mut key: [u8; 32]) -> VaultResult<Self> {'],
+    ['key', 'pub fn new(mut key: [u8; KEY_BYTES]) -> VaultResult<Self> {'],
+    ['key_array', 'fn adopt(session: &mut UnlockedVault, mut key_array: [u8; 32]) -> VaultResult<()> {'],
+    ['vault_key', 'struct Held { vault_key: Zeroizing<[u8; 32]>, }'],
+    ['derive_key', 'fn derive_key(vault_key: &[u8; 32], salt: &[u8; 16]) -> VaultResult<Zeroizing<[u8; 32]>> {'],
+    ['open_and_unwrap', 'pub fn open_and_unwrap(key_name: &str, ciphertext: &[u8]) -> VaultResult<[u8; 32]> {'],
+    ['take', 'pub fn take(&mut self, now: u64) -> Option<([u8; 32], DeviceListEntry)> {'],
+    ['derive', 'fn derive(shared: &mut [u8; 32], nonce: &[u8]) -> VaultResult<([u8; 32], Vec<u8>)> {'],
+    ['wrapping_key', 'let mut wrapping_key = [0u8; 32];'],
+  ]) assert.deepEqual(plainArrays(source), [name], source)
+  assert.deepEqual(plainArrays('pub fn new(key: &[u8; 32]) -> VaultResult<KeyBytes> {'), [])
 
-  const found = ['sesame-core', 'sesame-app', 'sesame-sync'].flatMap((crate) =>
+  const found = Object.fromEntries(['sesame-core', 'sesame-app', 'sesame-sync'].flatMap((crate) =>
     filesMatching(/\.rs$/, join(root, 'src-tauri', crate, 'src'))
       .filter((path) => !/tests?(?:_support)?\.rs$/.test(path))
-      .flatMap((path) => plainKeys(readFileSync(path, 'utf8')).map((line) => `${relative(root, path)}: ${line}`)))
-  assert.deepEqual(found, [])
+      .map((path) => [relative(join(root, 'src-tauri'), path).replaceAll('\\', '/'), plainArrays(readFileSync(path, 'utf8'))])
+      .filter(([, names]) => names.length > 0)))
+  assert.deepEqual(found, NOT_VAULT_KEYS)
 })

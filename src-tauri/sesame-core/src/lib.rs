@@ -26,6 +26,9 @@ pub mod record_store;
 pub mod release_record;
 pub mod secret_fields;
 pub mod snapshot;
+#[cfg(test)]
+#[path = "../tests/support/stack_probe.rs"]
+mod stack_probe;
 pub mod storage;
 pub mod throttle;
 pub mod trash;

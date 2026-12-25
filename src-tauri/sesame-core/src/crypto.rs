@@ -302,6 +302,8 @@ pub fn bytes_match(left: &[u8], right: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::key_bytes::CLEARED_STACK_BYTES;
+    use crate::stack_probe::StackLeftovers;
     use crate::types::{Attachment, DocumentMetadata};
     use crate::WRAP_AAD;
 
@@ -311,6 +313,46 @@ mod tests {
     fn wrap_with_exact(password: &str, params: &KdfParams, secret: &[u8]) -> CipherBlob {
         let key = derive_key_from_exact(password, params).expect("legacy key");
         encrypt_bytes(&key, secret, WRAP_AAD).expect("legacy wrap")
+    }
+
+    #[test]
+    fn key_work_stays_inside_the_cleared_stack() {
+        let key = KeyBytes::random().expect("key");
+        let params = owned_kdf_params();
+        let salt = URL_SAFE_NO_PAD.decode(&params.salt).expect("salt");
+        let config = Params::new(
+            params.memory_kib,
+            params.iterations,
+            params.parallelism,
+            Some(32),
+        )
+        .expect("config");
+        let mut memory = vec![Block::new(); config.block_count()];
+        let plaintext = [7; 4096];
+        let sealed = encrypt_with_cipher(&key, &plaintext, WRAP_AAD).expect("sealed");
+
+        let deriving = StackLeftovers::after(|| {
+            drop(derive_key_with_memory(
+                "fictional",
+                &salt,
+                config,
+                &mut memory,
+            ))
+        });
+        let sealing =
+            StackLeftovers::after(|| drop(encrypt_with_cipher(&key, &plaintext, WRAP_AAD)));
+        let opening = StackLeftovers::after(|| drop(decrypt_with_cipher(&key, &sealed, WRAP_AAD)));
+
+        for (work, depth) in [
+            ("deriving", deriving.depth()),
+            ("sealing", sealing.depth()),
+            ("opening", opening.depth()),
+        ] {
+            assert!(
+                depth < CLEARED_STACK_BYTES,
+                "{work} used {depth} bytes of stack"
+            );
+        }
     }
 
     #[test]

@@ -376,6 +376,7 @@ pub fn abandon_new_key(session: &UnlockedVault, list: NextKeyList) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stack_probe::StackLeftovers;
 
     fn change(handle_digest: &str, created_at: u64) -> PendingChange {
         PendingChange {
@@ -395,6 +396,15 @@ mod tests {
             username_attached: false,
             applied: true,
         }
+    }
+
+    #[test]
+    fn deriving_the_file_key_leaves_no_key_on_the_stack() {
+        let vault_key = KeyBytes::random().expect("vault key");
+        let file_key = derive_key(&vault_key, &[7; 16]).expect("file key");
+        let leftovers = StackLeftovers::after(|| drop(derive_key(&vault_key, &[7; 16])));
+        assert!(!leftovers.contain_part_of(&vault_key));
+        assert!(!leftovers.contain_part_of(&file_key));
     }
 
     #[test]

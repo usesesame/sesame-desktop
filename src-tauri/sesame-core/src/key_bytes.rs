@@ -1,12 +1,15 @@
 use std::fmt;
 use std::hint::black_box;
 use std::ops::{Deref, DerefMut};
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::{util::fill_secret, VaultResult};
 
-const CLEARED_WORDS: usize = 32 * 1024 / size_of::<usize>();
+pub const CLEARED_STACK_BYTES: usize = 64 * 1024;
+pub const CLEARED_PACKAGE_STACK_BYTES: usize = 192 * 1024;
+const WORD_BYTES: usize = size_of::<usize>();
 
 pub struct KeyBytes(Box<[u8; 32]>);
 
@@ -66,18 +69,19 @@ impl Drop for KeyBytes {
 
 impl ZeroizeOnDrop for KeyBytes {}
 
-struct ClearOnDrop;
+pub fn with_cleared_stack<T>(operation: impl FnOnce() -> T) -> T {
+    then_clear::<{ CLEARED_STACK_BYTES / WORD_BYTES }, T>(operation)
+}
 
-impl Drop for ClearOnDrop {
-    fn drop(&mut self) {
-        clear_stack_below();
-    }
+pub fn with_cleared_package_stack<T>(operation: impl FnOnce() -> T) -> T {
+    then_clear::<{ CLEARED_PACKAGE_STACK_BYTES / WORD_BYTES }, T>(operation)
 }
 
 #[inline(never)]
-pub fn with_cleared_stack<T>(operation: impl FnOnce() -> T) -> T {
-    let _clear = ClearOnDrop;
-    run(operation)
+fn then_clear<const WORDS: usize, T>(operation: impl FnOnce() -> T) -> T {
+    let outcome = catch_unwind(AssertUnwindSafe(|| run(operation)));
+    clear_stack_below::<WORDS>();
+    outcome.unwrap_or_else(|failure| resume_unwind(failure))
 }
 
 #[inline(never)]
@@ -86,8 +90,8 @@ fn run<T>(operation: impl FnOnce() -> T) -> T {
 }
 
 #[inline(never)]
-fn clear_stack_below() {
-    let mut words = [0_usize; CLEARED_WORDS];
+fn clear_stack_below<const WORDS: usize>() {
+    let mut words = [0_usize; WORDS];
     words.zeroize();
     black_box(&words);
 }

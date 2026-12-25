@@ -1,6 +1,8 @@
 //! Windows Hello unlock via the CNG Passport KSP; the private key never leaves the device.
 //! `NCryptDecrypt` requires a fresh Hello gesture; Sesame only ever sees success or failure.
 
+#[cfg(windows)]
+use crate::key_bytes::with_cleared_stack;
 use crate::key_bytes::KeyBytes;
 use crate::{VaultResult, HELLO_KEY_NAME_PREFIX};
 
@@ -299,7 +301,7 @@ pub fn open_and_unwrap(key_name: &str, ciphertext: &[u8]) -> VaultResult<KeyByte
     if !is_sesame_key_name(key_name) {
         return Err(FOREIGN_KEY_NAME.into());
     }
-    win::open_and_unwrap(key_name, ciphertext)
+    with_cleared_stack(|| win::open_and_unwrap(key_name, ciphertext))
 }
 
 #[cfg(windows)]

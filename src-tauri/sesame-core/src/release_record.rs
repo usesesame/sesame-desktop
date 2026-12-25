@@ -1707,6 +1707,7 @@ impl Inner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stack_probe::StackLeftovers;
     use crate::types::{CustomFieldEntry, CustomRecord, VaultEntry};
 
     fn custom_fields() -> Vec<CustomFieldEntry> {
@@ -1718,6 +1719,15 @@ mod tests {
                 kind: kind.to_string(),
             })
             .collect()
+    }
+
+    #[test]
+    fn deriving_the_file_key_leaves_no_key_on_the_stack() {
+        let vault_key = KeyBytes::random().expect("vault key");
+        let file_key = derive_key(&vault_key, &[7; 16]).expect("file key");
+        let leftovers = StackLeftovers::after(|| drop(derive_key(&vault_key, &[7; 16])));
+        assert!(!leftovers.contain_part_of(&vault_key));
+        assert!(!leftovers.contain_part_of(&file_key));
     }
 
     #[test]

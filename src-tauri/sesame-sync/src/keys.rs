@@ -10,7 +10,7 @@ use sha2::Sha256;
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroize;
 
-use sesame_core::key_bytes::with_cleared_stack;
+use sesame_core::key_bytes::{with_cleared_package_stack, KeyBytes};
 use sesame_core::VaultResult;
 
 /// Domain separation: one purpose, one info string, one protocol version.
@@ -59,22 +59,22 @@ impl EncryptionKeypair {
 ///
 /// The check must happen before the secret is turned into bytes, which is why
 /// this returns the bytes rather than letting a caller call `to_bytes()` itself.
-fn contributory_shared_secret(secret: &StaticSecret, public: &PublicKey) -> VaultResult<[u8; 32]> {
+fn contributory_shared_secret(secret: &StaticSecret, public: &PublicKey) -> VaultResult<KeyBytes> {
     let shared = secret.diffie_hellman(public);
     if !shared.was_contributory() {
         return Err("This device key is not usable for Sesame Sync.".to_string());
     }
-    Ok(shared.to_bytes())
+    Ok(KeyBytes::copy_of(shared.as_bytes()))
 }
 
 /// Both sides must build `info` identically or the AEAD fails: that is the binding.
 fn derive(
-    shared: &mut [u8; 32],
+    shared: &[u8; 32],
     ephemeral_public: &[u8; X25519_KEY_BYTES],
     recipient_public: &[u8; X25519_KEY_BYTES],
     vault_id: &str,
     nonce: &[u8],
-) -> VaultResult<([u8; 32], Vec<u8>)> {
+) -> VaultResult<(KeyBytes, Vec<u8>)> {
     let mut info = Vec::with_capacity(KEY_PACKAGE_INFO.len() + 64 + vault_id.len());
     info.extend_from_slice(KEY_PACKAGE_INFO);
     info.extend_from_slice(ephemeral_public);
@@ -82,10 +82,9 @@ fn derive(
     info.extend_from_slice(vault_id.as_bytes());
 
     let hkdf = Hkdf::<Sha256>::new(Some(nonce), shared.as_slice());
-    let mut key = [0u8; 32];
-    let derived = hkdf.expand(&info, &mut key);
-    shared.zeroize();
-    derived.map_err(|_| "Sesame could not prepare the device key package.".to_string())?;
+    let mut key = KeyBytes::zeroed();
+    hkdf.expand(&info, &mut *key)
+        .map_err(|_| "Sesame could not prepare the device key package.".to_string())?;
     Ok((key, info))
 }
 
@@ -95,7 +94,9 @@ pub fn seal_vault_key(
     recipient_public_key: &[u8; X25519_KEY_BYTES],
     vault_id: &str,
 ) -> VaultResult<Vec<u8>> {
-    with_cleared_stack(|| seal_vault_key_with_cipher(vault_key, recipient_public_key, vault_id))
+    with_cleared_package_stack(|| {
+        seal_vault_key_with_cipher(vault_key, recipient_public_key, vault_id)
+    })
 }
 
 fn seal_vault_key_with_cipher(
@@ -114,17 +115,17 @@ fn seal_vault_key_with_cipher(
         .try_fill_bytes(&mut nonce_bytes)
         .map_err(|_| "Sesame could not prepare the device key package.".to_string())?;
 
-    let mut shared =
+    let shared =
         contributory_shared_secret(&ephemeral.secret, &PublicKey::from(*recipient_public_key))?;
-    let (mut key, info) = derive(
-        &mut shared,
+    let (key, info) = derive(
+        &shared,
         &ephemeral_public,
         recipient_public_key,
         vault_id,
         &nonce_bytes,
     )?;
 
-    let cipher = XChaCha20Poly1305::new_from_slice(&key)
+    let cipher = XChaCha20Poly1305::new_from_slice(&*key)
         .map_err(|_| "Sesame could not prepare the device key package.".to_string())?;
     let ciphertext = cipher
         .encrypt(
@@ -134,9 +135,7 @@ fn seal_vault_key_with_cipher(
                 aad: &info,
             },
         )
-        .map_err(|_| "Sesame could not prepare the device key package.".to_string());
-    key.zeroize();
-    let ciphertext = ciphertext?;
+        .map_err(|_| "Sesame could not prepare the device key package.".to_string())?;
 
     let mut package =
         Vec::with_capacity(X25519_KEY_BYTES + KEY_PACKAGE_NONCE_BYTES + ciphertext.len());
@@ -171,7 +170,7 @@ pub fn open_vault_key(
     recipient: &EncryptionKeypair,
     vault_id: &str,
 ) -> VaultResult<Vec<u8>> {
-    with_cleared_stack(|| open_vault_key_with_cipher(package, recipient, vault_id))
+    with_cleared_package_stack(|| open_vault_key_with_cipher(package, recipient, vault_id))
 }
 
 fn open_vault_key_with_cipher(
@@ -193,19 +192,18 @@ fn open_vault_key_with_cipher(
         .map_err(|_| "This device key package could not be read.".to_string())?;
     let recipient_public = recipient.public_key();
 
-    let mut shared =
-        contributory_shared_secret(&recipient.secret, &PublicKey::from(ephemeral_array))?;
-    let (mut key, info) = derive(
-        &mut shared,
+    let shared = contributory_shared_secret(&recipient.secret, &PublicKey::from(ephemeral_array))?;
+    let (key, info) = derive(
+        &shared,
         &ephemeral_array,
         &recipient_public,
         vault_id,
         nonce_bytes,
     )?;
 
-    let cipher = XChaCha20Poly1305::new_from_slice(&key)
+    let cipher = XChaCha20Poly1305::new_from_slice(&*key)
         .map_err(|_| "This device key package could not be read.".to_string())?;
-    let plaintext = cipher
+    cipher
         .decrypt(
             &XNonce::from(nonce),
             Payload {
@@ -213,9 +211,7 @@ fn open_vault_key_with_cipher(
                 aad: &info,
             },
         )
-        .map_err(|_| "This device key package could not be read.".to_string());
-    key.zeroize();
-    plaintext
+        .map_err(|_| "This device key package could not be read.".to_string())
 }
 
 const HYBRID_KEY_PACKAGE_INFO: &[u8] = b"sesame-sync-key-package-hybrid-xwing-v1";
@@ -235,10 +231,10 @@ fn hybrid_wrapping_key(
     shared: &[u8; super::xwing::SHARED_SECRET_BYTES],
     nonce: &[u8],
     info: &[u8],
-) -> VaultResult<[u8; 32]> {
+) -> VaultResult<KeyBytes> {
     let hkdf = Hkdf::<Sha256>::new(Some(nonce), shared.as_slice());
-    let mut key = [0u8; 32];
-    hkdf.expand(info, &mut key)
+    let mut key = KeyBytes::zeroed();
+    hkdf.expand(info, &mut *key)
         .map_err(|_| "Sesame could not prepare the device key package.".to_string())?;
     Ok(key)
 }
@@ -249,7 +245,7 @@ pub fn seal_vault_key_hybrid(
     vault_id: &str,
     epoch: u64,
 ) -> VaultResult<Vec<u8>> {
-    with_cleared_stack(|| {
+    with_cleared_package_stack(|| {
         seal_vault_key_hybrid_with_cipher(vault_key, recipient_public_key, vault_id, epoch)
     })
 }
@@ -269,11 +265,10 @@ fn seal_vault_key_hybrid_with_cipher(
         .try_fill_bytes(&mut nonce_bytes)
         .map_err(|_| "Sesame could not prepare the device key package.".to_string())?;
     let info = hybrid_context(vault_id, epoch);
-    let mut key = hybrid_wrapping_key(&shared, &nonce_bytes, &info)?;
-    let cipher = XChaCha20Poly1305::new_from_slice(&key)
-        .map_err(|_| "Sesame could not prepare the device key package.".to_string());
-    key.zeroize();
-    let ciphertext = cipher?
+    let key = hybrid_wrapping_key(&shared, &nonce_bytes, &info)?;
+    let cipher = XChaCha20Poly1305::new_from_slice(&*key)
+        .map_err(|_| "Sesame could not prepare the device key package.".to_string())?;
+    let ciphertext = cipher
         .encrypt(
             &XNonce::from(nonce_bytes),
             Payload {
@@ -301,7 +296,9 @@ pub fn open_vault_key_hybrid(
     vault_id: &str,
     epoch: u64,
 ) -> VaultResult<Vec<u8>> {
-    with_cleared_stack(|| open_vault_key_hybrid_with_cipher(package, recipient, vault_id, epoch))
+    with_cleared_package_stack(|| {
+        open_vault_key_hybrid_with_cipher(package, recipient, vault_id, epoch)
+    })
 }
 
 fn open_vault_key_hybrid_with_cipher(
@@ -326,10 +323,9 @@ fn open_vault_key_hybrid_with_cipher(
         .decapsulate(kem_ciphertext)
         .map_err(|_| UNREADABLE.to_string())?;
     let info = hybrid_context(vault_id, epoch);
-    let mut key = hybrid_wrapping_key(&shared, &nonce, &info)?;
-    let cipher = XChaCha20Poly1305::new_from_slice(&key).map_err(|_| UNREADABLE.to_string());
-    key.zeroize();
-    cipher?
+    let key = hybrid_wrapping_key(&shared, &nonce, &info)?;
+    let cipher = XChaCha20Poly1305::new_from_slice(&*key).map_err(|_| UNREADABLE.to_string())?;
+    cipher
         .decrypt(
             &XNonce::from(nonce),
             Payload {
@@ -344,6 +340,8 @@ fn open_vault_key_hybrid_with_cipher(
 mod hybrid_tests {
     use super::super::xwing::{SecretKey, CIPHERTEXT_BYTES};
     use super::*;
+    use crate::stack_probe::StackLeftovers;
+    use sesame_core::key_bytes::CLEARED_PACKAGE_STACK_BYTES;
 
     const VAULT: &str = "vault0000000000000001";
 
@@ -351,6 +349,105 @@ mod hybrid_tests {
         let secret = SecretKey::generate().expect("key");
         let public = secret.public_key();
         (secret, public)
+    }
+
+    #[test]
+    fn package_work_stays_inside_the_cleared_stack() {
+        let key = KeyBytes::random().expect("key");
+        let (recipient, public) = pair();
+        let device = EncryptionKeypair::generate().expect("device");
+        let device_public = device.public_key();
+        let hybrid = seal_vault_key_hybrid(&*key, &public, VAULT, 4).expect("hybrid package");
+        let classical = seal_vault_key(&*key, &device_public, VAULT).expect("classical package");
+        let depths = [
+            (
+                "sealing",
+                StackLeftovers::after(|| {
+                    drop(seal_vault_key_with_cipher(&*key, &device_public, VAULT))
+                }),
+            ),
+            (
+                "opening",
+                StackLeftovers::after(|| {
+                    drop(open_vault_key_with_cipher(&classical, &device, VAULT))
+                }),
+            ),
+            (
+                "hybrid sealing",
+                StackLeftovers::after(|| {
+                    drop(seal_vault_key_hybrid_with_cipher(&*key, &public, VAULT, 4))
+                }),
+            ),
+            (
+                "hybrid opening",
+                StackLeftovers::after(|| {
+                    drop(open_vault_key_hybrid_with_cipher(
+                        &hybrid, &recipient, VAULT, 4,
+                    ))
+                }),
+            ),
+        ];
+        for (work, leftovers) in depths {
+            let depth = leftovers.depth();
+            assert!(
+                depth < CLEARED_PACKAGE_STACK_BYTES,
+                "{work} used {depth} bytes of stack"
+            );
+        }
+    }
+
+    fn leaves_none_of(keys: &[&[u8; 32]], operation: impl FnOnce()) -> bool {
+        let leftovers = StackLeftovers::after(operation);
+        keys.iter().all(|key| !leftovers.contain_part_of(key))
+    }
+
+    #[test]
+    fn a_hybrid_package_leaves_no_key_on_the_stack() {
+        let key = KeyBytes::random().expect("key");
+        let (recipient, public) = pair();
+        let package = seal_vault_key_hybrid(&*key, &public, VAULT, 4).expect("package");
+        let (kem_ciphertext, rest) = package[1..].split_at(CIPHERTEXT_BYTES);
+        let shared = recipient.decapsulate(kem_ciphertext).expect("shared");
+        let wrapping_key = hybrid_wrapping_key(
+            &shared,
+            &rest[..KEY_PACKAGE_NONCE_BYTES],
+            &hybrid_context(VAULT, 4),
+        )
+        .expect("wrapping key");
+
+        assert!(leaves_none_of(&[&key], || {
+            drop(seal_vault_key_hybrid(&*key, &public, VAULT, 4));
+        }));
+        assert!(leaves_none_of(&[&key, &shared, &wrapping_key], || {
+            drop(open_vault_key_hybrid(&package, &recipient, VAULT, 4));
+        }));
+    }
+
+    #[test]
+    fn a_classical_package_leaves_no_key_on_the_stack() {
+        let key = KeyBytes::random().expect("key");
+        let device = EncryptionKeypair::generate().expect("device");
+        let public = device.public_key();
+        let package = seal_vault_key(&*key, &public, VAULT).expect("package");
+        let (ephemeral, rest) = package.split_at(X25519_KEY_BYTES);
+        let ephemeral: [u8; X25519_KEY_BYTES] = ephemeral.try_into().expect("ephemeral");
+        let shared = contributory_shared_secret(&device.secret, &PublicKey::from(ephemeral))
+            .expect("shared");
+        let (wrapping_key, _) = derive(
+            &shared,
+            &ephemeral,
+            &public,
+            VAULT,
+            &rest[..KEY_PACKAGE_NONCE_BYTES],
+        )
+        .expect("wrapping key");
+
+        assert!(leaves_none_of(&[&key], || {
+            drop(seal_vault_key(&*key, &public, VAULT));
+        }));
+        assert!(leaves_none_of(&[&key, &shared, &wrapping_key], || {
+            drop(open_vault_key(&package, &device, VAULT));
+        }));
     }
 
     #[test]

@@ -98,8 +98,20 @@ pub fn keep_only(seals: &mut Vec<Sealed>, vault_key: &[u8; 32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stack_probe::StackLeftovers;
 
     const AAD: &[u8] = b"fictional aad";
+
+    #[test]
+    fn deriving_a_seal_leaves_no_key_on_the_stack() {
+        let vault_key = KeyBytes::random().expect("vault key");
+        let key = sealing_key(&vault_key, "identity").expect("sealing key");
+        let naming = StackLeftovers::after(|| drop(seal_id(&vault_key)));
+        assert!(!naming.contain_part_of(&vault_key));
+        let deriving = StackLeftovers::after(|| drop(sealing_key(&vault_key, "identity")));
+        assert!(!deriving.contain_part_of(&vault_key));
+        assert!(!deriving.contain_part_of(&key));
+    }
 
     #[test]
     fn a_seal_opens_only_with_its_own_vault_key() {
