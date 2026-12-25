@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
@@ -27,32 +29,43 @@ test('a pull request runs the package jobs unless it only touches app code', () 
 })
 
 test('main repeats every job unless the queue passed the commit and the build caches still match', () => {
-  assert.deepEqual(skipForMain({ passedInQueue: true, files: ['src/lib/App.svelte', 'tools/ci-plan.mjs'] }), everyJob)
-  assert.deepEqual(skipForMain({ passedInQueue: false, files: ['CHANGELOG.md'] }), [])
+  assert.deepEqual(skipForMain({ passedInQueue: true, cached: true, files: ['src/lib/App.svelte', 'tools/ci-plan.mjs'] }), everyJob)
+  assert.deepEqual(skipForMain({ passedInQueue: false, cached: true, files: ['CHANGELOG.md'] }), [])
+  assert.deepEqual(skipForMain({ passedInQueue: true, cached: false, files: ['CHANGELOG.md'] }), [])
   for (const file of ['src-tauri/Cargo.lock', 'src-lattice/Cargo.toml', 'package-lock.json', 'rust-toolchain.toml', '.github/workflows/ci.yml']) {
-    assert.deepEqual(skipForMain({ passedInQueue: true, files: [file] }), [], file)
+    assert.deepEqual(skipForMain({ passedInQueue: true, cached: true, files: [file] }), [], file)
   }
 })
 
 const queueRun = {
-  id: 7, head_sha: commit, event: 'merge_group', path: '.github/workflows/ci.yml',
+  id: 7, head_sha: commit, event: 'merge_group', conclusion: 'success', path: '.github/workflows/ci.yml',
   head_branch: 'gh-readonly-queue/main/pr-1-abc', head_repository: { full_name: repository },
 }
 const passed = required.map((name) => ({ name, conclusion: 'success' }))
 const push = { event: 'push', repository, payload: { ref: 'refs/heads/main', before: 'b'.repeat(40), after: commit } }
 
-function github({ runs = [queueRun], jobs = passed, compare = { status: 'ahead', files: [{ filename: 'src/lib/App.svelte' }] } } = {}) {
+const saved = codeJobs.map((name) => ({ key: `v0-rust-key-${name}-Linux-x64-1` }))
+
+function github({ runs = [queueRun], jobs = passed, caches = saved, compare = { status: 'ahead', files: [{ filename: 'src/lib/App.svelte' }] } } = {}) {
   return (route) => {
     if (route.includes('/compare/')) return compare
     if (route.includes('/jobs?')) return { jobs }
     if (route.includes('/ci.yml/runs?')) return { workflow_runs: runs }
+    if (route.endsWith('/actions/caches?ref=refs/heads/main&per_page=100')) return { actions_caches: caches }
     throw new Error(`Unexpected route ${route}`)
   }
 }
 
-test('only a queue run that passed every required check for the same commit counts', () => {
+test('main fills a build cache that GitHub evicted', () => {
+  for (const name of codeJobs) {
+    assert.deepEqual(planSkips(github({ caches: saved.filter(({ key }) => !key.includes(name)) }), push), [], name)
+  }
+})
+
+test('only a queue run that passed as a whole for the same commit counts', () => {
   assert.deepEqual(planSkips(github(), push), everyJob)
   for (const change of [
+    { conclusion: 'failure' }, { conclusion: 'cancelled' }, { conclusion: null },
     { head_sha: 'c'.repeat(40) }, { event: 'pull_request' }, { path: '.github/workflows/other.yml' },
     { head_branch: 'gh-readonly-queue-lookalike' }, { head_repository: { full_name: 'someone/sesame-desktop' } }, { head_repository: null },
   ]) {
@@ -81,6 +94,23 @@ test('an incomplete list of changed files never skips a job', () => {
   assert.deepEqual(pull(1, [{ filename: 'README.md' }]), everyJob)
   assert.deepEqual(pull(1, [{ filename: 'README.md', previous_filename: 'src-tauri/build.rs' }]), [])
   assert.throws(() => pull(2, [{ filename: 'README.md' }]))
+})
+
+test('every job runs when GitHub does not answer', (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'sesame-ci-plan-'))
+  t.after(() => rmSync(folder, { recursive: true, force: true }))
+  const [event, output, summary] = ['event.json', 'output', 'summary'].map((name) => join(folder, name))
+  for (const [name, payload] of [['pull_request', { pull_request: { number: 1, changed_files: 1 } }], ['push', push.payload]]) {
+    writeFileSync(event, JSON.stringify(payload))
+    writeFileSync(output, '')
+    writeFileSync(summary, '')
+    const log = execFileSync(process.execPath, [join(root, 'tools', 'ci-plan.mjs')], {
+      encoding: 'utf8',
+      env: { PATH: folder, GITHUB_EVENT_NAME: name, GITHUB_REPOSITORY: repository, GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary },
+    })
+    assert.match(log, /Every job runs because the change could not be read/)
+    assert.equal(readFileSync(output, 'utf8'), 'skip=[]\n')
+  }
 })
 
 test('the queue runs every job', () => {

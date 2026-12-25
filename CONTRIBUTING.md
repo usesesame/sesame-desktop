@@ -72,10 +72,10 @@ npm run desktop:check:changed
 It compares your branch with `origin/main`, then lints and tests only the parts
 you changed. Add `-- --list` to see the commands first.
 
-CI runs everything else on the pull request, so you don't need the full suite
-on your own computer. If a CI job fails, run that job's failing test locally,
-fix it and push again. `npm run desktop:ci` still runs all the Linux checks in
-one command if you want them.
+CI runs the rest on the pull request and in the merge queue, so you don't need
+the full suite on your own computer. If a CI job fails, run that job's failing
+test locally, fix it and push again. `npm run desktop:ci` runs the interface,
+contract and `src-tauri` checks in one command if you want them.
 
 | To run | Use |
 | --- | --- |
@@ -89,8 +89,8 @@ to the merge queue, which always runs every job. `tools/ci-plan.mjs` decides.
 
 Rust tests create vaults with a much cheaper key derivation than a real vault
 uses. The `low-cost-test-kdf` feature turns it on, only as a test dependency,
-and an optimised build with that feature does not compile. Vault files saved by
-released versions are still opened at their full cost.
+and an optimised build with that feature does not compile. Only a test program
+creates such a vault. Every other vault is created and opened at its full cost.
 
 Unit tests cover the Svelte controllers and Rust vault core. Installed-app
 lifecycle evidence comes from `npm run desktop:linux:package:gate`,

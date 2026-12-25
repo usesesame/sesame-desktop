@@ -747,9 +747,9 @@ jobs:
           retention-days: 30
 
   # New Ubuntu advisories for the libraries the AppImage bundles appear
-  # independently of any change here. This job reports them on every run but
-  # is not behind a required check, and the release workflow still refuses
-  # to publish while one is unreviewed.
+  # independently of any change here. This job reports them whenever the
+  # Linux packages are built but is not behind a required check, and the
+  # release workflow still refuses to publish while one is unreviewed.
   appimage-advisories:
     needs: [linux-bundles]
     runs-on: ubuntu-latest

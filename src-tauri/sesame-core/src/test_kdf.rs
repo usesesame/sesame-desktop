@@ -1,3 +1,6 @@
+use std::path::Path;
+use std::sync::LazyLock;
+
 use argon2::Params;
 
 use crate::types::KdfParams;
@@ -8,7 +11,23 @@ compile_error!("low-cost-test-kdf weakens key derivation and must never reach an
 const TEST_SALT_PREFIX: &[u8; 16] = b"sesame-test-salt";
 const TEST_BLOCKS_PER_LANE: u32 = 8;
 
+static IN_TEST_PROGRAM: LazyLock<bool> =
+    LazyLock::new(|| std::env::current_exe().is_ok_and(|program| is_test_program(&program)));
+
+fn is_test_program(program: &Path) -> bool {
+    program
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.rsplit_once('-'))
+        .is_some_and(|(_, hash)| {
+            hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+}
+
 pub(crate) fn mark_salt(salt: &mut [u8; 32]) {
+    if !*IN_TEST_PROGRAM {
+        return;
+    }
     salt[..TEST_SALT_PREFIX.len()].copy_from_slice(TEST_SALT_PREFIX);
 }
 
@@ -58,6 +77,26 @@ mod tests {
         assert_eq!(kept.m_cost(), params.memory_kib);
         assert_eq!(kept.t_cost(), params.iterations);
         assert_eq!(from_a_file, vec![0x2a; 32]);
+    }
+
+    #[test]
+    fn the_app_itself_never_makes_a_vault_at_the_lower_cost() {
+        for program in [
+            "/work/target/debug/deps/sesame_core-0a1b2c3d4e5f6071",
+            "/work/target/debug/build/sesame-core/0a1b2c3d4e5f6071/out/sesame_core-0a1b2c3d4e5f6071",
+            "/work/target/debug/deps/sesame_core-0a1b2c3d4e5f6071.exe",
+        ] {
+            assert!(is_test_program(Path::new(program)), "{program}");
+        }
+        for program in [
+            "/work/target/debug/sesame",
+            "/work/target/debug/sesame-lattice.exe",
+            "/work/target/debug/sesame-browser-host",
+            "/usr/bin/sesame",
+            "sesame",
+        ] {
+            assert!(!is_test_program(Path::new(program)), "{program}");
+        }
     }
 
     #[test]

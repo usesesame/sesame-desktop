@@ -20,8 +20,8 @@ export function skipForPullRequest(files) {
   return files.every((file) => isProse(file) || appCode.test(file)) ? packageJobs : []
 }
 
-export function skipForMain({ passedInQueue, files }) {
-  return passedInQueue && !files.some((file) => cacheInput.test(file)) ? plannedJobs : []
+export function skipForMain({ passedInQueue, cached, files }) {
+  return passedInQueue && cached && !files.some((file) => cacheInput.test(file)) ? plannedJobs : []
 }
 
 function pullRequestFiles(get, repository, { number, changed_files: expected }) {
@@ -44,7 +44,7 @@ function mainFiles(get, repository, { before, after }) {
 function passedInQueue(get, repository, commit) {
   const { workflow_runs: runs } = get(`repos/${repository}/actions/workflows/ci.yml/runs?event=merge_group&head_sha=${commit}`)
   return runs.some((run) => {
-    if (run.head_sha !== commit || run.event !== 'merge_group' || run.path !== '.github/workflows/ci.yml'
+    if (run.head_sha !== commit || run.event !== 'merge_group' || run.conclusion !== 'success' || run.path !== '.github/workflows/ci.yml'
       || run.head_repository?.full_name !== repository || !run.head_branch.startsWith('gh-readonly-queue/main/')) return false
     const { jobs } = get(`repos/${repository}/actions/runs/${run.id}/jobs?per_page=100`)
     return requiredChecks.every((name) => {
@@ -54,11 +54,17 @@ function passedInQueue(get, repository, commit) {
   })
 }
 
+function codeJobsCached(get, repository) {
+  const { actions_caches: caches } = get(`repos/${repository}/actions/caches?ref=refs/heads/main&per_page=100`)
+  return codeJobs.every((name) => caches.some(({ key }) => key.includes(`-${name}-`)))
+}
+
 export function planSkips(get, { event, repository, payload }) {
   if (event === 'pull_request') return skipForPullRequest(pullRequestFiles(get, repository, payload.pull_request))
   if (event !== 'push' || payload.ref !== 'refs/heads/main') return []
   return skipForMain({
     passedInQueue: passedInQueue(get, repository, payload.after),
+    cached: codeJobsCached(get, repository),
     files: mainFiles(get, repository, payload),
   })
 }

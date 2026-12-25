@@ -343,7 +343,12 @@ test('only checks and unshipped packages change the build profile', () => {
     if (tests.includes(name)) assert.deepEqual(settings, ['CARGO_PROFILE_DEV_DEBUG=0', 'CARGO_PROFILE_TEST_DEBUG=0'], name)
     else assert.deepEqual(settings, packages.includes(name) ? ['CARGO_PROFILE_RELEASE_LTO=off'] : [], name)
   }
-  for (const workflow of releaseWorkflows) assert.doesNotMatch(read('.github', 'workflows', workflow), /CARGO_PROFILE_/, workflow)
+  const others = workflows.filter(workflow => read(workflow) !== ci)
+  assert.equal(others.length, workflows.length - 1)
+  for (const workflow of others) assert.doesNotMatch(read(workflow), /CARGO_PROFILE_/, workflow)
+  for (const folder of ['src-tauri', 'src-lattice']) {
+    assert.match(read(folder, 'Cargo.toml'), /^\[profile\.release\]\nlto = true\nstrip = "symbols"\noverflow-checks = true$/m, folder)
+  }
 })
 
 test('the cheaper key derivation is only ever a test dependency', () => {
