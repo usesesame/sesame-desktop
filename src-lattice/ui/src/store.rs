@@ -1129,9 +1129,7 @@ impl Desktop {
                         ReleaseKind::Copy => {
                             self.deliver_clipboard_release(key, field, reply.secret, cx);
                         }
-                        ReleaseKind::AutoType => {
-                            self.store.notice = Some("Sesame typed the login.")
-                        }
+                        ReleaseKind::AutoType => self.tell("Sesame typed the login"),
                     }
                 }
                 Err(Failure::Said(reason)) if had_proof => {
@@ -1169,6 +1167,10 @@ impl Desktop {
             && pending == ticket
         {
             self.store.mutating = None;
+            if matches!(kind, MutationKind::Bulk | MutationKind::Folder) {
+                self.toasts
+                    .resolve(matches!(result, Ok(ResultData::Refreshed(_))));
+            }
             if let MutationKind::Service(serial, message) = kind {
                 self.finish_service(serial, message, result, cx);
                 return;
@@ -1193,7 +1195,7 @@ impl Desktop {
                     match rows {
                         Ok(rows) => {
                             self.apply_snapshot(Arc::unwrap_or_clone(rows), cx);
-                            self.store.notice = Some(done);
+                            self.tell(done);
                         }
                         Err(_) => self.refresh_failed(cx),
                     }
@@ -1264,6 +1266,11 @@ impl Desktop {
                         match rows {
                             Ok(rows) => {
                                 self.apply_snapshot(Arc::unwrap_or_clone(rows), cx);
+                                self.tell(if edited.is_some() {
+                                    "Item saved"
+                                } else {
+                                    "Item added"
+                                });
                                 if edited.is_some()
                                     && self.list.detail
                                     && self.list.selected == edited
@@ -1326,6 +1333,9 @@ impl Desktop {
                 Ok(ResultData::Refreshed(rows)) => {
                     self.apply_snapshot(Arc::unwrap_or_clone(rows), cx);
                     if kind == MutationKind::Folder {
+                        if std::mem::take(&mut self.workflows.folder_panel_open) {
+                            cx.focus("filter");
+                        }
                         self.move_into_new_folder(cx);
                     }
                 }

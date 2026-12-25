@@ -69,7 +69,8 @@ fn drag<M: TextMeasure>(rt: &mut Runtime<Desktop, M>, touch: Option<i32>, x: f32
         .list_drag
         .held
         .filter(|held| held.touch == touch)?;
-    let width = (held.width as f32 + x - held.from).round().max(0.) as u32;
+    let moved = (x - held.from) / rt.program.scale;
+    let width = (held.width as f32 + moved).round().max(0.) as u32;
     resize(rt, width)
 }
 

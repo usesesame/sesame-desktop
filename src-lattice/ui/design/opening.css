@@ -1,34 +1,75 @@
 #app:has(.opening-frame) .app-chrome { background: transparent; }
 .opening-frame { position: fixed; inset: 0; overflow: auto; background: var(--hall); }
-.opening-hall { position: relative; display: flex; min-height: 100%; overflow: hidden; padding: 52px var(--space-4) var(--space-4); }
-.opening-panel { position: relative; width: min(100%, 372px); flex: none; margin: auto; padding: 42px 34px 26px; color: var(--text); }
+.opening-hall { position: relative; display: flex; min-height: 100%; overflow: hidden; padding: 3.25rem var(--space-4) var(--space-4); }
+:root { --door: 23.25rem; --arch: 11.625rem; }
+.opening-panel { position: relative; width: min(100%, var(--door)); flex: none; margin: auto; padding: 2.625rem 2.125rem 1.625rem; color: var(--text); }
 .opening-panel > :not(.door-step) { position: relative; }
 .door-step { position: absolute; pointer-events: none; }
-.door-face { inset: 0; border-radius: 186px 186px 30px 30px; background: var(--surface); box-shadow: 0 18px 40px -16px rgba(0, 0, 0, .4); }
-.step-1 { inset: -46px; border-radius: 232px 232px 76px 76px; background: var(--step-1); }
-.step-2 { inset: -102px; border-radius: 288px 288px 132px 132px; background: var(--step-2); }
-.step-3 { inset: -170px; border-radius: 356px 356px 200px 200px; background: var(--step-3); }
-.step-4 { inset: -252px; border-radius: 438px 438px 282px 282px; background: var(--step-4); }
-.door-key { display: grid; width: 66px; height: 66px; place-items: center; margin: 0 auto; border-radius: var(--radius-pill); color: var(--gold-ink); background: var(--gold); box-shadow: var(--edge-gold); }
-.door-key .keyhole-mark { width: 21px; height: 30px; }
+.door-face { inset: 0; border-radius: var(--arch) var(--arch) 1.875rem 1.875rem; background: var(--surface); box-shadow: 0 1.125rem 2.5rem -1rem rgba(0, 0, 0, .4); }
+.step-1 { inset: -2.875rem; border-radius: calc(var(--arch) + 2.875rem) calc(var(--arch) + 2.875rem) 4.75rem 4.75rem; background: var(--step-1); }
+.step-2 { inset: -6.375rem; border-radius: calc(var(--arch) + 6.375rem) calc(var(--arch) + 6.375rem) 8.25rem 8.25rem; background: var(--step-2); }
+.step-3 { inset: -10.625rem; border-radius: calc(var(--arch) + 10.625rem) calc(var(--arch) + 10.625rem) 12.5rem 12.5rem; background: var(--step-3); }
+.step-4 { inset: -15.75rem; border-radius: calc(var(--arch) + 15.75rem) calc(var(--arch) + 15.75rem) 17.625rem 17.625rem; background: var(--step-4); }
+.door-key { display: grid; width: 4.125rem; height: 4.125rem; place-items: center; margin: 0 auto; border-radius: var(--radius-pill); color: var(--gold-ink); background: var(--gold); }
+.door-key .keyhole-mark { width: 1.3125rem; height: 1.875rem; }
 .opening-panel:has(.unlocking) .door-key { animation: turn .5s var(--ease-out) both; }
 
-.door-opening { position: fixed; z-index: 90; top: calc(50% - 214px); left: calc(50% - 186px); width: 372px; height: 464px; border-radius: 186px 186px 30px 30px; pointer-events: none; visibility: hidden; box-shadow: 0 0 0 46px var(--step-1), 0 0 0 102px var(--step-2), 0 0 0 170px var(--step-3), 0 0 0 252px var(--step-4), 0 0 0 2400px var(--hall); }
+.door-opening { position: fixed; z-index: 90; top: calc(50% - 13.375rem); left: calc(50% - var(--arch)); width: var(--door); height: 29rem; border-radius: var(--arch) var(--arch) 1.875rem 1.875rem; pointer-events: none; visibility: hidden; box-shadow: 0 0 0 2.875rem var(--step-1), 0 0 0 6.375rem var(--step-2), 0 0 0 10.625rem var(--step-3), 0 0 0 15.75rem var(--step-4), 0 0 0 2400px var(--hall); }
 
-.unlock-card { display: flex; min-width: 0; flex-direction: column; align-items: stretch; gap: var(--space-3); margin-top: 22px; text-align: center; overflow-wrap: anywhere; }
+.opening-panel > :is(.closing-room, .closing-door) { inset: 0; pointer-events: none; visibility: hidden; }
+.opening-panel > .closing-room { position: fixed; background: var(--frame); }
+.closing-sheet { position: absolute; inset: 2.25rem .5rem .5rem 13rem; border-radius: 1.125rem; background: var(--sheet); }
+.opening-panel > .closing-door { position: absolute; border-radius: var(--arch) var(--arch) 1.875rem 1.875rem; box-shadow: 0 0 0 2.875rem var(--step-1), 0 0 0 6.375rem var(--step-2), 0 0 0 10.625rem var(--step-3), 0 0 0 15.75rem var(--step-4), 0 0 0 2400px var(--hall); }
+@media (max-width: 1040px) {
+  .closing-sheet { left: 3.5rem; }
+}
+@media (max-width: 600px) {
+  .closing-sheet { inset: 2.25rem .375rem 3.5rem; }
+}
+
+.unlock-card { display: flex; min-width: 0; flex-direction: column; align-items: stretch; gap: var(--space-3); margin-top: 1.375rem; text-align: center; overflow-wrap: anywhere; }
 .unlock-card h1 { font-size: 2.125rem; line-height: 1.14; }
 .unlock-card > p { color: var(--text-2); font-size: var(--type-3); line-height: 1.5; }
 .unlock-card form { display: flex; flex-direction: column; gap: var(--space-3); margin-top: var(--space-3); text-align: left; }
-.unlock-card form label:not(.sr-only) { margin-bottom: -6px; color: var(--text-2); font-size: var(--type-2); font-weight: var(--weight-medium); }
-.unlock-card input:not([type="checkbox"]):not([type="range"]) { min-height: 3.125rem; border-radius: 14px; padding-inline: var(--space-4); font-size: 1rem; }
-.unlock-card .primary-button.full { min-height: 3.125rem; border-radius: 14px; font-size: 1rem; }
+.unlock-card form label:not(.sr-only) { margin-bottom: -.375rem; color: var(--text-2); font-size: var(--type-2); font-weight: var(--weight-medium); }
+.unlock-card input:not([type="checkbox"]):not([type="range"]) { min-height: 3.125rem; border-radius: .875rem; padding-inline: var(--space-4); font-size: 1rem; }
+.door-field { position: relative; display: grid; }
+.unlock-card .door-field input:not([type="checkbox"]):not([type="range"]) { padding-right: 3rem; }
+.unlock-card .door-field.shown input:not([type="checkbox"]):not([type="range"]) { font-family: var(--font-code); font-size: .9375rem; }
+.door-field .icon-button { position: absolute; top: .4375rem; right: .4375rem; width: 2.25rem; height: 2.25rem; border-radius: .625rem; }
+.door-field .icon-button, .door-field .icon-button:disabled { color: var(--text-2); opacity: 1; }
+.door-strength { display: flex; min-height: 1.25rem; align-items: center; gap: .625rem; margin-top: -.25rem; color: var(--text-muted); font-size: var(--type-2); }
+.unlock-card .primary-button.full { min-height: 3.125rem; border-radius: .875rem; font-size: 1rem; }
 .unlock-card .secondary-button { min-height: 2.75rem; }
 .unlock-card .form-error { text-align: center; }
 .unlock-card .form-error { animation: shake .4s ease both; }
 .unlock-card .tiny-note { font-size: var(--type-2); }
-.unlock-methods { display: flex; flex-direction: column; align-items: center; gap: 0; }
+.pin-entry { position: relative; display: grid; height: 2.5rem; place-items: center; }
+.unlock-card .pin-entry input:not([type="checkbox"]):not([type="range"]) { position: absolute; inset: 0; width: 100%; min-height: 0; height: 100%; opacity: 0; }
+.pin-note { display: grid; min-height: 1.375rem; margin-block: -.75rem .625rem; place-items: center; }
+.pin-dots { display: flex; height: 1.875rem; align-items: center; gap: 1rem; border-radius: var(--radius-pill); padding: 0 .875rem; pointer-events: none; }
+.pin-entry.long .pin-dots { gap: .5625rem; }
+.pin-dot { display: grid; width: .9375rem; height: .9375rem; border-radius: var(--radius-pill); box-shadow: inset 0 0 0 .125rem var(--border-input); transition: background-color var(--t-fast) ease, box-shadow var(--t-fast) ease, transform var(--t-mid) var(--glide); }
+.pin-entry:focus-within .pin-dot { box-shadow: inset 0 0 0 .125rem var(--text-2); }
+.pin-entry .pin-dot.filled { background-color: var(--pin-filled); box-shadow: inset 0 0 0 .5rem var(--pin-filled); transform: scale(1.14); }
+.pin-entry.failed .pin-dot { box-shadow: inset 0 0 0 .125rem var(--danger); }
+.pin-pad { display: grid; justify-content: center; grid-template-columns: repeat(3, var(--pin-key)); gap: .6875rem 1.25rem; --pin-key: 4.125rem; }
+.pin-key { display: grid; width: var(--pin-key); height: var(--pin-key); place-items: center; border-radius: var(--radius-pill); color: var(--text); background-color: var(--pad-key); font-size: 1.5rem; font-weight: 480; line-height: 1; font-variant-numeric: tabular-nums; transition: background-color var(--t-mid) ease, color var(--t-mid) ease, transform var(--t-mid) var(--ease-out), opacity var(--t-mid) ease; }
+.pin-key:hover:not(:disabled) { background-color: var(--pad-key-up); }
+.pin-key:active:not(:disabled) { color: var(--gold-ink); background-color: var(--gold); transform: scale(.92); transition-duration: 0s; }
+.pin-key.quiet { color: var(--text-2); background-color: transparent; }
+.pin-key.quiet:hover:not(:disabled) { background-color: var(--control-hover); }
+.pin-key.quiet:disabled { opacity: 0; }
+.pin-key.open { color: var(--gold-ink); background-color: var(--gold); }
+.pin-key.open.early { opacity: .38; box-shadow: none; }
+.pin-key.open:hover:not(:disabled) { background-color: var(--gold-hover); }
+.pin-key.open:hover:not(:disabled) > svg { transform: translateX(.1875rem); }
+.pin-key.open > svg { transition: transform var(--t-mid) var(--ease-out); }
+.with-pin form > .primary-button { display: none; }
+.unlock-methods { display: flex; flex-wrap: wrap; justify-content: center; gap: 0; margin-inline: -.875rem; }
+.unlock-methods .text-button { min-height: 2.25rem; padding-inline: .5rem; font-size: var(--type-2); }
 .unlock-alternative { align-self: center; }
-.welcome-steps { display: grid; gap: 10px; margin: var(--space-1) 0 var(--space-2); border-radius: var(--radius-lg); padding: var(--space-4); background: var(--surface-inset); text-align: left; font-size: var(--type-3); }
+.welcome-steps { display: grid; gap: .625rem; margin: var(--space-1) 0 var(--space-2); border-radius: var(--radius-lg); padding: var(--space-4); background: var(--surface-inset); text-align: left; font-size: var(--type-3); }
 .welcome-steps li { display: flex; align-items: center; gap: var(--space-3); }
 .welcome-steps svg { flex: none; color: var(--accent-link); }
 .setup-kit { display: flex; flex-wrap: wrap; justify-content: center; border-radius: var(--radius-lg); padding: var(--space-4) var(--space-3); color: var(--text); background: var(--field-bg); box-shadow: var(--well); font-family: var(--font-code); font-size: var(--type-4); line-height: 1.7; }
@@ -36,33 +77,62 @@
 .unlock-card .workflow-actions { justify-content: center; }
 .unlock-card .workflow-form { gap: var(--space-3); }
 
-@media (prefers-reduced-motion: no-preference) {
-  .door-opening { animation: door-open .6s cubic-bezier(.6, .02, .3, 1) both; }
-  .opening-panel { animation: door-in .36s var(--ease-out) both; }
-  .door-step { animation: step-in .5s var(--ease-out) both; }
-  .door-step.door-face { animation: none; }
+@media (min-width: 1600px) and (min-height: 1000px) {
+  :root { --door: 27.5rem; --arch: 13.75rem; }
+  .opening-panel { padding: 3.375rem 2.75rem 2rem; }
+  .door-key { width: 5rem; height: 5rem; }
+  .door-key .keyhole-mark { width: 1.625rem; height: 2.3125rem; }
+  .unlock-card { gap: var(--space-4); }
+  .unlock-card h1 { font-size: 2.5rem; }
+  .unlock-card form { gap: var(--space-4); }
+  .pin-note { margin-block: -.875rem .75rem; }
+  .pin-pad { gap: .875rem 1.625rem; --pin-key: 5rem; }
+  .pin-key { font-size: 1.75rem; }
+  .pin-dot { width: 1.125rem; height: 1.125rem; }
+  .pin-entry { height: 3rem; }
+  .unlock-methods .text-button { font-size: var(--type-3); }
 }
-@keyframes door-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-@keyframes step-in { from { opacity: 0; transform: scale(.92); } to { opacity: 1; transform: none; } }
+@media (max-height: 720px) {
+  .pin-pad { display: none; }
+  .with-pin form > .primary-button { display: inline-flex; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .pin-entry.failed .pin-dots { animation: shake .4s ease both; }
+  .with-pin .form-error { animation: none; }
+
+  .door-opening { animation: door-open .6s cubic-bezier(.6, .02, .3, 1) both; }
+  .opening-panel { animation: door-in .6s var(--glide) both; }
+  .door-step { animation: step-in .8s var(--glide) both; }
+  .door-step.door-face { animation: none; }
+  .opening-panel.closing, .closing .door-step { animation: none; }
+  .closing-room { animation: room-out .64s linear both; }
+  .closing-door { animation: door-close .84s cubic-bezier(.3, .3, .1, 1) both; }
+  .closing .door-key { animation: turn-back .56s var(--glide) .4s both; }
+}
+@keyframes door-in { from { transform: translateY(1.25rem); } to { transform: none; } }
+@keyframes step-in { from { transform: scale(.94); } to { transform: none; } }
 @keyframes door-open { from { visibility: visible; transform: none; } to { visibility: hidden; transform: scale(7); } }
+@keyframes door-close { from { visibility: visible; transform: scale(5); opacity: 1; } 65% { visibility: visible; transform: none; } 77% { visibility: visible; transform: none; opacity: 1; } to { visibility: hidden; transform: none; opacity: 0; } }
+@keyframes room-out { from { visibility: visible; opacity: 1; } 65% { visibility: visible; opacity: 1; } to { visibility: hidden; opacity: 0; } }
+@keyframes turn-back { from { transform: rotate(90deg); } to { transform: none; } }
 @keyframes turn { from { transform: none; } to { transform: rotate(90deg); } }
-@keyframes shake { from { transform: translateX(-5px); } 35% { transform: translateX(4px); } 70% { transform: translateX(-2px); } to { transform: none; } }
+@keyframes shake { from { transform: translateX(-.3125rem); } 35% { transform: translateX(.25rem); } 70% { transform: translateX(-.125rem); } to { transform: none; } }
 
 @media (max-height: 600px) {
-  .opening-panel { padding: 24px 28px 20px; }
-  .door-step, .door-face { border-radius: 30px; }
-  .step-1 { border-radius: 76px; }
-  .step-2 { border-radius: 132px; }
-  .step-3 { border-radius: 200px; }
-  .step-4 { border-radius: 282px; }
-  .door-key { width: 48px; height: 48px; }
-  .door-key .keyhole-mark { width: 15px; height: 22px; }
-  .unlock-card { margin-top: 14px; }
+  .opening-panel { padding: 1.5rem 1.75rem 1.25rem; }
+  .door-step, .door-face, .opening-panel > .closing-door { border-radius: 1.875rem; }
+  .step-1 { border-radius: 4.75rem; }
+  .step-2 { border-radius: 8.25rem; }
+  .step-3 { border-radius: 12.5rem; }
+  .step-4 { border-radius: 17.625rem; }
+  .door-key { width: 3rem; height: 3rem; }
+  .door-key .keyhole-mark { width: .9375rem; height: 1.375rem; }
+  .unlock-card { margin-top: .875rem; }
 }
 @media (max-height: 400px) {
   .door-key { display: none; }
   .unlock-card { margin-top: 0; }
 }
 @media (max-width: 420px) {
-  .opening-panel { padding-inline: 26px; }
+  .opening-panel { padding-inline: 1.625rem; }
 }

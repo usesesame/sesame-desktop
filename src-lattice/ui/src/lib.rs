@@ -25,17 +25,22 @@ pub mod crypto_util;
 mod design_sheet;
 mod details;
 pub mod editor;
+pub mod flow;
+mod home_drag;
+mod hop;
 mod icons;
 mod input;
 mod item_actions;
 mod item_activity;
 mod list_drag;
+mod marks;
 mod pending_changes;
 pub use item_actions::{ItemMsg, Plain, Shortcut};
 mod account;
 pub mod integrations;
 mod integrations_view;
 pub mod item_form;
+mod item_side;
 mod login_check;
 mod navigation;
 mod notices;
@@ -55,14 +60,17 @@ mod shell;
 pub mod shell_bridge;
 mod shown_secrets;
 mod store;
+mod toasts;
 pub mod updater;
 mod vault;
 mod vault_key;
 pub use vault::VaultMenu;
+use vault::home::Home;
+pub use vault::home::{HomeMsg, Layout as HomeLayout, Section as HomeSection};
 pub use vault_key::{KeyForm, KeyMsg};
 mod views;
 mod widgets;
-pub use widgets::{glyph, record_avatar, site_graphic};
+pub use widgets::{SiteImage, drawn_icon, glyph, record_avatar, site_graphic};
 mod window;
 mod worker;
 pub mod workflows;
@@ -90,7 +98,7 @@ pub use workflows::{SettingsTab, WorkflowMsg};
 
 #[derive(Clone, Default)]
 struct Login {
-    icon: Option<Arc<Graphic>>,
+    icon: Option<Arc<SiteImage>>,
     icon_generation: u64,
     kind: backend::RecordKind,
     payload: backend::ItemPayload,
@@ -124,6 +132,7 @@ pub enum Msg {
     Window(WindowCommand),
     BeginEdit(Option<usize>),
     NewLogin,
+    AddSearched,
     Edit(u64, editor::Action),
     Finished(ReplyMessage),
     Reopen,
@@ -147,6 +156,7 @@ pub enum Msg {
     Collection(Collection),
     KindFilter(Option<backend::RecordKind>),
     Item(ItemMsg),
+    Home(HomeMsg),
     Context(usize, ContextRequest),
     Account(u64, Command),
     ToggleMenu(VaultMenu),
@@ -178,6 +188,7 @@ pub enum Msg {
     Service(u64, ServiceAction),
     Key(KeyMsg),
     Workflow(WorkflowMsg),
+    Toast(toasts::ToastMsg),
 }
 
 const SORT_MODES: [&str; 4] = ["Name", "Recently used", "Recently changed", "Weakest first"];
@@ -186,13 +197,21 @@ fn vault_text(value: &str) -> String {
     value.replace(|c| matches!(c,'\u{61c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'),"?")
 }
 
+fn copies(event: &KeyEvent) -> bool {
+    let held = event.modifiers;
+    event.pressed && !event.repeat && !held.alt && (held.ctrl != held.logo)
+}
+
 fn plain(event: &KeyEvent) -> bool {
     event.pressed && event.modifiers == Default::default()
 }
 
+pub type SiteImages = std::collections::HashMap<String, Arc<SiteImage>>;
+
 pub struct Desktop {
     approval: approval::Panel,
     copy: details::CopyFeedback,
+    toasts: toasts::Toasts,
     title_bar: TitleBarState,
     window_command: Option<WindowCommand>,
     editor: editor::Session,
@@ -209,9 +228,11 @@ pub struct Desktop {
     quick: Option<quick::PickerState>,
     quick_host: Option<std::sync::Weak<dyn approval::Bridge>>,
     page: Option<Page>,
+    closing: bool,
     folders: [&'static str; 2],
     pointer_action: bool,
     markers_dirty: bool,
+    flow: flow::Flow,
     clear_open: bool,
     logins: Rc<Vec<Rc<Login>>>,
     findings_count: usize,
@@ -222,13 +243,19 @@ pub struct Desktop {
     blocked: Option<String>,
     hide_into_tray: bool,
     list_width: u32,
+    home: Home,
     list_drag: list_drag::ListDrag,
+    home_drag: home_drag::HomeDrag,
+    hops: hop::Hops,
     idle: notices::Idle,
+    sample_icons: SiteImages,
     told_editing: bool,
     system_dark: bool,
     follow_system: bool,
     pub dark: bool,
     pub wide: bool,
+    pub scale: f32,
+    pub(crate) room: f32,
     compact_settings: bool,
 }
 
@@ -252,6 +279,7 @@ impl Desktop {
         let findings_count = logins.iter().filter(|l| l.needs_work).count();
         let mut p = Desktop {
             copy: Default::default(),
+            toasts: Default::default(),
             title_bar: TitleBarState::default(),
             window_command: None,
             editor: Default::default(),
@@ -268,9 +296,11 @@ impl Desktop {
             quick: None,
             quick_host: None,
             page: None,
+            closing: false,
             folders,
             pointer_action: false,
             markers_dirty: true,
+            flow: Default::default(),
             clear_open: false,
             logins: Rc::new(logins),
             findings_count,
@@ -282,13 +312,19 @@ impl Desktop {
             blocked: None,
             hide_into_tray: false,
             list_width: remembered::LIST_WIDTH,
+            home: Default::default(),
             list_drag: Default::default(),
+            home_drag: Default::default(),
+            hops: Default::default(),
+            sample_icons: Default::default(),
             idle: Default::default(),
             told_editing: false,
             system_dark: dark,
             follow_system: false,
             dark,
             wide: true,
+            scale: 1.,
+            room: 1280.,
             compact_settings: false,
         };
         p.refresh_shown();

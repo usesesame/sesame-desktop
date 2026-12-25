@@ -184,12 +184,17 @@ fn describe(event: &ApprovalEvent, hint: Option<&ReleaseRecordHint>) -> Prompt {
     };
     match event {
         ApprovalEvent::Fill(e) => {
-            prompt.title = format!("Fill {}?", e.hostname);
+            prompt.title = "Fill a login?".into();
             prompt.detail = "Sesame fills the fields and does not submit the form.".into();
             prompt.origin = e.origin.clone();
             prompt.caution = caution(hint);
             (prompt.choices, prompt.ids) =
                 logins(&e.candidates, "Fill login", |row| history(hint, &row.id));
+            if let [only] = e.candidates.as_slice()
+                && !only.title.trim().is_empty()
+            {
+                prompt.title = format!("Fill {}?", only.title);
+            }
         }
         ApprovalEvent::Change(e) => {
             prompt.title = format!("Change the password for {}?", e.hostname);
@@ -256,7 +261,7 @@ fn describe(event: &ApprovalEvent, hint: Option<&ReleaseRecordHint>) -> Prompt {
             }
         }
         ApprovalEvent::Card(e) => {
-            prompt.title = format!("Fill {}?", e.hostname);
+            prompt.title = "Fill a card?".into();
             prompt.detail = format!("The page asks for: {}.", requested(&e.requested_fields));
             prompt.origin = e.origin.clone();
             prompt.caution = caution(hint);
@@ -287,7 +292,7 @@ fn describe(event: &ApprovalEvent, hint: Option<&ReleaseRecordHint>) -> Prompt {
                 .unzip();
         }
         ApprovalEvent::Identity(e) => {
-            prompt.title = format!("Fill {}?", e.hostname);
+            prompt.title = "Fill your details?".into();
             prompt.detail = format!("The page asks for: {}.", requested(&e.requested_fields));
             prompt.origin = e.origin.clone();
             prompt.caution = caution(hint);
@@ -309,7 +314,7 @@ fn describe(event: &ApprovalEvent, hint: Option<&ReleaseRecordHint>) -> Prompt {
                 .unzip();
         }
         ApprovalEvent::Totp(e) => {
-            prompt.title = format!("Fill a one-time code on {}?", e.hostname);
+            prompt.title = "Fill a one-time code?".into();
             prompt.detail = "Sesame puts the code into the page and does not copy it.".into();
             prompt.origin = e.origin.clone();
             prompt.caution = caution(hint);

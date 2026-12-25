@@ -125,23 +125,41 @@ fn a_narrow_window_shows_sync_only_when_something_is_wrong() {
         crate::stylist(styles, width, 800., false)
     };
     let (mut rt, _, _) = opened(DesktopServices::default());
-    let shown = |rt: &TestRt| {
-        let button = input::node(rt, "sync-status").unwrap();
-        rt.view()
-            .visible_bounds(button)
+    let shown = |rt: &TestRt, id: &str| {
+        input::node(rt, id)
+            .and_then(|button| rt.view().visible_bounds(button))
             .is_some_and(|b| b.width > 30.)
     };
-    for (width, always) in [(1280., true), (820., true), (390., false)] {
+    let marked = |rt: &TestRt| {
+        let doc = &rt.view().doc;
+        let more = input::node(rt, "nav-more").unwrap();
+        let mark = vault_nodes(rt, "nav-attention")
+            .into_iter()
+            .any(|mark| doc.descendants(more).contains(&mark));
+        let named = doc.element(more).unwrap().get_attr("aria-label");
+        assert_eq!(named == Some("More, Sync needs a look"), mark);
+        mark
+    };
+    for (width, sidebar) in [(1280., true), (820., true), (390., false)] {
         rt.view_mut().stylist = sheet(width);
         tell(&mut rt, 3, synced(headline("Up to date", false)));
-        assert_eq!(shown(&rt), always, "{width}");
+        assert_eq!(shown(&rt, "sync-status"), sidebar, "{width}");
+        assert_eq!(shown(&rt, "nav-more"), !sidebar, "{width}");
+        assert!(!marked(&rt), "{width}");
         for needs_attention in [false, true] {
             let mut trouble = headline("Offline, will retry", needs_attention);
             trouble.tone = SyncTone::Trouble;
             tell(&mut rt, 3, synced(trouble));
-            assert!(shown(&rt), "{width}");
+            assert_eq!(shown(&rt, "sync-status"), sidebar, "{width}");
+            assert!(marked(&rt), "{width}");
         }
     }
+    click(&mut rt, "nav-more");
+    assert!(shown(&rt, "more-sync"));
+    assert!(screen_text(&rt, "Sync: Offline, will retry"));
+    click(&mut rt, "more-sync");
+    assert_eq!(rt.program.page, Some(Page::Settings));
+    assert_eq!(rt.program.workflows.settings_tab, SettingsTab::Sync);
 }
 
 #[test]
@@ -332,4 +350,30 @@ fn an_update_shows_progress_plain_notes_and_the_last_confirmation() {
     live(&mut rt, Event::UpdateProgress(token, progress(43)));
     assert!(input::node(&rt, "update-notes").is_none());
     assert!(screen_text(&rt, "Update check cancelled."));
+}
+
+#[test]
+fn the_demo_shows_what_sync_is_doing() {
+    let mut rt = make_runtime(Desktop::scene(false, true, "settings-sync"));
+    assert_eq!(status(&rt), None);
+    click(&mut rt, "sync-open-account");
+    click(&mut rt, "account-link-default");
+    assert_eq!(status(&rt), None);
+    click(&mut rt, "settings-tab-sync");
+    click(&mut rt, "sync-enable");
+    let said = |rt: &TestRt| status(rt).unwrap().0;
+    assert_eq!(said(&rt), "SyncUp to date");
+
+    click(&mut rt, "nav-vault");
+    assert_eq!(said(&rt), "SyncUp to date");
+    click(&mut rt, "sync-status");
+    assert_eq!(rt.program.page, Some(Page::Settings));
+    click(&mut rt, "settings-tab-about");
+    click(&mut rt, "sync-check-fork");
+    assert_eq!(said(&rt), "SyncTwo devices changed this vault");
+    assert!(input::node(&rt, "sync-fork-panel").is_some());
+    click(&mut rt, "sync-resolve-local");
+    assert_eq!(said(&rt), "SyncUp to date");
+    click(&mut rt, "sync-disable");
+    assert_eq!(status(&rt), None);
 }

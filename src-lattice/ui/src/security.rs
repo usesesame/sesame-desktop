@@ -2,28 +2,13 @@ use super::*;
 use crate::workflows::{ScanStatus, WorkflowMsg};
 
 const CHECKS: [(&str, &str, &str, &str); 9] = [
-    (
-        "weak-password",
-        "Weak passwords",
-        "Replace short or predictable passwords.",
-        "Weak password",
-    ),
-    (
-        "common-password",
-        "Common passwords",
-        "Replace these frequently used passwords.",
-        "Common password",
-    ),
-    (
-        "reused-password",
-        "Reused passwords",
-        "Use a different password for each login.",
-        "Reused password",
-    ),
+    ("weak-password", "Weak passwords", "", "Weak password"),
+    ("common-password", "Common passwords", "", "Common password"),
+    ("reused-password", "Reused passwords", "", "Reused password"),
     (
         "compromised-pattern",
-        "Known compromised patterns",
-        "Choose passwords that avoid these predictable patterns.",
+        "Predictable patterns",
+        "",
         "Unsafe password pattern",
     ),
     (
@@ -38,17 +23,12 @@ const CHECKS: [(&str, &str, &str, &str); 9] = [
         "Check whether you still need each login.",
         "Possible duplicate",
     ),
-    (
-        "url",
-        "Website address missing",
-        "Add a website to these logins.",
-        "Website missing",
-    ),
+    ("url", "Website address missing", "", "Website missing"),
     (
         "totp",
-        "No 2FA code saved",
-        "Add a code if the site supports it.",
-        "2FA not saved",
+        "No two-step code saved",
+        "Add one if the site supports it.",
+        "No two-step code",
     ),
     (
         "recovery",
@@ -63,7 +43,7 @@ pub(super) const LIST_STEP: usize = 200;
 pub(super) const BREACHED: &str = "Logins with breached passwords";
 const EXPIRED_CARDS: &str = "Expired cards";
 const EXPIRING_CARDS: &str = "Cards expiring soon";
-pub(super) const TWO_FACTOR: &str = "Sites that offer 2FA";
+pub(super) const TWO_FACTOR: &str = "Missing one-time codes";
 const FINDINGS: [&str; 13] = {
     let mut names = [BREACHED; 13];
     let mut index = 0;
@@ -84,6 +64,10 @@ pub(super) fn finding_kind(name: &str) -> Option<&'static str> {
         .map(|check| check.0)
 }
 
+pub(super) fn in_good_shape(affected: usize, count: usize) -> String {
+    format!("{} of {count} in good shape", count - affected)
+}
+
 pub(super) fn issue_label(options: Option<&backend::LoginOptions>, breached: bool) -> String {
     let kinds = options.map_or(&[][..], |options| &options.issue_kinds);
     let known = CHECKS.iter().filter(|check| kinds.contains(&check.0));
@@ -102,6 +86,35 @@ pub(super) fn slug(name: &str) -> String {
     name.to_lowercase().replace(' ', "-")
 }
 
+fn remedy(name: &str) -> &'static str {
+    match finding_kind(name) {
+        Some("url") => "Add website",
+        Some("totp") => "Add code",
+        Some("recovery" | "duplicate") => "Review",
+        Some(_) => "Change",
+        None if name == BREACHED => "Change",
+        None if name == TWO_FACTOR => "Add code",
+        None => "Review",
+    }
+}
+
+fn passed(name: &str) -> &'static str {
+    match name {
+        "Weak passwords" => "No weak passwords",
+        "Common passwords" => "No common passwords",
+        "Reused passwords" => "No reused passwords",
+        "Predictable patterns" => "No predictable patterns",
+        "Old passwords" => "No old passwords",
+        "Duplicates" => "No duplicates",
+        "Website address missing" => "Every login has a website",
+        "No two-step code saved" => "Every login has a two-step code",
+        "Recovery details to review" => "Recovery details reviewed",
+        EXPIRED_CARDS => "No expired cards",
+        EXPIRING_CARDS => "No cards expiring soon",
+        _ => "No known sites waiting for a code",
+    }
+}
+
 fn finding_heading(title: &str, detail: &str, count: usize) -> El<Msg> {
     el("div")
         .class("finding-row")
@@ -111,7 +124,7 @@ fn finding_heading(title: &str, detail: &str, count: usize) -> El<Msg> {
                 .child(el("h3").text(title))
                 .child(el("strong").text(count.to_string())),
         )
-        .child(el("p").text(detail))
+        .children((!detail.is_empty()).then(|| el("p").text(detail)))
 }
 
 impl Desktop {
@@ -147,7 +160,10 @@ impl Desktop {
                         .child(el("strong").text(vault_text(&login.title)))
                         .child(el("small").text(vault::entry_subtitle(login))),
                 )
-                .child(icon("chevron-right", 15, 1.8)),
+                .child(match finding {
+                    Some(name) => el("span").class("row-remedy").text(remedy(name)),
+                    None => icon("chevron-right", 15, 1.8),
+                }),
         )
     }
 
@@ -228,20 +244,31 @@ impl Desktop {
 
     fn clear_findings(&self, clear: Vec<&str>) -> El<Msg> {
         let count = clear.len();
-        el("details")
+        if count < 3 {
+            return el("ul")
+                .class("clear-list clear-findings")
+                .children(clear.into_iter().map(|title| {
+                    el("li")
+                        .key(title)
+                        .class("finding-row clear")
+                        .child(icon("check", 15, 2.0))
+                        .child(el("span").text(passed(title)))
+                }));
+        }
+        el("div")
             .class("clear-findings")
-            .attr_if("open", "", self.clear_open)
             .child(
-                el("summary")
+                el("button")
+                    .id("clear-findings")
+                    .attr("type", "button")
+                    .class("expander")
+                    .attr("aria-expanded", &self.clear_open.to_string())
                     .on_click(Msg::ToggleClear)
                     .child(icon("chevron-right", 15, 1.8))
-                    .child(el("span").text(if count == 1 {
-                        "1 check passed".into()
-                    } else {
-                        format!("{count} checks passed")
-                    })),
+                    .child(el("span").text(format!("{count} checks passed"))),
             )
-            .children(self.clear_open.then(|| {
+            .child(widgets::reveal(
+                self.clear_open,
                 el("ul")
                     .class("clear-list")
                     .children(clear.into_iter().map(|title| {
@@ -249,12 +276,17 @@ impl Desktop {
                             .key(title)
                             .class("finding-row clear")
                             .child(icon("check", 15, 2.0))
-                            .child(el("span").text(title))
-                    }))
-            }))
+                            .child(el("span").text(passed(title)))
+                    })),
+            ))
     }
 
-    fn breach_panel(&self) -> El<Msg> {
+    fn breach_panel(&self, alone: bool) -> El<Msg> {
+        let main = if alone {
+            "primary-button"
+        } else {
+            "secondary-button"
+        };
         let connected = &self.store.connected;
         if let Some(data) = &connected.data {
             use ServiceAction::*;
@@ -278,7 +310,10 @@ impl Desktop {
                 return panel.child(
                     el("div")
                         .class("workflow-form")
-                        .child(connected.proof_input("scan-password", "Master password"))
+                        .child(el("p").text(
+                            "Sesame sends Have I Been Pwned five characters of a one-way code for each password.",
+                        ))
+                        .child(connected.proof_submits("scan-password", "Master password", StartScan))
                         .child(
                             el("div")
                                 .class("workflow-actions")
@@ -314,7 +349,7 @@ impl Desktop {
                     if scan.finished {
                         "secondary-button"
                     } else {
-                        "primary-button"
+                        main
                     },
                     PrepareScan,
                 )
@@ -326,7 +361,7 @@ impl Desktop {
             "Breach checks are unavailable for this vault."
         } else {
             match status {
-                ScanStatus::Idle => "See how a breach check works using sample data.",
+                ScanStatus::Idle => "Try it with sample data.",
                 ScanStatus::Scanning(_) => "Checking sample data…",
                 ScanStatus::Complete => "Sample result for a fictional account.",
             }
@@ -359,7 +394,7 @@ impl Desktop {
         let scanning = matches!(status, ScanStatus::Scanning(_));
         panel.child(
             el("button")
-                .class("primary-button")
+                .class(main)
                 .attr("type", "button")
                 .id(if scanning {
                     "breach-cancel"
@@ -514,6 +549,12 @@ impl Desktop {
             (count.saturating_sub(data.desktop.good_logins) + only_breached).min(count)
         });
         let mut findings = el("div").class("findings-list");
+        let mut suggestions = Vec::new();
+        let mut first = self.breached_logins().first().map(|&key| (key, BREACHED));
+        let mut lead = |title: &str, rows: &[usize]| {
+            let name = FINDINGS.into_iter().find(|name| *name == title);
+            first = first.or_else(|| Some((*rows.first()?, name?)));
+        };
         let mut issues = connected
             .data
             .as_ref()
@@ -545,6 +586,7 @@ impl Desktop {
                         clear.push(title);
                     } else {
                         issues = true;
+                        lead(title, &rows);
                         findings = findings.child(self.finding(title, hint, &rows));
                     }
                 }
@@ -558,6 +600,7 @@ impl Desktop {
                     .collect();
                 if !rows.is_empty() {
                     issues = true;
+                    lead(title, &rows);
                     findings = findings.child(self.finding(title, hint, &rows).key(kind));
                     if kind == "duplicate" {
                         findings = findings.child(self.duplicate_groups());
@@ -577,9 +620,9 @@ impl Desktop {
                     clear.push(TWO_FACTOR);
                 } else {
                     issues = true;
-                    findings = findings.child(self.finding(
+                    suggestions.push(self.finding(
                         TWO_FACTOR,
-                        "Sesame can't tell whether you have turned it on.",
+                        "If a site uses one-time codes, add yours here.",
                         &rows,
                     ));
                 }
@@ -598,21 +641,11 @@ impl Desktop {
                 duplicates,
             } = found;
             for (title, hint, rows, id) in [
+                ("Weak passwords", "", weak, "weak-passwords-group"),
+                ("Reused passwords", "", reused, "reused-passwords-group"),
                 (
-                    "Weak passwords",
-                    "Replace short or predictable passwords.",
-                    weak,
-                    "weak-passwords-group",
-                ),
-                (
-                    "Reused passwords",
-                    "Use a different password for each login.",
-                    reused,
-                    "reused-passwords-group",
-                ),
-                (
-                    "Missing websites",
-                    "Add a website to these logins.",
+                    "Website address missing",
+                    "",
                     missing,
                     "missing-sites-group",
                 ),
@@ -621,6 +654,7 @@ impl Desktop {
                     clear.push(title);
                 } else {
                     issues = true;
+                    lead(title, &rows);
                     findings = findings.child(self.finding(title, hint, &rows).id(id));
                 }
             }
@@ -670,9 +704,7 @@ impl Desktop {
                 );
             }
         }
-        if !clear.is_empty() && count > 0 {
-            findings = findings.child(self.clear_findings(clear));
-        }
+        let passed = (!clear.is_empty() && count > 0).then(|| self.clear_findings(clear));
         let heading = match affected {
             _ if !issues && count == 0 => "No saved logins".into(),
             None if !issues => "Login details".into(),
@@ -682,7 +714,7 @@ impl Desktop {
             _ => "A few things to check".into(),
         };
         let total = match (affected, count) {
-            (Some(affected), 1..) => format!("{} of {count} in good shape", count - affected),
+            (Some(affected), 1..) => in_good_shape(affected, count),
             (_, 1) => "1 login".into(),
             _ => format!("{count} logins"),
         };
@@ -708,7 +740,15 @@ impl Desktop {
                                 .child(el("h3").class("security-verdict").text(heading))
                                 .children(
                                     (count > 0).then(|| el("p").id("security-total").text(total)),
-                                ),
+                                )
+                                .children(first.map(|(key, name)| {
+                                    el("button")
+                                        .id("start-fixing")
+                                        .attr("type", "button")
+                                        .class("primary-button")
+                                        .on_click(Msg::OpenFinding(key, name))
+                                        .text("Start fixing")
+                                })),
                         )
                         .children(
                             affected
@@ -716,12 +756,19 @@ impl Desktop {
                                 .map(|affected| opening::dial(affected, count)),
                         ),
                 )
-                .child(self.breach_panel())
+                .child(self.breach_panel(first.is_none()))
                 .child(
                     el("section")
                         .attr("aria-label", "Security findings")
                         .child(findings),
-                ),
+                )
+                .children((!suggestions.is_empty()).then(|| {
+                    el("section")
+                        .class("suggestions")
+                        .attr("aria-label", "Suggestions")
+                        .child(el("div").class("findings-list").children(suggestions))
+                }))
+                .children(passed),
         )
     }
 }
@@ -889,7 +936,7 @@ impl Merge {
         el("section").class("workspace utility-workspace").child(
             panel
                 .child(s.status(blocked))
-                .child(s.proof_input("merge-proof", "Master password"))
+                .child(s.proof_field("merge-proof", "Master password"))
                 .child(
                     s.button(
                         "merge-logins",

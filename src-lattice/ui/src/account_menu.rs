@@ -26,6 +26,7 @@ pub enum Command {
 impl Desktop {
     pub(super) fn destinations(&self) -> Vec<&'static str> {
         let mut names = self.folders.to_vec();
+        names.extend(&self.workflows.custom_folders);
         for name in self
             .logins
             .iter()
@@ -93,13 +94,7 @@ impl Desktop {
             .child(
                 el("div")
                     .class("context-menu-heading")
-                    .child(
-                        el("span")
-                            .class("entry-avatar")
-                            .class(widgets::tone(&login.title_lower))
-                            .attr("aria-hidden", "true")
-                            .text(vault_text(&login.initials)),
-                    )
+                    .child(widgets::entry_avatar(login, false))
                     .child(
                         el("div")
                             .child(el("strong").child(el("bdi").text(title)))
@@ -317,14 +312,16 @@ impl Desktop {
                     None => None,
                 };
                 if self.store.backed_by_vault() {
-                    let _ = self.store.submit_bulk(
-                        backend::BulkRequest::MoveFolder {
-                            keys: vec![i],
-                            folder,
-                        },
-                        cx,
-                    );
+                    let said = self.moved_said(&[i], folder.as_ref());
+                    let request = backend::BulkRequest::MoveFolder {
+                        keys: vec![i],
+                        folder,
+                    };
+                    if self.store.submit_bulk(request, cx).is_ok() {
+                        self.toasts.promise(said);
+                    }
                 } else {
+                    self.toasts.tell(self.moved_said(&[i], folder.as_ref()));
                     let login = Rc::make_mut(&mut Rc::make_mut(&mut self.logins)[i]);
                     login.folder = folder;
                     login.rev += 1;

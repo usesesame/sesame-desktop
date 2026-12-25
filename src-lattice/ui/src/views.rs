@@ -84,31 +84,39 @@ impl Desktop {
                         .on_click(Msg::Workflow(WorkflowMsg::SetupRestore)).text("Choose file"))
                     .child(el("button").class("text-button").attr("type","button").on_click(Msg::Workflow(WorkflowMsg::SetupRestoreMode(false))).text("Create a new vault"))),
             SetupStage::CreatePassword => {
-                let (strength, _) = self.strength_label_for(setup.password.expose());
+                let (strength, score) = self.strength_label_for(setup.password.expose());
+                let typed = setup.password.expose().chars().count();
+                let verdict = match typed {
+                    0..12 => "At least 12 characters",
+                    _ => strength,
+                };
                 let mut form = el("form")
                     .child(el("label").attr("for", "setup-password").text("Master password"))
-                    .child(
+                    .child(self.door_field(
                         el("input")
                             .id("setup-password")
-                            .attr("type", "password")
                             .secret_value(&setup.password)
                             .on_secret_input(|s| Msg::Workflow(WorkflowMsg::SetupPassword(s))),
+                        true,
+                    ))
+                    .child(
+                        el("p")
+                            .class("door-strength")
+                            .child(widgets::pins(strength, if typed == 0 { 0 } else { score }))
+                            .child(el("span").text(verdict)),
                     )
-                    .children((!setup.password.is_empty()).then(|| el("p")
-                            .class("workflow-meta")
-                            .text(format!("Strength: {strength}"))))
                     .child(
                         el("label")
                             .attr("for", "setup-confirm")
                             .text("Confirm master password"),
                     )
-                    .child(
+                    .child(self.door_field(
                         el("input")
                             .id("setup-confirm")
-                            .attr("type", "password")
                             .secret_value(&setup.confirm)
-                            .on_secret_input(|s| Msg::Workflow(WorkflowMsg::SetupConfirm(s))),
-                    );
+                            .on_secret_input(|s| Msg::Workflow(WorkflowMsg::SetupConfirm(s))).on_key(shell::on_enter(Msg::Workflow(WorkflowMsg::SetupCreateVault))),
+                        false,
+                    ));
                 if let Some(err) = &setup.error {
                     form = form.child(
                         el("p")
@@ -129,7 +137,7 @@ impl Desktop {
                     .class("unlock-card")
                     .child(el("h1").text("Create your vault"))
                     .child(el("p").text(
-                        "Use at least 12 characters. You'll save a recovery kit next.",
+                        "Pick a password you'll remember. Sesame can't reset it.",
                     ))
                     .child(form)
                     .children(self.store.backed_by_vault().then(||el("button").id("setup-restore-mode").class("text-button").attr("type","button")
@@ -171,7 +179,7 @@ impl Desktop {
                 .child(el("form")
                     .child(el("label").attr("for","setup-proof").text("Recovery kit"))
                     .child(el("input").id("setup-proof").attr("type","password").secret_value(&setup.confirm)
-                        .on_secret_input(|v| Msg::Workflow(WorkflowMsg::SetupProof(v))))
+                        .on_secret_input(|v| Msg::Workflow(WorkflowMsg::SetupProof(v))).on_key(shell::on_enter(Msg::Workflow(WorkflowMsg::SetupCompleteRecovery))))
                     .children(setup.error.as_ref().map(|error| el("p").id("setup-error").class("form-error").attr("role","alert").text(error.to_string())))
                     .child(el("button").id("setup-complete-recovery").attr("type","submit").class("primary-button full")
                         .on_click(Msg::Workflow(WorkflowMsg::SetupCompleteRecovery)).text("Open vault"))
@@ -226,7 +234,7 @@ impl Desktop {
                 ),
             SetupStage::NotNeeded | SetupStage::Complete => self.unlock_screen(),
         };
-        opening_panel(card)
+        opening_panel(false, card)
     }
 
     pub(super) fn typed_create_dialog(&self) -> Option<El<Msg>> {
@@ -258,22 +266,45 @@ impl Desktop {
             RecordKind::Document => ("Description", "Attachment filename", "Notes", None),
         };
         let mut fields = el("div").class("editor-fields");
+        if !attached && form.kind == RecordKind::Card {
+            let expiry = Some(form.extra.as_str()).filter(|expiry| !expiry.is_empty());
+            fields = fields.child(crate::item_form::card_face(
+                &form.secondary,
+                form.secret.expose(),
+                &form.primary,
+                expiry.unwrap_or("MM/YY"),
+            ));
+        }
+        if item && form.kind == RecordKind::Card {
+            fields = fields.child(form.card_preview());
+        }
         fields = fields.child(
             el("label")
-                .child(el("span").text(if form.kind == RecordKind::Identity {
-                    "Label"
-                } else if attached && !item {
-                    "Title"
-                } else {
-                    "Name"
-                }))
+                .child(el("span").text(
+                    if matches!(form.kind, RecordKind::Identity | RecordKind::Card) {
+                        "Label"
+                    } else if attached && !item {
+                        "Title"
+                    } else {
+                        "Name"
+                    },
+                ))
                 .child(
                     el("input")
                         .id("typed-title")
                         .attr_if("disabled", "", pending)
                         .attr("type", "text")
+                        .attr(
+                            "placeholder",
+                            match form.kind {
+                                RecordKind::Card => "Everyday card",
+                                RecordKind::Identity => "Home",
+                                _ => "",
+                            },
+                        )
                         .attr("value", &form.title)
-                        .on_input(|v| Msg::Workflow(WorkflowMsg::TypedTitle(v))),
+                        .on_input(|v| Msg::Workflow(WorkflowMsg::TypedTitle(v)))
+                        .on_key(shell::on_enter(Msg::Workflow(WorkflowMsg::SaveTypedCreate))),
                 ),
         );
         if item {
@@ -378,11 +409,11 @@ impl Desktop {
         } else if item {
             form.heading().into()
         } else if attached {
-            "New secure note".into()
+            "Add secure note".into()
         } else if form.editing.is_some() {
             format!("Edit {}", form.kind.in_a_sentence())
         } else {
-            format!("New {}", form.kind.in_a_sentence())
+            format!("Add {}", form.kind.in_a_sentence())
         };
         let return_focus = if item && form.editing.is_some() {
             "edit-item"
@@ -404,6 +435,7 @@ impl Desktop {
                     el("section")
                         .class("modal login-editor")
                         .class("fits")
+                        .class_if("card-editor", form.kind == RecordKind::Card)
                         .child(
                             el("header")
                                 .class("editor-header")
@@ -469,17 +501,7 @@ impl Desktop {
                                         .attr("type", "button")
                                         .class("primary-button")
                                         .on_click(Msg::Workflow(WorkflowMsg::SaveTypedCreate))
-                                        .text(if pending {
-                                            "Saving…"
-                                        } else if rename || (item && form.editing.is_some()) {
-                                            "Save changes"
-                                        } else if item {
-                                            form.save_label()
-                                        } else if attached {
-                                            "Save note"
-                                        } else {
-                                            "Save item"
-                                        }),
+                                        .text(if pending { "Saving…" } else { "Save" }),
                                 )
                         }),
                 ),

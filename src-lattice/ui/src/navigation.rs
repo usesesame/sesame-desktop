@@ -23,7 +23,7 @@ pub(super) const GROUPS: &[(&str, &[Page])] = &[
             Page::Tools,
         ],
     ),
-    ("Manage", &[Page::History, Page::Trash]),
+    ("Manage", &[Page::History, Page::Backups, Page::Trash]),
     ("", &[Page::Settings]),
 ];
 
@@ -44,7 +44,7 @@ impl Page {
 
     pub(super) fn home(self) -> Self {
         match self {
-            Self::Backups | Self::Activity => Self::History,
+            Self::Activity => Self::History,
             page => page,
         }
     }
@@ -79,7 +79,7 @@ impl Desktop {
         el("main")
             .class("app-shell")
             .child(self.sidebar())
-            .child(body.key(page.item().0))
+            .child(body.key(page.home().item().0))
             .child(opening::door_opening().key("door"))
     }
 
@@ -91,6 +91,8 @@ impl Desktop {
         self.workflows.unlock_recovery.wipe();
         self.workflows.security_prefs.pin_attempts = 0;
         self.page = Some(Page::Vault);
+        self.closing = false;
+        self.home.arriving = true;
         self.workflows.log_activity(
             backend::ActivityKind::VaultUnlocked,
             "Local vault",
@@ -106,6 +108,7 @@ impl Desktop {
         self.approval.clipboard_result(false);
         cx.reset_session();
         self.list.menu = None;
+        self.home.editing = false;
         self.list.recent.clear();
         self.list.clear_filters();
         for secret in self.passwords.values_mut() {
@@ -114,6 +117,7 @@ impl Desktop {
         self.passwords.clear();
         self.bulk = None;
         self.shift_click = false;
+        self.closing |= self.page.is_some();
         self.page = None;
         self.unlock.password.wipe();
         self.passwords.clear();

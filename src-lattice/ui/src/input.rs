@@ -83,6 +83,21 @@ pub fn dispatch<M: TextMeasure>(rt: &mut Runtime<Desktop, M>, event: &Event) -> 
             }]);
         }
     }
+    if let Event::Key(key) = event
+        && matches!(key.key, Key::Char('c' | 'C'))
+        && crate::copies(key)
+        && focused == Some("quick-search")
+        && let Some(field) = rt.view().focused()
+        && rt.view().field(field).is_none_or(|text| {
+            let (from, to) = text.selection();
+            from == to
+        })
+    {
+        return rt.apply(vec![latticeui::view::Action::Key {
+            target: Some(field),
+            event: key.clone(),
+        }]);
+    }
     let resize_focus = if matches!(event, Event::Resized { .. }) {
         focused.and_then(|id| {
             id.strip_prefix("account-")
@@ -129,6 +144,11 @@ pub fn dispatch<M: TextMeasure>(rt: &mut Runtime<Desktop, M>, event: &Event) -> 
     }
     let mut reply = rt.dispatch(event);
     if let Some(moved) = list_drag::follow(rt, event) {
+        reply.redraw |= moved.redraw;
+        reply.session_reset |= moved.session_reset;
+        reply.close |= moved.close;
+    }
+    if let Some(moved) = home_drag::follow(rt, event) {
         reply.redraw |= moved.redraw;
         reply.session_reset |= moved.session_reset;
         reply.close |= moved.close;

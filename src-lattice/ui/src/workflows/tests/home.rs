@@ -1,0 +1,459 @@
+use super::{typing::refresh_view, *};
+use crate::{HomeSection, remembered::Remembered};
+use std::cell::RefCell;
+
+type Saved = Rc<RefCell<Vec<String>>>;
+
+fn remembering(home: &[&str]) -> (TestRt, Saved) {
+    let saved = Saved::default();
+    let seen = saved.clone();
+    let choice = Remembered {
+        home: home.iter().map(ToString::to_string).collect(),
+        ..Default::default()
+    };
+    let model = Desktop::scene(false, true, "list").remembering(choice, move |choice| {
+        *seen.borrow_mut() = choice.home.clone()
+    });
+    (make_runtime(model), saved)
+}
+
+fn sections(rt: &TestRt) -> Vec<&'static str> {
+    let doc = &rt.view().doc;
+    let shown = [
+        ("home-favourites", "favourites"),
+        ("home-health", "health"),
+        ("home-recent", "recent"),
+        ("home-folders", "folders"),
+        ("home-types", "types"),
+    ];
+    doc.descendants(doc.root())
+        .into_iter()
+        .filter_map(|node| {
+            let element = doc.element(node)?;
+            let found = shown.iter().find(|(class, _)| element.has_class(class))?;
+            Some(found.1)
+        })
+        .collect()
+}
+
+#[test]
+fn the_home_page_keeps_the_chosen_sections_and_their_order() {
+    let (mut rt, saved) = remembering(&[]);
+    assert_eq!(sections(&rt), ["favourites", "health", "recent", "folders"]);
+    click(&mut rt, "edit-home");
+    click(&mut rt, "home-show-health");
+    click(&mut rt, "home-show-types");
+    click(&mut rt, "home-up-folders");
+    let kept = ["favourites", "-health", "folders", "recent", "types"];
+    assert_eq!(*saved.borrow(), kept);
+    assert_eq!(sections(&rt), ["favourites", "folders", "recent", "types"]);
+
+    let (mut rt, saved) = remembering(&kept);
+    assert_eq!(sections(&rt), ["favourites", "folders", "recent", "types"]);
+    click(&mut rt, "edit-home");
+    click(&mut rt, "home-reset");
+    assert!(saved.borrow().is_empty());
+    assert_eq!(sections(&rt), ["favourites", "health", "recent", "folders"]);
+}
+
+#[test]
+fn an_unknown_or_repeated_section_is_left_out_of_the_layout() {
+    let layout = crate::HomeLayout::from_saved(["recent", "weather", "-recent", "-types", ""]);
+    assert_eq!(
+        layout.saved(),
+        ["recent", "-types", "favourites", "health", "folders"]
+    );
+}
+
+#[test]
+fn sections_change_only_while_the_page_is_being_edited() {
+    let (mut rt, saved) = remembering(&[]);
+    let hide = |rt: &mut TestRt| {
+        let message = crate::HomeMsg::Toggle(crate::HomeSection::Recent);
+        rt.program.home_message(message, &mut Context::default());
+    };
+    hide(&mut rt);
+    assert!(saved.borrow().is_empty());
+    click(&mut rt, "edit-home");
+    rt.sender().send(Msg::Lock).unwrap();
+    rt.advance(Duration::ZERO);
+    assert!(!rt.program.home.editing);
+    hide(&mut rt);
+    assert!(saved.borrow().is_empty());
+
+    let (mut rt, saved) = remembering(&[]);
+    click(&mut rt, "edit-home");
+    hide(&mut rt);
+    assert_eq!(saved.borrow()[2], "-recent");
+}
+
+#[test]
+fn a_card_on_the_page_copies_its_password_without_opening_the_item() {
+    let mut rt = make_runtime(Desktop::scene(false, true, "list"));
+    let key = rt
+        .program
+        .logins
+        .iter()
+        .position(|login| login.favourite && !login.deleted && login.has_password);
+    let key = key.unwrap();
+    let title = rt.program.logins[key].title.clone();
+    let button = {
+        let doc = &rt.view().doc;
+        let label = format!("Copy password for {title}");
+        doc.descendants(doc.root()).into_iter().find(|&node| {
+            let element = doc.element(node);
+            element.is_some_and(|e| e.get_attr("aria-label") == Some(label.as_str()))
+        })
+    };
+    rt.apply(vec![Action::Click(button.unwrap())]);
+    let requests = rt.clipboard();
+    let [ClipboardRequest::Copy { text, .. }] = requests.as_slice() else {
+        panic!("{} clipboard requests", requests.len());
+    };
+    assert!(text.expose() == crate::program::demo_password(&rt.program.logins[key]).expose());
+    assert!(!rt.program.list.detail);
+
+    assert!(rt.program.on_home(key));
+    let elsewhere = rt.program.logins.iter().enumerate();
+    let elsewhere = elsewhere
+        .filter(|(_, login)| login.has_password && !login.deleted)
+        .find(|(key, _)| !rt.program.on_home(*key));
+    assert!(elsewhere.is_some());
+    click(&mut rt, "nav-trash");
+    assert!(!rt.program.on_home(key));
+}
+
+#[test]
+fn hiding_a_section_stops_copies_from_it() {
+    let (mut rt, _) = remembering(&[]);
+    let key = rt
+        .program
+        .logins
+        .iter()
+        .enumerate()
+        .position(|(key, login)| login.favourite && rt.program.on_home(key))
+        .unwrap();
+    click(&mut rt, "edit-home");
+    for section in ["favourites", "health", "recent"] {
+        click(&mut rt, &format!("home-show-{section}"));
+    }
+    assert!(!rt.program.on_home(key));
+    assert!(input::node(&rt, &format!("pass-{key}")).is_none());
+}
+
+#[test]
+fn a_dragged_section_lands_where_it_was_dropped() {
+    let (mut rt, saved) = remembering(&[]);
+    let place = |rt: &mut TestRt, section, onto| {
+        let message = crate::HomeMsg::Place(section, onto);
+        rt.program.home_message(message, &mut Context::default());
+        refresh_view(rt);
+    };
+    rt.program.room = 1_280.;
+    place(&mut rt, HomeSection::Folders, HomeSection::Favourites);
+    assert!(saved.borrow().is_empty());
+    click(&mut rt, "edit-home");
+    rt.program.room = 2_100.;
+    place(&mut rt, HomeSection::Health, HomeSection::Favourites);
+    assert!(saved.borrow().is_empty());
+    rt.program.room = 1_280.;
+    place(&mut rt, HomeSection::Folders, HomeSection::Favourites);
+    assert_eq!(sections(&rt), ["folders", "favourites", "health", "recent"]);
+    place(&mut rt, HomeSection::Folders, HomeSection::Folders);
+    assert_eq!(
+        *saved.borrow(),
+        ["folders", "favourites", "health", "recent", "-types"]
+    );
+}
+
+#[test]
+fn item_types_show_by_default_only_with_room_and_something_to_sort() {
+    let shown = |room: f32, kinds: usize| {
+        let mut model = Desktop::scene(false, true, "list");
+        model.room = room;
+        let items = Rc::make_mut(&mut model.logins);
+        for item in items.iter_mut().take(kinds) {
+            Rc::make_mut(item).kind = RecordKind::SecureNote;
+        }
+        sections(&make_runtime(model)).contains(&"types")
+    };
+    assert!(shown(2_100., 2));
+    assert!(!shown(2_100., 0));
+    assert!(!shown(1_280., 2));
+}
+
+#[test]
+fn a_search_without_a_match_can_become_a_new_login() {
+    let mut rt = make_runtime(Desktop::scene(false, true, "list"));
+    type_into(&mut rt, SEARCH_ID, "Tide Bakery");
+    click(&mut rt, "add-searched");
+    let field = input::node(&rt, "login-title").unwrap();
+    let doc = &rt.view().doc;
+    assert_eq!(
+        doc.element(field).unwrap().get_attr("value"),
+        Some("Tide Bakery")
+    );
+    type_into(&mut rt, "login-url", "tide.example");
+    type_into(&mut rt, "login-username", "alex");
+    type_secret(&mut rt, "login-password", "fictional");
+    click(&mut rt, "save-login");
+    rt.advance(Duration::from_millis(40));
+    assert!(
+        rt.program
+            .logins
+            .iter()
+            .any(|login| login.title == "Tide Bakery")
+    );
+}
+
+#[test]
+fn a_chosen_item_can_be_left_out_from_the_panel_beside_the_list() {
+    let mut rt = make_runtime(Desktop::scene(false, true, "list"));
+    for id in ["select", "check-0", "check-1"] {
+        click(&mut rt, id);
+    }
+    let title = rt.program.logins[0].title.clone();
+    let doc = &rt.view().doc;
+    let label = format!("Leave out {title}");
+    let button = doc.descendants(doc.root()).into_iter().find(|&node| {
+        let element = doc.element(node);
+        element.is_some_and(|e| e.get_attr("aria-label") == Some(label.as_str()))
+    });
+    rt.apply(vec![Action::Click(button.unwrap())]);
+    rt.view_mut().update().unwrap();
+    assert_eq!(vault_nodes(&rt, "chosen-row").len(), 1);
+    let selection = rt.program.bulk.as_ref().unwrap().selection.keys();
+    assert!(!selection.contains(&0) && selection.contains(&1));
+}
+
+#[test]
+fn quick_access_copies_the_chosen_login_with_the_usual_keys() {
+    let copy = |shift: bool, alt: bool, repeat: bool| {
+        let (vault, snap, state) = CapableVault::new();
+        state.lock().unwrap().require_presence = false;
+        let mut rt = make_runtime(Desktop::with_records(false, snap, vault).unwrap());
+        pump_worker(&mut rt);
+        let focus = crate::approval::Event::Focus(true);
+        rt.sender().send(Msg::Live(focus)).unwrap();
+        rt.sender().send(Msg::OpenQuick).unwrap();
+        rt.advance(Duration::ZERO);
+        refresh_view(&mut rt);
+        let first = rt.program.quick.as_ref().unwrap().hits[0];
+        let field = input::node(&rt, "quick-search");
+        rt.view_mut().focus(field, true);
+        crate::dispatch(
+            &mut rt,
+            &Event::Key(KeyEvent {
+                key: Key::Char('c'),
+                pressed: true,
+                repeat,
+                text: None,
+                modifiers: Modifiers {
+                    ctrl: true,
+                    shift,
+                    alt,
+                    ..Default::default()
+                },
+            }),
+        );
+        pump_worker(&mut rt);
+        let copied = rt
+            .clipboard()
+            .into_iter()
+            .find_map(|request| match request {
+                ClipboardRequest::Copy { text, .. } => Some(text.expose().to_owned()),
+                _ => None,
+            });
+        let username = rt.program.logins[first].username.clone();
+        (copied, username, rt.program.quick.is_some())
+    };
+    let (copied, username, open) = copy(true, false, false);
+    assert_eq!(copied, Some(username));
+    assert!(!open);
+    let (copied, username, open) = copy(false, false, false);
+    assert!(copied.is_some_and(|password| !password.is_empty() && password != username));
+    assert!(!open);
+    for (alt, repeat) in [(true, false), (false, true)] {
+        let (copied, _, open) = copy(false, alt, repeat);
+        assert_eq!(copied, None);
+        assert!(open);
+    }
+}
+
+#[test]
+fn start_fixing_opens_the_first_login_that_needs_a_look() {
+    let mut rt = make_runtime(Desktop::scene(false, true, "security"));
+    assert!(rt.program.findings() > 0);
+    click(&mut rt, "start-fixing");
+    assert!(rt.program.list.detail);
+    let opened = rt.program.list.selected.unwrap();
+    assert!(rt.program.list.fix.is_some());
+    assert!(!rt.program.logins[opened].deleted);
+}
+
+#[test]
+fn a_search_shows_its_first_result_and_marks_it_in_the_list() {
+    let mut rt = make_runtime(Desktop::scene(false, true, "list"));
+    assert_eq!(rt.program.previewed(), None);
+    type_into(&mut rt, SEARCH_ID, "go");
+    let shown = rt.program.previewed().unwrap();
+    assert!(!rt.program.list.detail);
+    let row = input::node(&rt, &format!("account-{shown}")).unwrap();
+    let row = rt.view().doc.element(row).unwrap();
+    assert_eq!(row.get_attr("aria-current"), Some("true"));
+    click(&mut rt, "open-top-result");
+    assert_eq!(rt.program.list.selected, Some(shown));
+    assert!(rt.program.list.detail);
+    assert_eq!(rt.program.previewed(), None);
+}
+
+#[test]
+fn a_folder_narrows_home_until_it_is_left() {
+    let mut rt = make_runtime(Desktop::scene(false, true, "list"));
+    let all = rt.program.shown_indices().len();
+    assert!(input::node(&rt, "leave-scope").is_none());
+    click(&mut rt, "home-folder-0");
+    assert!(rt.program.shown_indices().len() < all);
+    click(&mut rt, "leave-scope");
+    assert_eq!(rt.program.shown_indices().len(), all);
+    assert!(input::node(&rt, "leave-scope").is_none());
+}
+
+#[test]
+fn copy_buttons_on_a_home_row_never_cover_its_text() {
+    let mut rt = small_window();
+    let within = |rt: &TestRt, row: latticeui::dom::NodeId, class: &str| {
+        let view = rt.view();
+        let found = view.doc.descendants(row).into_iter().find(|&node| {
+            view.doc
+                .element(node)
+                .is_some_and(|element| element.has_class(class))
+        });
+        found.and_then(|node| view.visible_bounds(node))
+    };
+    let rows: Vec<_> = {
+        let doc = &rt.view().doc;
+        let all = doc.descendants(doc.root()).into_iter();
+        all.filter(|&node| doc.element(node).is_some_and(|e| e.has_class("home-row")))
+            .collect()
+    };
+    let mut measured = 0;
+    for row in rows {
+        let Some(bounds) = rt.view().visible_bounds(row) else {
+            continue;
+        };
+        let (x, y) = (bounds.x + 20., bounds.y + bounds.height / 2.);
+        crate::dispatch(&mut rt, &Event::PointerMoved { x, y });
+        rt.view_mut().update().unwrap();
+        let Some(copies) = within(&rt, row, "card-copies") else {
+            continue;
+        };
+        let text = within(&rt, row, "home-row-text").unwrap();
+        assert!(text.x + text.width <= copies.x, "{text:?} {copies:?}");
+        measured += 1;
+    }
+    assert!(measured >= 4, "{measured}");
+}
+
+fn wait(rt: &mut TestRt, millis: u64) {
+    rt.advance(std::time::Duration::from_millis(millis));
+    refresh_view(rt);
+}
+
+fn part(rt: &TestRt, class: &str) -> Option<String> {
+    let doc = &rt.view().doc;
+    let node = vault_nodes(rt, class).into_iter().next()?;
+    Some(
+        doc.descendants(node)
+            .into_iter()
+            .filter_map(|node| doc.text(node))
+            .collect(),
+    )
+}
+
+fn copy_from_home(rt: &mut TestRt) -> String {
+    let named = |rt: &TestRt, node| {
+        let label = rt.view().doc.element(node).unwrap().get_attr("aria-label");
+        label.unwrap_or_default().to_owned()
+    };
+    let (copy, label) = vault_nodes(rt, "card-copy")
+        .into_iter()
+        .map(|node| (node, named(rt, node)))
+        .find(|(_, label)| label.starts_with("Copy password for "))
+        .unwrap();
+    rt.apply(vec![latticeui::view::Action::Click(copy)]);
+    refresh_view(rt);
+    label.trim_start_matches("Copy password for ").to_owned()
+}
+
+#[test]
+fn copying_from_home_names_the_item_and_says_when_it_clears() {
+    let mut rt = make_runtime(Desktop::scene(false, true, "list"));
+    let title = copy_from_home(&mut rt);
+    assert_eq!(alert(&rt), None);
+    finish_copy(&mut rt);
+    assert_eq!(alert(&rt), Some(format!("{title} password copied")));
+    let words = part(&rt, "toast").unwrap();
+    assert!(words.contains("Clears in 30 s"), "{words}");
+    wait(&mut rt, 7000);
+    wait(&mut rt, 300);
+    assert!(vault_nodes(&rt, "toast").is_empty());
+}
+
+#[test]
+fn a_new_folder_is_listed_and_confirmed() {
+    let mut rt = make_runtime(Desktop::scene(false, true, "list"));
+    let before = vault_nodes(&rt, "place-tile").len();
+    click(&mut rt, "manage-folders");
+    type_into(&mut rt, "folder-name-input", "Travel");
+    click(&mut rt, "create-folder");
+    assert_eq!(alert(&rt).as_deref(), Some("Travel folder created"));
+    assert_eq!(vault_nodes(&rt, "place-tile").len(), before + 1);
+    assert!(input::node(&rt, "folder-name-input").is_none());
+    click(&mut rt, "manage-folders");
+    type_into(&mut rt, "folder-name-input", "travel");
+    click(&mut rt, "create-folder");
+    assert_eq!(vault_nodes(&rt, "place-tile").len(), before + 1);
+}
+
+#[test]
+fn a_deleted_sample_comes_back_from_the_alert() {
+    let mut rt = make_runtime(Desktop::scene(false, true, "list"));
+    let before = rt.program.shown_count();
+    click(&mut rt, "account-0");
+    click(&mut rt, "item-more");
+    click(&mut rt, "account-delete");
+    click(&mut rt, "delete-confirm");
+    assert_eq!(alert(&rt).as_deref(), Some("Moved to Trash"));
+    assert_eq!(rt.program.shown_count(), before - 1);
+    click(&mut rt, "undo-delete");
+    assert_eq!(rt.program.shown_count(), before);
+    assert!(input::node(&rt, "undo-delete").is_none());
+}
+
+#[test]
+fn vault_leads_home_and_no_row_stays_marked() {
+    let mut rt = make_runtime(Desktop::scene(false, true, "list"));
+    click(&mut rt, "account-0");
+    assert_eq!(vault_nodes(&rt, "selected").len(), 1);
+    click(&mut rt, "nav-vault");
+    assert!(!rt.program.detail_open());
+    assert!(input::node(&rt, "edit-home").is_some());
+    click(&mut rt, "account-0");
+    click(&mut rt, "back");
+    assert!(input::node(&rt, "edit-home").is_some());
+    assert!(vault_nodes(&rt, "selected").is_empty());
+}
+
+#[test]
+fn an_alert_never_outlives_the_lock() {
+    let mut rt = make_runtime(Desktop::scene(false, true, "list"));
+    copy_from_home(&mut rt);
+    finish_copy(&mut rt);
+    assert!(alert(&rt).is_some());
+    rt.sender().send(Msg::Lock).unwrap();
+    rt.advance(std::time::Duration::ZERO);
+    refresh_view(&mut rt);
+    assert!(rt.program.page().is_none());
+    assert!(vault_nodes(&rt, "toast").is_empty());
+}

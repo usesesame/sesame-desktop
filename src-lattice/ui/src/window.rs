@@ -73,6 +73,8 @@ impl Application {
 
     pub fn window(mut self, stylist: Stylist, text: SystemText) -> Window {
         self.model.wide = stylist.env.width > 960.;
+        self.model.scale = crate::program::interface_scale(stylist.env.width, stylist.env.height);
+        self.model.room = stylist.env.width / self.model.scale;
         self.model.compact_settings = stylist.env.width <= 860.;
         let reduce_motion = stylist.env.reduced_motion;
         Window {
@@ -337,6 +339,8 @@ impl App for Window {
     fn draw(&mut self, canvas: &mut Canvas) -> Vec<PixelRect> {
         let started = std::time::Instant::now();
         crate::selection::place_markers(&mut self.runtime);
+        crate::flow::settle(&mut self.runtime);
+        crate::hop::settle(&mut self.runtime);
         let areas = self.runtime.draw(canvas);
         let spent = started.elapsed().as_secs_f64() * 1000.0;
         if self.frame_log {
@@ -360,6 +364,8 @@ impl App for Window {
         surface: latticeui::raster::SurfaceInfo,
     ) -> Option<latticeui::view::PreparedFrame<'_>> {
         crate::selection::place_markers(&mut self.runtime);
+        crate::flow::settle(&mut self.runtime);
+        crate::hop::settle(&mut self.runtime);
         self.runtime.prepare(surface)
     }
 }

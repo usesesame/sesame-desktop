@@ -79,19 +79,9 @@ impl Desktop {
     }
 
     pub(super) fn vault_status(&self) -> Option<El<Msg>> {
-        let SyncHeadline { label, tone, .. } = self
-            .store
-            .connected
-            .data
-            .as_ref()?
-            .desktop
-            .sync
-            .as_ref()?
-            .headline
-            .as_ref()?;
-        let words = label
-            .split_once(" · ")
-            .map_or(label.as_str(), |(_, words)| words);
+        let headline = self.sync_headline()?;
+        let SyncHeadline { label, tone, .. } = &*headline;
+        let words = headline.words();
         let action = format!("{label}. Open Sync settings");
         Some(
             el("div")
@@ -109,6 +99,7 @@ impl Desktop {
                         .child(
                             el("span")
                                 .class("nav-icon status-mark")
+                                .key(self.integrations.sync.sync_count)
                                 .class(match tone {
                                     SyncTone::Fine => "ok",
                                     SyncTone::Busy => "busy",

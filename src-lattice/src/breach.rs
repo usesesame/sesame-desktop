@@ -190,7 +190,9 @@ impl HostCore {
         }
         let finished = report.phase == BreachScanPhase::Finished;
         let mut message = match report.phase {
-            BreachScanPhase::Idle => "Not checked yet. Only the first five characters of each password's SHA-1 hash leave this device.".into(),
+            BreachScanPhase::Idle => {
+                "Not checked yet. Your passwords stay on this computer.".into()
+            }
             BreachScanPhase::Running => {
                 format!("Checked {} of {} logins.", report.checked, report.total)
             }

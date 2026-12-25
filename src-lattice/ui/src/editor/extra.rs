@@ -11,6 +11,17 @@ pub enum FieldEdit {
     Clear(usize),
 }
 
+impl FieldEdit {
+    pub(super) fn control(&self) -> String {
+        match self {
+            Self::Add | Self::Remove(_) => "login-add-field".into(),
+            Self::Label(i, _) => format!("extra-name-{i}"),
+            Self::Value(i, _) | Self::Clear(i) => format!("extra-value-{i}"),
+            Self::Hidden(i) => format!("extra-hidden-{i}"),
+        }
+    }
+}
+
 impl Editor {
     pub(super) fn edit_field(&mut self, edit: FieldEdit, cx: &mut Context<Msg>) -> bool {
         let Some(options) = &self.fields.options else {

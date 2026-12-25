@@ -137,6 +137,14 @@ pub struct SyncHeadline {
     pub needs_attention: bool,
 }
 
+impl SyncHeadline {
+    pub(crate) fn words(&self) -> &str {
+        self.label
+            .split_once(" · ")
+            .map_or(self.label.as_str(), |(_, words)| words)
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct SyncDetails {
     pub linked: Option<String>,
@@ -303,7 +311,7 @@ pub struct SiteIcons {
     pub loading: bool,
     pub count: usize,
     pub bytes: u64,
-    pub images: std::collections::HashMap<String, std::sync::Arc<latticeui::svg::Graphic>>,
+    pub images: crate::SiteImages,
 }
 impl std::fmt::Debug for SiteIcons {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

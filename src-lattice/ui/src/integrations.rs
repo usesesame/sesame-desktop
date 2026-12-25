@@ -225,8 +225,10 @@ impl BrowserApprovalKind {
 
     pub fn question(self, site: &str) -> String {
         match self {
-            Self::LoginFill | Self::IdentityFill | Self::CardFill => format!("Fill {site}?"),
-            Self::TotpFill => format!("Fill a one-time code on {site}?"),
+            Self::LoginFill => "Fill this login?".into(),
+            Self::IdentityFill => "Fill your details?".into(),
+            Self::CardFill => "Fill a card?".into(),
+            Self::TotpFill => "Fill a one-time code?".into(),
             Self::SaveLogin => "Save this login?".into(),
             Self::ChangeLogin => "Update this login?".into(),
             Self::CreateLogin => format!("Create a login for {site}?"),
@@ -357,6 +359,7 @@ pub enum IntegrationMsg {
     SyncCancelReset,
     SyncGeneratePairing,
     SyncCancelPairing,
+    SyncEnterCode,
     SyncJoinCodeInput(Secret),
     SyncApprovePairing,
     SyncRemoveDevice(String),
@@ -377,7 +380,6 @@ pub enum IntegrationMsg {
     BrowserResolveApproval(u64, ApprovalDecision),
     BrowserKeepPendingChange(u64),
     BrowserGoBackPendingChange(u64),
-    BrowserDiscardPendingChange(u64),
 
     AliasSetup(bool),
     AliasProvider(String),
@@ -388,7 +390,6 @@ pub enum IntegrationMsg {
     AliasDraftLabel(String),
     AliasCreate,
 
-    TerminalOptions,
     TerminalToggle,
     TerminalClipboardSecs(u32),
     TerminalEnqueue(String, String),
@@ -430,6 +431,7 @@ pub(super) struct SyncState {
     pub(super) next_device_id: u64,
     pub(super) pairing_code: Option<Secret>,
     pub(super) join_code_input: Secret,
+    pub(super) entering_code: bool,
     pub(super) key_rotation: KeyRotationStage,
     pub(super) fork_detected: bool,
     pub(super) fork_local_summary: String,
@@ -450,7 +452,7 @@ impl Default for SyncState {
             devices: vec![
                 SyncDevice {
                     id: "dev-local".into(),
-                    name: "This desktop".into(),
+                    name: "Home desktop".into(),
                     key_version: 2,
                     current: true,
                 },
@@ -464,6 +466,7 @@ impl Default for SyncState {
             next_device_id: 3,
             pairing_code: None,
             join_code_input: Secret::new(),
+            entering_code: false,
             key_rotation: KeyRotationStage::Idle,
             fork_detected: false,
             fork_local_summary: String::new(),
@@ -502,7 +505,7 @@ impl Default for BrowserState {
                 id: 1,
                 origin: "https://harbor.example".into(),
                 title: "Harbor Bank".into(),
-                detail: "Updated username from alex@old.test to alex@home.test".into(),
+                detail: "alex@old.test is now alex@home.test".into(),
             }],
             resolved_count: 0,
             next_id: 2,
@@ -583,7 +586,6 @@ impl Default for AliasState {
 }
 
 pub(super) struct TerminalState {
-    pub(super) options: bool,
     pub(super) enabled: bool,
     pub(super) clipboard_clear_secs: u32,
     pub(super) pending_request: Option<PendingTerminalRequest>,
@@ -596,7 +598,6 @@ impl Default for TerminalState {
     fn default() -> Self {
         Self {
             enabled: true,
-            options: false,
             clipboard_clear_secs: 30,
             pending_request: None,
             permissions: Vec::new(),
@@ -709,7 +710,6 @@ impl Integrations {
     }
 
     pub(super) fn close_settings_forms(&mut self) {
-        self.terminal.options = false;
         self.aliases.close_form();
         self.shell.shortcut_editing = false;
         self.shell
@@ -731,6 +731,7 @@ impl Integrations {
             code.wipe();
         }
         self.sync.join_code_input.wipe();
+        self.sync.entering_code = false;
         self.sync.reset_confirm = false;
         if let KeyRotationStage::Prepared { mut new_kit } =
             std::mem::take(&mut self.sync.key_rotation)
@@ -749,6 +750,12 @@ impl Integrations {
         self.about.last_opened_url = None;
         self.about.link_error = None;
     }
+}
+
+pub(super) const ACCOUNT_LINKED: &str = "account-linked";
+
+pub(super) fn host_of(origin: &str) -> &str {
+    origin.split_once("://").map_or(origin, |(_, host)| host)
 }
 
 impl Desktop {
@@ -791,8 +798,7 @@ impl Desktop {
                 | IntegrationMsg::BrowserRequestApproval(..)
                 | IntegrationMsg::BrowserResolveApproval(..)
                 | IntegrationMsg::BrowserKeepPendingChange(_)
-                | IntegrationMsg::BrowserGoBackPendingChange(_)
-                | IntegrationMsg::BrowserDiscardPendingChange(_) => {
+                | IntegrationMsg::BrowserGoBackPendingChange(_) => {
                     self.integrations.browser.error =
                         Some("Browser host transport is not connected to this vault yet.");
                     return;
@@ -806,8 +812,7 @@ impl Desktop {
                         Some("Email alias transport is not connected to this vault yet.");
                     return;
                 }
-                IntegrationMsg::TerminalOptions
-                | IntegrationMsg::TerminalToggle
+                IntegrationMsg::TerminalToggle
                 | IntegrationMsg::TerminalClipboardSecs(_)
                 | IntegrationMsg::TerminalEnqueue(..)
                 | IntegrationMsg::TerminalResolve(..)
@@ -884,8 +889,8 @@ impl Desktop {
                 self.integrations.account.server_url = "https://sesame.local".into();
                 self.integrations.account.account_label = Some("alex@example.test".into());
                 self.integrations.account.error = None;
-                self.integrations.account.notice =
-                    Some("Preview: linked sample Sesame account.".into());
+                self.toasts.finish(ACCOUNT_LINKED, cx);
+                cx.focus("account-disconnect");
             }
             IntegrationMsg::AccountCustomInput(v) => {
                 self.integrations.account.custom_server_input = v;
@@ -895,11 +900,9 @@ impl Desktop {
             IntegrationMsg::AccountInspectCustom => {
                 match validate_custom_server_url(&self.integrations.account.custom_server_input) {
                     Ok(origin) => {
-                        self.integrations.account.inspected_server = Some(origin.clone());
+                        self.integrations.account.inspected_server = Some(origin);
                         self.integrations.account.error = None;
-                        self.integrations.account.notice = Some(format!(
-                            "Preview: validated server URL format for {origin}."
-                        ));
+                        cx.focus("account-link-custom");
                     }
                     Err(err) => {
                         self.integrations.account.inspected_server = None;
@@ -913,12 +916,11 @@ impl Desktop {
                         self.integrations.account.linked = true;
                         self.integrations.account.is_custom_server = true;
                         self.integrations.account.server_url = origin.clone();
-                        self.integrations.account.account_label =
-                            Some(format!("Custom server at {origin}"));
-                        self.integrations.account.inspected_server = Some(origin.clone());
+                        self.integrations.account.account_label = Some(host_of(&origin).to_owned());
+                        self.integrations.account.inspected_server = Some(origin);
                         self.integrations.account.error = None;
-                        self.integrations.account.notice =
-                            Some(format!("Preview: linked custom server {origin}."));
+                        self.toasts.finish(ACCOUNT_LINKED, cx);
+                        cx.focus("account-disconnect");
                     }
                     Err(err) => {
                         self.integrations.account.error = Some(err);
@@ -932,8 +934,10 @@ impl Desktop {
                 self.integrations.account.server_url.clear();
                 self.integrations.account.inspected_server = None;
                 self.integrations.account.error = None;
-                self.integrations.account.notice =
-                    Some("Disconnected. Local vault remains available offline.".into());
+                self.integrations.account.custom_server_input.clear();
+                self.toasts.unfinish();
+                self.tell("Account disconnected");
+                cx.focus("account-link-default");
                 self.integrations.sync.enabled = false;
                 self.integrations.sync.reset_confirm = false;
                 if let Some(mut code) = self.integrations.sync.pairing_code.take() {
@@ -956,7 +960,7 @@ impl Desktop {
                 self.integrations.sync.sync_count += 1;
                 self.integrations.sync.last_sync = Some("Just now".into());
                 self.integrations.sync.error = None;
-                self.integrations.sync.notice = Some("Preview: Sync enabled.".into());
+                self.integrations.sync.notice = None;
             }
             IntegrationMsg::SyncNow => {
                 if !self.integrations.sync.enabled {
@@ -964,21 +968,20 @@ impl Desktop {
                     return;
                 }
                 if self.integrations.sync.fork_detected {
-                    self.integrations.sync.error =
-                        Some("Resolve the Sync conflict before uploading changes.");
+                    self.integrations.sync.error = Some("Choose which copy to keep first.");
                     return;
                 }
                 self.integrations.sync.sync_count += 1;
                 self.integrations.sync.last_sync = Some("Just now".into());
                 self.integrations.sync.error = None;
-                self.integrations.sync.notice = Some("Preview: local sync run finished.".into());
+                self.integrations.sync.notice = None;
             }
             IntegrationMsg::SyncDisable => {
                 self.integrations.sync.enabled = false;
                 self.integrations.sync.reset_confirm = false;
                 self.integrations.sync.error = None;
                 self.integrations.sync.notice =
-                    Some("Sync paused on this device. Local records kept.".into());
+                    Some("Sync is off here. Your items stay on this device.".into());
             }
             IntegrationMsg::SyncRequestReset => {
                 self.integrations.sync.reset_confirm = true;
@@ -1007,17 +1010,21 @@ impl Desktop {
                     new_kit.wipe();
                 }
                 self.integrations.sync.error = None;
-                self.integrations.sync.notice = Some("Preview: Sync state reset.".into());
+                self.integrations.sync.notice = Some("Sync reset.".into());
             }
             IntegrationMsg::SyncGeneratePairing => {
                 if let Ok(code) = generate_recovery_kit() {
-                    let short = code.expose().chars().take(19).collect::<String>();
+                    let short = code
+                        .expose()
+                        .trim_start_matches("SESAME-RK-")
+                        .chars()
+                        .take(19)
+                        .collect::<String>();
                     let mut pairing = Secret::with_capacity(short.len());
                     pairing.push_str(&short);
                     self.integrations.sync.pairing_code = Some(pairing);
                     self.integrations.sync.error = None;
-                    self.integrations.sync.notice =
-                        Some("Pairing code ready. Confirm on the second device.".into());
+                    self.integrations.sync.notice = None;
                 }
             }
             IntegrationMsg::SyncCancelPairing => {
@@ -1026,7 +1033,16 @@ impl Desktop {
                 }
                 self.integrations.sync.join_code_input.wipe();
                 self.integrations.sync.error = None;
-                self.integrations.sync.notice = Some("Device pairing cancelled.".into());
+                self.integrations.sync.notice = None;
+            }
+            IntegrationMsg::SyncEnterCode => {
+                let sync = &mut self.integrations.sync;
+                sync.entering_code = !sync.entering_code;
+                sync.join_code_input.wipe();
+                sync.error = None;
+                if sync.entering_code {
+                    cx.focus("sync-join-code");
+                }
             }
             IntegrationMsg::SyncJoinCodeInput(v) => {
                 self.integrations.sync.join_code_input = v;
@@ -1035,7 +1051,12 @@ impl Desktop {
             IntegrationMsg::SyncApprovePairing => {
                 let code = self.integrations.sync.join_code_input.expose().trim();
                 if code.len() < 8 {
-                    self.integrations.sync.error = Some("Enter a valid device pairing code.");
+                    self.integrations.sync.error = Some(if code.is_empty() {
+                        "Enter the code from your other device."
+                    } else {
+                        "This code isn't complete."
+                    });
+                    cx.focus("sync-join-code");
                     return;
                 }
                 let next_idx = self.integrations.sync.next_device_id;
@@ -1051,8 +1072,9 @@ impl Desktop {
                 if let Some(mut code_sec) = self.integrations.sync.pairing_code.take() {
                     code_sec.wipe();
                 }
+                self.integrations.sync.entering_code = false;
                 self.integrations.sync.error = None;
-                self.integrations.sync.notice = Some("Preview: paired device approved.".into());
+                self.integrations.sync.notice = Some("Device added.".into());
             }
             IntegrationMsg::SyncRemoveDevice(id) => {
                 let before = self.integrations.sync.devices.len();
@@ -1061,15 +1083,14 @@ impl Desktop {
                     .devices
                     .retain(|d| d.current || d.id != id);
                 if self.integrations.sync.devices.len() < before {
-                    self.integrations.sync.notice = Some("Removed paired device.".into());
+                    self.integrations.sync.notice = Some("Device removed.".into());
                 }
             }
             IntegrationMsg::SyncPrepareKeyRotation => {
                 if let Ok(new_kit) = generate_recovery_kit() {
                     self.integrations.sync.key_rotation = KeyRotationStage::Prepared { new_kit };
                     self.integrations.sync.error = None;
-                    self.integrations.sync.notice =
-                        Some("Save and confirm the new recovery kit to finish rotation.".into());
+                    self.integrations.sync.notice = None;
                 }
             }
             IntegrationMsg::SyncConfirmKeyRotation => {
@@ -1080,10 +1101,7 @@ impl Desktop {
                     for dev in &mut self.integrations.sync.devices {
                         dev.key_version = dev.key_version.saturating_add(1);
                     }
-                    self.integrations.sync.notice = Some(
-                        "Preview: simulated vault key rotation and updated preview recovery kit."
-                            .into(),
-                    );
+                    self.integrations.sync.notice = Some("Vault key changed.".into());
                 }
             }
             IntegrationMsg::SyncCancelKeyRotation => {
@@ -1091,7 +1109,7 @@ impl Desktop {
                     std::mem::take(&mut self.integrations.sync.key_rotation)
                 {
                     new_kit.wipe();
-                    self.integrations.sync.notice = Some("Vault key rotation cancelled.".into());
+                    self.integrations.sync.notice = None;
                 }
             }
             IntegrationMsg::SyncUpgradeDeviceKey(id) => {
@@ -1103,19 +1121,20 @@ impl Desktop {
                     .find(|d| d.id == id)
                 {
                     dev.key_version = dev.key_version.max(2);
-                    self.integrations.sync.notice =
-                        Some(format!("Upgraded device key for {}.", dev.name));
+                    self.integrations.sync.notice = Some(format!("Key upgraded on {}.", dev.name));
                 }
             }
             IntegrationMsg::SyncCheckFork => {
                 self.integrations.sync.fork_detected = true;
+                let items = self.entry_count();
+                let held = |items| crate::pages::quantity(items, "item");
                 self.integrations.sync.fork_local_summary =
-                    format!("Local vault: {} items", self.entry_count());
+                    format!("{}\nChanged today, 09:12", held(items));
                 self.integrations.sync.fork_remote_summary =
-                    "Remote vault: diverging revision detected".into();
+                    format!("{}, 1 only here\nChanged today, 14:02", held(items + 1));
+                self.workflows.settings_tab = workflows::SettingsTab::Sync;
                 self.integrations.sync.error = None;
-                self.integrations.sync.notice =
-                    Some("Fork detected. Compare local and remote before resolving.".into());
+                self.integrations.sync.notice = None;
             }
             IntegrationMsg::SyncResolveFork(choice) => {
                 if !self.integrations.sync.fork_detected {
@@ -1126,8 +1145,8 @@ impl Desktop {
                     self.integrations.sync.conflict_backups.len() + 1
                 );
                 let label = match choice {
-                    ForkChoice::KeepLocal => "Kept local vault; archived remote branch",
-                    ForkChoice::UseRemote => "Accepted remote vault; archived local branch",
+                    ForkChoice::KeepLocal => "The other copy, before you kept this one",
+                    ForkChoice::UseRemote => "This device, before you used the other copy",
                 };
                 self.integrations.sync.conflict_backups.insert(
                     0,
@@ -1141,7 +1160,7 @@ impl Desktop {
                 self.integrations.sync.fork_detected = false;
                 self.integrations.sync.last_sync = Some("Just now".into());
                 self.integrations.sync.error = None;
-                self.integrations.sync.notice = Some(format!("{label}."));
+                self.integrations.sync.notice = None;
             }
             IntegrationMsg::SyncRestoreConflictBackup(id) => {
                 if let Some(backup) = self
@@ -1152,15 +1171,13 @@ impl Desktop {
                     .find(|b| b.id == id)
                 {
                     backup.restored = true;
-                    self.integrations.sync.notice =
-                        Some(format!("Restored conflict backup {}.", backup.id));
+                    self.integrations.sync.notice = Some("Copy restored.".into());
                 }
             }
             IntegrationMsg::BrowserRepair => {
                 self.integrations.browser.installed = true;
                 self.integrations.browser.error = None;
-                self.integrations.browser.notice =
-                    Some("Preview: browser native host state marked ready.".into());
+                self.integrations.browser.notice = Some("Browser connection ready.".into());
             }
             IntegrationMsg::BrowserTogglePair => {
                 if self.integrations.browser.paired {
@@ -1192,7 +1209,7 @@ impl Desktop {
                         }
                         self.integrations.browser.never_save_input.clear();
                         self.integrations.browser.error = None;
-                        self.integrations.browser.notice = Some("Added never-save site.".into());
+                        self.integrations.browser.notice = Some("Site added.".into());
                     }
                     Err(err) => {
                         self.integrations.browser.error = Some(err);
@@ -1204,7 +1221,7 @@ impl Desktop {
                     .browser
                     .never_save_sites
                     .retain(|s| s != &origin);
-                self.integrations.browser.notice = Some("Removed never-save site.".into());
+                self.integrations.browser.notice = Some("Site removed.".into());
             }
             IntegrationMsg::BrowserRequestApproval(kind, origin, summary) => {
                 let Ok(origin) = validate_external_url(&origin) else {
@@ -1286,13 +1303,6 @@ impl Desktop {
                     .retain(|c| c.id != id);
                 self.integrations.browser.notice = Some("Reverted to previous login.".into());
             }
-            IntegrationMsg::BrowserDiscardPendingChange(id) => {
-                self.integrations
-                    .browser
-                    .pending_changes
-                    .retain(|c| c.id != id);
-                self.integrations.browser.notice = Some("Discarded pending browser change.".into());
-            }
             IntegrationMsg::AliasSetup(editing) => {
                 let aliases = &mut self.integrations.aliases;
                 aliases.close_form();
@@ -1367,9 +1377,6 @@ impl Desktop {
                 self.integrations.aliases.draft_label.clear();
                 self.integrations.aliases.error = None;
                 self.integrations.aliases.notice = Some(format!("Created alias {alias}."));
-            }
-            IntegrationMsg::TerminalOptions => {
-                self.integrations.terminal.options = !self.integrations.terminal.options
             }
             IntegrationMsg::TerminalToggle => {
                 self.integrations.terminal.enabled = !self.integrations.terminal.enabled;
@@ -1449,11 +1456,6 @@ impl Desktop {
                     return;
                 }
                 self.integrations.shell.tray_enabled = !self.integrations.shell.tray_enabled;
-                self.integrations.shell.notice = Some(if self.integrations.shell.tray_enabled {
-                    "The preview tray setting is on.".into()
-                } else {
-                    "The preview tray setting is off.".into()
-                });
             }
             IntegrationMsg::ShellToggleAutostart => {
                 let next_enabled = !self.integrations.shell.autostart_enabled;
@@ -1463,11 +1465,6 @@ impl Desktop {
                         Ok(()) => {
                             self.integrations.shell.autostart_enabled = next_enabled;
                             self.integrations.shell.shortcut_error = None;
-                            self.integrations.shell.notice = Some(if next_enabled {
-                                "Autostart at sign-in enabled.".into()
-                            } else {
-                                "Autostart at sign-in disabled.".into()
-                            });
                         }
                         Err(_) => {
                             self.integrations.shell.shortcut_error =
@@ -1546,11 +1543,8 @@ impl Desktop {
                         self.integrations.shell.quick_access_shortcut = shortcut.clone();
                         self.integrations.shell.shortcut_input = shortcut.clone();
                         self.integrations.shell.shortcut_error = None;
-                        self.integrations.shell.notice = Some(if self.shell_host.is_some() {
-                            format!("The preferred shortcut is {shortcut}.")
-                        } else {
-                            format!("The preview shortcut is {shortcut}.")
-                        });
+                        self.integrations.shell.notice =
+                            Some(format!("Shortcut set to {shortcut}."));
                     }
                     Err(err) => {
                         self.integrations.shell.shortcut_error = Some(err);

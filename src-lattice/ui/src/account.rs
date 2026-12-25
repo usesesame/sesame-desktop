@@ -254,14 +254,7 @@ impl Desktop {
                                 .text(action.label)
                         })),
                 );
-            panel = panel
-                .children(self.integrations.about.link_error.map(|problem| {
-                    el("p")
-                        .class("workflow-notice danger")
-                        .attr("role", "alert")
-                        .text(problem)
-                }))
-                .child(section("Plan", list().child(row)));
+            panel = panel.child(section("Plan", list().child(row)));
         }
         let server = match own {
             Some(server) => self.link_row(info, Some(server)),
@@ -397,7 +390,7 @@ impl Desktop {
             )
     }
 
-    fn code_field(&self, label: &str) -> El<Msg> {
+    fn code_field(&self, label: &str, submit: ServiceAction) -> El<Msg> {
         let s = &self.store.connected;
         let serial = s.serial;
         el("div")
@@ -411,7 +404,18 @@ impl Desktop {
                     .secret_value(&s.sync_code)
                     .on_secret_input(move |value| {
                         Msg::Service(serial, ServiceAction::SyncCode(value))
-                    }),
+                    })
+                    .attr_if("aria-invalid", "true", s.code_error().is_some())
+                    .attr_if(
+                        "aria-describedby",
+                        "sync-code-error",
+                        s.code_error().is_some(),
+                    )
+                    .on_key(shell::on_enter(s.msg(submit))),
+            )
+            .children(
+                s.code_error()
+                    .map(|error| crate::widgets::trouble_note("sync-code-error", error)),
             )
     }
 
@@ -420,12 +424,17 @@ impl Desktop {
             "Link this desktop",
             form_card(
                 self.form("Enter the one-time code from your Sesame account.")
-                    .child(self.code_field("Desktop code"))
                     .child(
-                        self.store
-                            .connected
-                            .proof_field("sync-proof", "Master password"),
+                        self.code_field(
+                            "Desktop code",
+                            ServiceAction::SubmitSync(SyncAction::Link),
+                        ),
                     )
+                    .child(self.store.connected.proof_submits(
+                        "sync-proof",
+                        "Master password",
+                        ServiceAction::SubmitSync(SyncAction::Link),
+                    ))
                     .child(self.form_actions(Some((
                         "Link desktop",
                         ServiceAction::SubmitSync(SyncAction::Link),
@@ -475,7 +484,11 @@ impl Desktop {
                 .child(el("p").text(
                     "This sends the code and this device's name, not your vault. Pair only with a server you trust.",
                 ))
-                .child(s.proof_field("sync-proof", "Master password"))
+                .child(s.proof_submits(
+                    "sync-proof",
+                    "Master password",
+                    ServiceAction::SubmitSync(SyncAction::Pair),
+                ))
                 .child(self.form_actions(Some((
                     "Pair",
                     ServiceAction::SubmitSync(SyncAction::Pair),
@@ -493,7 +506,7 @@ impl Desktop {
                             .attr("for", "sync-address")
                             .text("Pairing link or server address"),
                     )
-                    .child(
+                    .child(shell::enters(
                         el("input")
                             .id("sync-address")
                             .attr("placeholder", "https://sesame.example.com")
@@ -503,10 +516,11 @@ impl Desktop {
                             .on_input(move |value| {
                                 Msg::Service(serial, ServiceAction::SyncServer(value))
                             }),
-                    ),
+                        s.pairing_ready().then(|| s.msg(ServiceAction::CheckServer)),
+                    )),
             );
         if typed && !carries_code(&s.sync_server) {
-            form = form.child(self.code_field("One-time pairing code"));
+            form = form.child(self.code_field("One-time pairing code", ServiceAction::CheckServer));
         }
         let mut actions = self.form_actions(None);
         actions = actions.child(

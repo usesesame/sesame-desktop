@@ -386,8 +386,7 @@ fn current_codes_require_an_active_page_and_unexpired_click() {
     rt.sender().send(result).unwrap();
     rt.advance(Duration::ZERO);
     rt.view_mut().update().unwrap();
-    assert!(input::node(&rt, "utility-copy-feedback").is_some());
-    assert!(screen_text(&rt, "Couldn't copy. Try again."));
+    assert_eq!(alert(&rt).as_deref(), Some("Couldn't copy. Try again"));
     click(&mut rt, "totp-copy-0");
     rt.clipboard();
     rt.sender()
@@ -395,7 +394,10 @@ fn current_codes_require_an_active_page_and_unexpired_click() {
         .unwrap();
     rt.advance(Duration::ZERO);
     rt.view_mut().update().unwrap();
-    assert!(screen_text(&rt, "Authenticator code copied"));
+    assert_eq!(
+        alert(&rt).as_deref(),
+        Some("Harbor authenticator code copied")
+    );
     rt.program.store.connected.codes.as_mut().unwrap()[0].expires_at = 0;
     click(&mut rt, "totp-copy-0");
     assert!(rt.clipboard().is_empty());
@@ -521,7 +523,7 @@ fn submitted_restore_cannot_be_cancelled() {
     rt.advance(Duration::ZERO);
     go.send(()).unwrap();
     pump_worker(&mut rt);
-    assert!(screen_text(&rt, "Sesame restored this item."));
+    assert!(screen_text(&rt, "Sesame restored this item"));
 }
 
 #[test]
@@ -737,9 +739,9 @@ fn an_import_shows_what_is_left_out_before_saving() {
     click(&mut rt, "nav-trash");
     assert!(screen_text(
         &rt,
-        "Sesame deletes these for good after 30 days."
+        "Names show when you view an item. Deleted for good after 30 days."
     ));
-    assert!(screen_text(&rt, "2026-12-20 15:23 UTC · 2 days left"));
+    assert!(screen_text(&rt, "2 days left"));
 }
 
 #[test]
@@ -834,6 +836,7 @@ fn the_list_width_follows_the_arrow_keys_and_is_remembered() {
     let mut model = model.remembering(
         crate::remembered::Remembered {
             list_width: 412,
+            home: Vec::new(),
             ..Default::default()
         },
         move |choice| seen.set(choice.list_width),
@@ -888,7 +891,7 @@ fn an_item_shows_its_activity_and_opens_the_full_list() {
     pump_worker(&mut rt);
     assert_eq!(events.try_recv(), Ok("item-activity"));
     assert!(events.try_recv().is_err());
-    assert!(screen_text(&rt, "24 December at 09:41"));
+    assert!(screen_text(&rt, "24 Dec, 09:41"));
     rt.sender()
         .send(Msg::Live(crate::approval::Event::ActivityChanged))
         .unwrap();
@@ -1240,7 +1243,7 @@ fn each_browser_problem_gets_its_own_advice_and_only_some_can_be_repaired() {
     click(&mut rt, "browser-repair");
     pump_worker(&mut rt);
     assert_eq!(events.try_recv(), Ok("repair"));
-    assert!(screen_text(&rt, "Sesame repaired the browser connection."));
+    assert!(screen_text(&rt, "Sesame repaired the browser connection"));
     assert!(input::node(&rt, "browser-repair").is_none());
 }
 
@@ -1311,7 +1314,10 @@ fn refused_alias_settings_say_why_and_keep_the_form() {
     type_secret(&mut rt, "alias-token", "odd");
     click(&mut rt, "alias-save");
     pump_worker(&mut rt);
-    assert!(screen_text(&rt, "That does not look like an API token."));
+    assert_eq!(
+        alert(&rt).as_deref(),
+        Some("That does not look like an API token")
+    );
     assert!(input::node(&rt, "alias-token").is_some());
     assert!(rt.program.store.connected.token.is_empty());
 }
@@ -1380,8 +1386,8 @@ fn a_login_opened_from_security_says_what_is_wrong_and_offers_the_fix() {
     click(&mut rt, "cancel-login");
 
     with_issues(&mut rt, &["totp"], "harbor.example");
-    open_finding(&mut rt, "No 2FA code saved");
-    click(&mut rt, "fix-add-2fa");
+    open_finding(&mut rt, "No two-step code saved");
+    click(&mut rt, "fix-add-code");
     assert_eq!(focused(&rt), Some("login-totp"));
     click(&mut rt, "cancel-login");
 

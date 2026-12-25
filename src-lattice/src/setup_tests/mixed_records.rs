@@ -766,7 +766,9 @@ fn first_login_survives_a_window_restart() {
     click(&mut w, "nav-history");
     click(&mut w, "nav-backups");
     click(&mut w, "backup-create");
-    wait_for(&mut w, |w| node(w, "service-success").is_some());
+    wait_for(&mut w, |w| {
+        alert_says(w, "Sesame saved an encrypted copy in the backups folder")
+    });
     assert_eq!(std::fs::read_dir(dir.0.join("backups")).unwrap().count(), 1);
     session.notify(HostState::Blocked);
     assert!(w.runtime.advance(Duration::ZERO).session_reset);
@@ -1328,7 +1330,7 @@ fn create_every_item_kind_and_reopen_the_vault() {
         if menu == "card" {
             enter(&mut w, "item-number", "5555");
             enter(&mut w, "item-security_code", "123");
-            enter(&mut w, "item-expiry_month", "9");
+            enter(&mut w, "item-expiry", "9/30");
         }
         if menu == "custom-record" {
             click(&mut w, "typed-save");
@@ -1366,6 +1368,9 @@ fn create_every_item_kind_and_reopen_the_vault() {
                     .get_attr("value")
                     .is_none()
             );
+        }
+        if menu != "custom-record" {
+            click(&mut w, "item-more");
         }
         enter(&mut w, "item-tags", "\u{feff}Été, été, , Travel");
         if index == 0 {
@@ -1540,7 +1545,7 @@ fn create_every_item_kind_and_reopen_the_vault() {
         match &*saved {
             TaggedItem::Card(c) => {
                 assert!(c.number == "4242424242424242" && c.security_code.is_empty());
-                assert_eq!(c.expiry_month, "09");
+                assert_eq!((&*c.expiry_month, &*c.expiry_year), ("09", "2030"));
                 assert_eq!(c.brand, "Visa");
             }
             TaggedItem::Identity(i) => assert_eq!(i.full_name, "River North"),

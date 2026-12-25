@@ -6,13 +6,13 @@ struct CodeCard<'a> {
     code: Option<&'a str>,
     remaining: u64,
     period: u64,
+    ends: u64,
     copied: bool,
 }
 
 impl CodeCard<'_> {
     fn fill(self, button: El<Msg>) -> El<Msg> {
         let expiring = self.code.is_some() && self.remaining <= 5;
-        let progress = self.remaining as f64 * 100. / self.period.max(1) as f64;
         let time = match self.code {
             Some(_) => format!("{} left", quantity(self.remaining as usize, "second")),
             None => "Code unavailable".into(),
@@ -32,35 +32,30 @@ impl CodeCard<'_> {
                     .class("code-value")
                     .child(
                         el("code")
+                            .key(self.ends / self.period.max(1))
                             .class("authenticator-code")
                             .class_if("expiring", expiring)
                             .text(self.code.map_or("--- ---".into(), widgets::spaced)),
                     )
-                    .children((self.code.is_some() && !self.copied).then(|| {
+                    .children(self.code.map(|_| {
+                        let (glyph, width) = if self.copied {
+                            ("check", 2.4)
+                        } else {
+                            ("copy", 1.7)
+                        };
                         el("span")
                             .class("code-copy-hint")
+                            .class_if("copied", self.copied)
                             .attr("aria-hidden", "true")
-                            .child(icon("copy", 16, 1.7))
-                    }))
-                    .children(self.copied.then(|| {
-                        el("span")
-                            .class("copy-button copied")
-                            .child(icon("check", 14, 2.2))
-                            .child(el("span").text("Copied"))
+                            .child(icon(glyph, 18, width))
                     })),
             )
-            .child(
-                el("span")
-                    .class("code-countdown")
-                    .style(&format!("--totp-progress:{progress}%"))
-                    .attr("role", "img")
-                    .attr("aria-label", &time)
-                    .class_if("expiring", expiring)
-                    .child(el("small").text(match self.code {
-                        Some(_) => self.remaining.to_string(),
-                        None => "?".into(),
-                    })),
-            )
+            .child(widgets::countdown(
+                self.code.map(|_| self.remaining),
+                self.period,
+                self.ends / self.period.max(1),
+                &time,
+            ))
     }
 }
 
@@ -79,7 +74,8 @@ impl Desktop {
                                 .id("totp-issuer")
                                 .attr("type", "text")
                                 .attr("value", &auth.issuer_input)
-                                .on_input(|v| Msg::Workflow(WorkflowMsg::TotpIssuer(v))),
+                                .on_input(|v| Msg::Workflow(WorkflowMsg::TotpIssuer(v)))
+                                .on_key(shell::on_enter(Msg::Workflow(WorkflowMsg::AddTotp))),
                         ),
                 )
                 .child(
@@ -91,7 +87,8 @@ impl Desktop {
                                 .id("totp-account")
                                 .attr("type", "text")
                                 .attr("value", &auth.account_input)
-                                .on_input(|v| Msg::Workflow(WorkflowMsg::TotpAccount(v))),
+                                .on_input(|v| Msg::Workflow(WorkflowMsg::TotpAccount(v)))
+                                .on_key(shell::on_enter(Msg::Workflow(WorkflowMsg::AddTotp))),
                         ),
                 )
                 .child(
@@ -103,7 +100,8 @@ impl Desktop {
                                 .id("totp-secret")
                                 .attr("type", "password")
                                 .secret_value(&auth.secret_input)
-                                .on_secret_input(|s| Msg::Workflow(WorkflowMsg::TotpSecret(s))),
+                                .on_secret_input(|s| Msg::Workflow(WorkflowMsg::TotpSecret(s)))
+                                .on_key(shell::on_enter(Msg::Workflow(WorkflowMsg::AddTotp))),
                         ),
                 ),
         );
@@ -167,8 +165,7 @@ impl Desktop {
             .class("header-tools")
             .children(search)
             .children(add);
-        let panel =
-            page(Page::Authenticator, "", Some(tools)).children(self.copy.status_beside_cards());
+        let panel = page(Page::Authenticator, "", Some(tools));
         if state.choose_account {
             let accounts = self.logins.iter().enumerate().filter(|(_, l)| {
                 !l.deleted
@@ -208,11 +205,27 @@ impl Desktop {
                 ),
             );
         }
-        if state.error.is_some() {
-            return workspace(panel.child(state.status(true)));
-        }
         let Some(codes) = &state.codes else {
-            return workspace(panel.child(notice("Loading codes…")));
+            if state.reading.is_none() {
+                return workspace(panel.child(empty("alert", "Codes didn't load", "")).child(
+                    el("div").class("workflow-actions").child(state.button(
+                        "codes-refresh",
+                        "Refresh vault",
+                        "secondary-button",
+                        ServiceAction::Refresh,
+                    )),
+                ));
+            }
+            return workspace(
+                panel
+                    .child(
+                        el("p")
+                            .class("sr-only")
+                            .attr("role", "status")
+                            .text("Loading codes…"),
+                    )
+                    .child(widgets::skeleton(5)),
+            );
         };
         if codes.is_empty() {
             return workspace(
@@ -283,17 +296,13 @@ impl Desktop {
                             code: live.then(|| entry.value.expose()),
                             remaining,
                             period: entry.period,
+                            ends: entry.expires_at,
                             copied: self.copy.confirms_card(&entry.id),
                         };
-                        let manage = |id: String, glyph, label: &str, remove| {
+                        let manage = |id: String, glyph, label: &str| {
                             let label = format!("{label} code for {issuer}");
                             state
-                                .button(
-                                    &id,
-                                    "",
-                                    "icon-button",
-                                    ServiceAction::ManageCode(i, remove),
-                                )
+                                .button(&id, "", "icon-button", ServiceAction::ManageCode(i, false))
                                 .attr("aria-label", &label)
                                 .attr("title", &label)
                                 .child(icon(glyph, 16, 1.8))
@@ -312,20 +321,11 @@ impl Desktop {
                                 ),
                             )
                             .children(self.store.allows_login_options().then(|| {
-                                el("div")
-                                    .class("code-actions")
-                                    .child(manage(
-                                        format!("code-edit-{i}"),
-                                        "pencil",
-                                        "Edit",
-                                        false,
-                                    ))
-                                    .child(manage(
-                                        format!("code-remove-{i}"),
-                                        "trash",
-                                        "Remove",
-                                        true,
-                                    ))
+                                el("div").class("code-actions").child(manage(
+                                    format!("code-edit-{i}"),
+                                    "pencil",
+                                    "Edit",
+                                ))
                             }))
                     })),
             ),
@@ -389,12 +389,13 @@ impl Desktop {
                     let issuer = vault_text(&entry.issuer);
                     let account = vault_text(&entry.account);
                     let card = CodeCard {
-                        avatar: widgets::title_avatar(&issuer, None),
+                        avatar: self.avatar_titled(&entry.issuer, None),
                         issuer: &issuer,
                         account: &account,
                         code: code.as_deref(),
                         remaining,
                         period: entry.period,
+                        ends: auth.now_secs + remaining,
                         copied: self.copy.confirms_card(&entry.id.to_string()),
                     };
                     el("li")
@@ -422,7 +423,6 @@ impl Desktop {
             panel.child(
                 el("div")
                     .class("authenticator-results")
-                    .children(self.copy.status_beside_cards())
                     .children(auth.adding.then(|| self.totp_form()))
                     .child(result),
             ),

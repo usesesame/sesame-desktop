@@ -79,7 +79,10 @@ fn an_own_server_is_checked_before_the_code_and_password_are_sent() {
     click(&mut rt, "server-check");
     pump_worker(&mut rt);
     assert_eq!(sent(&held), ["inspect"]);
-    assert!(page(&rt).contains("Sesame could not reach that server."));
+    assert_eq!(
+        alert(&rt).as_deref(),
+        Some("Sesame could not reach that server")
+    );
     assert!(input::node(&rt, "sync-proof").is_none());
 
     held.lock().unwrap().check = Some(ServerCheck {
@@ -200,14 +203,14 @@ fn a_report_is_shown_before_it_can_be_saved_or_sent() {
     click(&mut rt, "report-save");
     pump_worker(&mut rt);
     assert_eq!(sent(&held), ["save-report"]);
-    assert!(page(&rt).contains("Sesame saved the report as sesame-diagnostics.json."));
+    assert!(page(&rt).contains("Sesame saved the report as sesame-diagnostics.json"));
 
     click(&mut rt, "report-offer");
     assert!(page(&rt).contains("not to your own server"));
     held.lock().unwrap().refuse = Some(Failure::Said("Support is not reachable.".into()));
     click(&mut rt, "report-send");
     pump_worker(&mut rt);
-    assert!(page(&rt).contains("Support is not reachable."));
+    assert_eq!(alert(&rt).as_deref(), Some("Support is not reachable"));
     click(&mut rt, "report-send");
     pump_worker(&mut rt);
     assert_eq!(sent(&held), ["send-report"]);

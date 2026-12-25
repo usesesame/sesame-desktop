@@ -307,6 +307,53 @@ fn a_custom_item_field_switched_to_hidden_is_forgotten() {
 }
 
 #[test]
+fn an_item_form_keeps_notes_and_tags_behind_more_options() {
+    fn expanded(rt: &Runtime<Desktop, Drawn>) -> Option<String> {
+        rt.view()
+            .doc
+            .element(input::node(rt, "item-more")?)?
+            .get_attr("aria-expanded")
+            .map(str::to_string)
+    }
+    fn form(kind: RecordKind, notes: &str) -> TypedCreateForm {
+        let mut form = TypedCreateForm::new(kind);
+        form.stamp = Some(crate::backend::Stamp {
+            revision: 1,
+            epoch: 1,
+        });
+        let saved = [crate::backend::StoredField {
+            key: Some("notes"),
+            label: "Notes".into(),
+            value: notes.into(),
+            slot: None,
+            date: false,
+        }];
+        form.load_stored(&saved, &[]);
+        form
+    }
+    let mut model = stored();
+    model.workflows.typed_create = Some(form(RecordKind::Card, ""));
+    let (mut rt, _) = watched(model);
+    assert_eq!(expanded(&rt).as_deref(), Some("false"));
+    click(&mut rt, "item-more");
+    assert_eq!(expanded(&rt).as_deref(), Some("true"));
+    click(&mut rt, "item-show-number");
+    click(&mut rt, "typed-cancel");
+    assert!(rt.program.workflows.typed_create.is_none());
+
+    let mut model = stored();
+    model.workflows.typed_create = Some(form(RecordKind::Card, "Fictional note"));
+    let (rt, _) = watched(model);
+    assert_eq!(expanded(&rt).as_deref(), Some("true"));
+
+    let mut model = stored();
+    model.workflows.typed_create = Some(form(RecordKind::CustomRecord, ""));
+    let (rt, _) = watched(model);
+    assert!(expanded(&rt).is_none());
+    assert!(input::node(&rt, "item-notes").is_some());
+}
+
+#[test]
 fn an_ssh_key_in_a_discarded_form_is_forgotten() {
     let mut model = stored();
     let mut form = TypedCreateForm::new(RecordKind::SshKey);
@@ -402,5 +449,91 @@ fn passwords_passed_on_the_way_to_a_length_are_forgotten() {
     assert!(!first.is_empty() && drawn.holds(&first) && drawn.holds(&last));
     for value in passed {
         assert!(!drawn.holds(&value));
+    }
+}
+
+const TYPED: &str = "fictional-typed-value";
+
+fn lose_focus(rt: &mut Watched) {
+    let away = crate::approval::Event::Focus(false);
+    rt.sender().send(Msg::Live(away)).unwrap();
+    rt.advance(Duration::ZERO);
+    rt.view_mut().update().unwrap();
+}
+
+#[test]
+fn what_was_typed_at_the_door_is_forgotten_when_hidden() {
+    let hides: [fn(&mut Watched); 4] = [
+        |rt| click(rt, "door-peek"),
+        lose_focus,
+        |rt| click(rt, "unlock-method-recovery"),
+        |rt| click(rt, "unlock-vault"),
+    ];
+    for hide in hides {
+        let (mut rt, drawn) = watched(Desktop::scene(false, true, "locked"));
+        click(&mut rt, "door-peek");
+        assert!(!rt.program.unlock.peek);
+        type_secret(&mut rt, PASSWORD_ID, TYPED);
+        assert!(!drawn.holds(TYPED));
+        click(&mut rt, "door-peek");
+        assert!(drawn.holds(TYPED));
+        hide(&mut rt);
+        rt.view_mut().update().unwrap();
+        assert!(!rt.program.unlock.peek);
+        assert!(!drawn.holds(TYPED));
+    }
+}
+
+#[test]
+fn a_password_shown_in_the_strength_check_is_forgotten_when_hidden() {
+    let hides: [fn(&mut Watched); 4] = [
+        |rt| click(rt, "tools-peek"),
+        lose_focus,
+        |rt| click(rt, "tools-clear"),
+        |rt| click(rt, "tools-mode-password"),
+    ];
+    for hide in hides {
+        let (mut rt, drawn) = watched(Desktop::scene(false, true, "tools-strength"));
+        assert!(input::node(&rt, "tools-clear").is_none());
+        click(&mut rt, "tools-peek");
+        assert!(!rt.program.workflows.tools.peek);
+        type_secret(&mut rt, "tools-check", TYPED);
+        assert!(!drawn.holds(TYPED));
+        click(&mut rt, "tools-peek");
+        assert!(drawn.holds(TYPED));
+        hide(&mut rt);
+        assert!(!rt.program.workflows.tools.peek);
+        assert!(!drawn.holds(TYPED));
+    }
+}
+
+#[test]
+fn a_master_password_shown_for_a_change_is_hidden_again() {
+    let hides: [fn(&mut Watched); 5] = [
+        |rt| click(rt, "export-proof-show"),
+        lose_focus,
+        |rt| click(rt, "export-cancel"),
+        |rt| click(rt, "nav-trash"),
+        |rt| type_secret(rt, "export-proof", ""),
+    ];
+    for hide in hides {
+        let (mut rt, drawn) = watched(crate::design_sheet::real_vault(false, true));
+        crate::start(&mut rt);
+        pump_worker(&mut rt);
+        click(&mut rt, "nav-backups");
+        click(&mut rt, "backup-save-copy");
+        pump_worker(&mut rt);
+        assert!(input::node(&rt, "export-proof-show").is_some());
+        let shown = |rt: &Watched| rt.program.store.connected.proof_shown;
+        click(&mut rt, "export-proof-show");
+        assert!(!shown(&rt));
+        type_secret(&mut rt, "export-proof", TYPED);
+        assert!(!drawn.holds(TYPED));
+        click(&mut rt, "export-proof-show");
+        assert!(shown(&rt) && drawn.holds(TYPED));
+        hide(&mut rt);
+        rt.view_mut().update().unwrap();
+        assert!(!shown(&rt));
+        assert!(!drawn.holds(TYPED));
     }
 }

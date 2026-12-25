@@ -31,17 +31,28 @@ impl RecordVault for Shown {
             when: "20 Dec 2026, 15:23".into(),
             changed: "Name, website".into(),
         };
-        let backup = |name: &str, when: &str| LocalBackup {
+        let edited = |id: &str, title: &str, key: &str, changed: &str, when: &str| SavedVersion {
+            changed: changed.into(),
+            when: when.into(),
+            ..version(id, title, Version::History(key.into()), None)
+        };
+        let backup = |name: &str, when: &str, days: u64| LocalBackup {
             external: false,
             name: name.into(),
             bytes: 48_213,
-            modified: 1,
+            modified: u128::from(workflows::current_unix_secs() - days * 86_400 - 60)
+                * 1_000_000_000,
             when: when.into(),
+        };
+        let checked = backend::BackupInfo {
+            file: backup("sesame-backup-2.sesame", "23 Dec 2026, 09:12", 2),
+            revision: 0,
+            logins: 12,
         };
         Ok(Some(Services {
             desktop: DesktopServices {
                 breach: BreachSummary {
-                    message: "Not checked yet. Only the first five characters of each password's SHA-1 hash leave this device.".into(),
+                    message: "Not checked yet. Your passwords stay on this computer.".into(),
                     ..Default::default()
                 },
                 browser_ready: true,
@@ -61,13 +72,52 @@ impl RecordVault for Shown {
             pending: Some(vec![]),
             terminal_requests: vec![],
             backups: Some(vec![
-                backup("sesame-backup-2.sesame", "23 Dec 2026, 09:12"),
-                backup("sesame-backup-1.sesame", "16 Dec 2026, 09:03"),
+                backup("sesame-backup-2.sesame", "23 Dec 2026, 09:12", 2),
+                backup("sesame-backup-1.sesame", "16 Dec 2026, 09:03", 9),
+                backup("sesame-backup-0.sesame", "9 Dec 2026, 18:40", 16),
             ]),
-            verified: None,
-            stamp: Stamp { epoch: 3, revision: 0 },
-            history: vec![version("item-1", "GitHub", Version::History("v1".into()), None)],
-            trash: vec![version("item-9", "Old forum", Version::Trash("v2".into()), Some(workflows::current_unix_secs() - 400_000))],
+            verified: Some(checked),
+            stamp: Stamp {
+                epoch: 3,
+                revision: 0,
+            },
+            history: vec![
+                edited(
+                    "item-1",
+                    "GitHub",
+                    "v1",
+                    "Username, password",
+                    "20 Dec 2026, 15:23",
+                ),
+                edited("item-9", "Spotify", "v3", "Password", "18 Dec 2026, 09:10"),
+                edited(
+                    "item-4",
+                    "Harbor Bank",
+                    "v4",
+                    "Password, 2FA code",
+                    "12 Dec 2026, 20:41",
+                ),
+                edited("item-6", "Orbit Travel", "v5", "Notes", "2 Dec 2026, 11:05"),
+            ],
+            trash: [
+                (RecordKind::Login, 3, "22 Dec 2026, 18:04"),
+                (RecordKind::Card, 11, "14 Dec 2026, 10:31"),
+                (RecordKind::Login, 19, "6 Dec 2026, 21:12"),
+                (RecordKind::SecureNote, 26, "29 Nov 2026, 08:47"),
+            ]
+            .iter()
+            .enumerate()
+            .map(|(i, &(kind, days, when))| {
+                let deleted = workflows::current_unix_secs() - days * 86_400 - 60;
+                let id = Version::Trash(format!("t{i}"));
+                SavedVersion {
+                    kind: Some(kind),
+                    in_trash: true,
+                    when: when.into(),
+                    ..version(&format!("gone-{i}"), kind.label(), id, Some(deleted))
+                }
+            })
+            .collect(),
             excluded: vec!["https://intranet.example".into()],
             alias_domain: String::new(),
             name_site: false,
@@ -76,16 +126,38 @@ impl RecordVault for Shown {
         }))
     }
     fn codes(&mut self, _: Stamp, _: &dyn Fn() -> bool) -> Result<Vec<CurrentCode>, Failure> {
-        Ok([(1, "482915"), (4, "073264")]
-            .map(|(i, value)| CurrentCode {
-                id: format!("item-{i}"),
-                title: NAMES[i].0.into(),
-                site: NAMES[i].1.into(),
-                value: value.into(),
-                period: 30,
-                expires_at: workflows::current_unix_secs() + 22,
-            })
-            .into())
+        Ok([
+            (0, "318447"),
+            (1, "482915"),
+            (2, "906121"),
+            (4, "073264"),
+            (6, "551830"),
+            (9, "264709"),
+        ]
+        .map(|(i, value)| CurrentCode {
+            id: format!("item-{i}"),
+            title: NAMES[i].0.into(),
+            site: NAMES[i].1.into(),
+            value: value.into(),
+            period: 30,
+            expires_at: workflows::current_unix_secs() + 22,
+        })
+        .into())
+    }
+    fn preview(
+        &mut self,
+        _: Stamp,
+        version: Version,
+        _: &dyn Fn() -> bool,
+    ) -> Result<backend::Preview, Failure> {
+        Ok(backend::Preview {
+            title: match version {
+                Version::History(_) => "GitHub",
+                _ => "Old forum",
+            }
+            .into(),
+            detail: "alex@old.test".into(),
+        })
     }
     fn activity(
         &mut self,
@@ -126,6 +198,22 @@ impl RecordVault for Shown {
                 Some(""),
             ),
             row(1, "Yesterday", "18:20", "Changed ", "Spotify", Some("")),
+            row(
+                0,
+                "Yesterday",
+                "18:02",
+                "Filled ",
+                "Orbit Travel",
+                Some(" in Firefox"),
+            ),
+            row(
+                4,
+                "Yesterday",
+                "08:15",
+                "Copied the code for ",
+                "Google",
+                Some(""),
+            ),
         ];
         if of_item {
             rows.truncate(1);
@@ -156,6 +244,31 @@ impl RecordVault for Shown {
     fn lock(&mut self) {}
 }
 
+struct Shell;
+
+impl crate::shell_bridge::ShellHost for Shell {
+    fn capabilities(&self) -> latticeui::platform::shell::ShellCapabilities {
+        latticeui::platform::shell::ShellCapabilities {
+            autostart: true,
+            system_tray: true,
+            global_shortcuts: true,
+            ..latticeui::platform::shell::capabilities()
+        }
+    }
+    fn registers_in_background(&self) -> bool {
+        true
+    }
+    fn open_external_url(&mut self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn set_autostart(&mut self, _: bool, _: bool) -> Result<(), String> {
+        Ok(())
+    }
+    fn apply_quick_access_shortcut(&mut self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
 const NAMES: [(&str, &str); 12] = [
     ("Figma", "figma.com"),
     ("GitHub", "github.com"),
@@ -176,7 +289,12 @@ const NAMES: [(&str, &str); 12] = [
 
 fn catalog() -> Snapshot {
     Snapshot {
-        folders: vec![],
+        folders: [("home", "Personal"), ("work", "Work")]
+            .map(|(id, name)| Folder {
+                id: id.into(),
+                name: name.into(),
+            })
+            .into(),
         records: NAMES
             .iter()
             .enumerate()
@@ -188,6 +306,7 @@ fn catalog() -> Snapshot {
                         name: name.to_string(),
                         website: site.to_string(),
                         username: "alex@home.test".into(),
+                        folder: Some(if i % 5 < 3 { "home" } else { "work" }.into()),
                         options: Some(Box::new(LoginOptions {
                             record_id: format!("item-{i}"),
                             issue_kinds: match i {
@@ -196,7 +315,7 @@ fn catalog() -> Snapshot {
                                 _ => vec![],
                             },
                             password_score: if i == 3 { 1 } else { 4 },
-                            has_totp: matches!(i, 1 | 4),
+                            has_totp: matches!(i, 0 | 1 | 2 | 4 | 6 | 9),
                             ..Default::default()
                         })),
                         notes: if i == 1 {
@@ -214,11 +333,15 @@ fn catalog() -> Snapshot {
     }
 }
 
-fn real_vault(dark: bool, wide: bool) -> Desktop {
-    let mut model = Desktop::with_records(dark, catalog(), Shown).unwrap();
+pub(super) fn real_vault(dark: bool, wide: bool) -> Desktop {
+    let mut model = Desktop::with_records(dark, catalog(), Shown)
+        .unwrap()
+        .with_shell_host(Shell);
+    model.integrations.shell.tray_enabled = true;
     model.wide = wide;
     model.compact_settings = !wide;
     model.store.requires_password = true;
+    model.store.supports_notes = true;
     model.recompute_findings();
     model
 }
@@ -253,8 +376,42 @@ fn visit<M: TextMeasure>(rt: &mut Runtime<Desktop, M>, place: &str) {
 
 fn press<M: TextMeasure>(rt: &mut Runtime<Desktop, M>, id: &str) {
     rt.view_mut().update().unwrap();
+    if input::node(rt, id).is_none()
+        && let Some(at) = workflows::SettingsTab::ALL
+            .iter()
+            .position(|tab| tab.id() == id)
+    {
+        press(rt, "settings-picker");
+        return press(rt, &format!("settings-picker-option-{at}"));
+    }
     let node = input::node(rt, id).unwrap_or_else(|| panic!("no {id}"));
-    rt.apply(vec![latticeui::view::Action::Click(node)]);
+    let middle = rt
+        .view()
+        .visible_bounds(node)
+        .map(|area| (area.x + area.width / 2., area.y + area.height / 2.))
+        .filter(|&(x, y)| {
+            let view = rt.view();
+            view.hit_test(x, y)
+                .is_some_and(|hit| hit == node || view.doc.ancestors(hit).any(|up| up == node))
+        });
+    match middle {
+        Some((x, y)) => {
+            crate::dispatch(rt, &Event::PointerMoved { x, y });
+            for pressed in [true, false] {
+                crate::dispatch(
+                    rt,
+                    &Event::PointerButton {
+                        button: latticeui::platform::Button::Left,
+                        pressed,
+                    },
+                );
+            }
+            crate::dispatch(rt, &Event::PointerLeft);
+        }
+        None => {
+            rt.apply(vec![latticeui::view::Action::Click(node)]);
+        }
+    }
     settle(rt);
 }
 
@@ -291,7 +448,7 @@ fn fill_request() -> std::sync::Arc<approval::Offer> {
     };
     std::sync::Arc::new(approval::Offer {
         id: 1,
-        title: "Fill github.com?".into(),
+        title: "Fill a login?".into(),
         detail: String::new(),
         origin: "https://github.com".into(),
         caution: String::new(),
@@ -323,7 +480,7 @@ fn settle<M: TextMeasure>(rt: &mut Runtime<Desktop, M>) {
     }
 }
 
-const SCENES: &str = "locked blocked setup list detail search empty sort-open authenticator tools tools-passphrase tools-strength activity history trash backups security settings-general settings-security settings-account settings-sync settings-browser settings-extras settings-data settings-about browser-approval demo-select+check-0+check-2 demo-add-item+add-card demo-add-item+add-secure-note demo-filter real-list real-detail real-account-1+edit-login real-account-1+check-breach real-nav-authenticator real-nav-security real-nav-history real-nav-history+nav-activity real-nav-history+nav-backups real-nav-trash real-approval real-quick real-synced real-sync-trouble demo-account-1+copy-password+back demo-add-item+add-login+login-matching";
+const SCENES: &str = "locked blocked setup list detail search empty sort-open authenticator tools tools-passphrase tools-strength activity history trash backups security settings-general settings-security settings-account settings-sync settings-browser settings-extras settings-data settings-about browser-approval demo-select+check-0+check-2 demo-select+check-0+move demo-add-item+add-card demo-add-item+add-secure-note demo-filter real-list real-detail real-account-1+edit-login real-account-1+check-breach real-nav-authenticator real-nav-security real-nav-history real-nav-history+nav-activity real-nav-backups real-nav-trash real-approval real-quick real-synced real-sync-trouble demo-account-1+copy-password+back demo-add-item+add-login+login-matching";
 const SETTINGS: &str = " real-settings-general real-settings-security real-settings-browser real-settings-data real-settings-extras";
 
 fn draw(
@@ -332,6 +489,8 @@ fn draw(
     (w, h): (usize, usize),
     picture: bool,
 ) -> (Option<Canvas>, Vec<String>) {
+    workflows::HELD_CLOCK.set(None);
+    workflows::HELD_CLOCK.set(Some(workflows::current_unix_secs()));
     let mut loaded = load();
     if let Some(dir) = std::env::var_os("SESAME_DESIGN_CSS").map(std::path::PathBuf::from) {
         loaded.sheet = Stylesheet::parse(&assets::styles_from(&dir));
@@ -339,13 +498,15 @@ fn draw(
     let mut warnings = loaded.sheet.warnings.clone();
     let real = scene.strip_prefix("real-");
     let demo = scene.strip_prefix("demo-");
-    let model = match scene {
+    let mut model = match scene {
         _ if real.is_some() => real_vault(dark, w > 960),
         _ if demo.is_some() => Desktop::scene(dark, w > 960, "list"),
         "blocked" => Desktop::blocked(dark, sesame_core::profile_lock::PROFILE_IN_USE),
         _ => Desktop::scene(dark, w > 960, scene),
     };
     let sheet = stylist(loaded.sheet, w as f32, h as f32, dark);
+    model.scale = crate::program::interface_scale(w as f32, h as f32);
+    model.room = w as f32 / model.scale;
     let mut rt = Runtime::new(model, sheet, loaded.text);
     start(&mut rt);
     if let Some(place) = real.or(demo) {
@@ -357,6 +518,8 @@ fn draw(
         let _ = rt.view_mut().draw(&mut canvas);
         rt.advance(Duration::from_secs(2));
         crate::selection::place_markers(&mut rt);
+        rt.view_mut().update().unwrap();
+        rt.advance(Duration::from_secs(2));
         let _ = rt.view_mut().draw(&mut canvas);
         canvas
     });

@@ -548,29 +548,30 @@ fn json_tags(tags: &[String]) -> String {
 }
 
 pub fn export_json_rows(rows: &[ImportedLoginRow]) -> String {
-    let mut out = String::from("{\"version\":1,\"items\":[");
+    let mut out = String::from("{\n  \"version\": 1,\n  \"items\": [");
     for (idx, row) in rows.iter().enumerate() {
-        if idx > 0 {
-            out.push(',');
-        }
-        out.push_str("{\"name\":");
-        out.push_str(&escape_json_str(&row.name));
-        out.push_str(",\"website\":");
-        out.push_str(&escape_json_str(&row.website));
-        out.push_str(",\"username\":");
-        out.push_str(&escape_json_str(&row.username));
-        out.push_str(",\"folder\":");
-        match &row.folder {
-            Some(f) => out.push_str(&escape_json_str(f)),
-            None => out.push_str("null"),
-        }
-        out.push_str(",\"tags\":");
-        out.push_str(&json_tags(&row.tags));
-        out.push_str(",\"notes\":");
-        out.push_str(&escape_json_str(&row.notes));
-        out.push('}');
+        let folder = row
+            .folder
+            .as_deref()
+            .map_or("null".to_owned(), escape_json_str);
+        let fields = [
+            ("name", escape_json_str(&row.name)),
+            ("website", escape_json_str(&row.website)),
+            ("username", escape_json_str(&row.username)),
+            ("folder", folder),
+            ("tags", json_tags(&row.tags)),
+            ("notes", escape_json_str(&row.notes)),
+        ]
+        .map(|(name, value)| format!("      \"{name}\": {value}"));
+        out.push_str(if idx > 0 { ",\n    {\n" } else { "\n    {\n" });
+        out.push_str(&fields.join(",\n"));
+        out.push_str("\n    }");
     }
-    out.push_str("]}\n");
+    out.push_str(if rows.is_empty() {
+        "]\n}\n"
+    } else {
+        "\n  ]\n}\n"
+    });
     out
 }
 
@@ -1112,7 +1113,7 @@ mod tests {
             "'=CMD(),https://example.test,alex@studio.test,Work,ops;dev,\"line, \"\"quoted\"\"\"\n"
         ));
         let json = export_json_rows(&rows);
-        assert!(json.contains("\"name\":\"=CMD()\""));
+        assert!(json.contains("\"name\": \"=CMD()\""));
         let parsed = parse_csv_import(&csv).unwrap();
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].username, "alex@studio.test");

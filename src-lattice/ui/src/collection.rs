@@ -12,6 +12,8 @@ pub(super) struct VaultList {
     pub(super) flagged: bool,
     pub(super) pinned_list: bool,
     pub(super) collection: Collection,
+    pub(super) scope: Option<(Collection, bool, Option<backend::RecordKind>)>,
+    pub(super) turn: u64,
     pub(super) revision: u64,
     pub(super) order: CollectionOrder,
 }
@@ -47,6 +49,8 @@ impl Default for VaultList {
             flagged: false,
             pinned_list: false,
             collection: Collection::All,
+            scope: None,
+            turn: 0,
             revision: 0,
             order: CollectionOrder::default(),
         }
@@ -75,7 +79,7 @@ impl Collection {
         }
     }
 
-    fn includes(&self, login: &Login) -> bool {
+    pub(super) fn includes(&self, login: &Login) -> bool {
         match self {
             Self::All => true,
             Self::Favourites => login.favourite,
@@ -196,6 +200,12 @@ impl Desktop {
     }
 
     pub(super) fn refresh_shown(&mut self) {
+        let list = &mut self.list;
+        let scope = (list.collection.clone(), list.flagged, list.kind_filter);
+        if list.scope.as_ref() != Some(&scope) {
+            list.scope = Some(scope);
+            list.turn += 1;
+        }
         let shown = self.shown();
         self.set_order(shown);
     }
@@ -268,7 +278,7 @@ impl Desktop {
                     .then_with(|| by_title(a, b))
             }),
             _ if ranked.is_some() => {}
-            _ if self.list.pinned_list => shown.sort_by(by_title),
+            _ if self.list.pinned_list || !self.wide => shown.sort_by(by_title),
             _ => shown.sort_by(|a, b| {
                 self.logins[*b]
                     .favourite

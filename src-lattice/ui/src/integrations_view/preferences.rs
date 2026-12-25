@@ -4,14 +4,14 @@ use crate::{
     settings::switch,
 };
 
-fn group(title: &str, rows: El<Msg>) -> El<Msg> {
+pub(super) fn group(title: &str, rows: El<Msg>) -> El<Msg> {
     el("section")
         .class("settings-group")
         .child(el("h3").text(title))
         .child(rows)
 }
 
-fn action(id: &str, title: &str, class: &str, msg: IntegrationMsg) -> El<Msg> {
+pub(super) fn action(id: &str, title: &str, class: &str, msg: IntegrationMsg) -> El<Msg> {
     el("button")
         .id(id)
         .attr("type", "button")
@@ -20,7 +20,7 @@ fn action(id: &str, title: &str, class: &str, msg: IntegrationMsg) -> El<Msg> {
         .text(title)
 }
 
-fn field(id: &str, label: &str, input: El<Msg>) -> El<Msg> {
+pub(super) fn field(id: &str, label: &str, input: El<Msg>) -> El<Msg> {
     el("div")
         .class("workflow-field")
         .child(el("label").attr("for", id).text(label))
@@ -42,6 +42,16 @@ pub(super) fn line(text: &str) -> El<Msg> {
             .class("setting-copy")
             .child(el("bdi").text(vault_text(text))),
     )
+}
+
+pub(super) fn site(origin: &str) -> El<Msg> {
+    line(origin.strip_prefix("https://").unwrap_or(origin))
+}
+
+fn key_caps(keys: &str) -> El<Msg> {
+    el("span")
+        .class("key-caps")
+        .children(keys.split('+').map(|key| el("kbd").text(key)))
 }
 
 fn shortcut_list() -> El<Msg> {
@@ -235,7 +245,7 @@ impl Desktop {
                 if no_shortcut {
                     "Unavailable for this vault."
                 } else if self.shell_host.is_some() {
-                    "This opens quick access from anywhere."
+                    ""
                 } else {
                     "The preview doesn't register shortcuts."
                 },
@@ -257,14 +267,18 @@ impl Desktop {
                     .child(
                         el("article")
                             .child(shortcut)
+                            .children(
+                                (!shell.shortcut_editing)
+                                    .then(|| key_caps(&shell.quick_access_shortcut)),
+                            )
                             .children((!shell.shortcut_editing).then(|| {
                                 action(
                                     "shell-edit-shortcut",
-                                    &shell.quick_access_shortcut.replace('+', " + "),
-                                    "text-button",
+                                    "Change",
+                                    "secondary-button settings-manage",
                                     IntegrationMsg::ShellEditShortcut(true),
                                 )
-                                .attr("title", "Change quick access shortcut")
+                                .attr("aria-label", "Change quick access shortcut")
                                 .attr_if(
                                     "disabled",
                                     "",
@@ -279,7 +293,7 @@ impl Desktop {
                                 el("button")
                                     .id("show-shortcuts")
                                     .attr("type", "button")
-                                    .class("text-button")
+                                    .class("secondary-button settings-manage")
                                     .attr("aria-expanded", if listed { "true" } else { "false" })
                                     .attr_if("aria-controls", "shortcut-list", listed)
                                     .on_click(Msg::ToggleShortcuts)
@@ -320,7 +334,8 @@ impl Desktop {
                 el("input")
                     .attr("type", "password")
                     .secret_value(&aliases.token_input)
-                    .on_secret_input(|v| imsg(IntegrationMsg::AliasToken(v))),
+                    .on_secret_input(|v| imsg(IntegrationMsg::AliasToken(v)))
+                    .on_key(shell::on_enter(imsg(IntegrationMsg::AliasSave))),
             ));
         el("article").child(
             el("div").class("workflow-form").child(fields).child(
@@ -345,13 +360,13 @@ impl Desktop {
     fn aliases_list(&self) -> El<Msg> {
         let aliases = &self.integrations.aliases;
         let unavailable = self.store.backed_by_vault();
-        let title = "Create aliases from the login editor";
+        let title = "Offer aliases for new logins";
         let hint = if unavailable {
             "Unavailable for this vault."
         } else if aliases.configured {
             &aliases.provider
         } else {
-            "Use a made-up API token to try this."
+            "Give each site its own email address."
         };
         let toggle = if aliases.configured {
             switch(
@@ -396,7 +411,8 @@ impl Desktop {
                                     el("input")
                                         .attr("type", "text")
                                         .attr("value", &aliases.draft_label)
-                                        .on_input(|v| imsg(IntegrationMsg::AliasDraftLabel(v))),
+                                        .on_input(|v| imsg(IntegrationMsg::AliasDraftLabel(v)))
+                                        .on_key(shell::on_enter(imsg(IntegrationMsg::AliasCreate))),
                                 ))
                                 .child(action(
                                     "alias-create",
@@ -417,60 +433,69 @@ impl Desktop {
         list
     }
 
+    pub(super) fn samples(&self) -> Option<El<Msg>> {
+        if self.store.backed_by_vault() {
+            return None;
+        }
+        let terminal = self.integrations.terminal.enabled.then(|| {
+            el("article")
+                .key("terminal")
+                .child(setting("Terminal request", ""))
+                .child(action(
+                    "terminal-example",
+                    "Try",
+                    "secondary-button settings-manage",
+                    IntegrationMsg::TerminalEnqueue("sesame get studio".into(), "Studio".into()),
+                ))
+        });
+        let sync = &self.integrations.sync;
+        let conflict = (sync.enabled && !sync.fork_detected).then(|| {
+            el("article")
+                .key("conflict")
+                .child(setting("Sync conflict", ""))
+                .child(action(
+                    "sync-check-fork",
+                    "Try",
+                    "secondary-button settings-manage",
+                    IntegrationMsg::SyncCheckFork,
+                ))
+        });
+        let rows: Vec<_> = terminal.into_iter().chain(conflict).collect();
+        (!rows.is_empty())
+            .then(|| group("Samples", el("div").class("settings-list").children(rows)))
+    }
+
     fn terminal_list(&self) -> El<Msg> {
         let term = &self.integrations.terminal;
         let unavailable = self.store.backed_by_vault();
-        let status = if unavailable {
-            "Unavailable"
-        } else if term.enabled {
-            "Preview"
-        } else {
-            "Off"
-        };
-        let description = if unavailable {
-            "Unavailable for this vault."
-        } else {
-            "See how Sesame asks before a terminal gets a login."
-        };
-        let options = action(
-            "terminal-toggle",
-            status,
-            "sort-select-trigger terminal-options",
-            IntegrationMsg::TerminalOptions,
-        )
-        .attr_if("disabled", "", unavailable)
-        .attr("aria-label", &format!("Command line options, {status}"))
-        .attr("aria-expanded", &term.options.to_string())
-        .child(widgets::chevron_down());
-        let mut list = el("div").class("settings-list").child(
-            el("article")
-                .child(setting("Command line tool", description))
-                .child(options),
-        );
         if unavailable {
-            return list;
+            return el("div").class("settings-list").child(
+                el("article").child(setting("Command line tool", "Unavailable for this vault.")),
+            );
         }
-        if term.options {
-            list = list
-                .child(
-                    el("article")
-                        .child(setting(
-                            "Allow terminal requests",
-                            "Sesame asks before it shares a field.",
-                        ))
-                        .child(switch(
-                            "terminal-enabled",
-                            "Allow terminal requests",
-                            term.enabled,
-                            imsg(IntegrationMsg::TerminalToggle),
-                        )),
-                )
-                .child(
-                    el("article").child(setting("Clear clipboard", "")).child(
+        let list = el("div")
+            .class("settings-list")
+            .child(
+                el("article")
+                    .child(setting(
+                        "Allow terminal requests",
+                        "Sesame asks you each time.",
+                    ))
+                    .child(switch(
+                        "terminal-enabled",
+                        "Allow terminal requests",
+                        term.enabled,
+                        imsg(IntegrationMsg::TerminalToggle),
+                    )),
+            )
+            .child(
+                el("article")
+                    .child(setting("Clear terminal copies after", ""))
+                    .child(
                         el("div")
                             .class("clipboard-clear-options")
                             .attr("role", "group")
-                            .attr("aria-label", "Clear clipboard")
+                            .attr("aria-label", "Clear terminal copies after")
                             .child(selection::marker())
                             .children([15, 30, 60].into_iter().map(|secs| {
                                 action(
@@ -487,32 +512,11 @@ impl Desktop {
                                 .class_if("active", term.clipboard_clear_secs == secs)
                             })),
                     ),
-                );
-            if term.enabled {
-                list = list.child(el("article").child(setting("Sample request", "")).child(
-                    action(
-                        "terminal-example",
-                        "Try request",
-                        "secondary-button",
-                        IntegrationMsg::TerminalEnqueue(
-                            "sesame get studio".into(),
-                            "Studio".into(),
-                        ),
-                    ),
-                ));
-            }
-        }
+            );
         let empty = term.permissions.is_empty();
-        list.child(el("article").child(setting(
-            "Sample approvals",
-            if !term.enabled {
-                "Terminal requests are off."
-            } else if empty {
-                "None yet."
-            } else {
-                "These never skip a prompt."
-            },
-        )))
+        list.children((!empty).then(|| {
+            el("article").child(setting("Sample approvals", "These never skip a prompt."))
+        }))
         .children(term.permissions.iter().map(|perm| {
             el("article")
                 .key(perm.id.clone())
@@ -524,23 +528,16 @@ impl Desktop {
                     IntegrationMsg::TerminalRevokePermission(perm.id.clone()),
                 ))
         }))
-        .child(el("article").child(setting(
-            "Answered without asking",
-            "None since you unlocked Sesame.",
-        )))
-        .child(
+        .children((!empty).then(|| {
             el("article")
                 .child(setting("Forget sample approvals", ""))
-                .child(
-                    action(
-                        "terminal-forget-all",
-                        "Forget",
-                        "secondary-button",
-                        IntegrationMsg::TerminalForgetAll,
-                    )
-                    .attr_if("disabled", "", empty),
-                ),
-        )
+                .child(action(
+                    "terminal-forget-all",
+                    "Forget",
+                    "secondary-button",
+                    IntegrationMsg::TerminalForgetAll,
+                ))
+        }))
     }
 
     pub(super) fn connected_sync(&self, data: &backend::Services) -> El<Msg> {
@@ -574,9 +571,9 @@ impl Desktop {
                     "Get new kit",
                 ),
                 UpgradeKey => (
-                    "Upgrade this device",
+                    "Update this device",
                     "This updates the key that receives future vault keys.",
-                    "Upgrade key",
+                    "Update",
                 ),
                 TakeKey => (
                     "Get the new vault key",
@@ -660,14 +657,23 @@ impl Desktop {
             }
             if matches!(action, Create | Join) {
                 if action == Join && !info.resume_join {
-                    form = form.child(field(
-                        "sync-code",
-                        "Code from your other device",
-                        el("input")
-                            .attr("type", "password")
-                            .secret_value(&s.sync_code)
-                            .on_secret_input(move |value| Msg::Service(serial, SyncCode(value))),
-                    ));
+                    form = form.child(
+                        field(
+                            "sync-code",
+                            "Code from your other device",
+                            el("input")
+                                .attr("type", "password")
+                                .secret_value(&s.sync_code)
+                                .attr_if("aria-invalid", "true", s.code_error().is_some())
+                                .on_secret_input(move |value| {
+                                    Msg::Service(serial, SyncCode(value))
+                                }),
+                        )
+                        .children(
+                            s.code_error()
+                                .map(|error| widgets::trouble_note("sync-code-error", error)),
+                        ),
+                    );
                 }
                 form = form.child(field(
                     "sync-label",
@@ -695,7 +701,11 @@ impl Desktop {
                 );
             }
             form = form
-                .child(s.proof_field("sync-proof", "Master password"))
+                .child(if matches!(action, Create | AddDevice | AddOlderDevice) {
+                    s.proof_submits("sync-proof", "Master password", SubmitSync(action))
+                } else {
+                    s.proof_field("sync-proof", "Master password")
+                })
                 .child(
                     el("div")
                         .class("workflow-actions")
@@ -812,14 +822,20 @@ impl Desktop {
             } else {
                 format!("Last synced revision {}", info.revision)
             };
-            let class = if info.fork || take_key {
+            let calm = !info.unsynced && info.conflict.is_none() && info.revision > 0;
+            let class = if info.fork || take_key || calm {
                 "secondary-button settings-manage"
             } else {
                 "primary-button settings-manage"
             };
+            let name = vault_text(device);
+            let about = match &info.headline {
+                Some(headline) => sync::state(headline, &format!("{name} · {status}"), 0),
+                None => setting(&name, &status),
+            };
             rows = rows.child(
                 el("article")
-                    .child(setting(&vault_text(device), &status))
+                    .child(about)
                     .children(info.enrolled.then(|| {
                         if info.conflict.is_some() {
                             s.button("sync-resolve", "Compare copies", class, SubmitSync(Resolve))
@@ -929,9 +945,18 @@ impl Desktop {
                         el("article")
                             .child(setting("Leave Sync", "Sync your changes first."))
                             .child(
-                                s.button("sync-leave", "Leave", "text-button", SyncForm(Leave))
-                                    .attr("aria-label", "Leave Sync")
-                                    .attr_if("disabled", "", info.unsynced || blocked),
+                                s.button(
+                                    "sync-leave",
+                                    "Leave",
+                                    "secondary-button settings-manage",
+                                    SyncForm(Leave),
+                                )
+                                .attr("aria-label", "Leave Sync")
+                                .attr_if(
+                                    "disabled",
+                                    "",
+                                    info.unsynced || blocked,
+                                ),
                             ),
                     )
                     .children((!info.fork).then(|| {
@@ -944,7 +969,7 @@ impl Desktop {
                                 s.button(
                                     "sync-delete",
                                     "Delete",
-                                    "text-button",
+                                    sync::RISKY,
                                     SyncForm(ResetRemote),
                                 )
                                 .attr("aria-label", "Delete the synced vault")
@@ -1036,10 +1061,11 @@ impl Desktop {
                 }
                 facts.push(format!("Device {}", device.index));
                 if device.approved && !device.upgraded {
-                    facts.push("Older key".into());
+                    facts.push("Needs an update".into());
                 }
                 let row = el("article")
                     .key(device.index)
+                    .class_if("needs-care", device.approved && !device.upgraded)
                     .child(setting(&vault_text(&device.label), &facts.join(" · ")));
                 if !manage || !device.approved {
                     row
@@ -1048,7 +1074,7 @@ impl Desktop {
                         s.button(
                             &format!("remove-device-{}", device.index),
                             "Remove",
-                            "text-button",
+                            sync::RISKY,
                             SyncForm(RemoveDevice(device.index)),
                         )
                         .attr(
@@ -1059,7 +1085,7 @@ impl Desktop {
                 } else if !device.upgraded {
                     row.child(s.button(
                         "upgrade-device",
-                        "Upgrade key",
+                        "Update",
                         "secondary-button settings-manage",
                         SyncForm(UpgradeKey),
                     ))
@@ -1071,10 +1097,13 @@ impl Desktop {
                 el("article").child(setting("No devices shown", "Refresh to see your devices."))
             }))
             .children(info.enrolled.then(|| {
-                el("article").child(setting("Add a device", "")).child(
-                    s.row_button("sync-add", "Add", "Add a device", SyncForm(AddDevice))
-                        .attr_if("disabled", "", info.rollback.is_some()),
-                )
+                el("article")
+                    .child(icon("plus", 20, 1.7))
+                    .child(setting("Add a device", ""))
+                    .child(
+                        s.row_button("sync-add", "Add", "Add a device", SyncForm(AddDevice))
+                            .attr_if("disabled", "", info.rollback.is_some()),
+                    )
             }));
         el("section")
             .class("settings-group")
@@ -1110,49 +1139,58 @@ impl Desktop {
     }
 
     fn connected_browser(&self, data: &backend::Services, panel: El<Msg>) -> El<Msg> {
-        use ServiceAction::*;
-        let s = &self.store.connected;
-        let serial = s.serial;
         let list = || el("div").class("settings-list");
-        let connected = &data.desktop;
         let pending = match data.pending.as_ref() {
             None => list().child(el("article").child(setting(
                 "Browser changes unavailable",
                 "Refresh the vault to try again.",
             ))),
-            Some(rows) if rows.is_empty() => list().child(el("article").child(setting(
-                "No changes to review",
-                "Changes saved from your browser appear here.",
-            ))),
+            Some(rows) if rows.is_empty() => return self.browser_groups(data, panel, None),
             Some(_) => list().children(self.pending_changes(pending_changes::Place::Settings)),
         };
+        self.browser_groups(data, panel, Some(pending))
+    }
+
+    fn browser_groups(
+        &self,
+        data: &backend::Services,
+        panel: El<Msg>,
+        pending: Option<El<Msg>>,
+    ) -> El<Msg> {
+        use ServiceAction::*;
+        let s = &self.store.connected;
+        let serial = s.serial;
+        let list = || el("div").class("settings-list");
+        let connected = &data.desktop;
+        let panel = panel.children(pending.map(|rows| group("Changes to approve", rows)));
         let input = el("input")
             .attr_if("disabled", "", s.writing)
             .attr("value", &s.site)
-            .attr("placeholder", "https://example.com")
+            .attr("placeholder", "example.com")
             .attr("maxlength", "2048")
             .on_input(move |value| Msg::Service(serial, Site(value)));
+        let input = shell::enters(input, (!s.site.trim().is_empty()).then(|| s.msg(Exclude)));
         let sites = list()
             .child(
                 el("article").class("workflow-form settings-form").child(
                     el("div")
-                        .class("workflow-form-row")
+                        .class("workflow-form-row inline")
                         .child(field("excluded-site", "Website", input))
                         .child(
-                            s.button("exclude-site", "Add website", "secondary-button", Exclude)
+                            s.button("exclude-site", "Add", "secondary-button", Exclude)
                                 .attr_if("disabled", "", s.site.trim().is_empty()),
                         ),
                 ),
             )
-            .children(data.excluded.iter().enumerate().map(|(i, site)| {
-                line(site).key(i).child(
+            .children(data.excluded.iter().enumerate().map(|(i, origin)| {
+                site(origin).key(i).child(
                     s.button(
                         &format!("allow-site-{i}"),
                         "Remove",
-                        "text-button",
+                        "secondary-button settings-manage",
                         Allow(i),
                     )
-                    .attr("aria-label", &format!("Remove {}", vault_text(site))),
+                    .attr("aria-label", &format!("Remove {}", vault_text(origin))),
                 )
             }));
         if s.forget_browsers {
@@ -1165,21 +1203,21 @@ impl Desktop {
                         .child(s.button("browser-forget-cancel", "Cancel", "text-button", Cancel))
                         .child(s.button(
                             "browser-forget-confirm",
-                            "Disconnect all",
-                            "secondary-button",
+                            "Disconnect",
+                            "secondary-button danger",
                             ConfirmForgetBrowsers,
                         )),
                 );
             return panel
                 .child(group("Disconnect browsers", form_card(form)))
-                .child(group("Browser changes", pending))
                 .child(group("Never save on these sites", sites));
         }
         let pairing = connected.pairing.is_some();
         let stopped = connection::advice(connected.browser_problem.as_ref());
-        let (detail, link) = if pairing {
+        let (title, detail, link) = if pairing {
             (
-                "Start in the extension, then confirm the matching request here.",
+                "Waiting for the extension",
+                "Start there, then confirm the matching request here.",
                 s.button(
                     "pair-stop",
                     "Stop pairing",
@@ -1189,10 +1227,11 @@ impl Desktop {
             )
         } else if connected.browser_ready {
             (
-                "Pair it to fill logins from this vault.",
+                "Pair a browser",
+                "It can then fill logins from this vault.",
                 s.button(
                     "pair-start",
-                    "Pair browser",
+                    "Pair",
                     if connected.can_repair() {
                         "secondary-button settings-manage"
                     } else {
@@ -1203,6 +1242,7 @@ impl Desktop {
             )
         } else {
             (
+                "Not connected",
                 stopped.as_str(),
                 s.button(
                     "browser-check",
@@ -1214,18 +1254,17 @@ impl Desktop {
         };
         let extension = list()
             .children(self.browser_repair(connected))
+            .child(el("article").child(setting(title, detail)).child(link))
             .child(
                 el("article")
-                    .child(setting("Browser extension", detail))
-                    .child(link),
-            )
-            .child(
-                el("article")
-                    .child(setting("Paired browsers", ""))
+                    .child(setting(
+                        "Disconnect every browser",
+                        "Each paired browser has to pair again.",
+                    ))
                     .child(s.button(
                         "browser-forget",
-                        "Disconnect all",
-                        "text-button",
+                        "Disconnect",
+                        "secondary-button settings-manage",
                         ForgetBrowsers,
                     )),
             );
@@ -1269,8 +1308,7 @@ impl Desktop {
             )
         });
         panel
-            .child(group("Browser pairing", extension))
-            .child(group("Browser changes", pending))
+            .child(group("Browser extension", extension))
             .children(browsers)
             .child(group("Never save on these sites", sites))
     }
@@ -1336,6 +1374,9 @@ impl Desktop {
         };
         let saved = data.provider == Some(provider);
         let other = if provider == Addy { SimpleLogin } else { Addy };
+        let incomplete = (s.token.is_empty() && !saved)
+            || (provider == Addy && s.alias_domain.trim().is_empty());
+        let save = || (!incomplete).then(|| s.msg(SaveAlias));
         list.child(
             el("article")
                 .class("workflow-form settings-form")
@@ -1343,26 +1384,32 @@ impl Desktop {
                 .child(field(
                     "alias-token",
                     &format!("{} API token", name(provider)),
-                    el("input")
-                        .attr("type", "password")
-                        .attr("maxlength", "512")
-                        .attr(
-                            "placeholder",
-                            if saved { "Leave blank to keep it" } else { "" },
-                        )
-                        .attr_if("disabled", "", s.writing)
-                        .secret_value(&s.token)
-                        .on_secret_input(move |token| Msg::Service(serial, Token(token))),
+                    shell::enters(
+                        el("input")
+                            .attr("type", "password")
+                            .attr("maxlength", "512")
+                            .attr(
+                                "placeholder",
+                                if saved { "Leave blank to keep it" } else { "" },
+                            )
+                            .attr_if("disabled", "", s.writing)
+                            .secret_value(&s.token)
+                            .on_secret_input(move |token| Msg::Service(serial, Token(token))),
+                        save(),
+                    ),
                 ))
                 .children((provider == Addy).then(|| {
                     field(
                         "alias-domain",
                         "Alias domain",
-                        el("input")
-                            .attr("value", &s.alias_domain)
-                            .attr("maxlength", "253")
-                            .attr_if("disabled", "", s.writing)
-                            .on_input(move |v| Msg::Service(serial, AliasDomain(v))),
+                        shell::enters(
+                            el("input")
+                                .attr("value", &s.alias_domain)
+                                .attr("maxlength", "253")
+                                .attr_if("disabled", "", s.writing)
+                                .on_input(move |v| Msg::Service(serial, AliasDomain(v))),
+                            save(),
+                        ),
                     )
                 }))
                 .child(
@@ -1396,12 +1443,7 @@ impl Desktop {
                         .child(s.button("alias-cancel", "Cancel", "text-button", Cancel))
                         .child(
                             s.button("alias-save", "Save", "primary-button", SaveAlias)
-                                .attr_if(
-                                    "disabled",
-                                    "",
-                                    (s.token.is_empty() && !saved)
-                                        || (provider == Addy && s.alias_domain.trim().is_empty()),
-                                ),
+                                .attr_if("disabled", "", incomplete),
                         ),
                 ),
         )
@@ -1420,39 +1462,32 @@ impl Desktop {
                     "The terminal listener isn't running."
                 },
             )))
-            .child(
-                el("article")
-                    .child(setting(
-                        "Allowed terminals",
-                        if data.terminals.is_empty() {
-                            "None right now."
-                        } else {
-                            "These expire automatically."
-                        },
-                    ))
-                    .child(
-                        s.row_button(
+            .children(
+                (!data.terminals.is_empty() || !data.terminal_requests.is_empty()).then(|| {
+                    el("article")
+                        .child(setting(
+                            "Allowed terminals",
+                            if data.terminals.is_empty() {
+                                "None right now."
+                            } else {
+                                "These expire automatically."
+                            },
+                        ))
+                        .child(s.row_button(
                             "terminal-forget",
                             "Forget all",
                             "Forget all allowed terminals",
                             Forget,
-                        )
-                        .attr_if(
-                            "disabled",
-                            "",
-                            data.terminals.is_empty() && data.terminal_requests.is_empty(),
-                        ),
-                    ),
+                        ))
+                }),
             )
             .children(data.terminals.iter().map(|terminal| line(terminal)))
-            .child(el("article").child(setting(
-                "Answered without asking",
-                if data.terminal_requests.is_empty() {
-                    "None since you unlocked Sesame."
-                } else {
-                    "An allowed terminal asked for these."
-                },
-            )))
+            .children((!data.terminal_requests.is_empty()).then(|| {
+                el("article").child(setting(
+                    "Answered without asking",
+                    "An allowed terminal asked for these.",
+                ))
+            }))
             .children(data.terminal_requests.iter().map(|request| line(request)))
     }
 
@@ -1464,16 +1499,8 @@ impl Desktop {
         el("div")
             .class("settings-groups")
             .key("extras")
-            .children(aliases.notice.as_ref().map(|s| notice(s, false)))
             .children(aliases.error.map(|s| notice(s, true)))
             .child(group("Email aliases", self.aliases_list()))
-            .children(
-                self.integrations
-                    .terminal
-                    .notice
-                    .as_ref()
-                    .map(|s| notice(s, false)),
-            )
             .child(group("Command line", self.terminal_list()))
     }
 }

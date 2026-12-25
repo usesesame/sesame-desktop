@@ -18,7 +18,7 @@ pub(super) struct PickerState {
     serial: u64,
     query: String,
     selected: usize,
-    hits: Vec<usize>,
+    pub(super) hits: Vec<usize>,
 }
 impl PickerState {
     fn search(&mut self, rows: &[Rc<Login>]) {
@@ -154,6 +154,8 @@ impl Desktop {
         let serial = picker.serial;
         let cancel = Msg::Quick(serial, QuickAction::Close);
         let selected = picker.hits.get(picker.selected).copied();
+        let can_copy = self.store.allows_secret_release()
+            && selected.is_some_and(|key| self.logins[key].kind == RecordKind::Login);
         let start = picker.selected.saturating_sub(5);
         let mut results = el("div").class("quick-results");
         if picker.hits.is_empty() {
@@ -167,10 +169,11 @@ impl Desktop {
                 &item.username
             };
             let choose = |field| Msg::Quick(serial, QuickAction::Choose(key, field));
+            let chosen = Some(key) == selected;
             let mut row = el("div")
                 .key(key)
                 .class("quick-row")
-                .class_if("active", Some(key) == selected)
+                .class_if("active", chosen)
                 .child(
                     el("button")
                         .class("quick-open")
@@ -185,29 +188,37 @@ impl Desktop {
                         ),
                 );
             if item.kind == RecordKind::Login && self.store.allows_secret_release() {
-                for (field, available, name, glyph) in [
+                for (field, available, name, short, glyph) in [
                     (
                         SecretField::Username,
                         !item.username.is_empty(),
                         "Copy username",
+                        "Username",
                         "user",
                     ),
                     (
                         SecretField::Password,
                         item.has_password,
                         "Copy password",
+                        "Password",
                         "key",
                     ),
                 ] {
                     if available {
                         row = row.child(
                             el("button")
-                                .class("icon-button")
+                                .key(short)
+                                .class(if chosen {
+                                    "secondary-button quick-copying"
+                                } else {
+                                    "icon-button"
+                                })
                                 .attr("type", "button")
                                 .attr("title", name)
                                 .attr("aria-label", name)
                                 .on_click(choose(Some(field)))
-                                .child(icon(glyph, 16, 1.8)),
+                                .child(icon(if chosen { "copy" } else { glyph }, 16, 1.8))
+                                .children(chosen.then(|| el("span").text(short))),
                         );
                     }
                 }
@@ -223,26 +234,20 @@ impl Desktop {
                     el("section")
                         .class("modal login-editor quick-picker")
                         .child(
-                            el("header")
-                                .class("editor-header")
-                                .child(el("h2").id("quick-heading").text("Quick access"))
-                                .child(
-                                    el("button")
-                                        .class("modal-close")
-                                        .attr("type", "button")
-                                        .attr("aria-label", "Close")
-                                        .on_click(cancel)
-                                        .text("×"),
-                                ),
+                            el("h2")
+                                .id("quick-heading")
+                                .class("sr-only")
+                                .text("Quick access"),
                         )
                         .child(
                             el("div")
-                                .class("editor-fields")
+                                .class("quick-field")
+                                .child(icon("search", 20, 1.9))
                                 .child(
                                     el("input")
                                         .id("quick-search")
                                         .attr("value", &picker.query)
-                                        .attr("placeholder", "Search Sesame…")
+                                        .attr("placeholder", "Search your vault")
                                         .attr("aria-label", "Search saved items")
                                         .on_input(move |value| {
                                             Msg::Quick(serial, QuickAction::Query(value))
@@ -255,13 +260,56 @@ impl Desktop {
                                             Key::Enter if plain(e) => selected.map(|i| {
                                                 Msg::Quick(serial, QuickAction::Choose(i, None))
                                             }),
+                                            Key::Char('c' | 'C') if copies(e) => {
+                                                let field = if e.modifiers.shift {
+                                                    SecretField::Username
+                                                } else {
+                                                    SecretField::Password
+                                                };
+                                                selected.map(|i| {
+                                                    let choice =
+                                                        QuickAction::Choose(i, Some(field));
+                                                    Msg::Quick(serial, choice)
+                                                })
+                                            }
                                             Key::Escape => {
                                                 Some(Msg::Quick(serial, QuickAction::Close))
                                             }
                                             _ => None,
                                         }),
                                 )
-                                .child(results),
+                                .child(
+                                    el("button")
+                                        .class("quick-close")
+                                        .attr("type", "button")
+                                        .attr("aria-label", "Close")
+                                        .on_click(cancel)
+                                        .child(el("kbd").text("Esc")),
+                                ),
+                        )
+                        .child(results)
+                        .child(
+                            el("footer")
+                                .class("quick-keys")
+                                .attr("aria-hidden", "true")
+                                .children(
+                                    [
+                                        ("Enter", "Open"),
+                                        ("Ctrl C", "Copy password"),
+                                        ("Ctrl Shift C", "Copy username"),
+                                    ]
+                                    .into_iter()
+                                    .take(if can_copy { 3 } else { 1 })
+                                    .map(|(keys, does)| {
+                                        el("span")
+                                            .key(does)
+                                            .class("quick-key")
+                                            .children(
+                                                keys.split(' ').map(|key| el("kbd").text(key)),
+                                            )
+                                            .child(el("span").text(does))
+                                    }),
+                                ),
                         ),
                 ),
         )

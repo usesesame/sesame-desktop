@@ -76,8 +76,8 @@ impl Desktop {
                 "Add this login's sign-in page so Sesame can open and fill it.".to_owned()
             }
             Some("totp") if has("totp") => {
-                actions = actions.child(step(Step::Code, "Add 2FA", main));
-                "Add a 2FA code if the site supports it.".to_owned()
+                actions = actions.child(step(Step::Code, "Add code", main));
+                "Add a two-step code if the site supports it.".to_owned()
             }
             Some("recovery") if has("recovery") => {
                 actions = actions
@@ -103,8 +103,9 @@ impl Desktop {
                 if !data.desktop.two_factor.contains(&id) {
                     return None;
                 }
-                actions = actions.child(step(Step::Code, "Add 2FA", main));
-                "This site offers 2FA. Turn it on there, then save the code here.".to_owned()
+                actions = actions.child(step(Step::Code, "Add code", main));
+                "This site offers two-step sign-in. Turn it on there, then save the code here."
+                    .to_owned()
             }
             _ if name == BREACHED || PASSWORDS.iter().any(|(known, _)| kind == Some(*known)) => {
                 let mut lines = self.password_problems(self.record_id(key).as_deref(), options);

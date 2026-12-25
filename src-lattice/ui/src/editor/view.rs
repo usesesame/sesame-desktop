@@ -1,5 +1,13 @@
 use super::*;
 
+const MAIN: [&str; 5] = [
+    "login-title",
+    "login-url",
+    "login-username",
+    "login-password",
+    "login-folder",
+];
+
 impl Editor {
     pub(super) fn msg(&self, action: Action) -> Msg {
         Msg::Edit(self.serial, action)
@@ -37,9 +45,9 @@ impl Editor {
 
     fn label(&self, id: &str, label: &str, field: El<Msg>) -> El<Msg> {
         let hint = match id {
-            "login-websites" => Some(
-                "One address per line. Sesame fills on these only with Browser filling on Whole site.",
-            ),
+            "login-websites" => {
+                Some("One address per line. Used when Browser filling is set to Whole site.")
+            }
             "login-tags" => Some("Separate with commas."),
             _ => None,
         };
@@ -127,48 +135,61 @@ impl Editor {
         } else {
             "Show password"
         };
-        let tools = el("span")
-            .class("password-field")
-            .child(password)
+        let tools = el("span").class("password-field").child(password).child(
+            self.action("login-reveal", visible, "icon-button", Action::Reveal)
+                .attr("title", visible)
+                .attr_if(
+                    "disabled",
+                    "",
+                    self.password.is_empty() && !self.saved_password,
+                )
+                .attr("aria-pressed", if self.reveal { "true" } else { "false" })
+                .child(icon(if self.reveal { "eye-off" } else { "eye" }, 15, 1.8)),
+        );
+        let head = el("div")
+            .class("editor-caption")
+            .child(el("label").attr("for", "login-password").text("Password"))
             .child(
-                self.action("login-reveal", visible, "icon-button", Action::Reveal)
-                    .attr("title", visible)
-                    .attr_if(
-                        "disabled",
-                        "",
-                        self.password.is_empty() && !self.saved_password,
+                el("span")
+                    .class("password-tools")
+                    .child(
+                        self.action(
+                            "login-generate",
+                            "Generate a password",
+                            "text-button",
+                            Action::Generate,
+                        )
+                        .child(icon("refresh", 15, 1.8))
+                        .child(el("span").text("Generate")),
                     )
-                    .attr("aria-pressed", if self.reveal { "true" } else { "false" })
-                    .child(icon(if self.reveal { "eye-off" } else { "eye" }, 15, 1.8)),
-            )
-            .child(
-                self.action(
-                    "login-generate",
-                    "Generate a password",
-                    "icon-button",
-                    Action::Generate,
-                )
-                .attr("title", "Generate a password")
-                .child(icon("refresh", 15, 1.8)),
-            )
-            .child(
-                self.action(
-                    "login-generator-options",
-                    "Password options",
-                    "icon-button",
-                    Action::ToggleGenerator,
-                )
-                .attr("title", "Password options")
-                .attr(
-                    "aria-expanded",
-                    if self.generator_open { "true" } else { "false" },
-                )
-                .child(icon("settings", 15, 1.8)),
+                    .child(
+                        self.action(
+                            "login-generator-options",
+                            "Password options",
+                            "icon-button",
+                            Action::ToggleGenerator,
+                        )
+                        .attr("title", "Password options")
+                        .attr(
+                            "aria-expanded",
+                            if self.generator_open { "true" } else { "false" },
+                        )
+                        .child(icon("sliders", 16, 1.8)),
+                    ),
             );
+        let rating = (!self.password.is_empty() && !self.generator_open).then(|| {
+            let (strength, score) = crypto_util::evaluate_strength(self.password.expose());
+            el("div")
+                .class("password-rating")
+                .attr("role", "status")
+                .child(widgets::pins(strength.label(), score))
+                .child(el("span").text(strength.label()))
+        });
         el("div")
             .class("password-group")
-            .child(el("label").attr("for", "login-password").text("Password"))
+            .child(head)
             .child(tools)
+            .children(rating)
             .children(
                 self.error
                     .filter(|err| err.0 == "login-password")
@@ -288,13 +309,13 @@ impl Editor {
             .class("editor-section")
             .child(
                 el("div")
-                    .child(el("h3").text("Two-factor code"))
-                    .child(el("p").text("Paste the secret or otpauth:// link from the site.")),
+                    .child(el("h3").text("Two-step code"))
+                    .child(el("p").text("Paste the setup key or otpauth:// link from the site.")),
             )
             .child(
                 self.label(
                     "login-totp",
-                    "2FA secret",
+                    "Setup key",
                     el("input")
                         .attr("type", "password")
                         .attr("maxlength", "8192")
@@ -410,8 +431,8 @@ impl Editor {
         let mut form = el("div")
             .class("editor-fields")
             .id("login-fields")
-            .child(self.input(Field::Name, &f.name, "e.g. GitHub…"))
-            .child(self.input(Field::Website, &f.website, "e.g. github.com…"));
+            .child(self.input(Field::Name, &f.name, ""))
+            .child(self.input(Field::Website, &f.website, ""));
         if let Some(text) = &self.hints.note {
             form = form.child(
                 el("p")
@@ -420,30 +441,39 @@ impl Editor {
                     .text(text),
             );
         }
+        let email = f.options.as_ref().map(|o| {
+            let input = self.input(Field::Email, &o.email, "");
+            let alias = (aliases && o.email.is_empty()).then(|| {
+                self.action(
+                    "login-create-alias",
+                    "Create alias",
+                    "text-button",
+                    Action::CreateAlias,
+                )
+                .text(if self.creating_alias {
+                    "Creating alias…"
+                } else {
+                    "Create alias"
+                })
+            });
+            (aliases || !o.email.is_empty(), input, alias)
+        });
         let username = self.input(Field::Username, &f.username, "");
-        if let Some(o) = &f.options {
-            form = form.child(
+        let mut later = None;
+        form = match email {
+            Some((true, email, alias)) => form.child(
                 el("div")
                     .class("editor-two-column")
                     .child(username)
-                    .child(self.input(Field::Email, &o.email, ""))
-                    .children((aliases && o.email.is_empty()).then(|| {
-                        self.action(
-                            "login-create-alias",
-                            "Create alias",
-                            "text-button",
-                            Action::CreateAlias,
-                        )
-                        .text(if self.creating_alias {
-                            "Creating alias…"
-                        } else {
-                            "Create alias"
-                        })
-                    })),
-            );
-        } else {
-            form = form.child(username);
-        }
+                    .child(email)
+                    .children(alias),
+            ),
+            Some((false, email, _)) => {
+                later = Some(email);
+                form.child(username)
+            }
+            None => form.child(username),
+        };
         form = form
             .child(self.password())
             .children(self.generator_open.then(|| self.generator_view()));
@@ -465,14 +495,25 @@ impl Editor {
                     ),
             );
         }
-        form = form
+        let open = self.opened();
+        let form = form.child(
+            self.action("login-more", "More options", "editor-more", Action::More)
+                .attr("aria-expanded", if open { "true" } else { "false" })
+                .child(el("span").text("More options"))
+                .child(chevron_down()),
+        );
+        let more = el("div")
+            .class("editor-extra")
+            .attr_if("hidden", "", !open)
+            .children(later)
             .child(self.input(Field::Tags, &f.tags, ""))
             .children(self.tag_hints())
-            .child(self.input(Field::Notes, &f.notes, "Add a note…"));
+            .child(self.input(Field::Notes, &f.notes, ""));
         let Some(o) = &f.options else {
-            return form;
+            return form.child(more);
         };
-        form.children(self.attached.then(|| self.two_factor(o)))
+        let more = more
+            .children(self.attached.then(|| self.two_factor(o)))
             .child(
                 el("section")
                     .class("editor-section")
@@ -486,7 +527,12 @@ impl Editor {
                     .child(self.input(Field::Websites, &o.websites, "https://github.com/login")),
             )
             .child(self.recovery(o))
-            .child(self.custom_fields())
+            .child(self.custom_fields());
+        form.child(more)
+    }
+
+    fn opened(&self) -> bool {
+        self.more || self.error.is_some_and(|(field, _)| !MAIN.contains(&field))
     }
 
     pub(super) fn dialog(&self, refresh_required: bool, aliases: bool) -> El<Msg> {
@@ -539,7 +585,7 @@ impl Editor {
         } else if self.target.is_some() {
             ("Edit login", "login-title")
         } else {
-            ("Add a login", "login-title")
+            ("Add login", "login-title")
         };
         let pending = self.pending.is_some();
         let close = if discard {
@@ -563,6 +609,7 @@ impl Editor {
         let body = el("div")
             .class("modal login-editor")
             .class_if("confirm-edit", discard || verifying || showing)
+            .class_if("fits", !self.opened())
             .child(header)
             .child(if let Step::Shown(password) = &self.step {
                 el("div")
@@ -631,7 +678,11 @@ impl Editor {
                 actions
                     .child(
                         el("button")
-                            .class("secondary-button")
+                            .class(if deleting {
+                                "danger-button"
+                            } else {
+                                "secondary-button"
+                            })
                             .id(if deleting {
                                 "confirm-delete-login"
                             } else {
@@ -646,7 +697,11 @@ impl Editor {
                     )
                     .child(
                         el("button")
-                            .class("primary-button")
+                            .class(if deleting {
+                                "secondary-button"
+                            } else {
+                                "primary-button"
+                            })
                             .id("keep-editing")
                             .on_click(self.msg(Action::Keep))
                             .text("Keep editing"),
@@ -705,7 +760,7 @@ impl Editor {
                                 (true, false) => "Save",
                                 (_, true) if self.creating_alias => "Creating alias…",
                                 (_, true) => "Saving…",
-                                _ => "Save login",
+                                _ => "Save",
                             })
                     })
             });

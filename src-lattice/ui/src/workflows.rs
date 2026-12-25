@@ -9,10 +9,14 @@ use crate::crypto_util::{
     export_json_rows, generate_passphrase, generate_password, generate_recovery_kit, parse_import,
     totp_code,
 };
+use crate::toasts::Said;
 use std::time::Duration;
 
 pub const REVEAL_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_PIN_ATTEMPTS: u8 = 5;
+pub(crate) const MIN_PIN_DIGITS: usize = 4;
+pub(crate) const MIN_SAVED_PIN_DIGITS: usize = 6;
+pub(crate) const MAX_PIN_DIGITS: usize = 12;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SettingsTab {
@@ -55,11 +59,11 @@ impl SettingsTab {
     pub fn label(self) -> &'static str {
         match self {
             Self::General => "General",
-            Self::Security => "Security",
+            Self::Security => "Lock and password",
             Self::Account => "Account",
             Self::Sync => "Sync",
             Self::Browser => "Browser",
-            Self::Extras => "Extras",
+            Self::Extras => "Aliases and terminal",
             Self::Data => "Data",
             Self::About => "About Sesame",
         }
@@ -75,6 +79,18 @@ impl SettingsTab {
 
     pub fn prev(self) -> Self {
         Self::ALL[(self.index() + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum PinKey {
+    Digit(u8),
+    Erase,
+}
+
+impl std::fmt::Debug for PinKey {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("PinKey")
     }
 }
 
@@ -127,6 +143,7 @@ pub enum WorkflowMsg {
 
     ToolsMode(Tool),
     ToolsCheck(Secret),
+    ToolsPeek,
     ToolsSeparator(char),
     ToolsUse,
     ToolsSlide(usize),
@@ -159,6 +176,7 @@ pub enum WorkflowMsg {
     TrashCancelConfirm,
 
     BackupCreate,
+    BackupFile,
     BackupVerify(String),
     BackupRequestRestore(String),
     BackupAcceptRollback,
@@ -204,6 +222,8 @@ pub enum WorkflowMsg {
     ExportCsv,
     ExportJson,
     ExportDiagnostics,
+    CopyExport(Exported),
+    CloseExport(Exported),
     ClearDiagnostics,
     RequestDeleteVault,
     DeleteVaultProof(Secret),
@@ -212,6 +232,8 @@ pub enum WorkflowMsg {
 
     SelectUnlockMethod(UnlockMethod),
     UnlockPinInput(Secret),
+    Peek,
+    PinKey(PinKey),
     UnlockRecoveryInput(Secret),
     SubmitPinUnlock,
     SubmitRecoveryUnlock,
@@ -305,6 +327,9 @@ pub(super) struct TypedCreateForm {
     target: Option<String>,
     pub(super) saved_hidden: std::collections::BTreeSet<&'static str>,
     pub(super) inferred: bool,
+    pub(super) split_expiry: bool,
+    pub(super) asks_network: bool,
+    pub(super) more: bool,
     pub(super) fields: backend::ItemDraft,
     stamp: Option<backend::Stamp>,
     pub(super) proof: Secret,
@@ -336,6 +361,9 @@ impl TypedCreateForm {
             target: None,
             saved_hidden: Default::default(),
             inferred: true,
+            split_expiry: false,
+            asks_network: false,
+            more: false,
             editing: None,
             revision: 0,
             stamp: None,
@@ -468,6 +496,7 @@ const RECENT_GENERATIONS: usize = 5;
 pub(super) struct ToolsState {
     pub(super) mode: Tool,
     pub(super) checked: Secret,
+    pub(super) peek: bool,
     pub(super) password_opts: PasswordOptions,
     pub(super) passphrase_opts: PassphraseOptions,
     pub(super) generated: Secret,
@@ -486,6 +515,7 @@ impl Default for ToolsState {
         Self {
             mode: Tool::Password,
             checked: Secret::new(),
+            peek: false,
             password_opts,
             passphrase_opts: PassphraseOptions::default(),
             generated,
@@ -522,7 +552,16 @@ pub(super) struct AuthenticatorState {
     pub(super) error: Option<&'static str>,
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static HELD_CLOCK: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
 pub(super) fn current_unix_secs() -> u64 {
+    #[cfg(test)]
+    if let Some(held) = HELD_CLOCK.get() {
+        return held;
+    }
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -703,12 +742,23 @@ impl Default for SecurityPrefs {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Exported {
+    Json,
+    Csv,
+    Diagnostics,
+}
+
 #[derive(Default)]
 pub(super) struct DataState {
     pub(super) import_input: String,
     pub(super) import_preview: Option<Vec<ImportedLoginRow>>,
     pub(super) import_error: Option<&'static str>,
     pub(super) last_export: Option<String>,
+    pub(super) exported_csv: bool,
+    pub(super) exported_count: usize,
+    pub(super) export_shown: bool,
+    pub(super) diagnostics_shown: bool,
     pub(super) diagnostics_count: usize,
     pub(super) diagnostics_export: Option<String>,
     pub(super) delete_confirm: bool,
@@ -716,6 +766,25 @@ pub(super) struct DataState {
     pub(super) delete_error: Option<&'static str>,
     pub(super) vault_deleted: bool,
     pub(super) notice: Option<String>,
+}
+
+impl DataState {
+    pub(super) fn shows(&self, which: Exported) -> bool {
+        match which {
+            Exported::Diagnostics => self.diagnostics_shown,
+            _ => self.export_shown,
+        }
+    }
+
+    pub(super) fn exported(&self, which: Exported) -> Option<&str> {
+        match which {
+            Exported::Diagnostics => self.diagnostics_export.as_deref(),
+            _ => self
+                .last_export
+                .as_deref()
+                .filter(|_| self.exported_csv == (which == Exported::Csv)),
+        }
+    }
 }
 
 pub(super) struct BackupSnapshot {
@@ -782,7 +851,7 @@ pub(super) struct Workflows {
     pub(super) folder_input: String,
     pub(super) folder_notice: Option<String>,
     pub(super) folder_removing: Option<String>,
-    pub(super) custom_folders: Vec<String>,
+    pub(super) custom_folders: Vec<&'static str>,
     pub(super) auth: AuthenticatorState,
     pub(super) tools: ToolsState,
     pub(super) activity: Vec<ActivityEntry>,
@@ -814,6 +883,7 @@ pub(super) struct Workflows {
     pub(super) data: DataState,
     pub(super) unlock_method: UnlockMethod,
     pub(super) unlock_pin: Secret,
+    pub(super) pin_presses: usize,
     pub(super) unlock_recovery: Secret,
     pub(super) setup: SetupState,
     pub(super) release_armed: bool,
@@ -858,7 +928,7 @@ impl Default for Workflows {
                 username: "alex-old@studio.test".into(),
                 site: "figma.com".into(),
                 notes: "Previous workspace account details.".into(),
-                timestamp: "2026-12-18 14:20".into(),
+                timestamp: "18 Dec, 14:20".into(),
             }],
             clearing: false,
             history_group: None,
@@ -899,6 +969,7 @@ impl Default for Workflows {
             },
             unlock_method: UnlockMethod::Password,
             unlock_pin: Secret::new(),
+            pin_presses: 0,
             unlock_recovery: Secret::new(),
             setup: SetupState::default(),
             release_armed: false,
@@ -958,6 +1029,7 @@ impl Workflows {
 
     pub(super) fn leave_page(&mut self) {
         self.tools.checked.wipe();
+        self.tools.peek = false;
         self.settings_picker.dismiss();
         self.auth.close_form();
         self.auth.query.clear();
@@ -1312,7 +1384,10 @@ impl Desktop {
                     && let Some(form) = self.workflows.typed_create.as_mut()
                     && form.stamp.is_some()
                 {
-                    form.dirty = true;
+                    form.dirty |= !matches!(
+                        edit,
+                        crate::item_form::Edit::Show(_) | crate::item_form::Edit::More
+                    );
                     form.update_item(edit, cx);
                 }
             }
@@ -1379,7 +1454,7 @@ impl Desktop {
             WorkflowMsg::KeepTyping => {
                 if let Some(form) = self.workflows.typed_create.as_mut() {
                     form.discarding = false;
-                    cx.focus("typed-title");
+                    cx.focus("typed-cancel");
                 }
             }
             WorkflowMsg::SaveTypedCreate => {
@@ -1788,6 +1863,7 @@ impl Desktop {
                 self.list.open(idx);
                 self.recompute_findings();
                 self.refresh_shown();
+                self.tell_item(idx, if editing.is_some() { "saved" } else { "added" });
             }
             WorkflowMsg::RevealField(i, field) => {
                 if self.page != Some(Page::Vault)
@@ -2090,17 +2166,24 @@ impl Desktop {
                 if self.store.backed_by_vault() {
                     if self.store.allows_folders() {
                         self.items.naming = Some(name.clone());
-                        let _ = self.store.submit_folder(FolderOp::Create(name), cx);
+                        let said = Said::about(&vault_text(&name), "folder created");
+                        if self.store.submit_folder(FolderOp::Create(name), cx).is_ok() {
+                            self.toasts.promise(said);
+                        }
                     }
-                } else if !self
-                    .workflows
-                    .custom_folders
+                } else if self
+                    .destinations()
                     .iter()
-                    .any(|f| f.eq_ignore_ascii_case(&name))
-                    && !self.folders.iter().any(|f| f.eq_ignore_ascii_case(&name))
+                    .any(|folder| folder.eq_ignore_ascii_case(&name))
                 {
-                    self.workflows.custom_folders.push(name);
-                    self.workflows.folder_notice = Some("Folder created.".into());
+                    self.workflows.folder_notice =
+                        Some("You already have a folder with that name.".into());
+                } else {
+                    self.toasts
+                        .tell(Said::about(&vault_text(&name), "folder created"));
+                    self.workflows.custom_folders.push(name.leak());
+                    self.workflows.folder_panel_open = false;
+                    cx.focus("filter");
                 }
             }
             WorkflowMsg::RenameFolder(id, next_name) => {
@@ -2110,14 +2193,15 @@ impl Desktop {
                     return;
                 }
                 self.workflows.folder_input.clear();
-                if self.store.backed_by_vault() {
-                    if self.store.allows_folders() {
-                        let _ = self.store.submit_folder(FolderOp::Rename { id, name }, cx);
+                if self.store.backed_by_vault() && self.store.allows_folders() {
+                    let said = Said::new(format!("Folder renamed to {}", vault_text(&name)));
+                    if self
+                        .store
+                        .submit_folder(FolderOp::Rename { id, name }, cx)
+                        .is_ok()
+                    {
+                        self.toasts.promise(said);
                     }
-                } else if let Some(slot) =
-                    self.workflows.custom_folders.iter_mut().find(|f| **f == id)
-                {
-                    *slot = name;
                 }
             }
             WorkflowMsg::DeleteFolder(id)
@@ -2133,12 +2217,11 @@ impl Desktop {
             }
             WorkflowMsg::DeleteFolder(id) => {
                 self.workflows.folder_removing = None;
-                if self.store.backed_by_vault() {
-                    if self.store.allows_folders() {
-                        let _ = self.store.submit_folder(FolderOp::Delete(id), cx);
-                    }
-                } else {
-                    self.workflows.custom_folders.retain(|f| *f != id);
+                if self.store.backed_by_vault()
+                    && self.store.allows_folders()
+                    && self.store.submit_folder(FolderOp::Delete(id), cx).is_ok()
+                {
+                    self.toasts.promise(Said::new("Folder deleted"));
                 }
             }
             WorkflowMsg::TotpSearch(value) => self.workflows.auth.query = value,
@@ -2224,6 +2307,7 @@ impl Desktop {
                     self.workflows.release_armed = true;
                     cx.copy_secret(&secret, Some(clear_after));
                     self.copy.begin_totp(issuer, id.to_string());
+                    self.copy.clears_after(clear_after.as_secs());
                 }
             }
             WorkflowMsg::TickTotp(unix_secs) => {
@@ -2236,6 +2320,7 @@ impl Desktop {
             WorkflowMsg::ToolsMode(mode) => {
                 if self.workflows.tools.mode != mode {
                     self.workflows.tools.checked.wipe();
+                    self.workflows.tools.peek = false;
                     self.workflows.tools.mode = mode;
                     if mode != Tool::Strength {
                         self.regenerate_tool_secret();
@@ -2243,9 +2328,17 @@ impl Desktop {
                 }
                 cx.focus(mode.id());
             }
+            WorkflowMsg::ToolsPeek => {
+                let tools = &mut self.workflows.tools;
+                tools.peek = !tools.peek
+                    && self.page == Some(Page::Tools)
+                    && tools.mode == Tool::Strength
+                    && !tools.checked.is_empty();
+            }
             WorkflowMsg::ToolsCheck(value) => {
                 if self.page == Some(Page::Tools) && self.workflows.tools.mode == Tool::Strength {
                     if value.is_empty() {
+                        self.workflows.tools.peek = false;
                         cx.focus("tools-check");
                     }
                     self.workflows.tools.checked = value;
@@ -2338,7 +2431,13 @@ impl Desktop {
                     ));
                     self.workflows.release_armed = true;
                     cx.copy_secret(value, Some(clear_after));
-                    self.copy.begin("Generated secret copied");
+                    self.copy
+                        .begin(if self.workflows.tools.mode == Tool::Passphrase {
+                            "Passphrase copied"
+                        } else {
+                            "Password copied"
+                        });
+                    self.copy.clears_after(clear_after.as_secs());
                 }
             }
             WorkflowMsg::ActivityRetention(policy) => {
@@ -2403,7 +2502,7 @@ impl Desktop {
                     login.rev += 1;
                     self.recompute_findings();
                     self.workflows.history_preview = None;
-                    self.workflows.history_notice = Some("Revision restored.".into());
+                    self.tell("Earlier version restored");
                     self.refresh_shown();
                 } else {
                     self.workflows.history_notice =
@@ -2438,6 +2537,7 @@ impl Desktop {
                     login.rev += 1;
                     self.recompute_findings();
                     self.refresh_shown();
+                    self.tell_item(i, "restored");
                 }
             }
             WorkflowMsg::TrashRequestPurge(i) => {
@@ -2523,10 +2623,12 @@ impl Desktop {
                         older_than_current: false,
                     },
                 );
-                self.workflows.backup_notice =
-                    Some("Local vault snapshot created and verified.".into());
+                self.tell("Backup made and verified");
                 self.workflows
                     .log_activity(ActivityKind::BackupCreated, &id, "Verified");
+            }
+            WorkflowMsg::BackupFile => {
+                self.workflows.backup_notice = Some("The demo doesn't open or save files.".into());
             }
             WorkflowMsg::BackupVerify(id) => {
                 let valid = self
@@ -2539,11 +2641,12 @@ impl Desktop {
                     });
                 if let Some(b) = self.workflows.backups.iter_mut().find(|b| b.id == id) {
                     b.verified = valid;
-                    self.workflows.backup_notice = Some(if valid {
-                        "Snapshot integrity verified.".into()
+                    self.workflows.backup_notice = None;
+                    if valid {
+                        self.tell("This backup is intact");
                     } else {
-                        "Snapshot integrity check failed or payload unavailable.".into()
-                    });
+                        self.workflows.backup_notice = Some("This backup is damaged.".into());
+                    }
                 }
             }
             WorkflowMsg::BackupRequestRestore(id) => {
@@ -2570,14 +2673,13 @@ impl Desktop {
                 if self.backup_needs_confirmation(backup)
                     && !self.workflows.backup_rollback_accepted
                 {
-                    self.workflows.backup_notice = Some(
-                        "Accept the rollback warning before restoring an older backup.".into(),
-                    );
+                    self.workflows.backup_notice =
+                        Some("Accept losing newer changes first.".into());
                     return;
                 }
                 let Some(snap) = self.workflows.backup_snapshots.get(&id) else {
                     self.workflows.backup_notice =
-                        Some("Snapshot payload is unavailable for restore.".into());
+                        Some("This backup is no longer available.".into());
                     self.workflows.backup_restore_id = None;
                     self.workflows.backup_rollback_accepted = false;
                     return;
@@ -2586,7 +2688,7 @@ impl Desktop {
                     != snap.checksum
                 {
                     self.workflows.backup_notice =
-                        Some("Snapshot integrity check failed. Restore aborted.".into());
+                        Some("This backup is damaged. Nothing changed.".into());
                     return;
                 }
                 let restored_logins: Vec<Rc<Login>> = snap.logins.to_vec();
@@ -2611,7 +2713,8 @@ impl Desktop {
                 self.refresh_shown();
                 self.workflows.backup_restore_id = None;
                 self.workflows.backup_rollback_accepted = false;
-                self.workflows.backup_notice = Some("Snapshot restored.".into());
+                self.workflows.backup_notice = None;
+                self.tell("Backup restored");
                 self.workflows
                     .log_activity(ActivityKind::BackupRestored, &id, "Restored");
             }
@@ -2648,7 +2751,8 @@ impl Desktop {
                     cx.cancel(timer);
                 }
                 self.workflows.scan_status = ScanStatus::Idle;
-                self.workflows.security_notice = Some("Breach check cancelled.".into());
+                self.workflows.security_notice = None;
+                self.tell("Breach check cancelled");
             }
             WorkflowMsg::SecurityMergeDuplicates(keep, drop_idx) => {
                 if self.store.backed_by_vault() || keep == drop_idx {
@@ -2690,7 +2794,8 @@ impl Desktop {
                 }
                 self.recompute_findings();
                 self.refresh_shown();
-                self.workflows.security_notice = Some("Duplicate logins merged.".into());
+                self.workflows.security_notice = None;
+                self.tell("Duplicate logins merged");
             }
             WorkflowMsg::PickSettings(event) => {
                 if self.compact_settings
@@ -2744,6 +2849,7 @@ impl Desktop {
             WorkflowMsg::ToggleWebsiteIcons => {
                 self.workflows.security_prefs.website_icons =
                     !self.workflows.security_prefs.website_icons;
+                self.apply_icons();
             }
             WorkflowMsg::ClearWebsiteIconCache => {
                 self.workflows.security_prefs.icon_cache_count = 0;
@@ -2909,21 +3015,43 @@ impl Desktop {
             WorkflowMsg::ExportCsv => {
                 let rows = self.collect_export_rows();
                 self.workflows.data.last_export = Some(export_csv_rows(&rows));
-                self.workflows.data.notice =
-                    Some(format!("Prepared CSV export for {} items.", rows.len()));
+                self.workflows.data.exported_csv = true;
+                self.workflows.data.exported_count = rows.len();
+                self.workflows.data.export_shown = true;
             }
             WorkflowMsg::ExportJson => {
                 let rows = self.collect_export_rows();
                 self.workflows.data.last_export = Some(export_json_rows(&rows));
-                self.workflows.data.notice =
-                    Some(format!("Prepared JSON export for {} items.", rows.len()));
+                self.workflows.data.exported_csv = false;
+                self.workflows.data.exported_count = rows.len();
+                self.workflows.data.export_shown = true;
             }
             WorkflowMsg::ExportDiagnostics => {
                 self.workflows.data.diagnostics_export = Some(format!(
-                    "{{\"events\":{},\"redacted\":true}}\n",
+                    "{{\n  \"events\": {},\n  \"redacted\": true\n}}\n",
                     self.workflows.data.diagnostics_count
                 ));
-                self.workflows.data.notice = Some("Prepared redacted diagnostics report.".into());
+                self.workflows.data.diagnostics_shown = true;
+            }
+            WorkflowMsg::CopyExport(which) => {
+                if let Some(text) = self.workflows.data.exported(which) {
+                    let text = Secret::from(text);
+                    self.copy_for_a_while(&text, "Export copied", cx);
+                    self.copy.from(details::CopiedFrom::Export(which));
+                }
+            }
+            WorkflowMsg::CloseExport(which) => {
+                let data = &mut self.workflows.data;
+                cx.focus(match which {
+                    Exported::Json => "export-json",
+                    Exported::Csv => "export-csv",
+                    Exported::Diagnostics => "diagnostics-export",
+                });
+                if which == Exported::Diagnostics {
+                    data.diagnostics_shown = false;
+                } else {
+                    data.export_shown = false;
+                }
             }
             WorkflowMsg::ClearDiagnostics => {
                 self.workflows.data.diagnostics_count = 0;
@@ -2998,9 +3126,33 @@ impl Desktop {
                 }
                 cx.focus(self.unlock_target());
             }
-            WorkflowMsg::UnlockPinInput(pin) => {
+            WorkflowMsg::Peek => {
+                self.unlock.peek = !self.unlock.peek && self.page.is_none();
+            }
+            WorkflowMsg::UnlockPinInput(typed) => {
+                let mut pin = Secret::with_capacity(MAX_PIN_DIGITS);
+                let digits = typed.expose().chars().filter(char::is_ascii_digit);
+                digits
+                    .take(MAX_PIN_DIGITS)
+                    .for_each(|digit| pin.push(digit));
                 self.workflows.unlock_pin = pin;
                 self.unlock.error = None;
+            }
+            WorkflowMsg::PinKey(key) => {
+                if self.page.is_some() || self.workflows.unlock_method != UnlockMethod::Pin {
+                    return;
+                }
+                let pin = &mut self.workflows.unlock_pin;
+                match key {
+                    PinKey::Digit(digit) if digit < 10 && pin.len() < MAX_PIN_DIGITS => {
+                        pin.push(char::from(b'0' + digit));
+                    }
+                    PinKey::Digit(_) => {}
+                    PinKey::Erase => pin.truncate(pin.len().saturating_sub(1)),
+                }
+                self.workflows.pin_presses += 1;
+                self.unlock.error = None;
+                cx.focus("unlock-pin");
             }
             WorkflowMsg::UnlockRecoveryInput(kit) => {
                 self.workflows.unlock_recovery = kit;
@@ -3348,19 +3500,24 @@ impl Desktop {
                 prefs.pin_enabled = matches!(outcome, PinOutcome::Enabled);
                 prefs.pin_offered = prefs.pin_enabled;
                 prefs.pin_attempts = 0;
-                prefs.device.notice = Some(match outcome {
-                    PinOutcome::Enabled => "PIN saved.",
+                prefs.device.notice = match outcome {
+                    PinOutcome::Enabled => None,
                     PinOutcome::Removed {
                         key_changed: false, ..
-                    } => "PIN removed. Copies saved while the PIN was enabled still open with it.",
+                    } => Some(
+                        "PIN removed. Copies saved while the PIN was enabled still open with it.",
+                    ),
                     PinOutcome::Removed {
                         backups_remaining: Some(0),
                         ..
-                    } => "PIN removed. Your master password and recovery kit still work.",
+                    } => Some("PIN removed. Your master password and recovery kit still work."),
                     PinOutcome::Removed { .. } => {
-                        "PIN removed. Older backups may still open with the old PIN."
+                        Some("PIN removed. Older backups may still open with the old PIN.")
                     }
-                });
+                };
+                if prefs.pin_enabled {
+                    self.toasts.tell(Said::new("PIN saved"));
+                }
                 match refreshed {
                     Ok(rows) => self.apply_snapshot(std::sync::Arc::unwrap_or_clone(rows), cx),
                     Err(_) => self.refresh_failed(cx),
@@ -3514,6 +3671,10 @@ impl Desktop {
         };
         self.copy
             .begin_from(label, details::CopiedFrom::Secret(key, field));
+        if field.is_sensitive() {
+            self.copy
+                .clears_after(self.workflows.security_prefs.clipboard_seconds.into());
+        }
         self.copy.used = Some((key, backend::UseKind::Field));
         if let Some(login) = self.logins.get(key) {
             let title = login.title.clone();

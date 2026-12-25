@@ -1,4 +1,5 @@
 use super::*;
+use crate::toasts::Said;
 use latticeui::ui::{Selection, SelectionChange};
 
 #[derive(Default)]
@@ -64,36 +65,53 @@ impl Desktop {
                 .all(|&key| self.logins[key].favourite)
     }
 
+    pub(super) fn bulk_all(&self, bulk: &Bulk) -> El<Msg> {
+        let selection = &bulk.selection;
+        let count = selection.keys().len();
+        let matched = selection.matching(&self.list.order);
+        let full = matched > 0 && matched == self.shown_count();
+        let counted = count > 0 && !self.wide;
+        el("label")
+            .class("bulk-select-all")
+            .on_click(Msg::Bulk(Action::All))
+            .child(
+                el("input")
+                    .id("select-all")
+                    .checkbox(full, matched > 0 && !full)
+                    .attr("aria-label", "Select all matching items")
+                    .attr_if("disabled", "", self.shown_count() == 0)
+                    .on_click(Msg::Bulk(Action::All)),
+            )
+            .child(
+                el("span")
+                    .attr("role", "status")
+                    .attr("aria-label", &format!("{count} selected"))
+                    .text(if counted {
+                        count.to_string()
+                    } else {
+                        "Select all".into()
+                    })
+                    .children(
+                        counted.then(|| el("span").class("bulk-count-suffix").text(" selected")),
+                    ),
+            )
+    }
+
     pub(super) fn bulk_bar(&self, bulk: &Bulk) -> El<Msg> {
         let selection = &bulk.selection;
         let count = selection.keys().len();
         let bar = el("div")
             .key("bulk")
-            .class("bulk-toolbar")
+            .class(if self.wide {
+                "bulk-panel"
+            } else {
+                "bulk-toolbar"
+            })
             .attr("role", "region")
             .attr("aria-label", "Bulk item actions");
         let editor = &bulk.editor;
         if matches!(editor, Editor::Actions) {
-            let matched = selection.matching(&self.list.order);
-            let full = matched > 0 && matched == self.shown_count();
             let favourite = self.all_favourite(selection);
-            let check = el("input")
-                .id("select-all")
-                .checkbox(full, matched > 0 && !full)
-                .attr("aria-label", "Select all matching items")
-                .attr_if("disabled", "", self.shown_count() == 0)
-                .on_click(Msg::Bulk(Action::All));
-            let status = el("span")
-                .attr("role", "status")
-                .attr("aria-label", &format!("{count} selected"))
-                .text(if count == 0 {
-                    "All".into()
-                } else {
-                    count.to_string()
-                })
-                .children(
-                    (count > 0).then(|| el("span").class("bulk-count-suffix").text(" selected")),
-                );
             let has_notes = !self.store.allows_login_options()
                 && selection
                     .keys()
@@ -115,13 +133,7 @@ impl Desktop {
                 ("delete", "Delete", "trash", Action::Delete),
             ];
             return bar
-                .child(
-                    el("label")
-                        .class("bulk-select-all")
-                        .on_click(Msg::Bulk(Action::All))
-                        .child(check)
-                        .child(status),
-                )
+                .children((!self.wide).then(|| self.bulk_all(bulk)))
                 .child(
                     el("div")
                         .class("bulk-toolbar-actions")
@@ -150,7 +162,7 @@ impl Desktop {
                 .child(
                     el("span")
                         .attr("role", "status")
-                        .style("flex:1;font-size:var(--type-2);overflow-wrap:anywhere")
+                        .class("bulk-question")
                         .text(format!(
                             "Move {count} {} to Trash?",
                             if count == 1 { "item" } else { "items" }
@@ -158,14 +170,14 @@ impl Desktop {
                 )
                 .child(submit("Confirm deletion").text("Move to Trash"));
         }
-        let bar = bar.child(
+        let bar = bar.children((!self.wide).then(|| {
             el("span")
                 .class("bulk-edit-count")
-                .text(format!("{count} selected")),
-        );
+                .text(format!("{count} selected"))
+        }));
         match editor {
             Editor::Move { folder, picker } => bar
-                .child(Self::bulk_destination(folder, picker))
+                .child(self.bulk_destination(folder, picker))
                 .child(submit("Confirm move").text("Move")),
             Editor::Tag(value) => bar.child(
                 el("form")
@@ -200,6 +212,7 @@ impl Desktop {
     }
 
     fn bulk_destination(
+        &self,
         folder: &Option<Destination>,
         picker: &Picker<Option<Destination>>,
     ) -> El<Msg> {
@@ -218,11 +231,10 @@ impl Desktop {
                     .attr("title", "Destination collection")
                     .child(chevron_down()),
             )
-            .children(
-                destination
-                    .popup
-                    .map(|p| p.class("choice-menu select-menu opens-up")),
-            )
+            .children(destination.popup.map(|p| {
+                p.class("choice-menu select-menu")
+                    .class_if("opens-up", !self.wide)
+            }))
     }
 
     pub(super) fn bulk_action(&mut self, action: Action, cx: &mut Context<Msg>) {
@@ -376,10 +388,19 @@ impl Desktop {
         editor: &Editor,
         cx: &mut Context<Msg>,
     ) -> bool {
-        if !self.store.backed_by_vault() {
-            return self.commit_bulk(selection, editor);
-        }
         let keys = selection.keys();
+        let said = self.bulk_said(selection, editor);
+        if !self.store.backed_by_vault() {
+            let done = self.commit_bulk(selection, editor);
+            if let Some(said) = said.filter(|_| done) {
+                self.toasts.tell(said);
+            }
+            if done && matches!(editor, Editor::Delete(_)) {
+                self.items
+                    .offer_undo(keys.iter().map(usize::to_string).collect(), cx);
+            }
+            return done;
+        }
         if keys.is_empty()
             || keys
                 .iter()
@@ -426,7 +447,40 @@ impl Desktop {
         if matches!(req, backend::BulkRequest::Delete { .. }) {
             self.trash_items(&keys.iter().copied().collect::<Vec<_>>());
         }
-        self.store.submit_bulk(req, cx).is_ok()
+        let sent = self.store.submit_bulk(req, cx).is_ok();
+        if let Some(said) = said.filter(|_| sent) {
+            self.toasts.promise(said);
+        }
+        sent
+    }
+
+    fn bulk_said(&self, selection: &Selection, editor: &Editor) -> Option<Said> {
+        let keys: Vec<usize> = selection.keys().iter().copied().collect();
+        let what = |words: &str| self.items_said(&keys, words);
+        match editor {
+            Editor::Actions if self.all_favourite(selection) => {
+                Some(what("removed from Favourites"))
+            }
+            Editor::Actions => Some(what("added to Favourites")),
+            Editor::Move { folder, .. } => Some(self.moved_said(&keys, folder.as_ref())),
+            Editor::Tag(tag) => Some(what(&format!("tagged {}", vault_text(tag.trim())))),
+            Editor::Delete(_) => None,
+        }
+    }
+
+    pub(super) fn moved_said(&self, keys: &[usize], folder: Option<&Destination>) -> Said {
+        let place = folder.map_or("Unfiled".to_owned(), |folder| vault_text(folder.label()));
+        self.items_said(keys, &format!("moved to {place}"))
+    }
+
+    fn items_said(&self, keys: &[usize], words: &str) -> Said {
+        match keys {
+            [one] => {
+                let title = self.logins.get(*one).map_or("", |login| &login.title);
+                Said::about(&vault_text(title), words)
+            }
+            many => Said::new(format!("{} items {words}", many.len())),
+        }
     }
 
     fn commit_bulk(&mut self, selection: &Selection, editor: &Editor) -> bool {

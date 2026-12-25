@@ -24,7 +24,13 @@ impl Desktop {
                     } else {
                         "Lock this note?"
                     }))
-                    .children(locked.then(|| s.proof_input("unlock-note-proof", "Master password")))
+                    .children(locked.then(|| {
+                        s.proof_submits(
+                            "unlock-note-proof",
+                            "Master password",
+                            ServiceAction::ConfirmNoteLock,
+                        )
+                    }))
                     .child(
                         el("div")
                             .class("workflow-actions")
@@ -162,21 +168,6 @@ impl Desktop {
             backend::RecordKind::Login => el("bdi").text(vault_text(&login.site)),
             kind => el("span").text(kind.label()),
         });
-        if let Some(folder) = &login.folder {
-            let collection = match folder {
-                Destination::Named(name) => Collection::Folder(name),
-                Destination::Stored(folder) => Collection::Stored(folder.clone()),
-            };
-            meta = meta.child(
-                el("button")
-                    .attr("type", "button")
-                    .id("open-login-folder")
-                    .class("login-folder")
-                    .on_click(Msg::Collection(collection))
-                    .child(icon("folder", 12, 1.8))
-                    .child(el("bdi").text(vault_text(folder.label()))),
-            );
-        }
         if login.needs_work {
             meta = meta.child(
                 el("span")
@@ -188,18 +179,6 @@ impl Desktop {
                     ))),
             );
         }
-        for (index, tag) in login.tags.iter().enumerate() {
-            meta = meta.child(
-                el("button")
-                    .id(&format!("tag-{index}"))
-                    .attr("type", "button")
-                    .attr("title", "Show items with this tag")
-                    .class("tag-chip")
-                    .style("max-width:100%;overflow-wrap:anywhere")
-                    .on_click(Msg::Collection(Collection::Tag(tag.clone())))
-                    .child(el("bdi").text(vault_text(tag))),
-            );
-        }
         let favourite = login.favourite;
         let title_row = el("div")
             .class("login-title-row")
@@ -209,107 +188,114 @@ impl Desktop {
                     .child(el("h2").child(el("bdi").text(vault_text(&login.title))))
                     .child(meta),
             );
-        let bar = el("div")
-            .class("item-bar")
+        let back = el("button")
+            .id("back")
+            .attr("type", "button")
+            .on_click(Msg::Back);
+        let (back, close) = if self.wide {
+            let close = back
+                .class("more-button")
+                .attr("aria-label", "Close item")
+                .attr("title", "Close item")
+                .child(icon("close", 17, 1.9));
+            (None, Some(close))
+        } else {
+            let back = back
+                .class("vault-back-button")
+                .attr("aria-label", "Back to items")
+                .attr("title", "Back to items")
+                .child(icon("chevron-left", 18, 2.0))
+                .child(el("span").text("Items"));
+            (Some(back), None)
+        };
+        let actions = el("div")
+            .class("login-title-actions")
             .child(
                 el("button")
-                    .id("back")
+                    .id("toggle-favourite")
                     .attr("type", "button")
-                    .class("vault-back-button")
-                    .attr("aria-label", "Back to items")
-                    .attr("title", "Back to items")
-                    .on_click(Msg::Back)
-                    .child(icon("chevron-left", 18, 2.0))
-                    .children((!self.wide).then(|| el("span").text("Items"))),
+                    .class("card-favourite")
+                    .class_if("active", favourite)
+                    .attr(
+                        "aria-label",
+                        if favourite {
+                            "Remove from favourites"
+                        } else {
+                            "Add to favourites"
+                        },
+                    )
+                    .attr(
+                        "title",
+                        if favourite {
+                            "Remove from favourites"
+                        } else {
+                            "Add to favourites"
+                        },
+                    )
+                    .attr("aria-pressed", if favourite { "true" } else { "false" })
+                    .attr_if("disabled", "", !self.store.allows_bulk_and_favourite())
+                    .on_click(Msg::ToggleFavourite(i))
+                    .child(icon(
+                        if favourite { "star-filled" } else { "star" },
+                        17,
+                        1.8,
+                    )),
             )
-            .child(
-                el("div")
-                    .class("login-title-actions")
-                    .child(
-                        el("button")
-                            .id("toggle-favourite")
-                            .attr("type", "button")
-                            .class("card-favourite")
-                            .class_if("active", favourite)
-                            .attr(
-                                "aria-label",
-                                if favourite {
-                                    "Remove from favourites"
-                                } else {
-                                    "Add to favourites"
-                                },
-                            )
-                            .attr(
-                                "title",
-                                if favourite {
-                                    "Remove from favourites"
-                                } else {
-                                    "Add to favourites"
-                                },
-                            )
-                            .attr("aria-pressed", if favourite { "true" } else { "false" })
-                            .attr_if("disabled", "", !self.store.allows_bulk_and_favourite())
-                            .on_click(Msg::ToggleFavourite(i))
-                            .child(icon(
-                                if favourite { "star-filled" } else { "star" },
-                                17,
-                                1.8,
-                            )),
+            .children(
+                (!matches!(&login.payload, ItemPayload::Stored { .. })
+                    || self.store.can_add_items())
+                .then(|| {
+                    el("button")
+                        .class("more-button labelled")
+                        .id(if matches!(&login.payload, ItemPayload::Stored { .. }) {
+                            "edit-item"
+                        } else {
+                            "edit-login"
+                        })
+                        .on_click(if login.kind == backend::RecordKind::Login {
+                            Msg::BeginEdit(Some(i))
+                        } else {
+                            Msg::Workflow(WorkflowMsg::OpenTypedEdit(i))
+                        })
+                        .attr(
+                            "aria-label",
+                            if login.kind == backend::RecordKind::Login {
+                                "Edit login"
+                            } else {
+                                "Edit item"
+                            },
+                        )
+                        .attr(
+                            "title",
+                            if login.kind == backend::RecordKind::Login {
+                                "Edit login"
+                            } else {
+                                "Edit item"
+                            },
+                        )
+                        .child(icon("pencil", 17, 1.8))
+                        .child(el("span").text("Edit"))
+                }),
+            )
+            .children(self.store.allows_bulk_and_favourite().then(|| {
+                el("button")
+                    .id(item_actions::MORE_ID)
+                    .attr("type", "button")
+                    .class("more-button")
+                    .attr("aria-label", "More actions")
+                    .attr("title", "More actions")
+                    .attr("aria-haspopup", "menu")
+                    .attr(
+                        "aria-expanded",
+                        &self
+                            .account_menu
+                            .is_some_and(|menu| menu.request.is_none())
+                            .to_string(),
                     )
-                    .children(
-                        (!matches!(&login.payload, ItemPayload::Stored { .. })
-                            || self.store.can_add_items())
-                        .then(|| {
-                            el("button")
-                                .class("more-button")
-                                .id(if matches!(&login.payload, ItemPayload::Stored { .. }) {
-                                    "edit-item"
-                                } else {
-                                    "edit-login"
-                                })
-                                .on_click(if login.kind == backend::RecordKind::Login {
-                                    Msg::BeginEdit(Some(i))
-                                } else {
-                                    Msg::Workflow(WorkflowMsg::OpenTypedEdit(i))
-                                })
-                                .attr(
-                                    "aria-label",
-                                    if login.kind == backend::RecordKind::Login {
-                                        "Edit login"
-                                    } else {
-                                        "Edit item"
-                                    },
-                                )
-                                .attr(
-                                    "title",
-                                    if login.kind == backend::RecordKind::Login {
-                                        "Edit login"
-                                    } else {
-                                        "Edit item"
-                                    },
-                                )
-                                .child(icon("pencil", 17, 1.8))
-                        }),
-                    )
-                    .children(self.store.allows_bulk_and_favourite().then(|| {
-                        el("button")
-                            .id(item_actions::MORE_ID)
-                            .attr("type", "button")
-                            .class("more-button")
-                            .attr("aria-label", "More actions")
-                            .attr("title", "More actions")
-                            .attr("aria-haspopup", "menu")
-                            .attr(
-                                "aria-expanded",
-                                &self
-                                    .account_menu
-                                    .is_some_and(|menu| menu.request.is_none())
-                                    .to_string(),
-                            )
-                            .on_click(Msg::Item(ItemMsg::More(i)))
-                            .child(icon("more", 17, 1.8))
-                    })),
-            );
+                    .on_click(Msg::Item(ItemMsg::More(i)))
+                    .child(icon("more", 17, 1.8))
+            }))
+            .children(close);
 
         let can_release = self.store.allows_secret_release();
         let copy_button = |id: &str, label: &str, enabled: bool, copy: Msg| {
@@ -380,26 +366,13 @@ impl Desktop {
                 .as_ref()
                 .filter(|_| available && field == SecretField::Password)
                 .map(|options| widgets::strength(options.password_score));
+            let check = (id == "password")
+                .then(|| self.login_check_link(i))
+                .flatten();
             el("div")
                 .key(id)
                 .class("credential-row")
-                .child(
-                    label_row(label)
-                        .children(score.map(|(level, meter)| {
-                            el("span")
-                                .class("password-strength")
-                                .attr("role", "img")
-                                .attr("aria-label", &format!("{level} password"))
-                                .attr("title", &format!("{level} password"))
-                                .child(meter)
-                                .child(el("span").text(level))
-                        }))
-                        .children(
-                            (id == "password")
-                                .then(|| self.login_check_link(i))
-                                .flatten(),
-                        ),
-                )
+                .child(label_row(label))
                 .child(
                     el("code")
                         .id(&format!("value-{id}"))
@@ -432,6 +405,20 @@ impl Desktop {
                         )
                         .child(copy_button(id, label, can_release && available, copy_msg)),
                 )
+                .children((score.is_some() || check.is_some()).then(|| {
+                    el("div")
+                        .class("credential-foot")
+                        .children(score.map(|(level, meter)| {
+                            el("span")
+                                .class("password-strength")
+                                .attr("role", "img")
+                                .attr("aria-label", &format!("{level} password"))
+                                .attr("title", &format!("{level} password"))
+                                .child(meter)
+                                .child(el("span").text(level))
+                        }))
+                        .children(check)
+                }))
         };
 
         let plain_row = |id: &str, label: &str, value: &str| {
@@ -589,15 +576,6 @@ impl Desktop {
                         )
                     })
                 }))
-                .children(
-                    login
-                        .options
-                        .as_ref()
-                        .filter(|o| o.matching == backend::WebsiteMatch::Never)
-                        .map(|_| {
-                            plain_row("login-filling", "Browser filling", "Off for this login")
-                        }),
-                )
                 .children(
                     login
                         .options
@@ -864,12 +842,6 @@ impl Desktop {
             }
         };
 
-        let status = el("div")
-            .class("copy-status")
-            .class_if("sr-only", self.copy.confirms_on(i))
-            .attr("role", "status")
-            .attr("aria-live", "polite")
-            .text(self.copy.notice.unwrap_or_default());
         let copy_notes = Msg::Item(ItemMsg::Copy(i, Plain::Notes));
         let notes_copied = self.copy.confirms(&copy_notes);
         let notes = el("section")
@@ -898,16 +870,13 @@ impl Desktop {
                     .text(vault_text(&login.notes)),
             );
 
-        let cover = el("header")
-            .key(format!("title-{i}"))
-            .class("item-cover")
-            .class(widgets::tone(&login.title_lower))
-            .child(
-                el("div")
-                    .class("item-cover-inner")
-                    .child(bar)
-                    .child(title_row),
-            );
+        let cover = el("header").key(format!("title-{i}")).class("item-cover");
+        let cover = widgets::toned(cover, login).child(
+            el("div")
+                .class("item-cover-inner")
+                .children(back.map(|back| el("div").class("item-bar").child(back)))
+                .child(title_row.child(actions)),
+        );
         let mut cards = Vec::new();
         cards.extend(self.security_fix(i));
         cards.push(credentials.key(format!("credentials-{i}")));
@@ -979,7 +948,7 @@ impl Desktop {
                                 .attr("placeholder", "Master password")
                                 .attr("aria-label", "Master password for verification")
                                 .secret_value(&self.workflows.presence.proof)
-                                .on_secret_input(|s| Msg::Workflow(WorkflowMsg::PresenceProof(s))),
+                                .on_secret_input(|s| Msg::Workflow(WorkflowMsg::PresenceProof(s))).on_key(shell::on_enter(Msg::Workflow(WorkflowMsg::SubmitPresence))),
                         )
                         .child(
                             el("button")
@@ -1005,23 +974,13 @@ impl Desktop {
         }
         cards.extend(self.pending_changes(pending_changes::Place::Item));
         cards.extend(self.login_check_card(i));
-        cards.push(status.key("copy-status"));
-        if let Some(err) = self.integrations.about.link_error {
-            cards.push(
-                el("p")
-                    .key("detail-link-error")
-                    .id("detail-link-error")
-                    .class("workflow-notice danger")
-                    .attr("role", "alert")
-                    .text(err),
-            );
-        }
+        let mut beside = Vec::new();
         if !login.notes.is_empty() {
-            cards.push(notes.key("notes"));
+            beside.push(notes.key("notes"));
         }
         let imported = self.imported_fields(i);
         if !imported.is_empty() {
-            cards.push(
+            beside.push(
                 el("section")
                     .key("imported-fields")
                     .id("imported-fields")
@@ -1043,13 +1002,16 @@ impl Desktop {
                     })),
             );
         }
-        cards.extend(self.item_activity(i));
+        beside.extend(self.item_facts(i));
+        beside.extend(self.item_activity(i));
+        let column = |class: &str, cards: Vec<El<Msg>>| el("div").class(class).children(cards);
         vec![
             cover,
             el("div")
                 .key(format!("body-{i}"))
                 .class("item-body")
-                .children(cards),
+                .child(column("item-main", cards))
+                .children((!beside.is_empty()).then(|| column("item-side", beside))),
         ]
     }
 }
@@ -1065,7 +1027,18 @@ pub(super) struct CopyFeedback {
     notice: Option<&'static str>,
     from: Option<CopiedFrom>,
     copied: Option<CopiedFrom>,
+    clears: Option<u64>,
+    named: Option<String>,
+    pub(super) report: Option<Copied>,
     timer: Option<latticeui::ui::TimerId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Copied {
+    pub(super) words: Option<&'static str>,
+    pub(super) item: Option<usize>,
+    pub(super) named: Option<String>,
+    pub(super) clears: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1074,6 +1047,7 @@ pub(super) enum CopiedFrom {
     Plain(usize, Plain),
     Code(usize),
     Card(String),
+    Export(crate::workflows::Exported),
 }
 
 impl CopiedFrom {
@@ -1085,6 +1059,7 @@ impl CopiedFrom {
             Msg::Workflow(WorkflowMsg::CopyField(key, field)) => Self::Secret(*key, *field),
             Msg::Item(ItemMsg::Copy(key, field)) => Self::Plain(*key, *field),
             Msg::Item(ItemMsg::CopyCode(key)) => Self::Code(*key),
+            Msg::Workflow(WorkflowMsg::CopyExport(which)) => Self::Export(*which),
             _ => return None,
         })
     }
@@ -1092,26 +1067,17 @@ impl CopiedFrom {
     fn item(&self) -> Option<usize> {
         match self {
             Self::Secret(key, _) | Self::Plain(key, _) | Self::Code(key) => Some(*key),
-            Self::Card(_) => None,
+            Self::Card(_) | Self::Export(_) => None,
         }
     }
 }
 
 impl CopyFeedback {
     pub(super) fn status(&self) -> Option<El<Msg>> {
-        self.message(false)
-    }
-
-    pub(super) fn status_beside_cards(&self) -> Option<El<Msg>> {
-        self.message(matches!(self.copied, Some(CopiedFrom::Card(_))))
-    }
-
-    fn message(&self, confirmed_in_place: bool) -> Option<El<Msg>> {
         self.notice.map(|message| {
             el("p")
                 .id("utility-copy-feedback")
                 .class("utility-feedback")
-                .class_if("sr-only", confirmed_in_place)
                 .attr("role", "status")
                 .text(message)
         })
@@ -1125,10 +1091,6 @@ impl CopyFeedback {
         matches!(&self.copied, Some(CopiedFrom::Card(copied)) if copied == id)
     }
 
-    fn confirms_on(&self, item: usize) -> bool {
-        self.copied.as_ref().and_then(CopiedFrom::item) == Some(item)
-    }
-
     pub(super) fn begin(&mut self, label: &'static str) {
         self.serial = self.serial.wrapping_add(1);
         self.pending = Some(label);
@@ -1136,6 +1098,12 @@ impl CopyFeedback {
         self.copied = None;
         self.activity = None;
         self.used = None;
+        self.clears = None;
+        self.named = None;
+    }
+
+    pub(super) fn clears_after(&mut self, seconds: u64) {
+        self.clears = Some(seconds);
     }
 
     pub(super) fn begin_from(&mut self, label: &'static str, from: CopiedFrom) {
@@ -1149,6 +1117,7 @@ impl CopyFeedback {
 
     pub(super) fn begin_totp(&mut self, issuer: String, card: String) {
         self.begin_from(CODE_COPIED, CopiedFrom::Card(card));
+        self.named = Some(issuer.clone());
         self.record_on_success(backend::ActivityKind::TotpCopied, issuer, "Copied");
     }
 
@@ -1182,6 +1151,12 @@ impl CopyFeedback {
         {
             workflows.log_activity(kind, &title, detail);
         }
+        self.report = Some(Copied {
+            words: success.then_some(label),
+            item: self.from.as_ref().and_then(CopiedFrom::item),
+            named: self.named.take(),
+            clears: self.clears.take(),
+        });
         if let Ok(timer) = cx.after(std::time::Duration::from_secs(3), Msg::ClearCopy(id)) {
             self.timer = Some(timer);
             self.copied = self.from.take().filter(|_| success);
@@ -1303,7 +1278,7 @@ impl Desktop {
                     .child(
                         el("div")
                             .class("workflow-form-row")
-                            .child(s.proof_input("file-proof", "Master password"))
+                            .child(s.proof_field("file-proof", "Master password"))
                             .child(s.button(
                                 "file-confirm",
                                 button,

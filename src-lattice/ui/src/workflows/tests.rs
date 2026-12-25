@@ -5,7 +5,7 @@ use crate::backend::{
 };
 use latticeui::platform::session::{HostSession, HostState, Monitor};
 use latticeui::platform::{
-    AccessAction, AccessRequest, App, ClipboardRequest, Event, Key, KeyEvent, Modifiers,
+    AccessAction, AccessRequest, App, Button, ClipboardRequest, Event, Key, KeyEvent, Modifiers,
 };
 use latticeui::view::Action;
 use std::collections::HashMap;
@@ -1052,7 +1052,6 @@ fn activity_history_trash_and_backups_workflows() {
     rt.program.refresh_shown();
     assert_eq!(rt.program.entry_count(), original_count - 1);
 
-    click(&mut rt, &format!("backup-verify-{created_id}"));
     assert!(rt.program.workflows.backups[0].verified);
 
     assert!(
@@ -1073,6 +1072,10 @@ fn activity_history_trash_and_backups_workflows() {
         .get_mut(&created_id)
         .unwrap()
         .checksum ^= 1;
+    rt.program.workflows.backups[0].verified = false;
+    click(&mut rt, "nav-history");
+    click(&mut rt, "nav-backups");
+    assert!(input::node(&rt, &format!("backup-restore-{created_id}")).is_none());
     click(&mut rt, &format!("backup-verify-{created_id}"));
     assert!(!rt.program.workflows.backups[0].verified);
 }
@@ -1379,8 +1382,9 @@ fn unlock_method_changes_discard_the_previous_input() {
     click(&mut rt, "unlock-method-pin");
     assert!(rt.program.unlock.password.is_empty());
     type_secret(&mut rt, "unlock-pin", "123");
-    click(&mut rt, "unlock-method-recovery");
+    click(&mut rt, "unlock-method-password");
     assert!(rt.program.workflows.unlock_pin.is_empty());
+    click(&mut rt, "unlock-method-recovery");
     type_secret(&mut rt, "unlock-recovery", "fictional");
     click(&mut rt, "unlock-method-password");
     assert!(rt.program.workflows.unlock_recovery.is_empty());
@@ -1428,6 +1432,7 @@ fn unlock_prompt_follows_the_selected_method() {
     let (mut rt, _host) = make_monitored_runtime(Desktop::locked_records(false, vault));
     for (tab, expected) in [
         ("unlock-method-pin", "Enter your PIN"),
+        ("unlock-method-password", "Open Sesame"),
         ("unlock-method-recovery", "Use your recovery kit"),
         ("unlock-method-hello", "Use Windows Hello"),
         ("unlock-method-password", "Open Sesame"),
@@ -1436,6 +1441,9 @@ fn unlock_prompt_follows_the_selected_method() {
         let heading = input::node(&rt, "unlock-heading").unwrap();
         let doc = &rt.view().doc;
         assert_eq!(doc.text(doc.children(heading)[0]), Some(expected));
+        let recovery = input::node(&rt, "unlock-method-recovery").is_some();
+        let offered = tab != "unlock-method-pin" && tab != "unlock-method-recovery";
+        assert_eq!(recovery, offered, "{tab}");
         if tab != "unlock-method-password" {
             assert!(!doc.descendants(doc.root()).into_iter().any(|id| {
                 doc.text(id) == Some("This vault opens with the master password you chose.")
@@ -1524,6 +1532,9 @@ fn attached_lifecycle_unlock_methods_and_folder_rename_delete() {
         .send(Msg::Collection(Collection::Stored(home_folder)))
         .unwrap();
     rt.advance(Duration::ZERO);
+    assert_eq!(alert(&rt).as_deref(), Some("Folder renamed to Engineering"));
+    click(&mut rt, "filter");
+    click(&mut rt, "toggle-folder-form");
     click(&mut rt, "delete-folder");
     click(&mut rt, "confirm-delete-folder");
     pump_worker(&mut rt);
@@ -1867,6 +1878,94 @@ fn round2_fixes_lifecycle_guards_typed_edit_preservation_and_totp_catchup() {
     assert!(rt.program.workflows.auth.now_secs > 1_700_000_000);
 }
 
+fn small_window() -> TestRt {
+    let mut rt = Application::new(Desktop::scene(false, true, "list")).into_runtime(
+        stylist(
+            Stylesheet::parse(&crate::assets::styles()),
+            1280.,
+            800.,
+            false,
+        ),
+        latticeui::layout::FixedAdvance,
+    );
+    rt.view_mut().update().unwrap();
+    rt
+}
+
+fn opened_login_form() -> TestRt {
+    let mut rt = small_window();
+    click(&mut rt, "add-item");
+    click(&mut rt, "add-login");
+    click(&mut rt, "login-more");
+    rt
+}
+
+#[test]
+fn keeping_an_edit_returns_to_the_last_field_used() {
+    for way in ["keep-editing", "editor-close", "escape"] {
+        let mut rt = opened_login_form();
+        type_into(&mut rt, "login-title", "Harbor");
+        type_into(&mut rt, "login-notes", "Fictional note");
+        for field in ["login-notes", "login-more"] {
+            if field == "login-more" {
+                click(&mut rt, field);
+            }
+            click(&mut rt, "cancel-login");
+            assert!(input::node(&rt, "discard").is_some());
+            match way {
+                "escape" => send_key(&mut rt, Key::Escape),
+                _ => click(&mut rt, way),
+            }
+            rt.view_mut().update().unwrap();
+            assert!(input::node(&rt, "discard").is_none(), "{field}, {way}");
+            let node = input::node(&rt, field).unwrap();
+            assert_eq!(rt.view().focused(), Some(node), "{field}, {way}");
+            assert!(rt.view().visible_bounds(node).is_some(), "{field}, {way}");
+        }
+    }
+}
+
+#[test]
+fn closing_a_dropdown_leaves_the_form_where_it_was() {
+    let press = |rt: &mut TestRt, id: &str| {
+        let bounds = input::node(rt, id)
+            .and_then(|node| rt.view().visible_bounds(node))
+            .unwrap_or_else(|| panic!("{id} is out of sight"));
+        let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+        crate::dispatch(rt, &Event::PointerMoved { x, y });
+        for pressed in [true, false] {
+            let button = Button::Left;
+            crate::dispatch(rt, &Event::PointerButton { button, pressed });
+            rt.view_mut().update().unwrap();
+        }
+    };
+    for trigger in ["login-folder", "login-matching"] {
+        for way in ["choose", "keep", "escape", "outside", "trigger"] {
+            let mut rt = opened_login_form();
+            let form = input::node(&rt, "login-fields").unwrap();
+            let field = input::node(&rt, trigger).unwrap();
+            rt.view_mut().scroll_into_view(field);
+            rt.view_mut().scroll_by(form, 0., 60.);
+            rt.view_mut().update().unwrap();
+            let before = rt.view().scroll_offset(form);
+            assert!(before.1 > 0.);
+            press(&mut rt, trigger);
+            assert!(input::node(&rt, &format!("{trigger}-list")).is_some());
+            match way {
+                "choose" => press(&mut rt, &format!("{trigger}-option-1")),
+                "keep" => press(&mut rt, &format!("{trigger}-option-0")),
+                "escape" => send_key(&mut rt, Key::Escape),
+                "outside" => press(&mut rt, "editor-heading"),
+                _ => press(&mut rt, trigger),
+            }
+            rt.view_mut().update().unwrap();
+            assert!(input::node(&rt, &format!("{trigger}-list")).is_none());
+            assert_eq!(rt.view().scroll_offset(form), before, "{trigger}, {way}");
+            assert_eq!(rt.view().focused(), Some(field), "{trigger}, {way}");
+        }
+    }
+}
+
 #[test]
 fn a_blocked_start_explains_itself_and_only_offers_to_quit() {
     let mut rt = make_runtime(Desktop::blocked(false, "The vault copy failed."));
@@ -2000,15 +2099,19 @@ fn confirming(rt: &TestRt) -> Vec<String> {
         .collect()
 }
 
-fn says(rt: &TestRt, class: &str, words: &str) -> bool {
+pub(crate) fn alert(rt: &TestRt) -> Option<String> {
     let doc = &rt.view().doc;
-    vault_nodes(rt, class).into_iter().any(|node| {
-        !doc.element(node).unwrap().has_class("sr-only")
-            && doc
-                .children(node)
-                .iter()
-                .any(|&n| doc.text(n) == Some(words))
-    })
+    let shown = vault_nodes(rt, "toast").into_iter().next()?;
+    let words = doc
+        .descendants(shown)
+        .into_iter()
+        .find(|&node| doc.element(node).is_some_and(|element| element.tag == "p"))?;
+    Some(
+        doc.descendants(words)
+            .into_iter()
+            .filter_map(|node| doc.text(node))
+            .collect(),
+    )
 }
 
 #[test]
@@ -2018,14 +2121,14 @@ fn a_copy_from_elsewhere_never_marks_the_open_item() {
     click(&mut rt, "copy-password");
     finish_copy(&mut rt);
     assert_eq!(confirming(&rt), ["Copy password"]);
-    assert!(!says(&rt, "copy-status", "Password copied"));
     rt.program.copy.begin_from(
         "Password copied",
         crate::details::CopiedFrom::Secret(open + 1, backend::SecretField::Password),
     );
     finish_copy(&mut rt);
     assert!(confirming(&rt).is_empty());
-    assert!(says(&rt, "copy-status", "Password copied"));
+    let title = rt.program.logins[open + 1].title.clone();
+    assert_eq!(alert(&rt), Some(format!("{title} password copied")));
 }
 
 #[test]
@@ -2036,12 +2139,13 @@ fn a_copy_from_the_list_or_a_shown_note_is_confirmed_on_screen() {
         crate::details::CopiedFrom::Secret(0, backend::SecretField::Password),
     );
     finish_copy(&mut rt);
-    assert!(says(&rt, "utility-feedback", "Password copied"));
+    let title = rt.program.logins[0].title.clone();
+    assert_eq!(alert(&rt), Some(format!("{title} password copied")));
     let mut rt = make_runtime(Desktop::scene(false, true, "detail"));
     rt.program.copy.begin("Note copied");
     finish_copy(&mut rt);
     assert!(confirming(&rt).is_empty());
-    assert!(says(&rt, "copy-status", "Note copied"));
+    assert_eq!(alert(&rt).as_deref(), Some("Note copied"));
 }
 
 #[test]
@@ -2059,13 +2163,31 @@ fn one_code_card_confirms_when_two_share_an_issuer() {
 #[test]
 fn recent_items_stay_within_reach_in_a_narrow_window() {
     let mut rt = make_runtime(Desktop::scene(false, false, "list"));
-    assert!(vault_nodes(&rt, "recent-chip").is_empty());
-    click(&mut rt, "account-2");
+    let plain = rt
+        .program
+        .logins
+        .iter()
+        .position(|login| !login.favourite && !login.deleted)
+        .unwrap();
+    let id = format!("recent-{plain}");
+    assert!(input::node(&rt, &id).is_none());
+    click(&mut rt, &format!("account-{plain}"));
     click(&mut rt, "back");
     rt.view_mut().update().unwrap();
-    assert_eq!(vault_nodes(&rt, "recent-chip").len(), 1);
-    click(&mut rt, "recent-2");
-    assert_eq!(rt.program.selected_index(), Some(2));
+    click(&mut rt, &id);
+    assert_eq!(rt.program.selected_index(), Some(plain));
+    click(&mut rt, "back");
+    let favourite = rt
+        .program
+        .logins
+        .iter()
+        .position(|login| login.favourite && !login.deleted)
+        .unwrap();
+    click(&mut rt, &format!("pass-{favourite}"));
+    assert_eq!(rt.program.selected_index(), Some(favourite));
+    click(&mut rt, "back");
+    assert!(input::node(&rt, &format!("pass-{favourite}")).is_some());
+    assert!(input::node(&rt, &format!("recent-{favourite}")).is_none());
 }
 
 #[test]
@@ -2200,10 +2322,13 @@ fn vault_design_rows_keep_warnings_and_record_icons_with_the_right_item() {
         .into_iter()
         .find(|&n| doc.parent(n) == Some(details))
         .unwrap();
-    assert!(
-        vault_nodes(&rt, "entry-warning-label")
-            .iter()
-            .any(|&n| doc.parent(n) == Some(warning))
+    assert_eq!(
+        doc.element(warning).unwrap().get_attr("aria-label"),
+        Some("Needs a look")
+    );
+    assert_eq!(
+        doc.element(row).unwrap().get_attr("aria-describedby"),
+        Some("entry-warning-0")
     );
     assert!(
         vault_nodes(&rt, "website-icon-content")
@@ -2273,14 +2398,7 @@ fn vault_design_one_add_trigger_supports_keyboard_and_lock() {
     assert!(input::node(&rt, "filter-1").is_some());
     send_key(&mut rt, Key::Escape);
     click(&mut rt, "select");
-    assert!(
-        rt.view()
-            .doc
-            .element(input::node(&rt, "add-item").unwrap())
-            .unwrap()
-            .get_attr("disabled")
-            .is_some()
-    );
+    assert!(input::node(&rt, "add-item").is_none());
     click(&mut rt, "select");
     click(&mut rt, "add-item");
     rt.sender().send(Msg::Lock).unwrap();
@@ -2427,7 +2545,7 @@ fn vault_design_empty_vault_offers_a_first_login() {
 }
 
 #[test]
-fn vault_design_warning_replaces_only_the_narrow_flagged_subtitle() {
+fn vault_design_warning_marks_only_the_flagged_row_and_keeps_its_subtitle() {
     let mut model = Desktop::scene(false, false, "list");
     let items = Rc::make_mut(&mut model.logins);
     Rc::make_mut(&mut items[0]).needs_work = true;
@@ -2467,9 +2585,11 @@ fn vault_design_warning_replaces_only_the_narrow_flagged_subtitle() {
         let row = input::node(&rt, &format!("account-{index}")).unwrap();
         rt.view_mut().focus(Some(row), true);
         rt.view_mut().update().unwrap();
-        assert_eq!(opacity(&rt, 0), index as f32);
+        assert_eq!(opacity(&rt, 0), 1.);
         assert_eq!(opacity(&rt, 1), 1.);
     }
+    assert!(input::node(&rt, "entry-warning-0").is_some());
+    assert!(input::node(&rt, "entry-warning-1").is_none());
 }
 
 #[test]
@@ -2658,7 +2778,9 @@ fn vault_design_real_presses_switch_only_between_menu_triggers() {
     press(&mut rt, "select", false);
     assert!(rt.program.bulk.is_some());
     press(&mut rt, "filter", false);
-    press(&mut rt, "add-item", false);
+    assert!(input::node(&rt, "add-item").is_none());
+    assert_eq!(rt.program.list.menu, Some(VaultMenu::Filter));
+    press(&mut rt, "filter", false);
     assert_eq!(rt.program.list.menu, None);
     assert!(!rt.program.editing());
     assert!(rt.program.bulk.is_some());
@@ -2983,8 +3105,21 @@ fn the_vault_opens_with_the_logins_to_fix_and_why() {
             })
             .collect::<Vec<usize>>()
     };
-    assert_eq!(shown(&rt, "look-"), due);
-    assert_eq!(vault_nodes(&rt, "home-reason").len(), due.len());
+    let mut listed = shown(&rt, "look-");
+    listed.sort_unstable();
+    assert_eq!(listed, due);
+    let doc = &rt.view().doc;
+    let reasons: Vec<String> = vault_nodes(&rt, "home-reason")
+        .into_iter()
+        .map(|node| {
+            let inside = doc.descendants(node).into_iter();
+            inside.filter_map(|node| doc.text(node)).collect()
+        })
+        .collect();
+    assert_eq!(
+        reasons,
+        ["Weak password", "Weak password", "Website missing"]
+    );
     click(&mut rt, "open-security");
     assert_eq!(rt.program.page, Some(Page::Security));
 
@@ -2998,8 +3133,8 @@ fn the_vault_opens_with_the_logins_to_fix_and_why() {
     }
     model.findings_count = 0;
     let rt = make_runtime(model);
-    assert!(input::node(&rt, "open-security").is_none());
     assert!(shown(&rt, "look-").is_empty());
+    assert!(screen_text(&rt, "No issues found"));
 }
 
 #[test]
@@ -3058,7 +3193,7 @@ fn unified_recent_is_bounded_and_reads_the_live_title() {
     Rc::make_mut(&mut rows[6]).deleted = true;
     Rc::make_mut(&mut rows[7]).title = "Renamed\u{202e}item".into();
     let mut rt = make_runtime(model);
-    assert!(vault_nodes(&rt, "recent-chip").is_empty());
+    assert!(input::node(&rt, "recent-7").is_none());
     click(&mut rt, "back");
     assert!(input::node(&rt, "recent-6").is_none());
     let chip = input::node(&rt, "recent-7").unwrap();
@@ -3460,7 +3595,6 @@ fn native_pages_backups_only_offer_real_snapshots_and_cancel_on_leave() {
     assert_eq!(rt.program.backup_count(), 0);
     click(&mut rt, "backup-create");
     let id = rt.program.workflows.backups[0].id.clone();
-    click(&mut rt, &format!("backup-verify-{id}"));
     assert!(rt.program.workflows.backups[0].verified);
     click(&mut rt, &format!("backup-restore-{id}"));
     click(&mut rt, "nav-history");
@@ -3974,33 +4108,33 @@ fn native_pages_trash_only_purges_confirmed_rows() {
 #[test]
 fn native_pages_copy_feedback_waits_for_publication() {
     for (scene, id, message) in [
-        ("authenticator", "totp-copy-1", "Authenticator code copied"),
-        ("tools", "tools-copy", "Generated secret copied"),
+        (
+            "authenticator",
+            "totp-copy-1",
+            "GitHub authenticator code copied",
+        ),
+        ("tools", "tools-copy", "Password copied"),
     ] {
         for success in [true, false] {
             let mut rt = make_runtime(Desktop::scene(false, true, scene));
             click(&mut rt, id);
-            assert!(input::node(&rt, "utility-copy-feedback").is_none());
+            assert_eq!(alert(&rt), None);
             rt.sender()
                 .send(rt.program.copy.result(success).unwrap())
                 .unwrap();
             rt.advance(Duration::ZERO);
             rt.view_mut().update().unwrap();
-            let feedback = input::node(&rt, "utility-copy-feedback").unwrap();
-            let doc = &rt.view().doc;
             let expected = if success {
                 message
             } else {
-                "Couldn't copy. Try again."
+                "Couldn't copy. Try again"
             };
-            let text: Vec<_> = doc
-                .descendants(feedback)
-                .into_iter()
-                .filter_map(|n| doc.text(n))
-                .collect();
-            assert_eq!(text, vec![expected]);
-            click(&mut rt, "nav-history");
-            assert!(input::node(&rt, "utility-copy-feedback").is_none());
+            assert_eq!(alert(&rt).as_deref(), Some(expected));
+            rt.advance(Duration::from_secs(9));
+            rt.view_mut().update().unwrap();
+            rt.advance(Duration::from_secs(1));
+            rt.view_mut().update().unwrap();
+            assert_eq!(alert(&rt), None);
         }
     }
 }
@@ -4328,7 +4462,7 @@ fn attached_pin_notice_only_reports_enrollment() {
     pump_worker(&mut rt);
     let prefs = &rt.program.workflows.security_prefs;
     assert!(prefs.pin_enabled);
-    assert_eq!(prefs.device.notice, Some("PIN saved."));
+    assert_eq!(alert(&rt).as_deref(), Some("PIN saved"));
 }
 
 pub(crate) fn screen_text(rt: &TestRt, label: &str) -> bool {
@@ -4399,10 +4533,10 @@ fn screens_ring_paints_the_remaining_fraction() {
         let x = (b.x + b.width / 2.).round() as usize;
         let y = (b.y + b.height / 2.).round() as usize;
         for ((px, py), painted) in [
-            (x + 11, y - 11),
-            (x + 11, y + 10),
-            (x - 11, y + 10),
-            (x - 11, y - 11),
+            (x + 11, y - 12),
+            (x + 11, y + 11),
+            (x - 12, y + 11),
+            (x - 12, y - 12),
         ]
         .into_iter()
         .zip(expected)
@@ -4415,13 +4549,87 @@ fn screens_ring_paints_the_remaining_fraction() {
             );
         }
         if remaining == 3 {
-            assert_eq!(c.pixel(x + 4, y - 15), [0, 0, 255, 255]);
+            assert_eq!(c.pixel(x + 4, y - 17), [0, 0, 255, 255]);
         }
         if remaining == 0 {
             assert!(!screen_text(&rt, "0"));
         }
         assert_ne!(c.pixel(x + 5, y - 7), [255, 0, 0, 255]);
     }
+}
+
+fn drawn_ring(remaining: u64) -> (TestRt, latticeui::raster::Canvas) {
+    let mut model = Desktop::scene(false, true, "authenticator");
+    model.workflows.auth.entries.truncate(1);
+    model.workflows.auth.entries[0].period = 30;
+    model.workflows.auth.now_secs = 3_000_000_000 + 30 - remaining;
+    let sheet = Stylesheet::parse(concat!(
+        include_str!("../../design/tokens.css"),
+        ":root{--accent-link:red;--warn-text:red;--field-bg:white;--key:white;--surface:white;--text:white;--text-2:white;--text-muted:white}
+         .sidebar,.app-chrome,.view-header,.workflow-actions,.code-countdown small{display:none}
+         .authenticator-list {width:600px}",
+        include_str!("../../design/pages.css")
+    ));
+    let rt = Application::new(model).into_runtime(
+        stylist(sheet, 900., 600., false),
+        latticeui::layout::FixedAdvance,
+    );
+    let canvas = latticeui::raster::Canvas::new(900, 600, 1., latticeui::style::value::Rgba::WHITE);
+    (rt, canvas)
+}
+
+fn reds(canvas: &latticeui::raster::Canvas) -> Vec<(usize, usize)> {
+    (0..600)
+        .flat_map(|y| (0..900).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let [r, g, b, _] = canvas.pixel(x, y);
+            r > 200 && g < 200 && b < 200
+        })
+        .collect()
+}
+
+#[test]
+fn a_ring_past_half_way_leaves_nothing_on_the_other_side() {
+    let (mut rt, mut canvas) = drawn_ring(12);
+    rt.view_mut().draw(&mut canvas);
+    rt.advance(Duration::from_secs(1));
+    rt.view_mut().draw(&mut canvas);
+    rt.advance(Duration::from_millis(900));
+    rt.view_mut().draw(&mut canvas);
+    let painted = reds(&canvas);
+    let ring = vault_nodes(&rt, "code-countdown")[0];
+    let area = rt
+        .view()
+        .frame()
+        .unwrap()
+        .layout
+        .get(ring)
+        .unwrap()
+        .border_box;
+    let (middle, low) = (area.x + area.width / 2. - 1., area.y + area.height * 0.8);
+    assert!(!painted.is_empty());
+    for (x, y) in painted {
+        assert!(
+            x as f32 >= middle && (y as f32) < low,
+            "{x},{y} in {area:?}"
+        );
+    }
+}
+
+#[test]
+fn the_ring_glides_between_two_seconds() {
+    let (mut rt, mut canvas) = drawn_ring(25);
+    rt.view_mut().draw(&mut canvas);
+    rt.advance(Duration::from_millis(1900));
+    rt.view_mut().draw(&mut canvas);
+    let mut seen = vec![reds(&canvas).len()];
+    for _ in 0..8 {
+        rt.advance(Duration::from_millis(125));
+        rt.view_mut().draw(&mut canvas);
+        seen.push(reds(&canvas).len());
+    }
+    let steps = seen.windows(2).filter(|pair| pair[1] < pair[0]).count();
+    assert!(steps >= 6, "{seen:?}");
 }
 
 #[test]
@@ -4444,7 +4652,7 @@ fn screens_history_explains_the_edit_before_preview() {
     rt.advance(Duration::from_millis(40));
     click(&mut rt, "nav-history");
     click(&mut rt, "history-group-0");
-    assert!(screen_text(&rt, "Title changed"));
+    assert!(screen_text(&rt, "You changed the name"));
     assert!(input::node(&rt, "history-restore-0").is_none());
 }
 
@@ -4499,20 +4707,20 @@ fn screens_extras_only_keeps_saved_credentials() {
     assert!(rt.program.integrations.aliases.saved_token.is_empty());
 }
 
+fn ask_from_the_terminal(rt: &mut TestRt) {
+    click(rt, "settings-tab-about");
+    click(rt, "terminal-example");
+}
+
 #[test]
 fn screens_terminal_empty_state() {
     let mut rt = make_runtime(Desktop::scene(false, true, "settings-extras"));
-    click(&mut rt, "terminal-forget-all");
-    let id = input::node(&rt, "terminal-forget-all").unwrap();
-    assert!(
-        rt.view()
-            .doc
-            .element(id)
-            .unwrap()
-            .get_attr("disabled")
-            .is_some()
-    );
-    assert!(screen_text(&rt, "Sample approvals"));
+    assert!(rt.program.integrations.terminal.permissions.is_empty());
+    assert!(input::node(&rt, "terminal-forget-all").is_none());
+    ask_from_the_terminal(&mut rt);
+    click(&mut rt, "approval-approve");
+    click(&mut rt, "settings-tab-extras");
+    assert!(input::node(&rt, "terminal-forget-all").is_some());
 }
 
 #[test]
@@ -4693,16 +4901,18 @@ fn screens_alias_replacement_requires_a_new_token() {
 #[test]
 fn screens_terminal_example_requires_approval() {
     let mut rt = make_runtime(Desktop::scene(false, true, "settings-extras"));
-    click(&mut rt, "terminal-toggle");
     click(&mut rt, "terminal-enabled");
+    click(&mut rt, "settings-tab-about");
     assert!(input::node(&rt, "terminal-example").is_none());
+    click(&mut rt, "settings-tab-extras");
     click(&mut rt, "terminal-enabled");
-    click(&mut rt, "terminal-example");
+    ask_from_the_terminal(&mut rt);
     click(&mut rt, "approval-decline");
     assert!(rt.program.integrations.terminal.permissions.is_empty());
-    click(&mut rt, "terminal-example");
+    ask_from_the_terminal(&mut rt);
     click(&mut rt, "approval-approve");
     assert_eq!(rt.program.integrations.terminal.permissions.len(), 1);
+    click(&mut rt, "settings-tab-extras");
     click(&mut rt, "terminal-forget-all");
     assert!(rt.program.integrations.terminal.permissions.is_empty());
 }
@@ -4827,16 +5037,10 @@ fn website_icons_distinguish_unsupported_vaults_from_sample_data() {
     assert!(screen_text(&rt, "Unavailable for this vault."));
     click(&mut rt, "settings-tab-extras");
     assert!(input::node(&rt, "alias-token").is_none());
-    for id in ["alias-toggle", "terminal-toggle"] {
-        assert!(
-            rt.view()
-                .doc
-                .element(input::node(&rt, id).unwrap())
-                .unwrap()
-                .get_attr("disabled")
-                .is_some()
-        );
-    }
+    assert!(input::node(&rt, "terminal-enabled").is_none());
+    let alias = input::node(&rt, "alias-toggle").unwrap();
+    let alias = rt.view().doc.element(alias).unwrap();
+    assert!(alias.get_attr("disabled").is_some());
     let mut demo = make_runtime(Desktop::scene(false, true, "settings"));
     assert!(screen_text(&demo, "14 sample icons."));
     click(&mut demo, "clear-icon-cache");
@@ -4852,28 +5056,29 @@ fn screens_review_distinguishes_preferences_from_desktop_changes() {
     ));
     assert!(screen_text(&rt, "The preview doesn't change your desktop."));
     click(&mut rt, "shell-toggle-tray");
-    assert!(screen_text(&rt, "The preview tray setting is off."));
+    assert!(!rt.program.integrations.shell.tray_enabled);
     assert!(screen_text(&rt, "The preview doesn't register shortcuts."));
     click(&mut rt, "shell-edit-shortcut");
     type_into(&mut rt, "shell-shortcut-input", "Ctrl+Alt+Q");
     click(&mut rt, "shell-apply-shortcut");
-    assert!(screen_text(&rt, "The preview shortcut is Ctrl+Alt+Q."));
+    assert_eq!(alert(&rt).as_deref(), Some("Shortcut set to Ctrl+Alt+Q"));
 }
 
 #[test]
 fn screens_review_repeat_terminal_requests_always_prompt() {
     let mut rt = make_runtime(Desktop::scene(false, true, "settings-extras"));
-    click(&mut rt, "terminal-toggle");
     for _ in 0..2 {
-        click(&mut rt, "terminal-example");
+        ask_from_the_terminal(&mut rt);
         assert!(rt.program.integrations.terminal.pending_request.is_some());
         click(&mut rt, "approval-approve");
         assert_eq!(rt.program.integrations.terminal.permissions.len(), 1);
     }
+    click(&mut rt, "settings-tab-extras");
     assert!(screen_text(&rt, "These never skip a prompt."));
     click(&mut rt, "terminal-forget-all");
-    assert!(screen_text(&rt, "None yet."));
-    click(&mut rt, "terminal-example");
+    assert!(rt.program.integrations.terminal.permissions.is_empty());
+    assert!(input::node(&rt, "terminal-forget-all").is_none());
+    ask_from_the_terminal(&mut rt);
     assert!(rt.program.integrations.terminal.pending_request.is_some());
 }
 
@@ -4895,7 +5100,7 @@ fn menus_open_beside_their_control_without_moving_the_page() {
     let ways: [&[&str]; 7] = [
         &["filter"],
         &["select", "check-0", "move", "destination"],
-        &["add-item", "add-login", "login-matching"],
+        &["add-item", "add-login", "login-more", "login-matching"],
         &["add-item", "add-login", "login-folder"],
         &["nav-settings", "settings-picker"],
         &["nav-settings", "import-source"],
@@ -4960,8 +5165,9 @@ fn menus_open_beside_their_control_without_moving_the_page() {
             if empty {
                 assert!(menu.width < 280., "{way:?} at {width}: {}", menu.width);
             } else {
+                let beside = if *last == "filter" { 48. } else { 0. };
                 assert!(
-                    (before.width - menu.width).abs() < 1.5,
+                    (before.width + beside - menu.width).abs() < 1.5,
                     "{way:?} at {width}: {} opens {}",
                     before.width,
                     menu.width
@@ -5067,7 +5273,10 @@ fn screens_user_theme_choice_still_cancels_pending_copy() {
 mod account;
 mod connected;
 mod data;
+mod home;
 mod items;
+mod motion;
+mod pin;
 mod shown;
 mod sync;
 mod typing;

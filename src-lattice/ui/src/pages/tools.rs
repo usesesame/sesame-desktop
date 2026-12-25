@@ -1,6 +1,8 @@
 use super::*;
 use crate::workflows::Tool;
 
+const SIMILAR: &str = "Leaves out letters and numbers that look alike, such as 0 and O.";
+
 fn tabs(active: Tool) -> El<Msg> {
     let tabs = [
         (Tool::Password, "Password"),
@@ -188,7 +190,7 @@ impl Desktop {
                             .class("phrase-options")
                             .child(toggle(
                                 "toggle-cap",
-                                "Capitalize words",
+                                "Capitalise words",
                                 opts.capitalize,
                                 WorkflowMsg::ToolsToggleCapitalize,
                             ))
@@ -245,7 +247,12 @@ impl Desktop {
                     .attr("role", "switch")
                     .attr("aria-checked", &opts.exclude_ambiguous.to_string())
                     .child(el("span").class("toggle-switch").child(widgets::knob()))
-                    .child(el("strong").text("Avoid similar characters")),
+                    .child(
+                        el("span")
+                            .class("setting-copy")
+                            .child(el("strong").text("Avoid similar characters"))
+                            .child(el("small").text(SIMILAR)),
+                    ),
                 )
         }
     }
@@ -291,7 +298,6 @@ impl Desktop {
         let characters = quantity(value.expose().chars().count(), "character");
         let mut heading = el("div")
             .class("output-heading")
-            .class_if("idle", checking && value.is_empty())
             .child(widgets::pins(strength, score))
             .child(
                 el("span")
@@ -304,12 +310,16 @@ impl Desktop {
                     .then(|| el("span").class("output-meta").text(characters)),
             );
         if !checking {
-            heading = heading.child(symbol(
-                "tools-regenerate",
-                "refresh",
-                "Generate again",
-                WorkflowMsg::ToolsRegenerate,
-            ));
+            heading = heading.child(
+                action(
+                    "tools-regenerate",
+                    "secondary-button",
+                    WorkflowMsg::ToolsRegenerate,
+                )
+                .attr("aria-label", "Generate again")
+                .child(icon("refresh", 16, 1.9))
+                .child(el("span").text("New")),
+            );
         }
         let field = if checking {
             el("div")
@@ -318,19 +328,37 @@ impl Desktop {
                     el("input")
                         .class("strength-input")
                         .id("tools-check")
-                        .attr("type", "password")
+                        .attr("type", if state.peek { "text" } else { "password" })
                         .attr("placeholder", "Enter a password")
                         .attr("aria-label", "Password to check")
                         .secret_value(value)
                         .on_secret_input(|s| Msg::Workflow(WorkflowMsg::ToolsCheck(s))),
                 )
                 .child(
-                    button(
-                        "tools-clear",
-                        "Clear",
-                        WorkflowMsg::ToolsCheck(Secret::new()),
-                    )
-                    .attr_if("disabled", "", value.is_empty()),
+                    el("div")
+                        .class("strength-input-tools")
+                        .child(
+                            symbol(
+                                "tools-peek",
+                                if state.peek { "eye-off" } else { "eye" },
+                                if state.peek {
+                                    "Hide password"
+                                } else {
+                                    "Show password"
+                                },
+                                WorkflowMsg::ToolsPeek,
+                            )
+                            .attr("aria-pressed", &state.peek.to_string())
+                            .attr_if("disabled", "", value.is_empty()),
+                        )
+                        .children((!value.is_empty()).then(|| {
+                            symbol(
+                                "tools-clear",
+                                "close",
+                                "Clear",
+                                WorkflowMsg::ToolsCheck(Secret::new()),
+                            )
+                        })),
                 )
         } else {
             el("div").class("output-value").child(
@@ -339,7 +367,7 @@ impl Desktop {
                     .id("tools-output")
                     .class_if("slid", state.slid)
                     .class_if("placeholder", value.is_empty())
-                    .class_if("long", value.expose().chars().count() > 28)
+                    .class_if("long", value.expose().chars().count() > 32)
                     .children(if value.is_empty() {
                         vec![el("span").text("Generate a new value")]
                     } else {
@@ -347,21 +375,38 @@ impl Desktop {
                     }),
             )
         };
-        let mut output = el("div")
-            .class("password-output")
-            .child(heading)
-            .child(field);
+        let mut output = el("div").class("password-output");
         if checking {
-            output = output.child(
-                el("p")
-                    .class("strength-privacy-note")
-                    .text("This is an estimate. Leaving this tab clears the password."),
-            );
+            let score = (!value.is_empty()).then_some(score);
+            output = output
+                .child(
+                    el("div")
+                        .class("strength-verdict")
+                        .class_if("waiting", value.is_empty())
+                        .child(
+                            el("h3")
+                                .class("security-verdict")
+                                .attr("role", "status")
+                                .text(if value.is_empty() {
+                                    "How strong is it?"
+                                } else {
+                                    strength
+                                }),
+                        )
+                        .child(opening::strength_dial(score)),
+                )
+                .child(field)
+                .child(
+                    el("p")
+                        .class("strength-privacy-note")
+                        .text("An estimate. Nothing you type here is saved."),
+                );
         } else {
             output =
                 output
+                    .child(heading)
+                    .child(field)
                     .children(state.error.map(notice))
-                    .children(self.copy.status())
                     .child(
                         el("div")
                             .class("generator-footer")
@@ -374,7 +419,7 @@ impl Desktop {
                                     ),
                             )
                             .child(
-                                button("tools-use", "Use in a login", WorkflowMsg::ToolsUse)
+                                button("tools-use", "Save as a login", WorkflowMsg::ToolsUse)
                                     .attr_if("disabled", "", value.is_empty()),
                             ),
                     );

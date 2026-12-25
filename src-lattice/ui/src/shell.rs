@@ -8,6 +8,7 @@ pub(super) const TITLE_BAR: latticeui::platform::TitleBar = latticeui::platform:
 #[derive(Default)]
 pub(super) struct Unlock {
     pub(super) password: Secret,
+    pub(super) peek: bool,
     pub(super) error: Option<std::borrow::Cow<'static, str>>,
     pub(super) waiting: Option<String>,
     pub(super) restored: Option<std::borrow::Cow<'static, str>>,
@@ -17,7 +18,60 @@ pub(super) fn on_enter(msg: Msg) -> impl Fn(&KeyEvent) -> Option<Msg> + 'static 
     move |event| (event.key == Key::Enter && event.pressed && !event.repeat).then(|| msg.clone())
 }
 
+pub(super) fn enters(input: El<Msg>, msg: Option<Msg>) -> El<Msg> {
+    match msg {
+        Some(msg) => input.on_key(on_enter(msg)),
+        None => input,
+    }
+}
+
 impl Desktop {
+    pub(super) fn can_peek(&self) -> bool {
+        let typed = if self.is_setup_active() {
+            &self.workflows.setup.password
+        } else {
+            match self.workflows.unlock_method {
+                backend::UnlockMethod::RecoveryKit => &self.workflows.unlock_recovery,
+                _ => &self.unlock.password,
+            }
+        };
+        self.page.is_none() && !typed.is_empty()
+    }
+
+    pub(super) fn door_field(&self, input: El<Msg>, peekable: bool) -> El<Msg> {
+        let shown = self.unlock.peek;
+        let kind = if shown { "text" } else { "password" };
+        let label = if shown {
+            "Hide what you typed"
+        } else {
+            "Show what you typed"
+        };
+        el("div")
+            .class("door-field")
+            .class_if("shown", shown)
+            .child(input.attr("type", kind))
+            .children(peekable.then(|| {
+                el("button")
+                    .id("door-peek")
+                    .attr("type", "button")
+                    .class("icon-button")
+                    .attr("aria-label", label)
+                    .attr("title", label)
+                    .attr("aria-pressed", &shown.to_string())
+                    .attr_if("disabled", "", !self.can_peek())
+                    .on_click(Msg::Workflow(WorkflowMsg::Peek))
+                    .child(icon(if shown { "eye-off" } else { "eye" }, 18, 1.8))
+            }))
+    }
+
+    fn pin_length(&self) -> usize {
+        if self.store.backed_by_vault() {
+            workflows::MIN_SAVED_PIN_DIGITS
+        } else {
+            workflows::MIN_PIN_DIGITS
+        }
+    }
+
     pub(super) fn chrome(&self) -> El<Msg> {
         let button = |action, label: &str, glyph| {
             let button = el("button")
@@ -52,7 +106,6 @@ impl Desktop {
             )
             .child(el("div").class("chrome-drag-space"))
             .children(self.kit_request_alert())
-            .children(self.undo_notice())
             .children(self.idle_alert());
         if cfg!(target_os = "macos") {
             return header;
@@ -99,6 +152,7 @@ impl Desktop {
 
     pub(super) fn blocked_screen(&self, reason: &str) -> El<Msg> {
         opening_panel(
+            false,
             el("section")
                 .class("unlock-card")
                 .attr("role", "alert")
@@ -120,9 +174,87 @@ impl Desktop {
         )
     }
 
+    fn pin_entry(&self) -> El<Msg> {
+        let failed = self.unlock.error.is_some();
+        let typed = self.workflows.unlock_pin.len();
+        let slots = typed.max(self.pin_length());
+        el("div")
+            .class("pin-entry")
+            .class_if("failed", failed)
+            .class_if("long", slots > 8)
+            .child(
+                el("input")
+                    .key(self.workflows.pin_presses)
+                    .id("unlock-pin")
+                    .attr("type", "password")
+                    .attr_if("aria-invalid", "true", failed)
+                    .attr_if("aria-describedby", "unlock-error", failed)
+                    .secret_value(&self.workflows.unlock_pin)
+                    .on_key(on_enter(Msg::Workflow(WorkflowMsg::SubmitPinUnlock)))
+                    .on_secret_input(|s| Msg::Workflow(WorkflowMsg::UnlockPinInput(s))),
+            )
+            .child(
+                el("div")
+                    .class("pin-dots")
+                    .attr("aria-hidden", "true")
+                    .children((0..slots).map(|slot| {
+                        el("span")
+                            .key(slot)
+                            .class("pin-dot")
+                            .class_if("filled", slot < typed)
+                    })),
+            )
+    }
+
+    fn pin_pad(&self) -> El<Msg> {
+        let key = |id: String, label: String, message: WorkflowMsg| {
+            el("button")
+                .key(&id)
+                .id(&id)
+                .attr("type", "button")
+                .attr("tabindex", "-1")
+                .attr("aria-label", &label)
+                .class("pin-key")
+                .on_click(Msg::Workflow(message))
+        };
+        let digit = |digit: u8| {
+            key(
+                format!("pin-key-{digit}"),
+                digit.to_string(),
+                WorkflowMsg::PinKey(workflows::PinKey::Digit(digit)),
+            )
+            .text(digit.to_string())
+        };
+        el("div")
+            .class("pin-pad")
+            .children((1..10).map(digit))
+            .child(
+                key(
+                    "pin-key-erase".into(),
+                    "Delete".into(),
+                    WorkflowMsg::PinKey(workflows::PinKey::Erase),
+                )
+                .class("quiet")
+                .attr_if("disabled", "", self.workflows.unlock_pin.is_empty())
+                .child(icon("erase", 24, 1.7)),
+            )
+            .child(digit(0))
+            .child(
+                key(
+                    "pin-key-open".into(),
+                    "Unlock".into(),
+                    WorkflowMsg::SubmitPinUnlock,
+                )
+                .class("open")
+                .class_if("early", self.workflows.unlock_pin.len() < self.pin_length())
+                .child(icon("arrow-right", 24, 2.1)),
+            )
+    }
+
     pub(super) fn unlock_screen(&self) -> El<Msg> {
         if self.store.unlocking() {
             return opening_panel(
+                self.closing,
                 el("section")
                     .class("unlock-card unlocking")
                     .attr("aria-labelledby", "unlock-heading")
@@ -156,7 +288,7 @@ impl Desktop {
                         .on_click(Msg::Reopen)
                         .text("Reopen test vault"),
                 );
-            return opening_panel(card);
+            return opening_panel(self.closing, card);
         }
         let method = self.workflows.unlock_method;
         let (heading, hint) = match method {
@@ -197,7 +329,11 @@ impl Desktop {
                 ),
             ]
             .into_iter()
-            .filter(|(m, _, _, available)| *available && *m != method)
+            .filter(|(m, _, _, available)| {
+                let detour = method == backend::UnlockMethod::Pin
+                    && *m == backend::UnlockMethod::RecoveryKit;
+                *available && *m != method && !detour
+            })
             .map(|(m, label, id, _)| {
                 let locked = m == backend::UnlockMethod::Pin
                     && prefs.pin_attempts >= workflows::MAX_PIN_ATTEMPTS;
@@ -215,28 +351,24 @@ impl Desktop {
         match method {
             backend::UnlockMethod::Password => {
                 form = form
+                    .child(el("label").attr("for", PASSWORD_ID).text("Master password"))
                     .child(
-                        el("label")
-                            .class("sr-only")
-                            .attr("for", PASSWORD_ID)
-                            .text("Master password"),
-                    )
-                    .child(
-                        el("input")
-                            .id(PASSWORD_ID)
-                            .attr("name", PASSWORD_ID)
-                            .attr("placeholder", "Master password")
-                            .attr("type", "password")
-                            .attr_if("aria-invalid", "true", self.unlock.error.is_some())
-                            .attr_if(
-                                "aria-describedby",
-                                "unlock-error",
-                                self.unlock.error.is_some(),
-                            )
-                            .attr("spellcheck", "false")
-                            .secret_value(&self.unlock.password)
-                            .on_key(on_enter(Msg::Unlock))
-                            .on_secret_input(Msg::Password),
+                        self.door_field(
+                            el("input")
+                                .id(PASSWORD_ID)
+                                .attr("name", PASSWORD_ID)
+                                .attr_if("aria-invalid", "true", self.unlock.error.is_some())
+                                .attr_if(
+                                    "aria-describedby",
+                                    "unlock-error",
+                                    self.unlock.error.is_some(),
+                                )
+                                .attr("spellcheck", "false")
+                                .secret_value(&self.unlock.password)
+                                .on_key(on_enter(Msg::Unlock))
+                                .on_secret_input(Msg::Password),
+                            true,
+                        ),
                     );
             }
             backend::UnlockMethod::Pin => {
@@ -251,46 +383,32 @@ impl Desktop {
                             )))
                             .text("Vault PIN"),
                     )
-                    .child(
-                        el("input")
-                            .id("unlock-pin")
-                            .attr("type", "password")
-                            .attr("placeholder", "PIN")
-                            .attr_if("aria-invalid", "true", self.unlock.error.is_some())
-                            .attr_if(
-                                "aria-describedby",
-                                "unlock-error",
-                                self.unlock.error.is_some(),
-                            )
-                            .secret_value(&self.workflows.unlock_pin)
-                            .on_key(on_enter(Msg::Workflow(WorkflowMsg::SubmitPinUnlock)))
-                            .on_secret_input(|s| Msg::Workflow(WorkflowMsg::UnlockPinInput(s))),
-                    );
+                    .child(self.pin_entry());
             }
             backend::UnlockMethod::RecoveryKit => {
                 form = form
                     .child(
                         el("label")
-                            .class("sr-only")
                             .attr("for", "unlock-recovery")
                             .text("Recovery kit"),
                     )
                     .child(
-                        el("input")
-                            .id("unlock-recovery")
-                            .attr("type", "password")
-                            .attr("placeholder", "Recovery kit")
-                            .attr_if("aria-invalid", "true", self.unlock.error.is_some())
-                            .attr_if(
-                                "aria-describedby",
-                                "unlock-error",
-                                self.unlock.error.is_some(),
-                            )
-                            .secret_value(&self.workflows.unlock_recovery)
-                            .on_key(on_enter(Msg::Workflow(WorkflowMsg::SubmitRecoveryUnlock)))
-                            .on_secret_input(|s| {
-                                Msg::Workflow(WorkflowMsg::UnlockRecoveryInput(s))
-                            }),
+                        self.door_field(
+                            el("input")
+                                .id("unlock-recovery")
+                                .attr_if("aria-invalid", "true", self.unlock.error.is_some())
+                                .attr_if(
+                                    "aria-describedby",
+                                    "unlock-error",
+                                    self.unlock.error.is_some(),
+                                )
+                                .secret_value(&self.workflows.unlock_recovery)
+                                .on_key(on_enter(Msg::Workflow(WorkflowMsg::SubmitRecoveryUnlock)))
+                                .on_secret_input(|s| {
+                                    Msg::Workflow(WorkflowMsg::UnlockRecoveryInput(s))
+                                }),
+                            true,
+                        ),
                     );
             }
             backend::UnlockMethod::WindowsHello => {
@@ -303,15 +421,18 @@ impl Desktop {
                 ));
             }
         }
-        if let Some(error) = &self.unlock.error {
-            form = form.child(
-                el("p")
-                    .id("unlock-error")
-                    .class("form-error")
-                    .attr("role", "alert")
-                    .text(error.to_string()),
-            );
-        }
+        let failed = self.unlock.error.as_ref().map(|error| {
+            el("p")
+                .id("unlock-error")
+                .class("form-error")
+                .attr("role", "alert")
+                .text(error.to_string())
+        });
+        form = if method == backend::UnlockMethod::Pin {
+            form.child(el("div").class("pin-note").children(failed))
+        } else {
+            form.children(failed)
+        };
         let (submit_id, submit_msg, submit_label) = match method {
             backend::UnlockMethod::Password => ("unlock-vault", Msg::Unlock, "Unlock"),
             backend::UnlockMethod::Pin => (
@@ -331,6 +452,7 @@ impl Desktop {
             ),
         };
         form = form
+            .children((method == backend::UnlockMethod::Pin).then(|| self.pin_pad()))
             .child(
                 el("button")
                     .class("primary-button full")
@@ -341,8 +463,10 @@ impl Desktop {
             )
             .child(methods);
         opening_panel(
+            self.closing,
             el("section")
                 .class("unlock-card")
+                .class_if("with-pin", method == backend::UnlockMethod::Pin)
                 .attr("aria-labelledby", "unlock-heading")
                 .child(el("h1").id("unlock-heading").text(heading))
                 .children(self.unlock.restored.as_ref().map(|said| {
@@ -375,6 +499,12 @@ impl Desktop {
         )
     }
 
+    pub(super) fn wants_attention(&self) -> bool {
+        workflows::SettingsTab::ALL
+            .into_iter()
+            .any(|tab| self.needs_attention(tab))
+    }
+
     pub(super) fn sidebar(&self) -> El<Msg> {
         let nav = el("nav")
             .attr("aria-label", "Primary navigation")
@@ -383,16 +513,14 @@ impl Desktop {
                 let mut group = el("div")
                     .key(items[0].item().0)
                     .class("nav-group")
+                    .class_if("spare", items[0] != Page::Vault)
                     .class_if("utility", label.is_empty());
                 if !label.is_empty() {
                     group = group.child(el("p").class("sr-only").text(*label));
                 }
                 group.children(items.iter().map(|&page| {
                     let (id, label, glyph) = page.item();
-                    let attention = page == Page::Settings
-                        && workflows::SettingsTab::ALL
-                            .into_iter()
-                            .any(|tab| self.needs_attention(tab));
+                    let attention = page == Page::Settings && self.wants_attention();
                     let mut button = el("button").key(id).id(&format!("nav-{id}"));
                     if page == Page::Vault && self.can_focus_search() {
                         let current = self.page;
@@ -402,7 +530,7 @@ impl Desktop {
                     let findings = page == Page::Security && self.findings() > 0;
                     button
                         .attr("type", "button")
-                        .class_if("active", current)
+                        .class_if("active", current && self.list.menu != Some(VaultMenu::More))
                         .attr_if("aria-current", "page", current)
                         .attr(
                             "aria-label",
@@ -435,7 +563,8 @@ impl Desktop {
                                 .then(|| el("span").class("nav-flag").attr("aria-hidden", "true")),
                         )
                 }))
-            }));
+            }))
+            .children((!self.list.pinned_list).then(|| self.choices(VaultMenu::More)));
         let minutes = self.workflows.security_prefs.auto_lock_minutes;
         el("aside").class("sidebar").child(nav).child(
             el("div")
@@ -490,14 +619,16 @@ impl Desktop {
     }
 }
 
-pub(super) fn opening_panel(card: El<Msg>) -> El<Msg> {
+pub(super) fn opening_panel(closing: bool, card: El<Msg>) -> El<Msg> {
     el("main").class("opening-frame").child(
         el("div").class("opening-hall").child(
             el("div")
                 .class("opening-panel")
+                .class_if("closing", closing)
                 .children(opening::door_steps())
                 .child(opening::door_key())
-                .child(card),
+                .child(card)
+                .children(closing.then(opening::door_closing).into_iter().flatten()),
         ),
     )
 }

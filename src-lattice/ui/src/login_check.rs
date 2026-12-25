@@ -210,7 +210,7 @@ impl Desktop {
                     }
                 )),
             (None, _) => el("p").attr("role", "status").text(
-                "Sesame sends the first five characters of this password's SHA-1 hash to Have I Been Pwned.",
+                "Your password stays here. Sesame sends Have I Been Pwned five characters of a one-way code.",
             ),
         };
         let proof = check.ask.then(|| {
@@ -222,6 +222,7 @@ impl Desktop {
                 .attr_if("disabled", "", running)
                 .secret_value(&check.proof)
                 .on_secret_input(move |value| step(Step::Proof(value)))
+                .on_key(shell::on_enter(step(Step::Run)))
         });
         let label = match check.stage {
             Stage::Running => "Checking…",

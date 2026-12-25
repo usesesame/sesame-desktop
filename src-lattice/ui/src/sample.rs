@@ -194,7 +194,7 @@ pub(super) fn seeded() -> Vec<Rc<Login>> {
                     folder: folder.map(Destination::Named),
                     needs_work: *needs_work,
                     favourite: *favourite,
-                    used: ((i * 5 + 3) % 7) as u32,
+                    used: last_used((i * 5 + 3) % 7, i),
                     changed: ((i * 3 + 1) % 7) as u32,
                     score: if *needs_work {
                         20 + i as u8
@@ -208,6 +208,13 @@ pub(super) fn seeded() -> Vec<Rc<Login>> {
             },
         )
         .collect()
+}
+
+fn last_used(rank: usize, place: usize) -> u32 {
+    const AGO: [u32; 6] = [777_600, 259_200, 90_000, 18_000, 7_200, 720];
+    let now = u32::try_from(crate::workflows::current_unix_secs()).unwrap_or(u32::MAX);
+    rank.checked_sub(1)
+        .map_or(0, |rank| now - AGO[rank] - 60 * place as u32)
 }
 
 fn password_scored(password_score: u8) -> Box<backend::LoginOptions> {
@@ -270,6 +277,12 @@ pub(super) fn long_list() -> Vec<Rc<Login>> {
 }
 
 impl Desktop {
+    pub fn with_site_images(mut self, images: SiteImages) -> Self {
+        self.sample_icons = images;
+        self.apply_icons();
+        self
+    }
+
     pub fn new(dark: bool) -> Desktop {
         Desktop::with_logins(dark, false)
     }
@@ -319,6 +332,17 @@ impl Desktop {
         p.compact_settings = !wide;
         match name {
             "locked" => p.page = None,
+            "pin" | "pin-typed" | "pin-long" | "pin-wrong" => {
+                p.page = None;
+                p.workflows.security_prefs.pin_enabled = true;
+                p.workflows.unlock_method = backend::UnlockMethod::Pin;
+                match name {
+                    "pin-typed" => p.workflows.unlock_pin = Secret::from("271"),
+                    "pin-long" => p.workflows.unlock_pin = Secret::from("271828182845"),
+                    "pin-wrong" => p.unlock.error = Some("Incorrect PIN. Try again.".into()),
+                    _ => {}
+                }
+            }
             "detail" | "long-detail" => {
                 p.list.selected = Some(1);
                 p.list.detail = true;

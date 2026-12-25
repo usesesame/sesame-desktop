@@ -30,15 +30,21 @@ pub fn place_markers<M: TextMeasure>(rt: &mut Runtime<Desktop, M>) {
         let Some(group) = v.doc.parent(mark) else {
             continue;
         };
-        let active = v.doc.descendants(group).into_iter().find(|&n| {
-            v.doc.element(n).is_some_and(|e| {
-                e.tag == "button"
-                    && (e.has_class("active")
-                        || e.get_attr("aria-pressed") == Some("true")
-                        || e.get_attr("aria-current") == Some("page"))
+        let mut active: Vec<_> = v
+            .doc
+            .descendants(group)
+            .into_iter()
+            .filter_map(|n| {
+                let e = v.doc.element(n).filter(|e| e.tag == "button")?;
+                let highlighted = e.has_class("active");
+                (highlighted
+                    || e.get_attr("aria-pressed") == Some("true")
+                    || e.get_attr("aria-current") == Some("page"))
+                .then_some((!highlighted, n))
             })
-        });
-        let position = active.and_then(|button| {
+            .collect();
+        active.sort_by_key(|&(plain, _)| plain);
+        let position = active.into_iter().find_map(|(_, button)| {
             let frame = v.frame()?;
             let parent = frame.layout.get(group)?.padding_box();
             let rect = frame.layout.get(button)?.border_box;

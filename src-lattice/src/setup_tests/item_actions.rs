@@ -154,7 +154,7 @@ fn copying_details_and_codes_records_when_the_login_was_used() {
     click(&mut w, "copy-login-email-detail");
     assert_eq!(copied(&mut w), " alex@harbor.example ");
     wait_for(&mut w, |_| saved(&core).last_used_at.is_some());
-    wait_for(&mut w, |w| shown(w, "Email copied"));
+    wait_for(&mut w, |w| shown(w, "email copied"));
     assert!(!kinds(&core).contains(&EntryKind::Copy));
 
     let fresh_code = |w: &Window| {

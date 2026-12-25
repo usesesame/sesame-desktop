@@ -98,6 +98,7 @@ fn field(
     value: &Secret,
     busy: bool,
     update: fn(Secret) -> KeyMsg,
+    submit: KeyMsg,
 ) -> El<Msg> {
     el("label").child(el("span").text(label)).child(
         el("input")
@@ -105,7 +106,8 @@ fn field(
             .attr("type", "password")
             .attr_if("disabled", "", busy)
             .secret_value(value)
-            .on_secret_input(move |value| Msg::Key(update(value))),
+            .on_secret_input(move |value| Msg::Key(update(value)))
+            .on_key(shell::on_enter(Msg::Key(submit))),
     )
 }
 
@@ -195,6 +197,7 @@ impl Desktop {
             &state.current,
             busy,
             KeyMsg::Current,
+            KeyMsg::Submit,
         ));
         if form == KeyForm::Password {
             fields = fields
@@ -209,6 +212,7 @@ impl Desktop {
                     &state.kit,
                     busy,
                     KeyMsg::Kit,
+                    KeyMsg::Submit,
                 ))
                 .child(
                     el("button")
@@ -225,6 +229,7 @@ impl Desktop {
                     &state.next,
                     busy,
                     KeyMsg::Next,
+                    KeyMsg::Submit,
                 ))
                 .child(field(
                     "key-confirm",
@@ -232,6 +237,7 @@ impl Desktop {
                     &state.confirm,
                     busy,
                     KeyMsg::Confirm,
+                    KeyMsg::Submit,
                 ));
         }
         if form == KeyForm::IssueKit {
@@ -306,6 +312,7 @@ impl Desktop {
                 &state.current,
                 busy,
                 KeyMsg::Current,
+                KeyMsg::SaveFile,
             ))
             .child(
                 el("button")
@@ -395,12 +402,12 @@ impl Desktop {
         rows.push(
             el("article")
                 .child(setting(
-                    "Ask for master password before showing or copying",
-                    "Each check lasts two minutes. One-time codes still show.",
+                    "Confirm before showing or copying",
+                    "Asks for your master password. One-time codes stay visible.",
                 ))
                 .child(switch(
                     "toggle-ask-password",
-                    "Ask for master password before showing or copying",
+                    "Confirm before showing or copying",
                     desktop.asks_password,
                     Msg::Key(if desktop.asks_password {
                         KeyMsg::Open(KeyForm::StopAsking)
@@ -427,11 +434,11 @@ impl Desktop {
             None => el("article")
                 .child(setting(
                     "Recovery kit",
-                    "A new kit takes 72 hours.",
+                    "Opens your vault if you forget your password.",
                 ))
                 .child(button(
                     "request-kit",
-                    "Request new kit",
+                    "Make a new kit",
                     "secondary-button settings-manage",
                     KeyMsg::Open(KeyForm::RequestKit),
                 )),
@@ -479,7 +486,7 @@ impl Desktop {
         let shown_error = state.error.as_ref().filter(|_| !self.key_dialog_open());
         el("section")
             .class("settings-group")
-            .child(el("h3").text("Your vault key"))
+            .child(el("h3").text("Password and recovery"))
             .children(shown_error.map(|error| {
                 el("p")
                     .id("key-error")
