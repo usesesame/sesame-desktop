@@ -101,7 +101,19 @@ async fn resolve_public_host(host: String) -> VaultResult<ValidatedHost> {
 }
 
 /// One redirect only: HTTPS, same registrable domain, re-checked through the public-address pin.
-async fn fetch_icon(validated: &ValidatedHost) -> VaultResult<Vec<u8>> {
+async fn fetch_icon(validated: ValidatedHost) -> VaultResult<Vec<u8>> {
+    contain_panic(async move { fetch_site_icon(&validated).await }).await
+}
+
+async fn contain_panic<T: Send + 'static>(
+    work: impl std::future::Future<Output = VaultResult<T>> + Send + 'static,
+) -> VaultResult<T> {
+    spawn(work)
+        .await
+        .map_err(|_| "Sesame could not read that website icon.".to_string())?
+}
+
+async fn fetch_site_icon(validated: &ValidatedHost) -> VaultResult<Vec<u8>> {
     match fetch_site_path(validated, "/favicon.ico").await {
         Ok(response) => match read_icon(response).await {
             Ok(icon) => Ok(icon),
@@ -480,6 +492,11 @@ fn read_le_i32(bytes: &[u8]) -> Option<i32> {
         .map(|value| i32::from_le_bytes(*value))
 }
 
+fn contain_decoder_panic<T>(work: impl FnOnce() -> VaultResult<T>) -> VaultResult<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+        .unwrap_or_else(|_| Err(icon_format_error()))
+}
+
 fn reencode_icon(bytes: &[u8]) -> VaultResult<Vec<u8>> {
     if bytes.len() > MAX_ICON_BYTES {
         return Err(icon_size_error());
@@ -512,6 +529,10 @@ fn png_dimensions(bytes: &[u8]) -> VaultResult<(u32, u32)> {
 }
 
 fn decode_png(bytes: &[u8]) -> VaultResult<DecodedIcon> {
+    contain_decoder_panic(|| decode_png_pixels(bytes))
+}
+
+fn decode_png_pixels(bytes: &[u8]) -> VaultResult<DecodedIcon> {
     let (width, height) = png_dimensions(bytes)?;
     let mut decoder = png::Decoder::new_with_limits(
         Cursor::new(bytes),
@@ -664,7 +685,41 @@ fn decode_ico(bytes: &[u8]) -> VaultResult<DecodedIcon> {
     }
 }
 
+fn bmp_palette_covers_pixels(width: u32, height: u32, data: &[u8]) -> Option<bool> {
+    let bits = usize::from(read_le_u16(data.get(14..)?)?);
+    if !matches!(bits, 1 | 4 | 8) {
+        return Some(true);
+    }
+    let capacity = 1_usize << bits;
+    let colors = read_le_u32(data.get(32..)?)? as usize;
+    if colors == 0 || colors >= capacity {
+        return Some(true);
+    }
+    let pixels = data.get(BMP_HEADER_BYTES + colors * 4..)?;
+    let width = width as usize;
+    let row_bytes = (width * bits).div_ceil(8);
+    for row in 0..height as usize {
+        let start = row * row_bytes.next_multiple_of(4);
+        let line = pixels.get(start..start + row_bytes)?;
+        for column in 0..width {
+            let bit = column * bits;
+            let shift = 8 - bits - bit % 8;
+            if usize::from(line[bit / 8] >> shift) % capacity >= colors {
+                return Some(false);
+            }
+        }
+    }
+    Some(true)
+}
+
 fn decode_ico_bmp(width: u32, height: u32, data: &[u8]) -> VaultResult<DecodedIcon> {
+    contain_decoder_panic(|| decode_ico_bmp_pixels(width, height, data))
+}
+
+fn decode_ico_bmp_pixels(width: u32, height: u32, data: &[u8]) -> VaultResult<DecodedIcon> {
+    if bmp_palette_covers_pixels(width, height, data) != Some(true) {
+        return Err(icon_format_error());
+    }
     let mut bytes = Vec::with_capacity(ICO_DIRECTORY_BYTES + ICO_ENTRY_BYTES + data.len());
     bytes.extend_from_slice(&ICO_SIGNATURE);
     bytes.extend_from_slice(&1_u16.to_le_bytes());

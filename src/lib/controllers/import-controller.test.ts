@@ -22,8 +22,7 @@ vi.mock('../vault', () => ({ PRESENCE_REQUIRED: 'presenceRequired', ...vaultApi 
 function preview(overrides: Partial<ImportPreview> = {}): ImportPreview {
   return {
     totalEntries: 2,
-    exactDuplicates: 0,
-    accountConflicts: 0,
+    alreadySaved: 0,
     duplicateEntries: 0,
     missingUrls: 0,
     invalidUrls: 0,

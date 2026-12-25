@@ -11,10 +11,14 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::task::spawn_blocking;
+use tokio::task::{spawn, spawn_blocking};
 
 include!("icon_types.rs");
 include!("icon_io.rs");
+
+#[cfg(test)]
+#[path = "website_icons_tests.rs"]
+mod tests;
 
 #[derive(Default)]
 pub struct WebsiteIconCacheStatus {
@@ -99,7 +103,7 @@ impl IconCache {
         let fetched = match resolve_public_host(host).await {
             Ok(validated) => {
                 drop(gate()?);
-                fetch_icon(&validated).await
+                fetch_icon(validated).await
             }
             Err(error) => Err(error),
         };
