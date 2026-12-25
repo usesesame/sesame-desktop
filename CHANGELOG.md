@@ -8,7 +8,8 @@ release cannot be published without saying what changed in it.
 
 - If you decline a browser pairing request or it expires, choose **Pair browser**
   to try again without closing the previous request yourself.
-- A damaged website icon no longer closes Sesame. The login keeps its plain icon.
+- A damaged website icon no longer stops other website icons from loading. The
+  login keeps its plain icon.
 - On Windows, auto-type refuses a login whose username or password holds a hidden
   key press such as Enter, and tells you why.
 - The import preview counts the accounts you already saved without saying whether

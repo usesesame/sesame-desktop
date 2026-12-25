@@ -101,3 +101,17 @@ fn a_run_of_bad_icons_never_stops_a_good_one() {
             .is_ok());
     });
 }
+
+#[test]
+fn every_icon_decoder_and_fetch_runs_inside_its_panic_guard() {
+    let source = include_str!("icon_io.rs");
+    for (function, guard) in [
+        ("async fn fetch_icon(", "contain_panic("),
+        ("fn decode_png(", "contain_decoder_panic("),
+        ("fn decode_ico_bmp(", "contain_decoder_panic("),
+    ] {
+        let start = source.find(function).expect("the guarded function");
+        let body = source[start..].split("\n}").next().expect("its body");
+        assert!(body.contains(guard), "{function} runs without {guard}");
+    }
+}
