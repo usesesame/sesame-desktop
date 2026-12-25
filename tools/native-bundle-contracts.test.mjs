@@ -9,7 +9,7 @@ import { missingServiceSettings, nativeBuildArguments, nativeIcons, nativeWindow
 import { judgeVersionOrder } from './linux-shipped-package-gate.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
-const read = (...parts) => readFileSync(path.join(root, ...parts), 'utf8')
+const read = (...parts) => readFileSync(path.join(root, ...parts), 'utf8').replaceAll('\r\n', '\n')
 const tauri = JSON.parse(read('src-tauri', 'tauri.conf.json'))
 
 test('the native Windows installer replaces the current one in place', () => {
