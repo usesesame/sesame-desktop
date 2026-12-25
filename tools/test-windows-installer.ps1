@@ -135,9 +135,19 @@ foreach ($copy in $copies) {
   })
   Assert-True ($writers.Count -eq 0) 'an ordinary user cannot write to the uninstaller copy'
 }
-$pending = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager').PendingFileRenameOperations
-$waiting = @($copies | Where-Object { $pending -contains "\??\$_" -and $pending -contains "\??\$(Split-Path -Parent $_)" })
-Assert-True ($waiting.Count -eq $copies.Count) 'Windows removes every uninstaller copy and its folder at the next restart'
+$pending = @((Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager').PendingFileRenameOperations)
+function Test-RemovedAtRestart {
+  param([string]$Path)
+  for ($index = 0; $index -lt $pending.Count; $index += 2) {
+    if ($pending[$index].EndsWith("\??\$Path", [StringComparison]::OrdinalIgnoreCase) -and [string]::IsNullOrEmpty($pending[$index + 1])) { return $true }
+  }
+  return $false
+}
+$recorded = @($pending | Where-Object { $_ -like "*$productName-uninstall-*" }) -join ', '
+foreach ($copy in $copies) {
+  Assert-True (Test-RemovedAtRestart $copy) "Windows removes the uninstaller copy at the next restart, recorded: $recorded"
+  Assert-True (Test-RemovedAtRestart (Split-Path -Parent $copy)) 'Windows removes the folder of the copy at the next restart'
+}
 
 Write-Host 'Reinstall over an old record outside Program Files'
 New-Item -ItemType Directory -Path $untrustedDirectory -Force | Out-Null
