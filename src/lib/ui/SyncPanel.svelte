@@ -365,7 +365,7 @@
             <p>{deviceNote(device)}</p>
           </div>
           {#if !device.isThisDevice}
-            <button type="button" class="text-button" disabled={$syncPanel.working || Boolean($syncPanel.alarm)} on:click={() => (removing = device.deviceId)}>
+            <button type="button" class="text-button" disabled={$syncPanel.working || $syncPanel.needsNewKey || Boolean($syncPanel.alarm)} on:click={() => (removing = device.deviceId)}>
               Remove
             </button>
           {/if}
@@ -492,7 +492,7 @@
               <strong>Change the vault key</strong>
               <p>Every device has the newer key, so you can rotate the vault key.</p>
             </div>
-            <button type="button" class="text-button" disabled={$syncPanel.working || Boolean($syncPanel.alarm)} on:click={() => (rotating = true)}>
+            <button type="button" class="text-button" disabled={$syncPanel.working || $syncPanel.needsNewKey || Boolean($syncPanel.alarm)} on:click={() => (rotating = true)}>
               Change the vault key
             </button>
           </article>

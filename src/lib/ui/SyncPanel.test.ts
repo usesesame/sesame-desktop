@@ -263,3 +263,18 @@ test.each([
   await waitFor(() => expect(passwords).toEqual(['fictional password', 'fictional password']))
   await waitFor(() => expect(screen.queryByText('FICTIONAL-KIT')).toBeNull())
 })
+
+test('removing a device and changing the key wait until this device has the new key', async () => {
+  core.invoke.mockImplementation(async (name: string) => {
+    if (name === 'sync_status') {
+      return { ...status, needsNewKey: true, devices: [...status.devices, { deviceId: 'd2', label: 'Fictional phone', state: 'approved', isThisDevice: false, addedIndex: 2, newerKey: true }] }
+    }
+    if (name === 'sync_coordinator_status') return idle
+    throw new Error(`unexpected ${name}`)
+  })
+  render(SyncPanel)
+  await screen.findByText('Take the new vault key')
+  for (const name of ['Remove', 'Change the vault key']) {
+    expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true)
+  }
+})

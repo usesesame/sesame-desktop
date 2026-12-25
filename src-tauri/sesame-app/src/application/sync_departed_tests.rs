@@ -357,6 +357,76 @@
     }
 
     #[test]
+    fn a_kept_version_opens_with_the_new_key_when_another_device_made_it() {
+        let fixture = after_leaving();
+        both_devices_edited(&fixture);
+        fixture.world().conflict_next_rekey = true;
+        fixture.take(false).expect_err("another device was first");
+        fixture.take(true).expect("the laptop makes the new key");
+
+        let taken = fixture.take_result(false).expect("the desktop takes it");
+
+        assert!(taken.kept_other_version);
+        assert_eq!(
+            vault_key(&fixture.devices.desktop),
+            vault_key(&fixture.devices.laptop)
+        );
+        the_other_version_is_kept_and_the_desktop_can_upload(&fixture);
+    }
+
+    #[test]
+    fn a_kept_version_is_still_found_when_receipt_of_the_new_key_was_refused() {
+        let fixture = after_leaving();
+        both_devices_edited(&fixture);
+        fixture.world().conflict_next_rekey = true;
+        fixture.take(false).expect_err("another device was first");
+        fixture.take(true).expect("the laptop makes the new key");
+        fixture.world().refuse_activation = true;
+        fixture.take(false).expect_err("the service is unavailable");
+        fixture.world().refuse_activation = false;
+
+        let taken = fixture.take_result(false).expect("the desktop finishes");
+
+        assert!(taken.kept_other_version);
+        the_other_version_is_kept_and_the_desktop_can_upload(&fixture);
+    }
+
+    #[test]
+    fn a_removal_or_key_change_waits_until_a_departed_devices_key_is_replaced() {
+        let fixture = after_leaving();
+        laptop_saved_a_newer_version_under_the_departed_key(&fixture);
+        let (vault, store, client) = fixture.side(false);
+        let laptop = fixture.state(true).device_id;
+        let entries = fixture.world().entries.len();
+        for subject in [Some(laptop.as_str()), None] {
+            let refused = block_on(crate::application::sync_transfer::rekey_without_in_state(
+                &vault.state,
+                store,
+                &FakeEffects::new(PathBuf::new()),
+                &client,
+                crate::application::sync_transfer::RekeyRequest {
+                    prepared: &crate::sync::key_change::PreparedKeyChange::default(),
+                    subject,
+                    master_password: PASSWORD,
+                    adopt_locally: true,
+                    shown_kit: None,
+                },
+            ));
+            assert_eq!(
+                refused.err().as_deref(),
+                Some("This device has not taken the new vault key yet. Open Sync and take it.")
+            );
+        }
+        assert_eq!(fixture.world().entries.len(), entries);
+
+        fixture.take(false).expect("the desktop makes a new key");
+        assert_eq!(
+            vault_name_of(&fixture.devices.desktop),
+            "Fictional newer version"
+        );
+    }
+
+    #[test]
     fn a_wrong_password_changes_nothing_after_a_device_left() {
         let fixture = after_leaving();
         let (vault, store, client) = fixture.side(false);

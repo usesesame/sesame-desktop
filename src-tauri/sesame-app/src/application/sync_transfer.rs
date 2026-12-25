@@ -517,8 +517,7 @@ async fn take_new_key_checked(
             )
             .await?;
             if let Some(kept) = kept {
-                kept.save_under_current_key(state, store, effects);
-                taken.kept_other_version = true;
+                taken.kept_other_version = kept.save_under_current_key(state, store, effects);
             }
             return Ok(taken);
         }
@@ -531,12 +530,12 @@ async fn take_new_key_checked(
             &master_password,
             "Unlock Sesame before taking the new key.",
         )?;
-        let kept = if local.is_at_epoch_of(list) {
-            let local = keep_newest_before_new_key(state, store, effects, client, local).await?;
-            KeptVersion::find(state, store, &local)?
+        let local = if local.is_at_epoch_of(list) {
+            keep_newest_before_new_key(state, store, effects, client, local).await?
         } else {
-            None
+            local
         };
+        let kept = KeptVersion::find(state, store, &local)?;
         if refreshed.server.activated_epoch < epoch {
             let package = client.key_package().await.map_err(present)?;
             client
@@ -547,8 +546,7 @@ async fn take_new_key_checked(
         let mut taken =
             replace_departed_key(state, store, effects, client, &master_password).await?;
         if let Some(kept) = kept {
-            kept.save_under_current_key(state, store, effects);
-            taken.kept_other_version = true;
+            taken.kept_other_version = kept.save_under_current_key(state, store, effects);
         }
         return Ok(taken);
     }
@@ -584,6 +582,7 @@ async fn take_new_key_checked(
     }
     let (recovery_kit, recovery) = prepare_recovery(&key)?;
     let wraps = AdoptionWraps::seal(&key, &master_password, Some(recovery.clone()))?;
+    let other_version = KeptVersion::find(state, store, &local)?;
     state.pause_for_test("adoptionSealed");
     let (recovery_kit, kept) = {
         let mut session = state
@@ -614,6 +613,8 @@ async fn take_new_key_checked(
         }
         (recovery_kit, kept)
     };
+    let kept_other_version =
+        other_version.is_some_and(|other| other.save_under_current_key(state, store, effects));
     state.cache_pin_unlock(false);
     state.cache_hello_unlock(false);
     crate::application::unlock::discard_pin_throttle_state(state, effects);
@@ -627,7 +628,7 @@ async fn take_new_key_checked(
     Ok(SyncTakeKeyResult {
         recovery_kit,
         kit_generation: 0,
-        kept_other_version: false,
+        kept_other_version,
     })
 }
 
@@ -673,7 +674,7 @@ impl KeptVersion {
         state: &VaultState,
         store: &SyncStore,
         effects: &dyn DesktopEffects,
-    ) {
+    ) -> bool {
         let directory = store.backup_dir();
         let rewritten = state.session.lock().ok().and_then(|session| {
             crate::sync::conflict_backup::write_verified(
@@ -689,6 +690,7 @@ impl KeptVersion {
         if rewritten.is_none() || std::fs::remove_file(&self.path).is_err() {
             effects.report_backup_io_error();
         }
+        rewritten.is_some()
     }
 }
 
@@ -770,7 +772,7 @@ async fn replace_departed_key(
     let prepared = PreparedKeyChange::default();
     prepared.stage_with_kit(&key, recovery, &recovery_kit, std::time::Instant::now());
     drop(key);
-    rekey_without_in_state(
+    change_key_in_state(
         state,
         store,
         effects,
@@ -782,6 +784,7 @@ async fn replace_departed_key(
             adopt_locally: true,
             shown_kit: None,
         },
+        DepartedKey::Replace,
     )
     .await
     .map_err(|message| {
@@ -1016,12 +1019,29 @@ pub struct RekeyRequest<'a> {
     pub shown_kit: Option<&'a str>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DepartedKey {
+    Refuse,
+    Replace,
+}
+
 pub async fn rekey_without_in_state(
     state: &VaultState,
     store: &SyncStore,
     effects: &dyn DesktopEffects,
     client: &SyncClient,
     request: RekeyRequest<'_>,
+) -> Result<(), String> {
+    change_key_in_state(state, store, effects, client, request, DepartedKey::Refuse).await
+}
+
+async fn change_key_in_state(
+    state: &VaultState,
+    store: &SyncStore,
+    effects: &dyn DesktopEffects,
+    client: &SyncClient,
+    request: RekeyRequest<'_>,
+    departed_key: DepartedKey,
 ) -> Result<(), String> {
     let RekeyRequest {
         prepared,
@@ -1043,6 +1063,9 @@ pub async fn rekey_without_in_state(
         .inspect_err(|failure| store.note_fork(failure))?;
     require_current_epoch(&refreshed, &local)?;
     let list = &refreshed.update.list;
+    if adopt_locally && list.key_maker_left() && departed_key == DepartedKey::Refuse {
+        return Err(SyncFailure::not_activated().into());
+    }
     if let Some(subject) = subject {
         if list
             .member(subject)
