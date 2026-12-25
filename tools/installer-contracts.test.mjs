@@ -78,6 +78,28 @@ test('the installer fills in every value its messages show', () => {
   }
 })
 
+test('Windows starts the uninstaller in place instead of from a temporary copy', () => {
+  const code = read('src-tauri', 'nsis', 'installer.nsi')
+    .split('\n')
+    .filter((line) => !/^\s*;/.test(line))
+    .join('\n')
+
+  const commands = [...code.matchAll(/WriteRegStr SHCTX "\$\{UNINSTKEY\}" "(\w*UninstallString)" (.+)$/gm)]
+  assert.deepEqual(commands.map((match) => [match[1], match[2]]), [
+    ['UninstallString', String.raw`"$\"$INSTDIR\uninstall.exe$\" _?=$INSTDIR"`],
+    ['QuietUninstallString', String.raw`"$\"$INSTDIR\uninstall.exe$\" /S _?=$INSTDIR"`],
+  ])
+
+  const onInit = code.match(/Function un\.onInit\b([\s\S]*?)FunctionEnd/)
+  assert.ok(onInit, 'the uninstaller has no un.onInit function, so this contract read nothing')
+  assert.match(onInit[1], /!insertmacro SESAME_READ_UNINSTALL_OPTIONS \$R0/)
+  assert.doesNotMatch(onInit[1], /GetOptions\} \$CMDLINE/)
+
+  const section = code.slice(code.indexOf('Section Uninstall'))
+  assert.match(section, /\$SesameProgramLeft <> 1\s*!insertmacro SESAME_REMOVE_UNINSTALLER\s*\$\{EndIf\}/)
+  assert.doesNotMatch(section, /Delete "\$INSTDIR\\uninstall\.exe"/)
+})
+
 test('the installer pins the install directory instead of offering a choice', () => {
   const installer = read('src-tauri', 'nsis', 'installer.nsi')
   const code = installer
@@ -99,7 +121,7 @@ test('the installer pins the install directory instead of offering a choice', ()
   )
 
   const assignments = [...code.matchAll(/StrCpy\s+\$INSTDIR\s+("[^"]*"|\S+)/g)].map((match) => match[1])
-  assert.deepEqual(assignments, ['"$PROGRAMFILES64\\${PRODUCTNAME}"', '"$LOCALAPPDATA\\${PRODUCTNAME}"'])
+  assert.deepEqual(assignments, ['$1', '"$PROGRAMFILES64\\${PRODUCTNAME}"', '"$LOCALAPPDATA\\${PRODUCTNAME}"'])
 })
 
 test('the installer only runs a pre-existing uninstaller from an administrator-owned location', () => {
@@ -331,7 +353,10 @@ test('the elevated installer and uninstaller load plugins only from a folder und
 
   for (const [script, hooks] of [[template, read('src-tauri', 'nsis', 'native-host-uninstall.nsh')], [standalone, '']]) {
     const uses = instructions(`${script}\n${hooks}`).filter((line) => /\$TEMP\b|%TEMP%|GetTempFileName|\$EXEDIR/i.test(line))
-    assert.deepEqual(uses, ['UnsafeStrCpy $TEMP "$PROGRAMFILES64"', ...(script === standalone ? ['UnsafeStrCpy $TEMP "$PROGRAMFILES64"'] : [])], 'an elevated script touches a folder the user can write')
+    const expected = script === standalone
+      ? ['UnsafeStrCpy $TEMP "$PROGRAMFILES64"', 'UnsafeStrCpy $TEMP "$PROGRAMFILES64"']
+      : ['UnsafeStrCpy $TEMP "$PROGRAMFILES64"', 'StrLen $0 $EXEDIR', '${If} $1 == $EXEDIR', 'GetTempFileName $0 "$PROGRAMFILES64"']
+    assert.deepEqual(uses, expected, 'an elevated script touches a folder the user can write')
   }
 })
 

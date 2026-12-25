@@ -32,6 +32,19 @@ function Invoke-Installer {
   return $process.ExitCode
 }
 
+function Invoke-RegisteredUninstall {
+  param([string]$Name, [string]$Suffix = '')
+  $command = (Get-ItemProperty -LiteralPath (Get-UninstallKey)).$Name
+  Assert-True ($command -match '^"(?<path>[^"]+)" (?<arguments>.+)$') "$Name names a quoted program and its options"
+  $path = $Matches.path
+  $arguments = $Matches.arguments + $Suffix
+  Assert-True ($path -eq (Join-Path $expectedDirectory 'uninstall.exe')) "$Name starts the installed uninstaller"
+  $code = Invoke-Installer $path @($arguments)
+  Assert-True ($code -eq 0) "$Name$Suffix exits 0, got $code"
+  Assert-True ($null -eq (Get-UninstallKey)) "$Name$Suffix removes the uninstall key"
+  Assert-True (-not (Test-Path -LiteralPath $expectedDirectory)) "$Name$Suffix removes the install folder"
+}
+
 function Get-UninstallKey {
   foreach ($key in $uninstallKeys) {
     if (Test-Path -LiteralPath $key) { return $key }
@@ -55,8 +68,8 @@ Add-Type -TypeDefinition @"
 public sealed class PluginFolderLog {
   private readonly System.IO.FileSystemWatcher watcher;
   private readonly System.Collections.Concurrent.ConcurrentQueue<string> names = new System.Collections.Concurrent.ConcurrentQueue<string>();
-  public PluginFolderLog(string directory) {
-    watcher = new System.IO.FileSystemWatcher(directory, "ns*.tmp");
+  public PluginFolderLog(string directory, string pattern) {
+    watcher = new System.IO.FileSystemWatcher(directory, pattern);
     watcher.NotifyFilter = System.IO.NotifyFilters.DirectoryName;
     watcher.Created += (sender, created) => names.Enqueue(created.Name);
     watcher.EnableRaisingEvents = true;
@@ -66,8 +79,9 @@ public sealed class PluginFolderLog {
 "@
 
 $installer = (Resolve-Path -LiteralPath $InstallerPath).Path
-$userFolderLog = New-Object PluginFolderLog $env:TEMP
-$protectedFolderLog = New-Object PluginFolderLog $env:ProgramFiles
+$userFolderLog = New-Object PluginFolderLog $env:TEMP, 'ns*.tmp'
+$uninstallerCopyLog = New-Object PluginFolderLog $env:TEMP, '~nsu*.tmp'
+$protectedFolderLog = New-Object PluginFolderLog $env:ProgramFiles, 'ns*.tmp'
 Remove-Item -LiteralPath $decoyMarker -Force -ErrorAction SilentlyContinue
 
 Write-Host 'Fresh silent install'
@@ -90,6 +104,19 @@ Assert-True ($code -eq 0) "the silent uninstall exits 0, got $code"
 Assert-True (-not (Test-Path -LiteralPath (Join-Path $expectedDirectory $mainBinary))) "$mainBinary is removed"
 Assert-True ($null -eq (Get-UninstallKey)) 'the uninstall key is removed'
 Remove-Item -LiteralPath $expectedDirectory -Recurse -Force -ErrorAction SilentlyContinue
+
+Write-Host 'Uninstall with the registered commands'
+$code = Invoke-Installer $installer @('/S')
+Assert-True ($code -eq 0) "the install before the quiet command exits 0, got $code"
+Invoke-RegisteredUninstall 'QuietUninstallString'
+$code = Invoke-Installer $installer @('/S')
+Assert-True ($code -eq 0) "the install before the plain command exits 0, got $code"
+Invoke-RegisteredUninstall 'UninstallString' ' /S'
+$moved = @(Get-ChildItem -LiteralPath $env:ProgramFiles -File -Filter 'ns*.tmp' | ForEach-Object { $_.FullName })
+Assert-True ($moved.Count -gt 0) 'the uninstaller moves itself out of the install folder'
+$pending = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager').PendingFileRenameOperations
+$waiting = @($moved | Where-Object { $pending -contains "\??\$_" })
+Assert-True ($waiting.Count -eq $moved.Count) 'Windows removes every moved uninstaller at the next restart'
 
 Write-Host 'Reinstall over an old record outside Program Files'
 New-Item -ItemType Directory -Path $untrustedDirectory -Force | Out-Null
@@ -161,6 +188,7 @@ Remove-Item -LiteralPath $controlFolder -Force
 Assert-True ($userFolderLog.Names -contains 'nscontrol.tmp') 'a new folder in the user temporary folder is noticed'
 $userFolders = @($userFolderLog.Names | Where-Object { $_ -ne 'nscontrol.tmp' })
 Assert-True ($userFolders.Count -eq 0) "no plugin folder appears where the user can write, got $($userFolders -join ', ')"
+Assert-True ($uninstallerCopyLog.Names.Count -eq 0) "no uninstaller copy appears where the user can write, got $($uninstallerCopyLog.Names -join ', ')"
 Assert-True ($protectedFolderLog.Names.Count -gt 0) 'the plugin folders appear in Program Files'
 $left = @(Get-ChildItem -LiteralPath $env:ProgramFiles -Directory -Filter 'ns*.tmp')
 Assert-True ($left.Count -eq 0) "no plugin folder is left in Program Files, got $($left.Name -join ', ')"

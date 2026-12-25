@@ -45,6 +45,13 @@
 ;      point at its own executable.
 ;  10. The build refuses the downloadBootstrapper mode, because nothing checks
 ;      the downloaded file before it runs.
+;  11. Windows starts the uninstaller in place, from Program Files. Without
+;      `_?=` NSIS first copies it to $TEMP and runs the copy with
+;      administrator rights. A running program cannot delete itself, so the
+;      uninstaller moves its own file out of the install folder and Windows
+;      removes it at the next restart. Deployment tools often add /S to the
+;      end of the registered command, where NSIS reads it as part of the
+;      folder name, so the uninstaller reads options there too.
 ;
 ; Everything else in this file is kept intentionally equivalent to upstream
 ; (updater handling, WebView2 install, shortcuts, signing) so a
@@ -145,6 +152,42 @@ Var Webview2InstallExitCode
     UnsafeStrCpy $TEMP "$PROGRAMFILES64"
   !endif
   InitPluginsDir
+!macroend
+
+; SESAME: change 11.
+!macro SESAME_READ_UNINSTALL_OPTIONS options
+  StrCpy ${options} $CMDLINE
+  !if "${INSTALLMODE}" == "perMachine"
+    ${If} $EXEFILE == "uninstall.exe"
+      StrLen $0 $EXEDIR
+      StrCpy $1 $INSTDIR $0
+      ${If} $1 == $EXEDIR
+        StrCpy $2 $INSTDIR "" $0
+        StrCpy $INSTDIR $1
+        StrCpy ${options} "$CMDLINE $2"
+        ${GetOptions} $2 "/S" $0
+        ${IfNot} ${Errors}
+          SetSilent silent
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  !endif
+!macroend
+
+!macro SESAME_REMOVE_UNINSTALLER
+  !if "${INSTALLMODE}" == "perMachine"
+    ${If} $EXEFILE == "uninstall.exe"
+      SetOutPath "$PROGRAMFILES64"
+      GetTempFileName $0 "$PROGRAMFILES64"
+      Delete $0
+      ClearErrors
+      Rename "$INSTDIR\uninstall.exe" $0
+      ${IfNot} ${Errors}
+        System::Call 'kernel32::MoveFileEx(t r0, p 0, i 4)'
+      ${EndIf}
+    ${EndIf}
+  !endif
+  Delete "$INSTDIR\uninstall.exe"
 !macroend
 
 ; SESAME: change 7.
@@ -891,7 +934,8 @@ Section Install
   WriteRegStr SHCTX "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr SHCTX "${UNINSTKEY}" "Publisher" "${MANUFACTURER}"
   WriteRegStr SHCTX "${UNINSTKEY}" "InstallLocation" "$\"$INSTDIR$\""
-  WriteRegStr SHCTX "${UNINSTKEY}" "UninstallString" "$\"$INSTDIR\uninstall.exe$\""
+  WriteRegStr SHCTX "${UNINSTKEY}" "UninstallString" "$\"$INSTDIR\uninstall.exe$\" _?=$INSTDIR"
+  WriteRegStr SHCTX "${UNINSTKEY}" "QuietUninstallString" "$\"$INSTDIR\uninstall.exe$\" /S _?=$INSTDIR"
   WriteRegDWORD SHCTX "${UNINSTKEY}" "NoModify" "1"
   WriteRegDWORD SHCTX "${UNINSTKEY}" "NoRepair" "1"
 
@@ -952,12 +996,14 @@ Function un.onInit
 
   !insertmacro MUI_UNGETLANGUAGE
 
-  ${GetOptions} $CMDLINE "/P" $PassiveMode
+  !insertmacro SESAME_READ_UNINSTALL_OPTIONS $R0
+
+  ${GetOptions} $R0 "/P" $PassiveMode
   ${IfNot} ${Errors}
     StrCpy $PassiveMode 1
   ${EndIf}
 
-  ${GetOptions} $CMDLINE "/UPDATE" $UpdateMode
+  ${GetOptions} $R0 "/UPDATE" $UpdateMode
   ${IfNot} ${Errors}
     StrCpy $UpdateMode 1
   ${EndIf}
@@ -1008,7 +1054,7 @@ Section Uninstall
 
   ; Delete uninstaller
   ${If} $SesameProgramLeft <> 1
-    Delete "$INSTDIR\uninstall.exe"
+    !insertmacro SESAME_REMOVE_UNINSTALLER
   ${EndIf}
 
   {{#each resources_ancestors}}

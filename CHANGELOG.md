@@ -19,6 +19,9 @@ release cannot be published without saying what changed in it.
 - The Windows installer and uninstaller keep their plugin files in a folder that
   only administrators can write. The installer keeps the WebView2 setup there
   too.
+- When you uninstall Sesame from Windows Settings, the uninstaller runs from
+  Program Files instead of from a copy in your temporary folder. Windows removes
+  the last leftover file when it next restarts.
 
 ## 0.8.1
 
