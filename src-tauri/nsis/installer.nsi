@@ -36,6 +36,15 @@
 ;      removes for a bounded time, and if one is still there it exits 2 and
 ;      keeps uninstall.exe and the uninstall and install location keys so the
 ;      uninstall can run again.
+;   8. An installer or uninstaller that runs with administrator rights keeps
+;      its plugins and the WebView2 bootstrapper in a folder under Program
+;      Files, which only administrators can write. Upstream uses $TEMP, where
+;      a program running as the user can swap a file before it runs.
+;   9. The installer reads the path of the Edge updater only from HKLM.
+;      Upstream falls back to HKCU, which any program running as the user can
+;      point at its own executable.
+;  10. The build refuses the downloadBootstrapper mode, because nothing checks
+;      the downloaded file before it runs.
 ;
 ; Everything else in this file is kept intentionally equivalent to upstream
 ; (updater handling, WebView2 install, shortcuts, signing) so a
@@ -127,6 +136,14 @@ Var NoShortcutMode
 Var WixMode
 Var OldMainBinaryName
 Var SesameProgramLeft
+
+; SESAME: change 8.
+!macro SESAME_USE_PROTECTED_PLUGINS_FOLDER
+  !if "${INSTALLMODE}" == "perMachine"
+    UnsafeStrCpy $TEMP "$PROGRAMFILES64"
+  !endif
+  InitPluginsDir
+!macroend
 
 ; SESAME: change 7.
 !macro SESAME_WAIT_FOR_SHELL_TO_RELEASE executablePath
@@ -664,6 +681,8 @@ FunctionEnd
 {{/each}}
 
 Function .onInit
+  !insertmacro SESAME_USE_PROTECTED_PLUGINS_FOLDER
+
   ${GetOptions} $CMDLINE "/P" $PassiveMode
   ${IfNot} ${Errors}
     StrCpy $PassiveMode 1
@@ -735,33 +754,20 @@ Section WebView2
     ; Skip if updating
     ${If} $UpdateMode <> 1
       !if "${INSTALLWEBVIEW2MODE}" == "downloadBootstrapper"
-        Delete "$TEMP\MicrosoftEdgeWebview2Setup.exe"
-        DetailPrint "$(webview2Downloading)"
-        NSISdl::download "https://go.microsoft.com/fwlink/p/?LinkId=2124703" "$TEMP\MicrosoftEdgeWebview2Setup.exe"
-        Pop $0
-        ${If} $0 == "success"
-          DetailPrint "$(webview2DownloadSuccess)"
-        ${Else}
-          DetailPrint "$(webview2DownloadError)"
-          Abort "$(webview2AbortError)"
-        ${EndIf}
-        StrCpy $6 "$TEMP\MicrosoftEdgeWebview2Setup.exe"
-        Goto install_webview2
+        !error "Sesame ships the WebView2 bootstrapper inside the installer. Nothing checks a downloaded one."
       !endif
 
       !if "${INSTALLWEBVIEW2MODE}" == "embedBootstrapper"
-        Delete "$TEMP\MicrosoftEdgeWebview2Setup.exe"
-        File "/oname=$TEMP\MicrosoftEdgeWebview2Setup.exe" "${WEBVIEW2BOOTSTRAPPERPATH}"
+        File "/oname=$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe" "${WEBVIEW2BOOTSTRAPPERPATH}"
         DetailPrint "$(installingWebview2)"
-        StrCpy $6 "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+        StrCpy $6 "$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe"
         Goto install_webview2
       !endif
 
       !if "${INSTALLWEBVIEW2MODE}" == "offlineInstaller"
-        Delete "$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe"
-        File "/oname=$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe" "${WEBVIEW2INSTALLERPATH}"
+        File "/oname=$PLUGINSDIR\MicrosoftEdgeWebView2RuntimeInstaller.exe" "${WEBVIEW2INSTALLERPATH}"
         DetailPrint "$(installingWebview2)"
-        StrCpy $6 "$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe"
+        StrCpy $6 "$PLUGINSDIR\MicrosoftEdgeWebView2RuntimeInstaller.exe"
         Goto install_webview2
       !endif
 
@@ -771,9 +777,9 @@ Section WebView2
         DetailPrint "$(installingWebview2)"
         ; $6 holds the path to the webview2 installer
         ; SESAME: upstream Tauri interpolates $6 into the command line without
-        ; quoting it. $TEMP routinely contains a space (C:\Users\First Last\...),
+        ; quoting it. The path can contain a space (C:\Program Files\...),
         ; and CreateProcess resolves an unquoted path by trying each truncation
-        ; at a space in turn, so "C:\Users\First.exe" would be launched ahead of
+        ; at a space in turn, so "C:\Program.exe" would be launched ahead of
         ; the real bootstrapper. That is a local privilege escalation whenever
         ; this installer runs elevated and any such truncation is writable.
         ; Quoting the path removes the ambiguity.
@@ -796,9 +802,6 @@ Section WebView2
             ReadRegStr $R1 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate" "path"
           ${Else}
             ReadRegStr $R1 HKLM "SOFTWARE\Microsoft\EdgeUpdate" "path"
-          ${EndIf}
-          ${If} $R1 == ""
-            ReadRegStr $R1 HKCU "SOFTWARE\Microsoft\EdgeUpdate" "path"
           ${EndIf}
           ${If} $R1 != ""
             ; Chromium updater docs: https://source.chromium.org/chromium/chromium/src/+/main:docs/updater/user_manual.md
@@ -937,6 +940,8 @@ Function .onInstSuccess
 FunctionEnd
 
 Function un.onInit
+  !insertmacro SESAME_USE_PROTECTED_PLUGINS_FOLDER
+
   !insertmacro SetContext
 
   !if "${INSTALLMODE}" == "both"

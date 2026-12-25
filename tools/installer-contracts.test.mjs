@@ -258,7 +258,6 @@ test('installer lifecycle evidence scripts emit and compare file rows', { timeou
 })
 
 test('the installer never launches an executable through an unquoted path', () => {
-  // An unquoted $TEMP path lets a writable "C:\Users\First.exe" run instead of the bootstrapper during elevated installs.
   const installer = read('src-tauri', 'nsis', 'installer.nsi')
   const code = installer
     .split('\n')
@@ -275,4 +274,66 @@ test('the installer never launches an executable through an unquoted path', () =
       `ExecWait launches an executable through an unquoted path: ${launch}`,
     )
   }
+})
+
+const instructions = (script) => script
+  .split('\n')
+  .map((line) => line.trim())
+  .filter((line) => line && !line.startsWith(';'))
+
+const functionBody = (script, name) => {
+  const lines = instructions(script)
+  const start = lines.indexOf(`Function ${name}`)
+  assert.ok(start >= 0, `${name} was not found, so this contract read nothing`)
+  return lines.slice(start + 1, lines.indexOf('FunctionEnd', start))
+}
+
+test('the elevated installer and uninstaller load plugins only from a folder under Program Files', () => {
+  const template = read('src-tauri', 'nsis', 'installer.nsi')
+  const lines = instructions(template)
+  const start = lines.indexOf('!macro SESAME_USE_PROTECTED_PLUGINS_FOLDER')
+  assert.ok(start >= 0, 'the template no longer moves its plugins folder')
+  assert.deepEqual(lines.slice(start + 1, lines.indexOf('!macroend', start)), [
+    '!if "${INSTALLMODE}" == "perMachine"',
+    'UnsafeStrCpy $TEMP "$PROGRAMFILES64"',
+    '!endif',
+    'InitPluginsDir',
+  ])
+  for (const name of ['.onInit', 'un.onInit']) {
+    assert.equal(functionBody(template, name)[0], '!insertmacro SESAME_USE_PROTECTED_PLUGINS_FOLDER', `${name} runs something before it protects the plugins folder`)
+  }
+
+  const standalone = read('src-lattice', 'ui', 'packaging', 'windows', 'installer.nsi')
+  for (const name of ['.onInit', 'un.onInit']) {
+    assert.deepEqual(functionBody(standalone, name).slice(0, 2), ['UnsafeStrCpy $TEMP "$PROGRAMFILES64"', 'InitPluginsDir'], `${name} of the native installer`)
+  }
+
+  for (const [script, hooks] of [[template, read('src-tauri', 'nsis', 'native-host-uninstall.nsh')], [standalone, '']]) {
+    const uses = instructions(`${script}\n${hooks}`).filter((line) => /\$TEMP\b|%TEMP%|GetTempFileName|\$EXEDIR/i.test(line))
+    assert.deepEqual(uses, ['UnsafeStrCpy $TEMP "$PROGRAMFILES64"', ...(script === standalone ? ['UnsafeStrCpy $TEMP "$PROGRAMFILES64"'] : [])], 'an elevated script touches a folder the user can write')
+  }
+})
+
+test('the elevated installer runs the WebView2 setup it carries, from the protected folder', () => {
+  const lines = instructions(read('src-tauri', 'nsis', 'installer.nsi'))
+  const section = lines.slice(lines.indexOf('Section WebView2'), lines.indexOf('Section Install'))
+  assert.ok(section.length > 10, 'the WebView2 section was not found, so this contract read nothing')
+
+  const extracted = section.filter((line) => line.startsWith('File ')).map((line) => line.match(/^File "\/oname=([^"]+)"/)?.[1])
+  assert.deepEqual(extracted, ['$PLUGINSDIR\\MicrosoftEdgeWebview2Setup.exe', '$PLUGINSDIR\\MicrosoftEdgeWebView2RuntimeInstaller.exe'])
+  const launched = section.filter((line) => /^StrCpy \$6 /.test(line)).map((line) => line.match(/"([^"]+)"/)[1])
+  assert.deepEqual(launched, extracted, 'the installer launches a file other than the one it extracted')
+
+  assert.ok(!lines.some((line) => /NSISdl|inetc|https?:\/\//i.test(line)), 'the installer downloads a file')
+  const download = section.indexOf('!if "${INSTALLWEBVIEW2MODE}" == "downloadBootstrapper"')
+  assert.ok(download >= 0, 'the download mode is no longer refused')
+  assert.match(section[download + 1], /^!error /)
+  assert.equal(section[download + 2], '!endif')
+})
+
+test('no command the elevated installer runs comes from the registry of the current user', () => {
+  const lines = instructions(read('src-tauri', 'nsis', 'installer.nsi'))
+  const reads = lines.filter((line) => /^ReadReg\w+ \$\w+ (?:HKCU|HKEY_CURRENT_USER)\b/i.test(line))
+  assert.deepEqual(reads, ['ReadRegStr $4 HKCU "SOFTWARE\\Microsoft\\EdgeUpdate\\Clients\\${WEBVIEW2APPGUID}" "pv"'])
+  assert.ok(!lines.some((line) => /^Exec\w*\b.*\$4/.test(line) || /^StrCpy \$(?:6|R1) .*\$4/.test(line)), 'the version the user can write reaches a command')
 })
