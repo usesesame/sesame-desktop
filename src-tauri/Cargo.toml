@@ -21,6 +21,33 @@ opt-level = 3
 [profile.test.package.glib]
 opt-level = 3
 
+[profile.test.package.chacha20]
+opt-level = 3
+
+[profile.test.package.chacha20poly1305]
+opt-level = 3
+
+[profile.test.package.keccak]
+opt-level = 3
+
+[profile.test.package.ml-kem]
+opt-level = 3
+
+[profile.test.package.poly1305]
+opt-level = 3
+
+[profile.test.package.serde_json]
+opt-level = 3
+
+[profile.test.package.sha2]
+opt-level = 3
+
+[profile.test.package.sha3]
+opt-level = 3
+
+[profile.test.package.curve25519-dalek]
+opt-level = 3
+
 [profile.release]
 lto = true
 strip = "symbols"
@@ -104,6 +131,7 @@ ts-rs = "12.0.1"
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
 sesame-app = { path = "sesame-app", features = ["test-support"] }
+sesame-core = { path = "sesame-core", features = ["low-cost-test-kdf"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Already in the dependency graph through tauri-plugin-opener; naming it here

@@ -30,6 +30,7 @@ crate-type = ["rlib", "staticlib", "cdylib"]
 
 [features]
 test-util = []
+low-cost-test-kdf = []
 
 [dependencies]
 argon2 = { version = "0.6", features = ["zeroize"] }
@@ -49,6 +50,9 @@ url = "2.5"
 zeroize = "1.8"
 hkdf = "0.13"
 ts-rs = "12.0.1"
+
+[dev-dependencies]
+sesame-core = { path = ".", features = ["low-cost-test-kdf"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Memory"] }

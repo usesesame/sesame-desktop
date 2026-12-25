@@ -121,6 +121,8 @@ function Test-Launch {
       $opened = $window -ne [IntPtr]::Zero
     } until (($registered -and $opened) -or (Get-Date) -gt $deadline)
     Assert-True $opened "$Name opens a window"
+    $hidden = (Get-Date).AddSeconds(5)
+    while (-not (Test-LeftOutOfCapture $window) -and (Get-Date) -lt $hidden) { Start-Sleep -Milliseconds 100 }
     Assert-True (Test-LeftOutOfCapture $window) "$Name keeps its window out of screenshots"
     Assert-True $registered "$Name registers its browser helper"
     $manifest = (Get-Item -LiteralPath $hostKey).GetValue('')

@@ -30,6 +30,8 @@ pub fn master_password_kdf_params() -> KdfParams {
 fn kdf_params_with_memory(memory_kib: u32) -> KdfParams {
     let mut salt = [0_u8; 32];
     fill_random(&mut salt);
+    #[cfg(feature = "low-cost-test-kdf")]
+    crate::test_kdf::mark_salt(&mut salt);
     KdfParams {
         algorithm: "argon2id".into(),
         salt: URL_SAFE_NO_PAD.encode(salt),
@@ -85,6 +87,12 @@ fn derive_key_from_exact(password: &str, params: &KdfParams) -> VaultResult<KeyB
         Some(32),
     )
     .map_err(|_| "The vault KDF settings are invalid.".to_string())?;
+    #[cfg(feature = "low-cost-test-kdf")]
+    let (salt, config) = {
+        let mut salt = salt;
+        let config = crate::test_kdf::lower_cost(&mut salt, params, config);
+        (salt, config)
+    };
     let block_count = config.block_count();
     let mut memory: Vec<Block> = Vec::new();
     memory

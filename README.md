@@ -53,8 +53,8 @@ npm.cmd ci
 npm.cmd run tauri:dev:browser
 ```
 
-`npm run desktop:ci` runs the local checks, and CI also checks the generated
-bindings and runs the browser helper for real.
+`npm run desktop:check:changed` lints and tests the parts you changed. CI runs
+the rest on the pull request and in the merge queue.
 [CONTRIBUTING.md](CONTRIBUTING.md) explains the workflow and the security
 rules for vault, browser and sign-in code. To build installers, run
 `npm run release:bundle:windows:unsigned` for the Windows installer or

@@ -30,6 +30,8 @@ pub mod snapshot;
 #[path = "../tests/support/stack_probe.rs"]
 mod stack_probe;
 pub mod storage;
+#[cfg(feature = "low-cost-test-kdf")]
+mod test_kdf;
 pub mod throttle;
 pub mod trash;
 pub mod two_factor;
