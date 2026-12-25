@@ -944,7 +944,7 @@ try {
     Set-MachinePath ($installed.machinePath.Value.Replace(';', "`n")) 'MultiString'
     $broken = Get-State 'after the Path is changed to REG_MULTI_SZ'
     $command = (Get-ItemProperty -LiteralPath $installed.uninstallKey).UninstallString
-    Confirm-That 'the registered uninstall command is the installed uninstaller' ($command -ieq "`"$uninstaller`"") "`"$uninstaller`"" "$command"
+    Confirm-That 'the registered uninstall command is the installed uninstaller' ($command -ieq "`"$uninstaller`" /WINDOWS _?=$installDirectory") "`"$uninstaller`" /WINDOWS _?=$installDirectory" "$command"
     $launched = (Get-Date).AddSeconds(-1)
     $code = Invoke-Installer $uninstaller @('/S')
     $waited = Wait-UninstallCopy $launched

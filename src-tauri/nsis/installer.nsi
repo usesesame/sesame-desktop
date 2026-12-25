@@ -45,6 +45,13 @@
 ;      point at its own executable.
 ;  10. The build refuses the downloadBootstrapper mode, because nothing checks
 ;      the downloaded file before it runs.
+;  11. An uninstall started from Windows Settings never runs from $TEMP.
+;      Without `_?=` NSIS copies the uninstaller there and runs the copy with
+;      administrator rights. The registered command passes `_?=` and
+;      `/WINDOWS`, and the uninstaller then starts its own copy from a new
+;      folder under Program Files, which Windows removes at the next restart.
+;      Deployment tools often add /S to the end of the registered command,
+;      after `_?=`, so the options are read from the whole command line.
 ;
 ; Everything else in this file is kept intentionally equivalent to upstream
 ; (updater handling, WebView2 install, shortcuts, signing) so a
@@ -145,6 +152,58 @@ Var Webview2InstallExitCode
     UnsafeStrCpy $TEMP "$PROGRAMFILES64"
   !endif
   InitPluginsDir
+!macroend
+
+; SESAME: change 11.
+!macro SESAME_LEAVE_INSTALL_FOLDER_TO_UNINSTALL
+  !if "${INSTALLMODE}" == "perMachine"
+    System::Call 'kernel32::GetCommandLine() t .r0'
+    ${GetOptions} $0 "/WINDOWS" $1
+    ${IfNot} ${Errors}
+      StrCpy $2 ""
+      ${GetOptions} $0 "/S" $1
+      ${IfNot} ${Errors}
+        StrCpy $2 "$2 /S"
+      ${EndIf}
+      ${GetOptions} $0 "/P" $1
+      ${IfNot} ${Errors}
+        StrCpy $2 "$2 /P"
+      ${EndIf}
+      ${GetOptions} $0 "/UPDATE" $1
+      ${IfNot} ${Errors}
+        StrCpy $2 "$2 /UPDATE"
+      ${EndIf}
+      System::Call 'kernel32::GetTickCount() i .r0'
+      StrCpy $3 "$PROGRAMFILES64\${PRODUCTNAME}-uninstall-$0"
+      SetErrorLevel 2
+      ClearErrors
+      CreateDirectory "$3"
+      ${IfNot} ${Errors}
+        System::Call 'kernel32::CopyFile(t "$EXEPATH", t "$3\uninstall-copy.exe", i 1) i .r0'
+        System::Call 'kernel32::MoveFileEx(t "$3\uninstall-copy.exe", p 0, i 4)'
+        System::Call 'kernel32::MoveFileEx(t "$3", p 0, i 4)'
+        ${If} $0 <> 0
+          SetOutPath "$PROGRAMFILES64"
+          ClearErrors
+          Exec '"$3\uninstall-copy.exe"$2 _?=$EXEDIR'
+          ${IfNot} ${Errors}
+            SetErrorLevel 0
+            Quit
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+      MessageBox MB_ICONEXCLAMATION "$(unableToUninstall)" /SD IDOK
+      Quit
+    ${EndIf}
+  !endif
+!macroend
+
+!macro SESAME_REMOVE_UNINSTALLER
+  ${If} $EXEFILE == "uninstall.exe"
+    Delete "$INSTDIR\uninstall.exe"
+  ${Else}
+    !insertmacro SESAME_REMOVE_PROGRAM_FILE "$INSTDIR\uninstall.exe"
+  ${EndIf}
 !macroend
 
 ; SESAME: change 7.
@@ -891,7 +950,8 @@ Section Install
   WriteRegStr SHCTX "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr SHCTX "${UNINSTKEY}" "Publisher" "${MANUFACTURER}"
   WriteRegStr SHCTX "${UNINSTKEY}" "InstallLocation" "$\"$INSTDIR$\""
-  WriteRegStr SHCTX "${UNINSTKEY}" "UninstallString" "$\"$INSTDIR\uninstall.exe$\""
+  WriteRegStr SHCTX "${UNINSTKEY}" "UninstallString" "$\"$INSTDIR\uninstall.exe$\" /WINDOWS _?=$INSTDIR"
+  WriteRegStr SHCTX "${UNINSTKEY}" "QuietUninstallString" "$\"$INSTDIR\uninstall.exe$\" /WINDOWS /S _?=$INSTDIR"
   WriteRegDWORD SHCTX "${UNINSTKEY}" "NoModify" "1"
   WriteRegDWORD SHCTX "${UNINSTKEY}" "NoRepair" "1"
 
@@ -943,6 +1003,8 @@ FunctionEnd
 
 Function un.onInit
   !insertmacro SESAME_USE_PROTECTED_PLUGINS_FOLDER
+
+  !insertmacro SESAME_LEAVE_INSTALL_FOLDER_TO_UNINSTALL
 
   !insertmacro SetContext
 
@@ -1008,7 +1070,7 @@ Section Uninstall
 
   ; Delete uninstaller
   ${If} $SesameProgramLeft <> 1
-    Delete "$INSTDIR\uninstall.exe"
+    !insertmacro SESAME_REMOVE_UNINSTALLER
   ${EndIf}
 
   {{#each resources_ancestors}}

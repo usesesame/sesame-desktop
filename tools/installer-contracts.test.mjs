@@ -78,6 +78,38 @@ test('the installer fills in every value its messages show', () => {
   }
 })
 
+test('an uninstall from Windows Settings runs its copy from Program Files', () => {
+  const lines = instructions(read('src-tauri', 'nsis', 'installer.nsi'))
+  const macro = (name) => {
+    const start = lines.indexOf(`!macro ${name}`)
+    assert.ok(start >= 0, `${name} was not found, so this contract read nothing`)
+    return lines.slice(start + 1, lines.indexOf('!macroend', start))
+  }
+
+  assert.deepEqual(lines.filter((line) => /"\w*UninstallString"/.test(line) && line.startsWith('Write')), [
+    String.raw`WriteRegStr SHCTX "${'$'}{UNINSTKEY}" "UninstallString" "$\"$INSTDIR\uninstall.exe$\" /WINDOWS _?=$INSTDIR"`,
+    String.raw`WriteRegStr SHCTX "${'$'}{UNINSTKEY}" "QuietUninstallString" "$\"$INSTDIR\uninstall.exe$\" /WINDOWS /S _?=$INSTDIR"`,
+  ])
+
+  const start = macro('SESAME_LEAVE_INSTALL_FOLDER_TO_UNINSTALL')
+  assert.equal(start[1], "System::Call 'kernel32::GetCommandLine() t .r0'")
+  assert.equal(start[2], '${GetOptions} $0 "/WINDOWS" $1')
+  for (const option of ['/S', '/P', '/UPDATE']) {
+    assert.ok(start.includes(`\${GetOptions} $0 "${option}" $1`) && start.includes(`StrCpy $2 "$2 ${option}"`), `${option} is not passed on`)
+  }
+  assert.ok(start.includes('StrCpy $3 "$PROGRAMFILES64\\${PRODUCTNAME}-uninstall-$0"'))
+  assert.deepEqual(start.filter((line) => /\bExec\w* '/.test(line)), [String.raw`Exec '"$3\uninstall-copy.exe"$2 _?=$EXEDIR'`])
+
+  const body = functionBody(read('src-tauri', 'nsis', 'installer.nsi'), 'un.onInit')
+  assert.equal(body[1], '!insertmacro SESAME_LEAVE_INSTALL_FOLDER_TO_UNINSTALL')
+
+  const section = lines.slice(lines.indexOf('Section Uninstall'))
+  const removal = section.indexOf('!insertmacro SESAME_REMOVE_UNINSTALLER')
+  assert.equal(section[removal - 1], '${If} $SesameProgramLeft <> 1')
+  assert.ok(section.slice(removal).includes('DeleteRegKey HKLM "${UNINSTKEY}"'), 'the uninstall key goes before the uninstaller')
+  assert.ok(!section.includes(String.raw`Delete "$INSTDIR\uninstall.exe"`))
+})
+
 test('the installer pins the install directory instead of offering a choice', () => {
   const installer = read('src-tauri', 'nsis', 'installer.nsi')
   const code = installer
@@ -331,7 +363,10 @@ test('the elevated installer and uninstaller load plugins only from a folder und
 
   for (const [script, hooks] of [[template, read('src-tauri', 'nsis', 'native-host-uninstall.nsh')], [standalone, '']]) {
     const uses = instructions(`${script}\n${hooks}`).filter((line) => /\$TEMP\b|%TEMP%|GetTempFileName|\$EXEDIR/i.test(line))
-    assert.deepEqual(uses, ['UnsafeStrCpy $TEMP "$PROGRAMFILES64"', ...(script === standalone ? ['UnsafeStrCpy $TEMP "$PROGRAMFILES64"'] : [])], 'an elevated script touches a folder the user can write')
+    const expected = script === standalone
+      ? ['UnsafeStrCpy $TEMP "$PROGRAMFILES64"', 'UnsafeStrCpy $TEMP "$PROGRAMFILES64"']
+      : ['UnsafeStrCpy $TEMP "$PROGRAMFILES64"', String.raw`Exec '"$3\uninstall-copy.exe"$2 _?=$EXEDIR'`]
+    assert.deepEqual(uses, expected, 'an elevated script touches a folder the user can write')
   }
 })
 
