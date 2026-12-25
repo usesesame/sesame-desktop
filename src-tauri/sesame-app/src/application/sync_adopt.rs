@@ -4,6 +4,7 @@ use crate::application::sync::{
 use crate::application::sync_recovery::backup_stamp;
 use crate::application::DesktopEffects;
 use crate::sync::state::StateNames;
+use crate::vault::key_bytes::KeyBytes;
 use crate::vault::key_proof::NewMasterWrap;
 use crate::vault::{UnlockedVault, VaultPayload, VaultState};
 
@@ -12,7 +13,7 @@ pub fn finish_adoption_in_state(
     state: &VaultState,
     store: &SyncStore,
     effects: &dyn DesktopEffects,
-    key: [u8; 32],
+    key: &[u8; 32],
     payload: VaultPayload,
     master_password: &str,
     vault_id: &str,
@@ -140,7 +141,7 @@ impl KeptThroughAdoption {
 #[cfg(test)]
 pub fn adopt(
     vault: &mut UnlockedVault,
-    key: [u8; 32],
+    key: &[u8; 32],
     payload: VaultPayload,
     master_password: &str,
 ) -> Result<String, String> {
@@ -150,7 +151,7 @@ pub fn adopt(
 }
 
 pub struct AdoptionWraps {
-    key: zeroize::Zeroizing<[u8; 32]>,
+    key: KeyBytes,
     kdf: crate::vault::KdfParams,
     key_wrap: crate::vault::CipherBlob,
     recovery: crate::sync::key_change::PreparedRecovery,
@@ -159,21 +160,20 @@ pub struct AdoptionWraps {
 
 impl AdoptionWraps {
     pub fn seal(
-        key: [u8; 32],
+        key: &[u8; 32],
         master_password: &str,
         prepared: Option<crate::sync::key_change::PreparedRecovery>,
     ) -> Result<Self, String> {
-        let key = zeroize::Zeroizing::new(key);
-        let (kdf, key_wrap) = NewMasterWrap::derive(master_password)?.seal(&key)?;
+        let (kdf, key_wrap) = NewMasterWrap::derive(master_password)?.seal(key)?;
         let (shown, recovery) = match prepared {
             Some(prepared) => (None, prepared),
             None => {
-                let (kit, recovery) = prepare_recovery(&key)?;
+                let (kit, recovery) = prepare_recovery(key)?;
                 (Some(kit), recovery)
             }
         };
         Ok(Self {
-            key,
+            key: KeyBytes::copy_of(key),
             kdf,
             key_wrap,
             recovery,
@@ -186,7 +186,7 @@ impl AdoptionWraps {
 /// With a prepared recovery wrap the kit the person already saved stays valid and no new one is made.
 pub fn adopt_with(
     vault: &mut UnlockedVault,
-    key: [u8; 32],
+    key: &[u8; 32],
     payload: VaultPayload,
     master_password: &str,
     prepared: Option<crate::sync::key_change::PreparedRecovery>,
@@ -225,7 +225,7 @@ pub fn adopt_prepared(
         &sealed_key,
         payload.vault_id.as_deref().unwrap_or_default(),
     )?;
-    let protected_key = crate::vault::VaultKey::new(*sealed_key)?;
+    let protected_key = crate::vault::VaultKey::new(&sealed_key)?;
     drop(sealed_key);
     let stale_hello = vault.hello_wrap.take();
     let previous = (

@@ -6,6 +6,7 @@ use sha2::Sha256;
 use zeroize::Zeroizing;
 
 use sesame_core::crypto::{decrypt_bytes, encrypt_bytes};
+use sesame_core::key_bytes::{with_cleared_stack, KeyBytes};
 use sesame_core::types::CipherBlob;
 use sesame_core::VaultResult;
 
@@ -26,20 +27,24 @@ pub struct Sealed {
 }
 
 pub fn seal_id(vault_key: &[u8; 32]) -> String {
-    let hkdf = Hkdf::<Sha256>::new(None, vault_key);
-    let mut id = [0u8; SEAL_ID_BYTES];
-    let _ = hkdf.expand(SEAL_ID_LABEL, &mut id);
-    URL_SAFE_NO_PAD.encode(id)
+    with_cleared_stack(|| {
+        let hkdf = Hkdf::<Sha256>::new(None, vault_key);
+        let mut id = [0u8; SEAL_ID_BYTES];
+        let _ = hkdf.expand(SEAL_ID_LABEL, &mut id);
+        URL_SAFE_NO_PAD.encode(id)
+    })
 }
 
-fn sealing_key(vault_key: &[u8; 32], purpose: &str) -> VaultResult<Zeroizing<[u8; 32]>> {
-    let hkdf = Hkdf::<Sha256>::new(None, vault_key);
-    let mut info = SEAL_KEY_LABEL.to_vec();
-    info.extend_from_slice(purpose.as_bytes());
-    let mut key = Zeroizing::new([0u8; 32]);
-    hkdf.expand(&info, key.as_mut_slice())
-        .map_err(|_| "Sesame could not seal this device's Sync keys.".to_string())?;
-    Ok(key)
+fn sealing_key(vault_key: &[u8; 32], purpose: &str) -> VaultResult<KeyBytes> {
+    with_cleared_stack(|| {
+        let hkdf = Hkdf::<Sha256>::new(None, vault_key);
+        let mut info = SEAL_KEY_LABEL.to_vec();
+        info.extend_from_slice(purpose.as_bytes());
+        let mut key = KeyBytes::zeroed();
+        hkdf.expand(&info, &mut *key)
+            .map_err(|_| "Sesame could not seal this device's Sync keys.".to_string())?;
+        Ok(key)
+    })
 }
 
 pub fn seal(

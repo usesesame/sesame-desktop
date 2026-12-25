@@ -1063,7 +1063,7 @@ fn joining_a_synced_vault_keeps_a_copy_and_reports_every_effect_in_order() {
         &vault.state,
         &store,
         &effects,
-        [5u8; 32],
+        &[5u8; 32],
         payload,
         PASSWORD,
         &vault_id,
@@ -1124,7 +1124,7 @@ fn joining_a_synced_vault_while_locked_writes_no_copy_and_touches_nothing() {
             &vault.state,
             &store,
             &effects,
-            [5u8; 32],
+            &[5u8; 32],
             payload,
             PASSWORD,
             &vault_id,
@@ -1385,7 +1385,7 @@ mod key_change_tests {
             1,
         );
         match reconcile_saved(&journal, &path, &committed, 2) {
-            Ok(KeyChange::Adopt(journal)) => assert_eq!(journal.key(), [4u8; 32]),
+            Ok(KeyChange::Adopt(journal)) => assert_eq!(*journal.key(), [4u8; 32]),
             _ => panic!("expected the saved key"),
         }
         assert!(rekey_journal::is_pending(&path));
@@ -1643,7 +1643,7 @@ mod applied_digest_tests {
 
         let shown = adopt_with(
             &mut vault,
-            key,
+            &key,
             payload.clone(),
             PASSWORD,
             Some(recovery.clone()),
@@ -1660,7 +1660,7 @@ mod applied_digest_tests {
 
         let again = adopt_with(
             &mut vault,
-            key,
+            &key,
             payload,
             PASSWORD,
             Some(recovery),
@@ -1688,7 +1688,7 @@ mod applied_digest_tests {
         let mut vault = session();
         let payload = vault.open_payload().expect("payload").clone();
         let key = [9u8; 32];
-        let kit = adopt_with(&mut vault, key, payload, PASSWORD, None, &no_identity())
+        let kit = adopt_with(&mut vault, &key, payload, PASSWORD, None, &no_identity())
             .expect("adopted")
             .expect("a kit");
         assert!(recovery_opens(&vault, &kit, &key));
@@ -1717,7 +1717,7 @@ mod applied_digest_tests {
         let payload = vault.open_payload().expect("payload").clone();
         adopt_with(
             &mut vault,
-            [5u8; 32],
+            &[5u8; 32],
             payload,
             PASSWORD,
             None,
@@ -1749,7 +1749,7 @@ mod applied_digest_tests {
         let payload = vault.open_payload().expect("payload").clone();
         adopt_with(
             &mut vault,
-            [5u8; 32],
+            &[5u8; 32],
             payload,
             PASSWORD,
             None,
@@ -1768,7 +1768,7 @@ mod applied_digest_tests {
         let expected = digest_after_commit(&remote).expect("digest");
         adopt_with(
             &mut vault,
-            [6u8; 32],
+            &[6u8; 32],
             remote,
             PASSWORD,
             None,
@@ -1808,7 +1808,7 @@ mod applied_digest_tests {
         let payload = vault.open_payload().expect("payload").clone();
         adopt_with(
             &mut vault,
-            [5u8; 32],
+            &[5u8; 32],
             payload,
             PASSWORD,
             None,
@@ -3099,7 +3099,7 @@ mod adoption_and_publish_tests {
             let mut session = desktop.state.session.lock().expect("session lock");
             adopt_with(
                 session.as_mut().expect("unlocked"),
-                key,
+                &key,
                 payload,
                 PASSWORD,
                 None,

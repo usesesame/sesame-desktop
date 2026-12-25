@@ -11,6 +11,7 @@ use super::devicelist::{DeviceList, DeviceListEntry};
 use super::key_change::PreparedRecovery;
 use super::request::KeyPackageV3;
 use crate::DeviceProtector;
+use sesame_core::key_bytes::KeyBytes;
 use sesame_core::VaultResult;
 
 pub const JOURNAL_FILE_NAME: &str = "sync-rekey-journal.sesame";
@@ -77,7 +78,7 @@ pub struct Journal {
     pub adopted_payload_digest: Option<String>,
     pub prospective_payload_digest: Option<String>,
     recovery_kit: Option<Zeroizing<String>>,
-    key: Zeroizing<[u8; 32]>,
+    key: KeyBytes,
 }
 
 pub fn journal_path(app_local_data_dir: &Path) -> PathBuf {
@@ -117,7 +118,7 @@ impl Journal {
             adopted_payload_digest: None,
             prospective_payload_digest: None,
             recovery_kit: None,
-            key: Zeroizing::new(*key),
+            key: KeyBytes::copy_of(key),
         }
     }
 
@@ -146,7 +147,7 @@ impl Journal {
             adopted_payload_digest: None,
             prospective_payload_digest: prospective_payload_digest.map(str::to_string),
             recovery_kit: Some(Zeroizing::new(recovery_kit)),
-            key: Zeroizing::new(*key),
+            key: KeyBytes::copy_of(key),
         })
     }
 
@@ -289,9 +290,7 @@ impl Journal {
         if secrets.len() < 32 {
             return Err(UNREADABLE.to_string());
         }
-        let key: [u8; 32] = secrets[..32]
-            .try_into()
-            .map_err(|_| UNREADABLE.to_string())?;
+        let key = KeyBytes::from_slice(&secrets[..32]).ok_or_else(|| UNREADABLE.to_string())?;
         let recovery_kit = if secrets.len() > 32 {
             let text = std::str::from_utf8(&secrets[32..]).map_err(|_| UNREADABLE.to_string())?;
             Some(Zeroizing::new(text.to_string()))
@@ -314,7 +313,7 @@ impl Journal {
             adopted_payload_digest: stored.adopted_payload_digest,
             prospective_payload_digest: stored.prospective_payload_digest,
             recovery_kit,
-            key: Zeroizing::new(key),
+            key,
         })
     }
 
@@ -341,8 +340,8 @@ impl Journal {
         Ok(purpose)
     }
 
-    pub fn key(&self) -> [u8; 32] {
-        *self.key
+    pub fn key(&self) -> &[u8; 32] {
+        &self.key
     }
 
     pub fn recovery_kit(&self) -> Option<String> {
@@ -425,9 +424,9 @@ impl Journal {
         let opened = protector.unprotect(&protected);
         protected.zeroize();
         let mut bytes = opened.map_err(|_| UNREADABLE.to_string())?;
-        let key: Result<[u8; 32], _> = bytes.as_slice().try_into();
+        let key = KeyBytes::from_slice(&bytes);
         bytes.zeroize();
-        let key = key.map_err(|_| UNREADABLE.to_string())?;
+        let key = key.ok_or_else(|| UNREADABLE.to_string())?;
         let recovery_kit = match stored.protected_recovery_kit {
             Some(encoded) => {
                 let mut protected = URL_SAFE_NO_PAD
@@ -462,7 +461,7 @@ impl Journal {
             adopted_payload_digest: stored.adopted_payload_digest,
             prospective_payload_digest: stored.prospective_payload_digest,
             recovery_kit,
-            key: Zeroizing::new(key),
+            key,
         })
     }
 
@@ -484,6 +483,7 @@ mod tests {
     use crate::engine::{add_entry, create_entry, remove_entry, seal_label, NewDevice};
     use crate::identity::DeviceIdentity;
     use crate::key_change::fictional_recovery;
+    use crate::stack_probe::StackLeftovers;
     use crate::test_support::{scratch_dir, TestProtector};
 
     const VAULT: &str = "vaultAAAAAAAAAAAA01";
@@ -564,12 +564,44 @@ mod tests {
     }
 
     #[test]
+    fn a_key_change_leaves_no_vault_key_on_the_stack() {
+        let world = world();
+        let entry = removal(&world, &world.base, &world.second);
+        let path = scratch("stack-copies");
+        let key = KeyBytes::random().expect("key");
+        let recipient = crate::xwing::SecretKey::generate().expect("recipient");
+        let public = recipient.public_key();
+
+        let leftovers = StackLeftovers::after(|| {
+            let package =
+                crate::keys::seal_vault_key_hybrid(&*key, &public, VAULT, 2).expect("package");
+            let mut opened = crate::keys::open_vault_key_hybrid(&package, &recipient, VAULT, 2)
+                .expect("opened package");
+            opened.zeroize();
+            Journal::new(
+                &entry,
+                world.base.head_digest(),
+                &key,
+                fictional_recovery(),
+                1_700_000_000,
+            )
+            .save_with(&path, &TestProtector)
+            .expect("saved");
+            drop(Journal::load_with(&path, &TestProtector).expect("loaded"));
+            let sealed = crate::seal::seal(&key, "fictional", b"", b"fictional").expect("sealed");
+            drop(crate::seal::open(&[sealed], &key, "fictional", b"").expect("opened"));
+        });
+
+        assert!(!leftovers.contain_part_of(&key));
+    }
+
+    #[test]
     fn a_saved_journal_loads_with_the_same_key_and_facts() {
         let world = world();
         let (path, entry) = saved(&world, "round-trip");
         assert!(is_pending(&path));
         let loaded = Journal::load_with(&path, &TestProtector).expect("loaded");
-        assert_eq!(loaded.key(), [4u8; 32]);
+        assert_eq!(*loaded.key(), [4u8; 32]);
         assert_eq!(loaded.vault_id, VAULT);
         assert_eq!(loaded.entry_index, entry.index);
         assert_eq!(loaded.entry_digest, entry.digest());
@@ -590,7 +622,7 @@ mod tests {
         });
         let loaded = Journal::load_with(&path, &TestProtector).expect("loaded");
         assert!(loaded.recovery.is_none());
-        assert_eq!(loaded.key(), [4u8; 32]);
+        assert_eq!(*loaded.key(), [4u8; 32]);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -632,7 +664,7 @@ mod tests {
         .save_with(&path, &TestProtector)
         .expect("saved");
         assert_eq!(
-            Journal::load_with(&path, &TestProtector)
+            *Journal::load_with(&path, &TestProtector)
                 .expect("loaded")
                 .key(),
             [5u8; 32]

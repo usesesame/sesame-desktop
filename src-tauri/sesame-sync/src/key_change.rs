@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+use sesame_core::key_bytes::KeyBytes;
 use sesame_core::types::{CipherBlob, KdfParams};
 use sesame_core::VaultResult;
 
@@ -22,7 +23,7 @@ pub struct PreparedRecovery {
 }
 
 struct Staged {
-    key: Zeroizing<[u8; 32]>,
+    key: KeyBytes,
     recovery: PreparedRecovery,
     kit: Option<Zeroizing<String>>,
     at: Instant,
@@ -39,7 +40,7 @@ fn same_text(left: &str, right: &str) -> bool {
 }
 
 pub struct TakenKeyChange {
-    pub key: Zeroizing<[u8; 32]>,
+    pub key: KeyBytes,
     pub recovery: PreparedRecovery,
     pub kit: Option<Zeroizing<String>>,
 }
@@ -77,7 +78,7 @@ impl PreparedKeyChange {
     ) {
         if let Ok(mut guard) = self.staged.lock() {
             *guard = Some(Staged {
-                key: Zeroizing::new(*key),
+                key: KeyBytes::copy_of(key),
                 recovery,
                 kit,
                 at: now,
@@ -85,9 +86,9 @@ impl PreparedKeyChange {
         }
     }
 
-    pub fn take(&self, now: Instant) -> VaultResult<([u8; 32], PreparedRecovery)> {
+    pub fn take(&self, now: Instant) -> VaultResult<(KeyBytes, PreparedRecovery)> {
         let taken = self.take_all(now)?;
-        Ok((*taken.key, taken.recovery))
+        Ok((taken.key, taken.recovery))
     }
 
     pub fn take_all(&self, now: Instant) -> VaultResult<TakenKeyChange> {
@@ -183,7 +184,7 @@ mod tests {
         staged.stage(&[4u8; 32], fictional_recovery(), now);
         assert!(staged.is_staged());
         let (key, recovery) = staged.take(now).expect("taken");
-        assert_eq!(key, [4u8; 32]);
+        assert_eq!(*key, [4u8; 32]);
         assert_eq!(recovery.wrap.nonce, "fictional-nonce");
         assert!(!staged.is_staged());
         assert_eq!(staged.take(now).err().expect("refused"), NOT_READY);
@@ -242,7 +243,7 @@ mod tests {
         let now = Instant::now();
         staged.stage(&[1u8; 32], fictional_recovery(), now);
         staged.stage(&[2u8; 32], fictional_recovery(), now);
-        assert_eq!(staged.take(now).expect("taken").0, [2u8; 32]);
+        assert_eq!(*staged.take(now).expect("taken").0, [2u8; 32]);
         staged.stage(&[3u8; 32], fictional_recovery(), now);
         staged.discard();
         assert!(staged.take(now).is_err());
@@ -282,6 +283,6 @@ mod tests {
             "FICTIONAL-KIT"
         );
         let (key, _) = staged.take(now).expect("the same key");
-        assert_eq!(key, [4u8; 32]);
+        assert_eq!(*key, [4u8; 32]);
     }
 }

@@ -11,6 +11,7 @@ pub mod ffi;
 pub mod generator;
 pub mod history;
 pub mod imports;
+pub mod key_bytes;
 pub mod key_proof;
 pub mod last_vault;
 pub mod loader;
@@ -420,9 +421,7 @@ impl UnlockedVault {
     pub fn from_opened(path: PathBuf, opened: &api::OpenedVault) -> VaultResult<Self> {
         Ok(Self {
             path,
-            key: vault_key::VaultKey::new(opened.key.as_slice().try_into().map_err(|_| {
-                "The local vault key is invalid. Restore a known-good encrypted backup.".to_string()
-            })?)?,
+            key: vault_key::VaultKey::new(&opened.key)?,
             kdf: opened.file.kdf.clone(),
             key_wrap: opened.file.key_wrap.clone(),
             legacy_device_wrap: opened.file.legacy_device_wrap.clone(),

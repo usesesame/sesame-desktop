@@ -1251,3 +1251,29 @@ test('a Windows step that runs several commands stops at the first failure', () 
     }
   }
 })
+
+const PLAIN_KEY = [
+  /\b(?:\w+_)?key: (?:mut )?(?:Zeroizing<)?\[u8; (?:32|KEY_BYTES)/,
+  /fn \w*key\w*(?:<[^>]*>)?\([^{;]*\) -> [^{;&]*\[u8; 32\]/,
+]
+const PUBLIC_KEY = /\bpublic_key\b|_public_key\b/
+
+function plainKeys(text) {
+  const shipped = text.split(/#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))? )?mod \w+ \{/)[0]
+    .replace(/#\[cfg\(test\)\]\s*pub fn [^{]*\{/g, '')
+  return PLAIN_KEY.flatMap((pattern) => shipped.match(new RegExp(pattern, 'g')) ?? [])
+    .filter((found) => !PUBLIC_KEY.test(found))
+}
+
+test('vault keys travel in the wiped key type and never as plain arrays', () => {
+  assert.equal(plainKeys('pub fn new(mut key: [u8; 32]) {}').length, 1)
+  assert.equal(plainKeys('struct Held { vault_key: Zeroizing<[u8; 32]>, }').length, 1)
+  assert.equal(plainKeys('pub fn derive_key(password: &str) -> VaultResult<Zeroizing<[u8; 32]>> {').length, 1)
+  assert.equal(plainKeys('pub fn new(key: &[u8; 32]) -> VaultResult<KeyBytes> {').length, 0)
+
+  const found = ['sesame-core', 'sesame-app', 'sesame-sync'].flatMap((crate) =>
+    filesMatching(/\.rs$/, join(root, 'src-tauri', crate, 'src'))
+      .filter((path) => !/tests?(?:_support)?\.rs$/.test(path))
+      .flatMap((path) => plainKeys(readFileSync(path, 'utf8')).map((line) => `${relative(root, path)}: ${line}`)))
+  assert.deepEqual(found, [])
+})

@@ -183,12 +183,11 @@ mod tests {
     use super::*;
     use crate::loader::MigrationPlan;
     use crate::types::{CipherBlob, KdfParams, VaultFile, VaultPayload};
-    use zeroize::Zeroizing;
 
     fn fictional_opened_vault() -> OpenedVault {
         OpenedVault {
             read_as: [0; 32],
-            key: Zeroizing::new([7_u8; 32]),
+            key: crate::key_bytes::KeyBytes::copy_of(&[7_u8; 32]),
             payload: VaultPayload::default(),
             file: VaultFile {
                 format_version: crate::VAULT_FORMAT_VERSION,

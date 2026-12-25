@@ -5,11 +5,12 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::crypto::{
     default_kdf_params, derive_key, encrypt_bytes, master_password_kdf_params, serialize_payload,
 };
+use crate::key_bytes::KeyBytes;
 use crate::loader::{Credential, MigrationPlan, VaultLoader};
 use crate::migration::fresh_vault_id;
 use crate::storage::{vault_file_digest, FileDigest};
 use crate::types::{Folder, VaultEntry, VaultFile, VaultPayload};
-use crate::util::{fill_secret, generate_recovery_kit};
+use crate::util::generate_recovery_kit;
 use crate::{
     payload_aad_for_file, VaultResult, PENDING_SETUP_PAYLOAD_AAD, RECOVERY_WRAP_AAD,
     VAULT_FORMAT_VERSION, WRAP_AAD,
@@ -17,7 +18,7 @@ use crate::{
 
 /// Like `UnlockedVault` but with no `PathBuf`, so FFI callers can hold it; `Drop` zeroizes.
 pub struct OpenedVault {
-    pub key: Zeroizing<[u8; 32]>,
+    pub key: KeyBytes,
     pub payload: VaultPayload,
     pub file: VaultFile,
     /// True when opening upgraded file/payload in memory; the caller decides when to persist.
@@ -48,21 +49,16 @@ pub fn open_vault_with_recovery_kit(file: &VaultFile, kit: &str) -> VaultResult<
     VaultLoader::open(file, Credential::RecoveryKit(kit)).map_err(Into::into)
 }
 
-pub fn unwrap_key_with_password(file: &VaultFile, password: &str) -> VaultResult<[u8; 32]> {
-    VaultLoader::unwrap_key(file, Credential::MasterPassword(password))
-        .map(|key| *key)
-        .map_err(Into::into)
+pub fn unwrap_key_with_password(file: &VaultFile, password: &str) -> VaultResult<KeyBytes> {
+    VaultLoader::unwrap_key(file, Credential::MasterPassword(password)).map_err(Into::into)
 }
 
-pub fn unwrap_key_with_recovery_kit(file: &VaultFile, kit: &str) -> VaultResult<[u8; 32]> {
-    VaultLoader::unwrap_key(file, Credential::RecoveryKit(kit))
-        .map(|key| *key)
-        .map_err(Into::into)
+pub fn unwrap_key_with_recovery_kit(file: &VaultFile, kit: &str) -> VaultResult<KeyBytes> {
+    VaultLoader::unwrap_key(file, Credential::RecoveryKit(kit)).map_err(Into::into)
 }
 
-pub fn open_vault_with_key(file: &VaultFile, key: [u8; 32]) -> VaultResult<OpenedVault> {
-    let key = Zeroizing::new(key);
-    VaultLoader::open(file, Credential::VaultKey(&key)).map_err(Into::into)
+pub fn open_vault_with_key(file: &VaultFile, key: &[u8; 32]) -> VaultResult<OpenedVault> {
+    VaultLoader::open(file, Credential::VaultKey(key)).map_err(Into::into)
 }
 
 pub fn open_vault_bytes(bytes: &[u8], secret: &str) -> VaultResult<OpenedVault> {
@@ -72,16 +68,15 @@ pub fn open_vault_bytes(bytes: &[u8], secret: &str) -> VaultResult<OpenedVault> 
 /// Fresh vault; the recovery kit returns in plain text exactly once.
 pub fn create_vault(password: &str, vault_name: &str) -> VaultResult<(OpenedVault, String)> {
     crate::password_analysis::check_new_master_password(password)?;
-    let mut vault_key = Zeroizing::new([0_u8; 32]);
-    fill_secret(&mut *vault_key)?;
+    let vault_key = KeyBytes::random()?;
     let kdf = master_password_kdf_params();
-    let wrapping_key = Zeroizing::new(derive_key(password, &kdf)?);
+    let wrapping_key = derive_key(password, &kdf)?;
     let key_wrap = encrypt_bytes(&wrapping_key, &*vault_key, WRAP_AAD)?;
 
     let recovery_kit = Zeroizing::new(generate_recovery_kit()?);
     let recovery_kit_for_display = recovery_kit.to_string();
     let recovery_kdf = default_kdf_params();
-    let recovery_wrapping_key = Zeroizing::new(derive_key(&recovery_kit, &recovery_kdf)?);
+    let recovery_wrapping_key = derive_key(&recovery_kit, &recovery_kdf)?;
     let recovery_wrap = encrypt_bytes(&recovery_wrapping_key, &*vault_key, RECOVERY_WRAP_AAD)?;
 
     let payload = empty_payload(vault_name);

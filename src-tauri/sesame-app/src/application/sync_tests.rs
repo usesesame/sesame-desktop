@@ -272,7 +272,7 @@ fn a_correct_password_stages_one_new_key_without_touching_the_saved_state() {
     assert!(prepared.is_staged());
     assert!(!result.recovery_kit.is_empty());
     let (key, _) = prepared.take(Instant::now()).expect("the staged key");
-    assert_ne!(key, [0u8; 32]);
+    assert_ne!(*key, [0u8; 32]);
     assert_eq!(saved_state(&store), before);
 }
 

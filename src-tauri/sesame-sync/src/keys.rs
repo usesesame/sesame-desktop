@@ -10,6 +10,7 @@ use sha2::Sha256;
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroize;
 
+use sesame_core::key_bytes::with_cleared_stack;
 use sesame_core::VaultResult;
 
 /// Domain separation: one purpose, one info string, one protocol version.
@@ -94,6 +95,14 @@ pub fn seal_vault_key(
     recipient_public_key: &[u8; X25519_KEY_BYTES],
     vault_id: &str,
 ) -> VaultResult<Vec<u8>> {
+    with_cleared_stack(|| seal_vault_key_with_cipher(vault_key, recipient_public_key, vault_id))
+}
+
+fn seal_vault_key_with_cipher(
+    vault_key: &[u8],
+    recipient_public_key: &[u8; X25519_KEY_BYTES],
+    vault_id: &str,
+) -> VaultResult<Vec<u8>> {
     if vault_key.is_empty() {
         return Err("Sesame could not prepare the device key package.".to_string());
     }
@@ -158,6 +167,14 @@ pub fn seal_for_recipient(
 }
 
 pub fn open_vault_key(
+    package: &[u8],
+    recipient: &EncryptionKeypair,
+    vault_id: &str,
+) -> VaultResult<Vec<u8>> {
+    with_cleared_stack(|| open_vault_key_with_cipher(package, recipient, vault_id))
+}
+
+fn open_vault_key_with_cipher(
     package: &[u8],
     recipient: &EncryptionKeypair,
     vault_id: &str,
@@ -232,6 +249,17 @@ pub fn seal_vault_key_hybrid(
     vault_id: &str,
     epoch: u64,
 ) -> VaultResult<Vec<u8>> {
+    with_cleared_stack(|| {
+        seal_vault_key_hybrid_with_cipher(vault_key, recipient_public_key, vault_id, epoch)
+    })
+}
+
+fn seal_vault_key_hybrid_with_cipher(
+    vault_key: &[u8],
+    recipient_public_key: &[u8],
+    vault_id: &str,
+    epoch: u64,
+) -> VaultResult<Vec<u8>> {
     if vault_key.is_empty() {
         return Err("Sesame could not prepare the device key package.".to_string());
     }
@@ -268,6 +296,15 @@ pub fn seal_vault_key_hybrid(
 }
 
 pub fn open_vault_key_hybrid(
+    package: &[u8],
+    recipient: &super::xwing::SecretKey,
+    vault_id: &str,
+    epoch: u64,
+) -> VaultResult<Vec<u8>> {
+    with_cleared_stack(|| open_vault_key_hybrid_with_cipher(package, recipient, vault_id, epoch))
+}
+
+fn open_vault_key_hybrid_with_cipher(
     package: &[u8],
     recipient: &super::xwing::SecretKey,
     vault_id: &str,
