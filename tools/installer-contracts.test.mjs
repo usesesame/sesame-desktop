@@ -57,6 +57,27 @@ test('the installer owns its own template and never offers to delete app data', 
   assert.match(code, /Section EarlyChecks[\s\S]*SetErrorLevel 3\s*Quit[\s\S]*SectionEnd/)
 })
 
+test('the installer fills in every value its messages show', () => {
+  const code = read('src-tauri', 'nsis', 'installer.nsi')
+    .split('\n')
+    .filter((line) => !/^\s*;/.test(line))
+    .join('\n')
+
+  assert.doesNotMatch(code, /\$\(webview2DownloadError\)/)
+
+  const messages = [
+    ['$(olderOrUnknownVersionInstalled)', 'ExistingVersionKind', /StrCpy \$ExistingVersionKind "\$\((?:older|unknown)\)"/g, 2],
+    ['$(webview2InstallError)', 'Webview2InstallExitCode', /ExecWait .* \$Webview2InstallExitCode$/gm, 2],
+  ]
+  for (const [message, variable, assignment, expected] of messages) {
+    assert.match(code, new RegExp(`^Var ${variable}$`, 'm'))
+    const assigned = [...code.matchAll(assignment)].map((match) => match.index)
+    assert.equal(assigned.length, expected, `${variable} is not set everywhere it should be`)
+    const shown = code.indexOf(message)
+    assert.ok(shown > assigned[0], `${message} is shown before ${variable} is set`)
+  }
+})
+
 test('the installer pins the install directory instead of offering a choice', () => {
   const installer = read('src-tauri', 'nsis', 'installer.nsi')
   const code = installer
