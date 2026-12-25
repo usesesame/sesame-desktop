@@ -170,6 +170,7 @@ pub struct DeviceList {
     members: HashMap<String, DeviceListMember>,
     digests: Vec<String>,
     epochs: Vec<u64>,
+    key_maker: String,
 }
 
 impl DeviceList {
@@ -199,6 +200,12 @@ impl DeviceList {
 
     pub fn epoch(&self) -> u64 {
         self.epochs.last().copied().unwrap_or(0)
+    }
+
+    pub fn key_maker_left(&self) -> bool {
+        self.members
+            .get(&self.key_maker)
+            .is_some_and(|maker| maker.removed_index != 0)
     }
 
     pub fn digest_at(&self, index: u64) -> Option<&str> {
@@ -288,6 +295,7 @@ impl DeviceList {
         self.vault_id = entry.vault_id.clone();
         self.members
             .insert(entry.subject_device_id.clone(), member_from(entry));
+        self.key_maker = entry.signer_device_id.clone();
         self.push(entry, 1);
         Ok(())
     }
@@ -322,6 +330,7 @@ impl DeviceList {
             .filter(|member| member.removed_index == 0)
             .ok_or_else(|| ProofError::device_list("subject is not a member"))?;
         subject.removed_index = entry.index;
+        self.key_maker = entry.signer_device_id.clone();
         self.push(entry, entry.epoch_after);
         Ok(())
     }
@@ -357,6 +366,7 @@ impl DeviceList {
                 "a rotation raises the epoch by one",
             ));
         }
+        self.key_maker = entry.signer_device_id.clone();
         self.push(entry, entry.epoch_after);
         Ok(())
     }
@@ -393,13 +403,13 @@ pub fn verify_with_key(
     payload: &[u8],
     failure: ProofError,
 ) -> ProofResult<()> {
-    let key: [u8; KEY_BYTES] = decode_exact(encoded_key, KEY_BYTES)
+    let public_key: [u8; KEY_BYTES] = decode_exact(encoded_key, KEY_BYTES)
         .and_then(|bytes| bytes.try_into().ok())
         .ok_or_else(|| failure.clone())?;
     let signature: [u8; SIGNATURE_BYTES] = decode_exact(encoded_signature, SIGNATURE_BYTES)
         .and_then(|bytes| bytes.try_into().ok())
         .ok_or_else(|| failure.clone())?;
-    let verifying = VerifyingKey::from_bytes(&key).map_err(|_| failure.clone())?;
+    let verifying = VerifyingKey::from_bytes(&public_key).map_err(|_| failure.clone())?;
     verifying
         .verify_strict(payload, &Signature::from_bytes(&signature))
         .map_err(|_| failure)

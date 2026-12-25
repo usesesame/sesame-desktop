@@ -236,12 +236,11 @@ good-faith report that turns out to be out of scope is not held against you.
   check. Sesame keeps an older version if a secret in it has changed or is
   missing from the same field on the current item. The 30-day age limit still
   applies when Sesame prunes history.
-- The import preview counts the rows in a file that match a saved login
-  exactly, password included. Someone at an unlocked window who can choose a
-  file they wrote can put a guessed password in it and learn from that count
-  whether the guess is right, without a master password check. The row must
-  also match that login's 2FA secret, backup codes and secret custom fields, so
-  this works only for a login without them or when those values are known.
+- The import preview counts the logins in a file whose website and username
+  are already saved. It does not say whether their passwords match, so someone
+  with a file of guessed passwords learns nothing from it. Sesame says how
+  many exact copies it skipped only after the import, and importing a file
+  that holds passwords needs a master password check.
 - Saving a login shows whether its password matches another saved login,
   because the window marks reused passwords. Someone at an unlocked window can
   save a login with a guessed password and see whether another login turns
@@ -391,10 +390,12 @@ good-faith report that turns out to be out of scope is not held against you.
   drivers and other system libraries. Without a usable graphics card, the pixels
   it shares with Windows or a Wayland desktop to show the window are not wiped
   either, and a minimized window can keep its last picture until it draws again.
-- Opening a vault leaves working copies on the stack in the current app and the
-  native one, and they can include the vault key. Locking does not wipe them.
-  They stay until other code uses that space, so a program that can read
-  Sesame's memory might still find the key after a lock.
+- Sesame keeps the vault key and the keys that unwrap it in memory it wipes, and
+  it overwrites the stack those keys passed through after each use. It cannot
+  wipe copies in processor registers or copies the operating system makes. While
+  the vault is open the key is in memory, so a program that can read Sesame's
+  memory at that moment can still take it. Passwords you type and the records
+  you open can leave copies on the stack.
 - On Linux, Sesame asks the kernel to keep the vault key out of swap and crash
   dumps. When the kernel refuses, for example under a low memory lock limit,
   the key stays in ordinary memory that Sesame wipes on lock, and the
@@ -405,6 +406,10 @@ good-faith report that turns out to be out of scope is not held against you.
   them answered earlier and now neither they nor the desktop's idle time
   answer, Sesame locks the vault once the automatic lock delay passes. While
   the desktop still reports idle time, the idle lock covers it instead.
+- On Linux the native app follows the screen lock through systemd logind only.
+  With no login session to follow, it opens and warns that it will not lock when
+  the screen locks or the computer sleeps, and when it cannot tell whether there
+  is one, it does not open the vault.
 - The AppImage copies its browser helper to
   `~/.local/share/sesame/browser-host` because the mounted image has no stable
   path. Unlike the deb and rpm, that copy sits in a folder your own programs can

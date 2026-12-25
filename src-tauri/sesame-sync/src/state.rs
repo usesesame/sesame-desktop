@@ -197,7 +197,45 @@ impl SyncState {
     }
 
     pub fn holds_key_for(&self, list: &DeviceList) -> bool {
+        self.is_at_epoch_of(list) && !list.key_maker_left()
+    }
+
+    pub fn is_at_epoch_of(&self, list: &DeviceList) -> bool {
         self.activated_epoch == list.epoch()
+    }
+
+    pub fn extend_entries(&mut self, entries: Vec<DeviceListEntry>) {
+        if entries.len() > self.entries.len() && entries.starts_with(&self.entries) {
+            self.entries = entries;
+        }
+    }
+
+    pub fn advance_head(
+        &mut self,
+        header: &Header,
+        payload_digest: &str,
+        receipt: Option<StoredReceipt>,
+    ) {
+        if header.vault_id != self.vault_id
+            || self
+                .head
+                .as_ref()
+                .is_some_and(|head| header.revision <= head.revision)
+        {
+            return;
+        }
+        self.head = Some(header.clone());
+        self.payload_digest = payload_digest.to_string();
+        self.receipt = receipt;
+    }
+
+    pub fn settle_upload(&mut self, landed: &PendingUpload, receipt: StoredReceipt) {
+        if self.pending_upload.as_ref() == Some(landed) {
+            self.pending_upload = None;
+        }
+        if landed.header.device_id == self.device_id {
+            self.advance_head(&landed.header, &landed.payload_digest, Some(receipt));
+        }
     }
 
     pub fn list(&self) -> Result<DeviceList, crate::canonical::ProofError> {

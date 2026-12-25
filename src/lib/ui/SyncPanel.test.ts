@@ -231,3 +231,50 @@ test('collapsing the troubleshooting disclosure cancels an open vault-key rotati
   expect(screen.queryByLabelText('Master password')).toBeNull()
   await waitFor(() => expect(core.invoke).toHaveBeenCalledWith('sync_cancel_key_change'))
 })
+
+test.each([
+  { open: 'Remove', confirm: 'Remove device', command: 'sync_remove_device' },
+  { open: 'Change the vault key', confirm: 'Change vault key', command: 'sync_rotate_vault_key' },
+])('$confirm can be tried again with the same password after a running sync delays it', async ({ open, confirm, command }) => {
+  const passwords: unknown[] = []
+  core.invoke.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
+    if (name === 'sync_status') {
+      return { ...status, devices: [...status.devices, { deviceId: 'd2', label: 'Fictional phone', state: 'approved', isThisDevice: false, addedIndex: 2, newerKey: true }] }
+    }
+    if (name === 'sync_coordinator_status') return idle
+    if (name === 'sync_prepare_key_change') return { recoveryKit: 'FICTIONAL-KIT' }
+    if (name === command) {
+      passwords.push(args?.masterPassword)
+      if (passwords.length === 1) return Promise.reject('Sesame is already syncing. Try again in a moment.')
+      return {}
+    }
+    throw new Error(`unexpected ${name}`)
+  })
+  render(SyncPanel)
+  await fireEvent.click(await screen.findByRole('button', { name: open }))
+  await fireEvent.input(screen.getByLabelText('Master password'), { target: { value: 'fictional password' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Show the new recovery kit' }))
+  await fireEvent.click(await screen.findByLabelText('I have saved the new recovery kit'))
+  await fireEvent.click(screen.getByRole('button', { name: confirm }))
+  await waitFor(() => expect(passwords).toHaveLength(1))
+  await waitFor(() => expect((screen.getByRole('button', { name: confirm }) as HTMLButtonElement).disabled).toBe(false))
+  expect(screen.getByText('FICTIONAL-KIT')).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: confirm }))
+  await waitFor(() => expect(passwords).toEqual(['fictional password', 'fictional password']))
+  await waitFor(() => expect(screen.queryByText('FICTIONAL-KIT')).toBeNull())
+})
+
+test('removing a device and changing the key wait until this device has the new key', async () => {
+  core.invoke.mockImplementation(async (name: string) => {
+    if (name === 'sync_status') {
+      return { ...status, needsNewKey: true, devices: [...status.devices, { deviceId: 'd2', label: 'Fictional phone', state: 'approved', isThisDevice: false, addedIndex: 2, newerKey: true }] }
+    }
+    if (name === 'sync_coordinator_status') return idle
+    throw new Error(`unexpected ${name}`)
+  })
+  render(SyncPanel)
+  await screen.findByText('Take the new vault key')
+  for (const name of ['Remove', 'Change the vault key']) {
+    expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true)
+  }
+})

@@ -95,6 +95,7 @@ pub async fn sync_disable(
     let master_password = zeroize::Zeroizing::new(master_password);
     let local = load_join_state(&app)?;
     if crate::application::sync::disable_needs_leave(local.is_some(), force.unwrap_or(false)) {
+        let _run = super::sync_transfer::claim(&coordinator)?;
         super::sync_transfer::leave_vault(&app, &vault, &master_password).await?;
         forget_everything(&app)?;
     } else {

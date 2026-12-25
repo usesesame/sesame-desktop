@@ -3,8 +3,8 @@ use sesame_app::release::ReleasePresence;
 use sesame_app::vault::{VaultResult, VaultState};
 use sesame_native_ui::backend::Failure;
 use sesame_platform::autotype::{
-    ForegroundWindow, Typed, TypingTarget, WindowsKeyboard, ensure_still_focused,
-    login_credentials, record_auto_type, type_tracked,
+    ForegroundWindow, HIDDEN_KEY_MESSAGE, Typed, TypingTarget, WindowsKeyboard,
+    ensure_still_focused, login_credentials, record_auto_type, type_tracked,
 };
 
 struct Destination<'a> {
@@ -74,6 +74,12 @@ pub(crate) fn fill(
     if state.session_epoch() == epoch {
         record_auto_type(state, id, typed);
     }
-    result.map_err(|_| Failure::Conflict)?;
+    result.map_err(|error| {
+        if error == HIDDEN_KEY_MESSAGE {
+            Failure::Unsupported
+        } else {
+            Failure::Conflict
+        }
+    })?;
     Ok(Secret::new())
 }

@@ -267,6 +267,15 @@ describe('the Sync preview controller', () => {
     expect(get(sync).kitConfirmError).toBe('')
   })
 
+  it('says where the other version went when taking a new key kept one', async () => {
+    const sync = createSyncController()
+    for (const keptOtherVersion of [true, false]) {
+      answer({ sync_take_new_key: { recoveryKit: 'FICTIONAL-KIT', kitGeneration: 3, keptOtherVersion }, sync_status: status(), sync_coordinator_status: idle })
+      await sync.takeNewKey('fictional password')
+      expect(get(sync).lastTransfer.includes('Recovery copies')).toBe(keptOtherVersion)
+    }
+  })
+
   it('leaves a newer kit on screen when an older confirmation answers after it appears', async () => {
     let answerConfirm: () => void = () => undefined
     const confirming = new Promise<null>((resolve) => {
@@ -341,6 +350,17 @@ describe('changing keys', () => {
     expect(core.invoke).toHaveBeenCalledWith('sync_remove_device', { deviceId: 'd2', masterPassword: 'right', recoveryKit: 'FICTIONAL-KIT' })
     expect(get(sync).preparedRecoveryKit).toBe('')
     expect(get(sync).loadError).toBe('Show and save the new recovery kit first.')
+  })
+
+  it('keeps the shown recovery kit when a running sync delays the key change', async () => {
+    const sync = createSyncController()
+    const busy = new Error('Sesame is already syncing. Try again in a moment.')
+    answer({ sync_prepare_key_change: { recoveryKit: 'FICTIONAL-KIT' }, sync_remove_device: busy, sync_rotate_vault_key: busy })
+    await sync.prepareKeyChange('right')
+    await sync.removeDevice('d2', 'right')
+    expect(get(sync).preparedRecoveryKit).toBe('FICTIONAL-KIT')
+    await sync.rotateVaultKey('right')
+    expect(get(sync).preparedRecoveryKit).toBe('FICTIONAL-KIT')
   })
 
   it('drops a kit that finishes preparing after the person cancelled', async () => {

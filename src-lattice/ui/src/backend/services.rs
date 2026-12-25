@@ -505,7 +505,7 @@ pub struct ImportPlan {
     pub left_out: usize,
     pub notes: Vec<String>,
     pub counts: Vec<(&'static str, usize)>,
-    pub duplicates: usize,
+    pub already_saved: usize,
     pub total: usize,
     pub cancel: Box<dyn Fn() + Send + Sync>,
 }

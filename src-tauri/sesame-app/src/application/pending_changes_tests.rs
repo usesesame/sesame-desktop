@@ -1241,7 +1241,7 @@ fn adopting_a_new_vault_key_keeps_every_notice() {
         let mut session = vault.state.session.lock().expect("lock");
         let session = session.as_mut().expect("session");
         let payload = session.open_payload().expect("payload").clone();
-        super::sync_adopt::adopt(session, [5_u8; 32], payload, "fictional master password")
+        super::sync_adopt::adopt(session, &[5_u8; 32], payload, "fictional master password")
             .expect("adopted");
     }
 

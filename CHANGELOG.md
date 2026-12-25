@@ -6,12 +6,61 @@ release cannot be published without saying what changed in it.
 
 ## 0.8.2
 
-- If you decline a browser pairing request or it expires, choose **Pair browser**
-  to try again without closing the previous request yourself.
-- When you save your recovery kit to a file, Sesame asks for your password
-  before opening the file picker if you need to confirm your identity again.
-- If you choose **Add a login** during setup, the Sync prompt waits until
-  you close the editor.
+### Before you update
+
+If you use Sync, update Sesame on all your devices.
+
+When a device leaves Sync, or if one already has, Sesame may ask you to take a
+new vault key on each of the others. They stop syncing until you do. You need
+your master password for this. On each device:
+
+- Save the new recovery kit it shows you. Each device gets a different kit.
+- Keep the old kit if you have older backups. It still opens those, but no
+  longer opens the vault on that device.
+- Set up your PIN or Windows Hello again if you use them.
+
+### Sync
+
+- Once your devices are updated, a device that leaves Sync can't read anything
+  you save afterwards.
+- A device that joins Sync refuses a copy of your vault from before the last
+  key change.
+- A slow upload no longer undoes a newer Sync change.
+
+### Protecting your vault
+
+- If another program changes your vault while Sesame is open, Sesame won't save
+  over it. Lock and unlock Sesame, then make your edit again.
+- Sesame clears the extra copies of your vault key it makes while opening or
+  saving your vault. The key itself stays in memory until you lock.
+- Sesame may ask for your password before it saves your recovery kit to a file.
+- When you import logins, the preview no longer shows whether their passwords
+  match the ones you already saved.
+
+### Everyday use
+
+- One damaged website icon no longer stops the others from loading.
+- If a browser pairing request expires or you decline it, you can choose
+  **Pair browser** again right away.
+- When you add a login during setup, Sesame waits until you finish before it
+  asks about Sync.
+- Your theme, auto-lock, clipboard time and other preferences are now saved with
+  your Sesame profile, so future versions can keep them.
+- Update messages are shorter. Choose **What's new** to see the changes, or
+  **Releases** when Sesame can't install the update itself.
+
+### Windows
+
+- Auto-type refuses a username or password that contains a hidden key press,
+  such as Enter, and tells you why.
+- The installer keeps its helper files where only administrators can change
+  them. So does the uninstaller when you start it from Windows Settings, and
+  its last file disappears when you restart Windows.
+
+### Linux
+
+- The AppImage includes WebKitGTK 2.54.4, which has security fixes. If you
+  installed the deb or rpm, Sesame warns you when your system has an older one.
 
 ## 0.8.1
 

@@ -67,22 +67,11 @@ impl AboutState {
         })
     }
 
-    pub(super) fn details(&self) -> impl Iterator<Item = El<Msg>> {
-        let notes = self
-            .progress
-            .as_ref()
-            .filter(|progress| !progress.notes.is_empty())
-            .map(|progress| {
-                el("p")
-                    .id("update-notes")
-                    .text("Release notes: ")
-                    .child(el("bdi").text(vault_text(&progress.notes)))
-            });
-        let confirmed = self.confirmed.as_ref().map(|date| {
+    pub(super) fn details(&self) -> Option<El<Msg>> {
+        self.confirmed.as_ref().map(|date| {
             el("p")
                 .id("update-confirmed")
                 .text(format!("The newest release was last confirmed on {date}."))
-        });
-        notes.into_iter().chain(confirmed)
+        })
     }
 }

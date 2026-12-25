@@ -111,7 +111,6 @@ pub struct Offer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdateProgress {
     pub version: String,
-    pub notes: String,
     pub percent: u8,
 }
 

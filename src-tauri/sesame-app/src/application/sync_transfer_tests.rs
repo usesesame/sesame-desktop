@@ -1063,7 +1063,7 @@ fn joining_a_synced_vault_keeps_a_copy_and_reports_every_effect_in_order() {
         &vault.state,
         &store,
         &effects,
-        [5u8; 32],
+        &[5u8; 32],
         payload,
         PASSWORD,
         &vault_id,
@@ -1124,7 +1124,7 @@ fn joining_a_synced_vault_while_locked_writes_no_copy_and_touches_nothing() {
             &vault.state,
             &store,
             &effects,
-            [5u8; 32],
+            &[5u8; 32],
             payload,
             PASSWORD,
             &vault_id,
@@ -1385,7 +1385,7 @@ mod key_change_tests {
             1,
         );
         match reconcile_saved(&journal, &path, &committed, 2) {
-            Ok(KeyChange::Adopt(journal)) => assert_eq!(journal.key(), [4u8; 32]),
+            Ok(KeyChange::Adopt(journal)) => assert_eq!(*journal.key(), [4u8; 32]),
             _ => panic!("expected the saved key"),
         }
         assert!(rekey_journal::is_pending(&path));
@@ -1643,7 +1643,7 @@ mod applied_digest_tests {
 
         let shown = adopt_with(
             &mut vault,
-            key,
+            &key,
             payload.clone(),
             PASSWORD,
             Some(recovery.clone()),
@@ -1660,7 +1660,7 @@ mod applied_digest_tests {
 
         let again = adopt_with(
             &mut vault,
-            key,
+            &key,
             payload,
             PASSWORD,
             Some(recovery),
@@ -1688,7 +1688,7 @@ mod applied_digest_tests {
         let mut vault = session();
         let payload = vault.open_payload().expect("payload").clone();
         let key = [9u8; 32];
-        let kit = adopt_with(&mut vault, key, payload, PASSWORD, None, &no_identity())
+        let kit = adopt_with(&mut vault, &key, payload, PASSWORD, None, &no_identity())
             .expect("adopted")
             .expect("a kit");
         assert!(recovery_opens(&vault, &kit, &key));
@@ -1717,7 +1717,7 @@ mod applied_digest_tests {
         let payload = vault.open_payload().expect("payload").clone();
         adopt_with(
             &mut vault,
-            [5u8; 32],
+            &[5u8; 32],
             payload,
             PASSWORD,
             None,
@@ -1749,7 +1749,7 @@ mod applied_digest_tests {
         let payload = vault.open_payload().expect("payload").clone();
         adopt_with(
             &mut vault,
-            [5u8; 32],
+            &[5u8; 32],
             payload,
             PASSWORD,
             None,
@@ -1768,7 +1768,7 @@ mod applied_digest_tests {
         let expected = digest_after_commit(&remote).expect("digest");
         adopt_with(
             &mut vault,
-            [6u8; 32],
+            &[6u8; 32],
             remote,
             PASSWORD,
             None,
@@ -1808,7 +1808,7 @@ mod applied_digest_tests {
         let payload = vault.open_payload().expect("payload").clone();
         adopt_with(
             &mut vault,
-            [5u8; 32],
+            &[5u8; 32],
             payload,
             PASSWORD,
             None,
@@ -1965,6 +1965,9 @@ mod adoption_and_publish_tests {
         activated: HashMap<String, u64>,
         drop_activation_answer: bool,
         drop_rekey_unapplied: bool,
+        drop_rekey_answer: bool,
+        conflict_next_rekey: bool,
+        before_upload_answer: Option<Box<dyn FnOnce() + Send>>,
         fail_next_upload: bool,
         conflict_next_upload: bool,
         winner_next_upload: Option<(Value, String)>,
@@ -1990,6 +1993,9 @@ mod adoption_and_publish_tests {
                 activated: HashMap::new(),
                 drop_activation_answer: false,
                 drop_rekey_unapplied: false,
+                drop_rekey_answer: false,
+                conflict_next_rekey: false,
+                before_upload_answer: None,
                 fail_next_upload: false,
                 conflict_next_upload: false,
                 winner_next_upload: None,
@@ -2105,6 +2111,16 @@ mod adoption_and_publish_tests {
                 {
                     Reply::disconnect()
                 }
+                ("POST", "/v1/sync/devices/rotate" | "/v1/sync/devices/remove")
+                    if std::mem::take(&mut world.conflict_next_rekey) =>
+                {
+                    Reply::json(409, &json!({"error":{"code":"sync_conflict"}}))
+                }
+                ("POST", "/v1/sync/devices/rotate" | "/v1/sync/devices/remove")
+                    if activated != world.epoch =>
+                {
+                    Reply::json(403, &json!({"error":{"code":"sync_not_activated"}}))
+                }
                 ("POST", "/v1/sync/devices/rotate" | "/v1/sync/devices/remove") => {
                     let body: Value = serde_json::from_slice(&request.body).expect("rotate body");
                     let entry: DeviceListEntry =
@@ -2121,6 +2137,9 @@ mod adoption_and_publish_tests {
                         world
                             .packages
                             .insert(package.recipient_device_id.clone(), package);
+                    }
+                    if std::mem::take(&mut world.drop_rekey_answer) {
+                        return Reply::disconnect();
                     }
                     Reply::json(200, &json!({}))
                 }
@@ -2155,6 +2174,9 @@ mod adoption_and_publish_tests {
                     world.revision = header.revision;
                     world.headers.push(document.clone());
                     world.snapshot = Some((document, ciphertext));
+                    if let Some(before_answer) = world.before_upload_answer.take() {
+                        before_answer();
+                    }
                     Reply::json(200, &accepted)
                 }
                 ("GET", "/v1/sync/snapshot") => {
@@ -3099,7 +3121,7 @@ mod adoption_and_publish_tests {
             let mut session = desktop.state.session.lock().expect("session lock");
             adopt_with(
                 session.as_mut().expect("unlocked"),
-                key,
+                &key,
                 payload,
                 PASSWORD,
                 None,
@@ -4337,6 +4359,7 @@ mod adoption_and_publish_tests {
 
     include!("sync_format_upgrade_tests.rs");
     include!("sync_epoch_tests.rs");
+    include!("sync_departed_tests.rs");
     include!("sync_fork_tests.rs");
 
     fn resolve_on_desktop(

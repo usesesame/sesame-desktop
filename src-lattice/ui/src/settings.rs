@@ -29,14 +29,6 @@ pub(super) fn switch(id: &str, title: &str, enabled: bool, message: Msg) -> El<M
         .child(widgets::knob())
 }
 
-fn exact_matches(count: usize) -> String {
-    if count == 1 {
-        "one exact match".into()
-    } else {
-        format!("{count} exact matches")
-    }
-}
-
 fn secret_field(
     id: &'static str,
     label: &'static str,
@@ -475,7 +467,16 @@ impl Desktop {
                             .class("settings-list")
                             .child(
                                 el("article")
-                                    .child(crate::pages::setting("Lock automatically", ""))
+                                    .child(
+                                        el("div")
+                                            .class("setting-copy")
+                                            .child(el("strong").text("Lock automatically"))
+                                            .children(self.screen_lock_is_unwatched().then(|| {
+                                                el("p")
+                                                    .id("screen-lock-warning")
+                                                    .text(notices::UNWATCHED_SCREEN)
+                                            })),
+                                    )
                                     .child(
                                         el("div")
                                             .class("auto-lock-options")
@@ -1031,11 +1032,8 @@ impl Desktop {
             .class("settings-group")
             .child(el("h3").text("Bring your data in"));
         if let Some(plan) = &s.import_plan {
-            let count = if s.include_duplicates {
-                plan.total
-            } else {
-                plan.total.saturating_sub(plan.duplicates)
-            };
+            let count = plan.total;
+            let may_skip = plan.already_saved > 0 && !s.include_duplicates;
             let line = |label: &'static str, n: usize| {
                 el("article")
                     .key(label)
@@ -1077,22 +1075,22 @@ impl Desktop {
                         .filter(|(_, count)| *count > 0)
                         .map(|&(label, n)| line(label, n)),
                 );
-            if plan.duplicates > 0 {
+            if plan.already_saved > 0 {
                 list = list.child(
                     el("article")
                         .class("data-row")
                         .child(crate::pages::setting(
                             "Already in your vault",
-                            &if s.include_duplicates {
-                                format!("Sesame adds {} again.", exact_matches(plan.duplicates))
+                            if s.include_duplicates {
+                                "Sesame adds these logins again, even exact copies."
                             } else {
-                                format!("Sesame skips {}.", exact_matches(plan.duplicates))
+                                "Sesame skips exact copies and adds the rest as separate logins."
                             },
                         ))
                         .child(s.button(
                             "include-matches",
                             if s.include_duplicates {
-                                "Skip them"
+                                "Skip exact copies"
                             } else {
                                 "Add anyway"
                             },
@@ -1118,7 +1116,8 @@ impl Desktop {
                             s.button(
                                 "import-commit",
                                 &format!(
-                                    "Import {count} {}",
+                                    "Import {}{count} {}",
+                                    if may_skip { "up to " } else { "" },
                                     if count == 1 { "item" } else { "items" }
                                 ),
                                 "primary-button",

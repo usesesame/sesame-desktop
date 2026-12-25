@@ -6,19 +6,21 @@ on:
   push:
     branches: [main]
 
-# Cancel superseded runs on the same ref to save runner minutes.
+# Cancel superseded runs on the same ref to save runner minutes. A run on main
+# may be the one that saves the build caches, so it is never cancelled.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 # This repository is the desktop app on its own. The API, website, account
 # portal, admin app, and browser extension have their own repositories and
 # their own CI, so nothing here builds them.
 #
-# Linux runs the cheap checks for fast feedback. Both platforms build the
-# desktop app and its packages.
-#
-# `npm run desktop:ci` runs the same owned command surface locally.
+# Linux runs the cheap checks for fast feedback. The merge queue always runs
+# every job. A pull request that only touches app code leaves the package jobs
+# to the queue, and main repeats nothing the queue passed for the same commit
+# unless the build caches need refreshing. tools/ci-plan.mjs decides, and runs
+# every job when it cannot tell.
 
 # Read-only by default. A job that needs more asks for it itself; nothing here
 # writes to the repository, and the release workflow is where publishing lives.
@@ -32,6 +34,26 @@ env:
   SESAME_API_BASE_URL: https://api.test.invalid
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      skip: ${{ steps.plan.outputs.skip }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Decide which jobs this change needs
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/ci-plan.mjs
+
   # ---------------------------------------------------------------------
   # Fast feedback. These finish in a couple of minutes and catch most of
   # what a reviewer would otherwise catch by hand.
@@ -64,10 +86,6 @@ jobs:
       - name: Lint TypeScript and Svelte
         run: npm run desktop:lint:js
 
-      - uses: ./.github/actions/record-ci-inputs
-        if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'push') }}
-        continue-on-error: true
-
   typecheck:
     runs-on: ubuntu-latest
     steps:
@@ -88,10 +106,6 @@ jobs:
       - name: Run the contract tests
         run: npm run desktop:contracts
 
-      - uses: ./.github/actions/record-ci-inputs
-        if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'push') }}
-        continue-on-error: true
-
   # ---------------------------------------------------------------------
   # The desktop itself: the vault core, the interface, and a production
   # build. Windows because the core depends on windows-sys.
@@ -105,8 +119,12 @@ jobs:
   # job when one appears.
   # ---------------------------------------------------------------------
   windows-rust-lint:
-    needs: [lint, typecheck]
+    needs: [plan, lint, typecheck]
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'windows-rust-lint') }}
     runs-on: windows-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -131,13 +149,15 @@ jobs:
         run: npm run desktop:build
 
       - name: Check formatting and run clippy
-        env:
-          TAURI_CONFIG: '{"bundle":{"externalBin":[],"resources":[]}}'
-        run: npm run desktop:lint:rust:checks
+        run: npm run desktop:lint:rust
 
   windows-rust-test:
-    needs: [lint, typecheck]
+    needs: [plan, lint, typecheck]
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'windows-rust-test') }}
     runs-on: windows-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -165,8 +185,12 @@ jobs:
         run: npm run desktop:test:rust
 
   windows-native:
-    needs: [lint, typecheck]
+    needs: [plan, lint, typecheck]
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'windows-native') }}
     runs-on: windows-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -200,8 +224,11 @@ jobs:
           cargo test --manifest-path src-tauri/Cargo.toml --locked -p sesame-platform --features trial
 
   windows-installer:
-    needs: [lint, typecheck]
+    needs: [plan, lint, typecheck]
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'windows-installer') }}
     runs-on: windows-latest
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'off'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -222,8 +249,11 @@ jobs:
 
       - run: npm ci
 
-      - name: Run the Windows installer script contracts
-        run: node --test tools/installer-contracts.test.mjs
+      - name: Run the contracts on Windows
+        run: npm run desktop:contracts
+
+      - name: Run the interface checks on Windows
+        run: npm run desktop:check
 
       # Catches a production build or installer template that only breaks
       # under release settings. Unsigned, with no updater artifacts.
@@ -305,25 +335,27 @@ jobs:
           ./tools/test-windows-app-switch.ps1 -CurrentInstaller $current[0].FullName -NativeInstaller $native[0].FullName
 
   desktop:
-    needs: [windows-rust-lint, windows-rust-test, windows-native, windows-installer, windows-app-switch]
+    needs: [plan, windows-rust-lint, windows-rust-test, windows-native, windows-installer, windows-app-switch]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: Require every Windows job to pass
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Require every Windows job this change needs to pass
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          echo "Job results: $RESULTS"
-          for result in $RESULTS; do
-            test "$result" = "success"
-          done
+          NEEDS: ${{ toJSON(needs) }}
+        run: node tools/ci-plan.mjs check
 
   linux-rust:
-    needs: [lint, typecheck]
+    needs: [plan, lint, typecheck]
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'linux-rust') }}
     runs-on: ubuntu-latest
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
+      TAURI_CONFIG: '{"bundle":{"externalBin":[],"resources":[]}}'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -338,7 +370,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: src-tauri
+          workspaces: |
+            src-tauri
+            src-lattice
           key: linux-rust
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
@@ -388,18 +422,11 @@ jobs:
       - name: Build the frontend
         run: npm run desktop:build
 
-      - name: Stage the development browser host for Linux tests
-        shell: bash
-        run: |
-          npm run desktop:host:build
-          triple=$(rustc -vV | sed -n 's/^host: //p')
-          install -Dm755 src-tauri/target/debug/sesame-browser-host "src-tauri/binaries/sesame-browser-host-${triple:?}"
-
       - name: Check formatting and run Clippy
-        run: npm run desktop:lint:rust:checks
+        run: npm run desktop:lint:rust
 
       - name: Run the Rust tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+        run: npm run desktop:test:rust
 
       - name: Check the native vault window with disposable profiles
         env:
@@ -496,7 +523,8 @@ jobs:
         run: node tools/run-native-sync-station.mjs --server sesame-server
 
   webkit-runtime:
-    needs: [lint, typecheck]
+    needs: [plan, lint, typecheck]
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'webkit-runtime') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     permissions:
@@ -549,6 +577,8 @@ jobs:
   linux-bundles:
     needs: [lint, typecheck, webkit-runtime]
     runs-on: ubuntu-24.04
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'off'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -720,9 +750,9 @@ jobs:
           retention-days: 30
 
   # New Ubuntu advisories for the libraries the AppImage bundles appear
-  # independently of any change here. This job reports them on every run but
-  # is not behind a required check, and the release workflow still refuses
-  # to publish while one is unreviewed.
+  # independently of any change here. This job reports them whenever the
+  # Linux packages are built but is not behind a required check, and the
+  # release workflow still refuses to publish while one is unreviewed.
   appimage-advisories:
     needs: [linux-bundles]
     runs-on: ubuntu-latest
@@ -745,8 +775,11 @@ jobs:
         run: node tools/check-webkitgtk-advisories.mjs --sbom appimage-sbom/sesame-appimage.cdx.json
 
   linux-installed:
-    needs: [lint, typecheck]
+    needs: [plan, lint, typecheck]
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'linux-installed') }}
     runs-on: ubuntu-24.04
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'off'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -816,7 +849,8 @@ jobs:
           retention-days: 30
 
   extension-station:
-    needs: [lint, typecheck]
+    needs: [plan, lint, typecheck]
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'extension-station') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -981,18 +1015,18 @@ jobs:
           retention-days: 30
 
   desktop-linux:
-    needs: [linux-rust, linux-bundles, linux-installed, linux-app-switch]
+    needs: [plan, linux-rust, linux-bundles, linux-installed, linux-app-switch]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: Require every Linux job to pass
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Require every Linux job this change needs to pass
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          echo "Job results: $RESULTS"
-          for result in $RESULTS; do
-            test "$result" = "success"
-          done
+          NEEDS: ${{ toJSON(needs) }}
+        run: node tools/ci-plan.mjs check
 
   # ---------------------------------------------------------------------
   # Supply chain. Independent of the product jobs, so a new advisory does
@@ -1016,7 +1050,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.25'
-          cache-dependency-path: .github/workflows/ci.yml
+          cache: false
 
       - uses: dtolnay/rust-toolchain@f8be11a05b1d4f3fcebe6410cc16743212b999b0 # 1.98.0
 
@@ -1068,23 +1102,3 @@ jobs:
         run: >-
           go run github.com/zricethezav/gitleaks/v8@v8.30.1
           git --redact --verbose .
-
-  queue-comparison:
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-    needs: [lint, typecheck]
-    runs-on: ubuntu-latest
-    timeout-minutes: 3
-    permissions:
-      actions: read
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version-file: .node-version
-      - name: Compare completed checks with the merge queue
-        run: node tools/compare-queue-results.mjs
-        env:
-          GH_TOKEN: ${{ github.token }}

@@ -8,6 +8,7 @@ use crate::application::lifecycle::{
 use crate::application::DesktopEffects;
 use crate::release::ReleasePresence;
 use crate::vault::crypto::decrypt_bytes;
+use crate::vault::key_bytes::KeyBytes;
 use crate::vault::key_proof::{
     KeySettings, NewKeyWraps, NewPinWrap, NewRecoveryKit, SecretProof, VAULT_CHANGED_DURING_CHECK,
 };
@@ -494,13 +495,13 @@ pub fn unlock_with_windows_hello_in_state(
     let ciphertext = URL_SAFE_NO_PAD
         .decode(&wrap.ciphertext)
         .map_err(|_| "The Windows Hello unlock data for this vault is invalid.".to_string())?;
-    let mut key_array = windows_hello::open_and_unwrap(&wrap.key_name, &ciphertext)?;
-    let result = install_unlocked_session(state, &mut session, path, key_array, file, effects)
+    let key = windows_hello::open_and_unwrap(&wrap.key_name, &ciphertext)?;
+    let result = install_unlocked_session(state, &mut session, path, &key, file, effects)
         .map_err(|_| {
             "Windows Hello unlock no longer matches this vault. Use your master password or recovery kit."
                 .to_string()
         });
-    key_array.zeroize();
+    drop(key);
     drop(session);
     if result.is_ok() {
         let _ = crate::application::unlock::establish_pin_throttle_state(state, effects);
@@ -534,14 +535,11 @@ fn unlock_pin_vault_inner(
             .pin_wrap
             .as_ref()
             .ok_or("This vault does not have a PIN set up.")?;
-        let wrapping_key = Zeroizing::new(derive_pin_wrapping_key(pin, pin_wrap)?);
+        let wrapping_key = derive_pin_wrapping_key(pin, pin_wrap)?;
         let vault_key = decrypt_bytes(&wrapping_key, &pin_wrap.key_wrap, PIN_WRAP_AAD)
             .map_err(|_| "That PIN is not correct.".to_string())?;
-        let key_array: [u8; 32] = vault_key
-            .as_slice()
-            .try_into()
-            .map_err(|_| "The local vault key is invalid.".to_string())?;
-        Ok(key_array)
+        KeyBytes::from_slice(&vault_key)
+            .ok_or_else(|| "The local vault key is invalid.".to_string())
     })?;
     if let Ok(mut guard) = state.pin_guard.lock() {
         guard.record_success();

@@ -131,6 +131,7 @@
 
   async function confirmRemoval() {
     await syncPanel.removeDevice(removing, removalPassword)
+    if ($syncPanel.preparedRecoveryKit) return
     removalPassword = ''
     removing = ''
     kitSaved = false
@@ -138,6 +139,7 @@
 
   async function confirmRotation() {
     await syncPanel.rotateVaultKey(rotationPassword)
+    if ($syncPanel.preparedRecoveryKit) return
     rotationPassword = ''
     rotating = false
     kitSaved = false
@@ -321,7 +323,7 @@
     {#if $syncPanel.needsNewKey}
       <div class="sync-own-code">
         <strong>Take the new vault key</strong>
-        <p>The vault key changed after a device was removed. Enter your master password to adopt it and get a new recovery kit.</p>
+        <p>The vault key changed or a device left. Enter your master password to get a new key and a new recovery kit.</p>
         <input type="password" bind:value={keyPassword} placeholder="Master password" aria-label="Master password" autocomplete="current-password" />
         <div class="modal-actions">
           <button type="button" class="primary-button" disabled={!keyPassword || $syncPanel.working} on:click={confirmKey}>
@@ -363,7 +365,7 @@
             <p>{deviceNote(device)}</p>
           </div>
           {#if !device.isThisDevice}
-            <button type="button" class="text-button" disabled={$syncPanel.working || Boolean($syncPanel.alarm)} on:click={() => (removing = device.deviceId)}>
+            <button type="button" class="text-button" disabled={$syncPanel.working || $syncPanel.needsNewKey || Boolean($syncPanel.alarm)} on:click={() => (removing = device.deviceId)}>
               Remove
             </button>
           {/if}
@@ -490,7 +492,7 @@
               <strong>Change the vault key</strong>
               <p>Every device has the newer key, so you can rotate the vault key.</p>
             </div>
-            <button type="button" class="text-button" disabled={$syncPanel.working || Boolean($syncPanel.alarm)} on:click={() => (rotating = true)}>
+            <button type="button" class="text-button" disabled={$syncPanel.working || $syncPanel.needsNewKey || Boolean($syncPanel.alarm)} on:click={() => (rotating = true)}>
               Change the vault key
             </button>
           </article>

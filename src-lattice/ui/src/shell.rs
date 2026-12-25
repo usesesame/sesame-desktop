@@ -485,6 +485,13 @@ impl Desktop {
                     ),
                     None => hint.map(|text| el("p").text(text)),
                 })
+                .children(self.screen_lock_is_unwatched().then(|| {
+                    el("p")
+                        .id("screen-lock-warning")
+                        .class("workflow-notice")
+                        .attr("role", "status")
+                        .text(notices::UNWATCHED_SCREEN)
+                }))
                 .child(form)
                 .children(self.integrations.about.available.as_ref().map(|version| {
                     el("p").class("tiny-note").text(format!(

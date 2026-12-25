@@ -1045,12 +1045,12 @@ export async function previewImportFile(token: string, source: ImportSource): Pr
       importId: 'preview-import',
       preview: authenticator
         ? {
-            totalEntries: 2, exactDuplicates: 0, accountConflicts: 0, duplicateEntries: 0, missingUrls: 2, invalidUrls: 0, noTotp: 0, invalidTotp: 0, preservedLegacyFields: 0, secureNotes: 0, cards: 0, identities: 0, sshKeys: 0, passkeysNotImported: 0, intentionallyOmittedItems: 2,
+            totalEntries: 2, alreadySaved: 0, duplicateEntries: 0, missingUrls: 2, invalidUrls: 0, noTotp: 0, invalidTotp: 0, preservedLegacyFields: 0, secureNotes: 0, cards: 0, identities: 0, sshKeys: 0, passkeysNotImported: 0, intentionallyOmittedItems: 2,
             accounting,
             fidelity: { logins: { ...emptyFidelityCounts, imported: 4 }, secureNotes: { ...emptyFidelityCounts }, cards: { ...emptyFidelityCounts }, identities: { ...emptyFidelityCounts }, sshKeys: { ...emptyFidelityCounts }, passkeys: { ...emptyFidelityCounts }, unsupportedItems: { ...emptyFidelityCounts, intentionallyOmitted: 2 } },
           }
         : {
-            totalEntries: 3, exactDuplicates: 0, accountConflicts: 1, duplicateEntries: 0, missingUrls: 0, invalidUrls: 0, noTotp: 2, invalidTotp: 1, preservedLegacyFields: 0, secureNotes: 0, cards: 0, identities: 0, sshKeys: 1, passkeysNotImported: 2, intentionallyOmittedItems: 1,
+            totalEntries: 3, alreadySaved: 1, duplicateEntries: 0, missingUrls: 0, invalidUrls: 0, noTotp: 2, invalidTotp: 1, preservedLegacyFields: 0, secureNotes: 0, cards: 0, identities: 0, sshKeys: 1, passkeysNotImported: 2, intentionallyOmittedItems: 1,
             accounting,
             fidelity: { logins: { ...emptyFidelityCounts, imported: 3 }, secureNotes: { ...emptyFidelityCounts }, cards: { ...emptyFidelityCounts }, identities: { ...emptyFidelityCounts }, sshKeys: { ...emptyFidelityCounts, imported: 2 }, passkeys: { ...emptyFidelityCounts, intentionallyOmitted: 2 }, unsupportedItems: { ...emptyFidelityCounts, intentionallyOmitted: 1 } },
           },
@@ -1687,7 +1687,7 @@ export async function getServiceAccount(): Promise<import('./types').ServiceAcco
   return invoke('get_service_account')
 }
 
-export type SesamePage = 'account' | 'billing' | 'releases' | 'source'
+export type SesamePage = 'account' | 'billing' | 'releases' | 'changelog' | 'source'
 
 export async function openSesamePage(page: SesamePage): Promise<void> {
   if (previewMode) return

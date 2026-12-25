@@ -299,7 +299,7 @@ fn a_waiting_terminal_and_an_update_show_on_the_unlock_screen() {
 }
 
 #[test]
-fn an_update_shows_progress_plain_notes_and_the_last_confirmation() {
+fn an_update_shows_progress_and_the_last_confirmation() {
     use crate::approval::UpdateProgress;
     let (mut rt, _, host) = opened(DesktopServices::default());
     let live = |rt: &mut TestRt, event| {
@@ -309,7 +309,6 @@ fn an_update_shows_progress_plain_notes_and_the_last_confirmation() {
     };
     let progress = |percent| UpdateProgress {
         version: "9.9.9".into(),
-        notes: "Faster \u{202e}search. <b>Bold</b>".into(),
         percent,
     };
     click(&mut rt, "nav-settings");
@@ -328,13 +327,8 @@ fn an_update_shows_progress_plain_notes_and_the_last_confirmation() {
         Event::UpdateProgress(Arc::downgrade(&other), progress(10)),
     );
     assert!(screen_text(&rt, "Checking for updates…"));
-    assert!(input::node(&rt, "update-notes").is_none());
     live(&mut rt, Event::UpdateProgress(token.clone(), progress(42)));
     assert!(screen_text(&rt, "Downloading Sesame 9.9.9, 42%."));
-    assert_eq!(
-        text(&rt, "update-notes"),
-        "Release notes: Faster ?search. <b>Bold</b>"
-    );
     let stamp = &mut rt.program.store.connected.data.as_mut().unwrap().stamp;
     stamp.epoch += 1;
     live(
@@ -342,13 +336,11 @@ fn an_update_shows_progress_plain_notes_and_the_last_confirmation() {
         Event::UpdateResult(token, "Fictional refusal.".into()),
     );
     assert!(screen_text(&rt, "Fictional refusal."));
-    assert!(input::node(&rt, "update-notes").is_none());
     click(&mut rt, "about-check-update");
     let token = host.update.lock().unwrap().clone();
     live(&mut rt, Event::UpdateProgress(token.clone(), progress(42)));
     click(&mut rt, "about-cancel-update");
     live(&mut rt, Event::UpdateProgress(token, progress(43)));
-    assert!(input::node(&rt, "update-notes").is_none());
     assert!(screen_text(&rt, "Update check cancelled."));
 }
 

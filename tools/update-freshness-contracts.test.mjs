@@ -88,3 +88,21 @@ test('the Windows build forwards the freshness settings and refuses to build wit
   assert.match(config, /pub\(crate\) fn freshness_trust\(\) -> Option</)
 })
 
+test('neither app reads the unsigned notes of the update manifest', () => {
+  const shipped = (source) => source.split(/\n#\[cfg\(test\)\]\n(?:mod |#\[test\])/)[0]
+  const readers = {
+    'src-tauri/src/commands/updater.rs': /"notes"|\.body\b|\bbody:/,
+    'src-tauri/sesame-app/src/application/updater.rs': /notes|\bbody\b/i,
+    'src-tauri/sesame-app/src/network/native_updates.rs': /notes/i,
+    'src-lattice/src/updater_bridge.rs': /notes/i,
+    'src-lattice/ui/src/updater.rs': /notes/i,
+    'src-lattice/ui/src/integrations_view/connection.rs': /notes/i,
+    'src/lib/update-freshness-text.ts': /notes|\bbody\b/i,
+    'src/lib/generated/DesktopUpdateStatus.ts': /notes|\bbody\b/i,
+  }
+  for (const [file, pattern] of Object.entries(readers)) {
+    const source = shipped(read(...file.split('/')))
+    assert.ok(source.length > 100, `${file} was not read`)
+    assert.doesNotMatch(source, pattern, `${file} reads text that no signature covers`)
+  }
+})

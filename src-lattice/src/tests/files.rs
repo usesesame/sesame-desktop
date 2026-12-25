@@ -132,7 +132,7 @@ fn an_import_says_what_it_leaves_out_and_how_to_undo_it() {
     )
     .unwrap();
     let plan = profile.preview("chrome-csv", &csv).unwrap();
-    assert_eq!((plan.duplicates, plan.left_out), (1, 0));
+    assert_eq!((plan.already_saved, plan.left_out), (1, 0));
     let proof = profile.proof();
     let said = profile.change(import(plan, proof, false)).unwrap().unwrap();
     assert!(

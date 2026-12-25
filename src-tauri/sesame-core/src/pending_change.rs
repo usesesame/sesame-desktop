@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::crypto::{bytes_match, decrypt_bytes, encrypt_bytes};
+use crate::key_bytes::{with_cleared_stack, KeyBytes};
 use crate::storage::{atomic_replace, damaged_copy_paths, set_aside_damaged};
 use crate::types::CipherBlob;
 use crate::util::{fill_secret, read_file_with_limit};
@@ -176,12 +177,14 @@ pub fn has_room(changes: &[PendingChange]) -> bool {
         < MAX_UNRESOLVED
 }
 
-fn derive_key(vault_key: &[u8; 32], salt: &[u8; 16]) -> VaultResult<Zeroizing<[u8; 32]>> {
-    let hkdf = Hkdf::<Sha256>::new(Some(salt), vault_key);
-    let mut key = Zeroizing::new([0_u8; 32]);
-    hkdf.expand(KEY_INFO, &mut *key)
-        .map_err(|_| "Sesame could not prepare the list of new passwords.".to_string())?;
-    Ok(key)
+fn derive_key(vault_key: &[u8; 32], salt: &[u8; 16]) -> VaultResult<KeyBytes> {
+    with_cleared_stack(|| {
+        let hkdf = Hkdf::<Sha256>::new(Some(salt), vault_key);
+        let mut key = KeyBytes::zeroed();
+        hkdf.expand(KEY_INFO, &mut *key)
+            .map_err(|_| "Sesame could not prepare the list of new passwords.".to_string())?;
+        Ok(key)
+    })
 }
 
 fn list_aad(salt: &[u8; 16], vault_id: &str) -> Vec<u8> {
@@ -373,6 +376,7 @@ pub fn abandon_new_key(session: &UnlockedVault, list: NextKeyList) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stack_probe::StackLeftovers;
 
     fn change(handle_digest: &str, created_at: u64) -> PendingChange {
         PendingChange {
@@ -392,6 +396,15 @@ mod tests {
             username_attached: false,
             applied: true,
         }
+    }
+
+    #[test]
+    fn deriving_the_file_key_leaves_no_key_on_the_stack() {
+        let vault_key = KeyBytes::random().expect("vault key");
+        let file_key = derive_key(&vault_key, &[7; 16]).expect("file key");
+        let leftovers = StackLeftovers::after(|| drop(derive_key(&vault_key, &[7; 16])));
+        assert!(!leftovers.contain_part_of(&vault_key));
+        assert!(!leftovers.contain_part_of(&file_key));
     }
 
     #[test]

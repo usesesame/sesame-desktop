@@ -6,13 +6,14 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::crypto::{decrypt_bytes, encrypt_bytes};
 use crate::history::HISTORY_RETENTION_SECONDS;
+use crate::key_bytes::KeyBytes;
 use crate::snapshot::snapshot_for;
 use crate::trash::TRASH_RETENTION_SECONDS;
 use crate::types::{
     CipherBlob, Folder, HistoryEntry, ItemPreview, TaggedItem, TrashedItem, VaultPayload,
     VaultSnapshot,
 };
-use crate::util::{fill_secret, unix_timestamp};
+use crate::util::unix_timestamp;
 use crate::VaultResult;
 
 const RECORD_AAD_PREFIX: &[u8] = b"sesame:memory-record:v1";
@@ -62,7 +63,7 @@ struct SealedRecord {
 }
 
 pub struct VaultRecordStore {
-    key: Zeroizing<[u8; 32]>,
+    key: KeyBytes,
     header: CipherBlob,
     index: VaultSnapshot,
     active: Vec<SealedRecord>,
@@ -111,15 +112,11 @@ impl Drop for OpenedItem {
 
 impl VaultRecordStore {
     pub(crate) fn from_payload(payload: &VaultPayload) -> VaultResult<Self> {
-        let mut key = Zeroizing::new([0_u8; 32]);
-        fill_secret(&mut *key)?;
+        let key = KeyBytes::random()?;
         Self::from_payload_with_key(key, payload)
     }
 
-    fn from_payload_with_key(
-        key: Zeroizing<[u8; 32]>,
-        payload: &VaultPayload,
-    ) -> VaultResult<Self> {
+    fn from_payload_with_key(key: KeyBytes, payload: &VaultPayload) -> VaultResult<Self> {
         ensure_unique_active_ids(payload)?;
         let header_value = Zeroizing::new(VaultHeader {
             vault_name: payload.vault_name.clone(),
@@ -285,8 +282,7 @@ impl VaultRecordStore {
 
     #[cfg(test)]
     fn replace_payload(&mut self, payload: &VaultPayload) -> VaultResult<()> {
-        let mut replacement_key = Zeroizing::new([0_u8; 32]);
-        fill_secret(&mut *replacement_key)?;
+        let replacement_key = KeyBytes::random()?;
         let replacement = Self::from_payload_with_key(replacement_key, payload)?;
         *self = replacement;
         Ok(())
@@ -532,8 +528,9 @@ mod tests {
 
     #[test]
     fn wrong_key_cannot_open_records() {
-        let store = VaultRecordStore::from_payload_with_key(Zeroizing::new([9_u8; 32]), &payload())
-            .expect("record store");
+        let store =
+            VaultRecordStore::from_payload_with_key(KeyBytes::copy_of(&[9_u8; 32]), &payload())
+                .expect("record store");
 
         let result = store.open_payload_with_key(&[10_u8; 32]);
 

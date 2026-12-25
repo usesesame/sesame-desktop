@@ -626,8 +626,10 @@ function Get-UninstallCopies {
 function Wait-UninstallCopy {
   param([datetime]$Since)
   $watch = [Diagnostics.Stopwatch]::StartNew()
-  while ($watch.Elapsed.TotalSeconds -lt 120) {
-    if ((Get-UninstallCopies $Since).Count -eq 0) { return [math]::Round($watch.Elapsed.TotalSeconds, 1) }
+  $quiet = 0
+  while ($watch.Elapsed.TotalSeconds -lt 120 -or $quiet -gt 0) {
+    $quiet = if ((Get-UninstallCopies $Since).Count -eq 0) { $quiet + 1 } else { 0 }
+    if ($quiet -eq 3) { return [math]::Round($watch.Elapsed.TotalSeconds, 1) }
     Start-Sleep -Milliseconds 500
   }
   foreach ($copy in Get-UninstallCopies $Since) {
@@ -942,7 +944,7 @@ try {
     Set-MachinePath ($installed.machinePath.Value.Replace(';', "`n")) 'MultiString'
     $broken = Get-State 'after the Path is changed to REG_MULTI_SZ'
     $command = (Get-ItemProperty -LiteralPath $installed.uninstallKey).UninstallString
-    Confirm-That 'the registered uninstall command is the installed uninstaller' ($command -ieq "`"$uninstaller`"") "`"$uninstaller`"" "$command"
+    Confirm-That 'the registered uninstall command is the installed uninstaller' ($command -ieq "`"$uninstaller`" /WINDOWS _?=$installDirectory") "`"$uninstaller`" /WINDOWS _?=$installDirectory" "$command"
     $launched = (Get-Date).AddSeconds(-1)
     $code = Invoke-Installer $uninstaller @('/S')
     $waited = Wait-UninstallCopy $launched

@@ -2,7 +2,7 @@
 import type { ImportAccounting } from "./ImportAccounting";
 import type { ImportFidelity } from "./ImportFidelity";
 
-export type ImportPreview = { totalEntries: number, exactDuplicates: number, accountConflicts: number, duplicateEntries: number, missingUrls: number, invalidUrls: number, noTotp: number, invalidTotp: number, preservedLegacyFields: number, secureNotes: number, cards: number, identities: number, sshKeys: number, 
+export type ImportPreview = { totalEntries: number, alreadySaved: number, duplicateEntries: number, missingUrls: number, invalidUrls: number, noTotp: number, invalidTotp: number, preservedLegacyFields: number, secureNotes: number, cards: number, identities: number, sshKeys: number, 
 /**
  * Passkeys are readable in the export but Sesame cannot store them yet.
  */

@@ -754,3 +754,49 @@ fn a_one_time_code_alone_makes_an_import_need_the_check() {
 
     assert_commit_refused(&vault, &ReleasePresence::default(), &import_id);
 }
+
+#[test]
+fn a_preview_never_says_whether_a_guessed_password_is_right() {
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let saved = vault.stored_login("fictional-login");
+    let rows = |passwords: &[&str]| {
+        passwords
+            .iter()
+            .map(|password| {
+                format!(
+                    "Fictional,login,{},,{},{},{password},\n",
+                    saved.title, saved.url, saved.username
+                )
+            })
+            .collect::<String>()
+    };
+    let scratch = Scratch::new("preview-guess");
+    let counts = |passwords: &[&str]| {
+        let file = scratch.file("guesses.csv", &format!("{CSV_HEADER}{}", rows(passwords)));
+        let selection = FileSelectionState::default();
+        let token = selection
+            .issue(FilePurpose::ImportSource, file)
+            .expect("issued token");
+        let result = preview(&vault, &selection, &token);
+        (
+            result.import_id,
+            serde_json::to_string(&result.preview).expect("preview json"),
+        )
+    };
+
+    let (_, wrong) = counts(&["fictional-guess-1", "fictional-guess-2"]);
+    let (import_id, right) = counts(&["fictional-guess-1", &saved.password]);
+
+    assert_eq!(wrong, right);
+    assert!(right.contains("\"alreadySaved\":2"), "{right}");
+
+    let refused =
+        commit_import_in_state(&vault.state, &ReleasePresence::default(), &import_id, true);
+    assert_eq!(refused.err().as_deref(), Some(PRESENCE_REQUIRED));
+    let imported = commit_import_in_state(&vault.state, &granted(&vault), &import_id, true)
+        .expect("import committed");
+    assert_eq!(
+        (imported.imported_entries, imported.skipped_exact_duplicates),
+        (1, 1)
+    );
+}

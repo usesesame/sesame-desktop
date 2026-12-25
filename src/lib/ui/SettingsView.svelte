@@ -102,7 +102,7 @@
   export let updateSummary: UpdateSummary = summarizeUpdates({ status: null, enabled: true, selfUpdates: false, installed: '' })
   export let attention: SettingsTabId[] = []
   export let serviceAccount: ServiceAccount | null = null
-  export let onOpenAccountPage: (page: 'account' | 'billing' | 'releases' | 'source') => void = () => {}
+  export let onOpenAccountPage: (page: 'account' | 'billing' | 'releases' | 'changelog' | 'source') => void = () => {}
   export let browserIntegration: BrowserIntegrationStatus | null = null
   export let browserIntegrationWorking = false
   export let onRefreshBrowserIntegration: () => void

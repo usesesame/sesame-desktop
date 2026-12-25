@@ -9,7 +9,7 @@ import { missingServiceSettings, nativeBuildArguments, nativeIcons, nativeWindow
 import { judgeVersionOrder } from './linux-shipped-package-gate.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
-const read = (...parts) => readFileSync(path.join(root, ...parts), 'utf8')
+const read = (...parts) => readFileSync(path.join(root, ...parts), 'utf8').replaceAll('\r\n', '\n')
 const tauri = JSON.parse(read('src-tauri', 'tauri.conf.json'))
 
 test('the native Windows installer replaces the current one in place', () => {
@@ -124,8 +124,8 @@ test('CI swaps the two apps in both directions on Windows and Linux', () => {
   assert.match(read('tools', 'run-in-login-session.sh'), /--property=PAMName=login/)
   assert.match(job, /name: linux-current-packages\n +path: current-packages\n/)
   assert.match(ci, /name: linux-current-packages\n +path: \|\n +src-tauri\/target\/release\/bundle\/deb\/\*\.deb\n +src-tauri\/target\/release\/bundle\/rpm\/\*\.rpm\n/)
-  assert.match(ci, /^ {4}needs: \[windows-rust-lint, windows-rust-test, windows-native, windows-installer, windows-app-switch\]$/m)
-  assert.match(ci, /^ {4}needs: \[linux-rust, linux-bundles, linux-installed, linux-app-switch\]$/m)
+  assert.match(ci, /^ {4}needs: \[plan, windows-rust-lint, windows-rust-test, windows-native, windows-installer, windows-app-switch\]$/m)
+  assert.match(ci, /^ {4}needs: \[plan, linux-rust, linux-bundles, linux-installed, linux-app-switch\]$/m)
 })
 
 test('the packaging guide gives the reinstall command for both directions', () => {

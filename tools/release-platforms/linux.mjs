@@ -9,9 +9,11 @@ const formatDirectories = {
   rpm: { directory: 'rpm', suffix: '.rpm' },
 }
 
-export async function discoverLinuxPackages(bundleRoot, architecture) {
+export const linuxPackageSuffix = (format) => formatDirectories[format].suffix
+
+export async function discoverLinuxPackages(bundleRoot, architecture, formats = linuxFormats) {
   const packages = []
-  for (const format of linuxFormats) {
+  for (const format of formats) {
     const definition = formatDirectories[format]
     const directory = path.resolve(bundleRoot, definition.directory)
     const entries = await readdir(directory, { withFileTypes: true })

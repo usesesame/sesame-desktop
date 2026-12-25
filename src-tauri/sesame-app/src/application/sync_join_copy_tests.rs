@@ -64,7 +64,7 @@ impl Device {
             &self.state,
             &self.store(),
             &effects,
-            [5u8; 32],
+            &[5u8; 32],
             synced.payload.clone(),
             PASSWORD,
             synced.payload.vault_id.as_deref().expect("synced vault id"),

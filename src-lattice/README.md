@@ -22,7 +22,7 @@ npm run desktop:lattice -- --trial
 
 The trial lives in `~/.local/share/sesame-lattice-trial/profile` on Linux and `%LOCALAPPDATA%\sesame-lattice-trial\profile` on Windows. Only one trial window can use it at a time.
 
-To choose a different folder, give the preview a new folder name in an existing directory. On Linux, Sesame needs logind to monitor your session. If the desktop started Sesame through the user manager, close any other login sessions first. In this mode, starting or ending a login session on the system can lock the window and require a restart.
+To choose a different folder, give the preview a new folder name in an existing directory. On Linux, Sesame uses logind to lock with your screen. Without a login session it opens with a warning, and it refuses to open when it cannot tell which session is yours. If the desktop started Sesame through the user manager, close any other login sessions first. In this mode, starting or ending a login session on the system can lock the window and require a restart.
 
 ```sh
 npm run desktop:lattice -- --new-profile ./fictional-profile

@@ -718,7 +718,7 @@ fn an_import_shows_what_is_left_out_before_saving() {
         }],
         notes: vec!["Sesame will leave out 1 code.".into()],
         counts: vec![("Logins", 2), ("Cards", 0)],
-        duplicates: 0,
+        already_saved: 0,
         total: 2,
         cancel: Box::new(|| {}),
     }));

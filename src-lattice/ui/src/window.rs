@@ -47,6 +47,11 @@ impl Application {
         self
     }
 
+    pub fn without_screen_lock(mut self, session: platform::session::HostSession) -> Self {
+        self.model.unwatched_screen = Some(session);
+        self
+    }
+
     pub fn with_shell_host(mut self, host: impl crate::shell_bridge::ShellHost) -> Self {
         self.model = self.model.with_shell_host(host);
         self

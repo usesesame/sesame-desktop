@@ -150,7 +150,7 @@ fn a_replaced_kit_cannot_open_versions_written_after_replacement() {
     assert!(open_vault_with_recovery_kit(&current, &old_kit).is_err());
     let key_from_old_copy =
         unwrap_key_with_recovery_kit(&file_from(&old_copy), &old_kit).expect("old copy opens");
-    assert!(open_vault_with_key(&current, key_from_old_copy).is_err());
+    assert!(open_vault_with_key(&current, &key_from_old_copy).is_err());
 
     let opened = open_vault_with_recovery_kit(&current, &new_kit).expect("new kit opens");
     assert!(opened
@@ -177,10 +177,10 @@ fn replacing_the_kit_rotates_the_vault_key_and_every_wrap() {
 
     let after = fixture.file();
     let new_key = unwrap_key_with_password(&after, PASSWORD).expect("new key");
-    assert_ne!(old_key, new_key);
+    assert_ne!(*old_key, *new_key);
     assert_eq!(
-        unwrap_key_with_recovery_kit(&after, &new_kit).expect("kit key"),
-        new_key
+        *unwrap_key_with_recovery_kit(&after, &new_kit).expect("kit key"),
+        *new_key
     );
     assert_ne!(after.kdf.salt, before.kdf.salt);
     assert_ne!(
@@ -202,14 +202,14 @@ fn a_pin_set_before_replacement_cannot_open_later_versions() {
     persist_session(&mut fixture.session).expect("save with a PIN");
     let old_copy = file_from(&fixture.bytes());
     let old_pin_wrap = old_copy.pin_wrap.as_ref().expect("saved PIN wrap");
-    assert!(open_vault_with_key(&old_copy, vault_key_from_pin_wrap(old_pin_wrap)).is_ok());
+    assert!(open_vault_with_key(&old_copy, &vault_key_from_pin_wrap(old_pin_wrap)).is_ok());
 
     replace_kit(&mut fixture.session, PASSWORD).expect("replaced kit");
     fixture.save_login("after", "fictional-secret-AAAA");
 
     let current = fixture.file();
     assert!(current.pin_wrap.is_none());
-    assert!(open_vault_with_key(&current, vault_key_from_pin_wrap(old_pin_wrap)).is_err());
+    assert!(open_vault_with_key(&current, &vault_key_from_pin_wrap(old_pin_wrap)).is_err());
 }
 
 #[test]
@@ -272,7 +272,7 @@ fn a_second_replacement_retires_the_first_new_kit_and_its_copies() {
     let key_from_first_copy =
         unwrap_key_with_recovery_kit(&file_from(&copy_after_first), &first_kit)
             .expect("copy made after the first replacement opens with the first kit");
-    assert!(open_vault_with_key(&current, key_from_first_copy).is_err());
+    assert!(open_vault_with_key(&current, &key_from_first_copy).is_err());
 }
 
 #[test]

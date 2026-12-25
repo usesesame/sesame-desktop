@@ -43,8 +43,7 @@ const mixedExport: ImportAccounting = {
 function preview(accounting: ImportAccounting): ImportPreview {
   return {
     totalEntries: accounting.accepted + accounting.retained,
-    exactDuplicates: 0,
-    accountConflicts: 0,
+    alreadySaved: 0,
     duplicateEntries: 0,
     missingUrls: 2,
     invalidUrls: 0,

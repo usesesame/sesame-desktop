@@ -922,7 +922,10 @@
         );
 
         assert_eq!(posted_checkpoints(&fixture.devices).len(), checkpoints + 1);
-        assert_eq!(fixture.survivor_state(), newer);
+        let saved = fixture.survivor_state();
+        assert_eq!(saved.payload_digest, newer.payload_digest);
+        assert_eq!(saved.entries, newer.entries);
+        assert!(saved.last_checkpoint.is_some());
     }
 
     #[test]
@@ -1341,7 +1344,10 @@
         std::fs::remove_file(fixture.devices.desktop_store.state_path()).expect("state removed");
         std::fs::remove_file(fixture.devices.desktop_store.identity_path()).expect("turned off");
 
-        let saved = fixture.devices.desktop_store.save_state_while_on(&state);
+        let saved = fixture.devices.desktop_store.change_state(|current| {
+            current.payload_digest = state.payload_digest.clone();
+            Ok(())
+        });
 
         assert!(saved.is_err());
         assert_eq!(fixture.devices.desktop_store.load_state().expect("state"), None);

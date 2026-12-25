@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 const WARNING: Duration = Duration::from_secs(30);
 const TICK: Duration = Duration::from_secs(1);
+pub(super) const UNWATCHED_SCREEN: &str = "Sesame can't lock itself when your screen locks or your computer sleeps. Lock it before you step away.";
 
 #[derive(Default)]
 pub(super) struct Idle {

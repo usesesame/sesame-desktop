@@ -13,6 +13,7 @@ pub use sesame_core::generator;
 pub use sesame_core::history;
 #[allow(unused_imports)]
 pub use sesame_core::imports;
+pub use sesame_core::key_bytes;
 #[allow(unused_imports)]
 pub use sesame_core::key_proof;
 #[allow(unused_imports)]

@@ -5,7 +5,6 @@ use std::time::Instant;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use serde::Serialize;
-use zeroize::Zeroize;
 
 use crate::sync::canonical::{ProofError, ProofKind};
 use crate::sync::client::{StateView, SyncClient, SyncError};
@@ -73,30 +72,34 @@ impl SyncStore {
     }
 
     pub fn save_state(&self, state: &SyncState) -> VaultResult<()> {
-        crate::sync::state::write_protected(&self.state_path(), state)
+        let _writing = state_writes();
+        self.write_state(state)
     }
 
     pub fn save_state_over(&self, read: &SyncState, next: &SyncState) -> VaultResult<()> {
+        let _writing = state_writes();
         if self.load_state()?.as_ref() != Some(read) {
             return Ok(());
         }
-        self.save_state(next)
+        self.write_state(next)
     }
 
-    pub fn save_checkpoint_state(&self, state: &SyncState) -> VaultResult<()> {
-        self.save_state_while_on(state)
+    pub fn change_state(
+        &self,
+        change: impl FnOnce(&mut SyncState) -> VaultResult<()>,
+    ) -> VaultResult<SyncState> {
+        let _writing = state_writes();
+        let read = self.load_state()?.ok_or(SYNC_IS_OFF)?;
+        let mut next = read.clone();
+        change(&mut next)?;
+        if next != read {
+            self.write_state(&next)?;
+        }
+        Ok(next)
     }
 
-    pub fn save_state_while_on(&self, state: &SyncState) -> VaultResult<()> {
-        if !self.identity_present() {
-            return Err("Sesame Sync is off on this device.".to_string());
-        }
-        crate::sync::state::write_protected(&self.state_path(), state)?;
-        if !self.identity_present() {
-            let _ = crate::sync::state::forget_protected(&self.state_path());
-            return Err("Sesame Sync is off on this device.".to_string());
-        }
-        Ok(())
+    fn write_state(&self, state: &SyncState) -> VaultResult<()> {
+        crate::sync::state::write_protected(&self.state_path(), state)
     }
 
     pub fn upgrade_path(&self) -> PathBuf {
@@ -116,6 +119,7 @@ impl SyncStore {
     }
 
     pub fn forget_state(&self) -> VaultResult<()> {
+        let _writing = state_writes();
         crate::sync::state::forget_protected(&self.state_path())
     }
 
@@ -294,6 +298,7 @@ impl SyncStore {
     }
 
     pub fn forget_everything(&self) -> VaultResult<()> {
+        let _writing = state_writes();
         self.forget_fork_alarm()?;
         crate::sync::rekey_journal::forget(&self.journal_path())?;
         self.forget_upgrade()?;
@@ -302,6 +307,15 @@ impl SyncStore {
     }
 }
 
+static STATE_WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn state_writes() -> std::sync::MutexGuard<'static, ()> {
+    STATE_WRITES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+pub const SYNC_IS_OFF: &str = "Sesame Sync is off on this device.";
 pub const UNLOCK_FOR_SYNC: &str = "Unlock Sesame before using Sync.";
 pub const UNLOCK_FOR_ACCOUNT_LINK: &str = "Unlock Sesame before changing the account connection.";
 pub const HISTORY_NOT_KEPT: &str = "This device was away too long to catch up. Turn Sync off here, remove this device from another one, and join again with a code.";
@@ -357,6 +371,19 @@ pub fn require_activated(refreshed: &Refreshed, local: &SyncState) -> Result<(),
         return Err(SyncFailure::not_approved());
     }
     if !local.holds_key_for(&refreshed.update.list) {
+        return Err(SyncFailure::not_activated());
+    }
+    Ok(())
+}
+
+pub fn require_current_epoch(refreshed: &Refreshed, local: &SyncState) -> Result<(), SyncFailure> {
+    if refreshed.server.device_state != "approved" {
+        return Err(SyncFailure::not_approved());
+    }
+    let list = &refreshed.update.list;
+    let replaces_a_departed_key =
+        list.key_maker_left() && refreshed.server.activated_epoch == list.epoch();
+    if !local.is_at_epoch_of(list) && !replaces_a_departed_key {
         return Err(SyncFailure::not_activated());
     }
     Ok(())
@@ -436,12 +463,12 @@ pub fn settle_format_upgrade(
         return Ok(None);
     }
     let adopted = match digest_to_adopt(local, vault)? {
-        Some(digest) => {
-            let mut next = local.clone();
-            next.payload_digest = digest;
-            store.save_state(&next)?;
-            Some(next)
-        }
+        Some(digest) => Some(store.change_state(|current| {
+            if current.payload_digest == local.payload_digest {
+                current.payload_digest = digest;
+            }
+            Ok(())
+        })?),
         None => None,
     };
     vault.forget_upgrade_digests();
@@ -513,7 +540,7 @@ pub fn prepare_recovery(
 ) -> Result<(String, crate::sync::key_change::PreparedRecovery), String> {
     let kit = generate_recovery_kit()?;
     let kdf = default_kdf_params();
-    let wrapping_key = zeroize::Zeroizing::new(derive_key(&kit, &kdf)?);
+    let wrapping_key = derive_key(&kit, &kdf)?;
     let wrap = encrypt_bytes(&wrapping_key, key, RECOVERY_WRAP_AAD)?;
     Ok((kit, crate::sync::key_change::PreparedRecovery { wrap, kdf }))
 }
@@ -781,12 +808,7 @@ pub fn is_newer_key(encoded: &str) -> bool {
 }
 
 fn remember_names(store: &SyncStore, names: &BTreeMap<String, String>) {
-    let Ok(Some(mut current)) = store.load_state() else {
-        return;
-    };
-    if current.remember_names(names).is_ok() {
-        let _ = store.save_state(&current);
-    }
+    let _ = store.change_state(|current| current.remember_names(names));
 }
 
 pub fn status(state: &str) -> SyncStatusView {
@@ -1212,7 +1234,7 @@ pub async fn upgrade_device_key_in_state(
     let refreshed = refresh_history(client, &local)
         .await
         .inspect_err(|failure| store.note_fork(failure))?;
-    require_activated(&refreshed, &local)?;
+    require_current_epoch(&refreshed, &local)?;
     let list = &refreshed.update.list;
     let member = list
         .member(&identity.device_id)
@@ -1239,10 +1261,12 @@ pub async fn upgrade_device_key_in_state(
         .upgrade_device_key(&identity, &entry)
         .await
         .map_err(present)?;
-    let mut next = local;
-    next.entries = refreshed.update.entries;
-    next.entries.push(entry);
-    store.save_state(&next)?;
+    let mut entries = refreshed.update.entries;
+    entries.push(entry);
+    store.change_state(|current| {
+        current.extend_entries(entries);
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -1272,15 +1296,10 @@ pub fn prepare_key_change_in_state(
         let unlocked = session.as_ref().ok_or(LOCKED)?;
         confirm_master_password(unlocked, &proof)?;
     }
-    let mut key = [0u8; 32];
-    crate::vault::util::fill_secret(&mut key)?;
-    let made = prepare_recovery(&key);
-    let result = made.map(|(kit, recovery)| {
-        prepared.stage_with_kit(&key, recovery, &kit, Instant::now());
-        SyncPreparedKit { recovery_kit: kit }
-    });
-    key.zeroize();
-    result
+    let key = crate::vault::key_bytes::KeyBytes::random()?;
+    let (kit, recovery) = prepare_recovery(&key)?;
+    prepared.stage_with_kit(&key, recovery, &kit, Instant::now());
+    Ok(SyncPreparedKit { recovery_kit: kit })
 }
 
 pub fn refuse_self_removal(device_id: &str, own_device_id: &str) -> Result<(), String> {

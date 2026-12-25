@@ -103,9 +103,11 @@ pub fn restore_conflict_backup_in_state(
     crate::application::breach_scan::stop_breach_scan(effects);
     drop(session);
     effects.cancel_pending_approvals();
-    if let Some(mut synced) = store.load_state()? {
-        synced.payload_digest = String::new();
-        store.save_state(&synced)?;
+    if store.load_state()?.is_some() {
+        store.change_state(|current| {
+            current.payload_digest = String::new();
+            Ok(())
+        })?;
     }
     prune_and_report(effects, &directory, &[written]);
     Ok(SyncTransferResult {

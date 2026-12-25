@@ -1,27 +1,25 @@
 use std::sync::Mutex;
 
-use zeroize::Zeroize;
-
-use crate::VaultResult;
+use crate::{key_bytes::with_cleared_stack, VaultResult};
 
 pub struct VaultKey {
     inner: Mutex<platform::StoredKey>,
 }
 
 impl VaultKey {
-    pub fn new(mut key: [u8; 32]) -> VaultResult<Self> {
-        let stored = platform::StoredKey::new(key);
-        key.zeroize();
+    pub fn new(key: &[u8; 32]) -> VaultResult<Self> {
         Ok(Self {
-            inner: Mutex::new(stored?),
+            inner: Mutex::new(platform::StoredKey::new(key)?),
         })
     }
 
     pub fn expose<T>(&self, operation: impl FnOnce(&[u8; 32]) -> VaultResult<T>) -> VaultResult<T> {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .expose(operation)
+        with_cleared_stack(|| {
+            self.inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .expose(operation)
+        })
     }
 
     pub fn uses_page_fallback(&self) -> bool {
@@ -55,9 +53,9 @@ mod platform {
     }
 
     impl StoredKey {
-        pub fn new(mut key: [u8; KEY_BYTES as usize]) -> VaultResult<Self> {
-            let mut bytes = Box::new(key);
-            key.zeroize();
+        pub fn new(key: &[u8; KEY_BYTES as usize]) -> VaultResult<Self> {
+            let mut bytes = Box::new([0; KEY_BYTES as usize]);
+            bytes.copy_from_slice(key);
             let locked =
                 unsafe { VirtualLock(bytes.as_mut_ptr().cast::<c_void>(), KEY_BYTES as usize) }
                     != 0;
@@ -200,15 +198,15 @@ mod platform {
     use std::ffi::c_void;
     use std::sync::OnceLock;
 
-    use zeroize::{Zeroize, Zeroizing};
+    use zeroize::Zeroize;
 
-    use crate::VaultResult;
+    use crate::{key_bytes::KeyBytes, VaultResult};
 
     const KEY_BYTES: usize = 32;
 
     enum Storage {
         Locked(LockedRegion),
-        Zeroized(Zeroizing<[u8; KEY_BYTES]>),
+        Zeroized(KeyBytes),
     }
 
     pub struct StoredKey {
@@ -217,24 +215,19 @@ mod platform {
     }
 
     impl StoredKey {
-        pub fn new(mut key: [u8; KEY_BYTES]) -> VaultResult<Self> {
+        pub fn new(key: &[u8; KEY_BYTES]) -> VaultResult<Self> {
             match LockedRegion::allocate(page_size()) {
                 Ok(mut region) => {
-                    region.copy_from(&key);
-                    key.zeroize();
+                    region.copy_from(key);
                     Ok(Self {
                         storage: Storage::Locked(region),
                         locked: true,
                     })
                 }
-                Err(_) => {
-                    let stored = Zeroizing::new(key);
-                    key.zeroize();
-                    Ok(Self {
-                        storage: Storage::Zeroized(stored),
-                        locked: false,
-                    })
-                }
+                Err(_) => Ok(Self {
+                    storage: Storage::Zeroized(KeyBytes::copy_of(key)),
+                    locked: false,
+                }),
             }
         }
 
@@ -244,7 +237,7 @@ mod platform {
         ) -> VaultResult<T> {
             match &mut self.storage {
                 Storage::Locked(region) => operation(region.bytes()),
-                Storage::Zeroized(stored) => operation(&stored),
+                Storage::Zeroized(stored) => operation(stored),
             }
         }
 
@@ -260,7 +253,7 @@ mod platform {
         #[cfg(test)]
         pub fn plaintext(key: [u8; KEY_BYTES]) -> Self {
             Self {
-                storage: Storage::Zeroized(Zeroizing::new(key)),
+                storage: Storage::Zeroized(KeyBytes::copy_of(&key)),
                 locked: false,
             }
         }
@@ -419,15 +412,13 @@ mod platform {
 
 #[cfg(not(any(windows, target_os = "linux")))]
 mod platform {
-    use zeroize::Zeroizing;
+    use crate::{key_bytes::KeyBytes, VaultResult};
 
-    use crate::VaultResult;
-
-    pub struct StoredKey(Zeroizing<[u8; 32]>);
+    pub struct StoredKey(KeyBytes);
 
     impl StoredKey {
-        pub fn new(key: [u8; 32]) -> VaultResult<Self> {
-            Ok(Self(Zeroizing::new(key)))
+        pub fn new(key: &[u8; 32]) -> VaultResult<Self> {
+            Ok(Self(KeyBytes::copy_of(key)))
         }
 
         pub fn expose<T>(
@@ -449,7 +440,7 @@ mod tests {
 
     #[test]
     fn exposes_the_key_only_inside_the_operation() {
-        let key = VaultKey::new([7_u8; 32]).expect("protected key");
+        let key = VaultKey::new(&[7_u8; 32]).expect("protected key");
 
         let observed = key
             .expose(|bytes| Ok(bytes.iter().copied().sum::<u8>()))
@@ -460,7 +451,7 @@ mod tests {
 
     #[test]
     fn operation_errors_survive_the_key_guard() {
-        let key = VaultKey::new([7_u8; 32]).expect("protected key");
+        let key = VaultKey::new(&[7_u8; 32]).expect("protected key");
 
         let result = key.expose::<()>(|_| Err("fictional operation failed".into()));
 
@@ -470,7 +461,7 @@ mod tests {
 
     #[test]
     fn operation_panics_do_not_block_later_key_access() {
-        let key = VaultKey::new([7_u8; 32]).expect("protected key");
+        let key = VaultKey::new(&[7_u8; 32]).expect("protected key");
 
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _ = key.expose::<()>(|_| panic!("fictional operation panic"));
@@ -484,7 +475,7 @@ mod tests {
     #[test]
     fn windows_storage_is_not_plaintext_between_operations() {
         let expected = [7_u8; 32];
-        let key = VaultKey::new(expected).expect("protected key");
+        let key = VaultKey::new(&expected).expect("protected key");
 
         let stored = key.inner.lock().expect("key lock");
 
@@ -495,7 +486,7 @@ mod tests {
     #[test]
     fn windows_storage_is_protected_after_an_operation_panics() {
         let expected = [7_u8; 32];
-        let key = VaultKey::new(expected).expect("protected key");
+        let key = VaultKey::new(&expected).expect("protected key");
 
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _ = key.expose::<()>(|_| panic!("fictional operation panic"));
@@ -527,7 +518,7 @@ mod tests {
         #[test]
         fn linux_locked_region_is_pinned_and_released_after_drop() {
             let _guard = lock_counter();
-            let key = VaultKey::new([7_u8; 32]).expect("stored key");
+            let key = VaultKey::new(&[7_u8; 32]).expect("stored key");
             let Some((address, length)) = key
                 .inner
                 .lock()
@@ -564,7 +555,7 @@ mod tests {
         #[test]
         fn linux_fallback_still_exposes_the_key() {
             let expected = [7_u8; 32];
-            let key = VaultKey::new(expected).expect("stored key");
+            let key = VaultKey::new(&expected).expect("stored key");
             assert!(key
                 .expose(|bytes| Ok(bytes == &expected))
                 .expect("exposed key"));
@@ -615,7 +606,7 @@ mod tests {
         #[ignore = "runs in a child process with RLIMIT_MEMLOCK lowered"]
         fn linux_page_lock_failure_child() {
             let expected = [7_u8; 32];
-            let key = VaultKey::new(expected).expect("stored key");
+            let key = VaultKey::new(&expected).expect("stored key");
             assert!(key.uses_page_fallback());
             assert!(key
                 .expose(|bytes| Ok(bytes == &expected))
@@ -644,7 +635,7 @@ mod tests {
         #[test]
         fn linux_key_stays_readable_and_stored_through_panics() {
             let expected = [7_u8; 32];
-            let key = VaultKey::new(expected).expect("stored key");
+            let key = VaultKey::new(&expected).expect("stored key");
 
             let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let _ = key.expose::<()>(|_| panic!("fictional operation panic"));

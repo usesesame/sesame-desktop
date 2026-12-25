@@ -98,6 +98,20 @@ pub fn is_newer_version(current: &str, offered: &str) -> Result<bool, UpdateErro
     Ok(next.tuple() > cur.tuple())
 }
 
+pub fn release_link(update_waiting: bool) -> (&'static str, &'static str) {
+    if update_waiting {
+        (
+            "What's new",
+            "https://github.com/usesesame/sesame-desktop/blob/main/CHANGELOG.md",
+        )
+    } else {
+        (
+            "Releases",
+            "https://github.com/usesesame/sesame-desktop/releases",
+        )
+    }
+}
+
 pub fn available_message(version: &str) -> String {
     if cfg!(windows) {
         format!("Sesame {version} is available.")
@@ -575,7 +589,6 @@ pub fn sha256_hex(data: &[u8]) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReleaseManifestEntry {
     pub version: String,
-    pub notes: String,
     pub download_url: String,
     pub signature: String,
 }
@@ -831,10 +844,8 @@ pub fn parse_latest_manifest_for_targets(
             "Platform entry signature is empty.",
         ));
     }
-    let notes = direct_string_field(&root_fields, "notes").unwrap_or_default();
     Ok(ReleaseManifestEntry {
         version,
-        notes,
         download_url,
         signature,
     })
@@ -927,7 +938,6 @@ pub struct SignedReceiptExpectation {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifiedUpdatePackage {
     pub version: String,
-    pub notes: String,
     pub bytes: Vec<u8>,
     pub installer_args: Vec<String>,
 }
@@ -969,7 +979,6 @@ pub fn check_and_verify_update(
     verify_minisign_signature(pinned_pubkey, &sig, &bytes, verifier)?;
     Ok(VerifiedUpdatePackage {
         version: entry.version,
-        notes: entry.notes,
         bytes,
         installer_args: windows_installer_handoff_args(extra_installer_args),
     })

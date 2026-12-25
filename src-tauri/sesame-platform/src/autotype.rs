@@ -18,6 +18,9 @@ pub const FOCUS_MOVED_MESSAGE: &str =
 pub const SEND_FAILED_MESSAGE: &str =
     "Sesame could not finish typing. The target window may be running with higher privileges.";
 
+pub const HIDDEN_KEY_MESSAGE: &str =
+    "Sesame did not type this login because it contains a hidden key press, such as Enter. Check its username and password.";
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Typed {
     pub username: bool,
@@ -81,12 +84,21 @@ pub trait TypingTarget {
     fn press_tab(&mut self) -> VaultResult<()>;
 }
 
+fn holds_hidden_key(value: &str) -> bool {
+    value
+        .chars()
+        .any(|character| character.is_control() || matches!(character, '\u{2028}' | '\u{2029}'))
+}
+
 pub fn type_tracked(
     target: &mut impl TypingTarget,
     username: &str,
     password: &str,
     typed: &mut Typed,
 ) -> VaultResult<()> {
+    if holds_hidden_key(username) || holds_hidden_key(password) {
+        return Err(HIDDEN_KEY_MESSAGE.to_string());
+    }
     let window = target
         .foreground()
         .ok_or_else(|| NO_WINDOW_MESSAGE.to_string())?;
@@ -223,3 +235,7 @@ impl TypingTarget for WindowsKeyboard {
         )
     }
 }
+
+#[cfg(test)]
+#[path = "autotype_tests.rs"]
+mod tests;
