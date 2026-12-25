@@ -14,8 +14,9 @@ When a device leaves Sync, or if one already has, Sesame may ask you to take a
 new vault key on each of the others. They stop syncing until you do. You need
 your master password for this. On each device:
 
-- Save the new recovery kit it shows you. Each device gets a different kit, and
-  the old one stops working there.
+- Save the new recovery kit it shows you. Each device gets a different kit.
+- Keep the old kit if you have older backups. It still opens those, but no
+  longer opens the vault on that device.
 - Set up your PIN or Windows Hello again if you use them.
 
 ### Sync
