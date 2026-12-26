@@ -1,17 +1,20 @@
+use super::board::{self, COLUMNS, Card, Place, Sheet, Way, Width};
+use super::shape;
 use super::*;
 use crate::backend::SecretField;
 use crate::pages::quantity;
 
 const FAVOURITES: usize = 8;
+const FAVOURITES_MOST: usize = 24;
 const SCOPED: (usize, usize) = (9, 12);
-const RECENT: usize = 6;
-const LANE_GAP: f32 = 1.25;
-const LANE_ROW: f32 = 4.125;
+const RECENT_ROWS: (usize, usize, usize) = (3, 6, 8);
 const DUE: (usize, usize) = (4, 6);
 const PEEKED: usize = 4;
-const TALL_TILES: usize = 3;
-const ROOMY: f32 = 1088.;
-const CHROME: f32 = 216.;
+const VACANT: usize = 2;
+const NARROW_ROW: f32 = 18.;
+const CHROME: (f32, f32) = (64., 216.);
+const ICONS_ONLY: f32 = 1040.;
+const REM: f32 = 16.;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Section {
@@ -23,7 +26,7 @@ pub enum Section {
 }
 
 impl Section {
-    const ALL: [Self; 5] = [
+    pub(super) const ALL: [Self; 5] = [
         Self::Favourites,
         Self::Health,
         Self::Recent,
@@ -77,6 +80,10 @@ impl Section {
         if self == Self::Favourites { 2 } else { 1 }
     }
 
+    fn lowest(self) -> usize {
+        if self == Self::Favourites { 1 } else { 2 }
+    }
+
     fn eagerness(self) -> u8 {
         match self {
             Self::Recent => 3,
@@ -91,6 +98,7 @@ impl Section {
 pub struct Layout {
     order: Vec<(Section, bool)>,
     chosen: bool,
+    boards: [Vec<Place>; 3],
 }
 
 impl Default for Layout {
@@ -100,6 +108,7 @@ impl Default for Layout {
                 .map(|section| (section, section.first_shown()))
                 .into(),
             chosen: false,
+            boards: Default::default(),
         }
     }
 }
@@ -107,7 +116,15 @@ impl Default for Layout {
 impl Layout {
     pub fn from_saved<'a>(saved: impl IntoIterator<Item = &'a str>) -> Self {
         let mut sections: Vec<(Section, bool)> = Vec::with_capacity(Section::ALL.len());
+        let mut boards: [Vec<Place>; 3] = Default::default();
         for word in saved {
+            if let Some((width, place)) = board::read(word) {
+                let board = &mut boards[width as usize];
+                if !board.iter().any(|known| known.section == place.section) {
+                    board.push(place);
+                }
+                continue;
+            }
             let (id, shown) = word
                 .strip_prefix('-')
                 .map_or((word, true), |hidden| (hidden, false));
@@ -123,21 +140,29 @@ impl Layout {
                 sections.push((section, section.first_shown()));
             }
         }
+        if !chosen {
+            boards = Default::default();
+        }
         Self {
             order: sections,
             chosen,
+            boards,
         }
     }
 
     pub fn saved(&self) -> Vec<String> {
-        let kept = if self.chosen {
-            self.order.as_slice()
-        } else {
-            &[]
-        };
-        kept.iter()
-            .map(|(section, shown)| format!("{}{}", if *shown { "" } else { "-" }, section.id()))
-            .collect()
+        if !self.chosen {
+            return Vec::new();
+        }
+        let order = self
+            .order
+            .iter()
+            .map(|(section, shown)| format!("{}{}", if *shown { "" } else { "-" }, section.id()));
+        let boards = Width::ALL.into_iter().flat_map(|width| {
+            let places = self.boards[width as usize].iter();
+            places.filter_map(move |place| board::written(width, place))
+        });
+        order.chain(boards).collect()
     }
 
     fn shows(&self, section: Section, roomy: bool) -> bool {
@@ -170,13 +195,89 @@ impl Layout {
         }
     }
 
-    fn place(&mut self, section: Section, onto: Section) {
-        let find = |list: &[(Section, bool)], wanted| list.iter().position(|(s, _)| *s == wanted);
-        if let (Some(from), Some(to)) = (find(&self.order, section), find(&self.order, onto)) {
-            let moved = self.order.remove(from);
-            self.order.insert(to, moved);
+    fn board(&self, width: Width) -> &[Place] {
+        &self.boards[width as usize]
+    }
+
+    fn keep(&mut self, width: Width, cards: &[Card]) {
+        let mut places: Vec<Place> = cards.iter().map(Card::place).collect();
+        let every: Vec<Section> = self.sequence(width);
+        let known = self.places(width, &every);
+        for (at, place) in known.into_iter().enumerate() {
+            if !places.iter().any(|kept| kept.section == place.section) {
+                places.insert(at.min(places.len()), place);
+            }
+        }
+        self.boards[width as usize] = places;
+    }
+
+    fn sequence(&self, width: Width) -> Vec<Section> {
+        let others = match width {
+            Width::Slim => [Width::Mid, Width::Wide],
+            Width::Mid => [Width::Wide, Width::Slim],
+            Width::Wide => [Width::Mid, Width::Slim],
+        };
+        let near = [width].into_iter().chain(others);
+        let near = near.map(|width| self.board(width));
+        let board = near.into_iter().find(|board| !board.is_empty());
+        let mut sections: Vec<Section> = board
+            .unwrap_or_default()
+            .iter()
+            .map(|place| place.section)
+            .collect();
+        for (section, _) in &self.order {
+            if !sections.contains(section) {
+                sections.push(*section);
+            }
+        }
+        sections
+    }
+
+    fn places(&self, width: Width, shown: &[Section]) -> Vec<Place> {
+        let mut places: Vec<Place> = self.board(width).to_vec();
+        places.retain(|place| shown.contains(&place.section));
+        for place in usual(width, shown) {
+            if !places.iter().any(|known| known.section == place.section) {
+                places.push(place);
+            }
+        }
+        places
+    }
+}
+
+fn usual(width: Width, shown: &[Section]) -> Vec<Place> {
+    let place = |section: Section, x: usize, wide: usize| Place {
+        section,
+        x,
+        wide,
+        tall: None,
+    };
+    let columns = match width {
+        Width::Slim => 1,
+        Width::Mid => 2,
+        Width::Wide => 3,
+    };
+    if width == Width::Wide {
+        let alone = !shown.contains(&Section::Recent);
+        let side = |section: Section| section.beside() && (section != Section::Folders || !alone);
+        let beside = shown.iter().filter(|&&section| side(section)).count();
+        if beside > 0 && beside < shown.len() {
+            let lane = |&section: &Section| match side(section) {
+                true => place(section, 8, 4),
+                false => place(section, 0, 8),
+            };
+            return shown.iter().map(lane).collect();
         }
     }
+    let each = COLUMNS / columns;
+    let mut x = 0;
+    let spans = spans(shown, columns).into_iter();
+    let row = shown.iter().zip(spans).map(|(&section, span)| {
+        let at = x % COLUMNS;
+        x += span * each;
+        place(section, at, span * each)
+    });
+    row.collect()
 }
 
 #[derive(Default)]
@@ -192,10 +293,29 @@ pub enum HomeMsg {
     Edit,
     Done,
     Toggle(Section),
-    Shift(Section, bool),
-    Place(Section, Section),
+    Shift(Section, Way),
+    Stretch(Section, Way),
+    NextSize(Section),
+    Hold,
+    Place(Section, usize, usize),
+    Size(Section, usize, usize),
+    Drop,
     Reset,
     Minute,
+}
+
+impl HomeMsg {
+    fn told(section: Section, words: &str) -> Self {
+        let mut words = words.split(' ');
+        let what = words.next();
+        let mut cell = || words.next().and_then(|word| word.parse().ok());
+        match (what, cell(), cell()) {
+            (Some("move"), Some(x), Some(y)) => Self::Place(section, x, y),
+            (Some("size"), Some(wide), Some(tall)) => Self::Size(section, wide, tall),
+            (Some("drop"), ..) => Self::Drop,
+            _ => Self::Hold,
+        }
+    }
 }
 
 fn spans(sections: &[Section], columns: usize) -> Vec<usize> {
@@ -218,6 +338,125 @@ fn spans(sections: &[Section], columns: usize) -> Vec<usize> {
     }
     fill(&mut spans, row);
     spans
+}
+
+struct Stock {
+    favourites: Vec<usize>,
+    more: Vec<usize>,
+    health: bool,
+    due: Vec<usize>,
+    recent: Vec<usize>,
+    folders: usize,
+    types: usize,
+}
+
+impl Stock {
+    fn holds(&self, section: Section) -> bool {
+        match section {
+            Section::Favourites => !self.favourites.is_empty(),
+            Section::Health => self.health,
+            Section::Recent => !self.recent.is_empty(),
+            Section::Folders => self.folders > 0,
+            Section::Types => self.types > 0,
+        }
+    }
+
+    fn picked(&self, sheet: &Sheet, card: &Card) -> &[usize] {
+        if card.chosen.is_none() || self.more.len() <= self.favourites.len() {
+            return &self.favourites;
+        }
+        let held = board_holds(sheet, card).max(self.favourites.len());
+        &self.more[..held.min(self.more.len())]
+    }
+
+    fn tall(&self, sheet: &Sheet, section: Section, wide: usize, asked: Option<usize>) -> usize {
+        if !self.holds(section) {
+            return VACANT;
+        }
+        let columns = shape::list_columns(sheet, wide);
+        let rows = |count: usize| count.div_ceil(columns);
+        let usual = match section {
+            Section::Favourites => shape::passes_tall(sheet, self.favourites.len(), wide),
+            Section::Health => {
+                let due = if sheet.width == Width::Wide {
+                    DUE.1
+                } else {
+                    DUE.0
+                };
+                2 + rows(self.due.len().min(due))
+            }
+            Section::Recent => {
+                let alone = wide == COLUMNS && columns == 1;
+                let most = if alone { RECENT_ROWS.1 } else { RECENT_ROWS.0 };
+                1 + rows(self.recent.len()).min(most)
+            }
+            Section::Folders => shape::tiles_tall(sheet, self.folders, wide),
+            Section::Types => shape::tiles_tall(sheet, self.types, wide),
+        };
+        let most = match section {
+            Section::Favourites => self.more.len().max(self.favourites.len()) * 4,
+            Section::Health => 2 + rows(self.due.len()),
+            Section::Recent => 1 + rows(self.recent.len()),
+            Section::Folders => shape::tiles_most(sheet, self.folders, wide),
+            Section::Types => shape::tiles_most(sheet, self.types, wide),
+        };
+        asked.map_or(usual, |asked| {
+            asked.clamp(section.lowest(), most.max(usual))
+        })
+    }
+}
+
+fn board_holds(sheet: &Sheet, card: &Card) -> usize {
+    shape::passes_held(sheet, card.wide, card.tall)
+}
+
+pub(crate) struct Plan {
+    pub(crate) sheet: Sheet,
+    pub(crate) cards: Vec<Card>,
+    stock: Stock,
+}
+
+impl Plan {
+    fn card(&self, section: Section) -> Option<&Card> {
+        self.cards.iter().find(|card| card.section == section)
+    }
+
+    fn keys(&self, card: &Card) -> &[usize] {
+        let first = |keys: &'_ [usize], rows: usize| {
+            let columns = shape::list_columns(&self.sheet, card.wide);
+            keys.len().min(rows * columns)
+        };
+        match card.section {
+            Section::Favourites => {
+                let picked = self.stock.picked(&self.sheet, card);
+                let shape = self.passes(card, picked.len());
+                &picked[..picked.len().min(shape.rows * shape.columns)]
+            }
+            Section::Health => {
+                let due = &self.stock.due;
+                &due[..first(due, card.tall.saturating_sub(2))]
+            }
+            Section::Recent => {
+                let recent = &self.stock.recent;
+                &recent[..first(recent, card.tall.saturating_sub(1))]
+            }
+            Section::Folders | Section::Types => &[],
+        }
+    }
+
+    fn rows(&self, card: &Card) -> El<Msg> {
+        let columns = shape::list_columns(&self.sheet, card.wide);
+        let rows = el("div").class("home-rows");
+        let narrow = self.sheet.across(card.wide) / (columns as f32) < NARROW_ROW;
+        rows.class_if("two", columns == 2)
+            .class_if("three", columns == 3)
+            .class_if("narrow", narrow)
+    }
+
+    fn passes(&self, card: &Card, count: usize) -> shape::Passes {
+        let own = card.chosen.is_none();
+        shape::passes(&self.sheet, count, card.wide, card.tall, own)
+    }
 }
 
 pub(crate) fn since(then: u64, now: u64) -> String {
@@ -265,31 +504,58 @@ impl Desktop {
                 cx.focus("edit-home");
                 return;
             }
-            HomeMsg::Minute => return,
+            HomeMsg::Minute | HomeMsg::Hold => return,
             _ if !self.home.editing => return,
+            HomeMsg::Drop => {}
             HomeMsg::Toggle(section) => {
                 self.home.layout.settle(self.types_fit());
                 self.home.layout.toggle(section);
+                self.forget_usual_board();
             }
-            HomeMsg::Shift(section, later) => {
-                self.home.layout.settle(self.types_fit());
-                if let Some(onto) = self.neighbour(section, later) {
-                    self.home.layout.place(section, onto);
+            HomeMsg::Shift(section, way) => {
+                let plan = self.plan();
+                if let Some((x, y)) = board::stepped(&plan.cards, section, way) {
+                    self.keep_board(&plan, &board::moved(&plan.cards, section, x, y));
                     self.hops.lead = Some(section);
                 }
-                let way = if self.neighbour(section, later).is_some() == later {
-                    "down"
-                } else {
-                    "up"
+                let back = match way {
+                    Way::Up => Way::Down,
+                    Way::Down => Way::Up,
+                    Way::Left => Way::Right,
+                    Way::Right => Way::Left,
                 };
-                cx.focus(&format!("home-{way}-{}", section.id()));
+                let onward = board::stepped(&self.plan().cards, section, way).is_some();
+                let next = if onward { way } else { back };
+                cx.focus(&format!("home-{}-{}", next.id(), section.id()));
             }
-            HomeMsg::Place(section, onto) => {
-                if !self.neighbours(section).contains(&onto) {
+            HomeMsg::Stretch(section, way) => {
+                let plan = self.plan();
+                let Some(card) = plan.card(section) else {
+                    return;
+                };
+                let (wide, tall) = match way {
+                    Way::Up => (card.wide, card.tall.saturating_sub(1)),
+                    Way::Down => (card.wide, card.tall + 1),
+                    Way::Left => (card.wide.saturating_sub(1), card.tall),
+                    Way::Right => (card.wide + 1, card.tall),
+                };
+                self.size_section(&plan, section, wide, tall);
+            }
+            HomeMsg::NextSize(section) => {
+                if self.home_drag.travelled() {
                     return;
                 }
-                self.home.layout.settle(self.types_fit());
-                self.home.layout.place(section, onto);
+                self.next_size(section);
+            }
+            HomeMsg::Place(section, x, y) => {
+                let plan = self.held_plan();
+                self.keep_board(&plan, &board::moved(&plan.cards, section, x, y));
+                return;
+            }
+            HomeMsg::Size(section, wide, tall) => {
+                let plan = self.held_plan();
+                self.size_section(&plan, section, wide, tall);
+                return;
             }
             HomeMsg::Reset => {
                 self.home.layout = Layout::default();
@@ -299,6 +565,66 @@ impl Desktop {
         self.home.layout.forget_if_usual(self.types_fit());
         let saved = self.home.layout.saved();
         self.remember(|choice| choice.home = saved);
+    }
+
+    fn held_plan(&self) -> Plan {
+        let mut plan = self.plan();
+        if let Some(start) = self.home_drag.start() {
+            plan.cards = start.to_vec();
+        }
+        plan
+    }
+
+    fn keep_board(&mut self, plan: &Plan, cards: &[Card]) {
+        self.home.layout.settle(self.types_fit());
+        self.home.layout.keep(plan.sheet.width, cards);
+        self.forget_usual_board();
+    }
+
+    fn forget_usual_board(&mut self) {
+        let plan = self.plan();
+        let own = &mut self.home.layout.boards[plan.sheet.width as usize];
+        let own = std::mem::take(own);
+        if own.is_empty() {
+            return;
+        }
+        if self.plan().cards != plan.cards {
+            self.home.layout.boards[plan.sheet.width as usize] = own;
+        }
+    }
+
+    fn size_section(&mut self, plan: &Plan, section: Section, wide: usize, tall: usize) {
+        let leftwards = plan.card(section).is_some_and(Card::grows_left);
+        let lowest = section.lowest();
+        let size = (wide, tall.max(lowest));
+        let least = plan.sheet.least();
+        let cards = board::sized(&plan.cards, section, size, leftwards, least);
+        self.keep_board(plan, &cards);
+    }
+
+    fn next_size(&mut self, section: Section) {
+        let plan = self.plan();
+        let Some(card) = plan.card(section).copied() else {
+            return;
+        };
+        let least = plan.sheet.least();
+        let mut cards = plan.cards.clone();
+        let mut chosen = None;
+        if least == COLUMNS {
+            let usual = plan.stock.tall(&plan.sheet, section, card.wide, None);
+            let short = usual.div_ceil(2).max(section.lowest());
+            chosen = (card.chosen.is_none() && short < usual).then_some(short);
+        } else {
+            let sizes = [least, 4, 6, 8, COLUMNS].into_iter();
+            let wider = sizes.filter(|&size| size > card.wide).min();
+            cards = board::set_wide(&plan.cards, section, wider.unwrap_or(least), least);
+        }
+        for known in &mut cards {
+            if known.section == section {
+                known.chosen = chosen;
+            }
+        }
+        self.keep_board(&plan, &cards);
     }
 
     pub(crate) fn at_home(&self) -> bool {
@@ -365,8 +691,17 @@ impl Desktop {
         keys
     }
 
+    pub(crate) fn sheet(&self) -> Sheet {
+        let chrome = if self.room * self.scale <= ICONS_ONLY {
+            CHROME.0
+        } else {
+            CHROME.1
+        };
+        Sheet::new((self.room - chrome - self.list_width as f32) / REM)
+    }
+
     pub(crate) fn roomy(&self) -> bool {
-        self.room - CHROME - self.list_width as f32 >= ROOMY
+        self.sheet().width == Width::Wide
     }
 
     fn types_fit(&self) -> bool {
@@ -377,33 +712,102 @@ impl Desktop {
         self.home.layout.shows(section, self.types_fit())
     }
 
-    pub(crate) fn lanes(&self) -> bool {
-        let shown = Section::ALL
-            .into_iter()
-            .filter(|&section| self.shows(section));
-        let beside = shown.clone().filter(|section| section.beside()).count();
-        self.roomy() && beside > 0 && shown.count() > beside
+    pub(crate) fn plan(&self) -> Plan {
+        let sheet = self.sheet();
+        let stock = self.stock();
+        let editing = self.home.editing;
+        let layout = &self.home.layout;
+        let mut shown = layout.sequence(sheet.width);
+        shown.retain(|&section| self.shows(section) && self.offers(section));
+        let every = shown.len();
+        shown.retain(|&section| editing || stock.holds(section));
+        let tall = |section: Section, wide: usize, asked: Option<usize>| {
+            stock.tall(&sheet, section, wide, asked)
+        };
+        let again = |cards: &[Card]| {
+            let places: Vec<Place> = cards.iter().map(Card::place).collect();
+            board::laid(&places, tall)
+        };
+        let mut cards = board::laid(&layout.places(sheet.width, &shown), tall);
+        if !layout.board(sheet.width).is_empty() {
+            let least = sheet.least();
+            if cards.iter().any(|card| card.wide < least) {
+                cards = again(&board::fitted(cards, least));
+            }
+            if shown.len() < every {
+                cards = again(&board::spread(cards));
+            }
+        }
+        let recent = stock.recent.len();
+        board::level(
+            &mut cards,
+            |card| {
+                let columns = shape::list_columns(&sheet, card.wide);
+                let rows = recent.div_ceil(columns).min(RECENT_ROWS.2);
+                if card.section == Section::Recent && recent > 0 {
+                    1 + rows
+                } else {
+                    0
+                }
+            },
+            |section| match section {
+                Section::Folders | Section::Types => 2,
+                _ => 1,
+            },
+        );
+        Plan {
+            sheet,
+            cards,
+            stock,
+        }
     }
 
-    fn beside(&self, section: Section) -> bool {
-        let alone = || !self.shows(Section::Recent) || !self.used_lately();
-        section.beside() && (section != Section::Folders || !alone())
+    fn stock(&self) -> Stock {
+        let mut recent = self.recent_order();
+        recent.retain(|&key| self.listed(key));
+        let mut due = self.due_order();
+        due.retain(|&key| self.is_due(key));
+        let favourites = self.favourites();
+        let more = self.starred(FAVOURITES_MOST);
+        Stock {
+            favourites,
+            more,
+            health: self.has_health(),
+            due,
+            recent,
+            folders: self.shown_folders().len(),
+            types: self.held_kinds().len(),
+        }
     }
 
-    pub(crate) fn neighbours(&self, section: Section) -> Vec<Section> {
-        let split = self.lanes();
-        self.offered()
-            .into_iter()
-            .filter(|&other| self.shows(other))
-            .filter(|&other| !split || self.beside(other) == self.beside(section))
+    pub(crate) fn home_shape(&self) -> Vec<(Card, usize, usize)> {
+        if !self.at_home() {
+            return Vec::new();
+        }
+        let plan = self.plan();
+        let facts = |card: &Card| match card.section {
+            Section::Favourites => {
+                let shape = plan.passes(card, plan.stock.picked(&plan.sheet, card).len());
+                (shape.columns, shape.face as usize)
+            }
+            Section::Folders => {
+                let tiles = shape::tiles(&plan.sheet, plan.stock.folders, card.wide, card.tall);
+                (tiles.columns, tiles.peeks)
+            }
+            Section::Types => {
+                let tiles = shape::tiles(&plan.sheet, plan.stock.types, card.wide, card.tall);
+                (tiles.columns, tiles.peeks)
+            }
+            _ => (shape::list_columns(&plan.sheet, card.wide), 0),
+        };
+        plan.cards
+            .iter()
+            .map(|card| (*card, facts(card).0, facts(card).1))
             .collect()
     }
 
-    fn neighbour(&self, section: Section, later: bool) -> Option<Section> {
-        let row = self.neighbours(section);
-        let at = row.iter().position(|&other| other == section)?;
-        let next = if later { at + 1 } else { at.checked_sub(1)? };
-        row.get(next).copied()
+    fn offers(&self, section: Section) -> bool {
+        section != Section::Folders || !self.shown_folders().is_empty()
     }
 
     fn scoped(&self) -> bool {
@@ -419,29 +823,24 @@ impl Desktop {
     }
 
     pub(super) fn favourites(&self) -> Vec<usize> {
-        let picked = |all: bool, most: usize| -> Vec<usize> {
-            self.live()
-                .filter(|(_, item)| all || item.favourite)
-                .map(|(key, _)| key)
-                .take(most)
-                .collect()
-        };
-        let starred = picked(false, FAVOURITES);
+        let starred = self.starred(FAVOURITES);
         if starred.is_empty() && self.scoped() && !self.used_lately() {
-            return picked(true, if self.roomy() { SCOPED.1 } else { SCOPED.0 });
+            let most = if self.roomy() { SCOPED.1 } else { SCOPED.0 };
+            return self.live().map(|(key, _)| key).take(most).collect();
         }
         starred
     }
 
-    fn is_due(&self, key: usize) -> bool {
-        self.listed(key) && self.logins[key].needs_work
+    fn starred(&self, most: usize) -> Vec<usize> {
+        self.live()
+            .filter(|(_, item)| item.favourite)
+            .map(|(key, _)| key)
+            .take(most)
+            .collect()
     }
 
-    fn due(&self) -> Vec<usize> {
-        let mut keys = self.due_order();
-        keys.retain(|&key| self.is_due(key));
-        keys.truncate(if self.roomy() { DUE.1 } else { DUE.0 });
-        keys
+    fn is_due(&self, key: usize) -> bool {
+        self.listed(key) && self.logins[key].needs_work
     }
 
     fn due_order(&self) -> Vec<usize> {
@@ -462,67 +861,6 @@ impl Desktop {
         self.recent_order().iter().any(|&key| self.listed(key))
     }
 
-    fn lately(&self) -> Vec<usize> {
-        let mut keys = self.recent_order();
-        keys.retain(|&key| self.listed(key));
-        keys.truncate(if self.lanes() {
-            self.lane_rows() * 2
-        } else if self.roomy() || !self.shows(Section::Health) {
-            RECENT
-        } else {
-            (self.due().len() + 1).clamp(2, RECENT)
-        });
-        keys
-    }
-
-    fn lane_heights(&self) -> (f32, f32) {
-        let stack = |heights: &[f32]| {
-            let shown = heights.iter().filter(|height| **height > 0.);
-            shown.clone().sum::<f32>() + LANE_GAP * shown.count().saturating_sub(1) as f32
-        };
-        let when = |section: Section, height: f32| {
-            if self.shows(section) { height } else { 0. }
-        };
-        let tiles = |held: usize| match held {
-            0 => 0.,
-            1..=TALL_TILES => 3.875 + 8.125 * held as f32,
-            _ => 3.875 + 7.625 * held.div_ceil(2) as f32,
-        };
-        let picked = self.favourites().len();
-        let across = if picked == 4 || picked > 6 { 4 } else { 3 };
-        let passes = picked.div_ceil(across) as f32;
-        let favourites = if picked == 0 {
-            0.
-        } else {
-            12.375 * passes - 1.125
-        };
-        let side = stack(&[
-            when(Section::Health, 8.25 + LANE_ROW * self.due().len() as f32),
-            when(Section::Folders, tiles(self.shown_folders().len())),
-            when(Section::Types, tiles(self.held_kinds().len())),
-        ]);
-        (when(Section::Favourites, favourites), side)
-    }
-
-    fn lane_rows(&self) -> usize {
-        let (favourites, side) = self.lane_heights();
-        let left = side - favourites - LANE_GAP - 3.875;
-        ((left / LANE_ROW).round().max(0.) as usize).clamp(3, 8)
-    }
-
-    fn lanes_level(&self) -> bool {
-        let (favourites, side) = self.lane_heights();
-        let rows = match self.lately().len() {
-            _ if !self.shows(Section::Recent) => 0,
-            held => held.div_ceil(2),
-        };
-        if rows == 0 {
-            return false;
-        }
-        let main = favourites + LANE_GAP + 3.875 + LANE_ROW * rows as f32;
-        (main - side).abs() < 1.5 * LANE_ROW
-    }
-
     fn in_scope(&self, item: &Login) -> bool {
         self.list.collection.includes(item)
             && self.list.kind_filter.is_none_or(|kind| item.kind == kind)
@@ -541,13 +879,8 @@ impl Desktop {
         if self.searched() {
             return self.top_result() == Some(key);
         }
-        [
-            (Section::Favourites, self.favourites()),
-            (Section::Health, self.due()),
-            (Section::Recent, self.lately()),
-        ]
-        .iter()
-        .any(|(section, keys)| self.shows(*section) && keys.contains(&key))
+        let plan = self.plan();
+        plan.cards.iter().any(|card| plan.keys(card).contains(&key))
     }
 
     fn offered(&self) -> Vec<Section> {
@@ -556,7 +889,7 @@ impl Desktop {
             .order
             .iter()
             .map(|(section, _)| *section)
-            .filter(|section| *section != Section::Folders || !self.shown_folders().is_empty())
+            .filter(|&section| self.offers(section))
             .collect()
     }
 
@@ -636,68 +969,64 @@ impl Desktop {
             .children(self.card_copies(key))
     }
 
-    fn favourites_section(&self) -> Option<El<Msg>> {
-        let picked = self.favourites();
-        if picked.is_empty() {
-            return None;
-        }
-        Some(
-            el("section")
-                .class("home-favourites")
-                .child(el("h3").class("sr-only").text("Favourites"))
-                .child(
-                    el("div")
-                        .class("pass-grid")
-                        .class(&format!("of-{}", picked.len()))
-                        .children(picked.into_iter().map(|key| {
-                            let item = &self.logins[key];
-                            widgets::toned(el("div").key(key).class("pass-slot"), item)
-                                .child(
-                                    el("button")
-                                        .id(&format!("pass-{key}"))
-                                        .attr("type", "button")
-                                        .class("pass")
-                                        .attr(
-                                            "aria-label",
-                                            &format!(
-                                                "{}, {}",
-                                                vault_text(&item.title),
-                                                entry_subtitle(item)
-                                            ),
-                                        )
-                                        .on_context(move |request| Msg::Context(key, request))
-                                        .on_click(Msg::OpenPass(key))
-                                        .child(widgets::entry_avatar(item, false))
-                                        .child(
-                                            el("span")
-                                                .class("pass-text")
-                                                .child(
-                                                    el("strong").child(
-                                                        el("bdi").text(vault_text(&item.title)),
-                                                    ),
-                                                )
-                                                .child(
-                                                    el("small").child(
-                                                        el("bdi").text(entry_subtitle(item)),
-                                                    ),
-                                                ),
-                                        ),
-                                )
-                                .children(self.card_copies(key))
-                        })),
-                ),
-        )
+    fn favourites_section(&self, plan: &Plan, card: &Card) -> El<Msg> {
+        let picked = plan.keys(card);
+        let shape = plan.passes(card, picked.len());
+        let mut left = picked.iter().copied();
+        let lines = shape::split(picked.len(), shape.columns).into_iter();
+        let lines = lines.enumerate().map(|(row, count)| {
+            let passes = left.by_ref().take(count).map(|key| self.pass(key));
+            let line = el("div").key(row).class("pass-line");
+            line.children(passes.collect::<Vec<_>>())
+        });
+        el("section")
+            .class("home-favourites")
+            .child(el("h3").class("sr-only").text("Favourites"))
+            .child(
+                el("div")
+                    .class("pass-grid")
+                    .class(shape.face.id())
+                    .children(lines.collect::<Vec<_>>()),
+            )
     }
 
-    fn health_section(&self) -> Option<El<Msg>> {
+    fn pass(&self, key: usize) -> El<Msg> {
+        let item = &self.logins[key];
+        let name = format!("{}, {}", vault_text(&item.title), entry_subtitle(item));
+        let title = el("strong").child(el("bdi").text(vault_text(&item.title)));
+        let account = el("small").child(el("bdi").text(entry_subtitle(item)));
+        widgets::toned(el("div").key(key).class("pass-slot"), item)
+            .child(
+                el("button")
+                    .id(&format!("pass-{key}"))
+                    .attr("type", "button")
+                    .class("pass")
+                    .attr("aria-label", &name)
+                    .on_context(move |request| Msg::Context(key, request))
+                    .on_click(Msg::OpenPass(key))
+                    .child(widgets::entry_avatar(item, false))
+                    .child(el("span").class("pass-text").child(title).child(account)),
+            )
+            .children(self.card_copies(key))
+    }
+
+    fn has_health(&self) -> bool {
+        let logins = self.live().map(|(_, item)| item);
+        let mut logins = logins
+            .filter(|item| item.kind == RecordKind::Login)
+            .peekable();
+        let unread = self.store.backed_by_vault() && self.store.connected.data.is_none();
+        if logins.peek().is_none() && !self.other_checks() || unread && self.findings() == 0 {
+            return false;
+        }
+        !self.scoped() || logins.any(|item| item.needs_work)
+    }
+
+    fn health_section(&self, plan: &Plan, card: &Card) -> El<Msg> {
         let count = self
             .live()
             .filter(|(_, item)| item.kind == RecordKind::Login)
             .count();
-        let unread = self.store.backed_by_vault() && self.store.connected.data.is_none();
-        if count == 0 && !self.other_checks() || unread && self.findings() == 0 {
-            return None;
-        }
         let affected = if self.scoped() {
             self.live()
                 .filter(|(_, item)| item.kind == RecordKind::Login && item.needs_work)
@@ -705,11 +1034,8 @@ impl Desktop {
         } else {
             self.findings().min(count)
         };
-        if self.scoped() && affected == 0 {
-            return None;
-        }
         let breached = self.breached_logins();
-        let rows = self.due().into_iter().map(|key| {
+        let rows = plan.keys(card).iter().map(|&key| {
             let item = &self.logins[key];
             let reason = findings::issue_label(item.options.as_deref(), breached.contains(&key));
             let account = entry_subtitle(item);
@@ -737,38 +1063,32 @@ impl Desktop {
             1 => "1 login needs a look".to_owned(),
             _ => format!("{affected} logins need a look"),
         };
-        Some(
-            el("section")
-                .class("home-card home-health")
-                .attr("aria-label", "Needs a look")
-                .child(
-                    el("button")
-                        .id("open-security")
-                        .attr("type", "button")
-                        .class("home-verdict security-summary-button")
-                        .on_click(Msg::Navigate(Page::Security))
-                        .child(opening::dial_showing(affected, count, face))
-                        .child(
-                            el("span")
-                                .class("home-row-text")
-                                .child(el("strong").text(verdict))
-                                .children((affected < count).then(|| {
-                                    el("small").text(security::in_good_shape(affected, count))
-                                })),
-                        )
-                        .child(icon("chevron-right", 17, 1.9)),
-                )
-                .child(el("div").class("home-rows").children(rows)),
-        )
+        el("section")
+            .class("home-card home-health")
+            .attr("aria-label", "Needs a look")
+            .child(
+                el("button")
+                    .id("open-security")
+                    .attr("type", "button")
+                    .class("home-verdict security-summary-button")
+                    .on_click(Msg::Navigate(Page::Security))
+                    .child(opening::dial_showing(affected, count, face))
+                    .child(
+                        el("span")
+                            .class("home-row-text")
+                            .child(el("strong").text(verdict))
+                            .children((affected < count).then(|| {
+                                el("small").text(security::in_good_shape(affected, count))
+                            })),
+                    )
+                    .child(icon("chevron-right", 17, 1.9)),
+            )
+            .child(plan.rows(card).children(rows))
     }
 
-    fn recent_section(&self) -> Option<El<Msg>> {
-        let keys = self.lately();
-        if keys.is_empty() {
-            return None;
-        }
+    fn recent_section(&self, plan: &Plan, card: &Card) -> El<Msg> {
         let now = crate::workflows::current_unix_secs();
-        let rows = keys.into_iter().map(|key| {
+        let rows = plan.keys(card).iter().map(|&key| {
             let item = &self.logins[key];
             let note = el("small").child(el("bdi").text(entry_subtitle(item)));
             let when = Some(since(self.last_seen(key), now));
@@ -792,12 +1112,10 @@ impl Desktop {
                 }
             }
         });
-        Some(
-            el("section")
-                .class("home-card home-recent")
-                .child(el("h3").text("Recent"))
-                .child(el("div").class("home-rows").children(rows)),
-        )
+        el("section")
+            .class("home-card home-recent")
+            .child(el("h3").text("Recent"))
+            .child(plan.rows(card).children(rows))
     }
 
     fn shown_folders(&self) -> Vec<Collection> {
@@ -812,8 +1130,8 @@ impl Desktop {
         id: String,
         (glyph, name): (&str, String),
         held: impl Fn(&Login) -> bool,
-        chosen: bool,
-        open: Msg,
+        (chosen, open): (bool, Msg),
+        tiles: &shape::Tiles,
     ) -> El<Msg> {
         let inside = || {
             self.logins
@@ -822,9 +1140,24 @@ impl Desktop {
                 .filter(|(_, item)| !item.deleted && held(item))
         };
         let count = inside().count();
+        let most = tiles.peeks.min(PEEKED + 1);
+        let shown = if count > most { most - 1 } else { count };
         let peek = inside()
-            .take(PEEKED)
+            .take(shown.min(PEEKED))
             .map(|(key, item)| widgets::entry_avatar(item, false).key(key));
+        let peek = (!tiles.slim).then(|| {
+            el("span")
+                .class("place-peek")
+                .attr("aria-hidden", "true")
+                .children(peek.collect::<Vec<_>>())
+                .children((count == 0).then(|| el("small").key("none").text("Empty")))
+                .children((count > shown).then(|| {
+                    el("span")
+                        .key("more")
+                        .class("place-more")
+                        .text(format!("+{}", count - shown))
+                }))
+        });
         el("button")
             .key(&id)
             .id(&id)
@@ -845,107 +1178,99 @@ impl Desktop {
                     .child(el("strong").child(el("bdi").text(name)))
                     .children((count > 0).then(|| el("small").text(count.to_string()))),
             )
-            .child(
-                el("span")
-                    .class("place-peek")
-                    .attr("aria-hidden", "true")
-                    .children(peek)
-                    .children((count == 0).then(|| el("small").key("none").text("Empty")))
-                    .children((count > PEEKED).then(|| {
-                        el("span")
-                            .key("more")
-                            .class("place-more")
-                            .text(format!("+{}", count - PEEKED))
-                    })),
-            )
+            .children(peek)
     }
 
-    fn folders_section(&self) -> Option<El<Msg>> {
+    fn place_tiles(&self, tiles: &shape::Tiles, held: Vec<El<Msg>>) -> El<Msg> {
+        el("div")
+            .class("place-tiles")
+            .class_if("slim", tiles.slim)
+            .style(&format!(
+                "grid-template-columns:repeat({},minmax(0,1fr));",
+                tiles.columns
+            ))
+            .children(held)
+    }
+
+    fn folders_section(&self, plan: &Plan, card: &Card) -> El<Msg> {
         let folders = self.shown_folders();
-        if folders.is_empty() {
-            return None;
-        }
-        let few = folders.len() <= TALL_TILES;
+        let shape = shape::tiles(&plan.sheet, folders.len(), card.wide, card.tall);
         let tiles = folders.into_iter().enumerate().map(|(place, folder)| {
             let chosen = self.list.collection == folder && !self.list.flagged;
             self.place_tile(
                 format!("home-folder-{place}"),
                 ("folder", vault_text(folder.label())),
                 |item| folder.includes(item),
-                chosen,
-                Msg::Collection(if chosen {
-                    Collection::All
-                } else {
-                    folder.clone()
-                }),
+                (
+                    chosen,
+                    Msg::Collection(if chosen {
+                        Collection::All
+                    } else {
+                        folder.clone()
+                    }),
+                ),
+                &shape,
             )
         });
-        Some(
-            el("section")
-                .class("home-card home-places home-folders")
-                .child(
-                    el("div")
-                        .class("home-card-head")
-                        .child(el("h3").text("Folders"))
-                        .children(self.store.allows_folders().then(|| {
-                            el("button")
-                                .id("manage-folders")
-                                .attr("type", "button")
-                                .class("icon-button")
-                                .attr("aria-label", "Manage folders")
-                                .attr("title", "Manage folders")
-                                .on_click(Msg::Workflow(WorkflowMsg::ToggleFolderPanel))
-                                .child(icon("pencil", 16, 1.8))
-                        })),
-                )
-                .child(
-                    el("div")
-                        .class("place-tiles")
-                        .class_if("few", few)
-                        .children(tiles),
-                ),
-        )
+        el("section")
+            .class("home-card home-places home-folders")
+            .child(
+                el("div")
+                    .class("home-card-head")
+                    .child(el("h3").text("Folders"))
+                    .children(self.store.allows_folders().then(|| {
+                        el("button")
+                            .id("manage-folders")
+                            .attr("type", "button")
+                            .class("icon-button")
+                            .attr("aria-label", "Manage folders")
+                            .attr("title", "Manage folders")
+                            .on_click(Msg::Workflow(WorkflowMsg::ToggleFolderPanel))
+                            .child(icon("pencil", 16, 1.8))
+                    })),
+            )
+            .child(self.place_tiles(&shape, tiles.collect()))
     }
 
-    fn types_section(&self) -> Option<El<Msg>> {
+    fn types_section(&self, plan: &Plan, card: &Card) -> El<Msg> {
         let kinds = self.held_kinds();
-        if kinds.is_empty() {
-            return None;
-        }
+        let shape = shape::tiles(&plan.sheet, kinds.len(), card.wide, card.tall);
         let tiles = kinds.into_iter().map(|kind| {
             let chosen = self.list.kind_filter == Some(kind);
             self.place_tile(
                 format!("home-type-{}", kind.id()),
                 (kind.icon(), kind.label().into()),
                 |item| item.kind == kind,
-                chosen,
-                Msg::KindFilter((!chosen).then_some(kind)),
+                (chosen, Msg::KindFilter((!chosen).then_some(kind))),
+                &shape,
             )
         });
-        Some(
-            el("section")
-                .class("home-card home-places home-types")
-                .child(el("h3").text("Item types"))
-                .child(el("div").class("place-tiles").children(tiles)),
-        )
+        el("section")
+            .class("home-card home-places home-types")
+            .child(el("h3").text("Item types"))
+            .child(self.place_tiles(&shape, tiles.collect()))
     }
 
-    fn section_bar(&self, section: Section) -> El<Msg> {
-        let shift = |later: bool| {
-            let (way, title) = if later {
-                ("down", "Move later")
-            } else {
-                ("up", "Move earlier")
+    fn section_bar(&self, plan: &Plan, card: &Card) -> El<Msg> {
+        let section = card.section;
+        let shift = |way: Way| {
+            let title = match way {
+                Way::Up => "Move up",
+                Way::Down => "Move down",
+                Way::Left => "Move left",
+                Way::Right => "Move right",
             };
+            let stuck = board::stepped(&plan.cards, section, way).is_none();
             el("button")
-                .id(&format!("home-{way}-{}", section.id()))
+                .key(way.id())
+                .id(&format!("home-{}-{}", way.id(), section.id()))
                 .attr("type", "button")
                 .class("icon-button")
-                .class(way)
+                .class(way.id())
                 .attr("aria-label", &format!("{title}: {}", section.label()))
                 .attr("title", title)
-                .attr_if("disabled", "", self.neighbour(section, later).is_none())
-                .on_click(Msg::Home(HomeMsg::Shift(section, later)))
+                .attr_if("disabled", "", stuck)
+                .on_click(Msg::Home(HomeMsg::Shift(section, way)))
                 .child(icon("chevron-right", 16, 2.0))
         };
         el("div")
@@ -959,9 +1284,11 @@ impl Desktop {
             .child(
                 el("span")
                     .class("home-moves")
-                    .child(shift(false))
+                    .child(shift(Way::Left))
+                    .child(shift(Way::Up))
                     .child(icon("grip", 16, 1.8))
-                    .child(shift(true)),
+                    .child(shift(Way::Down))
+                    .child(shift(Way::Right)),
             )
             .child(
                 el("button")
@@ -973,6 +1300,40 @@ impl Desktop {
                     .on_click(Msg::Home(HomeMsg::Toggle(section)))
                     .child(icon("minus", 16, 2.4)),
             )
+            .child(self.size_handle(plan, card))
+    }
+
+    fn size_handle(&self, plan: &Plan, card: &Card) -> El<Msg> {
+        let section = card.section;
+        let label = format!(
+            "Resize {}, {} of {COLUMNS} wide, {} tall",
+            section.label(),
+            card.wide,
+            card.tall
+        );
+        let fixed = plan.sheet.least() == COLUMNS;
+        el("button")
+            .id(&format!("home-size-{}", section.id()))
+            .attr("type", "button")
+            .class("home-size")
+            .class_if("left", card.grows_left())
+            .class_if("upright", fixed)
+            .attr("aria-label", &label)
+            .attr("title", "Drag to resize")
+            .on_key(move |event| {
+                let way = match event.key {
+                    Key::Up => Way::Up,
+                    Key::Down => Way::Down,
+                    Key::Left => Way::Left,
+                    Key::Right => Way::Right,
+                    _ => return None,
+                };
+                event
+                    .pressed
+                    .then_some(Msg::Home(HomeMsg::Stretch(section, way)))
+            })
+            .on_click(Msg::Home(HomeMsg::NextSize(section)))
+            .child(icon("corner", 36, 2.6))
     }
 
     fn hidden_sections(&self) -> Option<El<Msg>> {
@@ -1050,83 +1411,58 @@ impl Desktop {
             )
     }
 
-    fn section(&self, section: Section) -> Option<El<Msg>> {
-        match section {
-            Section::Favourites => self.favourites_section(),
-            Section::Health => self.health_section(),
-            Section::Recent => self.recent_section(),
-            Section::Folders => self.folders_section(),
-            Section::Types => self.types_section(),
+    fn section(&self, plan: &Plan, card: &Card) -> El<Msg> {
+        if !plan.stock.holds(card.section) {
+            let vacant = el("section").class("home-card home-vacant");
+            return vacant.text(card.section.vacant());
+        }
+        match card.section {
+            Section::Favourites => self.favourites_section(plan, card),
+            Section::Health => self.health_section(plan, card),
+            Section::Recent => self.recent_section(plan, card),
+            Section::Folders => self.folders_section(plan, card),
+            Section::Types => self.types_section(plan, card),
         }
     }
 
-    fn home_sections(&self) -> El<Msg> {
+    fn home_sections(&self, plan: &Plan) -> El<Msg> {
         let editing = self.home.editing;
-        let slots: Vec<_> = self
-            .offered()
-            .into_iter()
-            .filter(|&section| self.shows(section))
-            .filter_map(|section| {
-                let body = self.section(section).or_else(|| {
-                    editing.then(|| {
-                        el("section")
-                            .class("home-card home-vacant")
-                            .text(section.vacant())
-                    })
-                })?;
-                let slot = el("div")
-                    .key(section.id())
-                    .id(&format!("home-slot-{}", section.id()))
-                    .class("home-slot")
-                    .class_if("held", self.home_drag.holds(section))
-                    .attr("data-section", section.id())
-                    .on_input(move |onto| {
-                        let onto = Section::named(&onto).unwrap_or(section);
-                        Msg::Home(HomeMsg::Place(section, onto))
-                    })
-                    .children(editing.then(|| self.section_bar(section)))
-                    .child(body.key("body"));
-                Some((section, slot))
-            })
-            .collect();
-        let beside = slots
-            .iter()
-            .filter(|(section, _)| self.beside(*section))
-            .count();
-        if self.roomy() && beside > 0 && beside < slots.len() {
-            let (side, main): (Vec<_>, Vec<_>) = slots
-                .into_iter()
-                .partition(|(section, _)| self.beside(*section));
-            let lane = |class: &str, slots: Vec<(Section, El<Msg>)>| {
-                let sections: Vec<_> = slots.iter().map(|(section, _)| *section).collect();
-                el("div")
-                    .key(class)
-                    .class("home-lane")
-                    .class(class)
-                    .children(
-                        slots
-                            .into_iter()
-                            .zip(spans(&sections, 2))
-                            .map(|((_, slot), span)| slot.class(&format!("of-lane-{span}"))),
-                    )
-            };
-            return el("div")
-                .key("lanes")
-                .class("home-lanes")
-                .class_if("level", self.lanes_level())
-                .child(lane("lane-main", main))
-                .child(lane("lane-side", side));
-        }
-        let shown: Vec<_> = slots.iter().map(|(section, _)| *section).collect();
-        let (two, three) = (spans(&shown, 2), spans(&shown, 3));
-        el("div").key("grid").class("home-grid").children(
-            slots
-                .into_iter()
-                .zip(two.into_iter().zip(three))
-                .map(|((_, slot), (two, three))| {
-                    slot.class(&format!("of-two-{two} of-three-{three}"))
-                }),
-        )
+        let area = |card: &Card| {
+            let (x, y) = (card.x + 1, card.y + 1);
+            let (wide, tall) = (card.wide, card.tall);
+            format!("grid-column:{x} / span {wide};grid-row:{y} / span {tall};")
+        };
+        let landing = plan.cards.iter().find(|card| {
+            let section = card.section;
+            editing && self.home_drag.holds(section)
+        });
+        let landing = landing.map(|card| {
+            let spot = el("div").key("landing").class("home-landing");
+            spot.style(&area(card))
+        });
+        let slots = plan.cards.iter().map(|card| {
+            let section = card.section;
+            el("div")
+                .key(section.id())
+                .id(&format!("home-slot-{}", section.id()))
+                .class("home-slot")
+                .class_if("held", self.home_drag.holds(section))
+                .class_if("sizing", self.home_drag.sizes(section))
+                .style(&area(card))
+                .attr("data-section", section.id())
+                .attr(
+                    "data-area",
+                    &format!("{} {} {} {}", card.x, card.y, card.wide, card.tall),
+                )
+                .on_input(move |words| Msg::Home(HomeMsg::told(section, &words)))
+                .children(editing.then(|| self.section_bar(plan, card)))
+                .child(self.section(plan, card).key("body"))
+        });
+        el("div")
+            .key("board")
+            .class("home-board")
+            .children(landing)
+            .children(slots.collect::<Vec<_>>())
     }
 
     pub(super) fn vault_idle(&self) -> El<Msg> {
@@ -1136,11 +1472,8 @@ impl Desktop {
         if self.searched() {
             return self.search_pane();
         }
-        let empty = !self.home.editing
-            && self
-                .offered()
-                .into_iter()
-                .all(|section| !self.shows(section) || self.section(section).is_none());
+        let plan = self.plan();
+        let empty = !self.home.editing && plan.cards.is_empty();
         let editing = self.home.editing;
         el("div")
             .key(format!("idle-{}", self.list.turn))
@@ -1160,7 +1493,7 @@ impl Desktop {
                             .class("home-nothing")
                             .text("Choose Customise to add sections here.")
                     }))
-                    .child(self.home_sections()),
+                    .child(self.home_sections(&plan)),
             )
     }
 }
@@ -1228,12 +1561,34 @@ mod tests {
         layout.settle(false);
         assert!(!layout.shows(Section::Types, true));
         layout.toggle(Section::Types);
-        layout.place(Section::Folders, Section::Recent);
-        let saved = layout.saved();
-        assert_eq!(
-            saved,
-            ["favourites", "health", "folders", "recent", "types"]
+        layout.keep(
+            Width::Wide,
+            &board::laid(
+                &[
+                    Place {
+                        section: Section::Recent,
+                        x: 0,
+                        wide: 5,
+                        tall: Some(4),
+                    },
+                    Place {
+                        section: Section::Folders,
+                        x: 5,
+                        wide: 7,
+                        tall: None,
+                    },
+                ],
+                |_, _, asked| asked.unwrap_or(3),
+            ),
         );
+        let saved = layout.saved();
+        assert_eq!(saved.len(), 10);
+        assert_eq!(
+            saved[..5],
+            ["favourites", "health", "recent", "folders", "types"]
+        );
+        assert!(saved.contains(&"wide-recent-afe".to_owned()));
+        assert!(saved.contains(&"wide-folders-fh".to_owned()));
         assert_eq!(Layout::from_saved(saved.iter().map(String::as_str)), layout);
         assert_eq!(Layout::from_saved([]), Layout::default());
         let repaired = Layout::from_saved(["-recent", "attachments", "recent", "", "-", "types"]);

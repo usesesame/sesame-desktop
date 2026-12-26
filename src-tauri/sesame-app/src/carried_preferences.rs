@@ -12,7 +12,7 @@ pub const CLIPBOARD_CLEAR_SECONDS: [u32; 3] = [10, 30, 60];
 pub const LIST_WIDTH: std::ops::RangeInclusive<u32> = 300..=460;
 const DEFAULT_SHORTCUT: &str = "Ctrl+Alt+S";
 const MAX_SHORTCUT_BYTES: usize = 64;
-const MAX_HOME_SECTIONS: usize = 16;
+const MAX_HOME_SECTIONS: usize = 24;
 const MAX_SECTION_BYTES: usize = 24;
 const MAX_FILE_BYTES: u64 = 16 * 1024;
 
@@ -251,6 +251,23 @@ mod tests {
             "homeSections": vec!["recent"; 4000],
         }));
         assert_eq!(many.home_sections.len(), MAX_HOME_SECTIONS);
+    }
+
+    #[test]
+    fn a_home_page_arranged_for_every_window_size_is_kept_whole() {
+        let mut words: Vec<String> = ["-favourites", "-health", "-recent", "-folders", "-types"]
+            .map(str::to_owned)
+            .into();
+        for width in ["slim", "mid", "wide"] {
+            for section in ["favourites", "health", "recent", "folders", "types"] {
+                words.push(format!("{width}-{section}-amy"));
+            }
+        }
+        let read = CarriedPreferences::from_untrusted(&json!({ "homeSections": words }));
+        assert_eq!(read.home_sections, words);
+        let scratch = Scratch::new();
+        read.write_at(&scratch.file()).expect("write");
+        assert_eq!(CarriedPreferences::read_at(&scratch.file()), Some(read));
     }
 
     #[test]

@@ -1,7 +1,9 @@
 use super::*;
+pub(crate) mod board;
 pub(crate) mod home;
 mod menu;
 mod pane;
+mod shape;
 use crate::backend::RecordKind;
 use crate::workflows::WorkflowMsg;
 pub(crate) use home::since;

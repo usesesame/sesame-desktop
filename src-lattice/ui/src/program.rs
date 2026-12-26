@@ -221,10 +221,10 @@ impl Program for Desktop {
         let compact = width <= 860.;
         let scale = interface_scale(width, height);
         let changed = wide != self.wide || compact != self.compact_settings || scale != self.scale;
-        let roomy = self.roomy();
+        let shape = self.home_shape();
         self.scale = scale;
         self.room = width / scale;
-        let changed = changed || roomy != self.roomy();
+        let changed = changed || shape != self.home_shape();
         self.compact_settings = compact;
         if !compact {
             self.workflows.settings_picker.dismiss();

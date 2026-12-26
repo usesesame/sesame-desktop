@@ -1,72 +1,92 @@
 use super::*;
 use crate::hop::{self, Spot};
+use crate::vault::board::{COLUMNS, Card, STEP, Sheet};
 use latticeui::platform::Button;
 use latticeui::view::Action;
 
-const STEADY: f32 = 8.;
-const RETURNS: f32 = 28.;
+const FIRM: f32 = 0.62;
+const TRAVELLED: f32 = 4.;
+const REM: f32 = 16.;
 
 #[derive(Default)]
 pub(super) struct HomeDrag {
     pointer: Option<(f32, f32)>,
     held: Option<Held>,
+    travelled: bool,
 }
 
-#[derive(Clone, Copy)]
-struct Passed {
-    section: HomeSection,
-    at: (f32, f32),
-    way: (f32, f32),
+#[derive(Clone, Copy, PartialEq)]
+enum Hold {
+    Move,
+    Size { leftwards: bool },
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Held {
     touch: Option<i32>,
-    grip: (f32, f32),
-    size: (f32, f32),
-    passed: Option<Passed>,
+    hold: Hold,
+    from: (f32, f32),
+    spot: Spot,
+    least: (f32, f32),
+    cell: (usize, usize),
+    start: Rc<[Card]>,
     pub section: HomeSection,
     pub pointer: (f32, f32),
 }
 
 impl Held {
     pub fn spot(&self, (x, y): (f32, f32)) -> Spot {
-        Spot {
-            x: x - self.grip.0,
-            y: y - self.grip.1,
-            width: self.size.0,
-            height: self.size.1,
-        }
-    }
-
-    fn fitted(&self, (x, y): (f32, f32), slot: Spot) -> Spot {
-        Spot {
-            x: x - self.grip.0 * slot.width / self.size.0.max(1.),
-            y: y - self.grip.1 * slot.height / self.size.1.max(1.),
-            ..slot
-        }
-    }
-
-    fn may_pass(&self, other: HomeSection, way: (f32, f32)) -> bool {
-        self.passed.is_none_or(|last| {
-            let along = |a: (f32, f32), b: (f32, f32)| a.0 * b.0 + a.1 * b.1;
-            let gone = (self.pointer.0 - last.at.0, self.pointer.1 - last.at.1);
-            if last.section == other || along(way, last.way) < 0. {
-                along(gone, way) >= RETURNS * way.0.hypot(way.1)
-            } else {
-                gone.0.hypot(gone.1) >= STEADY
+        let (across, down) = (x - self.from.0, y - self.from.1);
+        let (least_wide, least_tall) = self.least;
+        let from = self.spot;
+        match self.hold {
+            Hold::Move => Spot {
+                x: from.x + across,
+                y: from.y + down,
+                ..from
+            },
+            Hold::Size { leftwards } => {
+                let grown = if leftwards { -across } else { across };
+                let width = (from.width + grown).max(least_wide);
+                let x = if leftwards {
+                    from.x + from.width - width
+                } else {
+                    from.x
+                };
+                Spot {
+                    x,
+                    width,
+                    y: from.y,
+                    height: (from.height + down).max(least_tall),
+                }
             }
-        })
+        }
     }
 }
 
 impl HomeDrag {
     pub fn holds(&self, section: HomeSection) -> bool {
-        self.held.is_some_and(|held| held.section == section)
+        self.held
+            .as_ref()
+            .is_some_and(|held| held.section == section)
     }
 
-    pub fn held(&self) -> Option<Held> {
+    pub fn sizes(&self, section: HomeSection) -> bool {
         self.held
+            .as_ref()
+            .is_some_and(|held| held.section == section && held.hold != Hold::Move)
+    }
+
+    pub fn held(&self) -> Option<&Held> {
+        self.held.as_ref()
+    }
+
+    pub fn start(&self) -> Option<Rc<[Card]>> {
+        self.held.as_ref().map(|held| held.start.clone())
+    }
+
+    pub fn travelled(&self) -> bool {
+        self.travelled
     }
 }
 
@@ -89,24 +109,33 @@ pub(super) fn follow<M: TextMeasure>(rt: &mut Runtime<Desktop, M>, event: &Event
         _ if left(false) => release(rt, None),
         Event::TouchUp { id } => release(rt, Some(id)),
         Event::TouchCancel | Event::Focus(false) => {
-            let touch = rt.program.home_drag.held?.touch;
+            let touch = rt.program.home_drag.held.as_ref()?.touch;
             release(rt, touch)
         }
         _ => None,
     }
 }
 
-fn gripped<M: TextMeasure>(rt: &Runtime<Desktop, M>, x: f32, y: f32) -> Option<HomeSection> {
+fn gripped<M: TextMeasure>(
+    rt: &Runtime<Desktop, M>,
+    x: f32,
+    y: f32,
+) -> Option<(HomeSection, Hold)> {
     let view = rt.view();
     let hit = view.hit_test(x, y)?;
-    let mut gripped = false;
+    let mut hold = None;
     for node in std::iter::once(hit).chain(view.doc.ancestors(hit)) {
         let Some(element) = view.doc.element(node) else {
             continue;
         };
-        gripped |= element.has_class("home-grip");
+        if element.has_class("home-grip") {
+            hold = Some(Hold::Move);
+        } else if element.has_class("home-size") {
+            let leftwards = element.has_class("left");
+            hold = Some(Hold::Size { leftwards });
+        }
         if let Some(id) = element.get_attr("data-section") {
-            return HomeSection::named(id).filter(|_| gripped);
+            return HomeSection::named(id).zip(hold);
         }
     }
     None
@@ -130,18 +159,82 @@ fn grab<M: TextMeasure>(
     if !rt.program.home.editing || rt.program.home_drag.held.is_some() {
         return None;
     }
-    let section = gripped(rt, x, y)?;
+    let (section, hold) = gripped(rt, x, y)?;
     let spot = rt.program.hops.shown(section, rt.view().clock())?;
-    let at = on_page(rt, section, (x, y))?;
+    let from = on_page(rt, section, (x, y))?;
+    let plan = rt.program.plan();
+    let card = *plan.cards.iter().find(|card| card.section == section)?;
+    let grid = Grid::new(rt, &plan.sheet)?;
+    let cell = match hold {
+        Hold::Move => (card.x, card.y),
+        Hold::Size { .. } => (card.wide, card.tall),
+    };
+    rt.program.home_drag.travelled = false;
     rt.program.home_drag.held = Some(Held {
         touch,
-        grip: (at.0 - spot.x, at.1 - spot.y),
-        size: (spot.width, spot.height),
-        passed: None,
+        hold,
+        from,
+        spot,
+        least: (
+            plan.sheet.across(plan.sheet.least()) * grid.rem,
+            plan.sheet.down(1) * grid.rem,
+        ),
+        cell,
+        start: plan.cards.into(),
         section,
         pointer: (x, y),
     });
-    place(rt, section, section)
+    tell(rt, section, "hold")
+}
+
+struct Grid {
+    rem: f32,
+    gap: f32,
+    left: f32,
+    top: f32,
+    across: f32,
+}
+
+impl Grid {
+    fn new<M: TextMeasure>(rt: &Runtime<Desktop, M>, sheet: &Sheet) -> Option<Self> {
+        let board = rt.program.hops.board()?;
+        let rem = REM * rt.program.scale;
+        let gap = sheet.gap * rem;
+        Some(Self {
+            rem,
+            gap,
+            left: board.x,
+            top: board.y,
+            across: (board.width + gap) / COLUMNS as f32,
+        })
+    }
+
+    fn cell(&self, held: &Held, spot: Spot) -> (usize, usize) {
+        let down = STEP * self.rem;
+        let (across, along) = match held.hold {
+            Hold::Move => (
+                (spot.x - self.left) / self.across,
+                (spot.y - self.top) / down,
+            ),
+            Hold::Size { .. } => (
+                (spot.width + self.gap) / self.across,
+                (spot.height + self.gap) / down,
+            ),
+        };
+        let firm = |now: f32, was: usize| {
+            if (now - was as f32).abs() < FIRM {
+                was
+            } else {
+                now.round().max(0.) as usize
+            }
+        };
+        let end = held.start.iter().map(Card::bottom).max().unwrap_or(0);
+        let (x, y) = (firm(across, held.cell.0), firm(along, held.cell.1));
+        match held.hold {
+            Hold::Move => (x.min(COLUMNS - 1), y.min(end)),
+            Hold::Size { .. } => (x.min(COLUMNS), y.max(1)),
+        }
+    }
 }
 
 fn drag<M: TextMeasure>(
@@ -155,75 +248,31 @@ fn drag<M: TextMeasure>(
         return None;
     }
     held.pointer = (x, y);
-    let held = *held;
+    let held = held.clone();
     let moved = Some(Reply {
         redraw: true,
         ..Default::default()
     });
+    let at = on_page(rt, held.section, (x, y))?;
+    let gone = (at.0 - held.from.0).hypot(at.1 - held.from.1);
+    rt.program.home_drag.travelled |= gone > TRAVELLED;
     if rt.program.hops.asked {
         return moved;
     }
-    let Some((onto, way)) = passed(rt, held).filter(|&(onto, way)| held.may_pass(onto, way)) else {
+    let sheet = rt.program.sheet();
+    let cell = Grid::new(rt, &sheet)?.cell(&held, held.spot(at));
+    if cell == held.cell {
         return moved;
-    };
-    if let Some(held) = rt.program.home_drag.held.as_mut() {
-        held.passed = Some(Passed {
-            section: onto,
-            at: (x, y),
-            way,
-        });
     }
-    place(rt, held.section, onto).or(moved)
-}
-
-fn passed<M: TextMeasure>(
-    rt: &Runtime<Desktop, M>,
-    held: Held,
-) -> Option<(HomeSection, (f32, f32))> {
-    let hops = &rt.program.hops;
-    let rest = hops.rest(held.section)?;
-    let pointer = on_page(rt, held.section, held.pointer)?;
-    let spot = held.fitted(pointer, rest);
-    let shared = |a: f32, a_size: f32, b: f32, b_size: f32| {
-        ((a + a_size).min(b + b_size) - a.max(b)) / a_size.min(b_size).max(1.)
+    if let Some(held) = rt.program.home_drag.held.as_mut() {
+        held.cell = cell;
+    }
+    let what = match held.hold {
+        Hold::Move => "move",
+        Hold::Size { .. } => "size",
     };
-    let crossed = |at: f32, size: f32, home: f32, other: f32, other_size: f32| {
-        let middle = other + other_size / 2.;
-        if middle > home + size / 2. {
-            at + size >= middle
-        } else {
-            at <= middle
-        }
-    };
-    let way = |other: &Spot| {
-        let across = other.x + other.width / 2. - rest.x - rest.width / 2.;
-        let down = other.y + other.height / 2. - rest.y - rest.height / 2.;
-        (across, down)
-    };
-    let aside = |other: &Spot| (other.x + other.width / 2. - pointer.0).abs();
-    rt.program
-        .neighbours(held.section)
-        .into_iter()
-        .filter(|&other| other != held.section)
-        .filter_map(|other| Some((other, hops.rest(other)?)))
-        .filter(|(_, other)| {
-            let level = shared(rest.y, rest.height, other.y, other.height) > 0.5;
-            if level {
-                crossed(spot.x, spot.width, rest.x, other.x, other.width)
-                    && shared(spot.y, spot.height, other.y, other.height) > 0.4
-            } else {
-                crossed(spot.y, spot.height, rest.y, other.y, other.height)
-                    && shared(spot.x, spot.width, other.x, other.width) > 0.4
-            }
-        })
-        .max_by(|(_, a), (_, b)| {
-            if shared(a.y, a.height, b.y, b.height) > 0.5 && rest.width > a.width + b.width {
-                return aside(b).total_cmp(&aside(a));
-            }
-            let away = |other: &Spot| way(other).0.hypot(way(other).1);
-            away(a).total_cmp(&away(b))
-        })
-        .map(|(other, spot)| (other, way(&spot)))
+    let words = format!("{what} {} {}", cell.0, cell.1);
+    tell(rt, held.section, &words).or(moved)
 }
 
 fn release<M: TextMeasure>(rt: &mut Runtime<Desktop, M>, touch: Option<i32>) -> Option<Reply> {
@@ -232,17 +281,17 @@ fn release<M: TextMeasure>(rt: &mut Runtime<Desktop, M>, touch: Option<i32>) -> 
         .home_drag
         .held
         .take_if(|held| held.touch == touch)?;
-    place(rt, held.section, held.section)
+    tell(rt, held.section, "drop")
 }
 
-fn place<M: TextMeasure>(
+fn tell<M: TextMeasure>(
     rt: &mut Runtime<Desktop, M>,
     section: HomeSection,
-    onto: HomeSection,
+    words: &str,
 ) -> Option<Reply> {
     let target = input::node(rt, &format!("home-slot-{}", section.id()))?;
-    let mut value = Secret::with_capacity(onto.id().len());
-    value.push_str(onto.id());
+    let mut value = Secret::with_capacity(words.len());
+    value.push_str(words);
     let mut reply = rt.apply(vec![Action::Input { target, value }]);
     reply.redraw = true;
     Some(reply)

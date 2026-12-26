@@ -45,7 +45,7 @@ impl Spot {
 struct Slot {
     section: HomeSection,
     node: NodeId,
-    span: String,
+    area: String,
 }
 
 #[derive(Clone, Copy)]
@@ -61,6 +61,7 @@ pub(super) struct Hops {
     editing: bool,
     order: Vec<(HomeSection, String)>,
     places: Vec<Place>,
+    board: Option<Spot>,
     marks: Marks,
     page: Marks,
     pinned: f32,
@@ -79,6 +80,7 @@ impl Default for Hops {
             editing: false,
             order: Vec::new(),
             places: Vec::new(),
+            board: None,
             marks: Marks::new("--hop"),
             page: Marks::new("--hop"),
             pinned: 0.,
@@ -97,14 +99,11 @@ fn slots(doc: &Document) -> Vec<Slot> {
         .filter_map(|node| {
             let element = doc.element(node)?;
             let section = HomeSection::named(element.get_attr("data-section")?)?;
-            let span = element
-                .classes
-                .iter()
-                .filter(|name| name.starts_with("of-"));
+            let area = element.get_attr("data-area").unwrap_or_default();
             Some(Slot {
                 section,
                 node,
-                span: span.cloned().collect::<Vec<_>>().join(" "),
+                area: area.to_owned(),
             })
         })
         .collect()
@@ -140,6 +139,20 @@ fn measured<M: TextMeasure>(view: &View<M>, slots: &[Slot]) -> Vec<Place> {
         .collect()
 }
 
+fn measured_board<M: TextMeasure>(view: &View<M>, slots: &[Slot]) -> Option<Spot> {
+    let layout = &view.frame()?.layout;
+    let slot = slots.first()?.node;
+    let board = view.doc.ancestors(slot).next()?;
+    let within = layout.get(page(&view.doc, slot)?)?.border_box;
+    let area = layout.get(board)?.border_box;
+    Some(Spot {
+        x: area.x - within.x,
+        y: area.y - within.y,
+        width: area.width,
+        height: area.height,
+    })
+}
+
 pub(super) fn on_page<M: TextMeasure>(
     view: &View<M>,
     slot: NodeId,
@@ -165,6 +178,10 @@ impl Hops {
     pub fn shown(&self, section: HomeSection, now: f64) -> Option<Spot> {
         let place = self.places.iter().find(|place| place.section == section)?;
         Some(self.at(now, place))
+    }
+
+    pub fn board(&self) -> Option<Spot> {
+        self.board
     }
 
     pub fn rest(&self, section: HomeSection) -> Option<Spot> {
@@ -329,13 +346,13 @@ pub(super) fn restore<M: TextMeasure>(rt: &mut Runtime<Desktop, M>) {
 pub fn settle<M: TextMeasure>(rt: &mut Runtime<Desktop, M>) {
     let now = rt.view().clock();
     let editing = rt.program.home.editing;
-    let held = rt.program.home_drag.held().filter(|_| editing);
+    let held = rt.program.home_drag.held().filter(|_| editing).cloned();
     let hops = &rt.program.hops;
     let ended = hops.moving && now >= hops.started + LASTS;
     let dropped = hops
         .carried
         .map(|(section, _)| section)
-        .filter(|&section| held.is_none_or(|held| held.section != section));
+        .filter(|&section| held.as_ref().is_none_or(|held| held.section != section));
     if !hops.asked && !ended && held.is_none() && dropped.is_none() {
         return;
     }
@@ -347,7 +364,7 @@ pub fn settle<M: TextMeasure>(rt: &mut Runtime<Desktop, M>) {
     if asked || ended || dropped.is_some() {
         let order: Vec<_> = slots
             .iter()
-            .map(|slot| (slot.section, slot.span.clone()))
+            .map(|slot| (slot.section, slot.area.clone()))
             .collect();
         let reordered = (editing || hops.editing)
             && !hops.order.is_empty()
@@ -365,8 +382,9 @@ pub fn settle<M: TextMeasure>(rt: &mut Runtime<Desktop, M>) {
                 return;
             }
             hops.places = measured(view, &slots);
+            hops.board = measured_board(view, &slots);
             if travels {
-                let holding = held.map(|held| held.section);
+                let holding = held.as_ref().map(|held| held.section);
                 hops.start(&mut view.doc, &slots, &seen, holding, dropped);
                 hops.started = now;
                 hops.moving = true;

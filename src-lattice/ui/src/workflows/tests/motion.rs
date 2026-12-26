@@ -343,7 +343,7 @@ fn a_moved_section_hops_past_the_others_and_settles() {
     wait(&mut rt);
     assert_eq!(sections(&rt)[..2], ["favourites", "health"]);
     press(&mut rt, "home-down-favourites");
-    assert_eq!(sections(&rt)[..2], ["health", "favourites"]);
+    assert_eq!(sections(&rt)[..3], ["health", "recent", "favourites"]);
     let moved = hopping(&rt);
     assert!(moved.contains(&"favourites".to_owned()));
     assert!(moved.contains(&"health".to_owned()));
@@ -441,48 +441,102 @@ fn reset_is_offered_only_while_something_differs() {
     assert!(rt.program.home.layout.saved().is_empty());
 }
 
-fn carried(grip: f32, steps: u16) -> Vec<Vec<String>> {
-    let mut rt = styled("list", false);
-    press(&mut rt, "edit-home");
-    wait(&mut rt);
-    let mut orders = vec![sections(&rt)];
-    let layout = &rt.view().frame().unwrap().layout;
-    let area = layout.get(slot(&rt, "folders")).unwrap().border_box;
-    let from = (area.x + area.width * grip, area.y + 12.);
-    let rise = area.y - middle(&rt, "favourites").1 - 30.;
-    point(&mut rt, from);
-    button(&mut rt, true);
+fn areas(rt: &TestRt) -> Vec<String> {
+    vault_nodes(rt, "home-slot")
+        .into_iter()
+        .filter_map(|node| {
+            let section = attr(rt, node, "data-section")?;
+            let area = attr(rt, node, "data-area")?;
+            Some(format!("{section} {area}"))
+        })
+        .collect()
+}
+
+fn carried(rt: &mut TestRt, from: (f32, f32), to: (f32, f32), steps: u16) -> Vec<Vec<String>> {
+    let mut seen = vec![areas(rt)];
+    point(rt, from);
+    button(rt, true);
     for step in 1..=steps {
         let part = f32::from(step) / f32::from(steps);
-        point(&mut rt, (from.0, from.1 - rise * part));
-        let now = sections(&rt);
-        if orders.last() != Some(&now) {
-            orders.push(now);
+        let along = |from: f32, to: f32| from + (to - from) * part;
+        point(rt, (along(from.0, to.0), along(from.1, to.1)));
+        let now = areas(rt);
+        if seen.last() != Some(&now) {
+            seen.push(now);
         }
     }
-    button(&mut rt, false);
-    wait(&mut rt);
-    assert_eq!(orders.last(), Some(&sections(&rt)));
-    orders
+    button(rt, false);
+    wait(rt);
+    seen
 }
 
 #[test]
-fn a_wide_section_lands_on_the_side_it_is_held_at_any_speed() {
-    for (grip, landed) in [
-        (0.2, ["favourites", "folders", "health", "recent"]),
-        (0.8, ["favourites", "health", "folders", "recent"]),
-    ] {
-        for steps in [6, 60] {
-            let orders = carried(grip, steps);
-            assert_eq!(orders.last().unwrap()[..4], landed, "{grip} in {steps}");
-            for (at, order) in orders.iter().enumerate() {
-                assert!(
-                    !orders[..at].contains(order),
-                    "{grip} in {steps}: {orders:?}"
-                );
-            }
+fn a_section_lands_under_the_pointer_at_any_speed_and_never_flickers() {
+    let mut landed = Vec::new();
+    for steps in [4, 24, 90] {
+        let mut rt = styled("list", false);
+        press(&mut rt, "edit-home");
+        wait(&mut rt);
+        let (from, to) = (middle(&rt, "health"), middle(&rt, "recent"));
+        let seen = carried(&mut rt, from, to, steps);
+        for (at, areas) in seen.iter().enumerate() {
+            assert!(!seen[..at].contains(areas), "in {steps}: {seen:?}");
         }
+        assert_eq!(sections(&rt)[1..3], ["recent", "health"]);
+        landed.push(areas(&rt));
     }
+    assert!(landed.iter().all(|areas| *areas == landed[0]), "{landed:?}");
+}
+
+#[test]
+fn a_dragged_corner_resizes_the_section_and_its_neighbour_gives_way() {
+    let mut rt = styled("list", false);
+    press(&mut rt, "edit-home");
+    wait(&mut rt);
+    let layout = &rt.view().frame().unwrap().layout;
+    let handle = input::node(&rt, "home-size-health").unwrap();
+    let area = layout.get(handle).unwrap().border_box;
+    let health = layout.get(slot(&rt, "health")).unwrap().border_box;
+    let recent = layout.get(slot(&rt, "recent")).unwrap().border_box;
+    let from = (area.x + area.width / 2., area.y + area.height / 2.);
+    let least = rt.program.sheet().least();
+    let seen = carried(&mut rt, from, (from.0 + 700., from.1), 50);
+    assert!(seen.len() > 1, "{seen:?}");
+    let layout = &rt.view().frame().unwrap().layout;
+    let now = |section: &str| layout.get(slot(&rt, section)).unwrap().border_box;
+    assert!(now("health").width > health.width);
+    let plan = rt.program.plan();
+    let wide = |section: HomeSection| {
+        let card = plan.cards.iter().find(|card| card.section == section);
+        card.unwrap().wide
+    };
+    if now("recent").y == recent.y {
+        assert!(now("recent").width < recent.width);
+        assert!(wide(HomeSection::Recent) >= least);
+    } else {
+        assert!(now("recent").y > recent.y);
+    }
+    assert!(hopping(&rt).is_empty());
+}
+
+#[test]
+fn letting_go_of_a_resized_section_does_not_count_as_a_press() {
+    let mut rt = styled("list", false);
+    press(&mut rt, "edit-home");
+    wait(&mut rt);
+    let handle = input::node(&rt, "home-size-folders").unwrap();
+    let area = rt.view().frame().unwrap().layout.get(handle).unwrap();
+    let area = area.border_box;
+    let from = (area.x + area.width / 2., area.y + area.height / 2.);
+    carried(&mut rt, from, (from.0 - 24., from.1 + 160.), 12);
+    let plan = rt.program.plan();
+    let folders = plan
+        .cards
+        .iter()
+        .find(|card| card.section == HomeSection::Folders)
+        .unwrap();
+    assert_eq!(folders.wide, 12);
+    assert!(folders.chosen.is_some());
 }
 
 #[test]
@@ -512,7 +566,7 @@ fn less_motion_moves_sections_at_once_but_still_follows_the_pointer() {
     let mut rt = styled("list", true);
     press(&mut rt, "edit-home");
     press(&mut rt, "home-down-favourites");
-    assert_eq!(sections(&rt)[..2], ["health", "favourites"]);
+    assert_eq!(sections(&rt)[..3], ["health", "recent", "favourites"]);
     assert!(hopping(&rt).is_empty());
     let from = middle(&rt, "favourites");
     point(&mut rt, from);
