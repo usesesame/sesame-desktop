@@ -591,33 +591,45 @@ fn note_text_queued_before_expiry_cannot_reopen_after_timeout_or_reselection() {
     let password = Secret::from(fictional_password());
     seed(&dir, &password, true);
     let (mut w, _session, core) = unlock(&dir, &password);
+    let settled = |w: &Window| node(w, "item-activity").is_some();
     click(&mut w, "account-1");
-    for reselect in [true, false] {
+    for (reselect, seconds) in [(false, 0), (true, 0), (false, 31)] {
+        wait_for(&mut w, settled);
         core.presence.revoke();
+        let held = core.state.session.lock().unwrap();
+        click(&mut w, "account-0");
+        click(&mut w, "account-1");
         click(&mut w, "show-note");
-        wait_for(&mut w, |w| node(w, "presence-proof").is_some());
+        drop(held);
+        wait_for(&mut w, |w| {
+            settled(w) && node(w, "presence-proof").is_some()
+        });
         enter(&mut w, "presence-proof", password.expose());
-        let expiry = w.task_deadline().unwrap();
+        let held = core.state.session.lock().unwrap();
         click(&mut w, "presence-submit");
+        let timer = w.task_deadline().unwrap();
+        drop(held);
         let start = Instant::now();
-        while core.presence.require(core.state.session_epoch()).is_err()
-            || w.task_deadline().is_none_or(|deadline| deadline >= expiry)
-        {
+        while w.task_deadline().is_none_or(|deadline| deadline >= timer) {
             assert!(
                 start.elapsed() < Duration::from_secs(15),
                 "missing worker reply"
             );
             std::thread::sleep(Duration::from_millis(5));
         }
+        assert!(node(&w, "note-text").is_none());
         if reselect {
             click(&mut w, "account-0");
             click(&mut w, "account-1");
-            w.runtime.advance(Duration::ZERO);
-        } else {
-            w.runtime.advance(Duration::from_secs(31));
         }
+        w.runtime.advance(Duration::from_secs(seconds));
         w.runtime.view_mut().update().unwrap();
-        assert!(node(&w, "note-text").is_none());
+        let left = reselect || seconds > 0;
+        assert_eq!(
+            node(&w, "note-text").is_none(),
+            left,
+            "reselect {reselect}, after {seconds} seconds"
+        );
     }
 }
 
