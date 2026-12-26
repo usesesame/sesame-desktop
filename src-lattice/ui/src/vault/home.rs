@@ -386,7 +386,7 @@ impl Desktop {
     }
 
     fn beside(&self, section: Section) -> bool {
-        let alone = || !self.shows(Section::Recent) || self.lately().is_empty();
+        let alone = || !self.shows(Section::Recent) || !self.used_lately();
         section.beside() && (section != Section::Folders || !alone())
     }
 
@@ -427,7 +427,7 @@ impl Desktop {
                 .collect()
         };
         let starred = picked(false, FAVOURITES);
-        if starred.is_empty() && self.scoped() && self.lately().is_empty() {
+        if starred.is_empty() && self.scoped() && !self.used_lately() {
             return picked(true, if self.roomy() { SCOPED.1 } else { SCOPED.0 });
         }
         starred
@@ -456,6 +456,10 @@ impl Desktop {
             .collect();
         keys.sort_by_key(|&key| reason(key) == "Website missing");
         self.below_held(|held| &held.due, keys)
+    }
+
+    fn used_lately(&self) -> bool {
+        self.recent_order().iter().any(|&key| self.listed(key))
     }
 
     fn lately(&self) -> Vec<usize> {

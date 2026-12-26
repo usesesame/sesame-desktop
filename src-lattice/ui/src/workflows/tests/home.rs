@@ -889,3 +889,22 @@ fn recent_says_how_long_ago_an_item_was_opened() {
     }
     HELD_CLOCK.set(None);
 }
+
+#[test]
+fn a_wide_home_opens_a_type_that_holds_no_favourite() {
+    let mut rt = make_runtime(Desktop::scene(false, true, "home"));
+    rt.program.room = 2300.;
+    for login in std::rc::Rc::make_mut(&mut rt.program.logins) {
+        std::rc::Rc::make_mut(login).favourite = false;
+    }
+    let kind = RecordKind::Login;
+    rt.sender().send(Msg::KindFilter(Some(kind))).unwrap();
+    rt.advance(Duration::ZERO);
+    rt.view_mut().update().unwrap();
+    assert!(rt.program.lanes());
+    let shown: Vec<_> = (0..rt.program.logins.len())
+        .filter(|&key| rt.program.on_home(key))
+        .collect();
+    assert!(!shown.is_empty());
+    assert!(shown.iter().all(|&key| rt.program.logins[key].kind == kind));
+}
