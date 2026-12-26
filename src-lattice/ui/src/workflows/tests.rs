@@ -5062,6 +5062,19 @@ fn screens_review_system_startup_marks_system_when_light_already_matches() {
 }
 
 #[test]
+fn a_site_logo_is_one_picture_and_a_blank_or_broken_one_leaves_the_letters() {
+    let red = [200, 40, 40, 255].repeat(96 * 48);
+    let logo = crate::site_graphic(96, 48, &red).expect("a logo");
+    let logo = &logo.drawing;
+    let area = logo.view_box().rect();
+    assert_eq!((area.width, area.height), (96., 48.));
+    assert!(logo.shapes().is_empty());
+    assert!(crate::site_graphic(96, 48, &[0; 96 * 48 * 4]).is_none());
+    assert!(crate::site_graphic(96, 48, &red[4..]).is_none());
+    assert!(crate::site_graphic(300, 1, &[255; 1200]).is_none());
+}
+
+#[test]
 fn website_icons_distinguish_unsupported_vaults_from_sample_data() {
     let (vault, mut snap, state) = CapableVault::new();
     state.lock().unwrap().records.clear();
