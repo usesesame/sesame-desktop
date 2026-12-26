@@ -117,6 +117,7 @@ impl Desktop {
     }
 
     pub(super) fn install_extras(&mut self) {
+        self.hold_recent();
         let Some(data) = self.store.connected.data.as_ref() else {
             return;
         };
@@ -193,9 +194,6 @@ impl Desktop {
 
     pub(super) fn record_use(&mut self, key: usize, kind: UseKind, cx: &mut Context<Msg>) {
         if let Some(id) = self.record_id(key) {
-            if self.at_home() {
-                self.hold_recent();
-            }
             self.save_use(id, kind, USE_TRIES, cx);
         }
     }

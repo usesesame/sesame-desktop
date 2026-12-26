@@ -1,6 +1,7 @@
 use super::{typing::refresh_view, *};
 use crate::{HomeSection, backend::*, remembered::Remembered};
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 type Saved = Rc<RefCell<Vec<String>>>;
 
@@ -470,6 +471,7 @@ struct Remembering {
     used: Vec<(&'static str, u32)>,
     needs: Needs,
     revision: u64,
+    orchard_used_elsewhere: Arc<AtomicU32>,
 }
 
 impl Remembering {
@@ -545,8 +547,9 @@ impl RecordVault for Remembering {
         let Change::RecordUse(id, UseKind::Field) = change else {
             return Err(Failure::Unsupported);
         };
+        let latest = self.used.iter().map(|kept| kept.1).max().unwrap();
         let kept = self.used.iter_mut().find(|kept| kept.0 == id).unwrap();
-        kept.1 = current_unix_secs() as u32;
+        kept.1 = (current_unix_secs() as u32).max(latest + 1);
         self.revision += 1;
         Ok(())
     }
@@ -562,6 +565,10 @@ impl RecordVault for Remembering {
         Ok(Secret::from(format!("fictional password of {id}")))
     }
     fn refresh(&mut self) -> Result<Snapshot, Failure> {
+        let elsewhere = self.orchard_used_elsewhere.load(Ordering::Relaxed);
+        for kept in self.used.iter_mut().filter(|kept| kept.0 == "Orchard") {
+            kept.1 = kept.1.max(elsewhere);
+        }
         let record = |&(id, _): &(&str, u32)| Record {
             id: id.into(),
             row: Row {
@@ -599,11 +606,20 @@ impl RecordVault for Remembering {
 }
 
 fn remembering_use(used: [u32; 3], needs: Needs) -> TestRt {
+    remembering_use_elsewhere(used, needs, Arc::default())
+}
+
+fn remembering_use_elsewhere(
+    used: [u32; 3],
+    needs: Needs,
+    orchard_used_elsewhere: Arc<AtomicU32>,
+) -> TestRt {
     let names = ["Harbor", "Studio", "Orchard"];
     let mut vault = Remembering {
         used: names.into_iter().zip(used).collect(),
         needs,
         revision: 1,
+        orchard_used_elsewhere,
     };
     let rows = vault.refresh().unwrap();
     make_runtime(Desktop::with_records(false, rows, vault).unwrap())
@@ -686,6 +702,60 @@ fn copying_twice_from_the_same_recent_row_copies_the_same_login() {
 }
 
 #[test]
+fn recent_keeps_its_rows_still_for_logins_that_were_never_used() {
+    let mut rt = remembering_use([0; 3], Needs::Nothing);
+    pump_worker(&mut rt);
+    for (row, name) in [("account-0", "Harbor"), ("account-1", "Studio")] {
+        copy_from_menu(&mut rt, row, "account-copy-password");
+        let copied = copied_password(&mut rt);
+        assert_eq!(copied, format!("fictional password of {name}"));
+    }
+    assert_eq!(recent_names(&rt), ["Harbor", "Studio"]);
+    for row in [1, 0, 1, 1] {
+        let (button, name) = recent_copies(&rt).swap_remove(row);
+        rt.apply(vec![Action::Click(button)]);
+        let copied = copied_password(&mut rt);
+        assert_eq!(copied, format!("fictional password of {name}"));
+        assert_eq!(recent_names(&rt), ["Harbor", "Studio"]);
+    }
+    click(&mut rt, "nav-trash");
+    click(&mut rt, "nav-vault");
+    assert_eq!(recent_names(&rt), ["Studio", "Harbor"]);
+}
+
+#[test]
+fn a_use_that_is_saved_late_does_not_move_the_rows_of_recent() {
+    let ago = |hours: u32| current_unix_secs() as u32 - hours * 3_600;
+    let mut rt = remembering_use([ago(1), ago(2), ago(3)], Needs::Nothing);
+    pump_worker(&mut rt);
+    let late = Msg::Item(ItemMsg::Used("Orchard".into(), UseKind::Field, 0));
+    rt.sender().send(late).unwrap();
+    pump_worker(&mut rt);
+    assert!(rt.program.logins[2].used > ago(1));
+    assert_eq!(recent_names(&rt), ["Harbor", "Studio"]);
+    click(&mut rt, "nav-trash");
+    click(&mut rt, "nav-vault");
+    assert_eq!(recent_names(&rt), ["Orchard", "Harbor"]);
+}
+
+#[test]
+fn a_use_on_another_device_does_not_move_the_rows_of_recent() {
+    let ago = |hours: u32| current_unix_secs() as u32 - hours * 3_600;
+    let elsewhere = Arc::<AtomicU32>::default();
+    let used = [ago(1), ago(2), ago(3)];
+    let mut rt = remembering_use_elsewhere(used, Needs::Nothing, elsewhere.clone());
+    pump_worker(&mut rt);
+    elsewhere.store(ago(0), Ordering::Relaxed);
+    rt.sender().send(Msg::Refresh).unwrap();
+    pump_worker(&mut rt);
+    assert!(rt.program.logins[2].used > ago(1));
+    assert_eq!(recent_names(&rt), ["Harbor", "Studio"]);
+    click(&mut rt, "nav-trash");
+    click(&mut rt, "nav-vault");
+    assert_eq!(recent_names(&rt), ["Orchard", "Harbor"]);
+}
+
+#[test]
 fn home_agrees_with_security_about_what_needs_attention() {
     for (needs, verdict) in [
         (Needs::Nothing, "No issues found"),
@@ -710,6 +780,8 @@ fn home_mentions_an_expired_card_in_a_vault_without_logins() {
         std::rc::Rc::make_mut(item).kind = RecordKind::Card;
     }
     refresh_view(&mut rt);
+    assert!(screen_text(&rt, "A few things to check"));
+    click(&mut rt, "open-security");
     assert!(screen_text(&rt, "A few things to check"));
 }
 

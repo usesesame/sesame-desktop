@@ -312,10 +312,19 @@ impl Desktop {
     }
 
     pub(crate) fn hold_recent(&mut self) {
-        let turn = self.list.turn;
-        if self.list.held.as_ref().is_none_or(|held| held.0 != turn) {
-            self.list.held = Some((turn, self.by_last_use()));
+        if self.at_home() {
+            self.list.held = Some((self.list.turn, self.recent_order()));
         }
+    }
+
+    fn recent_order(&self) -> Vec<usize> {
+        let mut keys = self.by_last_use();
+        let held = self.list.held.as_ref();
+        if let Some((_, held)) = held.filter(|held| held.0 == self.list.turn) {
+            keys.retain(|key| !held.contains(key));
+            keys.splice(..0, held.iter().copied());
+        }
+        keys
     }
 
     fn last_seen(&self, key: usize) -> u64 {
@@ -420,12 +429,7 @@ impl Desktop {
     }
 
     fn lately(&self) -> Vec<usize> {
-        let held = self.list.held.as_ref();
-        let mut keys = self.by_last_use();
-        if let Some((_, held)) = held.filter(|held| held.0 == self.list.turn) {
-            keys.retain(|key| !held.contains(key));
-            keys.splice(..0, held.iter().copied());
-        }
+        let mut keys = self.recent_order();
         keys.retain(|&key| {
             let item = self.logins.get(key).filter(|item| !item.deleted);
             item.is_some_and(|item| self.in_scope(item))
