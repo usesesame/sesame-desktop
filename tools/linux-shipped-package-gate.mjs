@@ -6,7 +6,10 @@ import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 
 import { appProcessAlive, architectureName, browserHostName, chromeHostManifestPath, chromeHostManifestMatches, evidenceStep, judgeAppStop, launchApp, linuxBrowserEnvironment, platformName, readChromeHostManifest, sha256, stopApp } from './desktop-e2e-bridge.mjs'
+import { nativeLicences } from './bundle-native-desktop.mjs'
+import { assertShippedProgram } from './desktop-program.mjs'
 import { openJourney } from './extension-journey.mjs'
+import { desktopApps } from './release-app.mjs'
 import { repositoryRoot } from './vault-compatibility-gate.mjs'
 
 const run = promisify(execFile)
@@ -17,8 +20,10 @@ export const SHIPPED_RUN_SCHEMA = 'sesame.linux-shipped-package-run/1'
 export const RPM_RUN_SCHEMA = 'sesame.linux-rpm-shipped-package-run/1'
 export const APPIMAGE_RUN_SCHEMA = 'sesame.linux-appimage-shipped-package-run/1'
 
+export const requiredNativeSteps = ['package.licences', 'app.screen_lock']
 export const requiredShippedSteps = [
   'package.metadata',
+  'package.app',
   'package.desktop_entry',
   'package.browser_host',
   'package.install',
@@ -34,6 +39,7 @@ export const requiredShippedSteps = [
 export const requiredUpgradeSteps = ['upgrade.previous_digest', 'upgrade.version_order', 'upgrade.previous_launch', 'upgrade.previous_stop', 'upgrade.candidate_installed', 'upgrade.candidate_launch', 'upgrade.candidate_stop']
 export const requiredRpmSteps = [
   'package.metadata',
+  'package.app',
   'package.install',
   'package.desktop_entry',
   'package.browser_host',
@@ -48,6 +54,7 @@ export const requiredRpmSteps = [
 ]
 export const requiredAppImageSteps = [
   'package.metadata',
+  'package.app',
   'package.install',
   'package.desktop_entry',
   'package.browser_host',
@@ -171,6 +178,23 @@ function record(steps, name, ok, value, error) {
   if (error) step.error = String(error)
   steps.push(step)
   return step
+}
+
+const appName = (options) => (options.native ? 'native' : 'tauri')
+
+async function recordContents({ options, steps }, { program, beside, shared }) {
+  try {
+    record(steps, 'package.app', true, assertShippedProgram({ app: appName(options), program, beside }))
+  } catch (error) {
+    record(steps, 'package.app', false, undefined, error.message)
+  }
+  if (!options.native) return
+  const folder = path.join(shared, 'licenses/sesame')
+  const missing = []
+  for (const licence of nativeLicences.map((file) => path.basename(file))) {
+    if (!((await stat(path.join(folder, licence)).catch(() => null))?.size > 0)) missing.push(licence)
+  }
+  record(steps, 'package.licences', missing.length === 0, undefined, missing.length === 0 ? undefined : `The package leaves out ${missing.join(', ')}.`)
 }
 
 function recordStop(steps, name, stop) {
@@ -419,7 +443,7 @@ export function rpmPackages(rpmDatabase, expectedArchitecture) {
     const binary = listing.find((line) => line.endsWith('/bin/sesame'))
     const host = listing.find((line) => line.endsWith('/bin/sesame-browser-host'))
     if (!binary || !host) throw new Error('rpm did not install the package and its browser host into a bin directory.')
-    return { binary, host }
+    return { binary, host, listing }
   }
   return {
     rpm,
@@ -468,10 +492,11 @@ async function launchUpgradedCandidate(context, binary, metadata, packages) {
   recordStop(steps, 'upgrade.candidate_stop', stop)
 }
 
-function buildRecord({ schema, format, installKind, platform, architecture, version, package: packageRecord, previousPackage, binarySha256, steps, startedAt }) {
+function buildRecord({ schema, app, format, installKind, platform, architecture, version, package: packageRecord, previousPackage, binarySha256, steps, startedAt }) {
   const failed = steps.filter((step) => !step.ok).length
   return {
     schema,
+    app,
     format,
     platform,
     architecture,
@@ -498,6 +523,7 @@ async function runDebGate(context) {
   const contents = await inspectContents(staging)
   record(steps, 'package.desktop_entry', contents.desktopEntry && contents.icon, contents)
   record(steps, 'package.browser_host', contents.browserHost)
+  await recordContents(context, { program: path.join(staging, 'usr/bin/sesame'), beside: [staging], shared: path.join(staging, 'usr/share') })
 
   let binary
   let previousPackage = null
@@ -542,6 +568,7 @@ async function runDebGate(context) {
 
   return buildRecord({
     schema: SHIPPED_RUN_SCHEMA,
+    app: appName(options),
     format: 'deb',
     installKind: options.installKind,
     platform,
@@ -565,7 +592,7 @@ async function runRpmGate(context) {
   record(steps, 'package.metadata', true, metadata)
 
   const previousPackage = options.previous ? await installPreviousRelease(context, metadata, packages) : null
-  const { binary, host } = await (previousPackage ? packages.switchTo : packages.install)(packagePath)
+  const { binary, host, listing } = await (previousPackage ? packages.switchTo : packages.install)(packagePath)
   record(steps, 'package.install', true, { installKind: 'rpm', binary })
   if (previousPackage) await launchUpgradedCandidate(context, binary, metadata, packages)
 
@@ -574,6 +601,9 @@ async function runRpmGate(context) {
   const icon = await stat('/usr/share/icons/hicolor/512x512/apps/sesame.png').catch(() => null)
   record(steps, 'package.desktop_entry', /^Exec=.*\bsesame\b/m.test(desktopEntry) && desktopEntry.includes('Icon=sesame') && icon?.isFile() === true)
   record(steps, 'package.browser_host', await executableFile(host))
+  const files = []
+  for (const file of listing) if ((await stat(file).catch(() => null))?.isFile()) files.push(file)
+  await recordContents(context, { program: binary, beside: files, shared: '/usr/share' })
   const binarySha256 = sha256(await readFile(binary))
   await checkTerminalVerbs(steps, binary, environment)
 
@@ -600,6 +630,7 @@ async function runRpmGate(context) {
 
   return buildRecord({
     schema: RPM_RUN_SCHEMA,
+    app: appName(options),
     format: 'rpm',
     installKind: 'rpm',
     platform,
@@ -640,6 +671,7 @@ async function runAppImageGate(context) {
   const icon = await stat(path.join(appDir, 'usr/share/icons/hicolor/512x512/apps/sesame.png')).catch(() => null)
   record(steps, 'package.desktop_entry', /^Exec=.*\bsesame\b/m.test(desktopEntry) && desktopEntry.includes('Icon=sesame') && icon?.isFile() === true)
   record(steps, 'package.browser_host', await executableFile(host))
+  await recordContents(context, { program: binary, beside: [appDir], shared: path.join(appDir, 'usr/share') })
   const hooksDirectory = path.join(appDir, 'apprun-hooks')
   const hookNames = await readdir(hooksDirectory).catch(() => [])
   const hookContents = await Promise.all(hookNames.map((name) => readFile(path.join(hooksDirectory, name), 'utf8').catch(() => '')))
@@ -660,6 +692,7 @@ async function runAppImageGate(context) {
 
   return buildRecord({
     schema: APPIMAGE_RUN_SCHEMA,
+    app: appName(context.options),
     format: 'appimage',
     installKind: 'appimage-extract',
     platform,
@@ -673,15 +706,16 @@ async function runAppImageGate(context) {
   })
 }
 
-function validateGateRecord(evidence, { schema, format, installKind, steps: requiredSteps, label, installError }) {
+function validateGateRecord(evidence, { app, schema, format, installKind, steps: requiredSteps, label, installError }) {
   if (evidence?.schema !== schema) throw new Error(`The ${label} record has the wrong schema.`)
   if (evidence.format !== format) throw new Error(`The ${label} record has the wrong format.`)
+  if (!desktopApps.includes(app) || evidence.app !== app) throw new Error(`The ${label} record is not about the app this release ships.`)
   if (evidence.result !== 'passed' || evidence.skipped === true) throw new Error(`The ${label} run did not pass.`)
   if (installKind && evidence.installKind !== installKind) throw new Error(installError)
   if (!sha256Pattern.test(evidence.package?.sha256 ?? '') || !sha256Pattern.test(evidence.binarySha256 ?? '')) {
     throw new Error(`The ${label} record does not bind the package and binary digests.`)
   }
-  const required = evidence.previousPackage ? [...requiredSteps, ...requiredUpgradeSteps] : requiredSteps
+  const required = [...requiredSteps, ...(app === 'native' ? requiredNativeSteps : []), ...(evidence.previousPackage ? requiredUpgradeSteps : [])]
   for (const name of required) {
     const step = (evidence.steps ?? []).find((entry) => entry.name === name)
     if (!step || step.ok !== true) throw new Error(`The ${label} run did not pass ${name}.`)
@@ -689,8 +723,9 @@ function validateGateRecord(evidence, { schema, format, installKind, steps: requ
   return evidence
 }
 
-export function validateLinuxShippedEvidence(evidence, { requireInstall = true } = {}) {
+export function validateLinuxShippedEvidence(evidence, { app, requireInstall = true } = {}) {
   return validateGateRecord(evidence, {
+    app,
     schema: SHIPPED_RUN_SCHEMA,
     format: 'deb',
     installKind: requireInstall ? 'dpkg' : null,
@@ -700,8 +735,9 @@ export function validateLinuxShippedEvidence(evidence, { requireInstall = true }
   })
 }
 
-export function validateLinuxRpmShippedEvidence(evidence, { requireInstall = true } = {}) {
+export function validateLinuxRpmShippedEvidence(evidence, { app, requireInstall = true } = {}) {
   return validateGateRecord(evidence, {
+    app,
     schema: RPM_RUN_SCHEMA,
     format: 'rpm',
     installKind: requireInstall ? 'rpm' : null,
@@ -711,8 +747,9 @@ export function validateLinuxRpmShippedEvidence(evidence, { requireInstall = tru
   })
 }
 
-export function validateLinuxAppImageShippedEvidence(evidence, { requireInstall = true } = {}) {
+export function validateLinuxAppImageShippedEvidence(evidence, { app, requireInstall = true } = {}) {
   return validateGateRecord(evidence, {
+    app,
     schema: APPIMAGE_RUN_SCHEMA,
     format: 'appimage',
     installKind: requireInstall ? 'appimage-extract' : null,

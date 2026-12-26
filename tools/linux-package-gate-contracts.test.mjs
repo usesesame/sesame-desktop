@@ -7,9 +7,10 @@ import path from 'node:path'
 import test from 'node:test'
 
 import { parseCargoLock } from './dependency-admission.mjs'
-import { PACKAGE_RUN_SCHEMA, disabledWebviewFeatures, judgeWebviewFeatures, requiredPackageSteps, validateLinuxPackageEvidence } from './linux-installed-package-gate.mjs'
-import { APPIMAGE_RUN_SCHEMA, RPM_RUN_SCHEMA, SHIPPED_RUN_SCHEMA, apprunHooksForceX11, evidenceFilenameByFormat, formatForPackage, judgeScreenLock, judgeTerminalHelp, judgeTerminalNotRunning, requiredAppImageSteps, requiredRpmSteps, requiredShippedSteps, runTerminalVerb, shippedPackageRuntimeRootBase, shippedPackageWorkRootBase, terminalVerbEnvironment, validateLinuxAppImageShippedEvidence, validateLinuxRpmShippedEvidence, validateLinuxShippedEvidence } from './linux-shipped-package-gate.mjs'
+import { PACKAGE_RUN_SCHEMA, PACKAGE_BUILD_KINDS, disabledWebviewFeatures, judgeWebviewAbsent, judgeWebviewFeatures, requiredPackageSteps, validateLinuxPackageEvidence } from './linux-installed-package-gate.mjs'
+import { APPIMAGE_RUN_SCHEMA, RPM_RUN_SCHEMA, SHIPPED_RUN_SCHEMA, apprunHooksForceX11, evidenceFilenameByFormat, formatForPackage, judgeScreenLock, judgeTerminalHelp, judgeTerminalNotRunning, requiredAppImageSteps, requiredNativeSteps, requiredRpmSteps, requiredShippedSteps, runTerminalVerb, shippedPackageRuntimeRootBase, shippedPackageWorkRootBase, terminalVerbEnvironment, validateLinuxAppImageShippedEvidence, validateLinuxRpmShippedEvidence, validateLinuxShippedEvidence } from './linux-shipped-package-gate.mjs'
 import { digest, fetchTool, installPinnedTool, pinnedBundleTools, verifiedCliVersion } from './prepare-linux-bundle-tools.mjs'
+import { assertSbomOfApp, desktopApps } from './release-app.mjs'
 import { appProcessAlive, chromeHostManifestMatches, linuxBrowserEnvironment, pinnedChromeOrigin, storeChromeOrigin, trustedChromeOrigins } from './desktop-e2e-bridge.mjs'
 
 const repository = process.cwd()
@@ -23,6 +24,7 @@ const bundlerFetchedToolNames = [
 function shippedRecord(overrides = {}) {
   return {
     schema: SHIPPED_RUN_SCHEMA,
+    app: 'tauri',
     format: 'deb',
     platform: 'linux',
     architecture: 'x86_64',
@@ -43,6 +45,7 @@ function shippedRecord(overrides = {}) {
 function rpmRecord(overrides = {}) {
   return {
     schema: RPM_RUN_SCHEMA,
+    app: 'tauri',
     format: 'rpm',
     platform: 'linux',
     architecture: 'x86_64',
@@ -63,6 +66,7 @@ function rpmRecord(overrides = {}) {
 function appimageRecord(overrides = {}) {
   return {
     schema: APPIMAGE_RUN_SCHEMA,
+    app: 'tauri',
     format: 'appimage',
     platform: 'linux',
     architecture: 'x86_64',
@@ -90,7 +94,7 @@ function packageRecord(overrides = {}) {
     installKind: 'dpkg',
     package: { filename: 'Sesame_1.2.3_amd64.deb', sha256: 'a'.repeat(64), bytes: 1024, name: 'sesame', version: '1.2.3', architecture: 'amd64' },
     binarySha256: 'b'.repeat(64),
-    steps: requiredPackageSteps.map((name) => ({ name, ok: true })),
+    steps: requiredPackageSteps('tauri').map((name) => ({ name, ok: true })),
     restore: {
       failed: 0,
       runs: ['v0.1.0', 'v0.1.1', 'v0.2.0', 'v0.2.1', 'v0.2.2'].map((fixtureId) => ({ fixtureId, result: 'passed', reportSha256: 'c'.repeat(64) })),
@@ -105,7 +109,7 @@ function packageRecord(overrides = {}) {
 
 test('a real install with the full restore corpus satisfies the release lane', () => {
   const evidence = packageRecord()
-  assert.equal(validateLinuxPackageEvidence(evidence), evidence)
+  assert.equal(validateLinuxPackageEvidence(evidence, { app: 'tauri' }), evidence)
 })
 
 test('the installed app must show every disabled webview feature as absent', () => {
@@ -117,38 +121,95 @@ test('the installed app must show every disabled webview feature as absent', () 
   assert.match(judgeWebviewFeatures({ ok: true, value: incomplete }).error, /mediaElements/)
   assert.equal(judgeWebviewFeatures({ ok: false, error: 'desktop_e2e_webview_features timed out' }).error, 'desktop_e2e_webview_features timed out')
   assert.equal(judgeWebviewFeatures(undefined).ok, false)
-  assert.ok(requiredPackageSteps.includes('webview.features'))
+  assert.ok(requiredPackageSteps('tauri').includes('webview.features'))
+})
+
+test('the native app is only accepted without a web engine in its memory', () => {
+  const maps = '7f0 r-xp /usr/bin/sesame\n7f1 r-xp /usr/lib/libc.so.6\n'
+  assert.deepEqual(judgeWebviewAbsent(maps, '/usr/bin/sesame'), { ok: true })
+  assert.match(judgeWebviewAbsent(`${maps}7f2 r-xp /usr/lib/libwebkit2gtk-4.1.so.0\n`, '/usr/bin/sesame').error, /loaded a web engine/)
+  assert.match(judgeWebviewAbsent(`${maps}7f2 r-xp /usr/lib/libjavascriptcoregtk-4.1.so.0\n`, '/usr/bin/sesame').error, /loaded a web engine/)
+  assert.match(judgeWebviewAbsent('', '/usr/bin/sesame').error, /could not be read/)
+  assert.deepEqual(requiredPackageSteps('native').filter((step) => !requiredPackageSteps('tauri').includes(step)), ['webview.absent'])
+  assert.deepEqual(requiredPackageSteps('tauri').filter((step) => !requiredPackageSteps('native').includes(step)), ['webview.features'])
+})
+
+test('a record of one app never counts for the other', () => {
+  const records = [
+    [validateLinuxShippedEvidence, shippedRecord, requiredShippedSteps],
+    [validateLinuxRpmShippedEvidence, rpmRecord, requiredRpmSteps],
+    [validateLinuxAppImageShippedEvidence, appimageRecord, requiredAppImageSteps],
+  ]
+  for (const [validate, record, steps] of records) {
+    const passed = [...steps, ...requiredNativeSteps].map((name) => ({ name, ok: true }))
+    const native = record({ app: 'native', steps: passed })
+    assert.equal(validate(native, { app: 'native' }), native)
+    assert.throws(() => validate(native, { app: 'tauri' }), /not about the app this release ships/)
+    assert.throws(() => validate(record(), { app: 'native' }), /not about the app this release ships/)
+    assert.throws(() => validate(record()), /not about the app this release ships/)
+    assert.throws(() => validate(record({ app: undefined }), {}), /not about the app this release ships/)
+    for (const step of ['package.app', ...requiredNativeSteps]) {
+      const missing = record({ app: 'native', steps: passed.filter((entry) => entry.name !== step) })
+      assert.throws(() => validate(missing, { app: 'native' }), new RegExp(`did not pass ${step.replace('.', '\\.')}`))
+    }
+  }
+  const native = packageRecord({ buildKind: PACKAGE_BUILD_KINDS.native, steps: requiredPackageSteps('native').map((name) => ({ name, ok: true })) })
+  assert.equal(validateLinuxPackageEvidence(native, { app: 'native' }), native)
+  assert.throws(() => validateLinuxPackageEvidence(native, { app: 'tauri' }), /test-featured package/)
+  assert.throws(() => validateLinuxPackageEvidence(packageRecord(), { app: 'native' }), /test-featured package/)
+  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ buildKind: undefined }), {}), /test-featured package/)
+  assert.throws(() => validateLinuxPackageEvidence({ ...native, steps: packageRecord().steps }, { app: 'native' }), /did not pass webview\.absent/)
+})
+
+test('the bill of materials has to describe the app and version that are shipped', () => {
+  const bills = {
+    native: { metadata: { component: { name: 'sesame-native', version: '1.2.3' } }, components: [{ name: 'sesame-lattice', version: '1.2.3' }] },
+    tauri: { metadata: { component: { name: 'sesame', version: '1.2.3' } }, components: [{ name: 'sesame', version: '1.2.3' }] },
+  }
+  for (const app of desktopApps) {
+    assert.equal(assertSbomOfApp(bills[app], app, '1.2.3'), bills[app])
+    const other = desktopApps.find((entry) => entry !== app)
+    assert.throws(() => assertSbomOfApp(bills[other], app, '1.2.3'), /does not describe version 1\.2\.3/)
+    assert.throws(() => assertSbomOfApp(bills[app], app, '1.2.4'), /does not describe version 1\.2\.4/)
+    assert.throws(() => assertSbomOfApp({ ...bills[app], components: [] }, app, '1.2.3'), /does not describe/)
+  }
+  assert.throws(() => assertSbomOfApp({}, 'native', '1.2.3'), /does not describe/)
+  for (const [file, platform] of [['prepare-release-evidence.mjs', 'windows'], ['prepare-linux-release-evidence.mjs', 'linux']]) {
+    const source = readFileSync(path.join(repository, 'tools', file), 'utf8')
+    assert.match(source, /^assertSbomOfApp\(/m, file)
+    assert.match(source, new RegExp(`chosenApp\\('${platform}'\\)`), file)
+  }
 })
 
 test('an extracted tree cannot stand in for an installed package', () => {
-  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ installKind: 'extracted' })), /real package installation/)
-  assert.equal(validateLinuxPackageEvidence(packageRecord({ installKind: 'extracted' }), { requireInstall: false }).installKind, 'extracted')
+  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ installKind: 'extracted' }), { app: 'tauri' }), /real package installation/)
+  assert.equal(validateLinuxPackageEvidence(packageRecord({ installKind: 'extracted' }), { app: 'tauri', requireInstall: false }).installKind, 'extracted')
 })
 
 test('a skipped, failed, or incomplete package run is not evidence', () => {
-  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ skipped: true })), /did not pass/)
-  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ result: 'failed' })), /did not pass/)
+  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ skipped: true }), { app: 'tauri' }), /did not pass/)
+  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ result: 'failed' }), { app: 'tauri' }), /did not pass/)
   const missingStep = packageRecord()
   missingStep.steps = missingStep.steps.filter((step) => step.name !== 'package.uninstall')
-  assert.throws(() => validateLinuxPackageEvidence(missingStep), /did not pass package.uninstall/)
+  assert.throws(() => validateLinuxPackageEvidence(missingStep, { app: 'tauri' }), /did not pass package.uninstall/)
   const failedStep = packageRecord()
   failedStep.steps = failedStep.steps.map((step) => step.name === 'restart.unlock' ? { ...step, ok: false } : step)
-  assert.throws(() => validateLinuxPackageEvidence(failedStep), /did not pass restart.unlock/)
+  assert.throws(() => validateLinuxPackageEvidence(failedStep, { app: 'tauri' }), /did not pass restart.unlock/)
 })
 
 test('a package run without the historical fixtures is not evidence', () => {
-  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ restore: null })), /historical restore corpus/)
-  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ restore: { failed: 1, runs: [] } })), /historical restore corpus/)
+  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ restore: null }), { app: 'tauri' }), /historical restore corpus/)
+  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ restore: { failed: 1, runs: [] } }), { app: 'tauri' }), /historical restore corpus/)
   const failedFixture = packageRecord()
   failedFixture.restore = structuredClone(failedFixture.restore)
   failedFixture.restore.runs[2].result = 'failed'
-  assert.throws(() => validateLinuxPackageEvidence(failedFixture), /failed fixture v0.2.0/)
+  assert.throws(() => validateLinuxPackageEvidence(failedFixture, { app: 'tauri' }), /failed fixture v0.2.0/)
 })
 
 test('a package run must bind both digests and carry the test-package identity', () => {
-  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ package: { filename: 'Sesame.deb', sha256: 'nope', bytes: 1 } })), /package and binary digests/)
-  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ binarySha256: undefined })), /package and binary digests/)
-  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ buildKind: 'release' })), /test-featured package/)
+  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ package: { filename: 'Sesame.deb', sha256: 'nope', bytes: 1 } }), { app: 'tauri' }), /package and binary digests/)
+  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ binarySha256: undefined }), { app: 'tauri' }), /package and binary digests/)
+  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ buildKind: 'release' }), { app: 'tauri' }), /test-featured package/)
 })
 
 test('the gate refuses non-Linux and non-deb inputs', async () => {
@@ -179,8 +240,8 @@ test('the shipped manifest check pins the host path, type, and the two trusted o
 })
 
 test('both package gates require the shipped host and its startup registration', () => {
-  assert.ok(requiredPackageSteps.includes('package.browser_host'))
-  assert.ok(requiredPackageSteps.includes('browser.registration'))
+  assert.ok(requiredPackageSteps('tauri').includes('package.browser_host'))
+  assert.ok(requiredPackageSteps('tauri').includes('browser.registration'))
   assert.ok(requiredShippedSteps.includes('package.browser_host'))
   assert.ok(requiredShippedSteps.includes('browser.registration'))
 })
@@ -194,36 +255,36 @@ test('both package gates require an executable browser host', async () => {
 
 test('the shipped deb record still satisfies the release lane', () => {
   const evidence = shippedRecord()
-  assert.equal(validateLinuxShippedEvidence(evidence), evidence)
-  assert.throws(() => validateLinuxShippedEvidence(shippedRecord({ installKind: 'extracted' })), /real package installation/)
-  assert.equal(validateLinuxShippedEvidence(shippedRecord({ installKind: 'extracted' }), { requireInstall: false }).installKind, 'extracted')
+  assert.equal(validateLinuxShippedEvidence(evidence, { app: 'tauri' }), evidence)
+  assert.throws(() => validateLinuxShippedEvidence(shippedRecord({ installKind: 'extracted' }), { app: 'tauri' }), /real package installation/)
+  assert.equal(validateLinuxShippedEvidence(shippedRecord({ installKind: 'extracted' }), { app: 'tauri', requireInstall: false }).installKind, 'extracted')
 })
 
 test('a shipped deb run without native-host cleanup is not evidence', () => {
   const missing = shippedRecord()
   missing.steps = missing.steps.filter((step) => step.name !== 'browser.registration_removed')
-  assert.throws(() => validateLinuxShippedEvidence(missing), /did not pass browser\.registration_removed/)
+  assert.throws(() => validateLinuxShippedEvidence(missing, { app: 'tauri' }), /did not pass browser\.registration_removed/)
 })
 
 test('the rpm shipped record requires a real install and native-host cleanup', () => {
   const evidence = rpmRecord()
-  assert.equal(validateLinuxRpmShippedEvidence(evidence), evidence)
+  assert.equal(validateLinuxRpmShippedEvidence(evidence, { app: 'tauri' }), evidence)
   const missing = rpmRecord()
   missing.steps = missing.steps.filter((step) => step.name !== 'browser.registration_removed')
-  assert.throws(() => validateLinuxRpmShippedEvidence(missing), /did not pass browser\.registration_removed/)
-  assert.throws(() => validateLinuxRpmShippedEvidence(rpmRecord({ installKind: 'extracted' })), /real rpm installation/)
-  assert.throws(() => validateLinuxRpmShippedEvidence(rpmRecord({ skipped: true })), /did not pass/)
-  assert.throws(() => validateLinuxRpmShippedEvidence({ ...rpmRecord(), schema: SHIPPED_RUN_SCHEMA }), /wrong schema/)
+  assert.throws(() => validateLinuxRpmShippedEvidence(missing, { app: 'tauri' }), /did not pass browser\.registration_removed/)
+  assert.throws(() => validateLinuxRpmShippedEvidence(rpmRecord({ installKind: 'extracted' }), { app: 'tauri' }), /real rpm installation/)
+  assert.throws(() => validateLinuxRpmShippedEvidence(rpmRecord({ skipped: true }), { app: 'tauri' }), /did not pass/)
+  assert.throws(() => validateLinuxRpmShippedEvidence({ ...rpmRecord(), schema: SHIPPED_RUN_SCHEMA }, { app: 'tauri' }), /wrong schema/)
 })
 
 test('the AppImage shipped record requires an extracted payload and a staged registration', () => {
   const evidence = appimageRecord()
-  assert.equal(validateLinuxAppImageShippedEvidence(evidence), evidence)
+  assert.equal(validateLinuxAppImageShippedEvidence(evidence, { app: 'tauri' }), evidence)
   const missing = appimageRecord()
   missing.steps = missing.steps.filter((step) => step.name !== 'browser.registration_staged')
-  assert.throws(() => validateLinuxAppImageShippedEvidence(missing), /did not pass browser\.registration_staged/)
-  assert.throws(() => validateLinuxAppImageShippedEvidence(appimageRecord({ schema: RPM_RUN_SCHEMA })), /wrong schema/)
-  assert.throws(() => validateLinuxAppImageShippedEvidence(appimageRecord({ binarySha256: 'nope' })), /package and binary digests/)
+  assert.throws(() => validateLinuxAppImageShippedEvidence(missing, { app: 'tauri' }), /did not pass browser\.registration_staged/)
+  assert.throws(() => validateLinuxAppImageShippedEvidence(appimageRecord({ schema: RPM_RUN_SCHEMA }), { app: 'tauri' }), /wrong schema/)
+  assert.throws(() => validateLinuxAppImageShippedEvidence(appimageRecord({ binarySha256: 'nope' }), { app: 'tauri' }), /package and binary digests/)
   assert.ok(!requiredAppImageSteps.includes('package.uninstall'), 'the AppImage gate must not require an uninstall step that only deletes its own staging directory')
 })
 
@@ -235,7 +296,7 @@ test('the AppImage gate keeps the documented display backend trade', async () =>
   assert.ok(requiredAppImageSteps.includes('package.display_backend'))
   const missing = appimageRecord()
   missing.steps = missing.steps.filter((step) => step.name !== 'package.display_backend')
-  assert.throws(() => validateLinuxAppImageShippedEvidence(missing), /did not pass package\.display_backend/)
+  assert.throws(() => validateLinuxAppImageShippedEvidence(missing, { app: 'tauri' }), /did not pass package\.display_backend/)
   const source = await readFile(path.join(repository, 'tools', 'linux-shipped-package-gate.mjs'), 'utf8')
   assert.match(source, /apprun-hooks/, 'the AppImage gate does not read the apprun hooks')
   assert.match(source, /apprunHooksForceX11/, 'the AppImage gate does not assert the x11 hook')

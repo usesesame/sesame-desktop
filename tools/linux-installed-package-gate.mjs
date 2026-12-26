@@ -7,6 +7,7 @@ import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 
 import { architectureName, chromeHostManifestMatches, evidenceStep, judgeAppStop, launchApp, linuxBrowserEnvironment, openBridge, platformName, readChromeHostManifest, recordStep, sha256, stopApp } from './desktop-e2e-bridge.mjs'
+import { assertTestProgram } from './desktop-program.mjs'
 import { runVaultRestoreGate } from './run-vault-restore-gate.mjs'
 import { repositoryRoot } from './vault-compatibility-gate.mjs'
 
@@ -14,14 +15,16 @@ const run = promisify(execFile)
 const sha256Pattern = /^[0-9a-f]{64}$/
 
 export const PACKAGE_RUN_SCHEMA = 'sesame.linux-installed-package-run/1'
-export const requiredPackageSteps = [
+export const PACKAGE_BUILD_KINDS = { native: 'native-test-bridge-package', tauri: 'tauri-wdio-test-package' }
+const webviewStep = { native: 'webview.absent', tauri: 'webview.features' }
+export const requiredPackageSteps = (app) => [
   'package.metadata',
   'package.desktop_entry',
   'package.browser_host',
   'package.install',
   'app.launch',
   'browser.registration',
-  'webview.features',
+  webviewStep[app],
   'vault.create',
   'login.save',
   'vault.backup.verified',
@@ -61,10 +64,11 @@ function parseArguments(argv) {
     else if (argument === '--skip-restore') options.skipRestore = true
     else if (argument === '--repo') options.repo = argv[++index]
     else if (argument === '--keep') options.keep = true
+    else if (argument === '--native') options.native = true
     else throw new Error(`Unknown argument: ${argument}`)
   }
   if (!options.package || !options.out) {
-    throw new Error('Usage: node tools/linux-installed-package-gate.mjs --package <deb> --out <report-directory> [--install dpkg|extracted] [--skip-restore] [--repo <directory>] [--keep]')
+    throw new Error('Usage: node tools/linux-installed-package-gate.mjs --package <deb> --out <report-directory> [--native] [--install dpkg|extracted] [--skip-restore] [--repo <directory>] [--keep]')
   }
   if (!['dpkg', 'extracted'].includes(options.installKind)) throw new Error('The install kind must be dpkg or extracted.')
   return options
@@ -104,6 +108,13 @@ export function judgeWebviewFeatures(result) {
   return offered.length === 0
     ? { ok: true, value: result.value }
     : { ok: false, error: `The running webview still offers ${offered.join(', ')}.` }
+}
+
+export function judgeWebviewAbsent(maps, binary) {
+  if (!String(maps).includes(binary)) return { ok: false, error: 'The files the running app uses could not be read.' }
+  return /webkit|javascriptcore/i.test(maps)
+    ? { ok: false, error: 'The native app loaded a web engine.' }
+    : { ok: true }
 }
 
 export function loginInput(login, id) {
@@ -216,7 +227,7 @@ export async function driveRestartSession({ bridge, steps, journey }) {
   recordStep(steps, 'login.gone_after_unlock', await checkLoginGone(bridge, journey.loginId, { ok: unlocked.ok, value: unlocked.value }))
 }
 
-async function runAppLifecycle({ binary, vaultRoot, logPath, environment, journey }) {
+async function runAppLifecycle({ app, binary, vaultRoot, logPath, environment, journey }) {
   const steps = []
   const log = []
   const bridge = await openBridge(`linux-package-${randomBytes(16).toString('hex')}`)
@@ -226,7 +237,9 @@ async function runAppLifecycle({ binary, vaultRoot, logPath, environment, journe
     recordStep(steps, 'app.launch', { ok: connected, error: connected ? undefined : 'The installed app never connected to the test bridge.' })
     if (!connected) return steps
     recordStep(steps, 'browser.registration', browserRegistration(binary, environment))
-    recordStep(steps, 'webview.features', judgeWebviewFeatures(await bridge.call('desktop_e2e_webview_features', {})))
+    recordStep(steps, webviewStep[app], app === 'native'
+      ? judgeWebviewAbsent(await readFile(`/proc/${child.pid}/maps`, 'utf8').catch(() => ''), binary)
+      : judgeWebviewFeatures(await bridge.call('desktop_e2e_webview_features', {})))
     await driveFirstSession({ bridge, steps, journey, vaultRoot })
   } catch (error) {
     recordStep(steps, 'app.launch', { ok: false, error: String(error.message ?? error) })
@@ -258,15 +271,15 @@ async function runRestartLifecycle({ binary, vaultRoot, logPath, environment, jo
   return steps
 }
 
-export function validateLinuxPackageEvidence(evidence, { requireInstall = true } = {}) {
+export function validateLinuxPackageEvidence(evidence, { app, requireInstall = true } = {}) {
   if (evidence?.schema !== PACKAGE_RUN_SCHEMA) throw new Error('The installed-package record has the wrong schema.')
   if (evidence.result !== 'passed' || evidence.skipped === true) throw new Error('The installed-package run did not pass.')
-  if (evidence.buildKind !== 'tauri-wdio-test-package') throw new Error('The release lane only counts an installed test-featured package.')
+  if (!Object.hasOwn(PACKAGE_BUILD_KINDS, app ?? '') || evidence.buildKind !== PACKAGE_BUILD_KINDS[app]) throw new Error('The release lane only counts an installed test-featured package of the app it ships.')
   if (requireInstall && evidence.installKind !== 'dpkg') throw new Error('The release lane only counts a real package installation, not an extracted tree.')
   if (!sha256Pattern.test(evidence.package?.sha256 ?? '') || !sha256Pattern.test(evidence.binarySha256 ?? '')) {
     throw new Error('The installed-package record does not bind the package and binary digests.')
   }
-  for (const name of requiredPackageSteps) {
+  for (const name of requiredPackageSteps(app)) {
     const step = (evidence.steps ?? []).find((entry) => entry.name === name)
     if (!step || step.ok !== true) throw new Error(`The installed-package run did not pass ${name}.`)
   }
@@ -347,15 +360,16 @@ async function main() {
     recordStep(steps, 'package.install', { ok: true, value: { installKind: 'extracted', binary: installedBinary } })
   }
 
+  const { app } = assertTestProgram({ app: options.native ? 'native' : 'tauri', program: installedBinary })
   const environment = linuxBrowserEnvironment(workRoot)
   const binarySha256 = sha256(await readFile(installedBinary))
   const journey = { loginId: null, baselineEntries: null }
-  steps.push(...await runAppLifecycle({ binary: installedBinary, vaultRoot, logPath: path.join(out, 'linux-package-launch.log'), environment, journey }))
+  steps.push(...await runAppLifecycle({ app, binary: installedBinary, vaultRoot, logPath: path.join(out, 'linux-package-launch.log'), environment, journey }))
   steps.push(...await runRestartLifecycle({ binary: installedBinary, vaultRoot, logPath: path.join(out, 'linux-package-restart.log'), environment, journey }))
 
   let restore = null
   if (!options.skipRestore) {
-    const result = await runVaultRestoreGate({ binary: installedBinary, out: path.join(out, 'restore'), repo })
+    const result = await runVaultRestoreGate({ binary: installedBinary, out: path.join(out, 'restore'), repo, native: options.native })
     restore = { failed: result.failed, runs: result.runs.map((entry) => ({ fixtureId: entry.fixtureId, result: entry.result, reportSha256: entry.reportSha256 })) }
   }
 
@@ -383,7 +397,7 @@ async function main() {
     platform,
     architecture,
     version,
-    buildKind: 'tauri-wdio-test-package',
+    buildKind: PACKAGE_BUILD_KINDS[app],
     installKind: options.installKind,
     package: { filename: path.basename(packagePath), sha256: packageSha256, bytes: packageBytes.length, name, version: packageVersion, architecture: packageArchitecture },
     binarySha256,

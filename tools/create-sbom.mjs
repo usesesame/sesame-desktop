@@ -5,6 +5,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { desktopGraph, nativeGraph } from './dependency-admission.mjs'
+import { billOfMaterials } from './release-app.mjs'
 import { packageNameFromModuleId, readShippedPackages } from './shipped-packages.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
@@ -15,7 +16,7 @@ const read = (file) => readFile(path.join(root, file), 'utf8')
 const digest = (value) => createHash('sha256').update(value).digest('hex')
 const native = process.argv.includes('--native')
 const graph = native ? nativeGraph : desktopGraph
-const artifact = native ? 'sesame-native' : 'sesame'
+const { artifact } = billOfMaterials[native ? 'native' : 'tauri']
 const npmLock = graph.coversNpm ? await read('package-lock.json') : ''
 const cargoLock = await read(graph.cargoLockFile)
 // The Go module lives in the server repository. When this runs there the Go

@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { chosenAppsFile, desktopApps, readChosenApps } from './release-app.mjs'
 import { RELEASE_WORKFLOW, releaseIdentity, stableJSON } from './release-evidence-lib.mjs'
 
 export const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -12,8 +13,12 @@ export const MATRIX_SCHEMA = 'sesame.vault-compatibility-matrix/1'
 export const RUN_SCHEMA = 'sesame.vault-compatibility-installed-run/1'
 export const EVIDENCE_SCHEMA = 'sesame.vault-compatibility-evidence/1'
 export const SUPPORTED_PLATFORMS = ['linux', 'windows']
-export const TEST_BUILD_KIND = 'tauri-wdio-test-build'
+export const TEST_BUILD_KINDS = { native: 'native-test-bridge-build', tauri: 'tauri-wdio-test-build' }
 export const TEST_BUILD_CONFIGURATION_FILES = [
+  chosenAppsFile.split(path.sep).join('/'),
+  'src-lattice/Cargo.toml',
+  'src-lattice/Cargo.lock',
+  'src-lattice/ui/Cargo.toml',
   'src-tauri/tauri.conf.json',
   'src-tauri/tauri.wdio.conf.json',
   'src-tauri/Cargo.toml',
@@ -110,6 +115,9 @@ export function assertReleaseCandidate(candidate) {
   requireCondition(sha256Pattern.test(candidate.configurationSha256 ?? ''), 'The release candidate has no build configuration digest.')
   requireCondition(typeof candidate.workflowIdentity === 'string' && candidate.workflowIdentity.length > 0, 'The release candidate has no workflow identity.')
   requireCondition(runIdPattern.test(candidate.workflowRunId ?? ''), 'The release candidate has no workflow run.')
+  for (const platform of SUPPORTED_PLATFORMS) {
+    requireCondition(desktopApps.includes(candidate.apps?.[platform]), `The release candidate does not name its app for ${platform}.`)
+  }
   return candidate
 }
 
@@ -128,6 +136,7 @@ export async function loadReleaseCandidate(root = repositoryRoot, environment = 
     commit: required('GITHUB_SHA'),
     workflowIdentity: releaseIdentity(repository, RELEASE_WORKFLOW, ref),
     workflowRunId: required('GITHUB_RUN_ID'),
+    apps: readChosenApps(root),
   })
 }
 
@@ -288,7 +297,7 @@ export function assertInstalledRun(run, { matrix, policy, matrixDigest: expected
   requireCondition(run.matrixDigest === expectedMatrixDigest, 'An installed-app run does not match the current compatibility matrix.')
   requireCondition(run.fixtureManifestSha256 === matrix.fixtureManifestSha256, 'An installed-app run does not match the current fixture manifest.')
   requireCondition(sha256Pattern.test(run.binarySha256 ?? ''), 'An installed-app run does not record the tested binary digest.')
-  requireCondition(run.buildKind === TEST_BUILD_KIND, 'The installed-app gate only counts a full app build with the test bridge.')
+  requireCondition(run.buildKind === TEST_BUILD_KINDS[candidate.apps[run.platform]], `The installed-app gate only counts a full app build with the test bridge of the ${candidate.apps[run.platform]} app on ${run.platform}.`)
   for (const [field, label] of candidateFields) {
     requireCondition(run[field] === candidate[field], `The ${run.platform} ${run.fixtureId} run records a different ${label} than the release candidate.`)
   }
@@ -383,6 +392,7 @@ export function validateCompatibilityEvidence(evidence, { matrix, policy, matrix
   for (const [field, label] of candidateFields) {
     requireCondition(evidence.candidate?.[field] === candidate[field], `The vault compatibility evidence records a different ${label} than the release candidate.`)
   }
+  requireCondition(stableJSON(evidence.candidate.apps ?? {}) === stableJSON(candidate.apps), 'The vault compatibility evidence names other apps than the release candidate.')
   const platforms = new Set((evidence.platforms ?? []).map((entry) => entry.platform))
   requireCondition(platforms.size === (evidence.platforms ?? []).length, 'The vault compatibility evidence lists a platform more than once.')
   for (const platform of policy.platforms) {
@@ -392,7 +402,7 @@ export function validateCompatibilityEvidence(evidence, { matrix, policy, matrix
     requireCondition(entry.result === 'passed', `The ${entry.platform} vault compatibility evidence did not pass.`)
     requireCondition(sha256Pattern.test(entry.binarySha256 ?? ''), `The ${entry.platform} evidence does not record the tested binary digest.`)
     requireCondition(architectures.includes(entry.architecture), `The ${entry.platform} evidence names an unknown architecture: ${entry.architecture}.`)
-    requireCondition(entry.buildKind === TEST_BUILD_KIND, `The ${entry.platform} evidence is not from a full app build with the test bridge.`)
+    requireCondition(entry.buildKind === TEST_BUILD_KINDS[candidate.apps[entry.platform]], `The ${entry.platform} evidence is not from a full app build with the test bridge of the app this release ships.`)
     requireCondition(entry.version === candidate.version, `The ${entry.platform} evidence records a different version than the release candidate.`)
     for (const version of matrix.publishedVersions) {
       const fixture = (entry.fixtures ?? []).find((item) => item.id === version.fixtureId)

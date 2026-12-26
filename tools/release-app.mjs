@@ -6,6 +6,11 @@ export const desktopApps = ['native', 'tauri']
 export const releasedPlatforms = ['linux', 'windows']
 export const chosenAppsFile = path.join('release', 'desktop-app.json')
 
+export const billOfMaterials = {
+  native: { artifact: 'sesame-native', crate: 'sesame-lattice' },
+  tauri: { artifact: 'sesame', crate: 'sesame' },
+}
+
 const choicesPerPlatform = `${desktopApps.join(' or ')} for ${releasedPlatforms.join(' and ')}`
 
 export function parseChosenApps(source) {
@@ -43,6 +48,16 @@ export function readChosenApps(root = path.resolve(import.meta.dirname, '..')) {
 export function chosenApp(platform, root) {
   if (!releasedPlatforms.includes(platform)) throw new Error(`No app is chosen for ${platform}.`)
   return readChosenApps(root)[platform]
+}
+
+export function assertSbomOfApp(sbom, app, version) {
+  const { artifact, crate } = billOfMaterials[app] ?? {}
+  const described = sbom?.metadata?.component
+  const listed = (sbom?.components ?? []).some((component) => component?.name === crate && component.version === version)
+  if (!artifact || described?.name !== artifact || described.version !== version || !listed) {
+    throw new Error(`The bill of materials does not describe version ${version} of the ${app} app.`)
+  }
+  return sbom
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
