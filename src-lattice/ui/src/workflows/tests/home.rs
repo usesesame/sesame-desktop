@@ -780,6 +780,34 @@ fn a_first_use_elsewhere_joins_a_filtered_recent_below_the_rows_on_screen() {
 }
 
 #[test]
+fn a_breach_check_adds_logins_below_the_rows_of_recent() {
+    let ago = |hours: u32| current_unix_secs() as u32 - hours * 3_600;
+    let mut rt = remembering_use([ago(1), ago(2), ago(3)], Needs::NewPassword);
+    pump_worker(&mut rt);
+    rt.sender().send(Msg::ShowFlagged).unwrap();
+    pump_worker(&mut rt);
+    assert_eq!(recent_names(&rt), ["Studio"]);
+    let epoch = rt
+        .program
+        .store
+        .connected
+        .data
+        .as_ref()
+        .unwrap()
+        .stamp
+        .epoch;
+    let report = BreachSummary {
+        finished: true,
+        findings: ["Harbor", "Studio"].map(|id| (id.into(), 3)).into(),
+        ..Default::default()
+    };
+    let finished = crate::approval::Event::ScanFinished(epoch, report);
+    rt.sender().send(Msg::Live(finished)).unwrap();
+    pump_worker(&mut rt);
+    assert_eq!(recent_names(&rt), ["Studio", "Harbor"]);
+}
+
+#[test]
 fn home_agrees_with_security_about_what_needs_attention() {
     for (needs, verdict) in [
         (Needs::Nothing, "No issues found"),
