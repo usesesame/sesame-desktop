@@ -4,6 +4,42 @@ Every released version has a section here. The release workflow reads the
 section matching the tag and puts it at the top of the GitHub release, so a
 release cannot be published without saying what changed in it.
 
+## 0.9.0
+
+Sesame has a new desktop app for Windows and Linux. It has a new design and no
+longer runs inside a browser engine.
+
+### Before you update
+
+- Your vault, settings and paired browsers stay as they are. Before the new app
+  opens your vault for the first time, it saves a copy in your backups folder.
+- If your quick access shortcut uses Space, an arrow key or the number pad,
+  choose a new one in Settings. The new app accepts letters, digits and
+  function keys.
+- The vault format is the same as in 0.8.2, so 0.8.2 can still open your vault
+  if you need to go back. Settings you change in 0.9.0 don't carry back.
+
+### A new look
+
+- Home shows your favourites, the logins that need a look, what you opened last
+  and your folders. Choose **Customise** to move the sections or hide them.
+- Every page, dialog and menu is redrawn, in light and dark.
+- Website icons are sharp on high resolution screens.
+- When you save or copy something, a short message confirms it. Errors show
+  beside the field or button they belong to.
+- **Ctrl+L** locks your vault from any dialog too. A new recovery kit stays on
+  screen until you have saved it.
+
+### Linux
+
+- The app no longer needs WebKitGTK and runs directly on Wayland.
+- The window buttons follow the order and side your desktop uses.
+
+### Windows
+
+- The app no longer needs WebView2.
+- The minimise and maximise buttons follow your version of Windows.
+
 ## 0.8.2
 
 ### Before you update
