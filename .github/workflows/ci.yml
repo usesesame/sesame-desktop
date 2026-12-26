@@ -302,7 +302,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: src-lattice -> target/bundle
+          workspaces: |
+            src-lattice -> target/bundle
+            src-lattice -> target/test-bridge
           key: windows-app-switch
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
@@ -315,6 +317,21 @@ jobs:
         with:
           name: windows-current-installer
           path: current-installer
+
+      - name: Restore every historical fixture through the native app
+        shell: bash
+        run: |
+          node tools/build-native-test-app.mjs
+          node tools/run-vault-restore-gate.mjs --native \
+            --binary src-lattice/target/test-bridge/app/sesame.exe --out windows-restored-vaults
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-restored-vaults
+          path: windows-restored-vaults
+          if-no-files-found: warn
+          retention-days: 30
 
       - name: Fetch the newest older published release
         shell: bash
@@ -800,13 +817,19 @@ jobs:
           node-version-file: .node-version
           cache: npm
 
+      - name: Read which app each system ships
+        id: app
+        run: node tools/release-app.mjs
+
       - uses: dtolnay/rust-toolchain@f8be11a05b1d4f3fcebe6410cc16743212b999b0 # 1.98.0
         with:
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: src-tauri
+          workspaces: |
+            src-tauri
+            src-lattice -> target/test-bridge
           key: linux-installed-ubuntu-24.04
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
@@ -821,6 +844,7 @@ jobs:
             libdbus-1-dev \
             libayatana-appindicator3-dev \
             librsvg2-dev \
+            libfontconfig1-dev \
             libsecret-tools \
             gnome-keyring \
             patchelf \
@@ -843,7 +867,22 @@ jobs:
       # The shipped binary has no test bridge, so the package that installs
       # here is the test-featured build. It exercises the real deb layout,
       # dpkg install, launch, vault operations, restart, and removal.
+      - name: Prove the installed native package lifecycle
+        if: steps.app.outputs.linux == 'native'
+        run: |
+          node tools/build-native-test-app.mjs --deb
+          bash tools/run-in-login-session.sh xvfb-run -a node tools/linux-installed-package-gate.mjs --native \
+            --package "$(ls src-lattice/target/test-bridge/bundle/deb/*.deb)" \
+            --out linux-package-evidence
+
+      - name: Restore every historical fixture through the native app
+        if: steps.app.outputs.linux == 'native'
+        run: |
+          bash tools/run-in-login-session.sh xvfb-run -a node tools/run-vault-restore-gate.mjs --native \
+            --binary src-lattice/target/test-bridge/app/sesame --out linux-package-evidence/restored
+
       - name: Prove the installed package lifecycle
+        if: steps.app.outputs.linux == 'tauri'
         env:
           VITE_SESAME_WDIO: 'true'
         run: |
@@ -864,7 +903,9 @@ jobs:
     needs: [plan, lint, typecheck]
     if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'extension-station') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 20
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'off'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -875,15 +916,22 @@ jobs:
           node-version-file: .node-version
           cache: npm
 
+      - name: Read which app each system ships
+        id: app
+        run: node tools/release-app.mjs
+
       - uses: dtolnay/rust-toolchain@f8be11a05b1d4f3fcebe6410cc16743212b999b0 # 1.98.0
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: src-tauri
+          workspaces: |
+            src-tauri
+            src-lattice -> target/test-bridge
           key: extension-station
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install the webview libraries and a virtual display
+        if: steps.app.outputs.linux == 'tauri'
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y \
@@ -902,7 +950,21 @@ jobs:
             xvfb \
             xdotool
 
+      - name: Install what the native app needs to build, start and be driven
+        if: steps.app.outputs.linux == 'native'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            libdbus-1-dev \
+            libfontconfig1-dev \
+            libsecret-tools \
+            xdg-utils \
+            dbus \
+            xdotool \
+            xvfb
+
       - name: Allow unprivileged user namespaces for the web view sandbox
+        if: steps.app.outputs.linux == 'tauri'
         run: |
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -911,11 +973,13 @@ jobs:
 
       - name: Read the pinned extension commit
         id: extension-pin
+        if: steps.app.outputs.linux == 'tauri'
         run: |
           echo "repository=$(jq -r .repository src-tauri/contracts/browser/extension-pin.json)" >> "$GITHUB_OUTPUT"
           echo "commit=$(jq -r .commit src-tauri/contracts/browser/extension-pin.json)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.app.outputs.linux == 'tauri'
         with:
           repository: ${{ steps.extension-pin.outputs.repository }}
           ref: ${{ steps.extension-pin.outputs.commit }}
@@ -925,12 +989,26 @@ jobs:
       - run: npm ci
 
       - name: Install the extension dependencies and a Chromium that can load it
+        if: steps.app.outputs.linux == 'tauri'
         working-directory: sesame-browser-extension
         run: |
           npm ci
           npx playwright-core install --with-deps chromium
 
+      - uses: ./.github/actions/package-browser
+        if: steps.app.outputs.linux == 'native'
+
+      - name: Fill a login from the real extension through the native app
+        if: steps.app.outputs.linux == 'native'
+        run: |
+          node tools/build-native-test-app.mjs
+          bash tools/run-in-login-session.sh xvfb-run -a node tools/test-extension-native-host.mjs --native \
+            --app-directory src-lattice/target/test-bridge/app \
+            --extension-directory sesame-browser-extension \
+            --evidence-directory extension-station-evidence
+
       - name: Fill a login from the real extension
+        if: steps.app.outputs.linux == 'tauri'
         run: |
           xvfb-run -a dbus-run-session -- node tools/test-extension-native-host.mjs \
             --extension-directory sesame-browser-extension \

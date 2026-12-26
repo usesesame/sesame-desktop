@@ -89,7 +89,7 @@ const maximumEarlyAttempts = 80
 
 export const nativeDialogTitles = ['Fill a login', 'Save a login', 'Replace a saved password', 'Create a password']
 
-export function createApprover({ call, answerNativeDialog = async () => {}, intervalMs = 150, pause = (milliseconds) => new Promise((resolveWait) => setTimeout(resolveWait, milliseconds)) }) {
+export function createApprover({ call, send = ({ command, args }) => call(command, args), answerNativeDialog = async () => {}, intervalMs = 150, pause = (milliseconds) => new Promise((resolveWait) => setTimeout(resolveWait, milliseconds)) }) {
   let allowsOrigin = () => false
   let beforeApproval
   let stopped = false
@@ -106,15 +106,15 @@ export function createApprover({ call, answerNativeDialog = async () => {}, inte
     if (!decision.approved) {
       finished.add(event.approvalId)
       refusals.push({ kind, origin: event.origin, reason: decision.reason })
-      const decline = declineArguments(kind, event)
-      await call(decline.command, decline.args)
+      const declined = await send(declineArguments(kind, event), { kind, event, approved: false })
+      if (!declined.ok) failures.push(`${kind} refusal for ${event.origin} failed: ${declined.error}`)
       return
     }
     const wait = await call('get_browser_approval_wait')
     if (wait.ok && wait.value > 0) await pause(Math.min(wait.value, 1000) + 25)
     await beforeApproval?.()
     const answering = answerNativeDialog(kind)
-    const outcome = await call(decision.command, decision.args)
+    const outcome = await send(decision, { kind, event, approved: true })
     if (!outcome.ok) answering?.cancel?.()
     await answering
     if (outcome.ok) {

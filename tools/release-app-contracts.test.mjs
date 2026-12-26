@@ -309,6 +309,25 @@ test('every pull request that touches the app tries the update before a release 
   assert.doesNotMatch(`${windows[download]}${windows[update]}`, /\bif:|continue-on-error/)
 })
 
+test('every pull request that touches the app opens the older vaults in the native app before a release does', () => {
+  const ci = jobs(readWorkflow('ci.yml'))
+  const installed = steps(ci.get('linux-installed'))
+  const setting = installed.findIndex((step) => /^ {6}- name: [^\n]+\n {8}id: app\n {8}run: node tools\/release-app\.mjs\s*$/.test(step))
+  const native = installed.filter((step) => step.includes("\n        if: steps.app.outputs.linux == 'native'\n"))
+  const older = installed.filter((step) => step.includes("\n        if: steps.app.outputs.linux == 'tauri'\n"))
+  assert.ok(setting > 0)
+  assert.equal(native.length, 2)
+  assert.match(native[0], new RegExp(`\\n {10}node tools/build-native-test-app\\.mjs --deb\\n {10}${inSession}/linux-installed-package-gate\\.mjs --native \\\\\\n +--package "\\$\\(ls src-lattice/target/test-bridge/bundle/deb/\\*\\.deb\\)" \\\\\\n +--out linux-package-evidence\\s*$`))
+  assert.match(native[1], new RegExp(`\\n {10}${inSession}/run-vault-restore-gate\\.mjs --native \\\\\\n +--binary src-lattice/target/test-bridge/app/sesame --out linux-package-evidence/restored\\s*$`))
+  assert.equal(older.length, 1)
+  assert.match(older[0], /tauri build --features wdio[\s\S]*linux-installed-package-gate\.mjs \\\n/)
+  assert.equal(installed.filter((step) => /^ {8}if:/m.test(step)).length, 3)
+  const windows = steps(ci.get('windows-app-switch')).filter((step) => /run-vault-restore-gate\.mjs/.test(step))
+  assert.equal(windows.length, 1)
+  assert.match(windows[0], /\n {10}node tools\/build-native-test-app\.mjs\n {10}node tools\/run-vault-restore-gate\.mjs --native \\\n +--binary src-lattice\/target\/test-bridge\/app\/sesame\.exe --out windows-restored-vaults\s*$/)
+  assert.doesNotMatch(windows[0], /\bif:|continue-on-error/)
+})
+
 test('every shipped build of the native app follows the update transport check', () => {
   for (const workflow of releaseWorkflows) {
     const list = steps(jobs(readWorkflow(workflow)).get(jobsThatPack[workflow]))

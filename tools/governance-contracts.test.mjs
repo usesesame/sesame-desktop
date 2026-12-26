@@ -340,7 +340,7 @@ test('Linux runs every Rust check and the Sync service checks', () => {
 test('only checks and unshipped packages change the build profile', () => {
   const ci = read('.github', 'workflows', 'ci.yml')
   const tests = ['windows-rust-lint', 'windows-rust-test', 'windows-native', 'linux-rust']
-  const packages = ['windows-installer', 'windows-app-switch', 'linux-bundles', 'linux-installed', 'linux-app-switch']
+  const packages = ['windows-installer', 'windows-app-switch', 'linux-bundles', 'linux-installed', 'linux-app-switch', 'extension-station']
   for (const name of jobNames(ci)) {
     const settings = [...jobBlock(ci, name).matchAll(/^ +(CARGO_PROFILE_\w+): '(\w+)'$/gm)].map(([, key, value]) => `${key}=${value}`)
     if (tests.includes(name)) assert.deepEqual(settings, ['CARGO_PROFILE_DEV_DEBUG=0', 'CARGO_PROFILE_TEST_DEBUG=0'], name)

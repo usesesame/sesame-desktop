@@ -15,6 +15,11 @@ export function screenActions({ focus, press, type }) {
       await pause(150)
     }
   }
+  const confirm = async () => {
+    await focus()
+    await pause(settled)
+    await pressAll('Tab', 'Return')
+  }
   return {
     opened: focus,
     async unlock(password) {
@@ -23,12 +28,15 @@ export function screenActions({ focus, press, type }) {
       await type(password)
       await pressAll('Return')
     },
+    confirm,
     async approve() {
+      await confirm()
+      await confirm()
+    },
+    async decline() {
       await focus()
-      for (let question = 0; question < 2; question += 1) {
-        await pause(settled)
-        await pressAll('Tab', 'Return')
-      }
+      await pause(settled)
+      await pressAll('Return')
     },
     async addLogin(title) {
       await focus()

@@ -1,5 +1,10 @@
 name: Prepare the browser for Linux package tests
 description: Install the pinned extension and its Chromium in a fresh runner
+inputs:
+  extension-ref:
+    description: The extension commit or branch to use instead of the pinned commit
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
@@ -9,7 +14,7 @@ runs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         repository: usesesame/sesame-browser-extension
-        ref: ${{ steps.extension.outputs.commit }}
+        ref: ${{ inputs.extension-ref || steps.extension.outputs.commit }}
         path: sesame-browser-extension
         persist-credentials: false
     - shell: bash
