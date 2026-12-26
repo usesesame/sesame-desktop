@@ -7,6 +7,7 @@ use sesame_app::application::{
 };
 use sesame_app::network::desktop_sync as account;
 use sesame_app::sync::failure::SyncFailure;
+use sesame_native_ui::approval::Display;
 use sesame_native_ui::backend::{
     DesktopServices, Failure, OwnServer, Stamp, SyncAction, SyncDetails,
 };
@@ -572,7 +573,7 @@ impl HostCore {
                     let generated = pairing::pairing_code_in_state(&self.state, proof.expose())
                         .map_err(said)?;
                     let started = std::time::Instant::now();
-                    let typed=self.bridge.sync_prompt("Pair your other device","Choose Join vault there and enter this code. Continue here once you have entered it.","Continue",Some(Secret::from(generated.code)),&current);
+                    let typed=self.bridge.sync_prompt("Pair your other device","Choose Join vault there and enter this code. Continue here once you have entered it.","Continue",Some(Display::Code(Secret::from(generated.code))),&current);
                     if !typed || !current() {
                         let _ = pairing::cancel_pairing();
                         return Err(Failure::Denied);

@@ -1,5 +1,5 @@
 use super::*;
-use crate::approval::{Event as Live, Offer, Reply};
+use crate::approval::{Display, Event as Live, Offer, Reply};
 use crate::shown_secrets::Shown;
 use std::{cell::RefCell, collections::BTreeSet, sync::atomic::AtomicBool};
 
@@ -236,7 +236,7 @@ pub(super) fn offer(id: u64) -> (Offer, mpsc::Receiver<Reply>) {
 fn a_code_shown_in_a_prompt_is_forgotten_when_the_prompt_closes() {
     let (mut rt, drawn) = watched(stored());
     let (mut offer, _answer) = offer(7);
-    offer.display = Some("fictional-pairing-code".into());
+    offer.display = Some(Display::Code("fictional-pairing-code".into()));
     rt.sender()
         .send(Msg::Live(Live::Show(Arc::new(offer))))
         .unwrap();

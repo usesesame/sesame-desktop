@@ -243,9 +243,32 @@ fn the_lock_shortcut_works_over_every_dialog() {
         }
         locks(rt, dialog);
     }
+    let (mut rt, _) = super::vault_key::security();
+    click(&mut rt, "request-kit");
+    type_into(&mut rt, "key-current", "fictional");
+    click(&mut rt, "key-submit");
+    locks(rt, "key-submit");
     let (rt, _, _) = super::sync::opened(crate::backend::DesktopServices {
         rollback: Some((4, 24)),
         ..Default::default()
     });
     locks(rt, "older-keep");
+}
+
+#[test]
+fn the_lock_shortcut_leaves_a_replacement_recovery_kit_on_screen() {
+    let (mut rt, _) = vault(false);
+    let (mut offer, answer) = super::shown::offer(1);
+    offer.display = Some(crate::approval::Display::Kit("FICTIONAL-KIT".into()));
+    let show = crate::approval::Event::Show(Arc::new(offer));
+    rt.sender().send(Msg::Live(show)).unwrap();
+    super::typing::refresh_view(&mut rt);
+    vault_chord(&mut rt, 'l');
+    assert!(rt.program.page.is_some() && input::node(&rt, "live-code").is_some());
+    assert!(answer.try_recv().is_err());
+    click(&mut rt, "live-decline");
+    assert!(matches!(
+        answer.try_recv(),
+        Ok(crate::approval::Reply::Declined)
+    ));
 }

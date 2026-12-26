@@ -3,6 +3,7 @@ use crate::{
     host::LatticeVaultHost,
     tests::{test_profile::*, test_window::*},
 };
+use latticeui::platform::{App, Event, Key, KeyEvent, Modifiers};
 use sesame_native_ui::{
     Window as NativeWindow,
     backend::{Draft, Fields, Password, RecordVault},
@@ -30,6 +31,20 @@ fn has(id: &str) -> impl Fn(&NativeWindow) -> bool {
 fn turn(window: &mut NativeWindow) {
     window.runtime.advance(Duration::from_millis(5));
     window.runtime.view_mut().update().unwrap();
+}
+
+fn press_lock_shortcut(window: &mut NativeWindow) {
+    window.event(&Event::Key(KeyEvent {
+        key: Key::Char('l'),
+        pressed: true,
+        repeat: false,
+        text: None,
+        modifiers: Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        },
+    }));
+    turn(window);
 }
 
 #[track_caller]
@@ -264,6 +279,8 @@ fn two_desktops_sync_and_settle_a_conflict_through_the_real_server() {
     submit(&mut first, "remove-device-2");
     click(&mut first.window, "sync-submit");
     until(&mut first.window, has("live-choice-0"));
+    press_lock_shortcut(&mut first.window);
+    assert!(node(&first.window, "live-code").is_some());
     allow(&mut first.window);
     until(&mut first.window, |w| !waiting(w));
     sync(&mut second);

@@ -89,6 +89,11 @@ impl std::fmt::Debug for Offer {
     }
 }
 
+pub enum Display {
+    Code(Secret),
+    Kit(Secret),
+}
+
 pub struct Offer {
     pub id: u64,
     pub title: String,
@@ -102,7 +107,7 @@ pub struct Offer {
     pub proof: bool,
     pub sync: bool,
     pub decline: &'static str,
-    pub display: Option<Secret>,
+    pub display: Option<Display>,
     pub remember: Option<&'static str>,
     pub active: AtomicBool,
     pub reply: SyncSender<Reply>,
@@ -283,7 +288,7 @@ impl Panel {
                     })),
             );
         }
-        if let Some(value) = &offer.display {
+        if let Some(Display::Code(value) | Display::Kit(value)) = &offer.display {
             fields = fields.child(
                 el("input")
                     .id("live-code")
@@ -387,50 +392,52 @@ impl Panel {
             }
             Some(approval_row(choice).key(i).children(button))
         }));
+        let backdrop = el("div").key(id).class("modal-backdrop native-editor");
+        let (heading, first) = ("live-heading", "live-decline");
+        let backdrop = match offer.display {
+            Some(Display::Kit(_)) => backdrop.modal(heading, first, SEARCH_ID, cancel.clone()),
+            _ => backdrop.dialog(heading, first, SEARCH_ID, cancel.clone()),
+        };
         Some(
-            el("div")
-                .key(id)
-                .class("modal-backdrop native-editor")
-                .dialog("live-heading", "live-decline", SEARCH_ID, cancel.clone())
-                .child(
-                    el("section")
-                        .class("modal login-editor confirm-edit approval-modal")
-                        .child(
-                            el("header")
-                                .class("editor-header")
-                                .child(el("h2").id("live-heading").text(vault_text(&offer.title)))
-                                .children(origin),
-                        )
-                        .child(fields)
-                        .child(
-                            el("footer")
-                                .class("login-actions-bar")
-                                .children(self.waiting_text(offer).map(|text| {
-                                    el("span")
-                                        .id("live-expiry")
-                                        .class("approval-expiry")
-                                        .text(text)
-                                }))
-                                .children(offer.extra.map(|label| {
-                                    el("button")
-                                        .id("live-extra")
-                                        .attr("type", "button")
-                                        .class("text-button")
-                                        .attr_if("disabled", "", !self.can_answer())
-                                        .on_click(Msg::Live(Event::Extra(id)))
-                                        .text(label)
-                                }))
-                                .child(
-                                    el("button")
-                                        .id("live-decline")
-                                        .attr("type", "button")
-                                        .class("secondary-button")
-                                        .on_click(cancel)
-                                        .text(offer.decline),
-                                )
-                                .children(only),
-                        ),
-                ),
+            backdrop.child(
+                el("section")
+                    .class("modal login-editor confirm-edit approval-modal")
+                    .child(
+                        el("header")
+                            .class("editor-header")
+                            .child(el("h2").id("live-heading").text(vault_text(&offer.title)))
+                            .children(origin),
+                    )
+                    .child(fields)
+                    .child(
+                        el("footer")
+                            .class("login-actions-bar")
+                            .children(self.waiting_text(offer).map(|text| {
+                                el("span")
+                                    .id("live-expiry")
+                                    .class("approval-expiry")
+                                    .text(text)
+                            }))
+                            .children(offer.extra.map(|label| {
+                                el("button")
+                                    .id("live-extra")
+                                    .attr("type", "button")
+                                    .class("text-button")
+                                    .attr_if("disabled", "", !self.can_answer())
+                                    .on_click(Msg::Live(Event::Extra(id)))
+                                    .text(label)
+                            }))
+                            .child(
+                                el("button")
+                                    .id("live-decline")
+                                    .attr("type", "button")
+                                    .class("secondary-button")
+                                    .on_click(cancel)
+                                    .text(offer.decline),
+                            )
+                            .children(only),
+                    ),
+            ),
         )
     }
 }

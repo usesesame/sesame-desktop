@@ -289,7 +289,8 @@ impl Desktop {
             KeyMsg::Close,
             vec![el("p").text(detail), fields],
         );
-        Some(if busy {
+        let making_kit = busy && matches!(form, KeyForm::Password | KeyForm::IssueKit);
+        Some(if making_kit {
             dialog
         } else {
             dialog.on_key(widgets::lock_key)
