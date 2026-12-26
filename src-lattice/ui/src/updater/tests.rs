@@ -502,6 +502,10 @@ fn standalone_packaging_kit_preserves_security_and_upgrade_contracts() {
         let icons = bin_dir.join("icons");
         std::fs::create_dir_all(&icons).unwrap();
         std::fs::write(icons.join("128x128.png"), MINIMAL_PNG).unwrap();
+        let licences = bin_dir.join("licenses");
+        std::fs::create_dir_all(&licences).unwrap();
+        std::fs::write(licences.join("LICENSE"), b"A fictional licence
+").unwrap();
 
         let run = std::process::Command::new("bash")
             .arg(&script)
