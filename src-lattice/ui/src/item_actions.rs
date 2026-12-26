@@ -117,7 +117,7 @@ impl Desktop {
     }
 
     pub(super) fn install_extras(&mut self) {
-        self.hold_recent();
+        self.hold_home();
         let Some(data) = self.store.connected.data.as_ref() else {
             return;
         };

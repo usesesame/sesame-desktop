@@ -7,6 +7,7 @@ use crate::{
 pub(super) fn group(title: &str, rows: El<Msg>) -> El<Msg> {
     el("section")
         .class("settings-group")
+        .key(title)
         .child(el("h3").text(title))
         .child(rows)
 }

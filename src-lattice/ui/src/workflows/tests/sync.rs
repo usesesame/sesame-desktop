@@ -300,6 +300,90 @@ fn a_waiting_terminal_and_an_update_show_on_the_unlock_screen() {
 }
 
 #[test]
+fn a_request_that_comes_and_goes_never_interrupts_typing_on_the_unlock_screen() {
+    for (method, field) in [
+        ("unlock-method-password", crate::PASSWORD_ID),
+        ("unlock-method-recovery", "unlock-recovery"),
+    ] {
+        let (mut rt, _, _) = opened(DesktopServices::default());
+        rt.sender().send(Msg::Lock).unwrap();
+        rt.advance(Duration::ZERO);
+        pump_worker(&mut rt);
+        rt.view_mut().update().unwrap();
+        if input::node(&rt, method).is_some() {
+            click(&mut rt, method);
+        }
+        let waiting = |rt: &mut TestRt, reason: Option<&str>| {
+            let event = Event::Waiting(reason.map(Into::into));
+            rt.sender().send(Msg::Live(event)).unwrap();
+            rt.advance(Duration::ZERO);
+            rt.view_mut().update().unwrap();
+        };
+        type_on(&mut rt, "abc");
+        waiting(&mut rt, Some("A terminal wants a code."));
+        assert_eq!(text(&rt, "unlock-waiting"), "A terminal wants a code.");
+        type_on(&mut rt, "def");
+        waiting(&mut rt, None);
+        type_on(&mut rt, "ghi");
+        assert_eq!(focused(&rt), Some(field));
+        let typed = [
+            &rt.program.unlock.password,
+            &rt.program.workflows.unlock_recovery,
+        ];
+        assert_eq!(typed.map(Secret::expose).concat(), "abcdefghi");
+    }
+}
+
+#[test]
+fn a_sync_problem_never_interrupts_typing_in_a_sync_form() {
+    let fine = SyncDetails {
+        linked: Some("Desk".into()),
+        ..Default::default()
+    };
+    let (mut rt, held, _) = opened(DesktopServices {
+        sync: Some(fine.clone()),
+        ..Default::default()
+    });
+    after_the_first_check(&mut rt, &held);
+    click(&mut rt, "nav-settings");
+    click(&mut rt, "settings-tab-sync");
+    click(&mut rt, "sync-create");
+    assert_eq!(focused(&rt), Some("sync-label"));
+    let before = rt.program.store.connected.sync_label.clone();
+    type_on(&mut rt, "abc");
+    let offline = "Sesame couldn't reach the server.";
+    tell(
+        &mut rt,
+        3,
+        SyncDetails {
+            problem: Some(offline.into()),
+            ..fine.clone()
+        },
+    );
+    assert!(screen_text(&rt, offline));
+    type_on(&mut rt, "def");
+    tell(&mut rt, 3, fine);
+    assert!(!screen_text(&rt, offline));
+    type_on(&mut rt, "ghi");
+    assert_eq!(focused(&rt), Some("sync-label"));
+    let label = &rt.program.store.connected.sync_label;
+    assert_eq!(*label, format!("{before}abcdefghi"));
+}
+
+fn type_on(rt: &mut TestRt, letters: &str) {
+    for letter in letters.chars() {
+        rt.event(&latticeui::platform::Event::Key(KeyEvent {
+            key: Key::Char(letter),
+            pressed: true,
+            repeat: false,
+            text: Some(letter.to_string().into()),
+            modifiers: Modifiers::default(),
+        }));
+        rt.view_mut().update().unwrap();
+    }
+}
+
+#[test]
 fn an_update_shows_progress_and_the_last_confirmation() {
     use crate::approval::UpdateProgress;
     let (mut rt, _, host) = opened(DesktopServices::default());

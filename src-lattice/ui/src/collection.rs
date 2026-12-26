@@ -9,7 +9,7 @@ pub(super) struct VaultList {
     pub(super) query: String,
     pub(super) selected: Option<usize>,
     pub(super) recent: Vec<Opened>,
-    pub(super) held: Option<(u64, Vec<usize>)>,
+    pub(super) held: Option<vault::home::HomeOrder>,
     pub(super) detail: bool,
     pub(super) fix: Option<&'static str>,
     pub(super) sort: usize,
@@ -51,8 +51,9 @@ impl VaultList {
 
     pub(super) fn keep_recent(&mut self, still: impl Fn(usize) -> bool) {
         self.recent.retain(|opened| still(opened.key));
-        if let Some((_, keys)) = &mut self.held {
-            keys.retain(|&key| still(key));
+        if let Some(held) = &mut self.held {
+            held.recent.retain(|&key| still(key));
+            held.due.retain(|&key| still(key));
         }
     }
 

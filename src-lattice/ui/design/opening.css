@@ -110,14 +110,12 @@
   .opening-panel.closing, .closing .door-step { animation: none; }
   .closing-room { animation: room-out .64s linear both; }
   .closing-door { animation: door-close .84s cubic-bezier(.3, .3, .1, 1) both; }
-  .closing .door-key { animation: turn-back .56s var(--glide) .4s both; }
 }
 @keyframes door-in { from { transform: translateY(1.25rem); } to { transform: none; } }
 @keyframes step-in { from { transform: scale(.94); } to { transform: none; } }
 @keyframes door-open { from { visibility: visible; transform: none; } to { visibility: hidden; transform: scale(7); } }
 @keyframes door-close { from { visibility: visible; transform: scale(5); opacity: 1; } 65% { visibility: visible; transform: none; } 77% { visibility: visible; transform: none; opacity: 1; } to { visibility: hidden; transform: none; opacity: 0; } }
 @keyframes room-out { from { visibility: visible; opacity: 1; } 65% { visibility: visible; opacity: 1; } to { visibility: hidden; opacity: 0; } }
-@keyframes turn-back { from { transform: rotate(90deg); } to { transform: none; } }
 @keyframes turn { from { transform: none; } to { transform: rotate(90deg); } }
 @keyframes shake { from { transform: translateX(-.3125rem); } 35% { transform: translateX(.25rem); } 70% { transform: translateX(-.125rem); } to { transform: none; } }
 

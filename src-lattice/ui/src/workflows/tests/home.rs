@@ -626,8 +626,12 @@ fn remembering_use_elsewhere(
 }
 
 fn recent_copies(rt: &TestRt) -> Vec<(usize, String)> {
+    copies_in(rt, "home-recent")
+}
+
+fn copies_in(rt: &TestRt, card: &str) -> Vec<(usize, String)> {
     let doc = &rt.view().doc;
-    let section = vault_nodes(rt, "home-recent")[0];
+    let section = vault_nodes(rt, card)[0];
     doc.descendants(section)
         .into_iter()
         .filter_map(|node| {
@@ -787,6 +791,34 @@ fn a_breach_check_adds_logins_below_the_rows_of_recent() {
     rt.sender().send(Msg::ShowFlagged).unwrap();
     pump_worker(&mut rt);
     assert_eq!(recent_names(&rt), ["Studio"]);
+    finish_breach_check(&mut rt, &["Harbor", "Studio"]);
+    assert_eq!(recent_names(&rt), ["Studio", "Harbor"]);
+}
+
+#[test]
+fn a_breach_check_adds_logins_below_the_rows_that_need_a_look() {
+    let mut rt = remembering_use([0; 3], Needs::NewPassword);
+    pump_worker(&mut rt);
+    let due = |rt: &TestRt| -> Vec<String> {
+        let rows = copies_in(rt, "home-health").into_iter();
+        rows.map(|(_, name)| name).collect()
+    };
+    assert_eq!(due(&rt), ["Studio"]);
+    finish_breach_check(&mut rt, &["Harbor", "Studio"]);
+    assert_eq!(due(&rt), ["Studio", "Harbor"]);
+    rt.sender().send(Msg::Refresh).unwrap();
+    pump_worker(&mut rt);
+    assert_eq!(due(&rt)[0], "Studio");
+    finish_breach_check(&mut rt, &["Harbor", "Studio"]);
+    assert_eq!(due(&rt), ["Studio", "Harbor"]);
+    finish_breach_check(&mut rt, &["Harbor", "Orchard", "Studio"]);
+    assert_eq!(due(&rt), ["Studio", "Harbor", "Orchard"]);
+    click(&mut rt, "nav-trash");
+    click(&mut rt, "nav-vault");
+    assert_eq!(due(&rt), ["Harbor", "Studio", "Orchard"]);
+}
+
+fn finish_breach_check(rt: &mut TestRt, found: &[&str]) {
     let epoch = rt
         .program
         .store
@@ -798,13 +830,12 @@ fn a_breach_check_adds_logins_below_the_rows_of_recent() {
         .epoch;
     let report = BreachSummary {
         finished: true,
-        findings: ["Harbor", "Studio"].map(|id| (id.into(), 3)).into(),
+        findings: found.iter().map(|&id| (id.into(), 3)).collect(),
         ..Default::default()
     };
     let finished = crate::approval::Event::ScanFinished(epoch, report);
     rt.sender().send(Msg::Live(finished)).unwrap();
-    pump_worker(&mut rt);
-    assert_eq!(recent_names(&rt), ["Studio", "Harbor"]);
+    pump_worker(rt);
 }
 
 #[test]
