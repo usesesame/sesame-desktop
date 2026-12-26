@@ -18,6 +18,7 @@ description = "Native Lattice desktop host for Sesame built directly on sesame-a
 [features]
 default = ["gpu", "trial"]
 trial = ["sesame-platform/trial"]
+test-bridge = []
 gpu = ["latticeui/gpu", "sesame-native-ui/gpu"]
 
 [lints.clippy]
