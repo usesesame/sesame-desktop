@@ -813,6 +813,10 @@ fn a_breach_check_adds_logins_below_the_rows_that_need_a_look() {
     assert_eq!(due(&rt), ["Studio", "Harbor"]);
     finish_breach_check(&mut rt, &["Harbor", "Orchard", "Studio"]);
     assert_eq!(due(&rt), ["Studio", "Harbor", "Orchard"]);
+    finish_breach_check(&mut rt, &["Orchard", "Studio"]);
+    assert_eq!(due(&rt), ["Studio", "Orchard"]);
+    finish_breach_check(&mut rt, &["Harbor", "Orchard", "Studio"]);
+    assert_eq!(due(&rt), ["Studio", "Orchard", "Harbor"]);
     click(&mut rt, "nav-trash");
     click(&mut rt, "nav-vault");
     assert_eq!(due(&rt), ["Harbor", "Studio", "Orchard"]);

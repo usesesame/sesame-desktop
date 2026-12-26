@@ -520,7 +520,7 @@ test('a library rule with ids waits only for the advisories it names', async () 
   assert.deepEqual(named.unusedLibraries, [])
 })
 
-test('the gcc-14 rule names the six reviewed libstdc++ advisories and nothing else', () => {
+test('the gcc-14 rule names the seven reviewed advisories and nothing else', () => {
   const rule = loadUnfixedLibraryRules().libraries.find((entry) => entry.package === 'gcc-14')
   assert.deepEqual(rule.ids, [
     'UBUNTU-CVE-2026-102010',
@@ -529,6 +529,7 @@ test('the gcc-14 rule names the six reviewed libstdc++ advisories and nothing el
     'UBUNTU-CVE-2026-115455',
     'UBUNTU-CVE-2026-115456',
     'UBUNTU-CVE-2026-125709',
+    'UBUNTU-CVE-2026-159686',
   ])
 })
 

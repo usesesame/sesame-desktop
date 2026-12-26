@@ -83,11 +83,7 @@ impl Program for Desktop {
             && !self.integrations.has_active_approval();
         let root = el("body")
             .on_key(move |e| match e.key {
-                Key::Char('l' | 'L')
-                    if can_lock && !e.modifiers.alt && (e.modifiers.ctrl || e.modifiers.logo) =>
-                {
-                    Some(Msg::Lock)
-                }
+                Key::Char('l' | 'L') if can_lock => widgets::lock_key(e),
                 Key::Escape if typing => Some(Msg::Workflow(WorkflowMsg::CancelPresence)),
                 Key::Escape if menu => Some(Msg::Dismiss),
                 Key::Escape if vault && selecting => Some(Msg::Bulk(BulkAction::Back)),

@@ -772,19 +772,13 @@ impl Editor {
         el("div")
             .key(format!("editor-{}", self.serial))
             .class("modal-backdrop native-editor")
-            .modal(
+            .dialog(
                 "editor-heading",
                 initial,
                 SEARCH_ID,
                 self.msg(Action::Cancel),
             )
             .attr_if("aria-busy", "true", pending)
-            .on_key(|e| {
-                (matches!(e.key, Key::Char('l' | 'L'))
-                    && (e.modifiers.ctrl || e.modifiers.logo)
-                    && !e.modifiers.alt)
-                    .then_some(Msg::Lock)
-            })
             .child(body)
     }
 }

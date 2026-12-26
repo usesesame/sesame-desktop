@@ -349,7 +349,7 @@ impl Desktop {
         Some(
             el("div")
                 .class("modal-backdrop native-editor")
-                .modal(
+                .dialog(
                     "delete-heading",
                     "delete-cancel",
                     MORE_ID,

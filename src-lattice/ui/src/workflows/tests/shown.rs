@@ -1,6 +1,7 @@
 use super::*;
+use crate::approval::{Event as Live, Offer, Reply};
 use crate::shown_secrets::Shown;
-use std::{cell::RefCell, collections::BTreeSet};
+use std::{cell::RefCell, collections::BTreeSet, sync::atomic::AtomicBool};
 
 #[derive(Clone, Default)]
 struct Drawn(Rc<RefCell<BTreeSet<String>>>);
@@ -208,15 +209,10 @@ fn a_generated_password_that_leaves_the_recent_list_is_forgotten() {
     assert!(!drawn.holds(&value));
 }
 
-#[test]
-fn a_code_shown_in_a_prompt_is_forgotten_when_the_prompt_closes() {
-    use crate::approval::{Event as Live, Offer};
-    use std::sync::atomic::AtomicBool;
-
-    let (mut rt, drawn) = watched(stored());
-    let (reply, _answer) = mpsc::sync_channel(1);
+pub(super) fn offer(id: u64) -> (Offer, mpsc::Receiver<Reply>) {
+    let (reply, answer) = mpsc::sync_channel(1);
     let offer = Offer {
-        id: 7,
+        id,
         title: "Fictional prompt".into(),
         detail: String::new(),
         origin: String::new(),
@@ -228,11 +224,19 @@ fn a_code_shown_in_a_prompt_is_forgotten_when_the_prompt_closes() {
         proof: false,
         sync: true,
         decline: "Not now",
-        display: Some("fictional-pairing-code".into()),
+        display: None,
         remember: None,
         active: AtomicBool::new(true),
         reply,
     };
+    (offer, answer)
+}
+
+#[test]
+fn a_code_shown_in_a_prompt_is_forgotten_when_the_prompt_closes() {
+    let (mut rt, drawn) = watched(stored());
+    let (mut offer, _answer) = offer(7);
+    offer.display = Some("fictional-pairing-code".into());
     rt.sender()
         .send(Msg::Live(Live::Show(Arc::new(offer))))
         .unwrap();

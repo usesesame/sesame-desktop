@@ -147,7 +147,7 @@ impl Desktop {
         Some(
             el("div")
                 .class("modal-backdrop native-editor")
-                .modal("older-heading", "older-keep", SEARCH_ID, Msg::Lock)
+                .dialog("older-heading", "older-keep", SEARCH_ID, Msg::Lock)
                 .child(
                     el("section")
                         .class("modal login-editor confirm-edit")

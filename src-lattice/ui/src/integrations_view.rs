@@ -509,7 +509,7 @@ fn sample_approval(request: SampleApproval) -> El<Msg> {
     let choice = approval::approval_row(&request.choice);
     el("div")
         .class("modal-backdrop native-editor")
-        .modal(
+        .dialog(
             "approval-heading",
             "approval-decline",
             SEARCH_ID,

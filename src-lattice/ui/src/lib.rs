@@ -83,7 +83,7 @@ use latticeui::{
     view::ContextRequest,
 };
 use selection::marker;
-use widgets::{brand_mark, chevron_down, icon, window_glyph};
+use widgets::{Dialog, brand_mark, chevron_down, icon, window_glyph};
 
 pub use assets::{Loaded, load, stylist};
 pub use collection::Collection;

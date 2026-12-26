@@ -426,7 +426,7 @@ impl Desktop {
         Some(
             el("div")
                 .class("modal-backdrop native-editor")
-                .modal(
+                .dialog(
                     "typed-heading",
                     "typed-title",
                     return_focus,

@@ -283,12 +283,17 @@ impl Desktop {
                             .text(if busy { "Working…" } else { action }),
                     ),
             );
-        Some(dialog(
+        let dialog = dialog(
             heading,
             "key-current",
             KeyMsg::Close,
             vec![el("p").text(detail), fields],
-        ))
+        );
+        Some(if busy {
+            dialog
+        } else {
+            dialog.on_key(widgets::lock_key)
+        })
     }
 
     fn new_kit_dialog(&self, kit: &backend::NewKit) -> El<Msg> {
