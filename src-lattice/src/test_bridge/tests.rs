@@ -190,6 +190,16 @@ fn the_bridge_refuses_what_it_does_not_know_or_cannot_read() {
     assert!(!folder.0.join("vault.sesame").exists());
 }
 
+fn is_whole(request: &str) -> bool {
+    request.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+        let expected = head
+            .lines()
+            .find_map(|line| line.strip_prefix("Content-Length: "))
+            .unwrap();
+        body.len() == expected.parse::<usize>().unwrap()
+    })
+}
+
 #[test]
 fn the_bridge_asks_one_local_address_with_its_token_until_the_runner_leaves() {
     let folder = TempDataDir::new("bridge-exchange");
@@ -211,17 +221,18 @@ fn the_bridge_asks_one_local_address_with_its_token_until_the_runner_leaves() {
     let served = std::thread::spawn(move || {
         answers.map(|answer| {
             let (mut stream, _) = runner.accept().unwrap();
-            let mut request = vec![0; 4096];
-            let mut length = stream.read(&mut request).unwrap();
-            while !String::from_utf8_lossy(&request[..length]).contains("\r\n\r\n") {
-                length += stream.read(&mut request[length..]).unwrap();
+            let mut request = String::new();
+            let mut piece = [0; 4096];
+            while !is_whole(&request) {
+                let length = stream.read(&mut piece).unwrap();
+                request.push_str(std::str::from_utf8(&piece[..length]).unwrap());
             }
             stream.write_all(answer.as_bytes()).unwrap();
-            String::from_utf8(request[..length].to_vec()).unwrap()
+            request
         })
     });
     let closed = test.serve(&mut app(&folder)).unwrap_err();
-    assert!(closed.to_string().contains("refused"));
+    assert!(closed.to_string().contains("refused"), "{closed}");
     let [first, second, result, last] = served.join().unwrap();
     for poll in [first, second, last] {
         assert!(
