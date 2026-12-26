@@ -243,6 +243,12 @@ pub(crate) fn since(then: u64, now: u64) -> String {
     }
 }
 
+pub(crate) struct HomeOrder {
+    pub(crate) turn: u64,
+    pub(crate) recent: Vec<usize>,
+    pub(crate) due: Vec<usize>,
+}
+
 impl Desktop {
     pub(crate) fn home_message(&mut self, message: HomeMsg, cx: &mut Context<Msg>) {
         if self.page != Some(Page::Vault) || self.list.detail || !self.wide || self.bulk.is_some() {
@@ -311,12 +317,25 @@ impl Desktop {
         }
     }
 
-    pub(crate) fn hold_recent(&mut self) {
+    pub(crate) fn hold_home(&mut self) {
         if self.at_home() {
-            let mut order = self.recent_order();
-            order.sort_by_key(|&key| !self.listed(key));
-            self.list.held = Some((self.list.turn, order));
+            let mut recent = self.recent_order();
+            recent.sort_by_key(|&key| !self.listed(key));
+            let mut due = self.due_order();
+            due.sort_by_key(|&key| !self.is_due(key));
+            let turn = self.list.turn;
+            self.list.held = Some(HomeOrder { turn, recent, due });
         }
+    }
+
+    fn below_held(&self, held: fn(&HomeOrder) -> &[usize], mut keys: Vec<usize>) -> Vec<usize> {
+        let order = self.list.held.as_ref();
+        if let Some(order) = order.filter(|order| order.turn == self.list.turn) {
+            let placed: HashSet<usize> = held(order).iter().copied().collect();
+            keys.retain(|key| !placed.contains(key));
+            keys.splice(..0, held(order).iter().copied());
+        }
+        keys
     }
 
     fn listed(&self, key: usize) -> bool {
@@ -325,14 +344,7 @@ impl Desktop {
     }
 
     fn recent_order(&self) -> Vec<usize> {
-        let mut keys = self.by_last_use();
-        let held = self.list.held.as_ref();
-        if let Some((_, held)) = held.filter(|held| held.0 == self.list.turn) {
-            let placed: HashSet<usize> = held.iter().copied().collect();
-            keys.retain(|key| !placed.contains(key));
-            keys.splice(..0, held.iter().copied());
-        }
-        keys
+        self.below_held(|held| &held.recent, self.by_last_use())
     }
 
     fn last_seen(&self, key: usize) -> u64 {
@@ -421,7 +433,18 @@ impl Desktop {
         starred
     }
 
+    fn is_due(&self, key: usize) -> bool {
+        self.listed(key) && self.logins[key].needs_work
+    }
+
     fn due(&self) -> Vec<usize> {
+        let mut keys = self.due_order();
+        keys.retain(|&key| self.is_due(key));
+        keys.truncate(if self.roomy() { DUE.1 } else { DUE.0 });
+        keys
+    }
+
+    fn due_order(&self) -> Vec<usize> {
         let breached = self.breached_logins();
         let reason = |key: usize| {
             security::issue_label(self.logins[key].options.as_deref(), breached.contains(&key))
@@ -432,8 +455,7 @@ impl Desktop {
             .map(|(key, _)| key)
             .collect();
         keys.sort_by_key(|&key| reason(key) == "Website missing");
-        keys.truncate(if self.roomy() { DUE.1 } else { DUE.0 });
-        keys
+        self.below_held(|held| &held.due, keys)
     }
 
     fn lately(&self) -> Vec<usize> {

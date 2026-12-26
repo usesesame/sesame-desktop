@@ -583,7 +583,7 @@ impl Desktop {
     }
 
     pub(super) fn apply_snapshot(&mut self, loaded: Loaded, cx: &mut Context<Msg>) {
-        self.hold_recent();
+        self.hold_home();
         self.quick = None;
         let draft = self.note_draft();
         self.retire_release(cx);

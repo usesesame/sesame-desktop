@@ -594,7 +594,7 @@ impl Desktop {
                 }
             }
             Event::ScanFinished(epoch, report) if !input => {
-                self.hold_recent();
+                self.hold_home();
                 if let Some(data) = self
                     .store
                     .connected
