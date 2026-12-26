@@ -160,7 +160,9 @@ function scriptedDesktop({ pending, waits = [0], rejectFirst = 0 }) {
 
 async function settleApprover(approver) {
   approver.start()
-  await new Promise((resolveWait) => setTimeout(resolveWait, 30))
+  const deadline = Date.now() + 5_000
+  const settled = () => approver.approvals.length + approver.refusals.length + approver.failures.length > 0
+  while (!settled() && Date.now() < deadline) await new Promise((resolveWait) => setTimeout(resolveWait, 1))
   await approver.stop()
 }
 
