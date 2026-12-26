@@ -693,14 +693,6 @@ impl Desktop {
                         .on_input(move |v| Msg::Service(serial, SyncLabel(v))),
                 ));
             }
-            if action == Create {
-                form = form.child(crate::vault_key::checkbox(
-                    "sync-kit-saved",
-                    "My recovery kit is saved outside Sesame",
-                    s.kit_saved,
-                    s.msg(KitSaved),
-                ));
-            }
             if s.older_refused {
                 let allowed = action == AddOlderDevice;
                 form = form.child(
@@ -724,6 +716,14 @@ impl Desktop {
                 } else {
                     s.proof_field("sync-proof", "Master password")
                 })
+                .children((action == Create).then(|| {
+                    crate::vault_key::checkbox(
+                        "sync-kit-saved",
+                        "My recovery kit is saved outside Sesame",
+                        s.kit_saved,
+                        s.msg(KitSaved),
+                    )
+                }))
                 .child(
                     el("div")
                         .class("workflow-actions")

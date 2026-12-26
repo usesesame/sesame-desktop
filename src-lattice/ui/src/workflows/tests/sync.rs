@@ -1,3 +1,4 @@
+use super::connected::focused;
 use super::vault_key::{Held, KeyVault, sent, text};
 use super::*;
 use crate::approval::{Bridge, Event};
@@ -388,19 +389,16 @@ fn setting_up_sync_waits_until_the_recovery_kit_is_saved() {
         "Keep a backup too. Only a device that already syncs can add another, so Sync can't help if you lose them all."
     ));
     type_into(&mut rt, "sync-proof", "fictional");
-    let submit = |rt: &mut TestRt| {
-        let serial = rt.program.store.connected.serial;
-        let submit = crate::connected::ServiceAction::SubmitSync(SyncAction::Create);
-        rt.sender().send(Msg::Service(serial, submit)).unwrap();
-        pump_worker(rt);
-    };
-    submit(&mut rt);
+    send_key(&mut rt, Key::Enter);
+    pump_worker(&mut rt);
     assert!(sent(&held).is_empty());
+    assert_eq!(focused(&rt), Some("sync-kit-saved"));
     click(&mut rt, "sync-kit-saved");
     click(&mut rt, "sync-cancel");
     click(&mut rt, "sync-create");
     type_into(&mut rt, "sync-proof", "fictional");
-    submit(&mut rt);
+    send_key(&mut rt, Key::Enter);
+    pump_worker(&mut rt);
     assert!(sent(&held).is_empty());
     click(&mut rt, "sync-kit-saved");
     click(&mut rt, "sync-submit");

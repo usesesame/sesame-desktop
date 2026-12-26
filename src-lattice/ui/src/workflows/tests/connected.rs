@@ -1358,7 +1358,7 @@ fn open_finding(rt: &mut TestRt, title: &'static str) {
     assert_eq!(rt.program.page, Some(Page::Vault));
 }
 
-fn focused(rt: &TestRt) -> Option<&str> {
+pub(super) fn focused(rt: &TestRt) -> Option<&str> {
     let node = rt.view().focused()?;
     rt.view().doc.element(node)?.id.as_deref()
 }

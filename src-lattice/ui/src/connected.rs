@@ -457,7 +457,11 @@ impl Desktop {
             SubmitSync(action) if sync && data.desktop.sync.is_some() => {
                 use backend::SyncAction::*;
                 if !matches!(action, Run | Devices | Resolve | ListCopies) {
-                    if s.sync_form != Some(action) || action == Create && !s.kit_saved {
+                    if s.sync_form != Some(action) {
+                        return;
+                    }
+                    if action == Create && !s.kit_saved {
+                        cx.focus("sync-kit-saved");
                         return;
                     }
                     if s.proof.is_empty() {

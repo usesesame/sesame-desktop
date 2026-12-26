@@ -67,6 +67,10 @@ impl RecordVault for Shown {
                 row_keys: (0..NAMES.len())
                     .map(|i| (std::sync::Arc::from(format!("item-{i}")), i))
                     .collect(),
+                sync: Some(SyncDetails {
+                    linked: Some("Home desktop".into()),
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
             pending: Some(vec![]),
@@ -480,7 +484,7 @@ fn settle<M: TextMeasure>(rt: &mut Runtime<Desktop, M>) {
     }
 }
 
-const SCENES: &str = "locked blocked setup list detail search empty sort-open authenticator tools tools-passphrase tools-strength activity history trash backups security settings-general settings-security settings-account settings-sync settings-browser settings-extras settings-data settings-about browser-approval demo-select+check-0+check-2 demo-select+check-0+move demo-add-item+add-card demo-add-item+add-secure-note demo-filter real-list real-detail real-account-1+edit-login real-account-1+check-breach real-nav-authenticator real-nav-security real-nav-history real-nav-history+nav-activity real-nav-backups real-nav-trash real-approval real-quick real-synced real-sync-trouble demo-account-1+copy-password+back demo-add-item+add-login+login-matching";
+const SCENES: &str = "locked blocked setup list detail search empty sort-open authenticator tools tools-passphrase tools-strength activity history trash backups security settings-general settings-security settings-account settings-sync settings-browser settings-extras settings-data settings-about browser-approval demo-select+check-0+check-2 demo-select+check-0+move demo-add-item+add-card demo-add-item+add-secure-note demo-filter real-list real-detail real-account-1+edit-login real-account-1+check-breach real-nav-authenticator real-nav-security real-nav-history real-nav-history+nav-activity real-nav-backups real-nav-trash real-approval real-quick real-synced real-sync-trouble real-nav-settings+settings-tab-sync+sync-create demo-account-1+copy-password+back demo-add-item+add-login+login-matching";
 const SETTINGS: &str = " real-settings-general real-settings-security real-settings-browser real-settings-data real-settings-extras";
 
 fn draw(
