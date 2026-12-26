@@ -57,14 +57,15 @@ In scope:
 - The desktop vault core (`src-tauri/`): unlock, key derivation, encryption,
   PIN handling, throttling, backups, restore, import, secure deletion,
   inactivity locking, clipboard handling.
-- The desktop interface (`src/`) where it can expose or mishandle vault data.
-- The native desktop app (`src-lattice/`), which has not replaced the current
-  app yet.
+- The desktop app and its interface (`src-lattice/`) where it can expose or
+  mishandle vault data. The previous app (`src/` and `src-tauri/src/`) is in
+  scope while 0.8.2 is still in use.
 - The native-messaging host, local transport, and fill approval path under
-  `src-tauri/src/bin/`, `src-tauri/src/adapters/platform/`, and
-  `src-tauri/src/browser_fill*.rs`.
-- The `sesame` command line tool and its approval path: `src-tauri/src/terminal*.rs`,
-  `src-tauri/src/bin/sesame-cli.rs` and the terminal approval in the window.
+  `src-tauri/sesame-platform/src/browser_host/`,
+  `src-tauri/sesame-platform/src/browser_pipe/`, `src-lattice/src/browser.rs`
+  and `src-lattice/src/browser_prompt.rs`.
+- The `sesame` command line tool and its approval path: `src-lattice/src/terminal*`
+  and the terminal approval in the window.
 - The Windows installer's system Path edit: `src-tauri/sesame-platform/src/machine_path.rs`,
   `src-tauri/sesame-platform/src/system_path.rs` and
   `src-tauri/nsis/native-host-uninstall.nsh`.
@@ -362,29 +363,13 @@ good-faith report that turns out to be out of scope is not held against you.
   password and keeps access for 72 hours can complete it, and software that
   can add trusted certificates could forge the time. The warning on every
   unlock is the check against both.
-- The AppImage sets `GDK_BACKEND=x11`, so on a Wayland desktop its window runs
-  through XWayland. Other X11 programs can then observe that window's keyboard
-  input and clipboard, which Wayland otherwise isolates. The deb and rpm
-  packages do not set this. The setting is kept because the WebKitGTK Wayland
-  backend crashed in earlier testing, and it has not been retested on a Wayland
-  session.
-- The process hardening in Sesame makes the main process non-dumpable and
-  refuses to run it with a tracer attached. Linux resets that setting on exec,
-  so the WebKit web process that renders decrypted records runs without it.
-  Where the system permits a same-user process to attach to that web process,
-  that process can read displayed secrets. This waits on the renderer
-  isolation work.
-- You type the master password and PIN into the Sesame window, which the web
-  engine draws. A program that can read that web process can read them as you
-  type, as it can read a secret the window shows. Entering them in a native
-  prompt would keep them out of the web process. The secrets the window shows
-  would still be readable there, and Sesame has no such prompt.
-- The native desktop app in `src-lattice/` has not replaced the current app. It
-  draws its window in the same process that holds the vault key, so graphics
-  drivers and Vulkan layers installed on the computer run inside that process.
-  A harmful driver or layer could read the open vault. The current app keeps
-  drawing in the separate web process described above.
-- The native app wipes the heap memory its own code uses before it gives it
+- On Linux, Sesame makes its process non-dumpable and refuses to run with a
+  tracer attached. The window is drawn in that same process, so this also covers
+  what the window shows.
+- Sesame draws its window in the same process that holds the vault key, so
+  graphics drivers and Vulkan layers installed on the computer run inside that
+  process. A harmful driver or layer could read the open vault.
+- Sesame wipes the heap memory its own code uses before it gives it
   back, and it drops the text it drew when a secret is hidden, a form or page
   closes, or the vault locks. It cannot wipe memory that belongs to graphics
   drivers and other system libraries. Without a usable graphics card, the pixels
@@ -400,13 +385,7 @@ good-faith report that turns out to be out of scope is not held against you.
   dumps. When the kernel refuses, for example under a low memory lock limit,
   the key stays in ordinary memory that Sesame wipes on lock, and the
   diagnostics log records `key_page_fallback`.
-- On Linux the screen lock signal comes from systemd logind or the screen saver
-  service. When neither answers, Settings says the vault will not follow the
-  screen lock. Sesame looks for the missing sources every 30 seconds. If one of
-  them answered earlier and now neither they nor the desktop's idle time
-  answer, Sesame locks the vault once the automatic lock delay passes. While
-  the desktop still reports idle time, the idle lock covers it instead.
-- On Linux the native app follows the screen lock through systemd logind only.
+- On Linux, Sesame follows the screen lock through systemd logind only.
   With no login session to follow, it opens and warns that it will not lock when
   the screen locks or the computer sleeps, and when it cannot tell whether there
   is one, it does not open the vault.
@@ -414,16 +393,13 @@ good-faith report that turns out to be out of scope is not held against you.
   `~/.local/share/sesame/browser-host` because the mounted image has no stable
   path. Unlike the deb and rpm, that copy sits in a folder your own programs can
   write to, and the app checks the copy by the contents of its executable.
-- On a Linux desktop that reports no idle time, the automatic lock counts
-  activity in the Sesame window, which the interface reports to the app. Code
-  running inside the window can report activity and keep the lock from firing,
-  but that code can already read everything the window shows. Where GNOME or
-  KDE reports idle time, that time is used and the window reports nothing.
+- The automatic lock counts from the last time you used the Sesame window. It
+  doesn't notice work in other programs, so it can lock while you are at the
+  computer.
 - Website icons are off until you turn them on. Sesame fetches an icon only from
   a public address, accepts only ICO and PNG files of at most 128 KiB, and
   decodes each one in Rust with dimension and memory limits. It re-encodes the
-  icon as a fresh PNG and caches only that output, so the web engine never
-  parses an image a website chose.
+  icon as a fresh PNG and caches only that output.
 - Windows installers and updates carry no Authenticode signature, so Windows
   SmartScreen can warn before the first run. The proof that a download came
   from this repository's release workflow is its Sigstore signature, and the

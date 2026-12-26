@@ -2,11 +2,13 @@
 
 This repository is the Sesame desktop app:
 
-- `src/`: the Svelte interface
-- `src-tauri/`: the Tauri host and the Rust vault core
-- `src-lattice/`: the native desktop app in development, which keeps its own
-  colours, spacing and copy of the fonts in `ui/design/`
-- `design/`: the design tokens and fonts for the Svelte interface
+- `src-lattice/`: the desktop app, with its colours, spacing and fonts in
+  `ui/design/`
+- `src-tauri/`: the Rust vault core, the network and platform code the app
+  uses, and the host of the previous app
+- `src/` and `design/`: the interface of the previous app. Releases no longer
+  build it. It stays for a while so we can go back if the new app has a serious
+  fault
 - `tools/`: contract checks, release helpers, and CI scripts
 - `.github/`: delivery controls
 
@@ -26,14 +28,13 @@ file from different directions.
 
 ## Getting set up
 
-You need Node.js 24.20 and Rust 1.98.0. Windows also needs WebView2. Linux
-needs the WebKitGTK, tray, and packaging dependencies listed in
-[README.md](README.md).
+You need Node.js 24.20 and Rust 1.98.0. Linux also needs the libraries listed
+in [README.md](README.md), and `dbus-run-session` and `gnome-keyring-daemon` for
+the tests.
 
 ```bash
 npm ci
-npm run desktop:build
-npm run desktop:test
+npm run desktop:lattice:test
 ```
 
 That passes on a fresh clone with no `.env`, no API running, and no database.
@@ -43,15 +44,16 @@ not your change.
 To run the app while you work:
 
 ```bash
-npm run tauri:dev:browser
+npm run desktop:lattice -- --trial
 ```
 
-On Linux, `npm run desktop:linux:dev` checks the native dependencies before
-running the same workflow.
+The trial keeps its own vault. `npm run desktop:lattice -- --demo` shows the
+same interface with made-up logins and never touches a vault file. It is
+quicker for interface work, but anything touching the vault needs the trial.
 
-`npm run desktop:dev` runs the same interface in a browser against an
-in-memory preview vault. It is quicker for interface work, but it never reaches
-the Rust core, so anything touching the vault needs the real app.
+Working on the previous app also needs WebView2 on Windows, and WebKitGTK 4.1
+with its tray libraries on Linux. `npm run desktop:linux:prerequisites` names
+what is missing, and `npm run tauri:dev:browser` starts it.
 
 ## Never commit secrets
 
@@ -121,8 +123,8 @@ The reasons behind them:
   handed to support, so they carry codes and categories, never contents.
 - No `unwrap()` in the Rust vault core. A panic there strands someone in front
   of the one copy of a credential they cannot get any other way.
-- The Rust host owns secrets and filesystem access. The interface reaches them
-  through Tauri IPC and nothing else.
+- The Rust host owns secrets and filesystem access. The interface asks the host
+  for them and never opens a vault file itself.
 - No credential persistence in extension storage. The reasoning is in
   [DESIGN.md](https://github.com/usesesame/sesame-browser-extension/blob/main/DESIGN.md)
   in the extension repository.
