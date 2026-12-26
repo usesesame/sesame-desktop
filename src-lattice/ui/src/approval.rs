@@ -188,6 +188,9 @@ impl Panel {
     }
     pub fn close(&mut self) {
         self.dismiss(Reply::Unavailable);
+        self.refuse_held();
+    }
+    fn refuse_held(&mut self) {
         for offer in self.held.drain(..) {
             let _ = offer.reply.try_send(Reply::Unavailable);
         }
@@ -475,6 +478,10 @@ impl Desktop {
             && (offer.sync || !self.store.mutation_blocked())
     }
 
+    fn opening(&self) -> bool {
+        self.page.is_none() && self.store.unlocking()
+    }
+
     fn show_offer(&mut self, offer: Arc<Offer>, cx: &mut Context<Msg>) {
         self.quick = None;
         self.retire_release(cx);
@@ -500,6 +507,9 @@ impl Desktop {
         self.approval
             .held
             .retain(|offer| offer.active.load(Ordering::Acquire));
+        if self.page.is_none() && !self.opening() {
+            self.approval.refuse_held();
+        }
         if self.page.is_some()
             && self
                 .approval
@@ -703,9 +713,10 @@ impl Desktop {
                 self.approval.arm(cx);
             }
             Event::Show(offer) if !input => {
-                let clear = self.can_show(&offer);
+                let opening = self.opening();
+                let clear = !opening && self.can_show(&offer);
                 if !offer.active.load(Ordering::Acquire)
-                    || self.page.is_none()
+                    || (self.page.is_none() && !opening)
                     || self.is_setup_active()
                     || (!clear && (offer.sync || self.approval.held.len() >= MOST_HELD))
                 {
@@ -714,7 +725,9 @@ impl Desktop {
                     self.show_offer(offer, cx);
                 } else {
                     self.window_command = Some(WindowCommand::ShowAndFocus);
-                    self.store.notice = Some(WAITING);
+                    if !opening {
+                        self.store.notice = Some(WAITING);
+                    }
                     self.approval.held.push(offer);
                 }
             }
