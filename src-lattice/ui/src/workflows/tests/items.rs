@@ -194,8 +194,9 @@ fn the_filter_menu_lists_every_tag_once_and_the_items_without_a_folder() {
 
 #[test]
 fn the_lock_shortcut_works_over_every_dialog() {
-    let request = |rt: &mut TestRt| {
-        let (offer, answer) = super::shown::offer(1);
+    let request = |rt: &mut TestRt, display| {
+        let (mut offer, answer) = super::shown::offer(1);
+        offer.display = display;
         let show = crate::approval::Event::Show(Arc::new(offer));
         rt.sender().send(Msg::Live(show)).unwrap();
         super::typing::refresh_view(rt);
@@ -207,13 +208,16 @@ fn the_lock_shortcut_works_over_every_dialog() {
         assert!(rt.program.page.is_none(), "{dialog}");
         assert!(input::node(&rt, dialog).is_none(), "{dialog}");
     };
-    let (mut rt, _) = vault(false);
-    let answer = request(&mut rt);
-    locks(rt, "live-decline");
-    assert!(matches!(
-        answer.try_recv(),
-        Ok(crate::approval::Reply::Unavailable)
-    ));
+    let code = crate::approval::Display::Code("fictional-pairing-code".into());
+    for display in [None, Some(code)] {
+        let (mut rt, _) = vault(false);
+        let answer = request(&mut rt, display);
+        locks(rt, "live-decline");
+        assert!(matches!(
+            answer.try_recv(),
+            Ok(crate::approval::Reply::Unavailable)
+        ));
+    }
     for (steps, dialog) in [
         (
             &["account-0", "item-more", "account-delete"][..],

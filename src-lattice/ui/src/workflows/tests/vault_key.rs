@@ -105,6 +105,12 @@ impl RecordVault for KeyVault {
                 });
                 "request"
             }
+            Change::Key(KeyChange::IssueKit { proof, prune }) => {
+                assert!(proof.expose() == "fictional" && !prune);
+                held.desktop.kit_request = None;
+                held.desktop.new_kit = Some(kit);
+                "issue"
+            }
             Change::Key(KeyChange::CancelRequest) => {
                 held.desktop.kit_request = None;
                 "cancel"
@@ -279,7 +285,14 @@ impl RecordVault for KeyVault {
 }
 
 pub(super) fn security() -> (TestRt, Arc<Mutex<Held>>) {
-    let held = Arc::new(Mutex::new(Held::default()));
+    security_with(DesktopServices::default())
+}
+
+fn security_with(desktop: DesktopServices) -> (TestRt, Arc<Mutex<Held>>) {
+    let held = Arc::new(Mutex::new(Held {
+        desktop,
+        ..Default::default()
+    }));
     let model = Desktop::with_records(false, Snapshot::default(), KeyVault(held.clone())).unwrap();
     let mut rt = make_runtime(model);
     click(&mut rt, "nav-settings");
@@ -383,6 +396,30 @@ fn a_kit_request_shows_everywhere_until_it_is_cancelled() {
     assert_eq!(sent(&held), ["cancel"]);
     assert!(input::node(&rt, "review-kit-request").is_none());
     assert!(input::node(&rt, "request-kit").is_some());
+}
+
+#[test]
+fn the_lock_shortcut_waits_while_a_requested_kit_is_made() {
+    let (mut rt, held) = security_with(DesktopServices {
+        kit_request: Some(KitRequest {
+            requested: "23 Dec 2026, 14:05".into(),
+            ready_on: "26 Dec 2026, 14:05".into(),
+            ready: true,
+            time_confirmed: true,
+        }),
+        ..Default::default()
+    });
+    click(&mut rt, "issue-kit");
+    type_into(&mut rt, "key-current", "fictional");
+    click(&mut rt, "key-submit");
+    vault_chord(&mut rt, 'l');
+    assert!(rt.program.page.is_some() && disabled(&rt, "key-submit"));
+    pump_worker(&mut rt);
+    assert_eq!(sent(&held), ["issue"]);
+    assert_eq!(
+        text(&rt, "new-recovery-kit"),
+        "AAAA-BBBB-CCCC-DDDD-EEEE-FFFF"
+    );
 }
 
 #[test]
