@@ -388,10 +388,19 @@ fn setting_up_sync_waits_until_the_recovery_kit_is_saved() {
         "Keep a backup too. Only a device that already syncs can add another, so Sync can't help if you lose them all."
     ));
     type_into(&mut rt, "sync-proof", "fictional");
-    let serial = rt.program.store.connected.serial;
-    let submit = crate::connected::ServiceAction::SubmitSync(SyncAction::Create);
-    rt.sender().send(Msg::Service(serial, submit)).unwrap();
-    pump_worker(&mut rt);
+    let submit = |rt: &mut TestRt| {
+        let serial = rt.program.store.connected.serial;
+        let submit = crate::connected::ServiceAction::SubmitSync(SyncAction::Create);
+        rt.sender().send(Msg::Service(serial, submit)).unwrap();
+        pump_worker(rt);
+    };
+    submit(&mut rt);
+    assert!(sent(&held).is_empty());
+    click(&mut rt, "sync-kit-saved");
+    click(&mut rt, "sync-cancel");
+    click(&mut rt, "sync-create");
+    type_into(&mut rt, "sync-proof", "fictional");
+    submit(&mut rt);
     assert!(sent(&held).is_empty());
     click(&mut rt, "sync-kit-saved");
     click(&mut rt, "sync-submit");
