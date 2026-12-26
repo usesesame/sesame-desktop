@@ -756,6 +756,30 @@ fn a_use_on_another_device_does_not_move_the_rows_of_recent() {
 }
 
 #[test]
+fn a_first_use_elsewhere_joins_a_filtered_recent_below_the_rows_on_screen() {
+    let ago = |hours: u32| current_unix_secs() as u32 - hours * 3_600;
+    let elsewhere = Arc::<AtomicU32>::default();
+    let used = [ago(1), ago(2), 0];
+    let mut rt = remembering_use_elsewhere(used, Needs::Nothing, elsewhere.clone());
+    pump_worker(&mut rt);
+    click(&mut rt, "account-2");
+    click(&mut rt, "back");
+    assert_eq!(recent_names(&rt), ["Orchard", "Harbor"]);
+    let filter = Msg::Collection(Collection::Recent);
+    rt.sender().send(filter).unwrap();
+    pump_worker(&mut rt);
+    assert_eq!(recent_names(&rt), ["Harbor", "Studio"]);
+    elsewhere.store(ago(0), Ordering::Relaxed);
+    rt.sender().send(Msg::Refresh).unwrap();
+    pump_worker(&mut rt);
+    assert!(rt.program.logins[2].used > ago(1));
+    assert_eq!(recent_names(&rt)[..2], ["Harbor", "Studio"]);
+    click(&mut rt, "nav-trash");
+    click(&mut rt, "nav-vault");
+    assert_eq!(recent_names(&rt)[0], "Orchard");
+}
+
+#[test]
 fn home_agrees_with_security_about_what_needs_attention() {
     for (needs, verdict) in [
         (Needs::Nothing, "No issues found"),

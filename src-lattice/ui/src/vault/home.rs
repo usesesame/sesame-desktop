@@ -313,15 +313,23 @@ impl Desktop {
 
     pub(crate) fn hold_recent(&mut self) {
         if self.at_home() {
-            self.list.held = Some((self.list.turn, self.recent_order()));
+            let mut order = self.recent_order();
+            order.sort_by_key(|&key| !self.listed(key));
+            self.list.held = Some((self.list.turn, order));
         }
+    }
+
+    fn listed(&self, key: usize) -> bool {
+        let item = self.logins.get(key).filter(|item| !item.deleted);
+        item.is_some_and(|item| self.in_scope(item))
     }
 
     fn recent_order(&self) -> Vec<usize> {
         let mut keys = self.by_last_use();
         let held = self.list.held.as_ref();
         if let Some((_, held)) = held.filter(|held| held.0 == self.list.turn) {
-            keys.retain(|key| !held.contains(key));
+            let placed: HashSet<usize> = held.iter().copied().collect();
+            keys.retain(|key| !placed.contains(key));
             keys.splice(..0, held.iter().copied());
         }
         keys
@@ -430,10 +438,7 @@ impl Desktop {
 
     fn lately(&self) -> Vec<usize> {
         let mut keys = self.recent_order();
-        keys.retain(|&key| {
-            let item = self.logins.get(key).filter(|item| !item.deleted);
-            item.is_some_and(|item| self.in_scope(item))
-        });
+        keys.retain(|&key| self.listed(key));
         keys.truncate(if self.lanes() {
             self.lane_rows() * 2
         } else if self.roomy() || !self.shows(Section::Health) {
