@@ -6,8 +6,8 @@ use latticeui::style::cascade::Stylist;
 use latticeui::svg::{Graphic, Paint, Shape, ViewBox};
 use latticeui::text::SystemText;
 use latticeui::ui::{
-    Child, Choice, Context, El, Picker, PickerEvent, Program, RowHeight, Runtime, el, memo,
-    virtual_list,
+    Child, Choice, Context, El, Picker, PickerEvent, PickerView, Program, RowHeight, Runtime, el,
+    memo, virtual_list,
 };
 use std::rc::Rc;
 use std::sync::Arc;
@@ -21,19 +21,26 @@ mod collection;
 mod connected;
 pub use connected::ServiceAction;
 pub mod crypto_util;
+#[cfg(test)]
+mod design_sheet;
 mod details;
 pub mod editor;
+pub mod flow;
+mod home_drag;
+mod hop;
 mod icons;
 mod input;
 mod item_actions;
 mod item_activity;
 mod list_drag;
+mod marks;
 mod pending_changes;
 pub use item_actions::{ItemMsg, Plain, Shortcut};
 mod account;
 pub mod integrations;
 mod integrations_view;
 pub mod item_form;
+mod item_side;
 mod login_check;
 mod navigation;
 mod notices;
@@ -53,14 +60,17 @@ mod shell;
 pub mod shell_bridge;
 mod shown_secrets;
 mod store;
+mod toasts;
 pub mod updater;
 mod vault;
 mod vault_key;
 pub use vault::VaultMenu;
+use vault::home::Home;
+pub use vault::home::{HomeMsg, Layout as HomeLayout, Section as HomeSection};
 pub use vault_key::{KeyForm, KeyMsg};
 mod views;
 mod widgets;
-pub use widgets::site_graphic;
+pub use widgets::{SiteImage, drawn_icon, glyph, record_avatar, site_graphic};
 mod window;
 mod worker;
 pub mod workflows;
@@ -73,7 +83,6 @@ use latticeui::{
     view::ContextRequest,
 };
 use selection::marker;
-use settings::settings_tab_id;
 use widgets::{brand_mark, chevron_down, icon, window_glyph};
 
 pub use assets::{Loaded, load, stylist};
@@ -88,7 +97,7 @@ pub use workflows::{SettingsTab, WorkflowMsg};
 
 #[derive(Clone, Default)]
 struct Login {
-    icon: Option<Arc<Graphic>>,
+    icon: Option<Arc<SiteImage>>,
     icon_generation: u64,
     kind: backend::RecordKind,
     payload: backend::ItemPayload,
@@ -122,6 +131,7 @@ pub enum Msg {
     Window(WindowCommand),
     BeginEdit(Option<usize>),
     NewLogin,
+    AddSearched,
     Edit(u64, editor::Action),
     Finished(ReplyMessage),
     Reopen,
@@ -142,10 +152,10 @@ pub enum Msg {
     Recent(usize),
     FocusSearch,
     Move(Option<usize>, Key),
-    Grid(bool),
     Collection(Collection),
     KindFilter(Option<backend::RecordKind>),
     Item(ItemMsg),
+    Home(HomeMsg),
     Context(usize, ContextRequest),
     Account(u64, Command),
     ToggleMenu(VaultMenu),
@@ -162,10 +172,11 @@ pub enum Msg {
     ToggleFavourite(usize),
     ShowFlagged,
     OpenLogin(usize),
+    OpenPass(usize),
     OpenFinding(usize, &'static str),
     ToggleClear,
     ToggleDiagnostics,
-    DataTab(bool),
+    ToggleShortcuts,
     Theme(bool),
     FollowSystem,
     ShellQuickAccess,
@@ -175,6 +186,7 @@ pub enum Msg {
     Service(u64, ServiceAction),
     Key(KeyMsg),
     Workflow(WorkflowMsg),
+    Toast(toasts::ToastMsg),
 }
 
 const SORT_MODES: [&str; 4] = ["Name", "Recently used", "Recently changed", "Weakest first"];
@@ -183,13 +195,21 @@ fn vault_text(value: &str) -> String {
     value.replace(|c| matches!(c,'\u{61c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'),"?")
 }
 
+fn copies(event: &KeyEvent) -> bool {
+    let held = event.modifiers;
+    event.pressed && !event.repeat && !held.alt && (held.ctrl != held.logo)
+}
+
 fn plain(event: &KeyEvent) -> bool {
     event.pressed && event.modifiers == Default::default()
 }
 
+pub type SiteImages = std::collections::HashMap<String, Arc<SiteImage>>;
+
 pub struct Desktop {
     approval: approval::Panel,
     copy: details::CopyFeedback,
+    toasts: toasts::Toasts,
     title_bar: TitleBarState,
     window_command: Option<WindowCommand>,
     editor: editor::Session,
@@ -206,10 +226,11 @@ pub struct Desktop {
     quick: Option<quick::PickerState>,
     quick_host: Option<std::sync::Weak<dyn approval::Bridge>>,
     page: Option<Page>,
+    closing: bool,
     folders: [&'static str; 2],
     pointer_action: bool,
     markers_dirty: bool,
-    segment_positions: [Option<String>; 2],
+    flow: flow::Flow,
     clear_open: bool,
     logins: Rc<Vec<Rc<Login>>>,
     findings_count: usize,
@@ -221,13 +242,19 @@ pub struct Desktop {
     unwatched_screen: Option<latticeui::platform::session::HostSession>,
     hide_into_tray: bool,
     list_width: u32,
+    home: Home,
     list_drag: list_drag::ListDrag,
+    home_drag: home_drag::HomeDrag,
+    hops: hop::Hops,
     idle: notices::Idle,
+    sample_icons: SiteImages,
     told_editing: bool,
     system_dark: bool,
     follow_system: bool,
     pub dark: bool,
     pub wide: bool,
+    pub scale: f32,
+    pub(crate) room: f32,
     compact_settings: bool,
 }
 
@@ -255,6 +282,7 @@ impl Desktop {
         let findings_count = logins.iter().filter(|l| l.needs_work).count();
         let mut p = Desktop {
             copy: Default::default(),
+            toasts: Default::default(),
             title_bar: TitleBarState::default(),
             window_command: None,
             editor: Default::default(),
@@ -271,10 +299,11 @@ impl Desktop {
             quick: None,
             quick_host: None,
             page: None,
+            closing: false,
             folders,
             pointer_action: false,
             markers_dirty: true,
-            segment_positions: Default::default(),
+            flow: Default::default(),
             clear_open: false,
             logins: Rc::new(logins),
             findings_count,
@@ -287,13 +316,19 @@ impl Desktop {
             unwatched_screen: None,
             hide_into_tray: false,
             list_width: remembered::LIST_WIDTH,
+            home: Default::default(),
             list_drag: Default::default(),
+            home_drag: Default::default(),
+            hops: Default::default(),
+            sample_icons: Default::default(),
             idle: Default::default(),
             told_editing: false,
             system_dark: dark,
             follow_system: false,
             dark,
             wide: true,
+            scale: 1.,
+            room: 1280.,
             compact_settings: false,
         };
         p.refresh_shown();
@@ -312,7 +347,7 @@ mod tests {
     #[test]
     fn directional_controls_and_long_duplicate_titles_never_identify_a_row() {
         use latticeui::platform::App;
-        let mut p = Desktop::scene(false, true, "grid");
+        let mut p = Desktop::scene(false, true, "list");
         let title = format!("{}\u{202e}<button>", "A".repeat(256));
         for login in Rc::make_mut(&mut p.logins).iter_mut().take(2) {
             let login = Rc::make_mut(login);

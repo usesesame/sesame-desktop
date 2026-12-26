@@ -10,6 +10,7 @@ pub(super) struct Held {
     pub provider: Option<Provider>,
     pub check: Option<ServerCheck>,
     pub report: Option<Report>,
+    pub backups: Option<Vec<LocalBackup>>,
 }
 
 pub(super) struct KeyVault(pub Arc<Mutex<Held>>);
@@ -54,7 +55,7 @@ impl RecordVault for KeyVault {
             desktop: held.desktop.clone(),
             pending: None,
             terminal_requests: vec![],
-            backups: None,
+            backups: held.backups.clone(),
             verified: None,
             stamp: stamp(held.revision),
             history: vec![],
@@ -170,12 +171,32 @@ impl RecordVault for KeyVault {
                 ..
             } => "resolve",
             Change::Sync {
+                action: SyncAction::Create,
+                ..
+            } => "create",
+            Change::Sync {
+                action: SyncAction::RestoreCopy(_),
+                target,
+                ..
+            } => {
+                assert_eq!(target.as_deref(), Some("conflict"));
+                "restore-copy"
+            }
+            Change::Sync {
                 action: SyncAction::TurnOff,
                 proof,
                 ..
             } => {
                 assert!(proof.expose() == "fictional");
                 "off"
+            }
+            Change::Export(format, proof) => {
+                assert_eq!(proof.expose(), "fictional");
+                match format {
+                    ExportFormat::Backup => "export-backup",
+                    ExportFormat::Csv => "export-csv",
+                    ExportFormat::Json => "export-json",
+                }
             }
             Change::SaveKit(kit, proof) => {
                 assert!(kit.expose().len() == 29 && proof.expose() == "fictional");
@@ -398,6 +419,7 @@ fn an_unsaved_note_asks_before_it_closes_and_saves_without_a_password() {
     click(&mut rt, "typed-cancel");
     assert!(input::node(&rt, "typed-discard").is_some());
     click(&mut rt, "typed-keep");
+    assert_eq!(rt.view().focused(), input::node(&rt, "typed-cancel"));
     held.lock().unwrap().refuse = Some(Failure::Denied);
     click(&mut rt, "typed-save");
     pump_worker(&mut rt);

@@ -1,15 +1,30 @@
 use super::*;
 
-const STYLES: [&str; 8] = [
-    include_str!("../design/tokens.css"),
-    include_str!("../design/app.css"),
-    crate::icons::SCOPED_RULE,
-    include_str!("../design/opening.css"),
-    include_str!("../design/compact.css"),
-    include_str!("../design/editor.css"),
-    include_str!("../design/workflows.css"),
-    include_str!("../design/pages.css"),
+const STYLES: [(&str, &str); 9] = [
+    ("tokens", include_str!("../design/tokens.css")),
+    ("base", include_str!("../design/base.css")),
+    ("icons", crate::icons::SCOPED_RULE),
+    ("shell", include_str!("../design/shell.css")),
+    ("vault", include_str!("../design/vault.css")),
+    ("pages", include_str!("../design/pages.css")),
+    ("settings", include_str!("../design/settings.css")),
+    ("editor", include_str!("../design/editor.css")),
+    ("opening", include_str!("../design/opening.css")),
 ];
+
+pub(crate) fn styles() -> String {
+    STYLES.map(|(_, css)| css).join("\n")
+}
+
+#[cfg(test)]
+pub(crate) fn styles_from(folder: &std::path::Path) -> String {
+    STYLES
+        .map(|(name, css)| {
+            std::fs::read_to_string(folder.join(format!("{name}.css")))
+                .unwrap_or_else(|_| css.into())
+        })
+        .join("\n")
+}
 
 const FONTS: [(&str, &[u8]); 3] = [
     (
@@ -40,7 +55,7 @@ pub struct Loaded {
 }
 
 pub fn load() -> Loaded {
-    let sheet = Stylesheet::parse(&STYLES.join("\n"));
+    let sheet = Stylesheet::parse(&styles());
     let mut text = SystemText::new();
     let mut warnings = text.load_font_faces(&sheet.font_faces, |source| font(&source.url));
     warnings.extend(sheet.warnings.iter().cloned());
@@ -67,8 +82,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn lattice_reads_every_rule_in_the_built_in_design() {
+        let warnings = Stylesheet::parse(&styles()).warnings;
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
     fn the_built_in_design_supplies_every_font_the_stylesheet_names() {
-        let sheet = Stylesheet::parse(&STYLES.join("\n"));
+        let sheet = Stylesheet::parse(&styles());
         assert_eq!(sheet.font_faces.len(), FONTS.len());
         let warnings =
             SystemText::new().load_font_faces(&sheet.font_faces, |source| font(&source.url));

@@ -26,6 +26,7 @@ pub enum Command {
 impl Desktop {
     pub(super) fn destinations(&self) -> Vec<&'static str> {
         let mut names = self.folders.to_vec();
+        names.extend(&self.workflows.custom_folders);
         for name in self
             .logins
             .iter()
@@ -93,12 +94,7 @@ impl Desktop {
             .child(
                 el("div")
                     .class("context-menu-heading")
-                    .child(
-                        el("span")
-                            .class("entry-avatar")
-                            .attr("aria-hidden", "true")
-                            .text(vault_text(&login.initials)),
-                    )
+                    .child(widgets::entry_avatar(login, false))
                     .child(
                         el("div")
                             .child(el("strong").child(el("bdi").text(title)))
@@ -113,11 +109,12 @@ impl Desktop {
             };
             let release = self.store.allows_secret_release();
             let email = login.options.as_ref().is_some_and(|o| !o.email.is_empty());
-            let copy = |id: &str, label: &str, text: &str, action, available: bool| {
+            let copy = |id: &str, glyph: &str, text: &str, action, available: bool| {
                 button(id, "menuitem", action)
-                    .attr("aria-label", label)
+                    .attr("aria-label", &format!("Copy {}", text.to_lowercase()))
                     .attr_if("disabled", "", !release || !available)
-                    .text(text)
+                    .child(icon(glyph, 18, 1.7))
+                    .child(el("span").text(text))
             };
             menu = menu
                 .children(m.request.is_some().then(|| {
@@ -131,28 +128,28 @@ impl Desktop {
                         .attr("role", "group")
                         .attr("aria-label", "Copy")
                         .child(
-                            el("span")
+                            el("p")
+                                .class("filter-group-label")
                                 .attr("aria-hidden", "true")
-                                .child(icon("copy", 14, 1.8))
                                 .text("Copy"),
                         )
                         .child(copy(
                             "account-copy-username",
-                            "Copy username",
+                            "user",
                             "Username",
                             Command::CopyUsername,
                             !login.username.is_empty(),
                         ))
                         .child(copy(
                             "account-copy-password",
-                            "Copy password",
+                            "key",
                             "Password",
                             Command::CopyPassword,
                             login.has_password,
                         ))
                         .child(copy(
                             "account-copy-email",
-                            "Copy email",
+                            "mail",
                             "Email",
                             Command::CopyEmail,
                             email,
@@ -315,14 +312,16 @@ impl Desktop {
                     None => None,
                 };
                 if self.store.backed_by_vault() {
-                    let _ = self.store.submit_bulk(
-                        backend::BulkRequest::MoveFolder {
-                            keys: vec![i],
-                            folder,
-                        },
-                        cx,
-                    );
+                    let said = self.moved_said(&[i], folder.as_ref());
+                    let request = backend::BulkRequest::MoveFolder {
+                        keys: vec![i],
+                        folder,
+                    };
+                    if self.store.submit_bulk(request, cx).is_ok() {
+                        self.toasts.promise(said);
+                    }
                 } else {
+                    self.toasts.tell(self.moved_said(&[i], folder.as_ref()));
                     let login = Rc::make_mut(&mut Rc::make_mut(&mut self.logins)[i]);
                     login.folder = folder;
                     login.rev += 1;

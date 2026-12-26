@@ -4,7 +4,6 @@ type Seed = (
     &'static str,
     &'static str,
     &'static str,
-    &'static str,
     Option<&'static str>,
     bool,
     bool,
@@ -15,7 +14,6 @@ const SEEDS: [Seed; 14] = [
         "Figma",
         "figma.com",
         "alex@studio.test",
-        "F",
         Some("Work"),
         false,
         true,
@@ -24,7 +22,6 @@ const SEEDS: [Seed; 14] = [
         "Google",
         "google.com",
         "alex@home.test",
-        "G",
         Some("Personal"),
         false,
         true,
@@ -33,7 +30,6 @@ const SEEDS: [Seed; 14] = [
         "Harbor Bank",
         "harbor.example",
         "alex@home.test",
-        "HB",
         Some("Personal"),
         false,
         false,
@@ -42,7 +38,6 @@ const SEEDS: [Seed; 14] = [
         "Spotify",
         "spotify.com",
         "alex@home.test",
-        "S",
         Some("Personal"),
         false,
         false,
@@ -51,7 +46,6 @@ const SEEDS: [Seed; 14] = [
         "GitHub",
         "github.com",
         "alex-example",
-        "GH",
         Some("Personal"),
         false,
         true,
@@ -60,7 +54,6 @@ const SEEDS: [Seed; 14] = [
         "Google",
         "google.com",
         "alex@studio.test",
-        "G",
         Some("Work"),
         false,
         false,
@@ -69,7 +62,6 @@ const SEEDS: [Seed; 14] = [
         "Willow Office",
         "",
         "alex@studio.test",
-        "WO",
         Some("Work"),
         false,
         false,
@@ -78,7 +70,6 @@ const SEEDS: [Seed; 14] = [
         "Slack",
         "slack.com",
         "alex@home.test",
-        "S",
         Some("Personal"),
         true,
         false,
@@ -87,7 +78,6 @@ const SEEDS: [Seed; 14] = [
         "Figma",
         "figma.com",
         "alex@home.test",
-        "F",
         Some("Personal"),
         false,
         false,
@@ -96,7 +86,6 @@ const SEEDS: [Seed; 14] = [
         "GitHub",
         "github.com",
         "alex-studio",
-        "GH",
         Some("Work"),
         false,
         false,
@@ -105,7 +94,6 @@ const SEEDS: [Seed; 14] = [
         "Linden Library",
         "linden.example",
         "alex-reader",
-        "LL",
         Some("Personal"),
         false,
         false,
@@ -114,7 +102,6 @@ const SEEDS: [Seed; 14] = [
         "Orbit Travel",
         "orbit.example",
         "alex@home.test",
-        "OT",
         Some("Personal"),
         false,
         false,
@@ -123,7 +110,6 @@ const SEEDS: [Seed; 14] = [
         "Slack",
         "slack.com",
         "alex@studio.test",
-        "S",
         Some("Work"),
         true,
         false,
@@ -132,7 +118,6 @@ const SEEDS: [Seed; 14] = [
         "Studio Wiki",
         "wiki.example",
         "alex@studio.test",
-        "SW",
         Some("Work"),
         false,
         false,
@@ -191,11 +176,11 @@ pub(super) fn seeded() -> Vec<Rc<Login>> {
         .iter()
         .enumerate()
         .map(
-            |(i, (title, site, username, initials, folder, needs_work, favourite))| {
+            |(i, (title, site, username, folder, needs_work, favourite))| {
                 Rc::new(Login {
                     kind: backend::RecordKind::Login,
                     payload: backend::ItemPayload::Login,
-                    options: Some(Box::default()),
+                    options: Some(password_scored(if *needs_work { 1 } else { 4 })),
                     deleted: false,
                     has_password: true,
                     notes: String::new(),
@@ -205,11 +190,11 @@ pub(super) fn seeded() -> Vec<Rc<Login>> {
                     site: site.to_string(),
                     username: username.to_string(),
                     username_lower: username.to_lowercase(),
-                    initials: initials.to_string(),
+                    initials: widgets::initials(title),
                     folder: folder.map(Destination::Named),
                     needs_work: *needs_work,
                     favourite: *favourite,
-                    used: ((i * 5 + 3) % 7) as u32,
+                    used: last_used((i * 5 + 3) % 7, i),
                     changed: ((i * 3 + 1) % 7) as u32,
                     score: if *needs_work {
                         20 + i as u8
@@ -223,6 +208,20 @@ pub(super) fn seeded() -> Vec<Rc<Login>> {
             },
         )
         .collect()
+}
+
+fn last_used(rank: usize, place: usize) -> u32 {
+    const AGO: [u32; 6] = [777_600, 259_200, 90_000, 18_000, 7_200, 720];
+    let now = u32::try_from(crate::workflows::current_unix_secs()).unwrap_or(u32::MAX);
+    rank.checked_sub(1)
+        .map_or(0, |rank| now - AGO[rank] - 60 * place as u32)
+}
+
+fn password_scored(password_score: u8) -> Box<backend::LoginOptions> {
+    Box::new(backend::LoginOptions {
+        password_score,
+        ..Default::default()
+    })
 }
 
 pub(super) fn fictional_list(count: usize) -> Vec<Rc<Login>> {
@@ -248,7 +247,7 @@ pub(super) fn fictional_list(count: usize) -> Vec<Rc<Login>> {
             Rc::new(Login {
                 kind: backend::RecordKind::Login,
                 payload: backend::ItemPayload::Login,
-                options: Some(Box::default()),
+                options: Some(password_scored(if i % 11 == 0 { 1 } else { 4 })),
                 deleted: false,
                 has_password: true,
                 notes: String::new(),
@@ -278,13 +277,19 @@ pub(super) fn long_list() -> Vec<Rc<Login>> {
 }
 
 impl Desktop {
+    pub fn with_site_images(mut self, images: SiteImages) -> Self {
+        self.sample_icons = images;
+        self.apply_icons();
+        self
+    }
+
     pub fn new(dark: bool) -> Desktop {
         Desktop::with_logins(dark, false)
     }
 
     pub fn with_logins(dark: bool, long: bool) -> Desktop {
         let logins = if long { long_list() } else { seeded() };
-        Self::from_logins(
+        let mut p = Self::from_logins(
             dark,
             logins,
             if long {
@@ -292,7 +297,10 @@ impl Desktop {
             } else {
                 ["Personal", "Work"]
             },
-        )
+        );
+        p.recompute_findings();
+        p.refresh_shown();
+        p
     }
 
     pub fn overview(dark: bool, wide: bool, count: usize) -> Self {
@@ -303,35 +311,29 @@ impl Desktop {
         p
     }
 
-    pub fn collection(dark: bool, wide: bool, grid: bool, count: usize) -> Self {
-        let mut p = Self::overview(dark, wide, count);
-        p.list.grid_preferred = grid;
-        p
-    }
-
-    pub fn with_count(dark: bool, wide: bool, count: usize) -> Self {
-        let mut p = Self::overview(dark, wide, count);
-        p.list.grid_preferred = false;
-        p.list.pinned_list = true;
-        p.refresh_shown();
-        p.list.selected = p.list.order.keys().first().copied();
-        p.list.detail = p.list.selected.is_some();
-        p
-    }
-
     pub fn scene(dark: bool, wide: bool, name: &str) -> Desktop {
         let mut p = if name.starts_with("long") {
             Self::overview(dark, wide, LONG_LIST)
         } else {
             Self::new(dark)
         };
+        p.recompute_findings();
         p.page = Some(Page::Vault);
         p.wide = wide;
         p.compact_settings = !wide;
         match name {
             "locked" => p.page = None,
-            "grid" | "long-grid" => p.list.grid_preferred = true,
-            "list" | "long-list" => p.list.grid_preferred = false,
+            "pin" | "pin-typed" | "pin-long" | "pin-wrong" => {
+                p.page = None;
+                p.workflows.security_prefs.pin_enabled = true;
+                p.workflows.unlock_method = backend::UnlockMethod::Pin;
+                match name {
+                    "pin-typed" => p.workflows.unlock_pin = Secret::from("271"),
+                    "pin-long" => p.workflows.unlock_pin = Secret::from("271828182845"),
+                    "pin-wrong" => p.unlock.error = Some("Incorrect PIN. Try again.".into()),
+                    _ => {}
+                }
+            }
             "detail" | "long-detail" => {
                 p.list.selected = Some(1);
                 p.list.detail = true;
@@ -384,7 +386,6 @@ impl Desktop {
             "settings-data" => {
                 p.page = Some(Page::Settings);
                 p.workflows.settings_tab = workflows::SettingsTab::Data;
-                p.preferences.data_tab = true;
             }
             "settings-about" => {
                 p.page = Some(Page::Settings);

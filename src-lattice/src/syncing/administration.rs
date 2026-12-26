@@ -32,11 +32,13 @@ impl Membership {
     }
 }
 
+const BEFORE_JOINING: &str = "before-join";
+
 fn copy_origin(side: &str) -> &'static str {
     match side {
         "this-device" => "From this device",
         "other-device" => "From another device",
-        "before-join" => "Saved before joining",
+        BEFORE_JOINING => "Saved before joining",
         _ => "Saved copy",
     }
 }
@@ -48,6 +50,7 @@ impl HostCore {
         Ok(rows
             .into_iter()
             .map(|row| SyncCopy {
+                restorable: row.side != BEFORE_JOINING,
                 name: row.name,
                 description: format!(
                     "{} · {} items · revision {} · {}",
@@ -305,6 +308,7 @@ fn sync_targets_reject_replaced_copies_changed_devices_and_self_removal() {
         copies: Some(vec![SyncCopy {
             name: "before".into(),
             description: "Earlier copy".into(),
+            restorable: true,
         }]),
         ..Default::default()
     };
@@ -381,6 +385,7 @@ fn sync_host_rejects_stale_targets_before_requesting_a_password() {
         vec![SyncCopy {
             name: "updated".into(),
             description: "Updated copy".into(),
+            restorable: true,
         }],
     ));
     *core.devices.lock().unwrap() = Some(Membership {

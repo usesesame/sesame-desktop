@@ -15,6 +15,7 @@ pub struct Remembered {
     pub keep_in_tray: bool,
     pub shortcut: String,
     pub list_width: u32,
+    pub home: Vec<String>,
 }
 
 pub(crate) const LIST_WIDTHS: std::ops::RangeInclusive<u32> = 300..=460;
@@ -31,6 +32,7 @@ impl Desktop {
         if LIST_WIDTHS.contains(&choice.list_width) {
             self.list_width = choice.list_width;
         }
+        self.home.layout = crate::HomeLayout::from_saved(choice.home.iter().map(String::as_str));
         self.memory = Some(Memory {
             choice,
             save: Box::new(save),
@@ -131,6 +133,7 @@ mod tests {
             keep_in_tray: true,
             shortcut: shortcut.into(),
             list_width: 412,
+            home: vec!["-recent".into()],
         }
     }
 
@@ -242,6 +245,7 @@ mod tests {
                 keep_in_tray: false,
                 shortcut: "Ctrl+Alt+S".into(),
                 list_width: 412,
+                home: vec!["-recent".into()],
             })
         );
     }

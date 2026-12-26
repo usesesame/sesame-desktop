@@ -1,5 +1,6 @@
 use super::*;
 use crate::workflows::WorkflowMsg;
+use crate::workflows::tests::alert;
 use latticeui::view::Action;
 use std::time::Duration;
 
@@ -34,18 +35,41 @@ fn type_into(rt: &mut TestRt, id: &str, text: &str) {
     rt.view_mut().update().unwrap();
 }
 
+fn button_text(rt: &TestRt, id: &str) -> String {
+    let doc = &rt.view().doc;
+    let node = input::node(rt, id).unwrap_or_else(|| panic!("missing node id `{id}`"));
+    doc.descendants(node)
+        .into_iter()
+        .filter_map(|node| doc.text(node))
+        .collect()
+}
+
+fn settle_button(rt: &mut TestRt) {
+    rt.advance(Duration::from_secs(2));
+    rt.view_mut().update().unwrap();
+}
+
+#[test]
+fn the_link_button_says_connected_before_it_offers_to_disconnect() {
+    let mut rt = make_runtime(Desktop::scene(false, true, "settings-account"));
+    click(&mut rt, "account-link-default");
+    let account = &rt.program.integrations.account;
+    assert!(account.linked && !account.is_custom_server);
+    assert_eq!(account.server_url, "https://sesame.local");
+    assert_eq!(button_text(&rt, "account-disconnect"), "Connected");
+    click(&mut rt, "account-disconnect");
+    assert!(rt.program.integrations.account.linked);
+    settle_button(&mut rt);
+    assert_eq!(button_text(&rt, "account-disconnect"), "Disconnect");
+    click(&mut rt, "account-disconnect");
+    assert!(!rt.program.integrations.account.linked);
+    assert_eq!(button_text(&rt, "account-link-default"), "Link account");
+}
+
 #[test]
 fn account_linking_custom_server_validation_and_disconnect() {
     let mut rt = make_runtime(Desktop::scene(false, true, "settings-account"));
     assert!(!rt.program.integrations.account.linked);
-
-    click(&mut rt, "account-link-default");
-    assert!(rt.program.integrations.account.linked);
-    assert!(!rt.program.integrations.account.is_custom_server);
-    assert_eq!(
-        rt.program.integrations.account.server_url,
-        "https://sesame.local"
-    );
 
     for bad in [
         "http://vault.example",
@@ -58,7 +82,6 @@ fn account_linking_custom_server_validation_and_disconnect() {
         "https://vault.example\n",
         "https://.vault.example",
         "https://vault..example",
-        "",
     ] {
         type_into(&mut rt, "account-custom-server", bad);
         click(&mut rt, "account-inspect-custom");
@@ -67,15 +90,14 @@ fn account_linking_custom_server_validation_and_disconnect() {
             "expected error for {bad:?}"
         );
         assert!(rt.program.integrations.account.inspected_server.is_none());
-        click(&mut rt, "account-link-custom");
+        assert!(input::node(&rt, "account-link-custom").is_none());
+        rt.program
+            .handle_integration(IntegrationMsg::AccountLinkCustom, &mut Context::default());
         assert!(
             rt.program.integrations.account.error.is_some(),
             "expected link error for {bad:?}"
         );
-        assert_eq!(
-            rt.program.integrations.account.server_url,
-            "https://sesame.local"
-        );
+        assert!(!rt.program.integrations.account.linked, "{bad:?}");
     }
 
     type_into(
@@ -90,12 +112,7 @@ fn account_linking_custom_server_validation_and_disconnect() {
     );
     type_into(&mut rt, "account-custom-server", "http://evil.example");
     assert!(rt.program.integrations.account.inspected_server.is_none());
-    click(&mut rt, "account-link-custom");
-    assert!(rt.program.integrations.account.error.is_some());
-    assert_eq!(
-        rt.program.integrations.account.server_url,
-        "https://sesame.local"
-    );
+    assert!(input::node(&rt, "account-link-custom").is_none());
 
     type_into(&mut rt, "account-custom-server", "https://vault.example");
     click(&mut rt, "account-inspect-custom");
@@ -118,6 +135,7 @@ fn account_linking_custom_server_validation_and_disconnect() {
         KeyRotationStage::Prepared { .. }
     ));
 
+    settle_button(&mut rt);
     click(&mut rt, "account-disconnect");
     assert!(!rt.program.integrations.account.linked);
     assert!(!rt.program.integrations.sync.enabled);
@@ -261,6 +279,10 @@ fn browser_pairing_approvals_never_save_pending_changes_and_lock_cancel() {
         );
         assert!(rt.program.integrations.browser.pending_approval.is_some());
 
+        assert!(crate::workflows::tests::screen_text(
+            &rt,
+            &kind.question(origin.split_once("://").unwrap().1)
+        ));
         match decision {
             ApprovalDecision::Approve => click(&mut rt, "approval-approve"),
             ApprovalDecision::Decline => click(&mut rt, "approval-decline"),
@@ -341,13 +363,9 @@ fn browser_pairing_approvals_never_save_pending_changes_and_lock_cancel() {
     click(&mut rt3, "browser-goback-change-1");
     assert!(rt3.program.integrations.browser.pending_changes.is_empty());
 
-    let mut rt4 = make_runtime(Desktop::scene(false, true, "settings-browser"));
-    click(&mut rt4, "browser-discard-change-1");
-    assert!(rt4.program.integrations.browser.pending_changes.is_empty());
-
-    click(&mut rt4, "browser-toggle-pair");
-    click(&mut rt4, "browser-toggle-pair");
-    assert!(!rt4.program.integrations.browser.paired);
+    click(&mut rt3, "browser-toggle-pair");
+    click(&mut rt3, "browser-toggle-pair");
+    assert!(!rt3.program.integrations.browser.paired);
 }
 
 #[test]
@@ -513,22 +531,27 @@ fn sync_pairing_key_rotation_fork_resolution_and_reset_confirmation() {
     assert!(rt.program.integrations.sync.error.is_none());
     assert!(rt.program.integrations.sync.pairing_code.is_none());
 
-    type_into(&mut rt, "sync-join-code", "SHORT");
-    click(&mut rt, "sync-approve-pairing");
+    let enter = |rt: &mut TestRt, code: &str| {
+        assert!(input::node(rt, "sync-join-code").is_none());
+        click(rt, "sync-enter-code");
+        type_into(rt, "sync-join-code", code);
+        click(rt, "sync-approve-pairing");
+    };
+    enter(&mut rt, "SHORT");
     assert!(rt.program.integrations.sync.error.is_some());
     assert_eq!(rt.program.integrations.sync.devices.len(), 2);
+    click(&mut rt, "sync-enter-code");
+    assert!(rt.program.integrations.sync.error.is_none());
+    assert!(rt.program.integrations.sync.join_code_input.is_empty());
 
-    type_into(&mut rt, "sync-join-code", "ABCD-EFGH-1234-5678");
-    click(&mut rt, "sync-approve-pairing");
-    type_into(&mut rt, "sync-join-code", "WXYZ-MNOP-9876-5432");
-    click(&mut rt, "sync-approve-pairing");
+    enter(&mut rt, "ABCD-EFGH-1234-5678");
+    enter(&mut rt, "WXYZ-MNOP-9876-5432");
     assert_eq!(rt.program.integrations.sync.devices.len(), 4);
     assert!(rt.program.integrations.sync.join_code_input.is_empty());
 
     click(&mut rt, "sync-remove-dev-3");
     assert_eq!(rt.program.integrations.sync.devices.len(), 3);
-    type_into(&mut rt, "sync-join-code", "QWER-TYUI-1111-2222");
-    click(&mut rt, "sync-approve-pairing");
+    enter(&mut rt, "QWER-TYUI-1111-2222");
     assert!(
         rt.program
             .integrations
@@ -595,12 +618,16 @@ fn sync_pairing_key_rotation_fork_resolution_and_reset_confirmation() {
         initial_kit
     );
 
+    click(&mut rt, "settings-tab-about");
     click(&mut rt, "sync-check-fork");
     assert!(rt.program.integrations.sync.fork_detected);
     let count_before = rt.program.integrations.sync.sync_count;
-    click(&mut rt, "sync-now");
+    assert!(input::node(&rt, "sync-now").is_none());
+    rt.program
+        .handle_integration(IntegrationMsg::SyncNow, &mut Context::default());
     assert_eq!(rt.program.integrations.sync.sync_count, count_before);
     assert!(rt.program.integrations.sync.error.is_some());
+    rt.view_mut().update().unwrap();
 
     click(&mut rt, "sync-resolve-local");
     assert!(!rt.program.integrations.sync.fork_detected);
@@ -731,7 +758,10 @@ fn shell_prefs_shortcut_validation_external_urls_and_updates() {
         upd_rt.program.integrations.about.update_status,
         UpdateStatus::UpToDate
     );
-    click(&mut upd_rt, "about-cancel-update");
+    assert!(input::node(&upd_rt, "about-cancel-update").is_none());
+    upd_rt
+        .program
+        .handle_integration(IntegrationMsg::UpdateCancel, &mut Context::default());
     assert_eq!(
         upd_rt.program.integrations.about.update_status,
         UpdateStatus::Cancelled
@@ -762,7 +792,7 @@ fn shell_prefs_shortcut_validation_external_urls_and_updates() {
             .as_deref(),
         Some("https://vault.example:8443")
     );
-    assert!(input::node(&port_rt, "detail-link-error").is_none());
+    assert_eq!(alert(&port_rt), None);
 
     let mut local_model = Desktop::scene(false, true, "detail");
     Rc::make_mut(&mut Rc::make_mut(&mut local_model.logins)[1]).site =
@@ -784,7 +814,7 @@ fn shell_prefs_shortcut_validation_external_urls_and_updates() {
     let mut bad_rt = make_runtime(bad_model);
     click(&mut bad_rt, "open-website");
     assert!(bad_rt.program.integrations.about.link_error.is_some());
-    assert!(input::node(&bad_rt, "detail-link-error").is_some());
+    assert!(alert(&bad_rt).is_some());
 
     bad_rt.sender().send(Msg::Navigate(Page::Settings)).unwrap();
     bad_rt.advance(Duration::ZERO);
@@ -1203,7 +1233,7 @@ fn all_integration_views_render_at_desktop_and_phone_in_light_and_dark() {
         for dark in [false, true] {
             for (w, h) in sizes {
                 let model = Desktop::scene(dark, w > 960, scene);
-                let sheet = Stylesheet::parse(include_str!("../../design/workflows.css"));
+                let sheet = Stylesheet::parse(include_str!("../../design/base.css"));
                 let stylist = crate::stylist(sheet, w as f32, h as f32, dark);
                 let mut rt =
                     Application::new(model).into_runtime(stylist, latticeui::layout::FixedAdvance);

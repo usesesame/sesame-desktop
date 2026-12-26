@@ -1,5 +1,6 @@
 use super::*;
 use crate::backend::{Change, ItemPayload, SecretField, UseKind};
+use crate::details::CopiedFrom;
 use std::time::Duration;
 
 const UNDO_TIME: Duration = Duration::from_secs(12);
@@ -29,6 +30,7 @@ pub enum Shortcut {
 
 #[derive(Clone, Debug)]
 pub enum ItemMsg {
+    CopyFromHome(usize, SecretField),
     CopyPassword(usize),
     Copy(usize, Plain),
     CopyShownNote(u64),
@@ -68,7 +70,17 @@ impl ItemActions {
 
     pub(super) fn trashed(&mut self, done: bool, cx: &mut Context<Msg>) {
         let ids = std::mem::take(&mut self.trashing);
-        if !done || ids.is_empty() {
+        if done {
+            self.offer_undo(ids, cx);
+        }
+    }
+
+    pub(super) fn undoable(&self) -> Option<(u64, usize)> {
+        (!self.undo.is_empty()).then_some((self.serial, self.undo.len()))
+    }
+
+    pub(super) fn offer_undo(&mut self, ids: Vec<String>, cx: &mut Context<Msg>) {
+        if ids.is_empty() {
             return;
         }
         self.serial += 1;
@@ -105,6 +117,7 @@ impl Desktop {
     }
 
     pub(super) fn install_extras(&mut self) {
+        self.hold_recent();
         let Some(data) = self.store.connected.data.as_ref() else {
             return;
         };
@@ -176,6 +189,7 @@ impl Desktop {
         self.workflows.release_armed = true;
         cx.copy_secret(value, Some(Duration::from_secs(seconds)));
         self.copy.begin(label);
+        self.copy.clears_after(seconds);
     }
 
     pub(super) fn record_use(&mut self, key: usize, kind: UseKind, cx: &mut Context<Msg>) {
@@ -239,6 +253,7 @@ impl Desktop {
         }
         self.store.connected.data = Some(services);
         self.install_extras();
+        self.recompute_findings();
         self.refresh_shown();
     }
 
@@ -280,13 +295,13 @@ impl Desktop {
         let label = current.map_or("Loading code".to_owned(), |(_, left)| {
             format!("{left} seconds left")
         });
+        let copied = self.copy.confirms(&Msg::Item(ItemMsg::CopyCode(key)));
         el("div")
             .key("login-code")
             .class("credential-row")
             .child(
                 el("div")
                     .class("credential-label")
-                    .child(icon("shield", 16, 1.8))
                     .child(el("span").text("One-time code")),
             )
             .child(
@@ -294,28 +309,35 @@ impl Desktop {
                     .id("login-code")
                     .class("login-code")
                     .class_if("expiring", current.is_some_and(|(_, left)| left <= 5))
-                    .text(current.map_or("------", |(code, _)| code.value.expose())),
+                    .text(current.map_or("--- ---".into(), |(code, _)| {
+                        widgets::spaced(code.value.expose())
+                    })),
             )
             .child(
                 el("div")
                     .class("workflow-actions")
-                    .child(
-                        el("small")
-                            .class("login-code-left")
-                            .attr("role", "img")
-                            .attr("aria-label", &label)
-                            .text(current.map_or(String::new(), |(_, left)| format!("{left}s"))),
-                    )
+                    .child(widgets::countdown(
+                        current.map(|(_, left)| left),
+                        current.map_or(1, |(code, _)| code.period),
+                        current.map_or(0, |(code, _)| code.expires_at / code.period.max(1)),
+                        &label,
+                    ))
                     .child(
                         el("button")
                             .id("copy-code")
                             .attr("type", "button")
-                            .class("credential-button")
+                            .class("copy-button")
+                            .class_if("copied", copied)
                             .attr("aria-label", "Copy one-time code")
                             .attr("title", "Copy one-time code")
                             .attr_if("disabled", "", current.is_none())
                             .on_click(Msg::Item(ItemMsg::CopyCode(key)))
-                            .child(icon("copy", 15, 1.8)),
+                            .child(if copied {
+                                icon("check", 15, 2.2)
+                            } else {
+                                icon("copy", 17, 1.7)
+                            })
+                            .children(copied.then(|| el("span").text("Copied"))),
                     ),
             )
     }
@@ -323,7 +345,7 @@ impl Desktop {
     pub(super) fn delete_dialog(&self) -> Option<El<Msg>> {
         let key = self.items.deleting?;
         let login = self.logins.get(key).filter(|login| !login.deleted)?;
-        let name = login.kind.label().to_lowercase();
+        let name = login.kind.in_a_sentence();
         Some(
             el("div")
                 .class("modal-backdrop native-editor")
@@ -372,36 +394,14 @@ impl Desktop {
         )
     }
 
-    pub(super) fn undo_notice(&self) -> Option<El<Msg>> {
-        if self.items.undo.is_empty() || self.page.is_none() {
-            return None;
-        }
-        Some(
-            el("div")
-                .id("undo-notice")
-                .class("undo-notice")
-                .attr("role", "status")
-                .child(el("span").text(match self.items.undo.len() {
-                    1 => "Moved to Trash".to_owned(),
-                    count => format!("{count} items moved to Trash"),
-                }))
-                .child(
-                    el("button")
-                        .id("undo-delete")
-                        .attr("type", "button")
-                        .on_click(Msg::Item(ItemMsg::Undo))
-                        .text("Undo"),
-                ),
-        )
-    }
-
     fn shown_item(&self, key: usize) -> Option<&Login> {
         self.logins.get(key).map(Rc::as_ref).filter(|login| {
             !login.deleted
                 && self.page == Some(Page::Vault)
                 && self.bulk.is_none()
                 && (self.list.detail && self.list.selected == Some(key)
-                    || self.result_position(key).is_some())
+                    || self.result_position(key).is_some()
+                    || self.on_home(key))
         })
     }
 
@@ -410,7 +410,9 @@ impl Desktop {
             return;
         }
         if !self.store.backed_by_vault() {
-            self.list.open(key);
+            if !self.on_home(key) || self.workflows.security_prefs.strict_presence {
+                self.list.open(key);
+            }
             let copy = match field {
                 SecretField::Username => Msg::CopyUsername(key),
                 SecretField::Password => Msg::CopyPassword(key),
@@ -446,6 +448,12 @@ impl Desktop {
             }
             ItemMsg::Used(id, kind, tries) => self.save_use(id, kind, tries, cx),
             ItemMsg::CopyPassword(key) => self.copy_from_list(key, SecretField::Password, cx),
+            ItemMsg::CopyFromHome(key, field) => {
+                let offered = matches!(field, SecretField::Username | SecretField::Password);
+                if offered && self.on_home(key) {
+                    self.copy_from_list(key, field, cx);
+                }
+            }
             ItemMsg::ShowActivity(key) => self.show_item_activity(key, cx),
             ItemMsg::Check(key, step) => self.check_login(key, step, cx),
             ItemMsg::Copy(key, field) => {
@@ -460,6 +468,7 @@ impl Desktop {
                         _ => "Field copied",
                     };
                     self.copy_for_a_while(&value, label, cx);
+                    self.copy.from(CopiedFrom::Plain(key, field));
                     self.copy.used = Some((key, UseKind::Field));
                 }
             }
@@ -483,7 +492,9 @@ impl Desktop {
                     let value = code.value.clone();
                     self.workflows.release_armed = true;
                     cx.copy_secret(&value, Some(Duration::from_secs(seconds)));
-                    self.copy.begin("One-time code copied");
+                    self.copy
+                        .begin_from("One-time code copied", CopiedFrom::Code(key));
+                    self.copy.clears_after(seconds);
                     self.copy.used = Some((key, UseKind::Code));
                 }
             }
@@ -592,6 +603,21 @@ impl Desktop {
                     self.store.notice = Some("The vault is busy. Try again.");
                 }
             }
+            ItemMsg::Undo if !self.store.backed_by_vault() => {
+                let undo = std::mem::take(&mut self.items.undo);
+                let logins = Rc::make_mut(&mut self.logins);
+                for key in undo.iter().filter_map(|id| id.parse::<usize>().ok()) {
+                    if let Some(slot) = logins.get_mut(key).filter(|login| login.deleted) {
+                        let login = Rc::make_mut(slot);
+                        login.deleted = false;
+                        login.rev += 1;
+                    }
+                }
+                self.recompute_findings();
+                self.refresh_shown();
+                self.tell("Restored from Trash");
+                cx.focus(SEARCH_ID);
+            }
             ItemMsg::Undo => {
                 let Some(stamp) = self.store.connected.data.as_ref().map(|data| data.stamp) else {
                     return;
@@ -650,13 +676,14 @@ impl Desktop {
             .find(|folder| folder.label() == name);
         if let (Some(key), Some(folder)) = (key, folder) {
             self.workflows.folder_panel_open = false;
-            let _ = self.store.submit_bulk(
-                backend::BulkRequest::MoveFolder {
-                    keys: vec![key],
-                    folder: Some(folder),
-                },
-                cx,
-            );
+            let said = self.moved_said(&[key], Some(&folder));
+            let request = backend::BulkRequest::MoveFolder {
+                keys: vec![key],
+                folder: Some(folder),
+            };
+            if self.store.submit_bulk(request, cx).is_ok() {
+                self.toasts.promise(said);
+            }
         }
     }
 

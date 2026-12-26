@@ -9,6 +9,18 @@ pub enum Part {
 }
 
 pub const ICONS: &[(&str, &[Part])] = &[
+    ("close", &[Part::Path("M6.5 6.5l11 11M17.5 6.5l-11 11")]),
+    (
+        "grip",
+        &[
+            Part::Solid(&Part::Circle(9., 6., 1.5)),
+            Part::Solid(&Part::Circle(15., 6., 1.5)),
+            Part::Solid(&Part::Circle(9., 12., 1.5)),
+            Part::Solid(&Part::Circle(15., 12., 1.5)),
+            Part::Solid(&Part::Circle(9., 18., 1.5)),
+            Part::Solid(&Part::Circle(15., 18., 1.5)),
+        ],
+    ),
     (
         "grid",
         &[
@@ -39,8 +51,9 @@ pub const ICONS: &[(&str, &[Part])] = &[
     (
         "vault",
         &[
-            Part::Rect(3.5, 4.0, 17.0, 16.0, 2.5),
-            Part::Path("M8 4v5h8V4M8 14h.01M12 14h.01M16 14h.01"),
+            Part::Rect(3.5, 3.5, 17.0, 15.5, 3.0),
+            Part::Circle(12.0, 11.25, 3.3),
+            Part::Path("M12 6.4v1.5M12 14.6v1.5M7.2 11.25h1.5M15.3 11.25h1.5M7 19v1.7M17 19v1.7"),
         ],
     ),
     (
@@ -90,7 +103,7 @@ pub const ICONS: &[(&str, &[Part])] = &[
         )],
     ),
     (
-        "settings",
+        "sliders",
         &[
             Part::Path("M4 7h2.8M11.2 7H20M4 17h8.8M17.2 17H20"),
             Part::Circle(9.0, 7.0, 2.2),
@@ -98,10 +111,20 @@ pub const ICONS: &[(&str, &[Part])] = &[
         ],
     ),
     (
+        "settings",
+        &[
+            Part::Path(
+                "M10.35 5.61L10.56 2.91L13.44 2.91L13.65 5.61L15.35 6.31L17.41 4.56L19.44 6.59L17.69 8.65L18.39 10.35L21.09 10.56L21.09 13.44L18.39 13.65L17.69 15.35L19.44 17.41L17.41 19.44L15.35 17.69L13.65 18.39L13.44 21.09L10.56 21.09L10.35 18.39L8.65 17.69L6.59 19.44L4.56 17.41L6.31 15.35L5.61 13.65L2.91 13.44L2.91 10.56L5.61 10.35L6.31 8.65L4.56 6.59L6.59 4.56L8.65 6.31Z",
+            ),
+            Part::Circle(12.0, 12.0, 2.8),
+        ],
+    ),
+    (
         "search",
         &[Part::Circle(10.7, 10.7, 5.7), Part::Path("m15 15 4.2 4.2")],
     ),
     ("plus", &[Part::Path("M12 5v14M5 12h14")]),
+    ("minus", &[Part::Path("M5 12h14")]),
     (
         "copy",
         &[
@@ -135,9 +158,9 @@ pub const ICONS: &[(&str, &[Part])] = &[
     (
         "more",
         &[
-            Part::Solid(&Part::Circle(5.0, 12.0, 1.0)),
-            Part::Solid(&Part::Circle(12.0, 12.0, 1.0)),
-            Part::Solid(&Part::Circle(19.0, 12.0, 1.0)),
+            Part::Solid(&Part::Circle(5.0, 12.0, 1.6)),
+            Part::Solid(&Part::Circle(12.0, 12.0, 1.6)),
+            Part::Solid(&Part::Circle(19.0, 12.0, 1.6)),
         ],
     ),
     (
@@ -229,6 +252,19 @@ pub const ICONS: &[(&str, &[Part])] = &[
         ],
     ),
     ("chevron-right", &[Part::Path("m9 5 7 7-7 7")]),
+    (
+        "arrow-right",
+        &[Part::Path("M4.5 12h14.5M12.5 5.5 19 12l-6.5 6.5")],
+    ),
+    (
+        "erase",
+        &[
+            Part::Path(
+                "M8.7 5h9.8a2.5 2.5 0 0 1 2.5 2.5v9a2.5 2.5 0 0 1-2.5 2.5H8.7a2 2 0 0 1-1.5-.7L2.5 12l4.7-6.3A2 2 0 0 1 8.7 5Z",
+            ),
+            Part::Path("m11 9.3 5.4 5.4M16.4 9.3 11 14.7"),
+        ],
+    ),
     ("chevron-left", &[Part::Path("m15 5-7 7 7 7")]),
     ("check", &[Part::Path("m5 12.5 4.2 4.2L19 7")]),
     (
@@ -269,7 +305,16 @@ pub const ICONS: &[(&str, &[Part])] = &[
     ),
     (
         "moon",
-        &[Part::Path("M20 13.5A8 8 0 0 1 9.5 4a7 7 0 1 0 10.5 9.5Z")],
+        &[Part::Path(
+            "M20.6 14A8.9 8.9 0 1 1 10 3.4 7.1 7.1 0 0 0 20.6 14Z",
+        )],
+    ),
+    (
+        "laptop",
+        &[
+            Part::Rect(5.0, 5.0, 14.0, 10.0, 1.8),
+            Part::Path("M3 19h18"),
+        ],
     ),
     (
         "monitor",
@@ -300,6 +345,27 @@ pub const ICONS: &[(&str, &[Part])] = &[
         &[
             Part::Rect(2.5, 6.0, 19.0, 12.5, 2.2),
             Part::Path("M6 10h.01M9.5 10h.01M13 10h.01M16.5 10h.01M6 14h9.5"),
+        ],
+    ),
+    (
+        "code",
+        &[
+            Part::Rect(3.0, 6.0, 18.0, 12.0, 3.4),
+            Part::Path("M7.8 12h.01M12 12h.01M16.2 12h.01"),
+        ],
+    ),
+    (
+        "history",
+        &[Part::Path(
+            "M4.3 5v3.8h3.8M4.7 8.6A8 8 0 1 1 4 12.6M12 7.8v4.6l3.1 1.8",
+        )],
+    ),
+    ("sort", &[Part::Path("M4.5 7.5h15M7.5 12h9M10.3 16.5h3.4")]),
+    (
+        "select",
+        &[
+            Part::Circle(12.0, 12.0, 8.2),
+            Part::Path("m8.6 12.2 2.4 2.4 4.5-5"),
         ],
     ),
     (

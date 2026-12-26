@@ -12,6 +12,8 @@ pub const CLIPBOARD_CLEAR_SECONDS: [u32; 3] = [10, 30, 60];
 pub const LIST_WIDTH: std::ops::RangeInclusive<u32> = 300..=460;
 const DEFAULT_SHORTCUT: &str = "Ctrl+Alt+S";
 const MAX_SHORTCUT_BYTES: usize = 64;
+const MAX_HOME_SECTIONS: usize = 16;
+const MAX_SECTION_BYTES: usize = 24;
 const MAX_FILE_BYTES: u64 = 16 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -45,6 +47,7 @@ pub struct CarriedPreferences {
     pub sort_mode: SortPreference,
     pub quick_access_shortcut: String,
     pub list_width: u32,
+    pub home_sections: Vec<String>,
     pub sync_notice_seen: bool,
     pub onboarding_dismissed: bool,
     pub recovery_verified: bool,
@@ -62,6 +65,7 @@ impl Default for CarriedPreferences {
             sort_mode: SortPreference::Name,
             quick_access_shortcut: DEFAULT_SHORTCUT.into(),
             list_width: 340,
+            home_sections: Vec::new(),
             sync_notice_seen: false,
             onboarding_dismissed: false,
             recovery_verified: false,
@@ -113,6 +117,24 @@ impl CarriedPreferences {
             list_width: number("listWidth")
                 .filter(|width| LIST_WIDTH.contains(width))
                 .unwrap_or(fallback.list_width),
+            home_sections: value
+                .get("homeSections")
+                .and_then(Value::as_array)
+                .map(|sections| {
+                    sections
+                        .iter()
+                        .take(MAX_HOME_SECTIONS)
+                        .filter_map(Value::as_str)
+                        .filter(|section| {
+                            (1..=MAX_SECTION_BYTES).contains(&section.len())
+                                && section
+                                    .bytes()
+                                    .all(|byte| byte.is_ascii_lowercase() || byte == b'-')
+                        })
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default(),
             sync_notice_seen: flag("syncNoticeSeen", fallback.sync_notice_seen),
             onboarding_dismissed: flag("onboardingDismissed", fallback.onboarding_dismissed),
             recovery_verified: flag("recoveryVerified", fallback.recovery_verified),
@@ -173,6 +195,7 @@ mod tests {
             sort_mode: SortPreference::Weakest,
             quick_access_shortcut: "Ctrl+Shift+Space".into(),
             list_width: 412,
+            home_sections: vec!["recent".into(), "-folders".into()],
             sync_notice_seen: true,
             onboarding_dismissed: true,
             recovery_verified: true,
@@ -216,6 +239,18 @@ mod tests {
             }));
             assert_eq!(read, CarriedPreferences::default(), "{number}");
         }
+    }
+
+    #[test]
+    fn only_short_plain_names_reach_the_home_page() {
+        let read = CarriedPreferences::from_untrusted(&json!({
+            "homeSections": ["recent", "", 7, null, "Folders", "a b", "../health", "-types", "x".repeat(25)],
+        }));
+        assert_eq!(read.home_sections, ["recent", "-types"]);
+        let many = CarriedPreferences::from_untrusted(&json!({
+            "homeSections": vec!["recent"; 4000],
+        }));
+        assert_eq!(many.home_sections.len(), MAX_HOME_SECTIONS);
     }
 
     #[test]

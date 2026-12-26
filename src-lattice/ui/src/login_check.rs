@@ -26,7 +26,7 @@ pub(super) struct LoginCheck {
     error: Option<String>,
 }
 
-const UNREACHABLE: &str = "Sesame could not reach the breach check service. Try again.";
+const UNREACHABLE: &str = "Sesame couldn't reach the breach check. Try again.";
 
 impl Desktop {
     pub(super) fn check_login(&mut self, key: usize, step: Step, cx: &mut Context<Msg>) {
@@ -155,10 +155,30 @@ impl Desktop {
             })
     }
 
+    fn open_check(&self, key: usize) -> Option<&LoginCheck> {
+        let id = self.record_id(key);
+        self.store.login_check.as_ref().filter(|check| {
+            Some(&check.id) == id.as_ref() && check.changed == self.logins[key].changed
+        })
+    }
+
+    pub(super) fn login_check_link(&self, key: usize) -> Option<El<Msg>> {
+        (self.can_check_login(key) && self.open_check(key).is_none()).then(|| {
+            el("button")
+                .key("login-breach-check")
+                .id("check-breach")
+                .attr("type", "button")
+                .class("text-button")
+                .on_click(Msg::Item(ItemMsg::Check(key, Step::Open)))
+                .text("Check for breaches")
+        })
+    }
+
     pub(super) fn login_check_card(&self, key: usize) -> Option<El<Msg>> {
         if !self.can_check_login(key) {
             return None;
         }
+        let check = self.open_check(key)?;
         let step = move |step| Msg::Item(ItemMsg::Check(key, step));
         let action = |id: &str, class: &str, label: &str, next: Step| {
             el("button")
@@ -168,24 +188,10 @@ impl Desktop {
                 .on_click(step(next))
                 .text(label)
         };
-        let id = self.record_id(key);
-        let Some(check) = self.store.login_check.as_ref().filter(|check| {
-            Some(&check.id) == id.as_ref() && check.changed == self.logins[key].changed
-        }) else {
-            return Some(
-                action(
-                    "check-breach",
-                    "text-button",
-                    "Check for breaches",
-                    Step::Open,
-                )
-                .key("login-breach-check"),
-            );
-        };
         let running = matches!(check.stage, Stage::Running);
         let panel = el("section")
             .key("login-breach-check")
-            .class("inset-panel breach-check")
+            .class("breach-check login-breach")
             .attr("aria-label", "Check for breaches");
         let text = match (&check.error, &check.stage) {
             (Some(error), _) => el("p").attr("role", "alert").text(error.clone()),
@@ -204,7 +210,7 @@ impl Desktop {
                     }
                 )),
             (None, _) => el("p").attr("role", "status").text(
-                "Sesame sends the first five characters of this password's SHA-1 hash to Have I Been Pwned.",
+                "Your password stays here. Sesame sends Have I Been Pwned five characters of a one-way code.",
             ),
         };
         let proof = check.ask.then(|| {
@@ -216,6 +222,7 @@ impl Desktop {
                 .attr_if("disabled", "", running)
                 .secret_value(&check.proof)
                 .on_secret_input(move |value| step(Step::Proof(value)))
+                .on_key(shell::on_enter(step(Step::Run)))
         });
         let label = match check.stage {
             Stage::Running => "Checking…",
@@ -226,11 +233,11 @@ impl Desktop {
             panel.child(text).children(proof).child(
                 el("div")
                     .class("workflow-actions")
+                    .child(action("check-close", "text-button", "Close", Step::Close))
                     .child(
                         action("check-login", "secondary-button", label, Step::Run)
                             .attr_if("disabled", "", running),
-                    )
-                    .child(action("check-close", "text-button", "Close", Step::Close)),
+                    ),
             ),
         )
     }

@@ -26,10 +26,15 @@ fn typing_goes_on_after_a_browser_page_message_clears() {
     open(&mut rt, "settings-tab-browser");
     rt.program.store.connected.success = Some("Sesame will skip this website.".into());
     refresh_view(&mut rt);
-    assert!(input::node(&rt, "service-success").is_some());
-    keys(&mut rt, "excluded-site", "abcd");
+    assert_eq!(alert(&rt).as_deref(), Some("Sesame will skip this website"));
+    keys(&mut rt, "excluded-site", "ab");
+    for wait in [9, 1] {
+        rt.advance(Duration::from_secs(wait));
+        rt.view_mut().update().unwrap();
+    }
+    assert_eq!(alert(&rt), None);
+    keys(&mut rt, "excluded-site", "cd");
     assert_eq!(rt.program.store.connected.site, "abcd");
-    assert!(input::node(&rt, "service-success").is_none());
 }
 
 #[test]
@@ -63,6 +68,7 @@ fn typing_goes_on_after_a_pin_message_clears() {
     click(&mut rt, "unlock-vault");
     pump_worker(&mut rt);
     open(&mut rt, "settings-tab-security");
+    click(&mut rt, "open-pin");
     click(&mut rt, "save-device-pin");
     assert_eq!(text(&rt, "device-error"), "Enter your master password.");
     keys(&mut rt, "device-password", "abcd");
@@ -104,10 +110,68 @@ fn a_vault_notice_leaves_the_open_item_in_place() {
     }
 }
 
-fn refresh_view(rt: &mut TestRt) {
+pub(super) fn refresh_view(rt: &mut TestRt) {
     rt.sender()
         .send(Msg::TitleBar(rt.program.title_bar))
         .unwrap();
     rt.advance(Duration::ZERO);
     rt.view_mut().update().unwrap();
+}
+
+fn enter(rt: &mut TestRt, id: &str, value: &str) {
+    type_secret(rt, id, value);
+    let node = input::node(rt, id);
+    assert!(node.is_some(), "missing {id}");
+    rt.view_mut().focus(node, true);
+    send_key(rt, Key::Enter);
+}
+
+#[test]
+fn enter_saves_a_small_form_like_its_button() {
+    let mut rt = make_runtime(Desktop::overview(false, true, 4));
+    open(&mut rt, "settings-tab-security");
+    click(&mut rt, "open-pin");
+    enter(&mut rt, "settings-pin-input", "135790");
+    assert!(rt.program.workflows.security_prefs.pin_enabled);
+    assert!(input::node(&rt, "settings-pin-input").is_none());
+
+    click(&mut rt, "open-change-password");
+    type_secret(&mut rt, "change-pass-current", "fictional");
+    type_secret(&mut rt, "change-pass-next", "fictional-next-pass");
+    enter(&mut rt, "change-pass-confirm", "fictional-next-pass");
+    assert!(input::node(&rt, "change-pass-confirm").is_none());
+
+    click(&mut rt, "nav-authenticator");
+    let before = rt.program.totp_count();
+    click(&mut rt, "totp-show-form");
+    type_into(&mut rt, "totp-issuer", "Acme");
+    type_into(&mut rt, "totp-account", "alex@acme.test");
+    enter(&mut rt, "totp-secret", "JBSWY3DPEHPK3PXP");
+    assert_eq!(rt.program.totp_count(), before + 1);
+}
+
+#[test]
+fn enter_confirms_a_new_device_but_never_leaves_sync() {
+    let (mut rt, held, _) = opened(DesktopServices {
+        sync: Some(SyncDetails {
+            linked: Some("Desk".into()),
+            enrolled: true,
+            holds_records: true,
+            ..Default::default()
+        }),
+        ..linked(None)
+    });
+    open(&mut rt, "settings-tab-sync");
+    pump_worker(&mut rt);
+    super::vault_key::sent(&held);
+    click(&mut rt, "sync-leave");
+    enter(&mut rt, "sync-proof", "fictional");
+    pump_worker(&mut rt);
+    assert!(super::vault_key::sent(&held).is_empty());
+    assert!(input::node(&rt, "sync-submit").is_some());
+    click(&mut rt, "sync-cancel");
+    click(&mut rt, "sync-add");
+    enter(&mut rt, "sync-proof", "fictional");
+    pump_worker(&mut rt);
+    assert_eq!(super::vault_key::sent(&held).len(), 1);
 }

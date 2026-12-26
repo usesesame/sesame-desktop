@@ -312,8 +312,31 @@ fn preview(config: LaunchConfig) -> Result<(), String> {
 fn preview_demo(config: LaunchConfig) -> Result<(), String> {
     let theme = config.theme.unwrap_or_default();
     let dark = theme == Theme::Dark;
-    let window = window_for(Application::new(Desktop::new(dark)), dark);
+    let desktop = Desktop::new(dark).with_site_images(preview_images());
+    let window = window_for(Application::new(desktop), dark);
     show(None, window, theme, PREVIEW_ID, config.start_minimized)
+}
+
+fn preview_images() -> sesame_native_ui::SiteImages {
+    let folder = env::current_exe()
+        .ok()
+        .and_then(|program| Some(program.parent()?.join("demo-icons")));
+    let Some(files) = folder.and_then(|folder| folder.read_dir().ok()) else {
+        return Default::default();
+    };
+    files
+        .flatten()
+        .take(64)
+        .filter_map(|file| {
+            let path = file.path();
+            let host = path.file_name()?.to_str()?.strip_suffix(".txt")?;
+            if file.metadata().ok()?.len() > 32 * 1024 {
+                return None;
+            }
+            let lines = std::fs::read_to_string(&path).ok()?;
+            Some((host.to_owned(), sesame_native_ui::drawn_icon(&lines)?))
+        })
+        .collect()
 }
 
 #[cfg(any(target_os = "linux", windows))]

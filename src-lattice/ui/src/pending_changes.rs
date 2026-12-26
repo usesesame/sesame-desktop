@@ -1,7 +1,7 @@
 use super::*;
 use crate::backend::BrowserChange;
 
-pub(super) const KEPT: &str = "Sesame closed this notice.";
+pub(super) const KEPT: &str = "Notice closed.";
 pub(super) const RETURNED: &str = "Old password restored. The new one is in its history.";
 pub(super) const TRASHED: &str = "Login moved to Trash. You can restore it for 30 days.";
 
@@ -29,20 +29,16 @@ impl BrowserChange {
                 format!("Sesame saved a new login for {host}. Keep it if the site accepted it.")
             } else {
                 format!(
-                    "You signed up on {host} as {}. Keep this login if the site accepted it.",
+                    "You signed up on {host} as {}. Keep it if the site accepted it.",
                     vault_text(&self.username)
                 )
             };
         }
         if self.superseded {
-            return format!(
-                "A newer password was saved for {title}. Open history to see each version."
-            );
+            return format!("A newer password was saved for {title}.");
         }
         if self.changed_since() {
-            return format!(
-                "{title} changed after Sesame saved this password. Open history to see each version."
-            );
+            return format!("{title} changed after Sesame saved this password.");
         }
         if self.not_filled {
             return format!(
@@ -184,7 +180,7 @@ impl Desktop {
                 .child(keep("Dismiss", "text-button"));
         } else if change.not_filled && change.can_undo() {
             actions = actions
-                .child(undo("Go back to old password", "secondary-button"))
+                .child(undo("Use old password", "secondary-button"))
                 .child(keep("Keep new password", "text-button"));
         } else {
             actions = actions
@@ -192,7 +188,7 @@ impl Desktop {
                 .children(
                     change
                         .can_undo()
-                        .then(|| undo("Go back to old password", "text-button")),
+                        .then(|| undo("Use old password", "text-button")),
                 )
                 .children(copy);
         }

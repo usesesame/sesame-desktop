@@ -154,12 +154,18 @@ fn copying_details_and_codes_records_when_the_login_was_used() {
     click(&mut w, "copy-login-email-detail");
     assert_eq!(copied(&mut w), " alex@harbor.example ");
     wait_for(&mut w, |_| saved(&core).last_used_at.is_some());
-    wait_for(&mut w, |w| shown(w, "Email copied"));
+    wait_for(&mut w, |w| shown(w, "email copied"));
     assert!(!kinds(&core).contains(&EntryKind::Copy));
 
     let fresh_code = |w: &Window| {
         let left = 30 - std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() % 30;
-        (4..=28).contains(&left) && shown(w, &format!("{left}s"))
+        let left_label = format!("{left} seconds left");
+        let doc = &w.runtime.view().doc;
+        (4..=28).contains(&left)
+            && doc.descendants(doc.root()).into_iter().any(|n| {
+                doc.element(n)
+                    .is_some_and(|e| e.get_attr("aria-label") == Some(left_label.as_str()))
+            })
     };
     wait_for(&mut w, |w| {
         fresh_code(w)
@@ -373,10 +379,13 @@ fn a_reviewed_recovery_and_note_tags_reach_the_vault() {
     entry.recovery_phone = None;
     entry.recovery_not_applicable = false;
     let (mut w, _session, core) = opened(&dir, entry);
-    click(&mut w, "account-0");
-    click(&mut w, "no-recovery-options");
+    click(&mut w, "nav-security");
+    let finding = "finding-recovery-details-to-review-0";
+    wait_for(&mut w, |w| node(w, finding).is_some());
+    click(&mut w, finding);
+    click(&mut w, "fix-no-recovery");
     wait_for(&mut w, |_| saved(&core).recovery_not_applicable);
-    wait_for(&mut w, |w| node(w, "no-recovery-options").is_none());
+    wait_for(&mut w, |w| node(w, "fix-no-recovery").is_none());
     assert_eq!(saved(&core).password, "fictional-harbor-password");
 
     click(&mut w, "account-1");

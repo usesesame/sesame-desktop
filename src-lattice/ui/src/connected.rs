@@ -21,6 +21,7 @@ pub enum ServiceAction {
     SyncLabel(String),
     SubmitSync(backend::SyncAction),
     AllowOlder(bool),
+    KitSaved,
     CheckServer,
     CheckAccount,
     SkipPin,
@@ -41,6 +42,7 @@ pub enum ServiceAction {
     ConfirmForgetBrowsers,
     File(usize, DocumentAction),
     Proof(Secret),
+    ShowProof,
     ConfirmFile(usize),
     CopyCode(usize),
     ChooseAccount(bool),
@@ -119,11 +121,13 @@ pub(super) struct State {
     pub preview: Option<Preview>,
     pub site: String,
     pub older_refused: bool,
+    pub kit_saved: bool,
     pub provider: Option<Provider>,
     pub alias_domain: String,
     pub name_site: bool,
     pub token: Secret,
     pub proof: Secret,
+    pub proof_shown: bool,
     pub confirm_scan: bool,
     pub confirm_icons: bool,
     pub hello_form: Option<bool>,
@@ -172,6 +176,11 @@ impl State {
             || self.provider.is_some()
             || (self.sync_form == Some(backend::SyncAction::Pair) && self.server_check.is_none())
     }
+    pub fn code_error(&self) -> Option<&str> {
+        use backend::SyncAction::{Join, Link};
+        let waiting = self.sync_code.is_empty() && matches!(self.sync_form, Some(Join | Link));
+        self.error.as_deref().filter(|_| waiting)
+    }
     pub fn pairing_ready(&self) -> bool {
         !self.sync_server.trim().is_empty()
             && (super::account::carries_code(&self.sync_server) || !self.sync_code.is_empty())
@@ -193,18 +202,50 @@ impl State {
             .attr("aria-label", title)
     }
     pub fn proof_field(&self, id: &str, label: &str) -> El<Msg> {
+        self.proof_box(id, label, None)
+    }
+    pub fn proof_submits(&self, id: &str, label: &str, action: ServiceAction) -> El<Msg> {
+        self.proof_box(id, label, Some(self.msg(action)))
+    }
+    fn proof_box(&self, id: &str, label: &str, submit: Option<Msg>) -> El<Msg> {
+        let shown = self.proof_shown;
+        let toggle = if shown {
+            "Hide password"
+        } else {
+            "Show password"
+        };
         el("div")
             .class("workflow-field")
             .child(el("label").attr("for", id).text(label))
-            .child(self.proof_input(id, label).attr("placeholder", ""))
+            .child(
+                el("div")
+                    .class("secret-box")
+                    .child(shell::enters(self.proof_input(id, label), submit))
+                    .child(
+                        self.button(
+                            &format!("{id}-show"),
+                            "",
+                            "icon-button",
+                            ServiceAction::ShowProof,
+                        )
+                        .attr_if("disabled", "", self.writing || self.proof.is_empty())
+                        .attr("aria-label", toggle)
+                        .attr("title", toggle)
+                        .attr("aria-pressed", &shown.to_string())
+                        .child(icon(
+                            if shown { "eye-off" } else { "eye" },
+                            18,
+                            1.8,
+                        )),
+                    ),
+            )
     }
-    pub fn proof_input(&self, id: &str, label: &str) -> El<Msg> {
+    fn proof_input(&self, id: &str, label: &str) -> El<Msg> {
         let serial = self.serial;
         el("input")
             .id(id)
             .class("proof-input")
-            .attr("type", "password")
-            .attr("placeholder", label)
+            .attr("type", if self.proof_shown { "text" } else { "password" })
             .attr("aria-label", label)
             .attr_if("disabled", "", self.writing)
             .secret_value(&self.proof)
@@ -212,12 +253,12 @@ impl State {
     }
 
     pub fn news(&self, blocked: bool) -> Option<El<Msg>> {
-        (self.writing || self.success.is_some() || self.error.is_some() || blocked)
+        (self.writing || self.success.is_some() || blocked)
             .then(|| self.status(blocked).key("news"))
     }
 
     pub fn status(&self, blocked: bool) -> El<Msg> {
-        let mut status = el("div").attr("role", "status");
+        let mut status = el("div").class("service-status").attr("role", "status");
         if self.writing {
             let message = match self.sync_form {
                 Some(
@@ -229,7 +270,11 @@ impl State {
                 None if self.report.as_ref().is_some_and(|report| report.sending) => {
                     "Sending the report…"
                 }
-                _ => "Saving changes…",
+                _ => {
+                    return status
+                        .class("sr-only")
+                        .child(el("p").text("Saving changes…"));
+                }
             };
             return status.child(el("p").class("workflow-notice").text(message));
         }
@@ -241,15 +286,7 @@ impl State {
                     .text(vault_text(message)),
             );
         }
-        if let Some(error) = &self.error {
-            status = status.child(
-                el("p")
-                    .id("service-error")
-                    .class("workflow-notice")
-                    .text(error.to_string()),
-            );
-        }
-        if blocked || self.error.is_some() {
+        if blocked && self.error.is_none() {
             status = status.child(self.button(
                 "service-refresh",
                 "Refresh vault",
@@ -295,6 +332,9 @@ impl Desktop {
         if s.writing {
             return;
         }
+        if !matches!(action, Proof(_) | ShowProof) {
+            s.proof_shown = false;
+        }
         if matches!(action, Refresh) {
             self.refresh_vault(cx);
             return;
@@ -302,6 +342,12 @@ impl Desktop {
         let stamp = data.stamp;
         let settings = self.page == Some(Page::Settings);
         let importing = settings && self.workflows.settings_tab == SettingsTab::Data && release;
+        let exporting = |format| {
+            importing
+                || (release
+                    && self.page == Some(Page::Backups)
+                    && format == backend::ExportFormat::Backup)
+        };
         let sync = settings
             && matches!(
                 self.workflows.settings_tab,
@@ -348,6 +394,10 @@ impl Desktop {
                 } else {
                     backend::SyncAction::AddDevice
                 });
+                return;
+            }
+            KitSaved if sync && s.sync_form == Some(backend::SyncAction::Create) => {
+                s.kit_saved = !s.kit_saved;
                 return;
             }
             SyncServer(value) if sync && s.sync_form == Some(backend::SyncAction::Pair) => {
@@ -408,6 +458,10 @@ impl Desktop {
                 use backend::SyncAction::*;
                 if !matches!(action, Run | Devices | Resolve | ListCopies) {
                     if s.sync_form != Some(action) {
+                        return;
+                    }
+                    if action == Create && !s.kit_saved {
+                        cx.focus("sync-kit-saved");
                         return;
                     }
                     if s.proof.is_empty() {
@@ -670,7 +724,12 @@ impl Desktop {
                 return;
             }
             Proof(value) => {
+                s.proof_shown &= !value.is_empty();
                 s.proof = value;
+                return;
+            }
+            ShowProof => {
+                s.proof_shown = !s.proof_shown && !s.proof.is_empty();
                 return;
             }
             File(i, action)
@@ -810,7 +869,8 @@ impl Desktop {
                         .min(self.workflows.security_prefs.clipboard_seconds.into());
                     self.workflows.release_armed = true;
                     cx.copy_secret(&code.value, Some(std::time::Duration::from_secs(seconds)));
-                    self.copy.begin_totp(code.title.clone());
+                    self.copy.begin_totp(code.title.clone(), code.id.clone());
+                    self.copy.clears_after(seconds);
                     self.copy.used = data
                         .desktop
                         .row_keys
@@ -830,9 +890,16 @@ impl Desktop {
             HistoryGroup(i, open)
                 if self.page == Some(Page::History) && data.history.get(i).is_some() =>
             {
+                let item = &data.history[i].item_id;
+                let versions = data.history.iter().filter(|row| row.item_id == *item);
+                let alone = versions.count() == 1;
                 s.leave();
                 s.history_group = open.then_some(i);
                 s.history_collapsed = !open;
+                if open && alone {
+                    let serial = s.serial;
+                    self.service_action(serial, Preview(i), cx);
+                }
                 return;
             }
             Purge(index) if self.page == Some(Page::Trash) && !data.trash.is_empty() && release => {
@@ -1085,13 +1152,13 @@ impl Desktop {
                     "Sesame cleared the activity on this device.",
                 )
             }
-            BeginExport(format) if importing && s.import_plan.is_none() => {
+            BeginExport(format) if exporting(format) && s.import_plan.is_none() => {
                 s.leave();
                 s.export = Some(format);
                 cx.focus("export-proof");
                 return;
             }
-            ConfirmExport if importing => {
+            ConfirmExport if s.export.is_some_and(exporting) => {
                 let Some(format) = s.export else { return };
                 if s.proof.is_empty() {
                     cx.focus("export-proof");
@@ -1366,10 +1433,9 @@ impl Desktop {
                     )
                 }
             }
-            Backup if self.page == Some(Page::Backups) => (
-                Request::Change(stamp, Change::Backup),
-                "Sesame saved an encrypted copy in the backups folder.",
-            ),
+            Backup if self.page == Some(Page::Backups) => {
+                (Request::Change(stamp, Change::Backup), "Backup saved.")
+            }
             _ => return,
         };
         s.writing = matches!(
@@ -1429,7 +1495,7 @@ impl Desktop {
                     .contains(&message)
                         && self.page != Some(Page::Settings)
                     {
-                        self.store.notice = Some(message);
+                        self.tell(message);
                     }
                 }
             }
@@ -1518,13 +1584,19 @@ impl Desktop {
                     return;
                 }
                 let message = match result {
-                    Err(backend::Failure::Denied) if self.page == Some(Page::Backups) => {
+                    Err(backend::Failure::Denied)
+                        if self.page == Some(Page::Backups) && !exporting =>
+                    {
                         "Check the backup password or recovery kit and your current master password."
                     }
-                    Err(backend::Failure::Conflict) if self.page == Some(Page::Backups) => {
+                    Err(backend::Failure::Conflict)
+                        if self.page == Some(Page::Backups) && !exporting =>
+                    {
                         "Choose a backup of this vault and verify it again before restoring."
                     }
-                    Err(backend::Failure::InvalidFile) if self.page == Some(Page::Backups) => {
+                    Err(backend::Failure::InvalidFile)
+                        if self.page == Some(Page::Backups) && !exporting =>
+                    {
                         "Choose an encrypted .sesame backup outside this vault folder."
                     }
                     Err(backend::Failure::InvalidFile) if exporting => {

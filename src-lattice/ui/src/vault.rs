@@ -1,10 +1,14 @@
 use super::*;
+pub(crate) mod home;
 mod menu;
+mod pane;
 use crate::backend::RecordKind;
 use crate::workflows::WorkflowMsg;
+pub(crate) use home::since;
 pub use menu::VaultMenu;
+use std::collections::HashSet;
 
-fn entry_subtitle(login: &Login) -> String {
+pub(super) fn entry_subtitle(login: &Login) -> String {
     vault_text(if !login.username.is_empty() {
         &login.username
     } else if !login.site.is_empty() {
@@ -14,7 +18,31 @@ fn entry_subtitle(login: &Login) -> String {
     })
 }
 
-fn build_entry_row(login: &Login, i: usize, selected: bool, checked: Option<bool>) -> El<Msg> {
+fn matched(title: &str, query: &str) -> Option<std::ops::Range<usize>> {
+    let same = |a: char, b: char| a == b || a.to_lowercase().eq(b.to_lowercase());
+    let query = query.trim();
+    if query.is_empty() {
+        return None;
+    }
+    title.char_indices().find_map(|(start, _)| {
+        let mut rest = title[start..].chars();
+        let mut end = start;
+        for wanted in query.chars() {
+            let next = rest.next().filter(|&next| same(next, wanted))?;
+            end += next.len_utf8();
+        }
+        Some(start..end)
+    })
+}
+
+fn build_entry_row(
+    login: &Login,
+    i: usize,
+    selected: bool,
+    checked: Option<bool>,
+    breached: bool,
+    query: &str,
+) -> El<Msg> {
     let selecting = checked.is_some();
     let activate = if selecting {
         Msg::Bulk(BulkAction::Toggle(i))
@@ -44,40 +72,37 @@ fn build_entry_row(login: &Login, i: usize, selected: bool, checked: Option<bool
     let title = vault_text(&login.title);
     let subtitle = entry_subtitle(login);
     let label = format!("{title}, {subtitle}");
-    let mut small = el("small").child(
+    let name = match matched(&title, query) {
+        Some(hit) => el("bdi")
+            .text(&title[..hit.start])
+            .child(el("span").class("hit").text(&title[hit.clone()]))
+            .text(&title[hit.end..]),
+        None => el("bdi").text(title),
+    };
+    let small = el("small").child(
         el("span")
             .class("entry-subtitle")
             .child(el("bdi").text(subtitle)),
     );
-    if let Some(folder) = login.folder.as_ref().map(Destination::label) {
-        small = small.child(
-            el("span")
-                .class("entry-folder")
-                .child(el("bdi").text(vault_text(folder))),
-        );
-    }
     let mut details = el("span")
         .class("entry-details")
         .class_if("needs-attention", login.needs_work)
         .child(
             el("span")
                 .class("entry-title")
-                .child(el("strong").child(el("bdi").text(title)))
+                .child(el("strong").child(name))
                 .child(small),
         );
     if login.needs_work {
+        let reason = security::issue_label(login.options.as_deref(), breached);
         details = details.child(
             el("span")
                 .class("entry-warning")
                 .id(&format!("entry-warning-{i}"))
                 .attr("role", "img")
-                .attr("aria-label", "Needs attention")
-                .child(
-                    el("span")
-                        .class("entry-warning-label")
-                        .attr("aria-hidden", "true")
-                        .text("Needs attention"),
-                ),
+                .attr("aria-label", &reason)
+                .attr("title", &reason)
+                .text("!"),
         );
     }
     let main = el("button")
@@ -159,26 +184,32 @@ fn build_entry_row(login: &Login, i: usize, selected: bool, checked: Option<bool
                     } else {
                         "star"
                     },
-                    20,
+                    16,
                     1.8,
                 )),
         )
 }
 
 impl Desktop {
-    fn entry_row(login: Rc<Login>, i: usize, selected: bool, checked: Option<bool>) -> Child<Msg> {
-        let dep = (i, selected, (login.rev, login.icon_generation), checked);
+    fn entry_row(
+        login: Rc<Login>,
+        i: usize,
+        selected: bool,
+        checked: Option<bool>,
+        breached: bool,
+        query: Rc<str>,
+    ) -> Child<Msg> {
+        let dep = (
+            i,
+            selected,
+            (login.rev, login.icon_generation, login.needs_work),
+            checked,
+            breached,
+            query.clone(),
+        );
         memo(i, dep, move || {
-            build_entry_row(&login, i, selected, checked)
+            build_entry_row(&login, i, selected, checked, breached, &query)
         })
-    }
-
-    pub(super) fn columns(&self) -> usize {
-        if self.list.grid_preferred && self.wide && !self.list.detail {
-            2
-        } else {
-            1
-        }
     }
 
     pub(super) fn result_position(&self, i: usize) -> Option<usize> {
@@ -189,60 +220,107 @@ impl Desktop {
         self.page == Some(Page::Vault) && (!self.list.detail || self.wide || self.list.pinned_list)
     }
 
-    fn filtered(&self) -> bool {
+    pub(super) fn filtered(&self) -> bool {
         self.list.collection != Collection::All
             || self.list.flagged
             || self.list.kind_filter.is_some()
     }
 
     pub(super) fn recent_item(&self, key: usize) -> Option<&Login> {
-        if self.list.selected == Some(key) || !self.list.recent.contains(&key) {
+        if self.list.detail && self.list.selected == Some(key) {
             return None;
         }
+        self.list.opened_at(key)?;
         self.logins
             .get(key)
             .filter(|item| !item.deleted)
             .map(Rc::as_ref)
     }
 
-    fn recent_strip(&self) -> Option<El<Msg>> {
-        let mut items = self
+    fn recent_title(&self, key: usize) -> Option<String> {
+        let item = self.recent_item(key)?;
+        let mut title = vault_text(&item.title);
+        let duplicate = self.list.recent_keys().into_iter().any(|other| {
+            other != key
+                && self
+                    .logins
+                    .get(other)
+                    .is_some_and(|row| !row.deleted && row.title == item.title)
+        });
+        if duplicate {
+            title.push_str(" · ");
+            title.push_str(&entry_subtitle(item));
+        }
+        Some(title)
+    }
+
+    fn pocket(&self) -> Option<El<Msg>> {
+        let browsing = !self.wide
+            && self.bulk.is_none()
+            && self.list.query.is_empty()
+            && !self.store.searching()
+            && !self.filtered();
+        browsing.then(|| {
+            let findings = (self.findings() > 0).then(|| {
+                el("button")
+                    .key("look")
+                    .id("open-security")
+                    .attr("type", "button")
+                    .class("pocket-look")
+                    .on_click(Msg::Navigate(Page::Security))
+                    .child(icon("shield-alert", 18, 1.7))
+                    .child(el("span").text(self.findings_label()))
+                    .child(icon("chevron-right", 16, 1.9))
+            });
+            el("div")
+                .key("pocket")
+                .class("pocket")
+                .children(findings)
+                .children(self.pocket_strip())
+        })
+    }
+
+    fn pocket_strip(&self) -> Option<El<Msg>> {
+        let favourites = self.favourites();
+        let recent = self
             .list
-            .recent
+            .recent_keys()
+            .into_iter()
+            .filter(|key| !favourites.contains(key))
+            .filter_map(|key| Some((key, self.recent_title(key)?, true)));
+        let mut items = favourites
             .iter()
-            .filter_map(|&key| {
-                let item = self.recent_item(key)?;
-                let mut title = vault_text(&item.title);
-                let duplicate = self.list.recent.iter().any(|&other| {
-                    other != key
-                        && self
-                            .logins
-                            .get(other)
-                            .is_some_and(|row| !row.deleted && row.title == item.title)
-                });
-                if duplicate {
-                    title.push_str(" · ");
-                    title.push_str(&entry_subtitle(item));
-                }
-                Some(
-                    el("button")
-                        .key(key)
-                        .id(&format!("recent-{key}"))
-                        .class("recent-chip")
-                        .attr("title", &title)
-                        .attr("aria-label", &title)
-                        .on_click(Msg::Recent(key))
-                        .child(el("bdi").text(title)),
-                )
-            })
+            .map(|&key| (key, vault_text(&self.logins[key].title), false))
+            .chain(recent)
             .peekable();
         items.peek()?;
+        let name = match favourites.is_empty() {
+            true => "Recently viewed items",
+            false => "Favourites and recent items",
+        };
         Some(
             el("nav")
-                .class("recent-strip")
-                .attr("aria-label", "Recently viewed items")
-                .child(el("span").class("recent-strip-label").text("Recent"))
-                .children(items),
+                .key("strip")
+                .class("pocket-strip")
+                .attr("aria-label", name)
+                .children(items.map(|(key, title, recent)| {
+                    let item = &self.logins[key];
+                    let (id, action) = match recent {
+                        true => (format!("recent-{key}"), Msg::Recent(key)),
+                        false => (format!("pass-{key}"), Msg::OpenPass(key)),
+                    };
+                    el("button")
+                        .key(key)
+                        .id(&id)
+                        .attr("type", "button")
+                        .attr("title", &title)
+                        .attr("aria-label", &format!("{title}, {}", entry_subtitle(item)))
+                        .on_context(move |request| Msg::Context(key, request))
+                        .on_click(action)
+                        .child(widgets::entry_avatar(item, false))
+                        .child(el("bdi").text(vault_text(&item.title)))
+                        .child(el("small").child(el("bdi").text(entry_subtitle(item))))
+                })),
         )
     }
 
@@ -301,85 +379,64 @@ impl Desktop {
 
     fn results(&self) -> El<Msg> {
         if self.list.order.keys().is_empty() {
-            if self.store.searching() {
-                return el("div").class("empty-vault");
+            let elsewhere = self.wide && !self.list.detail && !self.list.pinned_list;
+            if self.store.searching() || elsewhere && self.searched() {
+                return el("div")
+                    .class("empty-vault")
+                    .child(if self.store.searching() {
+                        widgets::skeleton(7)
+                    } else {
+                        el("p").class("sr-only").text("No results")
+                    });
             }
-            let filtered = self.filtered();
-            return el("div")
-                .key("empty")
-                .class("empty-vault state-panel")
-                .child(icon("search", 24, 1.8))
-                .child(el("h3").text("No matching items"))
-                .child(
-                    el("button")
-                        .id("reset-results")
-                        .class("secondary-button")
-                        .on_click(if filtered {
-                            Msg::ClearFilters
-                        } else {
-                            Msg::ClearSearch
-                        })
-                        .text(if !filtered {
-                            "Clear query"
-                        } else if self.list.query.is_empty() {
-                            "Show all items"
-                        } else {
-                            "Search all items"
-                        }),
-                );
+            return self.no_match();
         }
-        let columns = self.columns();
         let indices = self.list.order.clone();
         let selection = self.bulk.as_ref().map(|bulk| bulk.selection.clone());
         let marks = selection.clone();
         let logins = self.logins.clone();
-        let selected = self.list.selected;
-        let grid = columns == 2;
+        let open = self.list.selected.filter(|_| self.list.detail);
+        let selected = self.previewed().or(open);
         let height = if self.list.pinned_list {
-            RowHeight::Fixed(58.)
+            RowHeight::Fixed(58. * self.scale)
         } else {
-            RowHeight::Uniform(if grid { 72. } else { 56. })
+            RowHeight::Uniform(56. * self.scale)
         };
+        let query: Rc<str> = self.list.query.as_str().into();
+        let asked = query.clone();
         let row_indices = indices.clone();
         let data = logins.clone();
+        let breached: Rc<HashSet<usize>> = Rc::new(self.breached_logins().into_iter().collect());
+        let told = breached.clone();
         let dependency = move |row: usize| {
-            let item = |pos: usize| {
-                row_indices.keys().get(pos).map(|&i| {
-                    (
-                        i,
-                        (data[i].rev, data[i].icon_generation),
-                        selected == Some(i),
-                        marks.as_ref().map(|s| s.keys().contains(&i)),
-                    )
-                })
-            };
-            (item(row * columns), grid.then(|| item(row * columns + 1)))
+            row_indices.keys().get(row).map(|&i| {
+                (
+                    i,
+                    (data[i].rev, data[i].icon_generation, data[i].needs_work),
+                    selected == Some(i),
+                    marks.as_ref().map(|s| s.keys().contains(&i)),
+                    told.contains(&i),
+                    asked.clone(),
+                )
+            })
         };
         let build_row = move |row: usize| {
-            let indices = indices.keys();
-            let first = row * columns;
-            let item = |&i: &usize| {
-                Self::entry_row(
-                    logins[i].clone(),
-                    i,
-                    selected == Some(i),
-                    selection.as_ref().map(|s| s.keys().contains(&i)),
-                )
-            };
-            if !grid {
-                return item(&indices[first]);
-            }
-            el("div").attr("role", "presentation")
-                .style("display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:var(--space-3)")
-                .children(indices[first..].iter().take(columns).map(item)).into()
+            let i = indices.keys()[row];
+            Self::entry_row(
+                logins[i].clone(),
+                i,
+                selected == Some(i),
+                selection.as_ref().map(|s| s.keys().contains(&i)),
+                breached.contains(&i),
+                query.clone(),
+            )
         };
-        let mut list = virtual_list(self.shown_count().div_ceil(columns), height, build_row)
-            .collection(&self.list.order, columns)
+        let mut list = virtual_list(self.shown_count(), height, build_row)
+            .collection(&self.list.order, 1)
             .class_if("selecting", self.bulk.is_some())
-            .key("list")
+            .key(format!("list-{}-{}", self.list.turn, self.list.sort))
             .id("results")
             .class("entry-list")
-            .class_if("grid", grid)
             .attr("role", "list")
             .attr(
                 "aria-label",
@@ -391,9 +448,6 @@ impl Desktop {
             );
         if !self.list.pinned_list {
             list = list.memoize_rows(dependency);
-        }
-        if grid {
-            list = list.style("grid-template-columns:minmax(0,1fr)");
         }
         list
     }
@@ -436,22 +490,28 @@ impl Desktop {
                 ("Add your first item", self.choices(VaultMenu::Add))
             };
             return workspace
-                .children(notice)
-                .children(self.first_steps())
                 .child(
-                    el("section")
-                        .class("empty-workspace state-panel")
-                        .child(brand_mark("empty-brand size-md"))
-                        .child(el("h2").text(heading))
-                        .child(action)
-                        .children(self.store.connected.data.as_ref().map(|_| {
-                            el("button")
-                                .id("empty-import")
-                                .attr("type", "button")
-                                .class("text-button")
-                                .on_click(Msg::OpenImport)
-                                .text("Import from another app")
-                        })),
+                    el("div")
+                        .class("vault-notices bare")
+                        .children(notice)
+                        .children(self.first_steps()),
+                )
+                .child(
+                    el("div").class("vault-idle").child(
+                        el("section")
+                            .class("empty-workspace state-panel")
+                            .child(brand_mark("empty-brand"))
+                            .child(el("h2").text(heading))
+                            .child(action)
+                            .children(self.store.connected.data.as_ref().map(|_| {
+                                el("button")
+                                    .id("empty-import")
+                                    .attr("type", "button")
+                                    .class("text-button")
+                                    .on_click(Msg::OpenImport)
+                                    .text("Import from another app")
+                            })),
+                    ),
                 );
         }
         let first = self.list.order.keys().first().copied();
@@ -463,19 +523,12 @@ impl Desktop {
         let has_query = !self.list.query.is_empty();
         let search = el("div")
             .class("search-box")
-            .child(icon("search", 18, 1.8))
+            .child(icon("search", 16, 2.0))
             .child(
                 el("input")
                     .id(SEARCH_ID)
                     .attr("value", &self.list.query)
-                    .attr(
-                        "placeholder",
-                        if self.wide {
-                            "Search name, username or site"
-                        } else {
-                            "Search vault"
-                        },
-                    )
+                    .attr("placeholder", "Search")
                     .attr("aria-label", "Search saved items")
                     .attr("aria-keyshortcuts", "Control+K Meta+K Control+F Meta+F /")
                     .on_key(move |e| match e.key {
@@ -498,32 +551,33 @@ impl Desktop {
                     .on_click(Msg::ClearSearch)
                     .text("×")
             });
-        let mut search = Some(search);
-        let header = el("header")
-            .class("vault-view-header")
-            .child(el("h2").text("Vault"))
-            .children(
-                (!self.store.backed_by_vault() || self.findings() > 0).then(|| {
-                    let label = self.findings_label();
-                    el("button")
-                        .class("security-summary-button")
-                        .attr("aria-label", &label)
-                        .attr("title", &label)
-                        .on_click(if self.store.backed_by_vault() {
-                            Msg::ShowFlagged
-                        } else {
-                            Msg::Navigate(Page::Security)
-                        })
-                        .child(icon("shield-alert", 15, 1.8))
-                        .child(el("span").text(label))
-                }),
+        let selecting_label = if selecting { "Done" } else { "Select items" };
+        let select = || {
+            el("button")
+                .id("select")
+                .attr("type", "button")
+                .attr("aria-label", selecting_label)
+                .attr("title", selecting_label)
+                .attr("aria-pressed", &selecting.to_string())
+                .on_click(Msg::Bulk(BulkAction::Mode))
+                .child(if selecting {
+                    el("span").text("Done")
+                } else {
+                    icon("select", 18, 1.7)
+                })
+        };
+        let heading = el("header")
+            .class("list-heading")
+            .child(
+                el("h2")
+                    .class("collection-title")
+                    .child(self.choices(VaultMenu::Filter)),
             )
-            .children(if self.list.pinned_list {
-                None
+            .child(if selecting && self.wide {
+                select().class("secondary-button select-done")
             } else {
-                search.take()
-            })
-            .child(self.choices(VaultMenu::Add));
+                self.choices(VaultMenu::Add)
+            });
         let folder_bar = (!self.list.pinned_list
             && self.bulk.is_none()
             && self.store.allows_folders()
@@ -570,7 +624,7 @@ impl Desktop {
                 }
                 let mut bar = el("div")
                     .class("vault-folder-bar")
-                    .child(
+                    .child(shell::enters(
                         el("input")
                             .id("folder-name-input")
                             .attr("type", "text")
@@ -578,7 +632,9 @@ impl Desktop {
                             .attr("aria-label", "Folder name")
                             .attr("value", &self.workflows.folder_input)
                             .on_input(|v| Msg::Workflow(WorkflowMsg::FolderInput(v))),
-                    )
+                        (!matches!(self.list.collection, Collection::Stored(_)))
+                            .then_some(Msg::Workflow(WorkflowMsg::CreateFolder)),
+                    ))
                     .child(
                         el("button")
                             .id("create-folder")
@@ -619,48 +675,33 @@ impl Desktop {
                         .text("Close"),
                 )
             });
-        let mut panel =
-            el("section")
-                .class("entry-list-panel")
-                .attr("aria-label", "Saved items")
-                .child(
-                    el("div").class("panel-heading").child(
-                        el("div")
-                            .child(el("h2").child(el("bdi").text(self.list.collection.label())))
-                            .child(el("p").attr("role", "status").text(
-                                if self.store.searching() {
-                                    "Searching…".into()
-                                } else if count == 1 {
-                                    "1 item".into()
-                                } else {
-                                    format!("{count} items")
-                                },
-                            )),
-                    ),
-                )
-                .children(search)
-                .child(self.list_tools())
-                .children(folder_bar)
-                .children(
-                    self.workflows
-                        .folder_notice
-                        .as_deref()
-                        .filter(|_| self.workflows.folder_panel_open)
-                        .map(|notice| {
-                            el("p")
-                                .id("folder-feedback")
-                                .attr("role", "status")
-                                .text(notice)
-                        }),
-                );
-        if self.filtered() {
+        let mut panel = el("section")
+            .class("entry-list-panel")
+            .attr("aria-label", "Saved items")
+            .child(heading)
+            .child(search)
+            .children(folder_bar)
+            .children(
+                self.workflows
+                    .folder_notice
+                    .as_deref()
+                    .filter(|_| self.workflows.folder_panel_open)
+                    .map(|notice| {
+                        el("p")
+                            .id("folder-feedback")
+                            .attr("role", "status")
+                            .text(notice)
+                    }),
+            );
+        let narrowed = self.list.collection != Collection::All || self.list.flagged;
+        if self.filtered() && (!self.wide || narrowed && self.list.kind_filter.is_some()) {
             let mut active_filters = el("div")
                 .class("active-filters")
                 .attr("role", "group")
                 .attr("aria-label", "Active filters");
-            if self.list.collection != Collection::All || self.list.flagged {
+            if narrowed {
                 let label = if self.list.flagged {
-                    "Needs attention"
+                    "Needs a look"
                 } else {
                     self.list.collection.label()
                 };
@@ -688,6 +729,34 @@ impl Desktop {
             }
             panel = panel.child(active_filters);
         }
+        let panel = panel.children(self.pocket());
+        let total =
+            el("p")
+                .class("item-count")
+                .attr("role", "status")
+                .text(if self.store.searching() {
+                    "Searching…".into()
+                } else if count == 0 {
+                    String::new()
+                } else if count == 1 {
+                    "1 item".into()
+                } else {
+                    format!("{count} items")
+                });
+        let panel = panel.children((count > 0 || selecting || self.store.searching()).then(|| {
+            el("div")
+                .class("list-tools")
+                .child(match self.bulk.as_ref().filter(|_| self.wide) {
+                    Some(bulk) => self.bulk_all(bulk),
+                    None => total,
+                })
+                .children((!(selecting && self.wide)).then(|| {
+                    select()
+                        .class("select-logins-button")
+                        .class_if("active", selecting)
+                }))
+                .child(self.choices(VaultMenu::Sort))
+        }));
         let mut layout = el("div")
             .class(if self.list.detail {
                 "vault-layout pane-detail"
@@ -696,38 +765,40 @@ impl Desktop {
             })
             .children(self.shows_results().then(|| {
                 panel
-                    .children(self.bulk.as_ref().map(|b| self.bulk_bar(b)))
+                    .children(
+                        self.bulk
+                            .as_ref()
+                            .filter(|_| !self.wide)
+                            .map(|b| self.bulk_bar(b)),
+                    )
                     .child(self.results())
             }));
-        if self.list.detail {
-            if self.wide {
-                layout = layout.style(&format!(
-                    "grid-template-columns:{}px auto minmax(0,1fr)",
-                    self.list_width
-                ));
-            }
+        if self.wide {
+            layout = layout.style(&format!(
+                "grid-template-columns:{}rem auto minmax(0,1fr)",
+                f64::from(self.list_width) / 16.
+            ));
+        }
+        if self.list.detail || self.wide {
             layout = layout.child(self.list_resizer()).child(
                 el("section")
                     .class("login-card-area")
-                    .child(
-                        el("button")
-                            .id("back")
-                            .class("vault-back-button")
-                            .on_click(Msg::Back)
-                            .child(icon("chevron-left", 15, 1.8))
-                            .text(" Back to items"),
-                    )
-                    .children(self.recent_strip())
-                    .children(self.login_card()),
+                    .attr("aria-label", "Item details")
+                    .children(if self.list.detail {
+                        self.login_card()
+                    } else {
+                        vec![self.vault_idle()]
+                    }),
             );
         }
-        let copied = self.copy.status().filter(|_| !self.list.detail);
         workspace
-            .child(header)
-            .children(notice)
-            .children(copied)
-            .children(self.first_steps())
-            .children(self.pending_changes(pending_changes::Place::List))
+            .child(
+                el("div")
+                    .class("vault-notices")
+                    .children(notice)
+                    .children(self.first_steps())
+                    .children(self.pending_changes(pending_changes::Place::List)),
+            )
             .child(layout.key("layout"))
     }
 
@@ -741,74 +812,41 @@ impl Desktop {
         {
             options.push(Collection::Recent);
         }
-        if matches!(self.list.collection, Collection::Tag(_)) {
-            options.push(self.list.collection.clone());
-        }
         if let Some(folders) = &self.store.folders {
             options.extend(folders.iter().cloned().map(Collection::Stored));
         } else {
-            options.extend(self.folders.map(Collection::Folder));
+            options.extend(self.destinations().into_iter().map(Collection::Folder));
         }
+        let has_folders = options
+            .iter()
+            .any(|place| matches!(place, Collection::Stored(_) | Collection::Folder(_)));
+        let loose = |login: &Rc<Login>| !login.deleted && login.folder.is_none();
+        if self.list.collection == Collection::Unfiled
+            || has_folders && self.logins.iter().any(loose)
+        {
+            options.push(Collection::Unfiled);
+        }
+        options.extend(self.held_tags().into_iter().map(Collection::Tag));
         options
     }
 
-    fn list_tools(&self) -> El<Msg> {
-        let mut tools = el("div").class("vault-list-tools");
-        if self.wide && !self.list.detail {
-            tools = tools.child(
-                el("div")
-                    .class("vault-segments collections")
-                    .attr("role", "group")
-                    .attr("aria-label", "Collections")
-                    .child(selection::segment(self.segment_positions[0].clone()))
-                    .children(self.collections().into_iter().take(4).map(|c| {
-                        el("button")
-                            .attr("aria-pressed", &(c == self.list.collection).to_string())
-                            .on_click(Msg::Collection(c.clone()))
-                            .child(el("bdi").text(c.label()))
-                    })),
-            );
+    fn held_tags(&self) -> Vec<String> {
+        let mut tags: Vec<String> = Vec::new();
+        let chosen = match &self.list.collection {
+            Collection::Tag(tag) => Some(tag),
+            _ => None,
+        };
+        let held = self
+            .logins
+            .iter()
+            .filter(|login| !login.deleted)
+            .flat_map(|login| &login.tags);
+        for tag in chosen.into_iter().chain(held) {
+            if !tags.iter().any(|known| collection::same_tag(known, tag)) {
+                tags.push(tag.clone());
+            }
         }
-        tools = tools
-            .child(self.choices(VaultMenu::Filter))
-            .child(self.choices(VaultMenu::Sort))
-            .child(
-                el("button")
-                    .class("select-logins-button")
-                    .id("select")
-                    .class_if("active", self.bulk.is_some())
-                    .attr("aria-pressed", &self.bulk.is_some().to_string())
-                    .on_click(Msg::Bulk(BulkAction::Mode))
-                    .text(if self.bulk.is_some() {
-                        "Done"
-                    } else {
-                        "Select"
-                    }),
-            );
-        if self.wide && !self.list.detail {
-            tools = tools.child(
-                el("div")
-                    .class("vault-segments")
-                    .attr("role", "group")
-                    .attr("aria-label", "Item layout")
-                    .child(selection::segment(self.segment_positions[1].clone()))
-                    .children(
-                        [(true, "Grid view", "grid"), (false, "List view", "list")]
-                            .into_iter()
-                            .map(|(grid, label, name)| {
-                                el("button")
-                                    .attr("aria-label", label)
-                                    .attr("title", label)
-                                    .attr(
-                                        "aria-pressed",
-                                        &(grid == self.list.grid_preferred).to_string(),
-                                    )
-                                    .on_click(Msg::Grid(grid))
-                                    .child(icon(name, 18, 1.8))
-                            }),
-                    ),
-            );
-        }
-        tools
+        tags.sort_by_key(|tag| tag.to_lowercase());
+        tags
     }
 }

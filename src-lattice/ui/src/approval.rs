@@ -44,6 +44,7 @@ pub enum Reply {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Choice {
+    pub kind: backend::RecordKind,
     pub label: String,
     pub detail: String,
     pub note: String,
@@ -249,6 +250,15 @@ impl Panel {
         let offer = self.current.as_ref()?;
         let id = offer.id;
         let cancel = Msg::Live(Event::Decline(id));
+        let origin = (!offer.origin.is_empty()).then(|| {
+            asking(
+                "Requesting page",
+                "globe",
+                el("code")
+                    .id("live-origin")
+                    .child(el("bdi").text(vault_text(&offer.origin))),
+            )
+        });
         let mut fields = el("div").class("editor-fields").children(
             offer
                 .detail
@@ -256,18 +266,6 @@ impl Panel {
                 .enumerate()
                 .map(|(index, line)| el("p").key(index).text(vault_text(line))),
         );
-        if !offer.origin.is_empty() {
-            fields = fields.child(
-                el("div")
-                    .class("approval-origin")
-                    .child(el("span").text("Requesting page"))
-                    .child(
-                        el("code")
-                            .id("live-origin")
-                            .child(el("bdi").text(vault_text(&offer.origin))),
-                    ),
-            );
-        }
         if !offer.caution.is_empty() {
             fields = fields.child(
                 el("div")
@@ -355,38 +353,36 @@ impl Panel {
                 ));
         }
         let ready = self.can_answer() && (!offer.proof || !self.proof.is_empty());
-        fields = fields.children(offer.choices.iter().enumerate().map(|(i, choice)| {
-            if !choice.action.is_empty() {
-                return approval_row(choice).key(i).child(
-                    el("button")
-                        .id(&format!("live-choice-{i}"))
-                        .attr("type", "button")
-                        .class(if offer.choices.len() == 1 {
-                            "primary-button"
-                        } else {
-                            "secondary-button"
-                        })
-                        .attr(
-                            "aria-label",
-                            &format!("{} {}", choice.action, vault_text(&choice.label)),
-                        )
-                        .attr_if("disabled", "", !ready)
-                        .on_click(Msg::Live(Event::Choose(id, i)))
-                        .text(choice.action),
-                );
-            }
-            el("button")
+        let answer = |i: usize, choice: &Choice, class: &str| {
+            let button = el("button")
                 .key(i)
                 .id(&format!("live-choice-{i}"))
                 .attr("type", "button")
-                .class(if offer.choices.len() == 1 {
-                    "primary-button"
-                } else {
-                    "secondary-button"
-                })
+                .class(class)
                 .attr_if("disabled", "", !ready)
-                .on_click(Msg::Live(Event::Choose(id, i)))
-                .text(vault_text(&choice.label))
+                .on_click(Msg::Live(Event::Choose(id, i)));
+            if choice.action.is_empty() {
+                return button.text(vault_text(&choice.label));
+            }
+            button
+                .attr(
+                    "aria-label",
+                    &format!("{} {}", choice.action, vault_text(&choice.label)),
+                )
+                .text(choice.action)
+        };
+        let only = match offer.choices.as_slice() {
+            [choice] => Some(answer(0, choice, "primary-button")),
+            _ => None,
+        };
+        fields = fields.children(offer.choices.iter().enumerate().filter_map(|(i, choice)| {
+            let button = only
+                .is_none()
+                .then(|| answer(i, choice, "secondary-button"));
+            if choice.action.is_empty() {
+                return button;
+            }
+            Some(approval_row(choice).key(i).children(button))
         }));
         Some(
             el("div")
@@ -399,7 +395,8 @@ impl Panel {
                         .child(
                             el("header")
                                 .class("editor-header")
-                                .child(el("h2").id("live-heading").text(vault_text(&offer.title))),
+                                .child(el("h2").id("live-heading").text(vault_text(&offer.title)))
+                                .children(origin),
                         )
                         .child(fields)
                         .child(
@@ -424,17 +421,26 @@ impl Panel {
                                     el("button")
                                         .id("live-decline")
                                         .attr("type", "button")
-                                        .class("text-button")
+                                        .class("secondary-button")
                                         .on_click(cancel)
                                         .text(offer.decline),
-                                ),
+                                )
+                                .children(only),
                         ),
                 ),
         )
     }
 }
 
-fn approval_row(choice: &Choice) -> El<Msg> {
+pub(super) fn asking(label: &str, glyph: &str, value: El<Msg>) -> El<Msg> {
+    el("p")
+        .class("approval-origin")
+        .child(icon(glyph, 16, 1.8))
+        .child(el("span").class("sr-only").text(format!("{label}: ")))
+        .child(value)
+}
+
+pub(super) fn approval_row(choice: &Choice) -> El<Msg> {
     let mut text = el("span")
         .class("approval-choice-text")
         .child(el("strong").child(el("bdi").text(vault_text(&choice.label))));
@@ -445,7 +451,10 @@ fn approval_row(choice: &Choice) -> El<Msg> {
                 .child(el("bdi").text(vault_text(line))),
         );
     }
-    el("div").class("approval-choice").child(text)
+    el("div")
+        .class("approval-choice")
+        .child(widgets::title_avatar(&choice.label, Some(choice.kind)))
+        .child(text)
 }
 
 const WAITING: &str = "A request is waiting. Finish or close this to see it.";
@@ -585,6 +594,7 @@ impl Desktop {
                 }
             }
             Event::ScanFinished(epoch, report) if !input => {
+                self.hold_recent();
                 if let Some(data) = self
                     .store
                     .connected
@@ -593,6 +603,8 @@ impl Desktop {
                     .filter(|d| d.stamp.epoch == epoch)
                 {
                     data.desktop.breach = report;
+                    self.recompute_findings();
+                    self.refresh_shown();
                 }
             }
             Event::LoginChecked(epoch, id, found) if !input => {
@@ -643,7 +655,7 @@ impl Desktop {
                 if ok {
                     self.remember(|choice| choice.keep_in_tray = enabled);
                 } else {
-                    prefs.shortcut_error = Some("Sesame could not update the tray icon.");
+                    prefs.shortcut_error = Some("Sesame couldn't update the tray icon.");
                 }
             }
             Event::Shortcut(label) if !input => {
@@ -657,7 +669,8 @@ impl Desktop {
                     prefs.shortcut_input.clone_from(&label);
                     self.remember(|choice| choice.shortcut = label);
                 } else {
-                    prefs.shortcut_error = Some("The desktop could not register that shortcut.");
+                    prefs.shortcut_error =
+                        Some("Sesame couldn't register that shortcut. Try another one.");
                 }
             }
             Event::Quit if !input => {
@@ -680,6 +693,9 @@ impl Desktop {
                 self.approval.focused = active;
                 if !active {
                     self.quick = None;
+                    self.unlock.peek = false;
+                    self.workflows.tools.peek = false;
+                    self.store.connected.proof_shown = false;
                     self.approval.clipboard_result(false);
                     self.workflows.release_armed = false;
                     self.approval.proof = Secret::new();

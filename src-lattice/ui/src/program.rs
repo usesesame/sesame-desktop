@@ -11,8 +11,7 @@ pub(super) fn demo_password(login: &Login) -> Secret {
 
 impl Desktop {
     pub(super) fn focus_all_items(&mut self, cx: &mut Context<Msg>) {
-        self.workflows.clear_settings_inputs();
-        self.integrations.close_settings_forms();
+        self.leave_settings();
         self.retire_release(cx);
         self.integrations.about.link_error = None;
         self.store.connected.leave();
@@ -57,6 +56,16 @@ impl Desktop {
     }
 }
 
+pub(crate) fn interface_scale(width: f32, height: f32) -> f32 {
+    if width >= 2200. && height >= 1150. {
+        1.2
+    } else if width >= 1700. && height >= 900. {
+        1.1
+    } else {
+        1.
+    }
+}
+
 impl Program for Desktop {
     type Msg = Msg;
 
@@ -89,13 +98,17 @@ impl Program for Desktop {
                 }
                 _ => None,
             })
-            .child(el("div").id("app").child(self.chrome()).child(screen.key(
-                if self.page.is_some() {
-                    "shell"
-                } else {
-                    "unlock"
-                },
-            )));
+            .child(
+                el("div")
+                    .id("app")
+                    .child(self.chrome())
+                    .child(screen.key(if self.page.is_some() {
+                        "shell"
+                    } else {
+                        "unlock"
+                    }))
+                    .child(self.toasts_view()),
+            );
         if let Some(dialog) = self.approval.view() {
             return root.child(dialog);
         }
@@ -181,7 +194,8 @@ impl Program for Desktop {
         self.account_menu = None;
         self.items = Default::default();
         self.clear_open = false;
-        self.list.recent.clear();
+        self.home.editing = false;
+        self.list.forget_recent();
         self.list.query.clear();
         self.list.menu = None;
         self.list.kind_filter = None;
@@ -205,16 +219,25 @@ impl Program for Desktop {
         self.refresh_shown();
     }
 
-    fn resized(&mut self, width: f32, _height: f32) -> bool {
+    fn resized(&mut self, width: f32, height: f32) -> bool {
         let wide = width > 960.0;
         let compact = width <= 860.;
-        let changed = wide != self.wide || compact != self.compact_settings;
+        let scale = interface_scale(width, height);
+        let changed = wide != self.wide || compact != self.compact_settings || scale != self.scale;
+        let roomy = self.roomy();
+        self.scale = scale;
+        self.room = width / scale;
+        let changed = changed || roomy != self.roomy();
         self.compact_settings = compact;
         if !compact {
             self.workflows.settings_picker.dismiss();
         }
         self.markers_dirty = true;
-        self.wide = wide;
+        self.flow.asked = true;
+        self.hops.asked = true;
+        if std::mem::replace(&mut self.wide, wide) != wide {
+            self.refresh_shown();
+        }
         if changed {
             self.account_menu = None;
         }
@@ -223,12 +246,18 @@ impl Program for Desktop {
 
     fn update(&mut self, msg: Msg, cx: &mut Context<Self::Msg>) {
         let before = self.shown_secrets();
-        let redrawn = cx.from_input() && self.edits_or_filters_secrets();
+        let redrawn =
+            cx.from_input() && !msg.opens_or_closes_a_list() && self.edits_or_filters_secrets();
+        self.flow.asked = true;
+        self.hops.asked = true;
         self.handle(msg, cx);
+        self.unlock.peek &= self.can_peek();
         self.show_held(cx);
+        self.tend_home(cx);
         self.watch_item_log(cx);
         self.watch_account(cx);
         self.tell_editing();
+        self.settle_toast(cx);
         let after = self.shown_secrets();
         if redrawn || before.iter().any(|secret| !after.contains(secret)) {
             cx.forget_text();
@@ -237,6 +266,17 @@ impl Program for Desktop {
 }
 
 impl Desktop {
+    fn go_home(&mut self) {
+        self.list.detail = self.list.pinned_list;
+        self.list.selected = None;
+        self.list.query.clear();
+        self.list.flagged = false;
+        self.list.kind_filter = None;
+        self.list.collection = Collection::All;
+        self.store.matches = None;
+        self.refresh_shown();
+    }
+
     fn handle(&mut self, msg: Msg, cx: &mut Context<Msg>) {
         match msg {
             Msg::Live(event) => {
@@ -247,6 +287,21 @@ impl Desktop {
                 self.workflows.release_armed = false;
                 if let Some((key, kind)) = self.copy.finish(id, success, cx, &mut self.workflows) {
                     self.record_use(key, kind, cx);
+                }
+                if let Some(copied) = self.copy.report.take() {
+                    self.tell_copied(copied);
+                }
+                return;
+            }
+            Msg::Toast(message) => {
+                if cx.from_input() == (message == toasts::ToastMsg::Close) {
+                    self.toasts.hear(message, cx);
+                }
+                return;
+            }
+            Msg::Home(HomeMsg::Minute) => {
+                if !cx.from_input() {
+                    self.home.minute = None;
                 }
                 return;
             }
@@ -465,6 +520,8 @@ impl Desktop {
                 | Msg::Workflow(
                     workflows::WorkflowMsg::SelectUnlockMethod(_)
                         | workflows::WorkflowMsg::UnlockPinInput(_)
+                        | workflows::WorkflowMsg::Peek
+                        | workflows::WorkflowMsg::PinKey(_)
                         | workflows::WorkflowMsg::UnlockRecoveryInput(_)
                         | workflows::WorkflowMsg::SubmitPinUnlock
                         | workflows::WorkflowMsg::SubmitRecoveryUnlock
@@ -507,6 +564,7 @@ impl Desktop {
             msg,
             Msg::BeginEdit(_)
                 | Msg::NewLogin
+                | Msg::AddSearched
                 | Msg::Service(..)
                 | Msg::Edit(..)
                 | Msg::Bulk(_)
@@ -520,19 +578,30 @@ impl Desktop {
                 | Msg::CopyPassword(_)
                 | Msg::CopyUsername(_)
                 | Msg::OpenLogin(_)
+                | Msg::OpenPass(_)
                 | Msg::OpenFinding(..)
+                | Msg::Home(_)
                 | Msg::Item(_)
         ) || (matches!(msg, Msg::Workflow(_)) && !is_timer_workflow))
             && !cx.from_input()
         {
             return;
         }
-        cx.cancel_press();
+        if let Msg::Workflow(tick @ WorkflowMsg::TickTotp(_)) = msg {
+            self.handle_workflow(tick, cx);
+            return;
+        }
+        let sliding = matches!(msg, Msg::Workflow(WorkflowMsg::ToolsSlide(_)));
+        if !sliding {
+            cx.cancel_press();
+        }
+        self.workflows.tools.sizing &= sliding;
         if matches!(
             msg,
             Msg::Account(..)
                 | Msg::Context(..)
                 | Msg::NewLogin
+                | Msg::AddSearched
                 | Msg::BeginEdit(_)
                 | Msg::Bulk(_)
                 | Msg::FocusSearch
@@ -568,11 +637,16 @@ impl Desktop {
         );
         let was_detail = self.list.detail;
         let previous_menu = self.list.menu.take();
+        if cx.from_input() {
+            self.home.arriving = false;
+            self.home.editing &= matches!(msg, Msg::Home(_));
+        }
         match msg {
             Msg::Live(_)
             | Msg::TitleBar(_)
             | Msg::CopyResult(..)
             | Msg::ClearCopy(_)
+            | Msg::Toast(_)
             | Msg::Window(_)
             | Msg::Account(..)
             | Msg::Edit(..)
@@ -591,8 +665,14 @@ impl Desktop {
                 }
                 self.begin_edit(None);
             }
+            Msg::AddSearched => {
+                let title: String = self.list.query.trim().chars().take(100).collect();
+                self.begin_edit(None);
+                self.editor.name(title);
+            }
             Msg::Bulk(action) => self.bulk_action(action, cx),
             Msg::Item(message) => self.item_action(message, cx),
+            Msg::Home(message) => self.home_message(message, cx),
             Msg::Context(index, request) => {
                 if self.bulk.is_none()
                     && self.shows_results()
@@ -644,8 +724,8 @@ impl Desktop {
             }
             Msg::ShellQuickAccess => self.focus_all_items(cx),
             Msg::Navigate(view) => {
-                self.workflows.clear_settings_inputs();
-                self.integrations.close_settings_forms();
+                let home = view == Page::Vault && self.page == Some(Page::Vault);
+                self.leave_settings();
                 self.bulk = None;
                 self.retire_release(cx);
                 self.integrations.about.link_error = None;
@@ -653,6 +733,9 @@ impl Desktop {
                 self.store.connected.leave();
                 self.workflows.leave_page();
                 self.page = Some(view);
+                if home {
+                    self.go_home();
+                }
                 self.store.activity_item = None;
                 self.sync_totp_timer(cx);
                 self.load_activity(cx);
@@ -738,11 +821,7 @@ impl Desktop {
                 let Some(&first) = self.list.order.keys().first() else {
                     return;
                 };
-                let Some(target) =
-                    self.list
-                        .order
-                        .navigate(from.unwrap_or(first), self.columns(), &key)
-                else {
+                let Some(target) = self.list.order.navigate(from.unwrap_or(first), 1, &key) else {
                     return;
                 };
                 if let Some(b) = &mut self.bulk {
@@ -766,7 +845,7 @@ impl Desktop {
             Msg::Select(i) | Msg::Recent(i) => {
                 let recent = matches!(msg, Msg::Recent(_));
                 let available = if recent {
-                    self.list.detail && self.bulk.is_none() && self.recent_item(i).is_some()
+                    self.bulk.is_none() && self.recent_item(i).is_some()
                 } else {
                     self.result_position(i).is_some()
                 };
@@ -807,21 +886,11 @@ impl Desktop {
                     cx.focus(SEARCH_ID);
                 }
             }
-            Msg::Grid(grid) => {
-                self.list.grid_preferred = grid;
-                if let Some(i) = self
-                    .bulk
-                    .as_ref()
-                    .and_then(|b| b.selection.focused())
-                    .or(self.list.selected)
-                {
-                    focus_account(cx, i);
-                }
-            }
             Msg::ToggleMenu(menu) => {
                 if previous_menu == Some(menu) {
                     cx.focus(menu.id())
-                } else if self.page == Some(Page::Vault)
+                } else if (self.page == Some(Page::Vault) || menu == VaultMenu::More)
+                    && self.page.is_some()
                     && (menu != VaultMenu::Add || self.bulk.is_none() && !self.store.login_only())
                 {
                     self.list.menu = Some(menu);
@@ -881,6 +950,13 @@ impl Desktop {
                     cx.focus("back");
                 }
             }
+            Msg::OpenPass(key) => {
+                if self.result_position(key).is_none() {
+                    self.handle(Msg::OpenLogin(key), cx);
+                } else {
+                    self.handle(Msg::Select(key), cx);
+                }
+            }
             Msg::OpenFinding(key, name) => {
                 self.handle(Msg::OpenLogin(key), cx);
                 if self.list.selected == Some(key) {
@@ -900,21 +976,8 @@ impl Desktop {
                 self.dark = self.system_dark;
                 self.remember(|choice| choice.theme = Theme::System);
             }
-            Msg::DataTab(data) => {
-                self.store.connected.leave();
-                self.workflows.clear_settings_inputs();
-                self.integrations.close_settings_forms();
-                self.preferences.data_tab = data;
-                self.workflows.settings_tab = if data {
-                    workflows::SettingsTab::Data
-                } else {
-                    workflows::SettingsTab::General
-                };
-                cx.focus(if self.compact_settings {
-                    "settings-picker"
-                } else {
-                    settings_tab_id(data)
-                });
+            Msg::ToggleShortcuts => {
+                self.preferences.shortcuts_open = !self.preferences.shortcuts_open
             }
             Msg::ToggleDiagnostics => {
                 self.preferences.diagnostics_open = !self.preferences.diagnostics_open
@@ -923,10 +986,9 @@ impl Desktop {
             Msg::Key(message) => self.key_action(message, cx),
             Msg::Workflow(action) => self.handle_workflow(action, cx),
             Msg::CopyUsername(i) | Msg::CopyPassword(i) | Msg::CopyWebsite(i) => {
-                if self.page != Some(Page::Vault)
-                    || !self.list.detail
-                    || self.list.selected != Some(i)
-                {
+                let opened = self.list.detail && self.list.selected == Some(i);
+                let on_home = !self.store.backed_by_vault() && self.on_home(i);
+                if self.page != Some(Page::Vault) || !opened && !on_home {
                     return;
                 }
                 let Some(login) = self.logins.get(i) else {
@@ -959,11 +1021,17 @@ impl Desktop {
                 match msg {
                     Msg::CopyUsername(_) if !login.username.is_empty() => {
                         cx.copy_text(&login.username);
-                        self.copy.begin("Username copied");
+                        self.copy.begin_from(
+                            "Username copied",
+                            details::CopiedFrom::Secret(i, backend::SecretField::Username),
+                        );
                     }
                     Msg::CopyWebsite(_) if !login.site.is_empty() => {
                         cx.copy_text(&login.site);
-                        self.copy.begin("Website copied");
+                        self.copy.begin_from(
+                            "Website copied",
+                            details::CopiedFrom::Secret(i, backend::SecretField::Website),
+                        );
                     }
                     Msg::CopyPassword(_) if login.has_password => {
                         if self.workflows.security_prefs.strict_presence {
@@ -986,7 +1054,11 @@ impl Desktop {
                         } else {
                             cx.copy_secret(&demo_password(login), Some(clear_after));
                         }
-                        self.copy.begin("Password copied");
+                        self.copy.begin_from(
+                            "Password copied",
+                            details::CopiedFrom::Secret(i, backend::SecretField::Password),
+                        );
+                        self.copy.clears_after(clear_after.as_secs());
                     }
                     _ => {}
                 }

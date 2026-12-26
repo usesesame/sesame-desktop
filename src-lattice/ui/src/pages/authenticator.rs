@@ -1,4 +1,64 @@
 use super::*;
+struct CodeCard<'a> {
+    avatar: El<Msg>,
+    issuer: &'a str,
+    account: &'a str,
+    code: Option<&'a str>,
+    remaining: u64,
+    period: u64,
+    ends: u64,
+    copied: bool,
+}
+
+impl CodeCard<'_> {
+    fn fill(self, button: El<Msg>) -> El<Msg> {
+        let expiring = self.code.is_some() && self.remaining <= 5;
+        let time = match self.code {
+            Some(_) => format!("{} left", quantity(self.remaining as usize, "second")),
+            None => "Code unavailable".into(),
+        };
+        button
+            .attr("title", &time)
+            .attr_if("disabled", "", self.code.is_none())
+            .child(self.avatar)
+            .child(
+                el("span")
+                    .class("authenticator-names")
+                    .child(el("strong").text(self.issuer))
+                    .child(el("small").text(self.account)),
+            )
+            .child(
+                el("span")
+                    .class("code-value")
+                    .child(
+                        el("code")
+                            .key(self.ends / self.period.max(1))
+                            .class("authenticator-code")
+                            .class_if("expiring", expiring)
+                            .text(self.code.map_or("--- ---".into(), widgets::spaced)),
+                    )
+                    .children(self.code.map(|_| {
+                        let (glyph, width) = if self.copied {
+                            ("check", 2.4)
+                        } else {
+                            ("copy", 1.7)
+                        };
+                        el("span")
+                            .class("code-copy-hint")
+                            .class_if("copied", self.copied)
+                            .attr("aria-hidden", "true")
+                            .child(icon(glyph, 18, width))
+                    })),
+            )
+            .child(widgets::countdown(
+                self.code.map(|_| self.remaining),
+                self.period,
+                self.ends / self.period.max(1),
+                &time,
+            ))
+    }
+}
+
 impl Desktop {
     fn totp_form(&self) -> El<Msg> {
         let auth = &self.workflows.auth;
@@ -8,13 +68,14 @@ impl Desktop {
                 .child(
                     el("div")
                         .class("workflow-field")
-                        .child(el("label").attr("for", "totp-issuer").text("Issuer"))
+                        .child(el("label").attr("for", "totp-issuer").text("Service"))
                         .child(
                             el("input")
                                 .id("totp-issuer")
                                 .attr("type", "text")
                                 .attr("value", &auth.issuer_input)
-                                .on_input(|v| Msg::Workflow(WorkflowMsg::TotpIssuer(v))),
+                                .on_input(|v| Msg::Workflow(WorkflowMsg::TotpIssuer(v)))
+                                .on_key(shell::on_enter(Msg::Workflow(WorkflowMsg::AddTotp))),
                         ),
                 )
                 .child(
@@ -26,19 +87,21 @@ impl Desktop {
                                 .id("totp-account")
                                 .attr("type", "text")
                                 .attr("value", &auth.account_input)
-                                .on_input(|v| Msg::Workflow(WorkflowMsg::TotpAccount(v))),
+                                .on_input(|v| Msg::Workflow(WorkflowMsg::TotpAccount(v)))
+                                .on_key(shell::on_enter(Msg::Workflow(WorkflowMsg::AddTotp))),
                         ),
                 )
                 .child(
                     el("div")
                         .class("workflow-field")
-                        .child(el("label").attr("for", "totp-secret").text("Base32 secret"))
+                        .child(el("label").attr("for", "totp-secret").text("Setup key"))
                         .child(
                             el("input")
                                 .id("totp-secret")
                                 .attr("type", "password")
                                 .secret_value(&auth.secret_input)
-                                .on_secret_input(|s| Msg::Workflow(WorkflowMsg::TotpSecret(s))),
+                                .on_secret_input(|s| Msg::Workflow(WorkflowMsg::TotpSecret(s)))
+                                .on_key(shell::on_enter(Msg::Workflow(WorkflowMsg::AddTotp))),
                         ),
                 ),
         );
@@ -52,12 +115,11 @@ impl Desktop {
         }
         form.child(
             el("div")
-                .class("workflow-actions")
-                .child(button(
-                    "totp-cancel",
-                    "Cancel",
-                    WorkflowMsg::TotpForm(false),
-                ))
+                .class("workflow-actions form-end")
+                .child(
+                    action("totp-cancel", "text-button", WorkflowMsg::TotpForm(false))
+                        .text("Cancel"),
+                )
                 .child(primary("totp-add", "Add code", WorkflowMsg::AddTotp)),
         )
     }
@@ -79,23 +141,31 @@ impl Desktop {
 
     fn attached_codes(&self) -> El<Msg> {
         let state = &self.store.connected;
-        let panel = page(
-            Page::Authenticator,
-            "Select an account to copy its current code.",
-            self.store.allows_login_options().then(|| {
-                state.button(
-                    "auth-choose",
-                    if state.choose_account {
-                        "Cancel"
-                    } else {
-                        "Add code"
-                    },
-                    "primary-button",
-                    ServiceAction::ChooseAccount(!state.choose_account),
-                )
-            }),
-        )
-        .children(self.copy.status());
+        let query = self.workflows.auth.query.trim().to_lowercase();
+        let long = state.codes.as_ref().is_some_and(|codes| codes.len() > 6);
+        let search =
+            (!state.choose_account && (long || !query.is_empty())).then(|| self.code_search());
+        let add = self.store.allows_login_options().then(|| {
+            state.button(
+                "auth-choose",
+                if state.choose_account {
+                    "Cancel"
+                } else {
+                    "Add code"
+                },
+                if state.choose_account {
+                    "secondary-button"
+                } else {
+                    "primary-button"
+                },
+                ServiceAction::ChooseAccount(!state.choose_account),
+            )
+        });
+        let tools = el("div")
+            .class("header-tools")
+            .children(search)
+            .children(add);
+        let panel = page(Page::Authenticator, "", Some(tools));
         if state.choose_account {
             let accounts = self.logins.iter().enumerate().filter(|(_, l)| {
                 !l.deleted
@@ -135,11 +205,27 @@ impl Desktop {
                 ),
             );
         }
-        if state.error.is_some() {
-            return workspace(panel.child(state.status(true)));
-        }
         let Some(codes) = &state.codes else {
-            return workspace(panel.child(notice("Loading codes…")));
+            if state.reading.is_none() {
+                return workspace(panel.child(empty("alert", "Codes didn't load", "")).child(
+                    el("div").class("workflow-actions").child(state.button(
+                        "codes-refresh",
+                        "Refresh vault",
+                        "secondary-button",
+                        ServiceAction::Refresh,
+                    )),
+                ));
+            }
+            return workspace(
+                panel
+                    .child(
+                        el("p")
+                            .class("sr-only")
+                            .attr("role", "status")
+                            .text("Loading codes…"),
+                    )
+                    .child(widgets::skeleton(5)),
+            );
         };
         if codes.is_empty() {
             return workspace(
@@ -162,7 +248,6 @@ impl Desktop {
             );
         }
         let now = workflows::current_unix_secs();
-        let query = self.workflows.auth.query.trim().to_lowercase();
         let login = |id: &str| {
             let rows = &state.data.as_ref()?.desktop.row_keys;
             self.logins.get(*rows.get(id)?)
@@ -177,7 +262,6 @@ impl Desktop {
                     || login(&entry.id).is_some_and(|row| row.username_lower.contains(&query))
             })
             .collect();
-        let panel = panel.child(self.code_search());
         if shown.is_empty() {
             return workspace(
                 panel.child(
@@ -190,83 +274,75 @@ impl Desktop {
             );
         }
         workspace(
-            panel.child(el("ul").class("authenticator-list utility-list").children(
-                shown.into_iter().map(|(i, entry)| {
-                    let remaining = entry.expires_at.saturating_sub(now);
-                    let expired = remaining == 0 || remaining > entry.period;
-                    let progress = remaining as f64 * 100.0 / entry.period.max(1) as f64;
-                    let issuer = vault_text(&entry.title);
-                    let time = format!("{} left", quantity(remaining as usize, "second"));
-                    el("li")
-                        .key(i)
-                        .child(
-                            el("button")
-                                .class("authenticator-row")
-                                .id(&format!("totp-copy-{i}"))
-                                .attr("type", "button")
-                                .attr_if("disabled", "", expired)
-                                .attr("aria-label", &format!("Copy code for {issuer}"))
-                                .on_click(state.msg(ServiceAction::CopyCode(i)))
-                                .child(match login(&entry.id) {
-                                    Some(row) => widgets::entry_avatar(row, false),
-                                    None => el("span")
-                                        .class("entry-avatar")
-                                        .attr("aria-hidden", "true")
-                                        .text(issuer.chars().take(1).collect::<String>()),
-                                })
-                                .child(
-                                    el("span")
-                                        .class("authenticator-names")
-                                        .child(el("strong").text(&issuer))
-                                        .child(el("small").text(vault_text(&entry.site))),
+            panel.child(
+                el("ul")
+                    .class("authenticator-list")
+                    .children(shown.into_iter().map(|(i, entry)| {
+                        let remaining = entry.expires_at.saturating_sub(now);
+                        let live = (1..=entry.period).contains(&remaining);
+                        let issuer = vault_text(&entry.title);
+                        let row = login(&entry.id);
+                        let account = row
+                            .map(|row| row.username.as_str())
+                            .filter(|name| !name.is_empty())
+                            .unwrap_or(&entry.site);
+                        let card = CodeCard {
+                            avatar: row.map_or_else(
+                                || widgets::title_avatar(&issuer, None),
+                                |row| widgets::entry_avatar(row, false),
+                            ),
+                            issuer: &issuer,
+                            account: &vault_text(account),
+                            code: live.then(|| entry.value.expose()),
+                            remaining,
+                            period: entry.period,
+                            ends: entry.expires_at,
+                            copied: self.copy.confirms_card(&entry.id),
+                        };
+                        let manage = |id: String, glyph, label: &str, remove: bool| {
+                            let label = format!("{label} code for {issuer}");
+                            state
+                                .button(
+                                    &id,
+                                    "",
+                                    "icon-button",
+                                    ServiceAction::ManageCode(i, remove),
                                 )
-                                .child(
-                                    el("code")
-                                        .class("authenticator-code")
-                                        .class_if("expiring", remaining <= 5)
-                                        .text(if expired {
-                                            "------"
-                                        } else {
-                                            entry.value.expose()
-                                        }),
-                                )
-                                .child(
-                                    el("span")
-                                        .class("code-countdown")
-                                        .style(&format!("--totp-progress:{progress}%"))
-                                        .attr("role", "img")
-                                        .attr("aria-label", &time)
-                                        .class_if("expiring", remaining <= 5)
-                                        .child(el("small").text(remaining.to_string())),
-                                )
-                                .child(el("span").class("copy-state").child(icon("copy", 16, 1.8))),
-                        )
-                        .children(self.store.allows_login_options().then(|| {
-                            el("div")
-                                .class("code-actions")
-                                .child(
-                                    state
-                                        .button(
-                                            &format!("code-edit-{i}"),
-                                            "Edit",
-                                            "text-button",
-                                            ServiceAction::ManageCode(i, false),
-                                        )
-                                        .attr("aria-label", &format!("Edit code for {issuer}")),
-                                )
-                                .child(
-                                    state
-                                        .button(
-                                            &format!("code-remove-{i}"),
-                                            "Remove",
-                                            "text-button",
-                                            ServiceAction::ManageCode(i, true),
-                                        )
-                                        .attr("aria-label", &format!("Remove code for {issuer}")),
-                                )
-                        }))
-                }),
-            )),
+                                .attr("aria-label", &label)
+                                .attr("title", &label)
+                                .child(icon(glyph, 16, 1.8))
+                        };
+                        el("li")
+                            .key(i)
+                            .class("code-card")
+                            .child(
+                                card.fill(
+                                    el("button")
+                                        .class("authenticator-row")
+                                        .id(&format!("totp-copy-{i}"))
+                                        .attr("type", "button")
+                                        .attr("aria-label", &format!("Copy code for {issuer}"))
+                                        .on_click(state.msg(ServiceAction::CopyCode(i))),
+                                ),
+                            )
+                            .children(self.store.allows_login_options().then(|| {
+                                el("div")
+                                    .class("code-actions")
+                                    .child(manage(
+                                        format!("code-edit-{i}"),
+                                        "pencil",
+                                        "Edit",
+                                        false,
+                                    ))
+                                    .child(manage(
+                                        format!("code-remove-{i}"),
+                                        "trash",
+                                        "Remove",
+                                        true,
+                                    ))
+                            }))
+                    })),
+            ),
         )
     }
 
@@ -283,12 +359,14 @@ impl Desktop {
         }
         let auth = &self.workflows.auth;
         let query = auth.query.trim().to_lowercase();
-        let search = self.code_search();
-        let panel = page(
-            Page::Authenticator,
-            "Select an account to copy its current code.",
-            Some(search),
-        );
+        let tools = el("div")
+            .class("header-tools")
+            .child(self.code_search())
+            .children(
+                (!auth.adding)
+                    .then(|| primary("totp-show-form", "Add code", WorkflowMsg::TotpForm(true))),
+            );
+        let panel = page(Page::Authenticator, "", Some(tools));
         let mut entries = auth
             .entries
             .iter()
@@ -312,7 +390,7 @@ impl Desktop {
                 .text("No codes match your search.")
         } else {
             el("ul")
-                .class("authenticator-list utility-list")
+                .class("authenticator-list")
                 .children(entries.map(|entry| {
                     let code = crypto_util::totp_code(
                         entry.secret_b32.expose(),
@@ -320,58 +398,32 @@ impl Desktop {
                         entry.period,
                         entry.digits,
                     );
-                    let invalid = code.is_err();
-                    let (code, remaining) = code.unwrap_or_else(|_| ("------".into(), 0));
-                    let progress = remaining as f64 * 100. / entry.period.max(1) as f64;
-                    let time = if invalid {
-                        "Code unavailable".to_string()
-                    } else {
-                        format!("{} left", quantity(remaining as usize, "second"))
-                    };
+                    let (code, remaining) =
+                        code.map_or((None, 0), |(code, left)| (Some(code), left));
                     let issuer = vault_text(&entry.issuer);
                     let account = vault_text(&entry.account);
+                    let card = CodeCard {
+                        avatar: self.avatar_titled(&entry.issuer, None),
+                        issuer: &issuer,
+                        account: &account,
+                        code: code.as_deref(),
+                        remaining,
+                        period: entry.period,
+                        ends: auth.now_secs + remaining,
+                        copied: self.copy.confirms_card(&entry.id.to_string()),
+                    };
                     el("li")
                         .key(entry.id)
+                        .class("code-card")
                         .child(
-                            action(
-                                &format!("totp-copy-{}", entry.id),
-                                "authenticator-row",
-                                WorkflowMsg::CopyTotp(entry.id),
-                            )
-                            .attr("aria-label", &format!("Copy code for {issuer} {account}"))
-                            .attr("title", &time)
-                            .attr_if("disabled", "", invalid)
-                            .child(
-                                el("span")
-                                    .class("entry-avatar")
-                                    .text(issuer.chars().take(1).collect::<String>()),
-                            )
-                            .child(
-                                el("span")
-                                    .class("authenticator-names")
-                                    .child(el("strong").text(&issuer))
-                                    .child(el("small").text(&account)),
-                            )
-                            .child(
-                                el("code")
-                                    .class("authenticator-code")
-                                    .class_if("expiring", remaining <= 5)
-                                    .text(code),
-                            )
-                            .child(
-                                el("span")
-                                    .class("code-countdown")
-                                    .style(&format!("--totp-progress:{progress}%"))
-                                    .attr("role", "img")
-                                    .attr("aria-label", &time)
-                                    .class_if("expiring", !invalid && remaining <= 5)
-                                    .child(el("small").text(if invalid {
-                                        "?".to_string()
-                                    } else {
-                                        remaining.to_string()
-                                    })),
-                            )
-                            .child(el("span").class("copy-state").child(icon("copy", 16, 1.8))),
+                            card.fill(
+                                action(
+                                    &format!("totp-copy-{}", entry.id),
+                                    "authenticator-row",
+                                    WorkflowMsg::CopyTotp(entry.id),
+                                )
+                                .attr("aria-label", &format!("Copy code for {issuer} {account}")),
+                            ),
                         )
                         .child(symbol(
                             &format!("totp-remove-{}", entry.id),
@@ -385,17 +437,8 @@ impl Desktop {
             panel.child(
                 el("div")
                     .class("authenticator-results")
-                    .children(self.copy.status())
-                    .child(result)
-                    .child(if auth.adding {
-                        self.totp_form()
-                    } else {
-                        el("div").class("workflow-actions").child(button(
-                            "totp-show-form",
-                            "Add code",
-                            WorkflowMsg::TotpForm(true),
-                        ))
-                    }),
+                    .children(auth.adding.then(|| self.totp_form()))
+                    .child(result),
             ),
         )
     }

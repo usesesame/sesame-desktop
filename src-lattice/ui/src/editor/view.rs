@@ -1,45 +1,84 @@
 use super::*;
 
+const MAIN: [&str; 5] = [
+    "login-title",
+    "login-url",
+    "login-username",
+    "login-password",
+    "login-folder",
+];
+
 impl Editor {
     pub(super) fn msg(&self, action: Action) -> Msg {
         Msg::Edit(self.serial, action)
     }
 
-    fn label(&self, id: &str, label: &str, field: El<Msg>) -> El<Msg> {
-        let error = self.error.filter(|e| e.0 == id).map(|(_, message)| {
+    fn failure(&self, id: &str) -> Option<&str> {
+        let (_, message) = self.error.filter(|e| e.0 == id)?;
+        Some(
             self.said
                 .as_deref()
                 .filter(|_| [SAVE_FAILED.1, ALIAS_FAILED].contains(&message))
-                .unwrap_or(message)
-        });
+                .unwrap_or(message),
+        )
+    }
+
+    fn control(&self, id: &str, label: &str, field: El<Msg>) -> El<Msg> {
+        let failed = self.failure(id).is_some();
+        field
+            .id(id)
+            .attr("aria-label", label)
+            .attr_if("aria-invalid", "true", failed)
+            .attr_if("aria-describedby", "login-error", failed)
+            .attr_if("disabled", "", self.pending.is_some())
+    }
+
+    fn problem(&self, id: &str) -> Option<El<Msg>> {
+        self.failure(id).map(|message| {
+            el("span")
+                .class("login-error")
+                .id("login-error")
+                .attr("role", "alert")
+                .text(message)
+        })
+    }
+
+    fn label(&self, id: &str, label: &str, field: El<Msg>) -> El<Msg> {
+        let hint = match id {
+            "login-websites" => {
+                Some("One address per line. Used when Browser filling is set to Whole site.")
+            }
+            "login-tags" => Some("Separate with commas."),
+            _ => None,
+        };
         el("label")
             .key(id)
             .attr("for", id)
-            .child(el("span").class("editor-caption").child(el("strong").text(label)).children(match id {
-                "login-url"=>Some("Used for opening and browser filling. Sesame treats www as the same site."),
-                "login-websites"=>Some("One http or https address per line. Sesame fills on these only when browser filling is set to Whole site."),
-                "login-tags"=>Some("Optional. Separate tags with commas."),
-                "login-folder"=>Some("Optional. Create and rename folders from the vault organizer."),
-                "login-username"=>Some("What the site calls a sign-in name, if it is not your email"),
-                "login-email"=>Some("Only if the site asks for this separately from a username"),
-                "login-recovery-email"|"login-recovery-phone"=>Some("Optional"),
-                _=>None,
-            }.map(|hint|el("span").class("field-hint").text(hint))))
             .child(
-                field
-                    .id(id)
-                    .attr("aria-label", label)
-                    .attr_if("aria-invalid", "true", error.is_some())
-                    .attr_if("aria-describedby", "login-error", error.is_some())
-                    .attr_if("disabled", "", self.pending.is_some()),
-            )
-            .children(error.map(|message| {
                 el("span")
-                    .class("login-error")
-                    .id("login-error")
-                    .attr("role", "alert")
-                    .text(message)
-            }))
+                    .class("editor-caption")
+                    .child(el("strong").text(label))
+                    .children(hint.map(|hint| el("span").class("field-hint").text(hint))),
+            )
+            .child(self.control(id, label, field))
+            .children(self.problem(id))
+    }
+
+    fn select(&self, id: &str, label: &str, field: El<Msg>, popup: Option<El<Msg>>) -> El<Msg> {
+        el("div")
+            .key(id)
+            .class("select-field")
+            .child(el("label").attr("for", id).text(label))
+            .child(
+                el("div")
+                    .class("select")
+                    .child(
+                        self.control(id, label, field.class("sort-select-trigger"))
+                            .child(chevron_down()),
+                    )
+                    .children(popup.map(|popup| popup.class("choice-menu select-menu"))),
+            )
+            .children(self.problem(id))
     }
 
     fn input(&self, field: Field, value: &str, placeholder: &str) -> El<Msg> {
@@ -81,7 +120,7 @@ impl Editor {
             .attr(
                 "placeholder",
                 if self.target.is_some() {
-                    "Leave blank to keep the saved password"
+                    "Leave blank to keep it"
                 } else {
                     ""
                 },
@@ -96,48 +135,66 @@ impl Editor {
         } else {
             "Show password"
         };
-        let tools = el("span")
-            .class("password-field")
-            .child(password)
+        let tools = el("span").class("password-field").child(password).child(
+            self.action("login-reveal", visible, "icon-button", Action::Reveal)
+                .attr("title", visible)
+                .attr_if(
+                    "disabled",
+                    "",
+                    self.password.is_empty() && !self.saved_password,
+                )
+                .attr("aria-pressed", if self.reveal { "true" } else { "false" })
+                .child(icon(if self.reveal { "eye-off" } else { "eye" }, 15, 1.8)),
+        );
+        let head = el("div")
+            .class("editor-caption")
+            .child(el("label").attr("for", "login-password").text("Password"))
             .child(
-                self.action("login-reveal", visible, "icon-button", Action::Reveal)
-                    .attr("title", visible)
-                    .attr_if(
-                        "disabled",
-                        "",
-                        self.password.is_empty() && !self.saved_password,
+                el("span")
+                    .class("password-tools")
+                    .child(
+                        self.action(
+                            "login-generate",
+                            "Generate a password",
+                            "text-button",
+                            Action::Generate,
+                        )
+                        .child(icon("refresh", 15, 1.8))
+                        .child(el("span").text("Generate")),
                     )
-                    .attr("aria-pressed", if self.reveal { "true" } else { "false" })
-                    .child(icon(if self.reveal { "eye-off" } else { "eye" }, 15, 1.8)),
-            )
-            .child(
-                self.action(
-                    "login-generate",
-                    "Generate a password",
-                    "icon-button",
-                    Action::Generate,
-                )
-                .attr("title", "Generate a password")
-                .child(icon("refresh", 15, 1.8)),
-            )
-            .child(
-                self.action(
-                    "login-generator-options",
-                    "Password options",
-                    "icon-button",
-                    Action::ToggleGenerator,
-                )
-                .attr("title", "Password options")
-                .attr(
-                    "aria-expanded",
-                    if self.generator_open { "true" } else { "false" },
-                )
-                .child(icon("settings", 15, 1.8)),
+                    .child(
+                        self.action(
+                            "login-generator-options",
+                            "Password options",
+                            "icon-button",
+                            Action::ToggleGenerator,
+                        )
+                        .attr("title", "Password options")
+                        .attr(
+                            "aria-expanded",
+                            if self.generator_open { "true" } else { "false" },
+                        )
+                        .child(icon("sliders", 16, 1.8)),
+                    ),
             );
+        let rating = (!self.password.is_empty() && !self.generator_open).then(|| {
+            let (strength, score) = crypto_util::evaluate_strength(self.password.expose());
+            el("div")
+                .class("password-rating")
+                .attr("role", "status")
+                .child(widgets::pins(strength.label(), score))
+                .child(
+                    el("span").text(
+                        crypto_util::password_weakness(self.password.expose())
+                            .unwrap_or(strength.label()),
+                    ),
+                )
+        });
         el("div")
             .class("password-group")
-            .child(el("label").attr("for", "login-password").text("Password"))
+            .child(head)
             .child(tools)
+            .children(rating)
             .children(
                 self.error
                     .filter(|err| err.0 == "login-password")
@@ -169,11 +226,7 @@ impl Editor {
                     }))
                     .child(el("span").text(format!("{length} characters"))),
             )
-            .child(
-                el("div")
-                    .class("strength-track")
-                    .child(el("span").style(&format!("width:{score}%"))),
-            )
+            .child(widgets::pins(strength.label(), score))
             .child(
                 el("div")
                     .class("length-setting")
@@ -261,13 +314,13 @@ impl Editor {
             .class("editor-section")
             .child(
                 el("div")
-                    .child(el("h3").text("Two-factor code"))
-                    .child(el("p").text("Paste the base32 secret or the full otpauth:// link.")),
+                    .child(el("h3").text("Two-step code"))
+                    .child(el("p").text("Paste the setup key or otpauth:// link from the site.")),
             )
             .child(
                 self.label(
                     "login-totp",
-                    "2FA secret",
+                    "Setup key",
                     el("input")
                         .attr("type", "password")
                         .attr("maxlength", "8192")
@@ -276,7 +329,7 @@ impl Editor {
                             if clearing {
                                 "The saved code will be removed"
                             } else if o.has_totp {
-                                "Leave blank to keep the saved secret"
+                                "Leave blank to keep it"
                             } else {
                                 "Optional"
                             },
@@ -306,15 +359,11 @@ impl Editor {
         let mut section =
             el("section")
                 .class("editor-section")
-                .child(
-                    el("div")
-                        .child(el("h3").text("Account recovery"))
-                        .child(el("p").text("Keep only the options this site actually offers.")),
-                )
+                .child(el("div").child(el("h3").text("Account recovery")))
                 .child(self.check(
                     "login-no-recovery",
-                    "This site has no separate recovery options",
-                    "Use this when there are no backup codes, recovery email, or recovery phone.",
+                    "This site has no recovery options",
+                    "No backup codes, recovery email or recovery phone.",
                     o.recovery_not_applicable,
                     Action::NoRecovery,
                 ))
@@ -360,7 +409,7 @@ impl Editor {
                         o.backup_code_count,
                         if o.backup_code_count == 1 { "" } else { "s" }
                     ),
-                    "New codes replace the saved ones. Clear this to remove them.",
+                    "New codes replace these. Clear this to remove them.",
                     !self.changes.remove_backup_codes,
                     Action::KeepCodes,
                 ));
@@ -374,20 +423,21 @@ impl Editor {
         )
     }
 
-    fn form(&self, folder: El<Msg>, matching: El<Msg>, aliases: bool) -> El<Msg> {
+    fn form(&self, folder: PickerView<Msg>, matching: PickerView<Msg>, aliases: bool) -> El<Msg> {
         let f = &self.fields;
-        let folder = if self.missing_folder {
+        let folder_trigger = if self.missing_folder {
             folder
+                .trigger
                 .attr("aria-valuetext", "Choose a folder")
                 .child(el("span").text("Choose a folder"))
         } else {
-            folder
+            folder.trigger
         };
         let mut form = el("div")
             .class("editor-fields")
             .id("login-fields")
-            .child(self.input(Field::Name, &f.name, "e.g. GitHub…"))
-            .child(self.input(Field::Website, &f.website, "e.g. github.com…"));
+            .child(self.input(Field::Name, &f.name, ""))
+            .child(self.input(Field::Website, &f.website, ""));
         if let Some(text) = &self.hints.note {
             form = form.child(
                 el("p")
@@ -396,35 +446,43 @@ impl Editor {
                     .text(text),
             );
         }
-        if let Some(o) = &f.options {
-            let note = match o.matching {
-                WebsiteMatch::Exact => {
-                    "Sesame offers this login only on the saved address and its www form."
-                }
-                WebsiteMatch::Site => {
-                    "Sesame also offers this login on other addresses under the same site, such as a sign-in subdomain, and says so before it fills."
-                }
-                WebsiteMatch::Never => {
-                    "Sesame never offers this login in the browser. You can still copy it from here."
-                }
-            };
-            form = form
-                .child(self.input(Field::Websites, &o.websites, "https://github.com/login"))
-                .child(self.label(
-                    "login-matching",
-                    "Browser filling",
-                    matching.class("sort-select-trigger").child(chevron_down()),
-                ))
-                .child(el("p").class("suggestion-note").text(note));
-        }
+        let email = f.options.as_ref().map(|o| {
+            let input = self.input(Field::Email, &o.email, "");
+            let alias = (aliases && o.email.is_empty()).then(|| {
+                self.action(
+                    "login-create-alias",
+                    "Create alias",
+                    "text-button",
+                    Action::CreateAlias,
+                )
+                .text(if self.creating_alias {
+                    "Creating alias…"
+                } else {
+                    "Create alias"
+                })
+            });
+            (aliases || !o.email.is_empty(), input, alias)
+        });
+        let username = self.input(Field::Username, &f.username, "");
+        let mut later = None;
+        form = match email {
+            Some((true, email, alias)) => form.child(
+                el("div")
+                    .class("editor-two-column")
+                    .child(username)
+                    .child(email)
+                    .children(alias),
+            ),
+            Some((false, email, _)) => {
+                later = Some(email);
+                form.child(username)
+            }
+            None => form.child(username),
+        };
         form = form
-            .child(self.input(Field::Tags, &f.tags, ""))
-            .children(self.tag_hints())
-            .child(self.label(
-                "login-folder",
-                "Folder",
-                folder.class("sort-select-trigger").child(chevron_down()),
-            ));
+            .child(self.password())
+            .children(self.generator_open.then(|| self.generator_view()));
+        form = form.child(self.select("login-folder", "Folder", folder_trigger, folder.popup));
         if let Some(folder) = self.hints.folder.as_ref().filter(|_| f.folder.is_none()) {
             let label = format!("Put it in {}", vault_text(folder.label()));
             form = form.child(
@@ -442,57 +500,80 @@ impl Editor {
                     ),
             );
         }
-        let username = self.input(Field::Username, &f.username, "");
-        if let Some(o) = &f.options {
-            form = form.child(
-                el("div")
-                    .class("editor-two-column")
-                    .child(username)
-                    .child(self.input(Field::Email, &o.email, ""))
-                    .children((aliases && o.email.is_empty()).then(|| {
-                        self.action(
-                            "login-create-alias",
-                            "Create alias",
-                            "text-button",
-                            Action::CreateAlias,
-                        )
-                        .text(if self.creating_alias {
-                            "Creating alias…"
-                        } else {
-                            "Create alias"
-                        })
-                    })),
-            );
-        } else {
-            form = form.child(username);
-        }
-        form = form
-            .child(self.password())
-            .children(self.generator_open.then(|| self.generator_view()));
-        if let Some(o) = &f.options {
-            if self.attached {
-                form = form.child(self.two_factor(o));
-            }
-            form = form.child(self.recovery(o));
-        }
-        form.child(self.input(
-            Field::Notes,
-            &f.notes,
-            "Anything useful to remember about this account…",
-        ))
-        .children(f.options.as_ref().map(|_| self.custom_fields()))
+        let open = self.opened();
+        let form = form.child(
+            self.action("login-more", "More options", "editor-more", Action::More)
+                .attr("aria-expanded", if open { "true" } else { "false" })
+                .child(el("span").text("More options"))
+                .child(chevron_down()),
+        );
+        let more = el("div")
+            .class("editor-extra")
+            .attr_if("hidden", "", !open)
+            .children(later)
+            .child(self.input(Field::Tags, &f.tags, ""))
+            .children(self.tag_hints())
+            .child(self.input(Field::Notes, &f.notes, ""));
+        let Some(o) = &f.options else {
+            return form.child(more);
+        };
+        let more = more
+            .children(self.attached.then(|| self.two_factor(o)))
+            .child(
+                el("section")
+                    .class("editor-section")
+                    .child(el("h3").text("Where Sesame fills it"))
+                    .child(self.select(
+                        "login-matching",
+                        "Browser filling",
+                        matching.trigger,
+                        matching.popup,
+                    ))
+                    .child(self.input(Field::Websites, &o.websites, "https://github.com/login")),
+            )
+            .child(self.recovery(o))
+            .child(self.custom_fields());
+        form.child(more)
+    }
+
+    fn opened(&self) -> bool {
+        self.more || self.error.is_some_and(|(field, _)| !MAIN.contains(&field))
     }
 
     pub(super) fn dialog(&self, refresh_required: bool, aliases: bool) -> El<Msg> {
-        let folder = self.folders.view(
+        let ticked = |option: El<Msg>| {
+            option.child(el("span").class("menu-check").child(icon("check", 16, 2.)))
+        };
+        let folder = self.folders.view_with(
             (!self.missing_folder).then_some(&self.fields.folder),
             |event| self.msg(Action::Folder(event)),
+            |option, _| ticked(option).child(icon("folder", 17, 1.7).class("menu-glyph")),
         );
-        let matching = self
-            .matching
-            .view(self.fields.options.as_ref().map(|o| &o.matching), |event| {
-                self.msg(Action::Matching(event))
-            });
+        let matching = self.matching.view_with(
+            self.fields.options.as_ref().map(|o| &o.matching),
+            |event| self.msg(Action::Matching(event)),
+            |option, choice| {
+                let (label, meaning) = match choice {
+                    WebsiteMatch::Exact => {
+                        ("This address only", "The saved address and its www form")
+                    }
+                    WebsiteMatch::Site => (
+                        "Whole site",
+                        "Other addresses on the site too. Sesame says so before it fills",
+                    ),
+                    WebsiteMatch::Never => (
+                        "Never fill",
+                        "Never offered in the browser. You can still copy it",
+                    ),
+                };
+                ticked(
+                    option
+                        .class("explained")
+                        .attr("aria-label", &format!("{label}. {meaning}."))
+                        .child(el("small").text(meaning)),
+                )
+            },
+        );
         let deleting = matches!(self.step, Step::Delete);
         let discard = matches!(self.step, Step::Discard | Step::Delete);
         let inspecting = matches!(self.step, Step::Inspect(_));
@@ -509,7 +590,7 @@ impl Editor {
         } else if self.target.is_some() {
             ("Edit login", "login-title")
         } else {
-            ("Add a login", "login-title")
+            ("Add login", "login-title")
         };
         let pending = self.pending.is_some();
         let close = if discard {
@@ -533,6 +614,7 @@ impl Editor {
         let body = el("div")
             .class("modal login-editor")
             .class_if("confirm-edit", discard || verifying || showing)
+            .class_if("fits", !self.opened())
             .child(header)
             .child(if let Step::Shown(password) = &self.step {
                 el("div")
@@ -549,7 +631,7 @@ impl Editor {
                     .child(
                         el("p")
                             .class("confirmation-copy")
-                            .text("Sesame hides this password automatically."),
+                            .text("This hides automatically."),
                     )
             } else if let Step::Verify(value) | Step::Inspect(value) = &self.step {
                 let serial = self.serial;
@@ -564,20 +646,20 @@ impl Editor {
                     .class("editor-fields")
                     .key("confirmation")
                     .child(el("p").class("confirmation-copy").text(if inspecting {
-                        "Enter your master password to show the saved password."
+                        "Enter your master password to show it."
                     } else {
-                        "Enter your master password to save these changes."
+                        "Enter your master password to save."
                     }))
                     .child(self.label("confirm-password", "Master password", input))
             } else {
-                self.form(folder.trigger, matching.trigger, aliases)
+                self.form(folder, matching, aliases)
                     .attr_if("hidden", "", discard)
             })
             .children(discard.then(|| {
                 el("p").class("discard-copy").text(if deleting {
-                    "This login will move to Trash. You can restore it within 30 days."
+                    "You can restore it from Trash for 30 days."
                 } else {
-                    "Your changes to this login will be lost."
+                    "Your changes will be lost."
                 })
             }))
             .children((refresh_required && !discard).then(|| {
@@ -601,7 +683,11 @@ impl Editor {
                 actions
                     .child(
                         el("button")
-                            .class("secondary-button")
+                            .class(if deleting {
+                                "danger-button"
+                            } else {
+                                "secondary-button"
+                            })
                             .id(if deleting {
                                 "confirm-delete-login"
                             } else {
@@ -616,7 +702,11 @@ impl Editor {
                     )
                     .child(
                         el("button")
-                            .class("primary-button")
+                            .class(if deleting {
+                                "secondary-button"
+                            } else {
+                                "primary-button"
+                            })
                             .id("keep-editing")
                             .on_click(self.msg(Action::Keep))
                             .text("Keep editing"),
@@ -636,7 +726,7 @@ impl Editor {
                     )
                     .child(
                         el("button")
-                            .class("secondary-button")
+                            .class("text-button")
                             .id(if verifying {
                                 "cancel-confirm"
                             } else {
@@ -672,10 +762,10 @@ impl Editor {
                             .text(match (verifying, pending) {
                                 (_, true) if inspecting => "Checking…",
                                 (true, false) if inspecting => "Show password",
-                                (true, false) => "Confirm and save",
+                                (true, false) => "Save",
                                 (_, true) if self.creating_alias => "Creating alias…",
                                 (_, true) => "Saving…",
-                                _ => "Save login",
+                                _ => "Save",
                             })
                     })
             });
@@ -696,11 +786,5 @@ impl Editor {
                     .then_some(Msg::Lock)
             })
             .child(body)
-            .children(
-                matching
-                    .popup
-                    .map(|p| p.class("choice-menu editor-folders")),
-            )
-            .children(folder.popup.map(|p| p.class("choice-menu editor-folders")))
     }
 }

@@ -153,3 +153,41 @@ fn deleting_a_folder_says_where_its_items_go_and_waits_for_a_second_press() {
     assert_eq!(state.lock().unwrap().folders.len(), 1);
     assert_eq!(state.lock().unwrap().records.len(), 2);
 }
+
+#[test]
+fn the_filter_menu_lists_every_tag_once_and_the_items_without_a_folder() {
+    let (mut rt, _) = vault(false);
+    let rows = Rc::make_mut(&mut rt.program.logins);
+    Rc::make_mut(&mut rows[0]).tags = vec!["Boats".into(), "archive".into()];
+    Rc::make_mut(&mut rows[1]).tags = vec!["boats".into()];
+    Rc::make_mut(&mut rows[1]).folder = None;
+    rt.program.refresh_shown();
+    let places = rt.program.collections();
+    let tags: Vec<_> = places
+        .iter()
+        .filter(|place| matches!(place, Collection::Tag(_)))
+        .map(Collection::label)
+        .collect();
+    assert_eq!(tags, ["archive", "Boats"]);
+    let at = |wanted: &str| {
+        let found = places.iter().position(|place| place.label() == wanted);
+        format!("filter-{}", found.unwrap())
+    };
+    for (place, shown) in [
+        ("Boats", vec![0, 1]),
+        ("archive", vec![0]),
+        ("Unfiled", vec![1]),
+    ] {
+        click(&mut rt, "filter");
+        let entry = input::node(&rt, &at(place)).unwrap();
+        let doc = &rt.view().doc;
+        let words: String = doc
+            .descendants(entry)
+            .into_iter()
+            .filter_map(|node| doc.text(node))
+            .collect();
+        assert_eq!(words, format!("{place}{}", shown.len()));
+        click(&mut rt, &at(place));
+        assert_eq!(rt.program.shown_indices(), shown, "{place}");
+    }
+}

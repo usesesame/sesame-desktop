@@ -1,3 +1,4 @@
+use super::connected::focused;
 use super::vault_key::{Held, KeyVault, sent, text};
 use super::*;
 use crate::approval::{Bridge, Event};
@@ -78,40 +79,88 @@ fn tell(rt: &mut TestRt, epoch: u64, details: SyncDetails) {
     rt.view_mut().update().unwrap();
 }
 
-fn chrome(rt: &TestRt) -> String {
+fn status(rt: &TestRt) -> Option<(String, String)> {
     let doc = &rt.view().doc;
-    let bar = doc
-        .descendants(doc.root())
-        .into_iter()
-        .find(|&node| {
-            doc.element(node)
-                .is_some_and(|el| el.has_class("chrome-context"))
-        })
-        .unwrap();
-    doc.descendants(bar)
+    let button = input::node(rt, "sync-status")?;
+    let words = doc
+        .descendants(button)
         .into_iter()
         .filter_map(|node| doc.text(node))
-        .collect()
+        .collect();
+    let label = doc.element(button).unwrap().get_attr("aria-label");
+    Some((words, label.unwrap().into()))
 }
 
 #[test]
-fn the_title_bar_follows_sync_and_leads_to_its_settings() {
+fn the_sidebar_follows_sync_and_leads_to_its_settings() {
     let (mut rt, _, host) = opened(DesktopServices::default());
-    assert_eq!(chrome(&rt), "Local vault");
+    assert_eq!(status(&rt), None);
     tell(&mut rt, 3, synced(headline("Up to date", false)));
-    assert_eq!(chrome(&rt), "Synced vault · Up to date");
-    assert!(input::node(&rt, "chrome-sync").is_none());
+    let fine = Some((
+        "SyncUp to date".into(),
+        "Synced vault · Up to date. Open Sync settings".into(),
+    ));
+    assert_eq!(status(&rt), fine);
     tell(&mut rt, 2, synced(headline("From an old session", false)));
-    assert_eq!(chrome(&rt), "Synced vault · Up to date");
+    assert_eq!(status(&rt), fine);
     tell(
         &mut rt,
         3,
         synced(headline("Payment did not go through", true)),
     );
-    click(&mut rt, "chrome-sync");
+    let trouble = Some((
+        "SyncPayment did not go through".into(),
+        "Synced vault · Payment did not go through. Open Sync settings".into(),
+    ));
+    assert_eq!(status(&rt), trouble);
+    click(&mut rt, "sync-status");
     assert_eq!(rt.program.page, Some(Page::Settings));
     assert!(input::node(&rt, "sync-run").is_some());
     assert_eq!(host.asked.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_narrow_window_shows_sync_only_when_something_is_wrong() {
+    let sheet = |width| {
+        let styles = latticeui::css::sheet::Stylesheet::parse(&crate::assets::styles());
+        crate::stylist(styles, width, 800., false)
+    };
+    let (mut rt, _, _) = opened(DesktopServices::default());
+    let shown = |rt: &TestRt, id: &str| {
+        input::node(rt, id)
+            .and_then(|button| rt.view().visible_bounds(button))
+            .is_some_and(|b| b.width > 30.)
+    };
+    let marked = |rt: &TestRt| {
+        let doc = &rt.view().doc;
+        let more = input::node(rt, "nav-more").unwrap();
+        let mark = vault_nodes(rt, "nav-attention")
+            .into_iter()
+            .any(|mark| doc.descendants(more).contains(&mark));
+        let named = doc.element(more).unwrap().get_attr("aria-label");
+        assert_eq!(named == Some("More, Sync needs a look"), mark);
+        mark
+    };
+    for (width, sidebar) in [(1280., true), (820., true), (390., false)] {
+        rt.view_mut().stylist = sheet(width);
+        tell(&mut rt, 3, synced(headline("Up to date", false)));
+        assert_eq!(shown(&rt, "sync-status"), sidebar, "{width}");
+        assert_eq!(shown(&rt, "nav-more"), !sidebar, "{width}");
+        assert!(!marked(&rt), "{width}");
+        for needs_attention in [false, true] {
+            let mut trouble = headline("Offline, will retry", needs_attention);
+            trouble.tone = SyncTone::Trouble;
+            tell(&mut rt, 3, synced(trouble));
+            assert_eq!(shown(&rt, "sync-status"), sidebar, "{width}");
+            assert!(marked(&rt), "{width}");
+        }
+    }
+    click(&mut rt, "nav-more");
+    assert!(shown(&rt, "more-sync"));
+    assert!(screen_text(&rt, "Sync: Offline, will retry"));
+    click(&mut rt, "more-sync");
+    assert_eq!(rt.program.page, Some(Page::Settings));
+    assert_eq!(rt.program.workflows.settings_tab, SettingsTab::Sync);
 }
 
 #[test]
@@ -280,7 +329,7 @@ fn an_update_shows_progress_and_the_last_confirmation() {
     );
     assert!(screen_text(&rt, "Checking for updates…"));
     live(&mut rt, Event::UpdateProgress(token.clone(), progress(42)));
-    assert!(screen_text(&rt, "Downloading Sesame 9.9.9, 42% complete."));
+    assert!(screen_text(&rt, "Downloading Sesame 9.9.9, 42%."));
     let stamp = &mut rt.program.store.connected.data.as_mut().unwrap().stamp;
     stamp.epoch += 1;
     live(
@@ -294,4 +343,106 @@ fn an_update_shows_progress_and_the_last_confirmation() {
     click(&mut rt, "about-cancel-update");
     live(&mut rt, Event::UpdateProgress(token, progress(43)));
     assert!(screen_text(&rt, "Update check cancelled."));
+}
+
+#[test]
+fn the_demo_shows_what_sync_is_doing() {
+    let mut rt = make_runtime(Desktop::scene(false, true, "settings-sync"));
+    assert_eq!(status(&rt), None);
+    click(&mut rt, "sync-open-account");
+    click(&mut rt, "account-link-default");
+    assert_eq!(status(&rt), None);
+    click(&mut rt, "settings-tab-sync");
+    click(&mut rt, "sync-enable");
+    let said = |rt: &TestRt| status(rt).unwrap().0;
+    assert_eq!(said(&rt), "SyncUp to date");
+
+    click(&mut rt, "nav-vault");
+    assert_eq!(said(&rt), "SyncUp to date");
+    click(&mut rt, "sync-status");
+    assert_eq!(rt.program.page, Some(Page::Settings));
+    click(&mut rt, "settings-tab-about");
+    click(&mut rt, "sync-check-fork");
+    assert_eq!(said(&rt), "SyncTwo devices changed this vault");
+    assert!(input::node(&rt, "sync-fork-panel").is_some());
+    click(&mut rt, "sync-resolve-local");
+    assert_eq!(said(&rt), "SyncUp to date");
+    click(&mut rt, "sync-disable");
+    assert_eq!(status(&rt), None);
+}
+
+#[test]
+fn setting_up_sync_waits_until_the_recovery_kit_is_saved() {
+    let (mut rt, held, _) = opened(DesktopServices {
+        sync: Some(SyncDetails {
+            linked: Some("Desk".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    after_the_first_check(&mut rt, &held);
+    click(&mut rt, "nav-settings");
+    click(&mut rt, "settings-tab-sync");
+    click(&mut rt, "sync-create");
+    assert!(screen_text(
+        &rt,
+        "Keep a backup too. Only a device that already syncs can add another, so Sync can't help if you lose them all."
+    ));
+    type_into(&mut rt, "sync-proof", "fictional");
+    send_key(&mut rt, Key::Enter);
+    pump_worker(&mut rt);
+    assert!(sent(&held).is_empty());
+    assert_eq!(focused(&rt), Some("sync-kit-saved"));
+    click(&mut rt, "sync-kit-saved");
+    click(&mut rt, "sync-cancel");
+    click(&mut rt, "sync-create");
+    type_into(&mut rt, "sync-proof", "fictional");
+    send_key(&mut rt, Key::Enter);
+    pump_worker(&mut rt);
+    assert!(sent(&held).is_empty());
+    click(&mut rt, "sync-kit-saved");
+    click(&mut rt, "sync-submit");
+    pump_worker(&mut rt);
+    assert_eq!(sent(&held), ["create"]);
+}
+
+#[test]
+fn a_copy_from_before_joining_cannot_be_restored() {
+    let copy = |name: &str, restorable| SyncCopy {
+        name: name.into(),
+        description: format!("{name} · 4 items"),
+        restorable,
+    };
+    let (mut rt, held, _) = opened(DesktopServices {
+        sync: Some(SyncDetails {
+            linked: Some("Desk".into()),
+            enrolled: true,
+            holds_records: true,
+            copies: Some(vec![copy("before", false), copy("conflict", true)]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    after_the_first_check(&mut rt, &held);
+    click(&mut rt, "nav-settings");
+    click(&mut rt, "settings-tab-sync");
+    assert!(input::node(&rt, "sync-copy-0").is_none());
+    assert!(screen_text(
+        &rt,
+        "Opens with your password or kit from then. It can't replace the synced vault."
+    ));
+    let serial = rt.program.store.connected.serial;
+    let open = crate::connected::ServiceAction::SyncForm(SyncAction::RestoreCopy(0));
+    rt.sender().send(Msg::Service(serial, open)).unwrap();
+    rt.advance(Duration::ZERO);
+    rt.view_mut().update().unwrap();
+    assert!(input::node(&rt, "sync-submit").is_none());
+    click(&mut rt, "nav-vault");
+    click(&mut rt, "nav-settings");
+    click(&mut rt, "settings-tab-sync");
+    click(&mut rt, "sync-copy-1");
+    type_into(&mut rt, "sync-proof", "fictional");
+    click(&mut rt, "sync-submit");
+    pump_worker(&mut rt);
+    assert_eq!(sent(&held), ["restore-copy"]);
 }
