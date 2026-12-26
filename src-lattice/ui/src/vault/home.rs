@@ -295,7 +295,7 @@ impl Desktop {
         self.remember(|choice| choice.home = saved);
     }
 
-    fn at_home(&self) -> bool {
+    pub(crate) fn at_home(&self) -> bool {
         self.page == Some(Page::Vault) && self.wide && !self.list.detail
     }
 
@@ -421,10 +421,11 @@ impl Desktop {
 
     fn lately(&self) -> Vec<usize> {
         let held = self.list.held.as_ref();
-        let mut keys = match held.filter(|held| held.0 == self.list.turn) {
-            Some((_, keys)) => keys.clone(),
-            None => self.by_last_use(),
-        };
+        let mut keys = self.by_last_use();
+        if let Some((_, held)) = held.filter(|held| held.0 == self.list.turn) {
+            keys.retain(|key| !held.contains(key));
+            keys.splice(..0, held.iter().copied());
+        }
         keys.retain(|&key| {
             let item = self.logins.get(key).filter(|item| !item.deleted);
             item.is_some_and(|item| self.in_scope(item))
@@ -659,7 +660,7 @@ impl Desktop {
             .filter(|(_, item)| item.kind == RecordKind::Login)
             .count();
         let unread = self.store.backed_by_vault() && self.store.connected.data.is_none();
-        if count == 0 || unread && self.findings() == 0 {
+        if count == 0 && !self.other_checks() || unread && self.findings() == 0 {
             return None;
         }
         let affected = if self.scoped() {

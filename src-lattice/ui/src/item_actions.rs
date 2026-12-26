@@ -193,6 +193,9 @@ impl Desktop {
 
     pub(super) fn record_use(&mut self, key: usize, kind: UseKind, cx: &mut Context<Msg>) {
         if let Some(id) = self.record_id(key) {
+            if self.at_home() {
+                self.hold_recent();
+            }
             self.save_use(id, kind, USE_TRIES, cx);
         }
     }
@@ -450,7 +453,6 @@ impl Desktop {
             ItemMsg::CopyFromHome(key, field) => {
                 let offered = matches!(field, SecretField::Username | SecretField::Password);
                 if offered && self.on_home(key) {
-                    self.hold_recent();
                     self.copy_from_list(key, field, cx);
                 }
             }

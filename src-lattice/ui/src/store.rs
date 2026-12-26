@@ -509,6 +509,7 @@ impl Desktop {
         p.store.connected.reset(loaded.services);
         p.apply_icons();
         p.install_extras();
+        p.recompute_findings();
         p.store.folders = loaded.folders;
         p
     }

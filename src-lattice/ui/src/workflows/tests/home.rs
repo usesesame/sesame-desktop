@@ -458,9 +458,17 @@ fn an_alert_never_outlives_the_lock() {
     assert!(vault_nodes(&rt, "toast").is_empty());
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Needs {
+    Nothing,
+    Card(CardEnds),
+    SecondStep,
+    NewPassword,
+}
+
 struct Remembering {
     used: Vec<(&'static str, u32)>,
-    expired: Option<&'static str>,
+    needs: Needs,
     revision: u64,
 }
 
@@ -478,12 +486,16 @@ impl RecordVault for Remembering {
         VaultCapabilities {
             secret_release: true,
             extended_records: true,
+            bulk_and_favourite: true,
             ..Default::default()
         }
     }
     fn services(&self) -> Result<Option<Services>, Failure> {
         let extra = |&(id, used): &(&str, u32)| {
-            let card = (self.expired == Some(id)).then_some(CardEnds::Expired);
+            let card = match self.needs {
+                Needs::Card(ends) if id == "Studio" => Some(ends),
+                _ => None,
+            };
             let extra = ItemExtra {
                 card,
                 used,
@@ -491,10 +503,22 @@ impl RecordVault for Remembering {
             };
             (id.to_owned(), extra)
         };
+        let named = |needs| {
+            let id = (self.needs == needs).then(|| "Studio".to_owned());
+            id.into_iter().collect::<Vec<_>>()
+        };
         Ok(Some(Services {
             desktop: DesktopServices {
                 extras: self.used.iter().map(extra).collect(),
                 good_logins: self.used.len(),
+                two_factor: named(Needs::SecondStep),
+                breach: BreachSummary {
+                    findings: named(Needs::NewPassword)
+                        .into_iter()
+                        .map(|id| (id, 3))
+                        .collect(),
+                    ..Default::default()
+                },
                 ..Default::default()
             },
             pending: None,
@@ -574,11 +598,11 @@ impl RecordVault for Remembering {
     fn lock(&mut self) {}
 }
 
-fn remembering_use(used: [u32; 3], expired: Option<&'static str>) -> TestRt {
+fn remembering_use(used: [u32; 3], needs: Needs) -> TestRt {
     let names = ["Harbor", "Studio", "Orchard"];
     let mut vault = Remembering {
         used: names.into_iter().zip(used).collect(),
-        expired,
+        needs,
         revision: 1,
     };
     let rows = vault.refresh().unwrap();
@@ -604,38 +628,73 @@ fn recent_names(rt: &TestRt) -> Vec<String> {
         .collect()
 }
 
-#[test]
-fn copying_twice_from_the_same_recent_row_copies_the_same_login() {
-    let ago = |hours: u32| current_unix_secs() as u32 - hours * 3_600;
-    let mut rt = remembering_use([ago(1), ago(2), ago(3)], None);
-    pump_worker(&mut rt);
-    assert_eq!(recent_names(&rt), ["Harbor", "Studio"]);
-    for _ in 0..2 {
-        let second = recent_copies(&rt)[1].0;
-        rt.apply(vec![Action::Click(second)]);
-        pump_worker(&mut rt);
-        let requests = rt.clipboard();
-        let [ClipboardRequest::Copy { text, .. }] = requests.as_slice() else {
-            panic!("{} clipboard requests", requests.len());
-        };
-        assert!(text.expose() == "fictional password of Studio");
-        finish_copy(&mut rt);
-        pump_worker(&mut rt);
-        assert!(rt.program.logins[1].used > ago(1));
-        assert_eq!(recent_names(&rt), ["Harbor", "Studio"]);
-    }
-    click(&mut rt, "nav-trash");
-    click(&mut rt, "nav-vault");
-    assert_eq!(recent_names(&rt), ["Studio", "Harbor"]);
+fn copied_password(rt: &mut TestRt) -> String {
+    pump_worker(rt);
+    let requests = rt.clipboard();
+    let [ClipboardRequest::Copy { text, .. }] = requests.as_slice() else {
+        panic!("{} clipboard requests", requests.len());
+    };
+    let text = text.expose().to_owned();
+    finish_copy(rt);
+    pump_worker(rt);
+    text
+}
+
+fn copy_from_menu(rt: &mut TestRt, row: &str, action: &str) {
+    let node = input::node(rt, row).unwrap();
+    rt.view_mut().scroll_into_view(node);
+    rt.view_mut().focus(Some(node), true);
+    crate::dispatch(
+        rt,
+        &Event::Key(KeyEvent {
+            key: Key::F10,
+            pressed: true,
+            repeat: false,
+            text: None,
+            modifiers: Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        }),
+    );
+    click(rt, action);
 }
 
 #[test]
-fn home_agrees_with_security_when_only_a_card_needs_attention() {
-    for (expired, verdict) in [
-        (None, "No issues found"),
-        (Some("Studio"), "A few things to check"),
+fn copying_twice_from_the_same_recent_row_copies_the_same_login() {
+    let ago = |hours: u32| current_unix_secs() as u32 - hours * 3_600;
+    let from_row = |rt: &mut TestRt| {
+        let second = recent_copies(rt)[1].0;
+        rt.apply(vec![Action::Click(second)]);
+    };
+    let from_menu = |rt: &mut TestRt| copy_from_menu(rt, "used-1", "account-copy-password");
+    let ways: [&dyn Fn(&mut TestRt); 2] = [&from_row, &from_menu];
+    for first in ways {
+        let mut rt = remembering_use([ago(1), ago(2), ago(3)], Needs::Nothing);
+        pump_worker(&mut rt);
+        assert_eq!(recent_names(&rt), ["Harbor", "Studio"]);
+        for copy in [first, &from_row] {
+            copy(&mut rt);
+            assert_eq!(copied_password(&mut rt), "fictional password of Studio");
+            assert!(rt.program.logins[1].used > ago(1));
+            assert_eq!(recent_names(&rt), ["Harbor", "Studio"]);
+        }
+        click(&mut rt, "nav-trash");
+        click(&mut rt, "nav-vault");
+        assert_eq!(recent_names(&rt), ["Studio", "Harbor"]);
+    }
+}
+
+#[test]
+fn home_agrees_with_security_about_what_needs_attention() {
+    for (needs, verdict) in [
+        (Needs::Nothing, "No issues found"),
+        (Needs::Card(CardEnds::Expired), "A few things to check"),
+        (Needs::Card(CardEnds::Soon), "A few things to check"),
+        (Needs::SecondStep, "A few things to check"),
+        (Needs::NewPassword, "1 login needs a look"),
     ] {
-        let mut rt = remembering_use([0; 3], expired);
+        let mut rt = remembering_use([0; 3], needs);
         pump_worker(&mut rt);
         assert!(screen_text(&rt, verdict), "{verdict} on Home");
         click(&mut rt, "open-security");
@@ -644,17 +703,29 @@ fn home_agrees_with_security_when_only_a_card_needs_attention() {
 }
 
 #[test]
+fn home_mentions_an_expired_card_in_a_vault_without_logins() {
+    let mut rt = remembering_use([0; 3], Needs::Card(CardEnds::Expired));
+    pump_worker(&mut rt);
+    for item in std::rc::Rc::make_mut(&mut rt.program.logins) {
+        std::rc::Rc::make_mut(item).kind = RecordKind::Card;
+    }
+    refresh_view(&mut rt);
+    assert!(screen_text(&rt, "A few things to check"));
+}
+
+#[test]
 fn recent_says_how_long_ago_an_item_was_opened() {
     let start = current_unix_secs();
     HELD_CLOCK.set(Some(start));
-    let mut rt = remembering_use([0; 3], None);
+    let mut rt = remembering_use([0; 3], Needs::Nothing);
     pump_worker(&mut rt);
     click(&mut rt, "account-1");
     click(&mut rt, "back");
     assert_eq!(part(&rt, "home-when").unwrap(), "Now");
     for (minutes, words) in [(3, "3 min ago"), (125, "2 h ago")] {
         HELD_CLOCK.set(Some(start + minutes * 60));
-        wait(&mut rt, 60_000);
+        rt.advance(std::time::Duration::from_secs(60));
+        rt.view_mut().update().unwrap();
         assert_eq!(part(&rt, "home-when").unwrap(), words);
     }
     HELD_CLOCK.set(None);
