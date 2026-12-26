@@ -1,5 +1,7 @@
 use super::*;
 use crate::test_profile::{TempDataDir, fictional_password};
+use sesame_app::application::browser_replies::{self, BrowserReply};
+use sesame_app::browser_protocol::BrowserRequest;
 use std::collections::HashMap;
 use std::net::TcpListener;
 
@@ -188,6 +190,67 @@ fn the_bridge_refuses_what_it_does_not_know_or_cannot_read() {
     let unreadable = app.answer("{");
     assert_eq!(unreadable["ok"], false);
     assert!(!folder.0.join("vault.sesame").exists());
+}
+
+#[test]
+fn the_bridge_shows_which_browser_request_waits_and_opens_nothing_else() {
+    let folder = TempDataDir::new("bridge-browser");
+    let mut app = app(&folder);
+    let start = json!({ "action": "start" });
+    assert!(call(&mut app, "manage_browser_pairing", start.clone()).is_err());
+    call(
+        &mut app,
+        "create_vault",
+        json!({ "request": { "masterPassword": fictional_password() } }),
+    )
+    .unwrap();
+    for action in ["forget", "status", "cancel:1", ""] {
+        assert!(
+            call(
+                &mut app,
+                "manage_browser_pairing",
+                json!({ "action": action })
+            )
+            .unwrap_err()
+            .contains("only opens pairing"),
+            "{action}"
+        );
+    }
+    assert!(call(&mut app, "manage_browser_pairing", start).is_err());
+
+    let site = "http://127.0.0.1:41000";
+    let login = json!({ "input": { "title": "Northwind mail", "url": format!("{site}/login"), "username": "ada.lovelace.example", "password": "fictional-one" } });
+    let saved = call(&mut app, "save_login", login).unwrap();
+    let waiting = |app: &mut App| {
+        ["fill", "save", "create", "unlock"]
+            .map(|kind| call(app, &format!("get_pending_browser_{kind}"), json!({})).unwrap())
+    };
+    assert_eq!(waiting(&mut app), [const { Value::Null }; 4]);
+
+    let core = app.core.clone();
+    let request: BrowserRequest = serde_json::from_value(
+        json!({ "version": 5, "type": "fill", "requestId": "bridge-1", "origin": site }),
+    )
+    .unwrap();
+    let reply = browser_replies::fill_response_at_epoch(
+        &core.state,
+        &core.approvals,
+        core.as_ref(),
+        &request,
+        core.state.session_epoch(),
+    );
+    assert!(matches!(reply, BrowserReply::Approval(_)));
+    let [fill, save, create, unlock] = waiting(&mut app);
+    assert_eq!(fill["origin"], site);
+    assert_eq!(fill["candidates"][0]["id"], saved["id"]);
+    assert_eq!(fill["candidates"][0]["savedOrigin"], site);
+    assert!(!fill.to_string().contains("fictional-one"));
+    assert_eq!([save, create, unlock], [const { Value::Null }; 3]);
+
+    let wait = core.approvals.begin_unlock_wait("orchard.example".into());
+    assert_eq!(waiting(&mut app)[3], "orchard.example");
+    core.approvals.end_unlock_wait(wait.unwrap());
+    assert_eq!(waiting(&mut app)[3], Value::Null);
 }
 
 fn is_whole(request: &str) -> bool {

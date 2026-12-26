@@ -14,7 +14,7 @@ use sesame_core::RestoreBackupRequest;
 use sesame_lattice::host::{HostCore, LatticeVaultHost};
 use sesame_lattice::paths::AppPaths;
 use sesame_native_ui::backend::{
-    BulkMutation, Draft, Failure, Fields, LoginChanges, Password, RecordVault, ReleaseKind,
+    BulkMutation, Change, Draft, Failure, Fields, LoginChanges, Password, RecordVault, ReleaseKind,
     SecretField, SignIn,
 };
 
@@ -284,6 +284,11 @@ impl App {
                 )?;
                 Ok(Value::Null)
             }
+            "manage_browser_pairing" => self.open_pairing(&text(arguments, "/action")?),
+            "get_pending_browser_fill" => told(core.approvals.pending_fill_request()),
+            "get_pending_browser_save" => told(core.approvals.pending_save_request()),
+            "get_pending_browser_create" => told(core.approvals.pending_create_request()),
+            "get_pending_browser_unlock" => told(core.approvals.pending_unlock_hostname()),
             other => Err(format!("The test bridge knows no command named {other}.")),
         }
     }
@@ -294,6 +299,22 @@ impl App {
             .confirm(kit.clone(), &wide_open)
             .map_err(said)?;
         Ok(json!({ "recoveryKit": kit.expose() }))
+    }
+
+    fn open_pairing(&mut self, action: &str) -> Answer {
+        if action != "start" {
+            return Err("The test bridge only opens pairing.".into());
+        }
+        let stamp = self
+            .vault
+            .services()
+            .map_err(said)?
+            .ok_or("The app has no browser settings.")?
+            .stamp;
+        self.vault
+            .change(stamp, Change::StartPairing, &wide_open)
+            .map_err(said)?;
+        Ok(Value::Null)
     }
 
     fn save(&mut self, login: LoginDraft) -> Answer {
