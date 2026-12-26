@@ -419,7 +419,7 @@ export async function verifyPreviousPackage(steps, { previousPath, sumsPath }) {
   return bytes
 }
 
-const debPackages = (expectedArchitecture) => ({
+export const debPackages = (expectedArchitecture) => ({
   metadata: (packagePath) => packageMetadata(packagePath, expectedArchitecture),
   install: installPackage,
   installedVersion,
@@ -454,6 +454,10 @@ export function rpmPackages(rpmDatabase, expectedArchitecture) {
     },
     switchTo: async (packagePath) => {
       await command('sudo', ['-n', 'rpm', '--dbpath', rpmDatabase, '-U', '--nodeps', '--replacepkgs', packagePath])
+      return installed(packagePath)
+    },
+    upgradeTo: async (packagePath) => {
+      await command('sudo', ['-n', 'rpm', '--dbpath', rpmDatabase, '-U', '--nodeps', packagePath])
       return installed(packagePath)
     },
     installedVersion: () => rpm('-q', '--qf', '%{VERSION}', 'sesame').catch(() => ''),

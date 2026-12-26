@@ -1,0 +1,180 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+
+import { approvalMessage, askTerminal, judgeAddedItem, judgeEveryItem, judgeSameItems, lockedMessage, parseItems, proveUpdate, requiredUpdateSteps, updateFixture, updateRecord } from './app-update-journey.mjs'
+import { parseArguments, versionOf } from './test-linux-app-update.mjs'
+
+const root = path.resolve(import.meta.dirname, '..')
+const password = 'fictional password'
+const title = 'Fictional new login'
+const earlier = ['previous.published', 'previous.app', 'candidate.app', 'update.version_order']
+
+async function rehearse(t, faults = {}) {
+  const folder = await mkdtemp(path.join(tmpdir(), 'sesame-update-rehearsal-'))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  const vault = path.join(folder, 'vault.sesame')
+  const state = { items: [['one', 'login', 'Harbour'], ['two', 'login', 'Lighthouse']], formatVersion: 11, writes: 0 }
+  const save = () => writeFile(vault, JSON.stringify({ ...state, writes: ++state.writes }))
+  await save()
+  let generation = 'previous'
+  let starts = 0
+  const open = async (name) => {
+    assert.equal(name, generation)
+    starts += 1
+    let locked = faults.opensUnlocked !== true
+    let tries = 0
+    const messages = []
+    return {
+      screen: {
+        unlock: async (typed) => {
+          if (typed !== password || (name === 'previous' && ++tries <= (faults.slowStart ?? 0))) return
+          locked = false
+          if (name === 'previous' && !faults.previousNeverSaves) await save()
+          messages.push(approvalMessage)
+        },
+        approve: async () => { messages.push('approved') },
+        addLogin: async (added) => {
+          if (faults.addsNothing) return save()
+          state.items.push(['three', 'login', added])
+          await save()
+        },
+        lock: async () => { locked = faults.staysUnlocked !== true },
+      },
+      ask: ([command]) => {
+        assert.equal(name, 'candidate')
+        messages.length = 0
+        messages.push(locked ? lockedMessage : approvalMessage)
+        const first = messages[0]
+        return {
+          firstLine: () => first,
+          said: async (message) => { if (!messages.includes(message)) throw new Error(`never said ${message}`) },
+          answer: async () => {
+            assert.ok(messages.includes('approved'))
+            if (command === 'get') return faults.otherField ? 'someone else\n' : 'frida\n'
+            const forgets = (faults.losesItem && name === 'candidate') || (faults.forgetsAfterRestart && starts === 3)
+            return state.items.slice(forgets ? 1 : 0).map((item) => `${item.join('\t')}\n`).join('')
+          },
+          stop: () => {},
+        }
+      },
+    }
+  }
+  const steps = earlier.map((name) => ({ name, ok: true }))
+  await proveUpdate({
+    steps,
+    fixture: { password, item: 'Harbour', field: 'username', value: 'frida', ids: ['one', 'two'] },
+    vault,
+    addTitle: title,
+    open,
+    close: async () => (faults.crashes === starts ? { ok: false, error: 'The app crashed.' } : { ok: true }),
+    update: async () => {
+      generation = 'candidate'
+      if (faults.updateTouchesVault) await save()
+    },
+    installedApp: async () => { if (faults.notInstalled) throw new Error('The installed program is not the one in the updated package.') },
+    savedWithin: 150,
+    browserHelper: async () => { if (faults.oldHelper) throw new Error('Browsers are not pointed at the helper of the updated app.') },
+  }).catch(() => {})
+  return updateRecord({ platform: 'linux', format: 'deb', previous: {}, candidate: {}, steps, startedAt: '' })
+}
+
+test('the update proof passes when the updated app keeps every item, the new one and the lock', async (t) => {
+  const record = await rehearse(t)
+  assert.deepEqual(record.steps.map(({ name }) => name), requiredUpdateSteps)
+  assert.equal(record.result, 'passed')
+  assert.equal((await rehearse(t, { slowStart: 1 })).result, 'passed')
+})
+
+test('the update proof stops at the step where an update goes wrong', async (t) => {
+  const faults = {
+    'previous.unlocks_and_saves_the_vault': { previousNeverSaves: true },
+    'previous.stop': { crashes: 1 },
+    'update.vault_untouched': { updateTouchesVault: true },
+    'update.installed': { notInstalled: true },
+    'candidate.unlocks_and_reads_every_item': { losesItem: true },
+    'candidate.reads_a_field': { otherField: true },
+    'candidate.brings_its_browser_helper': { oldHelper: true },
+    'candidate.adds_an_item_and_locks': { addsNothing: true },
+    'candidate.stop': { crashes: 2 },
+    'candidate.keeps_the_item_after_a_restart': { forgetsAfterRestart: true },
+    'candidate.last_stop': { crashes: 3 },
+  }
+  assert.deepEqual([...earlier, ...Object.keys(faults)], requiredUpdateSteps)
+  for (const [name, fault] of Object.entries(faults)) {
+    const record = await rehearse(t, fault)
+    assert.equal(record.result, 'failed', name)
+    assert.deepEqual(record.steps.filter((step) => !step.ok).map((step) => step.name), [name])
+  }
+  const unlocked = await rehearse(t, { opensUnlocked: true })
+  assert.equal(unlocked.steps.at(-1).name, 'candidate.unlocks_and_reads_every_item')
+  const neverLocks = await rehearse(t, { staysUnlocked: true })
+  assert.equal(neverLocks.steps.at(-1).name, 'candidate.adds_an_item_and_locks')
+  assert.match(neverLocks.steps.at(-1).error, /never said|not locked/)
+})
+
+test('a record that leaves out, repeats or fails a step is no proof', () => {
+  const steps = requiredUpdateSteps.map((name) => ({ name, ok: true }))
+  const result = (list) => updateRecord({ platform: 'linux', format: 'deb', previous: {}, candidate: {}, steps: list, startedAt: '' }).result
+  assert.equal(result(steps), 'passed')
+  for (const [index, step] of steps.entries()) {
+    assert.equal(result(steps.toSpliced(index, 1)), 'failed', step.name)
+    assert.equal(result(steps.with(index, { ...step, ok: false })), 'failed', step.name)
+    assert.equal(result([...steps, step]), 'failed', step.name)
+  }
+  assert.equal(result([...steps, { name: 'package.remove', ok: false }]), 'failed')
+})
+
+test('items are compared by everything the terminal says about them', () => {
+  const before = parseItems('two\tlogin\tLighthouse\none\tlogin\tHarbour\n')
+  assert.deepEqual(before, [['one', 'login', 'Harbour'], ['two', 'login', 'Lighthouse']])
+  assert.equal(judgeSameItems(before, parseItems('one\tlogin\tHarbour\r\ntwo\tlogin\tLighthouse\r\n')).ok, true)
+  for (const output of ['one\tlogin\tHarbour\n', 'one\tlogin\tHarbour\ntwo\tnote\tLighthouse\n', 'one\tlogin\tHarbour\ntwo\tlogin\tLighthouse\nthree\tlogin\tMore\n', '']) {
+    assert.equal(judgeSameItems(before, parseItems(output)).ok, false, output)
+  }
+  assert.equal(judgeSameItems([], []).ok, false)
+  assert.equal(judgeEveryItem(before, ['two', 'one']).ok, true)
+  for (const ids of [[], ['one'], ['one', 'three'], ['one', 'two', 'three'], ['one', 'one']]) assert.equal(judgeEveryItem(before, ids).ok, false, ids.join())
+  const added = ['three', 'login', title]
+  assert.equal(judgeAddedItem(before, [...before, added], title).ok, true)
+  assert.equal(judgeAddedItem(before, before, title).ok, false)
+  assert.equal(judgeAddedItem(before, [...before, added, added], title).ok, false)
+  assert.equal(judgeAddedItem(before, [before[0], added], title).ok, false)
+})
+
+test('a terminal that ends early or says something else is reported', async () => {
+  const script = (code) => [process.execPath, '-e', code, '--']
+  const ask = (code) => askTerminal(script(code), ['list'], process.env)
+  const answered = ask(`console.error('${lockedMessage}');console.log('one\\tlogin\\tHarbour')`)
+  await answered.said(lockedMessage)
+  assert.equal(answered.firstLine(), lockedMessage)
+  assert.equal(await answered.answer(), 'one\tlogin\tHarbour\n')
+  const refused = ask(`console.error('Denied in Sesame.');process.exit(5)`)
+  await assert.rejects(refused.said(lockedMessage), /never said .*Denied in Sesame/)
+  await assert.rejects(refused.answer(), /ended with 5/)
+  const waiting = ask('setInterval(() => {}, 1000)')
+  await assert.rejects(waiting.said(lockedMessage, 300), /Timed out/)
+  waiting.stop()
+  await assert.rejects(askTerminal(['/fictional/missing/program'], ['list'], process.env).answer(), /ENOENT/)
+})
+
+test('the update proof uses the newest fixture vault and what is really in it', async () => {
+  const fixture = await updateFixture(root)
+  assert.equal(path.basename(fixture.file), 'v0.5.3.sesame')
+  assert.deepEqual(fixture.ids, ['login-alpha', 'login-empty', 'identity-alpha', 'note-alpha', 'card-alpha', 'wifi-alpha', 'ssh-alpha', 'license-alpha', 'document-alpha', 'custom-alpha'])
+  assert.ok((await readFile(fixture.file)).length > 0)
+})
+
+test('the Linux update proof needs two packages of one kind and their names', () => {
+  const given = ['--previous', 'a/Sesame_1.2.2_amd64.deb', '--previous-sums', 'sums', '--package', 'b/Sesame_1.2.3_amd64.deb', '--out', 'out']
+  assert.equal(parseArguments(given).format, 'deb')
+  assert.throws(() => parseArguments(given.slice(2)), /Usage/)
+  assert.throws(() => parseArguments([...given, '--force']), /Usage/)
+  assert.throws(() => parseArguments(given.with(5, 'b/Sesame-1.2.3-1.x86_64.rpm')), /same format/)
+  assert.throws(() => parseArguments([...given.with(1, 'a/Sesame_1.2.2_amd64.AppImage').with(5, 'b/Sesame_1.2.3_amd64.AppImage'), '--extracted']), /Only a deb/)
+  assert.equal(versionOf('b/Sesame-1.2.3-1.x86_64.rpm'), '1.2.3')
+  assert.equal(versionOf('b/Sesame_1.2.3_amd64.AppImage'), '1.2.3')
+  assert.throws(() => versionOf('b/sesame.deb'), /does not name its version/)
+})
