@@ -1,4 +1,4 @@
-import { appendFileSync, readFileSync } from 'node:fs'
+import { appendFileSync, readFileSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -10,6 +10,12 @@ export const billOfMaterials = {
   native: { artifact: 'sesame-native', crate: 'sesame-lattice' },
   tauri: { artifact: 'sesame', crate: 'sesame' },
 }
+
+const bundleFolders = {
+  native: path.join('src-lattice', 'target', 'bundle', 'release', 'bundle'),
+  tauri: path.join('src-tauri', 'target', 'release', 'bundle'),
+}
+const packageFolders = { linux: ['deb', 'rpm', 'appimage'], windows: ['nsis'] }
 
 const choicesPerPlatform = `${desktopApps.join(' or ')} for ${releasedPlatforms.join(' and ')}`
 
@@ -48,6 +54,28 @@ export function readChosenApps(root = path.resolve(import.meta.dirname, '..')) {
 export function chosenApp(platform, root) {
   if (!releasedPlatforms.includes(platform)) throw new Error(`No app is chosen for ${platform}.`)
   return readChosenApps(root)[platform]
+}
+
+const filesIn = (folder) => {
+  try {
+    return readdirSync(folder)
+  } catch (error) {
+    if (error.code === 'ENOENT') return []
+    throw error
+  }
+}
+
+export function builtPackagesOf(platform, root = path.resolve(import.meta.dirname, '..')) {
+  const chosen = chosenApp(platform, root)
+  for (const app of desktopApps.filter((name) => name !== chosen)) {
+    for (const kind of packageFolders[platform]) {
+      const folder = path.join(bundleFolders[app], kind)
+      if (filesIn(path.join(root, folder)).length > 0) {
+        throw new Error(`This release ships the ${chosen} app for ${platform}, but ${folder} holds packages of the ${app} app.`)
+      }
+    }
+  }
+  return path.join(root, bundleFolders[chosen])
 }
 
 export function assertSbomOfApp(sbom, app, version) {

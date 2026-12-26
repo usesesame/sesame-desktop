@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 
+import { nativeChecks } from './check-native-desktop.mjs'
 import { chosenApp, chosenAppsFile, desktopApps, parseChosenApps, releasedPlatforms } from './release-app.mjs'
 
 const root = join(import.meta.dirname, '..')
@@ -79,6 +80,8 @@ test('neither release workflow goes on without a clear choice for both systems',
   assert.throws(() => chosenApp('macos'), /No app is chosen for macos/)
 })
 
+const needsOf = (job) => (job.match(/\n {4}needs: \[?([^\]\n]+)\]?\n/)?.[1] ?? '').split(',').map((entry) => entry.trim()).filter(Boolean)
+
 test('both release workflows pass the choice on, and every later job waits for it', () => {
   for (const workflow of releaseWorkflows) {
     const all = jobs(readWorkflow(workflow))
@@ -86,9 +89,228 @@ test('both release workflows pass the choice on, and every later job waits for i
     for (const platform of releasedPlatforms) {
       assert.match(all.get('gate'), new RegExp(`\n {4}outputs:\n(?: {6}[^\n]+\n)* {6}${platform}: \\$\\{\\{ steps\\.app\\.outputs\\.${platform} \\}\\}\n`), `${workflow} does not pass on the app for ${platform}`)
     }
-    const needs = new Map([...all].map(([name, job]) => [name, (job.match(/\n {4}needs: \[?([^\]\n]+)\]?\n/)?.[1] ?? '').split(',').map((entry) => entry.trim()).filter(Boolean)]))
-    const waits = (name, seen = new Set()) => name === 'gate' || needs.get(name).some((entry) => !seen.has(entry) && waits(entry, new Set([...seen, name])))
+    const waits = (name, seen = new Set()) => name === 'gate' || needsOf(all.get(name)).some((entry) => !seen.has(entry) && waits(entry, new Set([...seen, name])))
     for (const name of all.keys()) assert.ok(waits(name), `${workflow} ${name} does not wait for the gate`)
+  }
+})
+
+const conditions = [
+  [/^needs\.gate\.outputs\.(linux|windows) == '(native|tauri)'$/, ([, system, app], chosen) => chosen[system] === app],
+  [/^needs\.gate\.outputs\[matrix\.platform\] == '(native|tauri)'$/, ([, app], chosen, platform) => chosen[platform] === app],
+  [/^matrix\.platform == '(linux|windows)'$/, ([, system], chosen, platform) => platform === system],
+]
+
+function runs(step, chosen, platform) {
+  const condition = step.match(/\n {8}if: ([^\n]+)/)?.[1]
+  if (condition === undefined) return true
+  for (const [form, holds] of conditions) {
+    const match = condition.match(form)
+    if (match) return holds(match, chosen, platform)
+  }
+  throw new Error(`a step runs under the unknown condition ${condition}`)
+}
+
+const updateBuildCheck = /\n {8}run: node tools\/refuse-insecure-update-build\.mjs\s*$/
+const nativeSettings = (system, program) => new RegExp(`\\n {10}node tools/native-release-settings\\.mjs ${system}\\n {10}npm run desktop:lattice:bundle\\n {10}node tools/native-release-settings\\.mjs ${system} src-lattice/target/bundle/release/${program}\\s*$`)
+const inSession = 'bash tools/run-in-login-session\\.sh xvfb-run -a node tools'
+const onDisplay = '\\n {10}xvfb-run -a node tools'
+const packageGate = (app, format, suffix, out, previous = '') => new RegExp(`${app === 'native' ? `\\n {10}${inSession}/linux-shipped-package-gate\\.mjs --native` : `${onDisplay}/linux-shipped-package-gate\\.mjs`} \\\\\\n +--format ${format} \\\\\\n +--package "\\$\\(ls release-packages/\\*\\.${suffix}\\)" \\\\\\n${previous} +--out ${out}\\s*$`)
+const upgraded = ' +--previous "\\$\\(ls previous-release/\\*\\.deb\\)" \\\\\\n +--previous-sums previous-release/SHA256SUMS-linux \\\\\\n'
+const packageGates = (app) => [
+  packageGate(app, 'deb', 'deb', 'linux-shipped-evidence'),
+  packageGate(app, 'deb', 'deb', 'linux-deb-upgrade-evidence', upgraded),
+  packageGate(app, 'rpm', 'rpm', 'linux-rpm-shipped-evidence'),
+  packageGate(app, 'appimage', 'AppImage', 'linux-appimage-shipped-evidence'),
+]
+
+const required = {
+  'release-early-access.yml': {
+    'vault-compatibility': {
+      native: [
+        /\n {8}run: node tools\/build-native-test-app\.mjs\s*$/,
+        new RegExp(`${inSession}/run-vault-restore-gate\\.mjs --native \\\\\\n +--binary src-lattice/target/test-bridge/app/sesame --out vault-compatibility\\n[\\s\\S]*\\n +node tools/run-vault-restore-gate\\.mjs --native \\\\\\n +--binary src-lattice/target/test-bridge/app/sesame\\.exe --out vault-compatibility\\n`),
+      ],
+      tauri: [/tauri build --features wdio/, /run-vault-restore-gate\.mjs --binary src-tauri\/target\/release\/sesame --out[\s\S]*run-vault-restore-gate\.mjs --binary src-tauri\/target\/release\/sesame\.exe --out/],
+    },
+    'native-tests': { native: [/\n {8}run: npm run desktop:lattice:ci\s*$/], tauri: [] },
+    build: {
+      both: [/run: npm run release:check\s*$/, /run: node tools\/create-sbom\.mjs --release windows\s*$/, /supply-chain:sbom:audit -- --sbom "release-evidence\/sesame-\$version\.cdx\.json"\s*$/, /run: node tools\/windows-installer-digest\.mjs record release-packages\s*$/],
+      native: [nativeSettings('windows', 'sesame-lattice\\.exe')],
+      tauri: [/npx tauri build --bundles nsis --config \$config -- --locked\s*$/],
+    },
+  },
+  'release-linux-early-access.yml': {
+    'build-and-test': {
+      both: [/run: npm run release:check\s*$/, /run: node tools\/create-sbom\.mjs --release linux\s*$/, /linux-package-digests\.mjs record release-packages deb rpm\s*$/, /linux-package-digests\.mjs record release-packages appimage\s*$/],
+      native: [nativeSettings('linux', 'sesame-lattice')],
+      tauri: [/npx tauri build --bundles deb,rpm/, /npx tauri build --verbose --bundles appimage/, /strip-appimage-host-libs\.mjs/],
+    },
+    'native-tests': { native: [/\n {8}run: npm run desktop:lattice:ci\s*$/], tauri: [] },
+    'test-packages': {
+      both: [/gh release download "\$tag"/, /prepare-linux-release-evidence\.mjs/],
+      native: [
+        ...packageGates('native'),
+        /supply-chain:sbom:audit -- --sbom "release-evidence\/sesame-\$version\.cdx\.json"\s*$/,
+        new RegExp(`\\n +node tools/build-native-test-app\\.mjs --deb\\n +${inSession}/linux-installed-package-gate\\.mjs --native \\\\\\n +--package "\\$\\(ls src-lattice/target/test-bridge/bundle/deb/\\*\\.deb\\)" \\\\\\n +--out linux-vault-evidence\\s*$`),
+      ],
+      tauri: [
+        ...packageGates('tauri'),
+        /supply-chain:sbom:audit -- \\\n +--sbom "release-evidence\/sesame-\$version\.cdx\.json" \\\n +--sbom "release-evidence\/sesame-\$version-appimage\.cdx\.json"\s*$/,
+        /check-webkitgtk-advisories\.mjs/,
+        /tauri build --features wdio[\s\S]*linux-installed-package-gate\.mjs \\\n +--package "\$\(ls src-tauri\/target\/release\/bundle\/deb\/\*\.deb\)" \\\n +--out linux-vault-evidence\s*$/,
+      ],
+    },
+  },
+}
+
+const signingWaitsFor = {
+  'release-early-access.yml': ['build', 'native-tests'],
+  'release-linux-early-access.yml': ['build-and-test', 'test-packages', 'native-tests'],
+}
+const jobsThatPack = { 'release-early-access.yml': 'build', 'release-linux-early-access.yml': 'build-and-test' }
+const testBuild = /test-bridge|build-native-test-app|features wdio|VITE_SESAME_WDIO/
+const aboutOneApp = /desktop:lattice|--native|native-release-settings|build-native-test-app|npx tauri build/
+
+function releaseProblems(workflow, text) {
+  const problems = []
+  const all = jobs(text)
+  if (/continue-on-error/.test(text)) problems.push('a step or a job may fail')
+  for (const [name, job] of all) {
+    const head = job.split('\n    steps:\n')[0]
+    if (/\n {4}if:/.test(head)) problems.push(`${name} may be skipped`)
+    if (/needs\.gate\.outputs/.test(job) && !needsOf(job).includes('gate')) problems.push(`${name} reads the chosen app without waiting for it`)
+  }
+  for (const name of signingWaitsFor[workflow]) {
+    if (!needsOf(all.get('sign-and-attest')).includes(name)) problems.push(`signing does not wait for ${name}`)
+  }
+  if (testBuild.test(all.get(jobsThatPack[workflow]))) problems.push('the job that packs the release also makes a test build')
+  for (const linux of desktopApps) {
+    for (const windows of desktopApps) {
+      const chosen = { linux, windows }
+      for (const [name, wanted] of Object.entries(required[workflow])) {
+        const platforms = name === 'vault-compatibility' ? releasedPlatforms : [workflow.includes('linux') ? 'linux' : 'windows']
+        for (const platform of platforms) {
+          const app = chosen[platform]
+          const other = desktopApps.find((entry) => entry !== app)
+          let running
+          try {
+            running = steps(all.get(name)).filter((step) => runs(step, chosen, platform))
+          } catch (error) {
+            problems.push(`${name}: ${error.message}`)
+            continue
+          }
+          const known = [...(wanted.both ?? []), ...wanted[app]]
+          for (const pattern of known) {
+            const count = running.filter((step) => pattern.test(step)).length
+            if (count !== 1) problems.push(`${name} runs ${pattern} ${count} times when ${platform} ships ${app}`)
+          }
+          for (const pattern of wanted[other]) {
+            if (known.some((entry) => String(entry) === String(pattern))) continue
+            if (running.some((step) => pattern.test(step))) problems.push(`${name} runs ${pattern} when ${platform} ships ${app}`)
+          }
+          for (const step of running) {
+            if (aboutOneApp.test(step) && !known.some((pattern) => pattern.test(step))) problems.push(`${name} runs ${step.trim().split('\n')[0]}, which this contract does not know`)
+          }
+        }
+      }
+    }
+  }
+  return [...new Set(problems)]
+}
+
+test('a system gets every gate of the app it ships and no step of the other app', () => {
+  for (const workflow of releaseWorkflows) assert.deepEqual(releaseProblems(workflow, readWorkflow(workflow)), [], workflow)
+})
+
+test('a release step that is dropped, skipped, weakened or run for the wrong app is noticed', () => {
+  const change = (from, to) => (text) => {
+    assert.ok(text.includes(from), `the sample does not apply to ${from}`)
+    return text.replace(from, () => to)
+  }
+  const withoutStep = (title) => (text) => {
+    const step = text.split(/\n(?= {6}- )/).find((entry) => entry.startsWith(`      - name: ${title}\n`))
+    assert.ok(step, `no step is called ${title}`)
+    return text.replace(`${step.trimEnd()}\n`, () => '')
+  }
+  const inJob = (name, edit) => (text) => {
+    const job = jobs(text).get(name)
+    return text.replace(job, () => edit(job))
+  }
+  const windows = 'release-early-access.yml'
+  const linux = 'release-linux-early-access.yml'
+  const samples = {
+    'the native vault proof is dropped': [windows, withoutStep('Restore every historical fixture through the native app')],
+    'the native vault proof tests the other app': [windows, change('run-vault-restore-gate.mjs --native', 'run-vault-restore-gate.mjs')],
+    'the vault proof of the older app runs beside the native one': [windows, change(`        if: needs.gate.outputs[matrix.platform] == 'tauri'\n        shell: bash\n`, '        shell: bash\n')],
+    'the native tests are dropped': [windows, withoutStep('Check and test every edition of the native app')],
+    'signing starts before the native tests end': [windows, change('needs: [build, native-tests]', 'needs: [build]')],
+    'the Linux signing starts before the native tests end': [linux, change('needs: [build-and-test, test-packages, native-tests]', 'needs: [build-and-test, test-packages]')],
+    'the native tests may be skipped as a job': [linux, inJob('native-tests', change('    runs-on:', '    if: false\n    runs-on:'))],
+    'the native tests may fail': [linux, inJob('native-tests', change('    runs-on:', '    continue-on-error: true\n    runs-on:'))],
+    'a condition names an app in other capitals': [linux, change("needs.gate.outputs.linux == 'native'", "needs.gate.outputs.linux == 'Native'")],
+    'a condition always holds': [linux, change("if: needs.gate.outputs.linux == 'native'", 'if: always()')],
+    'a job reads the choice without waiting for the gate': [linux, change('needs: [build-and-test, gate]', 'needs: [build-and-test]')],
+    'the Windows build reads the choice without waiting for the gate': [windows, change('needs: [gate, vault-compatibility]', 'needs: [vault-compatibility]')],
+    'the native rpm is not tested': [linux, withoutStep('Prove the shipped native rpm installs, launches, and unregisters')],
+    'the native AppImage is tested outside a login session': [linux, change(`${'          '}bash tools/run-in-login-session.sh xvfb-run -a node tools/linux-shipped-package-gate.mjs --native \\\n            --format appimage`, `${'          '}xvfb-run -a node tools/linux-shipped-package-gate.mjs --native \\\n            --format appimage`)],
+    'the native deb leaves its evidence elsewhere': [linux, change('            --out linux-shipped-evidence\n\n      - name: Fetch', '            --out elsewhere\n\n      - name: Fetch')],
+    'the native upgrade is dropped': [linux, withoutStep('Prove the shipped native deb upgrades from the newest older published release')],
+    'the native vault lifecycle is dropped': [linux, withoutStep('Prove the installed native package vault lifecycle')],
+    'the native dependencies are not audited': [linux, withoutStep('Audit the locked SBOM of the native app against OSV advisories')],
+    'the Windows dependencies are not audited': [windows, withoutStep('Audit the locked SBOM against OSV advisories')],
+    'the settings of the native installer are not checked after the build': [windows, change('          node tools/native-release-settings.mjs windows src-lattice/target/bundle/release/sesame-lattice.exe\n', '')],
+    'the settings of the native packages are not checked before the build': [linux, change('          node tools/native-release-settings.mjs linux\n', '')],
+    'both apps are built for Windows': [windows, change(`        if: needs.gate.outputs.windows == 'tauri'\n`, '')],
+    'the inventory always describes the older app': [windows, change('node tools/create-sbom.mjs --release windows', 'npm run supply-chain:sbom')],
+    'a test build is made beside the release packages': [linux, inJob('build-and-test', change('      - run: npm ci\n', '      - run: npm ci\n\n      - run: node tools/build-native-test-app.mjs\n'))],
+    'an unknown native step appears': [windows, inJob('build', change('      - name: Record the installer digest', '      - run: npm run desktop:lattice:installer\n\n      - name: Record the installer digest'))],
+  }
+  for (const [label, [workflow, edit]] of Object.entries(samples)) {
+    const before = readWorkflow(workflow)
+    const after = edit(before)
+    assert.notEqual(after, before, `the sample changed nothing: ${label}`)
+    assert.ok(releaseProblems(workflow, after).length > 0, `${label}, and the contract accepted it`)
+  }
+})
+
+test('every shipped build of the native app follows the update transport check', () => {
+  for (const workflow of releaseWorkflows) {
+    const list = steps(jobs(readWorkflow(workflow)).get(jobsThatPack[workflow]))
+    const build = list.findIndex((step) => /desktop:lattice:bundle/.test(step))
+    assert.match(list[build - 1], updateBuildCheck, workflow)
+  }
+})
+
+test('the native checks cover the code everyone gets, the shipped edition and the test edition', () => {
+  const commands = nativeChecks.map((check) => check.join(' '))
+  for (const command of [
+    'fmt --manifest-path src-lattice/Cargo.toml --check',
+    'clippy --manifest-path src-lattice/Cargo.toml --locked --all-targets -- -D warnings',
+    'clippy --manifest-path src-lattice/Cargo.toml --locked -p sesame-lattice --no-default-features --features gpu --all-targets -- -D warnings',
+    'clippy --manifest-path src-lattice/Cargo.toml --locked -p sesame-lattice --no-default-features --features gpu,test-bridge --all-targets -- -D warnings',
+    'test --manifest-path src-lattice/Cargo.toml --locked --no-fail-fast',
+    'test --manifest-path src-lattice/Cargo.toml --locked -p sesame-lattice --no-default-features --features gpu --no-fail-fast',
+    'test --manifest-path src-lattice/Cargo.toml --locked -p sesame-lattice --no-default-features --features gpu,test-bridge --no-fail-fast test_bridge',
+  ]) assert.ok(commands.includes(command), command)
+  const scripts = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).scripts
+  assert.equal(scripts['desktop:lattice:ci'], 'node tools/check-native-desktop.mjs')
+  assert.equal(readWorkflow('ci.yml').match(/run: npm run desktop:lattice:ci\n/g).length, 2)
+})
+
+test('a proof that runs in a login session still knows the commit and the run it belongs to', { skip: process.platform === 'linux' ? false : 'the session helper is only used on Linux' }, () => {
+  const copy = mkdtempSync(join(tmpdir(), 'sesame-login-session-'))
+  try {
+    writeFileSync(join(copy, 'sudo'), '#!/usr/bin/env bash\nprintf "%s\\n" "$@"\n', { mode: 0o755 })
+    const known = { GITHUB_SHA: 'a'.repeat(40), GITHUB_RUN_ID: '123', GITHUB_WORKFLOW_REF: 'example/example/.github/workflows/example.yml@refs/tags/v1.2.3' }
+    const { stdout, status } = spawnSync('bash', [join(root, 'tools', 'run-in-login-session.sh'), 'true'], {
+      env: { PATH: `${copy}:${process.env.PATH}`, HOME: copy, ...known, GITHUB_TOKEN: 'fictional', GH_TOKEN: 'fictional' },
+      encoding: 'utf8',
+    })
+    assert.equal(status, 0)
+    for (const [name, value] of Object.entries(known)) assert.ok(stdout.includes(`--setenv=${name}=${value}\n`), `${name} is lost`)
+    assert.doesNotMatch(stdout, /TOKEN/)
+  } finally {
+    rmSync(copy, { recursive: true, force: true })
   }
 })
 

@@ -413,8 +413,12 @@ test('a signal-terminated app is not counted as alive', async () => {
 
 test('the release lane gates every shipped format before freezing evidence', async () => {
   const workflow = await readFile(path.join(repository, '.github', 'workflows', 'release-linux-early-access.yml'), 'utf8')
-  assert.equal((workflow.match(/linux-shipped-package-gate\.mjs/g) ?? []).length, 4, 'the lane does not gate each shipped format and the upgrade from the previous release')
-  assert.equal((workflow.match(/xvfb-run -a node tools\/linux-shipped-package-gate\.mjs/g) ?? []).length, 4, 'the lane does not run each shipped-format gate and the upgrade gate under a display server')
+  const everyGate = workflow.match(/linux-shipped-package-gate\.mjs/g) ?? []
+  const current = workflow.match(/^ +xvfb-run -a node tools\/linux-shipped-package-gate\.mjs \\$/gm) ?? []
+  const native = workflow.match(/^ +bash tools\/run-in-login-session\.sh xvfb-run -a node tools\/linux-shipped-package-gate\.mjs --native \\$/gm) ?? []
+  assert.equal(current.length, 4, 'the lane does not gate each shipped format and the upgrade from the previous release under a display server')
+  assert.equal(native.length, 4, 'the lane does not gate each native format and the upgrade from the previous release in a login session')
+  assert.equal(everyGate.length, current.length + native.length, 'the lane runs a package gate in a form this contract does not know')
   for (const format of ['deb', 'rpm', 'appimage']) {
     assert.match(workflow, new RegExp(`--format ${format}\\b`), `the lane does not gate the shipped ${format}`)
   }

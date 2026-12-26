@@ -200,7 +200,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@f8be11a05b1d4f3fcebe6410cc16743212b999b0 # 1.98.0
         with:
-          components: clippy
+          components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -208,20 +208,10 @@ jobs:
           key: windows-native
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Run Clippy on the native app
-        shell: bash
-        run: |
-          cargo clippy --manifest-path src-lattice/Cargo.toml --locked --all-targets -- -D warnings
-          cargo clippy --manifest-path src-lattice/Cargo.toml --locked --all-targets --no-default-features --features gpu -- -D warnings
-
-      - name: Test the native app
-        shell: bash
+      - name: Check and test every edition of the native app
         env:
           RUST_TEST_THREADS: '2'
-        run: |
-          cargo test --manifest-path src-lattice/Cargo.toml --locked --no-fail-fast
-          cargo test --manifest-path src-lattice/Cargo.toml --locked --no-fail-fast -p sesame-lattice --no-default-features --features gpu
-          cargo test --manifest-path src-tauri/Cargo.toml --locked -p sesame-platform --features trial
+        run: npm run desktop:lattice:ci
 
   windows-installer:
     needs: [plan, lint, typecheck]
@@ -428,16 +418,10 @@ jobs:
       - name: Run the Rust tests
         run: npm run desktop:test:rust
 
-      - name: Check the native vault window with disposable profiles
+      - name: Check and test every edition of the native app
         env:
           RUST_TEST_THREADS: '2'
-        run: |
-          cargo fmt --manifest-path src-lattice/Cargo.toml --check
-          cargo clippy --manifest-path src-lattice/Cargo.toml --locked --all-targets -- -D warnings
-          cargo clippy --manifest-path src-lattice/Cargo.toml --locked --all-targets --no-default-features --features gpu -- -D warnings
-          cargo test --manifest-path src-lattice/Cargo.toml --locked
-          cargo test --manifest-path src-lattice/Cargo.toml --locked -p sesame-lattice --no-default-features --features gpu
-          cargo test --manifest-path src-tauri/Cargo.toml --locked -p sesame-platform --features trial
+        run: npm run desktop:lattice:ci
 
       - name: Prove the native approval dialog defaults to Cancel
         run: xvfb-run -a env SESAME_XDOTOOL=xdotool cargo test --manifest-path src-tauri/Cargo.toml --locked -p sesame --lib native_confirm -- --ignored --test-threads=1

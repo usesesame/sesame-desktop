@@ -12,6 +12,7 @@
     "desktop:lattice:bundle": "node tools/bundle-native-desktop.mjs",
     "desktop:lattice:installer": "node tools/package-native-desktop.mjs --installer",
     "desktop:lattice:test": "cargo test --locked --manifest-path src-lattice/Cargo.toml",
+    "desktop:lattice:ci": "node tools/check-native-desktop.mjs",
     "desktop:build": "vite build",
     "desktop:build:wdio": "vite build --mode wdio",
     "desktop:version:check": "node tools/version-contract.mjs check",

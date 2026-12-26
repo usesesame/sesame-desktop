@@ -439,7 +439,7 @@ test('the release workflow gates publication on installed-app compatibility evid
   const publish = workflow.slice(workflow.indexOf('publish-candidate:'))
   assert.match(publish, /needs: \[sign-and-attest, verify-fresh, candidate-receipt\]/, 'publication does not wait for the evidence jobs')
   const build = workflow.slice(workflow.indexOf('\n  build:\n'), workflow.indexOf('\n  sign-and-attest:\n'))
-  assert.match(build, /needs: \[vault-compatibility\]/, 'the release build does not wait for installed-app compatibility')
+  assert.match(build, /\n {4}needs: \[gate, vault-compatibility\]\n/, 'the release build does not wait for installed-app compatibility')
 })
 
 test('the policy file records the format decision the gate enforces', async () => {

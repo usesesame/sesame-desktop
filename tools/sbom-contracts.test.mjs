@@ -11,6 +11,7 @@ import {
   cargoDependencyRoles,
   compiledCrates,
   dependencyRoleProperty,
+  describedApp,
   markDependencyRoles,
   markNeverCompiled,
   markVendoredGlib,
@@ -19,6 +20,7 @@ import {
   pulledInByProperty,
   vendorTreeDigest,
 } from './create-sbom.mjs'
+import { assertSbomOfApp, chosenApp, releasedPlatforms } from './release-app.mjs'
 import { packageNameFromModuleId, readShippedPackages, shippedInventory } from './shipped-packages.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -33,13 +35,13 @@ function lockName(location, entry) {
   return entry.name ?? location.slice(location.lastIndexOf('node_modules/') + 'node_modules/'.length)
 }
 
-function generate(shipped = shippedFixture) {
+function generate(shipped = shippedFixture, args = []) {
   const output = mkdtempSync(join(tmpdir(), 'sesame-sbom-'))
   try {
     const shippedFile = join(output, 'shipped-npm-packages.json')
     const moduleIds = shipped.map((name) => join(root, 'node_modules', name, 'index.js'))
     writeFileSync(shippedFile, `${JSON.stringify(shippedInventory(moduleIds, root), null, 2)}\n`)
-    execFileSync(process.execPath, [join(root, 'tools', 'create-sbom.mjs')], {
+    execFileSync(process.execPath, [join(root, 'tools', 'create-sbom.mjs'), ...args], {
       cwd: root,
       env: {
         ...process.env,
@@ -411,5 +413,18 @@ test('the shipped package list is accepted only for the inputs it was built from
     }
   } finally {
     rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test('a release describes the app its system ships under the published name', () => {
+  assert.deepEqual(describedApp([]), { app: 'tauri', filename: 'sesame' })
+  assert.deepEqual(describedApp(['--native']), { app: 'native', filename: 'sesame-native' })
+  for (const platform of releasedPlatforms) assert.deepEqual(describedApp(['--release', platform]), { app: chosenApp(platform), filename: 'sesame' })
+  for (const argv of [['--release'], ['--release', 'macos'], ['--release', 'linux', '--native'], ['--native', 'linux'], ['linux']]) {
+    assert.throws(() => describedApp(argv), undefined, argv.join(' '))
+  }
+  for (const platform of releasedPlatforms) {
+    const { bom } = generate(shippedFixture, ['--release', platform])
+    assert.equal(assertSbomOfApp(bom, chosenApp(platform), version), bom)
   }
 })

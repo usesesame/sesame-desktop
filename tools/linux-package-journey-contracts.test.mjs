@@ -532,18 +532,22 @@ function workflowStep(workflow, jobStart, jobEnd, marker) {
 test('both Linux workflows prove the upgrade from the newest older published release with a read-only token', async () => {
   for (const [file, jobStart, jobEnd] of [['ci.yml', '  linux-bundles:', '  linux-installed:'], ['release-linux-early-access.yml', '\n  build-and-test:\n', '\n  sign-and-attest:\n']]) {
     const workflow = await readFile(path.join(repository, '.github', 'workflows', file), 'utf8')
-    const step = workflowStep(workflow, jobStart, jobEnd, '--previous ')
+    const step = workflowStep(workflow, jobStart, jobEnd, 'gh release download "$tag"')
+    const gates = workflow.slice(workflow.indexOf(jobStart), workflow.indexOf(jobEnd)).split('\n      - ').filter((entry) => entry.includes('--previous '))
+    assert.equal(gates.length, file === 'ci.yml' ? 1 : 2, `${file} does not run the upgrade gate for each app it can ship`)
     assert.match(step, /GH_TOKEN: \$\{\{ github\.token \}\}/, `${file} does not use the job token`)
     assert.match(step, /version=\$\(node -p "require\('\.\/package\.json'\)\.version"\)/, `${file} does not take the candidate version from package.json`)
     assert.match(step, /gh api --paginate --slurp "repos\/\$GITHUB_REPOSITORY\/releases" > previous-releases\.json/, `${file} does not list every release`)
     assert.match(step, /tag=\$\(node tools\/previous-linux-release\.mjs --candidate "\$version" --releases previous-releases\.json\)/, `${file} does not select the previous release by version and assets`)
     assert.match(step, /gh release download "\$tag" --repo "\$GITHUB_REPOSITORY" --pattern "Sesame_\$\{tag#v\}_amd64\.deb" --pattern 'SHA256SUMS-linux' --dir previous-release/, `${file} does not download the selected release deb and its checksums`)
     assert.doesNotMatch(step, /gh release download --repo|--clobber|<\(/, `${file} must download the selected tag and fail when the selection fails`)
-    assert.match(step, /--format deb\b/)
-    assert.match(step, /--previous "previous-release\/Sesame_\$\{tag#v\}_amd64\.deb"/, `${file} does not pass the selected deb to the gate`)
-    assert.match(step, /--previous-sums previous-release\/SHA256SUMS-linux/, `${file} does not pass the release checksums to the gate`)
+    for (const gate of gates) {
+      assert.match(gate, /--format deb\b/)
+      assert.match(gate, /--previous "(?:previous-release\/Sesame_\$\{tag#v\}_amd64\.deb|\$\(ls previous-release\/\*\.deb\))"/, `${file} does not pass the selected deb to the gate`)
+      assert.match(gate, /--previous-sums previous-release\/SHA256SUMS-linux/, `${file} does not pass the release checksums to the gate`)
+      assert.ok(workflow.indexOf(gate) + gate.indexOf('linux-shipped-package-gate.mjs') > workflow.indexOf('gh release download "$tag"'), `${file} must download before it runs the gate`)
+    }
     assert.ok(step.indexOf('previous-linux-release.mjs') < step.indexOf('gh release download'), `${file} must select the release before it downloads`)
-    assert.ok(step.indexOf('gh release download') < step.indexOf('linux-shipped-package-gate.mjs'), `${file} must download before it runs the gate`)
     const job = workflow.slice(workflow.indexOf(jobStart), workflow.indexOf(jobEnd))
     assert.doesNotMatch(job, /contents: write/, `${file} gives the upgrade job write access`)
   }
