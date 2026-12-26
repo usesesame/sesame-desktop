@@ -227,10 +227,10 @@ impl Desktop {
     }
 
     pub(super) fn recent_item(&self, key: usize) -> Option<&Login> {
-        if (self.list.detail && self.list.selected == Some(key)) || !self.list.recent.contains(&key)
-        {
+        if self.list.detail && self.list.selected == Some(key) {
             return None;
         }
+        self.list.opened_at(key)?;
         self.logins
             .get(key)
             .filter(|item| !item.deleted)
@@ -240,7 +240,7 @@ impl Desktop {
     fn recent_title(&self, key: usize) -> Option<String> {
         let item = self.recent_item(key)?;
         let mut title = vault_text(&item.title);
-        let duplicate = self.list.recent.iter().any(|&other| {
+        let duplicate = self.list.recent_keys().into_iter().any(|other| {
             other != key
                 && self
                     .logins
@@ -284,10 +284,10 @@ impl Desktop {
         let favourites = self.favourites();
         let recent = self
             .list
-            .recent
-            .iter()
+            .recent_keys()
+            .into_iter()
             .filter(|key| !favourites.contains(key))
-            .filter_map(|&key| Some((key, self.recent_title(key)?, true)));
+            .filter_map(|key| Some((key, self.recent_title(key)?, true)));
         let mut items = favourites
             .iter()
             .map(|&key| (key, vault_text(&self.logins[key].title), false))

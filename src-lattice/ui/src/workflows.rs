@@ -1025,6 +1025,10 @@ impl Workflows {
         self.data.delete_confirm = false;
         self.data.delete_proof.wipe();
         self.data.delete_error = None;
+        self.data.last_export = None;
+        self.data.export_shown = false;
+        self.data.diagnostics_export = None;
+        self.data.diagnostics_shown = false;
     }
 
     pub(super) fn leave_page(&mut self) {
@@ -2702,7 +2706,7 @@ impl Desktop {
                     .iter()
                     .map(|(&k, v)| (k, v.clone()))
                     .collect();
-                self.list.recent.clear();
+                self.list.forget_recent();
                 self.workflows.history.clear();
                 self.logins = Rc::new(restored_logins);
                 self.passwords = restored_passwords;

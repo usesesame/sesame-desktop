@@ -64,6 +64,30 @@ pub(super) fn finding_kind(name: &str) -> Option<&'static str> {
         .map(|check| check.0)
 }
 
+pub(super) const NOTHING_FOUND: &str = "No issues found";
+pub(super) const OTHER_CHECKS: &str = "A few things to check";
+
+fn ending_cards(data: &backend::Services, wanted: backend::CardEnds) -> Vec<usize> {
+    let desktop = &data.desktop;
+    let mut rows: Vec<_> = desktop
+        .extras
+        .iter()
+        .filter(|(_, extra)| extra.card == Some(wanted))
+        .filter_map(|(id, _)| desktop.row_keys.get(id.as_str()).copied())
+        .collect();
+    rows.sort_unstable();
+    rows
+}
+
+fn without_second_step(data: &backend::Services) -> Vec<usize> {
+    let desktop = &data.desktop;
+    desktop
+        .two_factor
+        .iter()
+        .filter_map(|id| desktop.row_keys.get(id.as_str()).copied())
+        .collect()
+}
+
 pub(super) fn in_good_shape(affected: usize, count: usize) -> String {
     format!("{} of {count} in good shape", count - affected)
 }
@@ -522,6 +546,17 @@ impl Desktop {
         )
     }
 
+    pub(super) fn other_checks(&self) -> bool {
+        let ends = [backend::CardEnds::Expired, backend::CardEnds::Soon];
+        self.store.connected.data.as_ref().is_some_and(|data| {
+            !data.desktop.breach.findings.is_empty()
+                || ends
+                    .iter()
+                    .any(|&ends| !ending_cards(data, ends).is_empty())
+                || !without_second_step(data).is_empty()
+        })
+    }
+
     pub(super) fn checkup(&self) -> El<Msg> {
         let connected = &self.store.connected;
         if let Some(merge) = &connected.merge {
@@ -574,14 +609,7 @@ impl Desktop {
                         backend::CardEnds::Soon,
                     ),
                 ] {
-                    let mut rows: Vec<_> = data
-                        .desktop
-                        .extras
-                        .iter()
-                        .filter(|(_, extra)| extra.card == Some(wanted))
-                        .filter_map(|(id, _)| data.desktop.row_keys.get(id.as_str()).copied())
-                        .collect();
-                    rows.sort_unstable();
+                    let rows = ending_cards(data, wanted);
                     if rows.is_empty() {
                         clear.push(title);
                     } else {
@@ -610,12 +638,7 @@ impl Desktop {
                 }
             }
             if let Some(data) = &connected.data {
-                let rows: Vec<_> = data
-                    .desktop
-                    .two_factor
-                    .iter()
-                    .filter_map(|id| data.desktop.row_keys.get(id.as_str()).copied())
-                    .collect();
+                let rows = without_second_step(data);
                 if rows.is_empty() {
                     clear.push(TWO_FACTOR);
                 } else {
@@ -708,10 +731,10 @@ impl Desktop {
         let heading = match affected {
             _ if !issues && count == 0 => "No saved logins".into(),
             None if !issues => "Login details".into(),
-            _ if !issues => "No issues found".into(),
+            _ if !issues => NOTHING_FOUND.into(),
             Some(1) => "1 login needs a look".into(),
             Some(logins @ 2..) => format!("{logins} logins need a look"),
-            _ => "A few things to check".into(),
+            _ => OTHER_CHECKS.into(),
         };
         let total = match (affected, count) {
             (Some(affected), 1..) => in_good_shape(affected, count),

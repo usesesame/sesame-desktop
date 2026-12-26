@@ -195,7 +195,7 @@ impl Program for Desktop {
         self.items = Default::default();
         self.clear_open = false;
         self.home.editing = false;
-        self.list.recent.clear();
+        self.list.forget_recent();
         self.list.query.clear();
         self.list.menu = None;
         self.list.kind_filter = None;
@@ -253,6 +253,7 @@ impl Program for Desktop {
         self.handle(msg, cx);
         self.unlock.peek &= self.can_peek();
         self.show_held(cx);
+        self.tend_home(cx);
         self.watch_item_log(cx);
         self.watch_account(cx);
         self.tell_editing();
@@ -295,6 +296,12 @@ impl Desktop {
             Msg::Toast(message) => {
                 if cx.from_input() == (message == toasts::ToastMsg::Close) {
                     self.toasts.hear(message, cx);
+                }
+                return;
+            }
+            Msg::Home(HomeMsg::Minute) => {
+                if !cx.from_input() {
+                    self.home.minute = None;
                 }
                 return;
             }

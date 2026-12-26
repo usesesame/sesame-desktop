@@ -1,5 +1,5 @@
 use super::{typing::refresh_view, *};
-use crate::{HomeSection, remembered::Remembered};
+use crate::{HomeSection, backend::*, remembered::Remembered};
 use std::cell::RefCell;
 
 type Saved = Rc<RefCell<Vec<String>>>;
@@ -456,4 +456,206 @@ fn an_alert_never_outlives_the_lock() {
     refresh_view(&mut rt);
     assert!(rt.program.page().is_none());
     assert!(vault_nodes(&rt, "toast").is_empty());
+}
+
+struct Remembering {
+    used: Vec<(&'static str, u32)>,
+    expired: Option<&'static str>,
+    revision: u64,
+}
+
+impl Remembering {
+    fn stamp(&self) -> Stamp {
+        Stamp {
+            epoch: 3,
+            revision: self.revision,
+        }
+    }
+}
+
+impl RecordVault for Remembering {
+    fn capabilities(&self) -> VaultCapabilities {
+        VaultCapabilities {
+            secret_release: true,
+            extended_records: true,
+            ..Default::default()
+        }
+    }
+    fn services(&self) -> Result<Option<Services>, Failure> {
+        let extra = |&(id, used): &(&str, u32)| {
+            let card = (self.expired == Some(id)).then_some(CardEnds::Expired);
+            let extra = ItemExtra {
+                card,
+                used,
+                ..Default::default()
+            };
+            (id.to_owned(), extra)
+        };
+        Ok(Some(Services {
+            desktop: DesktopServices {
+                extras: self.used.iter().map(extra).collect(),
+                good_logins: self.used.len(),
+                ..Default::default()
+            },
+            pending: None,
+            terminal_requests: vec![],
+            backups: None,
+            verified: None,
+            stamp: self.stamp(),
+            history: vec![],
+            trash: vec![],
+            excluded: vec![],
+            alias_domain: String::new(),
+            name_site: false,
+            provider: None,
+            terminals: vec![],
+        }))
+    }
+    fn change(
+        &mut self,
+        at: Stamp,
+        change: Change,
+        live: &dyn Fn() -> bool,
+    ) -> Result<(), Failure> {
+        assert!(live() && at == self.stamp());
+        let Change::RecordUse(id, UseKind::Field) = change else {
+            return Err(Failure::Unsupported);
+        };
+        let kept = self.used.iter_mut().find(|kept| kept.0 == id).unwrap();
+        kept.1 = current_unix_secs() as u32;
+        self.revision += 1;
+        Ok(())
+    }
+    fn release_secret(
+        &mut self,
+        id: &str,
+        _: u64,
+        _: SecretField,
+        _: ReleaseKind,
+        _: Option<Secret>,
+        _: &dyn Fn() -> bool,
+    ) -> Result<Secret, Failure> {
+        Ok(Secret::from(format!("fictional password of {id}")))
+    }
+    fn refresh(&mut self) -> Result<Snapshot, Failure> {
+        let record = |&(id, _): &(&str, u32)| Record {
+            id: id.into(),
+            row: Row {
+                has_password: true,
+                favourite: false,
+                revision: self.revision,
+                fields: Fields {
+                    options: Some(Box::default()),
+                    name: id.into(),
+                    website: format!("{}.test", id.to_lowercase()),
+                    username: "alex@example.test".into(),
+                    folder: None,
+                    tags: String::new(),
+                    notes: String::new(),
+                },
+            },
+        };
+        Ok(Snapshot {
+            folders: vec![],
+            records: self.used.iter().map(record).collect(),
+        })
+    }
+    fn save(
+        &mut self,
+        _: Draft<String, String>,
+        _: Option<Secret>,
+        _: &dyn Fn() -> bool,
+    ) -> Result<Record, Failure> {
+        Err(Failure::Unsupported)
+    }
+    fn search(&mut self, _: &str) -> Result<Vec<String>, Failure> {
+        Ok(vec![])
+    }
+    fn lock(&mut self) {}
+}
+
+fn remembering_use(used: [u32; 3], expired: Option<&'static str>) -> TestRt {
+    let names = ["Harbor", "Studio", "Orchard"];
+    let mut vault = Remembering {
+        used: names.into_iter().zip(used).collect(),
+        expired,
+        revision: 1,
+    };
+    let rows = vault.refresh().unwrap();
+    make_runtime(Desktop::with_records(false, rows, vault).unwrap())
+}
+
+fn recent_copies(rt: &TestRt) -> Vec<(usize, String)> {
+    let doc = &rt.view().doc;
+    let section = vault_nodes(rt, "home-recent")[0];
+    doc.descendants(section)
+        .into_iter()
+        .filter_map(|node| {
+            let label = doc.element(node)?.get_attr("aria-label")?;
+            Some((node, label.strip_prefix("Copy password for ")?.to_owned()))
+        })
+        .collect()
+}
+
+fn recent_names(rt: &TestRt) -> Vec<String> {
+    recent_copies(rt)
+        .into_iter()
+        .map(|(_, name)| name)
+        .collect()
+}
+
+#[test]
+fn copying_twice_from_the_same_recent_row_copies_the_same_login() {
+    let ago = |hours: u32| current_unix_secs() as u32 - hours * 3_600;
+    let mut rt = remembering_use([ago(1), ago(2), ago(3)], None);
+    pump_worker(&mut rt);
+    assert_eq!(recent_names(&rt), ["Harbor", "Studio"]);
+    for _ in 0..2 {
+        let second = recent_copies(&rt)[1].0;
+        rt.apply(vec![Action::Click(second)]);
+        pump_worker(&mut rt);
+        let requests = rt.clipboard();
+        let [ClipboardRequest::Copy { text, .. }] = requests.as_slice() else {
+            panic!("{} clipboard requests", requests.len());
+        };
+        assert!(text.expose() == "fictional password of Studio");
+        finish_copy(&mut rt);
+        pump_worker(&mut rt);
+        assert!(rt.program.logins[1].used > ago(1));
+        assert_eq!(recent_names(&rt), ["Harbor", "Studio"]);
+    }
+    click(&mut rt, "nav-trash");
+    click(&mut rt, "nav-vault");
+    assert_eq!(recent_names(&rt), ["Studio", "Harbor"]);
+}
+
+#[test]
+fn home_agrees_with_security_when_only_a_card_needs_attention() {
+    for (expired, verdict) in [
+        (None, "No issues found"),
+        (Some("Studio"), "A few things to check"),
+    ] {
+        let mut rt = remembering_use([0; 3], expired);
+        pump_worker(&mut rt);
+        assert!(screen_text(&rt, verdict), "{verdict} on Home");
+        click(&mut rt, "open-security");
+        assert!(screen_text(&rt, verdict), "{verdict} in Security");
+    }
+}
+
+#[test]
+fn recent_says_how_long_ago_an_item_was_opened() {
+    let start = current_unix_secs();
+    HELD_CLOCK.set(Some(start));
+    let mut rt = remembering_use([0; 3], None);
+    pump_worker(&mut rt);
+    click(&mut rt, "account-1");
+    click(&mut rt, "back");
+    assert_eq!(part(&rt, "home-when").unwrap(), "Now");
+    for (minutes, words) in [(3, "3 min ago"), (125, "2 h ago")] {
+        HELD_CLOCK.set(Some(start + minutes * 60));
+        wait(&mut rt, 60_000);
+        assert_eq!(part(&rt, "home-when").unwrap(), words);
+    }
+    HELD_CLOCK.set(None);
 }

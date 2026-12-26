@@ -177,13 +177,13 @@ fn unified_recent_tracks_stable_records_across_refresh_and_removal() {
     rt.program.list.open(0);
     rt.program.list.open(1);
     refresh(&mut rt);
-    assert_eq!(rt.program.list.recent, [1, 0]);
+    assert_eq!(rt.program.list.recent_keys(), [1, 0]);
     assert_eq!(rt.program.recent_item(0).unwrap().title, "Ash");
     refresh(&mut rt);
-    assert_eq!(rt.program.list.recent, [1]);
+    assert_eq!(rt.program.list.recent_keys(), [1]);
     refresh(&mut rt);
     assert_eq!(rt.program.entry_count(), 2);
-    assert_eq!(rt.program.list.recent, [1]);
+    assert_eq!(rt.program.list.recent_keys(), [1]);
 }
 
 #[test]

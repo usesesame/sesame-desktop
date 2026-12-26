@@ -644,11 +644,10 @@ impl Desktop {
         self.store.connected.reset(services);
         self.store.refresh_required = false;
         if folders.is_none() {
-            self.list.recent.clear();
+            self.list.forget_recent();
         } else {
             self.list
-                .recent
-                .retain(|&key| rows.get(key).is_some_and(Option::is_some));
+                .keep_recent(|key| rows.get(key).is_some_and(Option::is_some));
         }
         self.store.folders = folders;
         if let Collection::Stored(old) = &self.list.collection {

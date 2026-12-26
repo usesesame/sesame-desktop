@@ -184,6 +184,7 @@ pub(crate) struct Home {
     pub(crate) layout: Layout,
     pub(crate) editing: bool,
     pub(crate) arriving: bool,
+    pub(crate) minute: Option<latticeui::ui::TimerId>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -194,6 +195,7 @@ pub enum HomeMsg {
     Shift(Section, bool),
     Place(Section, Section),
     Reset,
+    Minute,
 }
 
 fn spans(sections: &[Section], columns: usize) -> Vec<usize> {
@@ -257,6 +259,7 @@ impl Desktop {
                 cx.focus("edit-home");
                 return;
             }
+            HomeMsg::Minute => return,
             _ if !self.home.editing => return,
             HomeMsg::Toggle(section) => {
                 self.home.layout.settle(self.types_fit());
@@ -290,6 +293,47 @@ impl Desktop {
         self.home.layout.forget_if_usual(self.types_fit());
         let saved = self.home.layout.saved();
         self.remember(|choice| choice.home = saved);
+    }
+
+    fn at_home(&self) -> bool {
+        self.page == Some(Page::Vault) && self.wide && !self.list.detail
+    }
+
+    pub(crate) fn tend_home(&mut self, cx: &mut Context<Msg>) {
+        if !self.at_home() {
+            self.list.held = None;
+            if let Some(timer) = self.home.minute.take() {
+                cx.cancel(timer);
+            }
+        } else if self.home.minute.is_none() {
+            let next = std::time::Duration::from_secs(60);
+            self.home.minute = cx.after(next, Msg::Home(HomeMsg::Minute)).ok();
+        }
+    }
+
+    pub(crate) fn hold_recent(&mut self) {
+        let turn = self.list.turn;
+        if self.list.held.as_ref().is_none_or(|held| held.0 != turn) {
+            self.list.held = Some((turn, self.by_last_use()));
+        }
+    }
+
+    fn last_seen(&self, key: usize) -> u64 {
+        let used = u64::from(self.logins[key].used);
+        self.list.opened_at(key).unwrap_or(0).max(used)
+    }
+
+    fn by_last_use(&self) -> Vec<usize> {
+        let mut keys = self.list.recent_keys();
+        keys.retain(|&key| self.recent_item(key).is_some());
+        let used = self.logins.iter().enumerate();
+        let used: Vec<usize> = used
+            .filter(|(key, item)| item.used > 0 && !keys.contains(key))
+            .map(|(key, _)| key)
+            .collect();
+        keys.extend(used);
+        keys.sort_by_key(|&key| std::cmp::Reverse(self.last_seen(key)));
+        keys
     }
 
     pub(crate) fn roomy(&self) -> bool {
@@ -376,22 +420,15 @@ impl Desktop {
     }
 
     fn lately(&self) -> Vec<usize> {
-        let mut keys: Vec<usize> = self
-            .list
-            .recent
-            .iter()
-            .copied()
-            .filter(|&key| {
-                self.recent_item(key)
-                    .is_some_and(|item| self.in_scope(item))
-            })
-            .collect();
-        let mut used: Vec<_> = self
-            .live()
-            .filter(|(key, item)| item.used > 0 && !keys.contains(key))
-            .collect();
-        used.sort_by_key(|(_, item)| std::cmp::Reverse(item.used));
-        keys.extend(used.into_iter().map(|(key, _)| key));
+        let held = self.list.held.as_ref();
+        let mut keys = match held.filter(|held| held.0 == self.list.turn) {
+            Some((_, keys)) => keys.clone(),
+            None => self.by_last_use(),
+        };
+        keys.retain(|&key| {
+            let item = self.logins.get(key).filter(|item| !item.deleted);
+            item.is_some_and(|item| self.in_scope(item))
+        });
         keys.truncate(if self.lanes() {
             self.lane_rows() * 2
         } else if self.roomy() || !self.shows(Section::Health) {
@@ -652,13 +689,15 @@ impl Desktop {
                 Msg::OpenPass(key),
             )
         });
-        let face = if affected == 0 {
-            icon("check", 26, 2.2)
-        } else {
-            el("span").class("dial-count").text(affected.to_string())
+        let more = self.other_checks();
+        let face = match affected {
+            0 if more => widgets::keyhole(),
+            0 => icon("check", 26, 2.2),
+            _ => el("span").class("dial-count").text(affected.to_string()),
         };
         let verdict = match affected {
-            0 => "No issues found".to_owned(),
+            0 if more => security::OTHER_CHECKS.to_owned(),
+            0 => security::NOTHING_FOUND.to_owned(),
             1 => "1 login needs a look".to_owned(),
             _ => format!("{affected} logins need a look"),
         };
@@ -696,12 +735,13 @@ impl Desktop {
         let rows = keys.into_iter().map(|key| {
             let item = &self.logins[key];
             let note = el("small").child(el("bdi").text(entry_subtitle(item)));
+            let when = Some(since(self.last_seen(key), now));
             match self.recent_title(key) {
                 Some(title) => self.home_row(
                     key,
                     &format!("recent-{key}"),
                     (&title, note),
-                    Some("Just now".into()),
+                    when,
                     Msg::Recent(key),
                 ),
                 None => {
@@ -710,7 +750,7 @@ impl Desktop {
                         key,
                         &format!("used-{key}"),
                         (&title, note),
-                        Some(since(item.used.into(), now)),
+                        when,
                         Msg::OpenPass(key),
                     )
                 }

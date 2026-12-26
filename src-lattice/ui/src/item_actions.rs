@@ -450,6 +450,7 @@ impl Desktop {
             ItemMsg::CopyFromHome(key, field) => {
                 let offered = matches!(field, SecretField::Username | SecretField::Password);
                 if offered && self.on_home(key) {
+                    self.hold_recent();
                     self.copy_from_list(key, field, cx);
                 }
             }

@@ -1,9 +1,15 @@
 use super::*;
 
+pub(super) struct Opened {
+    pub(super) key: usize,
+    at: u64,
+}
+
 pub(super) struct VaultList {
     pub(super) query: String,
     pub(super) selected: Option<usize>,
-    pub(super) recent: Vec<usize>,
+    pub(super) recent: Vec<Opened>,
+    pub(super) held: Option<(u64, Vec<usize>)>,
     pub(super) detail: bool,
     pub(super) fix: Option<&'static str>,
     pub(super) sort: usize,
@@ -23,9 +29,31 @@ impl VaultList {
         self.selected = Some(key);
         self.detail = true;
         self.fix = None;
-        self.recent.retain(|&other| other != key);
-        self.recent.insert(0, key);
+        self.recent.retain(|opened| opened.key != key);
+        let at = workflows::current_unix_secs();
+        self.recent.insert(0, Opened { key, at });
         self.recent.truncate(6);
+    }
+
+    pub(super) fn opened_at(&self, key: usize) -> Option<u64> {
+        let opened = self.recent.iter().find(|opened| opened.key == key)?;
+        Some(opened.at)
+    }
+
+    pub(super) fn recent_keys(&self) -> Vec<usize> {
+        self.recent.iter().map(|opened| opened.key).collect()
+    }
+
+    pub(super) fn forget_recent(&mut self) {
+        self.recent.clear();
+        self.held = None;
+    }
+
+    pub(super) fn keep_recent(&mut self, still: impl Fn(usize) -> bool) {
+        self.recent.retain(|opened| still(opened.key));
+        if let Some((_, keys)) = &mut self.held {
+            keys.retain(|&key| still(key));
+        }
     }
 
     pub(super) fn clear_filters(&mut self) {
@@ -41,6 +69,7 @@ impl Default for VaultList {
             query: String::new(),
             selected: None,
             recent: Vec::new(),
+            held: None,
             fix: None,
             detail: false,
             sort: 0,

@@ -109,7 +109,7 @@ impl Desktop {
         cx.reset_session();
         self.list.menu = None;
         self.home.editing = false;
-        self.list.recent.clear();
+        self.list.forget_recent();
         self.list.clear_filters();
         for secret in self.passwords.values_mut() {
             secret.wipe();

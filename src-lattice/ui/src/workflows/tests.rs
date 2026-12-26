@@ -3211,7 +3211,7 @@ fn unified_recent_is_bounded_and_reads_the_live_title() {
         model.list.open(i);
     }
     model.list.open(4);
-    assert_eq!(model.list.recent, [4, 7, 6, 5, 3, 2]);
+    assert_eq!(model.list.recent_keys(), [4, 7, 6, 5, 3, 2]);
     assert!(model.recent_item(4).is_none());
     assert!(model.recent_item(0).is_none());
     let rows = Rc::make_mut(&mut model.logins);
@@ -3345,7 +3345,7 @@ fn unified_recent_forgets_reused_slots_after_restoring_a_backup() {
     type_into(&mut rt, "typed-title", "Packing");
     type_into(&mut rt, "typed-primary", "Water bottle");
     click(&mut rt, "typed-save");
-    assert_eq!(rt.program.list.recent, [1]);
+    assert_eq!(rt.program.list.recent_keys(), [1]);
     click(&mut rt, "nav-history");
     click(&mut rt, "nav-backups");
     click(&mut rt, &format!("backup-restore-{id}"));
@@ -3365,7 +3365,7 @@ fn unified_recent_forgets_reused_slots_after_restoring_a_backup() {
     click(&mut rt, "nav-vault");
     click(&mut rt, "account-0");
     assert!(input::node(&rt, "recent-1").is_none());
-    assert_eq!(rt.program.list.recent, [0]);
+    assert_eq!(rt.program.list.recent_keys(), [0]);
 }
 
 #[test]

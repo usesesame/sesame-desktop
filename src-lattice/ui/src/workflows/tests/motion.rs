@@ -580,6 +580,12 @@ fn exported_text_shows_under_its_row_and_copies_in_one_press() {
     assert!(only_open(&rt, shown));
     let csv = rt.program.workflows.data.last_export.clone().unwrap();
     assert!(csv.starts_with("name,website"));
+
+    press(&mut rt, "nav-vault");
+    assert!(rt.program.workflows.data.last_export.is_none());
+    press(&mut rt, "nav-settings");
+    press(&mut rt, "settings-tab-data");
+    assert!(input::node(&rt, "data-export-output").is_none());
 }
 
 fn only_open(rt: &TestRt, inside: usize) -> bool {
