@@ -9,7 +9,7 @@ latticeui = { git = "https://github.com/usesesame/lattice.git", rev = "12ef39da8
 [package]
 name = "sesame-lattice"
 default-run = "sesame-lattice"
-version = "0.8.2"
+version = "0.9.0"
 edition = "2024"
 publish = false
 license = "AGPL-3.0-or-later"
