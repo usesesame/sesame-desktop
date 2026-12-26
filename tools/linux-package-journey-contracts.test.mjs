@@ -533,7 +533,7 @@ test('both Linux workflows prove the upgrade from the newest older published rel
   for (const [file, jobStart, jobEnd] of [['ci.yml', '  linux-bundles:', '  linux-installed:'], ['release-linux-early-access.yml', '\n  build-and-test:\n', '\n  sign-and-attest:\n']]) {
     const workflow = await readFile(path.join(repository, '.github', 'workflows', file), 'utf8')
     const step = workflowStep(workflow, jobStart, jobEnd, 'gh release download "$tag"')
-    const gates = workflow.slice(workflow.indexOf(jobStart), workflow.indexOf(jobEnd)).split('\n      - ').filter((entry) => entry.includes('--previous '))
+    const gates = workflow.slice(workflow.indexOf(jobStart), workflow.indexOf(jobEnd)).split('\n      - ').filter((entry) => entry.includes('linux-shipped-package-gate.mjs') && entry.includes('--previous '))
     assert.equal(gates.length, file === 'ci.yml' ? 1 : 2, `${file} does not run the upgrade gate for each app it can ship`)
     assert.match(step, /GH_TOKEN: \$\{\{ github\.token \}\}/, `${file} does not use the job token`)
     assert.match(step, /version=\$\(node -p "require\('\.\/package\.json'\)\.version"\)/, `${file} does not take the candidate version from package.json`)

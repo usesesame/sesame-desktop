@@ -123,6 +123,8 @@ const packageGates = (app) => [
   packageGate(app, 'appimage', 'AppImage', 'linux-appimage-shipped-evidence'),
 ]
 
+const linuxUpdate = (candidate, out) => new RegExp(`\\n {10}for kind in deb rpm AppImage; do\\n {12}${inSession}/test-linux-app-update\\.mjs \\\\\\n +--previous "\\$\\(ls previous-release/\\*\\.\\$kind\\)" \\\\\\n +--previous-sums previous-release/SHA256SUMS-linux \\\\\\n +--package "\\$\\(ls ${candidate}\\*\\.\\$kind\\)" \\\\\\n +--out ${out}\\n {10}done\\s*$`)
+
 const required = {
   'release-early-access.yml': {
     'vault-compatibility': {
@@ -150,6 +152,7 @@ const required = {
       both: [/gh release download "\$tag"/, /prepare-linux-release-evidence\.mjs/],
       native: [
         ...packageGates('native'),
+        linuxUpdate('release-packages/', 'linux-update-evidence'),
         /supply-chain:sbom:audit -- --sbom "release-evidence\/sesame-\$version\.cdx\.json"\s*$/,
         new RegExp(`\\n +node tools/build-native-test-app\\.mjs --deb\\n +${inSession}/linux-installed-package-gate\\.mjs --native \\\\\\n +--package "\\$\\(ls src-lattice/target/test-bridge/bundle/deb/\\*\\.deb\\)" \\\\\\n +--out linux-vault-evidence\\s*$`),
       ],
@@ -169,7 +172,7 @@ const signingWaitsFor = {
 }
 const jobsThatPack = { 'release-early-access.yml': 'build', 'release-linux-early-access.yml': 'build-and-test' }
 const testBuild = /test-bridge|build-native-test-app|features wdio|VITE_SESAME_WDIO/
-const aboutOneApp = /desktop:lattice|--native|native-release-settings|build-native-test-app|npx tauri build/
+const aboutOneApp = /desktop:lattice|--native|app-update|native-release-settings|build-native-test-app|npx tauri build/
 
 function releaseProblems(workflow, text) {
   const problems = []
@@ -255,6 +258,10 @@ test('a release step that is dropped, skipped, weakened or run for the wrong app
     'the native AppImage is tested outside a login session': [linux, change(`${'          '}bash tools/run-in-login-session.sh xvfb-run -a node tools/linux-shipped-package-gate.mjs --native \\\n            --format appimage`, `${'          '}xvfb-run -a node tools/linux-shipped-package-gate.mjs --native \\\n            --format appimage`)],
     'the native deb leaves its evidence elsewhere': [linux, change('            --out linux-shipped-evidence\n\n      - name: Fetch', '            --out elsewhere\n\n      - name: Fetch')],
     'the native upgrade is dropped': [linux, withoutStep('Prove the shipped native deb upgrades from the newest older published release')],
+    'the update from the published app is dropped': [linux, withoutStep('Prove that updating the published app keeps the vault')],
+    'the update proof leaves out a package': [linux, change('for kind in deb rpm AppImage; do', 'for kind in deb rpm; do')],
+    'the update proof starts from a package without its published checksums': [linux, change('--previous "$(ls previous-release/*.$kind)" \\\n              --previous-sums previous-release/SHA256SUMS-linux', '--previous "$(ls previous-release/*.$kind)" \\\n              --previous-sums own-sums')],
+    'the update proof tests another package': [linux, change('--package "$(ls release-packages/*.$kind)"', '--package "$(ls previous-release/*.$kind)"')],
     'the native vault lifecycle is dropped': [linux, withoutStep('Prove the installed native package vault lifecycle')],
     'the native dependencies are not audited': [linux, withoutStep('Audit the locked SBOM of the native app against OSV advisories')],
     'the Windows dependencies are not audited': [windows, withoutStep('Audit the locked SBOM against OSV advisories')],
@@ -271,6 +278,15 @@ test('a release step that is dropped, skipped, weakened or run for the wrong app
     assert.notEqual(after, before, `the sample changed nothing: ${label}`)
     assert.ok(releaseProblems(workflow, after).length > 0, `${label}, and the contract accepted it`)
   }
+})
+
+test('every pull request that touches the app tries the update before a release does', () => {
+  const job = jobs(readWorkflow('ci.yml')).get('linux-app-switch')
+  const list = steps(job)
+  const fetched = list.findIndex((step) => /previous-linux-release\.mjs[\s\S]*gh release download "\$tag"/.test(step))
+  const proven = list.findIndex((step) => linuxUpdate('src-lattice/target/bundle/release/bundle/"\\$\\{kind,,\\}"/', 'linux-app-switch/update').test(step))
+  assert.ok(fetched > 0 && proven > fetched)
+  assert.doesNotMatch(`${list[fetched]}${list[proven]}`, /\bif:|continue-on-error/)
 })
 
 test('every shipped build of the native app follows the update transport check', () => {

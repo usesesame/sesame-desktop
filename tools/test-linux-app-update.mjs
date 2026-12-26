@@ -40,7 +40,7 @@ export function versionOf(packagePath) {
 async function unpack(packagePath, format, folder) {
   await mkdir(folder, { recursive: true })
   if (format === 'deb') await run('dpkg-deb', ['-x', packagePath, folder])
-  else if (format === 'rpm') await run('bash', ['-c', 'set -euo pipefail; rpm2archive -n "$1" | tar -x -C "$2"', 'unpack', packagePath, folder])
+  else if (format === 'rpm') await run('bash', ['-c', 'set -euo pipefail; rpm2archive -n - < "$1" | tar -x -C "$2"', 'unpack', packagePath, folder])
   else await run(packagePath, ['--appimage-extract'], { cwd: folder, maxBuffer: 64 * 1024 * 1024 })
   const base = format === 'appimage' ? path.join(folder, 'squashfs-root') : folder
   return { folder: base, program: path.join(base, 'usr/bin/sesame'), helper: path.join(base, 'usr/bin/sesame-browser-host') }

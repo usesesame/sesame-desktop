@@ -952,6 +952,7 @@ jobs:
             dbus \
             bubblewrap \
             xdg-dbus-proxy \
+            xdotool \
             xvfb
 
       - name: Allow unprivileged user namespaces for the web view sandbox
@@ -981,6 +982,27 @@ jobs:
               --package "$native" --previous "$current" --previous-sums current-sums --out "linux-app-switch/$kind-native"
             bash tools/run-in-login-session.sh xvfb-run -a node tools/linux-shipped-package-gate.mjs --switch \
               --package "$current" --previous "$native" --previous-sums native-sums --out "linux-app-switch/$kind-back"
+          done
+
+      - name: Fetch the newest older published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases" > previous-releases.json
+          tag=$(node tools/previous-linux-release.mjs --candidate "$version" --releases previous-releases.json)
+          mkdir previous-release
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "Sesame_${tag#v}_amd64.deb" --pattern 'SHA256SUMS-linux' --dir previous-release \
+            --pattern "Sesame_${tag#v}_amd64.AppImage" --pattern "Sesame-${tag#v}-1.x86_64.rpm"
+
+      - name: Prove that updating the published app keeps the vault
+        run: |
+          for kind in deb rpm AppImage; do
+            bash tools/run-in-login-session.sh xvfb-run -a node tools/test-linux-app-update.mjs \
+              --previous "$(ls previous-release/*.$kind)" \
+              --previous-sums previous-release/SHA256SUMS-linux \
+              --package "$(ls src-lattice/target/bundle/release/bundle/"${kind,,}"/*.$kind)" \
+              --out linux-app-switch/update
           done
 
       - name: Prove the native rpm and AppImage install, launch and answer a browser
