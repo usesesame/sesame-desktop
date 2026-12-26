@@ -18,6 +18,7 @@ pub trait ShellHost: Send + 'static {
     fn registers_in_background(&self) -> bool {
         false
     }
+    fn ask_last_use(&mut self) {}
     fn opened_minimized(&self) -> bool {
         false
     }
@@ -133,4 +134,4 @@ fn trial_only_supports_web_links() {
 }
 
 mod desktop;
-pub use desktop::{Activator, DesktopShell, SystemStartup};
+pub use desktop::{Activator, DesktopShell, LastUse, SystemStartup};

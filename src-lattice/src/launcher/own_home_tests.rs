@@ -350,7 +350,12 @@ fn a_second_graphical_login_keeps_the_vault_closed() {
 
 #[test]
 fn starting_again_raises_the_window_that_cannot_open_the_vault() {
-    let shell = DesktopShell::installed(env::current_exe().unwrap(), false).unwrap();
+    let shell = DesktopShell::installed(
+        env::current_exe().unwrap(),
+        false,
+        super::last_use::ComputerUse::default(),
+    )
+    .unwrap();
     let activator = shell.activator();
     drop(shell);
     let mut window = blocked_window(Theme::Light, "Fictional reason.".into(), &activator);
