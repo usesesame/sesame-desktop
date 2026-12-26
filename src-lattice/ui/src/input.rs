@@ -148,6 +148,9 @@ pub fn dispatch<M: TextMeasure>(rt: &mut Runtime<Desktop, M>, event: &Event) -> 
         reply.session_reset |= moved.session_reset;
         reply.close |= moved.close;
     }
+    if rt.program.list_drag.active() {
+        reply.cursor = Some(latticeui::platform::Cursor::ColResize);
+    }
     if let Some(moved) = home_drag::follow(rt, event) {
         reply.redraw |= moved.redraw;
         reply.session_reset |= moved.session_reset;

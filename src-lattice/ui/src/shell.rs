@@ -1,4 +1,5 @@
 use super::*;
+use latticeui::{dom::NodeId, view::View};
 
 pub(super) const TITLE_BAR: latticeui::platform::TitleBar = latticeui::platform::TitleBar {
     height: 36,
@@ -12,6 +13,23 @@ pub(super) struct Unlock {
     pub(super) error: Option<std::borrow::Cow<'static, str>>,
     pub(super) waiting: Option<String>,
     pub(super) restored: Option<std::borrow::Cow<'static, str>>,
+}
+
+pub(super) fn drags_window<M: TextMeasure>(view: &View<M>, x: f32, y: f32) -> bool {
+    let doc = &view.doc;
+    let has = |node, class| doc.element(node).is_some_and(|e| e.has_class(class));
+    let is_bar = |&node: &NodeId| has(node, "app-chrome");
+    let is_button = |&node: &NodeId| doc.element(node).is_some_and(|e| e.tag == "button");
+    let bar = doc.descendants(doc.root()).into_iter().find(is_bar);
+    let bounds = bar.and_then(|bar| view.visible_bounds(bar));
+    let Some(hit) = view.hit_test(x, y) else {
+        return false;
+    };
+    let empty = std::iter::once(hit)
+        .chain(doc.ancestors(hit))
+        .find(|node| is_bar(node) || is_button(node))
+        .is_some_and(|node| is_bar(&node));
+    bounds.is_some_and(|bar| y < bar.y + bar.height) && (empty || has(hit, "modal-backdrop"))
 }
 
 pub(super) fn on_enter(msg: Msg) -> impl Fn(&KeyEvent) -> Option<Msg> + 'static {
@@ -72,9 +90,17 @@ impl Desktop {
         }
     }
 
-    pub(super) fn chrome(&self) -> El<Msg> {
-        let button = |action, label: &str, glyph| {
+    fn window_controls(&self, commands: &[WindowCommand]) -> Option<El<Msg>> {
+        let button = |&action: &WindowCommand| {
+            let (label, glyph) = match action {
+                WindowCommand::Minimize => ("Minimize", "minimize"),
+                WindowCommand::ToggleMaximize if self.title_bar.maximized => ("Restore", "restore"),
+                WindowCommand::ToggleMaximize => ("Maximize", "maximize"),
+                _ if self.closes_to_tray() => ("Hide Sesame to tray", "close"),
+                _ => ("Close Sesame", "close"),
+            };
             let button = el("button")
+                .key(format!("{action:?}"))
                 .attr("type", "button")
                 .class("window-control")
                 .class_if("close", action == WindowCommand::Close)
@@ -89,6 +115,16 @@ impl Desktop {
                 button
             }
         };
+        (!commands.is_empty()).then(|| {
+            el("div")
+                .class("window-controls")
+                .attr("role", "group")
+                .attr("aria-label", "Window controls")
+                .children(commands.iter().map(button))
+        })
+    }
+
+    pub(super) fn chrome(&self) -> El<Msg> {
         let header = el("header").class("app-chrome");
         let header = if cfg!(target_os = "windows") {
             header
@@ -97,7 +133,14 @@ impl Desktop {
         } else {
             header
         };
-        let header = header
+        let buttons = &self.title_bar.buttons;
+        let [left, right] = if cfg!(target_os = "macos") {
+            [None, None]
+        } else {
+            [buttons.left(), buttons.right()].map(|side| self.window_controls(side))
+        };
+        header
+            .children(left)
             .child(
                 el("div")
                     .class("chrome-brand")
@@ -106,31 +149,8 @@ impl Desktop {
             )
             .child(el("div").class("chrome-drag-space"))
             .children(self.kit_request_alert())
-            .children(self.idle_alert());
-        if cfg!(target_os = "macos") {
-            return header;
-        }
-        header.child(
-            el("div")
-                .class("window-controls")
-                .attr("role", "group")
-                .attr("aria-label", "Window controls")
-                .child(button(WindowCommand::Minimize, "Minimize", "minimize"))
-                .child(if self.title_bar.maximized {
-                    button(WindowCommand::ToggleMaximize, "Restore", "restore")
-                } else {
-                    button(WindowCommand::ToggleMaximize, "Maximize", "maximize")
-                })
-                .child(button(
-                    WindowCommand::Close,
-                    if self.closes_to_tray() {
-                        "Hide Sesame to tray"
-                    } else {
-                        "Close Sesame"
-                    },
-                    "close",
-                )),
-        )
+            .children(self.idle_alert())
+            .children(right)
     }
 
     pub(super) fn closes_to_tray(&self) -> bool {

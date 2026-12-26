@@ -1545,6 +1545,44 @@ fn the_list_divider_follows_the_pointer_and_saves_on_release() {
 }
 
 #[test]
+fn dragging_the_list_divider_leaves_the_rest_of_the_page_alone() {
+    use latticeui::platform::{Button, Cursor};
+    let (model, _rx) = attached_model(false, false);
+    let mut rt = Application::new(model).into_runtime(
+        stylist(crate::load().sheet, 1120., 760., false),
+        latticeui::layout::FixedAdvance,
+    );
+    rt.view_mut().update().unwrap();
+    saved_logins(&mut rt, 20);
+    redraw(&mut rt);
+    let divider = input::node(&rt, "list-resizer").unwrap();
+    let bounds = rt.view().visible_bounds(divider).unwrap();
+    let (x, y) = (bounds.x + bounds.width / 2., bounds.y + 40.);
+    let over = |dx: f32| Event::PointerMoved { x: x + dx, y };
+    assert_eq!(dispatch(&mut rt, &over(0.)).cursor, Some(Cursor::ColResize));
+    dispatch(
+        &mut rt,
+        &Event::PointerButton {
+            button: Button::Left,
+            pressed: true,
+        },
+    );
+    rt.view_mut().update().unwrap();
+    let elements = rt.view().doc.len();
+    let mut restyles = 0;
+    for step in 1..20 {
+        let reply = dispatch(&mut rt, &over(step as f32));
+        assert_eq!(reply.cursor, Some(Cursor::ColResize));
+        assert_eq!(rt.program.list_width, 340 + step);
+        rt.view_mut().update().unwrap();
+        restyles += usize::from(rt.view().frame().unwrap().styles.restyled() * 10 > elements);
+    }
+    assert!(restyles <= 2, "{restyles} of 19 steps restyled the page");
+    let beyond = dispatch(&mut rt, &over(400.));
+    assert_eq!(beyond.cursor, Some(Cursor::ColResize));
+}
+
+#[test]
 fn a_flagged_row_says_what_is_wrong() {
     let (mut rt, _) = setup(false);
     saved_logins(&mut rt, 2);

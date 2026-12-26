@@ -182,9 +182,10 @@ impl HostCore {
                         continue;
                     }
                     let i = hosts.len() - 1;
-                    if let Ok(Some(bytes)) =
+                    if let Ok(Some(icon)) =
                         runtime.block_on(core.icons.cache.load(&dir, generation, &host, current))
-                        && let Some(image) = sesame_native_ui::site_graphic(&bytes)
+                        && let Some(image) =
+                            sesame_native_ui::site_graphic(icon.width, icon.height, &icon.rgba)
                     {
                         view.images.insert(host, image);
                     }

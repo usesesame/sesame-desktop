@@ -136,8 +136,6 @@ pub(super) fn entry_avatar(item: &Login, large: bool) -> El<Msg> {
                     el("svg")
                         .attr("width", &size)
                         .attr("height", &size)
-                        .attr("viewBox", "0 0 16 16")
-                        .attr("stroke", "none")
                         .graphic(image.drawing.clone()),
                 )
             } else {
@@ -299,12 +297,11 @@ pub(super) fn skeleton(rows: usize) -> El<Msg> {
         }))
 }
 
-const MOST_COLOURS: usize = 64;
 const CHARCOAL: [u8; 3] = [0x2b, 0x30, 0x2d];
 
 #[derive(Debug)]
 pub struct SiteImage {
-    drawing: Arc<Graphic>,
+    pub(super) drawing: Arc<Graphic>,
     tint: String,
 }
 
@@ -401,52 +398,12 @@ pub fn drawn_icon(lines: &str) -> Option<Arc<SiteImage>> {
     Some(SiteImage::new(image, tint))
 }
 
-pub fn site_graphic(bytes: &[u8]) -> Option<Arc<SiteImage>> {
-    use latticeui::style::value::Rgba;
-    use std::{collections::BTreeMap, fmt::Write};
-    if bytes.len() != 16 * 16 * 4 {
-        return None;
-    }
-    let over_white = |p: &[u8]| {
-        let alpha = u16::from(p[3]);
-        [0, 1, 2].map(|n| (255 - (255 - u16::from(p[n])) * alpha / 255) as u8)
-    };
-    let mut paths = BTreeMap::<[u8; 3], String>::new();
-    for steps in [51u16, 17, 15, 9, 7, 5, 3] {
-        paths.clear();
-        let level = |n: u8| ((u16::from(n) * steps + 127) / 255 * 255 / steps) as u8;
-        for (y, row) in bytes.as_chunks::<64>().0.iter().enumerate() {
-            let mut x = 0;
-            while x < 16 {
-                let p = &row[4 * x..4 * x + 4];
-                let mut end = x + 1;
-                while end < 16 && &row[4 * end..4 * end + 4] == p {
-                    end += 1
-                }
-                if p[3] >= 24 {
-                    let key = over_white(p).map(level);
-                    write!(paths.entry(key).or_default(), "M{x} {y}h{}v1H{x}Z", end - x).ok()?;
-                }
-                x = end;
-            }
-        }
-        if paths.len() <= MOST_COLOURS {
-            break;
-        }
-    }
-    if paths.is_empty() {
-        return None;
-    }
-    let mut image = Graphic::new(ViewBox::new(0., 0., 16., 16.).ok()?);
-    for ([r, g, b], path) in paths {
-        let paint = Paint::Color(Rgba::from_u8(r, g, b, 255));
-        image = image
-            .with(Shape::path(&path).ok()?.fill(paint).stroke(Paint::None))
-            .ok()?;
-    }
-    let pixels = bytes.as_chunks::<4>().0.iter();
+pub fn site_graphic(width: u32, height: u32, rgba: &[u8]) -> Option<Arc<SiteImage>> {
+    let pixels = rgba.as_chunks::<4>().0.iter();
+    let shows = pixels.clone().any(|pixel| pixel[3] >= 48);
+    let drawing = Graphic::picture(width, height, rgba).ok()?;
     let solid = pixels.filter(|p| p[3] >= 128).map(|p| [p[0], p[1], p[2]]);
-    Some(SiteImage::new(image, main_colour(solid)))
+    shows.then(|| SiteImage::new(drawing, main_colour(solid)))
 }
 
 impl Desktop {
