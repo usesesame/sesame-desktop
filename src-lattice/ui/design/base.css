@@ -28,7 +28,7 @@ h1[tabindex="-1"]:focus, h2[tabindex="-1"]:focus, h3[tabindex="-1"]:focus { outl
 :where(button, .code-card, .knob, .menu-chevron) { transform: translateY(0); }
 
 .primary-button, .secondary-button, .danger-button, .text-button, .add-login-button, .icon-button, .more-button, .card-favourite,
-.copy-button, .sort-select-trigger, .select-logins-button, .round-trigger, .active-filter, .tag-chip, .window-control, .entry-row, .checkup-login, .home-row, .home-card, .settings-sections button, .sidebar nav button, .lock-button, .vault-status button, .modal-close {
+.copy-button, .sort-select-trigger, .select-logins-button, .round-trigger, .active-filter, .tag-chip, .window-control, .entry-row, .checkup-login, .home-row, .home-card, .settings-sections button, .finding-kinds button, .sidebar nav button, .lock-button, .vault-status button, .modal-close {
   transition: background-color var(--t-fast) ease, color var(--t-fast) ease, box-shadow var(--t-fast) ease, transform var(--t-mid) var(--ease-out);
 }
 .primary-button, .secondary-button, .danger-button, .add-login-button {

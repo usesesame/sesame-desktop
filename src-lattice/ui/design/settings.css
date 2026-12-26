@@ -1,14 +1,14 @@
 .settings-layout { display: grid; grid-template-columns: 11.5rem minmax(0, 1fr); align-items: start; gap: 2.25rem; }
-.settings-sections { position: relative; display: flex; min-width: 0; flex-direction: column; gap: .125rem; margin: -.5625rem 0 0 -.75rem; }
-.settings-sections hr { width: calc(100% - 1.5rem); margin: var(--space-2) .75rem; border: 0; border-top: 1px solid var(--border-soft); }
-.settings-sections .segment-marker { border-radius: var(--radius-key); background-color: var(--chosen); box-shadow: var(--chip); }
-.settings-sections button { position: relative; z-index: 1; display: flex; min-height: 2.375rem; align-items: center; gap: .6875rem; border-radius: var(--radius-key); padding: 0 .75rem; color: var(--text-2); text-align: left; font-weight: var(--weight-medium); white-space: nowrap; }
-.settings-sections button:hover:not(.active) { color: var(--text); background: var(--control-hover); }
-.settings-sections button.active { color: var(--text); font-weight: var(--weight-bold); }
-.settings-sections button svg { flex: none; }
-.settings-sections button.active svg { color: var(--accent-link); }
-.settings-sections button:active { transform: scale(.97); transition-duration: var(--t-press); }
-.settings-sections button:focus-visible { outline-offset: -.125rem; }
+:is(.settings-sections, .finding-kinds) { position: relative; display: flex; min-width: 0; flex-direction: column; gap: .125rem; margin: -.5625rem 0 0 -.75rem; }
+:is(.settings-sections, .finding-kinds) hr { width: calc(100% - 1.5rem); margin: var(--space-2) .75rem; border: 0; border-top: 1px solid var(--border-soft); }
+:is(.settings-sections, .finding-kinds) .segment-marker { border-radius: var(--radius-key); background-color: var(--chosen); box-shadow: var(--chip); }
+:is(.settings-sections, .finding-kinds) button { position: relative; z-index: 1; display: flex; min-height: 2.375rem; align-items: center; gap: .6875rem; border-radius: var(--radius-key); padding: 0 .75rem; color: var(--text-2); text-align: left; font-weight: var(--weight-medium); white-space: nowrap; }
+:is(.settings-sections, .finding-kinds) button:hover:not(.active) { color: var(--text); background: var(--control-hover); }
+:is(.settings-sections, .finding-kinds) button.active { color: var(--text); font-weight: var(--weight-bold); }
+:is(.settings-sections, .finding-kinds) button svg { flex: none; }
+:is(.settings-sections, .finding-kinds) button.active svg { color: var(--accent-link); }
+:is(.settings-sections, .finding-kinds) button:active { transform: scale(.97); transition-duration: var(--t-press); }
+:is(.settings-sections, .finding-kinds) button:focus-visible { outline-offset: -.125rem; }
 .settings-section-attention { width: .4375rem; height: .4375rem; flex: none; margin-left: auto; border-radius: var(--radius-pill); background: var(--warn-text); }
 .settings-panel, .settings-group, .settings-groups, .settings-list { min-width: 0; }
 .workflow-form input { scroll-margin-bottom: 6rem; }

@@ -447,7 +447,7 @@ impl Desktop {
     fn due_order(&self) -> Vec<usize> {
         let breached = self.breached_logins();
         let reason = |key: usize| {
-            security::issue_label(self.logins[key].options.as_deref(), breached.contains(&key))
+            findings::issue_label(self.logins[key].options.as_deref(), breached.contains(&key))
         };
         let mut keys: Vec<usize> = self
             .live()
@@ -711,7 +711,7 @@ impl Desktop {
         let breached = self.breached_logins();
         let rows = self.due().into_iter().map(|key| {
             let item = &self.logins[key];
-            let reason = security::issue_label(item.options.as_deref(), breached.contains(&key));
+            let reason = findings::issue_label(item.options.as_deref(), breached.contains(&key));
             let account = entry_subtitle(item);
             let title = format!("{}, {account}, {reason}", vault_text(&item.title));
             let note = el("small")

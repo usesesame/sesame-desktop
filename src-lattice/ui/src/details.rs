@@ -173,7 +173,7 @@ impl Desktop {
                 el("span")
                     .class("issue-chip")
                     .child(icon("alert", 13, 1.8))
-                    .child(el("span").text(super::security::issue_label(
+                    .child(el("span").text(super::findings::issue_label(
                         login.options.as_deref(),
                         self.breached_logins().contains(&i),
                     ))),
@@ -200,12 +200,17 @@ impl Desktop {
                 .child(icon("close", 17, 1.9));
             (None, Some(close))
         } else {
+            let (place, told) = if self.list.fix.is_some() {
+                ("Security", "Back to Security")
+            } else {
+                ("Items", "Back to items")
+            };
             let back = back
                 .class("vault-back-button")
-                .attr("aria-label", "Back to items")
-                .attr("title", "Back to items")
+                .attr("aria-label", told)
+                .attr("title", told)
                 .child(icon("chevron-left", 18, 2.0))
-                .child(el("span").text("Items"));
+                .child(el("span").text(place));
             (Some(back), None)
         };
         let actions = el("div")

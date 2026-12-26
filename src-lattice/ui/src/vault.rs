@@ -94,7 +94,7 @@ fn build_entry_row(
                 .child(small),
         );
     if login.needs_work {
-        let reason = security::issue_label(login.options.as_deref(), breached);
+        let reason = findings::issue_label(login.options.as_deref(), breached);
         details = details.child(
             el("span")
                 .class("entry-warning")

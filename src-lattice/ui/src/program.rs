@@ -190,6 +190,7 @@ impl Program for Desktop {
         self.account_menu = None;
         self.items = Default::default();
         self.clear_open = false;
+        self.findings = Default::default();
         self.home.editing = false;
         self.list.forget_recent();
         self.list.query.clear();
@@ -858,6 +859,15 @@ impl Desktop {
                     self.list.open(i);
                 }
             }
+            Msg::Back if self.list.detail && self.list.fix.is_some() => {
+                let opened = self.list.selected;
+                self.list.fix = None;
+                self.list.detail = false;
+                self.handle(Msg::Navigate(Page::Security), cx);
+                if let Some(key) = opened {
+                    self.focus_finding(key, cx);
+                }
+            }
             Msg::Back => {
                 self.store.connected.leave();
                 self.list.detail = false;
@@ -960,6 +970,8 @@ impl Desktop {
                 }
             }
             Msg::ToggleClear => self.clear_open = !self.clear_open,
+            Msg::ShowFindings(kind) => self.choose_findings(kind),
+            Msg::MoreFindings => self.more_findings(cx),
             Msg::Theme(dark) => {
                 self.follow_system = false;
                 self.dark = dark;

@@ -124,6 +124,7 @@ impl Desktop {
         self.workflows.wipe_secrets(Some(cx));
         self.integrations.wipe_transient();
         self.clear_open = false;
+        self.findings = Default::default();
         self.store.item_log = None;
         self.store.activity_item = None;
         self.store.login_check = None;

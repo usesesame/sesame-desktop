@@ -25,6 +25,7 @@ pub mod crypto_util;
 mod design_sheet;
 mod details;
 pub mod editor;
+mod findings;
 pub mod flow;
 mod home_drag;
 mod hop;
@@ -174,6 +175,8 @@ pub enum Msg {
     OpenLogin(usize),
     OpenPass(usize),
     OpenFinding(usize, &'static str),
+    ShowFindings(Option<&'static str>),
+    MoreFindings,
     ToggleClear,
     ToggleDiagnostics,
     ToggleShortcuts,
@@ -232,6 +235,7 @@ pub struct Desktop {
     markers_dirty: bool,
     flow: flow::Flow,
     clear_open: bool,
+    findings: findings::Shown,
     logins: Rc<Vec<Rc<Login>>>,
     findings_count: usize,
     workflows: workflows::Workflows,
@@ -305,6 +309,7 @@ impl Desktop {
             markers_dirty: true,
             flow: Default::default(),
             clear_open: false,
+            findings: Default::default(),
             logins: Rc::new(logins),
             findings_count,
             workflows: Default::default(),

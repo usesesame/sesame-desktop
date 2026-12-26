@@ -1095,6 +1095,7 @@ fn security_duplicates_merge_and_breach_scan_lifecycle() {
     let groups = rt.program.duplicate_login_groups();
     assert_eq!(groups.len(), 1);
     let (keep, drop_idx) = (groups[0][0], groups[0][1]);
+    click(&mut rt, "show-duplicates");
     click(&mut rt, &format!("merge-dup-{keep}-{drop_idx}"));
     assert!(rt.program.logins[drop_idx].deleted);
     assert!(
@@ -1599,7 +1600,7 @@ fn round1_regressions_live_audit_timeouts_csv_totp_retirement_and_default_caps()
     rt.sender().send(Msg::Navigate(Page::Security)).unwrap();
     rt.advance(Duration::ZERO);
     rt.view_mut().update().unwrap();
-    assert!(input::node(&rt, "reused-passwords-group").is_some());
+    assert!(input::node(&rt, "show-reused-passwords").is_some());
 
     rt.sender()
         .send(Msg::Navigate(Page::Authenticator))
@@ -5314,7 +5315,7 @@ fn a_login_that_needs_a_look_says_why() {
         issue_kinds: kinds.to_vec(),
         ..Default::default()
     };
-    let label = |kinds, breached| crate::security::issue_label(Some(&options(kinds)), breached);
+    let label = |kinds, breached| crate::findings::issue_label(Some(&options(kinds)), breached);
     assert_eq!(label(&["weak-password"], false), "Weak password");
     assert_eq!(label(&[], true), "Breached password");
     assert_eq!(
