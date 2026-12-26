@@ -391,7 +391,7 @@ impl Panel {
             el("div")
                 .key(id)
                 .class("modal-backdrop native-editor")
-                .modal("live-heading", "live-decline", SEARCH_ID, cancel.clone())
+                .dialog("live-heading", "live-decline", SEARCH_ID, cancel.clone())
                 .child(
                     el("section")
                         .class("modal login-editor confirm-edit approval-modal")

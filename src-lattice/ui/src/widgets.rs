@@ -8,6 +8,23 @@ pub(super) fn reveal(open: bool, body: El<Msg>) -> El<Msg> {
         .child(el("div").child(body))
 }
 
+pub(super) fn lock_key(e: &latticeui::platform::KeyEvent) -> Option<Msg> {
+    let wanted = matches!(e.key, Key::Char('l' | 'L'))
+        && !e.modifiers.alt
+        && (e.modifiers.ctrl || e.modifiers.logo);
+    wanted.then_some(Msg::Lock)
+}
+
+pub(super) trait Dialog {
+    fn dialog(self, title: &str, first: &str, back: &str, cancel: Msg) -> Self;
+}
+
+impl Dialog for El<Msg> {
+    fn dialog(self, title: &str, first: &str, back: &str, cancel: Msg) -> Self {
+        self.modal(title, first, back, cancel).on_key(lock_key)
+    }
+}
+
 pub(super) fn icon(name: &str, size: u32, stroke_width: f32) -> El<Msg> {
     glyph(name, size, stroke_width)
 }

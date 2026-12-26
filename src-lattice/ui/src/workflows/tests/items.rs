@@ -191,3 +191,61 @@ fn the_filter_menu_lists_every_tag_once_and_the_items_without_a_folder() {
         assert_eq!(rt.program.shown_indices(), shown, "{place}");
     }
 }
+
+#[test]
+fn the_lock_shortcut_works_over_every_dialog() {
+    let request = |rt: &mut TestRt| {
+        let (offer, answer) = super::shown::offer(1);
+        let show = crate::approval::Event::Show(Arc::new(offer));
+        rt.sender().send(Msg::Live(show)).unwrap();
+        super::typing::refresh_view(rt);
+        answer
+    };
+    let locks = |mut rt: TestRt, dialog: &str| {
+        assert!(input::node(&rt, dialog).is_some(), "{dialog}");
+        vault_chord(&mut rt, 'l');
+        assert!(rt.program.page.is_none(), "{dialog}");
+        assert!(input::node(&rt, dialog).is_none(), "{dialog}");
+    };
+    let (mut rt, _) = vault(false);
+    let answer = request(&mut rt);
+    locks(rt, "live-decline");
+    assert!(matches!(
+        answer.try_recv(),
+        Ok(crate::approval::Reply::Unavailable)
+    ));
+    for (steps, dialog) in [
+        (
+            &["account-0", "item-more", "account-delete"][..],
+            "delete-confirm",
+        ),
+        (&["account-0", "edit-login"], "editor-heading"),
+    ] {
+        let (mut rt, _) = vault(false);
+        for step in steps {
+            click(&mut rt, step);
+        }
+        locks(rt, dialog);
+    }
+    let (mut rt, _) = vault(false);
+    let focus = crate::approval::Event::Focus(true);
+    rt.sender().send(Msg::Live(focus)).unwrap();
+    rt.sender().send(Msg::OpenQuick).unwrap();
+    super::typing::refresh_view(&mut rt);
+    locks(rt, "quick-search");
+    for (steps, dialog) in [
+        (&["change-master-password"][..], "key-current"),
+        (&["nav-vault", "add-item", "add-secure-note"], "typed-title"),
+    ] {
+        let (mut rt, _) = super::vault_key::security();
+        for step in steps {
+            click(&mut rt, step);
+        }
+        locks(rt, dialog);
+    }
+    let (rt, _, _) = super::sync::opened(crate::backend::DesktopServices {
+        rollback: Some((4, 24)),
+        ..Default::default()
+    });
+    locks(rt, "older-keep");
+}

@@ -278,7 +278,7 @@ impl RecordVault for KeyVault {
     fn lock(&mut self) {}
 }
 
-fn security() -> (TestRt, Arc<Mutex<Held>>) {
+pub(super) fn security() -> (TestRt, Arc<Mutex<Held>>) {
     let held = Arc::new(Mutex::new(Held::default()));
     let model = Desktop::with_records(false, Snapshot::default(), KeyVault(held.clone())).unwrap();
     let mut rt = make_runtime(model);
@@ -340,6 +340,7 @@ fn changing_the_password_checks_the_form_and_keeps_the_new_kit_on_screen() {
         "AAAA-BBBB-CCCC-DDDD-EEEE-FFFF"
     );
     assert!(disabled(&rt, "key-done"));
+    vault_chord(&mut rt, 'l');
     rt.advance(Duration::from_secs(120));
     rt.view_mut().update().unwrap();
     assert!(input::node(&rt, "new-recovery-kit").is_some());

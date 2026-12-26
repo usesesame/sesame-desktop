@@ -229,7 +229,7 @@ impl Desktop {
             el("div")
                 .class("modal-backdrop native-editor")
                 .key(serial)
-                .modal("quick-heading", "quick-search", SEARCH_ID, cancel.clone())
+                .dialog("quick-heading", "quick-search", SEARCH_ID, cancel.clone())
                 .child(
                     el("section")
                         .class("modal login-editor quick-picker")
