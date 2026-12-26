@@ -5,13 +5,14 @@ import { fileURLToPath } from 'node:url'
 const root = path.resolve(import.meta.dirname, '..')
 const native = ['--manifest-path', 'src-lattice/Cargo.toml']
 const app = [...native, '--locked', '-p', 'sesame-lattice', '--no-default-features', '--features']
+const appAndScreens = [...native, '--locked', '--no-default-features', '--features']
 const everyTarget = ['--all-targets']
 const strict = ['--', '-D', 'warnings']
 
 export const nativeChecks = [
   ['fmt', ...native, '--check'],
   ['clippy', ...native, '--locked', ...everyTarget, ...strict],
-  ['clippy', ...app, 'gpu', ...everyTarget, ...strict],
+  ['clippy', ...appAndScreens, 'gpu', ...everyTarget, ...strict],
   ['clippy', ...app, 'gpu,test-bridge', ...everyTarget, ...strict],
   ['test', ...native, '--locked', '--no-fail-fast'],
   ['test', ...app, 'gpu', '--no-fail-fast'],

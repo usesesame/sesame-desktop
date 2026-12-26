@@ -286,7 +286,7 @@ test('the native checks cover the code everyone gets, the shipped edition and th
   for (const command of [
     'fmt --manifest-path src-lattice/Cargo.toml --check',
     'clippy --manifest-path src-lattice/Cargo.toml --locked --all-targets -- -D warnings',
-    'clippy --manifest-path src-lattice/Cargo.toml --locked -p sesame-lattice --no-default-features --features gpu --all-targets -- -D warnings',
+    'clippy --manifest-path src-lattice/Cargo.toml --locked --no-default-features --features gpu --all-targets -- -D warnings',
     'clippy --manifest-path src-lattice/Cargo.toml --locked -p sesame-lattice --no-default-features --features gpu,test-bridge --all-targets -- -D warnings',
     'test --manifest-path src-lattice/Cargo.toml --locked --no-fail-fast',
     'test --manifest-path src-lattice/Cargo.toml --locked -p sesame-lattice --no-default-features --features gpu --no-fail-fast',
