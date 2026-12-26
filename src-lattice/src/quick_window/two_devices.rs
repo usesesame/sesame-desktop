@@ -188,6 +188,7 @@ fn two_desktops_sync_and_settle_a_conflict_through_the_real_server() {
     pair(&mut first);
     pair(&mut second);
     submit(&mut first, "sync-create");
+    click(&mut first.window, "sync-kit-saved");
     click(&mut first.window, "sync-submit");
     until(&mut first.window, has("sync-add"));
     add(&mut first, "Harbor");
