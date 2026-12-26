@@ -5217,6 +5217,56 @@ fn menus_open_beside_their_control_without_moving_the_page() {
 }
 
 #[test]
+fn a_saved_password_that_is_easy_to_guess_is_not_called_strong() {
+    let mut desktop = Desktop::new(false);
+    desktop.page = Some(Page::Vault);
+    let mut rt = make_runtime(desktop);
+    for (score, kinds, level) in [
+        (3, vec!["compromised-pattern"], "Fair password"),
+        (4, vec!["compromised-pattern"], "Fair password"),
+        (1, vec!["compromised-pattern"], "Weak password"),
+        (3, vec![], "Strong password"),
+    ] {
+        let login = &mut std::rc::Rc::make_mut(&mut rt.program.logins)[0];
+        std::rc::Rc::make_mut(login).options = Some(Box::new(backend::LoginOptions {
+            password_score: score,
+            issue_kinds: kinds,
+            ..Default::default()
+        }));
+        rt.program.list.selected = Some(0);
+        rt.program.list.detail = true;
+        rt.sender().send(Msg::Theme(false)).unwrap();
+        rt.advance(Duration::ZERO);
+        rt.view_mut().update().unwrap();
+        let shown = vault_nodes(&rt, "password-strength");
+        assert_eq!(shown.len(), 1);
+        let label = rt.view().doc.element(shown[0]).unwrap();
+        assert_eq!(label.get_attr("aria-label"), Some(level));
+    }
+}
+
+#[test]
+fn every_password_form_says_why_a_long_password_is_easy_to_guess() {
+    let guessable = "Qwerty123456!-and-more";
+    let reason = "It has a pattern attackers try first.";
+    let mut setup = make_runtime(Desktop::setup(false));
+    let mut editor = make_runtime(Desktop::scene(false, true, "list"));
+    let mut checker = make_runtime(Desktop::scene(false, true, "tools-strength"));
+    click(&mut editor, "add-item");
+    click(&mut editor, "add-login");
+    for (rt, field) in [
+        (&mut setup, "setup-password"),
+        (&mut editor, "login-password"),
+        (&mut checker, "tools-check"),
+    ] {
+        type_secret(rt, field, "copper-tulip-harbour-lantern");
+        assert!(!screen_text(rt, reason), "{field}");
+        type_secret(rt, field, guessable);
+        assert!(screen_text(rt, reason), "{field}");
+    }
+}
+
+#[test]
 fn a_login_that_needs_a_look_says_why() {
     let mut desktop = Desktop::new(false);
     desktop.page = Some(Page::Vault);
