@@ -267,7 +267,7 @@ impl HostCore {
             "Save the replacement recovery kit",
             "Keep your current kit until Sesame confirms the change. The new kit will replace it.",
             "I saved the replacement kit",
-            Some(kit.clone()),
+            Some(Display::Kit(kit.clone())),
             current,
         );
         if !saved || !current() {
