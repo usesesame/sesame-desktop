@@ -21,6 +21,7 @@ pub enum ServiceAction {
     SyncLabel(String),
     SubmitSync(backend::SyncAction),
     AllowOlder(bool),
+    KitSaved,
     CheckServer,
     CheckAccount,
     SkipPin,
@@ -120,6 +121,7 @@ pub(super) struct State {
     pub preview: Option<Preview>,
     pub site: String,
     pub older_refused: bool,
+    pub kit_saved: bool,
     pub provider: Option<Provider>,
     pub alias_domain: String,
     pub name_site: bool,
@@ -394,6 +396,10 @@ impl Desktop {
                 });
                 return;
             }
+            KitSaved if sync && s.sync_form == Some(backend::SyncAction::Create) => {
+                s.kit_saved = !s.kit_saved;
+                return;
+            }
             SyncServer(value) if sync && s.sync_form == Some(backend::SyncAction::Pair) => {
                 s.sync_server = value;
                 s.server_check = None;
@@ -451,7 +457,7 @@ impl Desktop {
             SubmitSync(action) if sync && data.desktop.sync.is_some() => {
                 use backend::SyncAction::*;
                 if !matches!(action, Run | Devices | Resolve | ListCopies) {
-                    if s.sync_form != Some(action) {
+                    if s.sync_form != Some(action) || action == Create && !s.kit_saved {
                         return;
                     }
                     if s.proof.is_empty() {
@@ -1423,10 +1429,9 @@ impl Desktop {
                     )
                 }
             }
-            Backup if self.page == Some(Page::Backups) => (
-                Request::Change(stamp, Change::Backup),
-                "Sesame saved an encrypted copy in the backups folder.",
-            ),
+            Backup if self.page == Some(Page::Backups) => {
+                (Request::Change(stamp, Change::Backup), "Backup saved.")
+            }
             _ => return,
         };
         s.writing = matches!(

@@ -27,6 +27,9 @@ pub(super) fn field(id: &str, label: &str, input: El<Msg>) -> El<Msg> {
         .child(input.id(id))
 }
 
+const BEFORE_JOINING: &str =
+    "Opens with your password or kit from then. It can't replace the synced vault.";
+
 fn copy_text(description: &str) -> El<Msg> {
     let text = vault_text(description);
     let (title, detail) = text.split_once(" · ").unwrap_or((&text, ""));
@@ -143,8 +146,10 @@ impl Desktop {
                 "Keep Sesame in the tray",
                 if no_tray {
                     "The system tray is unavailable."
-                } else if attached {
+                } else if attached && shell.tray_enabled {
                     "Closing the window keeps Sesame running."
+                } else if attached {
+                    "Closing the window quits Sesame."
                 } else {
                     "Closing the window still quits the preview."
                 },
@@ -622,7 +627,7 @@ impl Desktop {
                 ),
                 Create => (
                     "Set up Sync",
-                    "This creates a synced vault. Use Sync now to transfer changes.",
+                    "Keep a backup too. Only a device that already syncs can add another, so Sync can't help if you lose them all.",
                     "Set up Sync",
                 ),
                 Leave => (
@@ -648,7 +653,12 @@ impl Desktop {
                     ));
                 }
                 RestoreCopy(index) => {
-                    let Some(copy) = info.copies.as_ref().and_then(|rows| rows.get(index)) else {
+                    let Some(copy) = info
+                        .copies
+                        .as_ref()
+                        .and_then(|rows| rows.get(index))
+                        .filter(|copy| copy.restorable)
+                    else {
                         return panel;
                     };
                     form = form.child(copy_text(&copy.description));
@@ -683,6 +693,14 @@ impl Desktop {
                         .on_input(move |v| Msg::Service(serial, SyncLabel(v))),
                 ));
             }
+            if action == Create {
+                form = form.child(crate::vault_key::checkbox(
+                    "sync-kit-saved",
+                    "My recovery kit is saved outside Sesame",
+                    s.kit_saved,
+                    s.msg(KitSaved),
+                ));
+            }
             if s.older_refused {
                 let allowed = action == AddOlderDevice;
                 form = form.child(
@@ -710,12 +728,14 @@ impl Desktop {
                     el("div")
                         .class("workflow-actions")
                         .child(s.button("sync-cancel", "Cancel", "text-button", Cancel))
-                        .child(s.button(
-                            "sync-submit",
-                            submit,
-                            "primary-button",
-                            SubmitSync(action),
-                        )),
+                        .child(
+                            s.button("sync-submit", submit, "primary-button", SubmitSync(action))
+                                .attr_if(
+                                    "disabled",
+                                    "",
+                                    s.writing || action == Create && !s.kit_saved,
+                                ),
+                        ),
                 );
             return panel.child(group(title, form_card(form)));
         }
@@ -1023,22 +1043,21 @@ impl Desktop {
                 .flatten()
                 .enumerate()
                 .map(|(index, item)| {
-                    el("article")
-                        .key(index)
-                        .child(copy_text(&item.description))
-                        .child(
-                            s.button(
-                                &format!("sync-copy-{index}"),
-                                "Restore",
-                                "text-button",
-                                SyncForm(RestoreCopy(index)),
-                            )
-                            .attr_if(
-                                "disabled",
-                                "",
-                                info.rollback.is_some(),
-                            ),
+                    let row =
+                        el("article")
+                            .key(index)
+                            .child(copy_text(&item.description).children(
+                                (!item.restorable).then(|| el("p").text(BEFORE_JOINING)),
+                            ));
+                    row.children(item.restorable.then(|| {
+                        s.button(
+                            &format!("sync-copy-{index}"),
+                            "Restore",
+                            "text-button",
+                            SyncForm(RestoreCopy(index)),
                         )
+                        .attr_if("disabled", "", info.rollback.is_some())
+                    }))
                 }),
         );
         rows

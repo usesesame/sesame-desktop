@@ -396,10 +396,19 @@ impl Desktop {
                         .child(opening::strength_dial(score)),
                 )
                 .child(field)
+                .children(
+                    crypto_util::password_weakness(value.expose()).map(|reason| {
+                        el("p")
+                            .id("strength-reason")
+                            .class("strength-reason")
+                            .attr("role", "status")
+                            .text(reason)
+                    }),
+                )
                 .child(
                     el("p")
                         .class("strength-privacy-note")
-                        .text("An estimate. Nothing you type here is saved."),
+                        .text("Checked on this device. Nothing you type here is saved."),
                 );
         } else {
             output =

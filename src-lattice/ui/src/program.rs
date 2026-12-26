@@ -969,21 +969,6 @@ impl Desktop {
                 self.dark = self.system_dark;
                 self.remember(|choice| choice.theme = Theme::System);
             }
-            Msg::DataTab(data) => {
-                self.store.connected.leave();
-                self.leave_settings();
-                self.preferences.data_tab = data;
-                self.workflows.settings_tab = if data {
-                    workflows::SettingsTab::Data
-                } else {
-                    workflows::SettingsTab::General
-                };
-                cx.focus(if self.compact_settings {
-                    "settings-picker"
-                } else {
-                    settings_tab_id(data)
-                });
-            }
             Msg::ToggleShortcuts => {
                 self.preferences.shortcuts_open = !self.preferences.shortcuts_open
             }

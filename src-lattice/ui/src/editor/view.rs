@@ -183,7 +183,12 @@ impl Editor {
                 .class("password-rating")
                 .attr("role", "status")
                 .child(widgets::pins(strength.label(), score))
-                .child(el("span").text(strength.label()))
+                .child(
+                    el("span").text(
+                        crypto_util::password_weakness(self.password.expose())
+                            .unwrap_or(strength.label()),
+                    ),
+                )
         });
         el("div")
             .class("password-group")

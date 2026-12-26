@@ -233,11 +233,11 @@ impl Desktop {
             panel.child(text).children(proof).child(
                 el("div")
                     .class("workflow-actions")
+                    .child(action("check-close", "text-button", "Close", Step::Close))
                     .child(
                         action("check-login", "secondary-button", label, Step::Run)
                             .attr_if("disabled", "", running),
-                    )
-                    .child(action("check-close", "text-button", "Close", Step::Close)),
+                    ),
             ),
         )
     }

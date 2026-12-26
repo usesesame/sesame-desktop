@@ -260,7 +260,7 @@ impl Desktop {
                     .attr("aria-labelledby", "unlock-heading")
                     .child(el("h1").id("unlock-heading").attr("role", "status").text(
                         if self.is_setup_active() {
-                            "Saving vault setup…"
+                            "Saving setup…"
                         } else {
                             "Unlocking vault…"
                         },
@@ -294,10 +294,9 @@ impl Desktop {
         let (heading, hint) = match method {
             backend::UnlockMethod::Password => ("Open Sesame", None),
             backend::UnlockMethod::Pin => ("Enter your PIN", None),
-            backend::UnlockMethod::RecoveryKit => (
-                "Use your recovery kit",
-                Some("Use the newest kit you saved."),
-            ),
+            backend::UnlockMethod::RecoveryKit => {
+                ("Use your kit", Some("Use the newest kit you saved."))
+            }
             backend::UnlockMethod::WindowsHello => ("Use Windows Hello", None),
         };
         let prefs = &self.workflows.security_prefs;

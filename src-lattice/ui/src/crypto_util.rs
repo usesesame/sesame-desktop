@@ -270,43 +270,35 @@ impl StrengthLevel {
 }
 
 pub fn evaluate_strength(value: &str) -> (StrengthLevel, u8) {
-    let len = value.chars().count();
-    if len == 0 {
-        return (StrengthLevel::Weak, 0);
-    }
-    let has_lower = value.chars().any(|c| c.is_ascii_lowercase());
-    let has_upper = value.chars().any(|c| c.is_ascii_uppercase());
-    let has_digit = value.chars().any(|c| c.is_ascii_digit());
-    let has_symbol = value.chars().any(|c| !c.is_ascii_alphanumeric());
-    let mut pool = 0u32;
-    if has_lower {
-        pool += 26;
-    }
-    if has_upper {
-        pool += 26;
-    }
-    if has_digit {
-        pool += 10;
-    }
-    if has_symbol {
-        pool += 32;
-    }
-    let bits = if pool > 1 {
-        (len as f64) * (pool as f64).log2()
+    let analysis = sesame_core::analyse_password_value(value);
+    let score = if analysis.has("compromised-pattern") {
+        analysis.score.min(2)
     } else {
-        0.0
+        analysis.score
     };
-    let score = bits.round().clamp(0.0, 100.0) as u8;
-    let level = if len < 8 || bits < 40.0 {
-        StrengthLevel::Weak
-    } else if bits < 60.0 {
-        StrengthLevel::Fair
-    } else if bits < 85.0 {
-        StrengthLevel::Strong
+    let level = match score {
+        0 | 1 => StrengthLevel::Weak,
+        2 => StrengthLevel::Fair,
+        3 => StrengthLevel::Strong,
+        _ => StrengthLevel::VeryStrong,
+    };
+    let shown = if value.is_empty() { 0 } else { score.max(1) };
+    (level, shown)
+}
+
+pub fn password_weakness(value: &str) -> Option<&'static str> {
+    let analysis = sesame_core::analyse_password_value(value);
+    if value.is_empty() {
+        None
+    } else if analysis.has("common-password") {
+        Some("Attackers try this password first.")
+    } else if analysis.has("compromised-pattern") {
+        Some("It has a pattern attackers try first.")
+    } else if analysis.has("weak-password") {
+        Some("Make it longer.")
     } else {
-        StrengthLevel::VeryStrong
-    };
-    (level, score)
+        None
+    }
 }
 
 pub fn decode_base32(raw: &str) -> Result<Vec<u8>, &'static str> {
@@ -1096,6 +1088,36 @@ mod tests {
         );
         assert_eq!(evaluate_strength("abc").0, StrengthLevel::Weak);
         assert!(evaluate_strength(pwd.expose()).0 >= StrengthLevel::Strong);
+    }
+
+    #[test]
+    fn a_long_password_that_is_easy_to_guess_is_not_called_strong() {
+        use StrengthLevel::*;
+        for (value, level, weakness) in [
+            ("", Weak, None),
+            (
+                "Password1",
+                Weak,
+                Some("Attackers try this password first."),
+            ),
+            (
+                "Qwerty123456!",
+                Fair,
+                Some("It has a pattern attackers try first."),
+            ),
+            (
+                "abcxQwerty123456!-and-more",
+                Fair,
+                Some("It has a pattern attackers try first."),
+            ),
+            ("tulip-harbour", Fair, Some("Make it longer.")),
+            ("copper-tulip-harbour-lantern", VeryStrong, None),
+        ] {
+            assert_eq!(evaluate_strength(value).0, level, "{value}");
+            assert_eq!(password_weakness(value), weakness, "{value}");
+        }
+        assert_eq!(evaluate_strength("").1, 0);
+        assert_eq!(evaluate_strength("abc").1, 1);
     }
 
     #[test]

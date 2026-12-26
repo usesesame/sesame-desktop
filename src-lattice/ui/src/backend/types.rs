@@ -185,58 +185,6 @@ impl ItemPayload {
             Self::Document { .. } => RecordKind::Document,
         }
     }
-
-    pub fn default_for(kind: RecordKind) -> Self {
-        match kind {
-            RecordKind::Login => Self::Login,
-            RecordKind::Identity => Self::Identity {
-                full_name: String::new(),
-                email: String::new(),
-                phone: String::new(),
-                address: String::new(),
-                company: String::new(),
-            },
-            RecordKind::Card => Self::Card {
-                holder: String::new(),
-                brand: "Visa".into(),
-                last4: String::new(),
-                expiry_month: String::new(),
-                expiry_year: String::new(),
-                has_number: false,
-                has_cvv: false,
-            },
-            RecordKind::Wifi => Self::Wifi {
-                ssid: String::new(),
-                security: "WPA3".into(),
-                has_passphrase: false,
-            },
-            RecordKind::SshKey => Self::SshKey {
-                key_type: "Ed25519".into(),
-                public_key: String::new(),
-                fingerprint: String::new(),
-                has_private_key: false,
-                has_passphrase: false,
-            },
-            RecordKind::SoftwareLicense => Self::SoftwareLicense {
-                product: String::new(),
-                registered_email: String::new(),
-                expiry: String::new(),
-                has_license_key: false,
-            },
-            RecordKind::CustomRecord => Self::CustomRecord {
-                category: "General".into(),
-                fields: Vec::new(),
-            },
-            RecordKind::SecureNote => Self::SecureNote {
-                locked: false,
-                body: String::new(),
-            },
-            RecordKind::Document => Self::Document {
-                description: String::new(),
-                attachments: Vec::new(),
-            },
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

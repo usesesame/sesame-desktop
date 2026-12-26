@@ -43,7 +43,7 @@ pub(super) const LIST_STEP: usize = 200;
 pub(super) const BREACHED: &str = "Logins with breached passwords";
 const EXPIRED_CARDS: &str = "Expired cards";
 const EXPIRING_CARDS: &str = "Cards expiring soon";
-pub(super) const TWO_FACTOR: &str = "Missing one-time codes";
+pub(super) const TWO_FACTOR: &str = "Sites that offer two-step sign-in";
 const FINDINGS: [&str; 13] = {
     let mut names = [BREACHED; 13];
     let mut index = 0;
@@ -622,7 +622,7 @@ impl Desktop {
                     issues = true;
                     suggestions.push(self.finding(
                         TWO_FACTOR,
-                        "If a site uses one-time codes, add yours here.",
+                        "Sesame can't tell if you turned it on there. If you did, add the code here.",
                         &rows,
                     ));
                 }

@@ -2,6 +2,8 @@
 .vault-layout { display: grid; min-height: 0; flex: 1; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
 .vault-notices { display: grid; flex: none; gap: var(--space-2); padding: var(--space-3) var(--space-3) 0; background: var(--pane); }
 .vault-notices:empty { display: none; }
+.vault-workspace > .vault-idle { flex: 1; min-height: 0; background: var(--sheet); }
+.vault-notices.bare { background: var(--sheet); }
 .entry-list-panel { position: relative; display: flex; min-width: 0; min-height: 0; flex-direction: column; container-type: inline-size; padding: .875rem 0 0 .75rem; background: var(--pane); --field-bg: var(--field-pane); --field-bg-hover: var(--field-pane-hover); --soft: var(--field-pane); --soft-hover: var(--field-pane-hover); }
 .list-heading { display: flex; min-width: 0; min-height: 2.5rem; flex: none; align-items: center; gap: .5rem; padding-right: .75rem; }
 .collection-title { min-width: 0; flex: 1; }
@@ -52,7 +54,6 @@
 .entry-favourite:hover { color: var(--star); background: var(--field-bg); }
 .entry-list.selecting .entry-favourite { visibility: hidden; opacity: 0; }
 .empty-vault { min-height: 0; flex: 1; overflow: auto; }
-.list-none { padding: 1.125rem .625rem; color: var(--text-muted); font-size: var(--type-3); }
 .empty-vault .secondary-button { margin-top: var(--space-3); }
 
 .panel-resizer { position: relative; z-index: 2; width: .5625rem; margin: 0 -.5rem 0 -1px; cursor: col-resize; touch-action: none; }
@@ -133,8 +134,6 @@
 .details-section .section-heading > :last-child:not(h3) { margin-right: -.6875rem; }
 .details-section.item-facts { padding-bottom: .5rem; }
 .item-notes { color: var(--text); font-size: var(--type-3); line-height: 1.55; text-align: start; unicode-bidi: plaintext; white-space: pre-wrap; overflow-wrap: anywhere; }
-.copy-status { color: var(--text-2); font-size: var(--type-3); }
-.copy-status:empty { display: none; }
 .credential-label .text-button { min-height: 1.25rem; margin-block: -.1875rem; border-radius: var(--radius-sm); padding: 0 .375rem; font-size: var(--type-1); }
 .item-main > .section-heading { padding-inline: .125rem; }
 .item-activity .activity-row-body { padding: .375rem 0; }

@@ -5,15 +5,6 @@ use crate::workflows::{AccessForm, Exported, SettingsTab, WorkflowMsg};
 pub(super) struct Panels {
     pub(super) diagnostics_open: bool,
     pub(super) shortcuts_open: bool,
-    pub(super) data_tab: bool,
-}
-
-pub(super) fn settings_tab_id(data: bool) -> &'static str {
-    if data {
-        SettingsTab::Data.id()
-    } else {
-        SettingsTab::General.id()
-    }
 }
 
 pub(super) fn switch(id: &str, title: &str, enabled: bool, message: Msg) -> El<Msg> {
@@ -471,6 +462,7 @@ impl Desktop {
                                         el("div")
                                             .class("setting-copy")
                                             .child(el("strong").text("Lock automatically"))
+                                            .child(el("p").text("Only activity in Sesame counts."))
                                             .children(self.screen_lock_is_unwatched().then(|| {
                                                 el("p")
                                                     .id("screen-lock-warning")
@@ -1242,6 +1234,13 @@ impl Desktop {
             .child(
                 el("div")
                     .class("workflow-actions")
+                    .children(data.import_preview.is_some().then(|| {
+                        el("button")
+                            .attr("type", "button")
+                            .class("text-button")
+                            .on_click(Msg::Workflow(WorkflowMsg::CancelImport))
+                            .text("Cancel")
+                    }))
                     .child(
                         el("button")
                             .id("import-preview")
@@ -1258,13 +1257,6 @@ impl Desktop {
                             .class("primary-button")
                             .on_click(Msg::Workflow(WorkflowMsg::CommitImport))
                             .text(format!("Import {} items", rows.len()))
-                    }))
-                    .children(data.import_preview.is_some().then(|| {
-                        el("button")
-                            .attr("type", "button")
-                            .class("text-button")
-                            .on_click(Msg::Workflow(WorkflowMsg::CancelImport))
-                            .text("Cancel")
                     })),
             );
         if let Some(err) = data.import_error {

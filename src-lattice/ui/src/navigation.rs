@@ -131,7 +131,6 @@ impl Desktop {
         self.store.new_vault = false;
         self.preferences.diagnostics_open = false;
         self.preferences.shortcuts_open = false;
-        self.preferences.data_tab = false;
         self.workflows.settings_tab = SettingsTab::General;
         self.list.query.clear();
         self.list.selected = None;

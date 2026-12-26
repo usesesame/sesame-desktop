@@ -2816,7 +2816,6 @@ impl Desktop {
                     self.store.connected.leave();
                 }
                 self.workflows.settings_tab = tab;
-                self.preferences.data_tab = tab == SettingsTab::Data;
                 if tab == SettingsTab::Sync {
                     self.sync_soon();
                 }

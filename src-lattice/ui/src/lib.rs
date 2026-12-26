@@ -83,7 +83,6 @@ use latticeui::{
     view::ContextRequest,
 };
 use selection::marker;
-use settings::settings_tab_id;
 use widgets::{brand_mark, chevron_down, icon, window_glyph};
 
 pub use assets::{Loaded, load, stylist};
@@ -178,7 +177,6 @@ pub enum Msg {
     ToggleClear,
     ToggleDiagnostics,
     ToggleShortcuts,
-    DataTab(bool),
     Theme(bool),
     FollowSystem,
     ShellQuickAccess,

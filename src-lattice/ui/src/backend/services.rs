@@ -101,6 +101,7 @@ impl SyncAction {
                 .copies
                 .as_ref()?
                 .get(index)
+                .filter(|copy| copy.restorable)
                 .map(|copy| copy.name.as_str()),
             _ => None,
         }
@@ -121,6 +122,7 @@ pub struct SyncDevice {
 pub struct SyncCopy {
     pub name: String,
     pub description: String,
+    pub restorable: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

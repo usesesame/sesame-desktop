@@ -311,15 +311,6 @@ impl Desktop {
         p
     }
 
-    pub fn with_count(dark: bool, wide: bool, count: usize) -> Self {
-        let mut p = Self::overview(dark, wide, count);
-        p.list.pinned_list = true;
-        p.refresh_shown();
-        p.list.selected = p.list.order.keys().first().copied();
-        p.list.detail = p.list.selected.is_some();
-        p
-    }
-
     pub fn scene(dark: bool, wide: bool, name: &str) -> Desktop {
         let mut p = if name.starts_with("long") {
             Self::overview(dark, wide, LONG_LIST)
@@ -395,7 +386,6 @@ impl Desktop {
             "settings-data" => {
                 p.page = Some(Page::Settings);
                 p.workflows.settings_tab = workflows::SettingsTab::Data;
-                p.preferences.data_tab = true;
             }
             "settings-about" => {
                 p.page = Some(Page::Settings);

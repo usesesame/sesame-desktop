@@ -171,6 +171,18 @@ impl RecordVault for KeyVault {
                 ..
             } => "resolve",
             Change::Sync {
+                action: SyncAction::Create,
+                ..
+            } => "create",
+            Change::Sync {
+                action: SyncAction::RestoreCopy(_),
+                target,
+                ..
+            } => {
+                assert_eq!(target.as_deref(), Some("conflict"));
+                "restore-copy"
+            }
+            Change::Sync {
                 action: SyncAction::TurnOff,
                 proof,
                 ..

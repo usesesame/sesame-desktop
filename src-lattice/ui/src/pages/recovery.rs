@@ -186,7 +186,7 @@ fn health_summary(health: &backend::BackupHealth, current: u64) -> String {
                 format!("{done} Save another to include recent changes.")
             }
         }
-        (Some((_, at)), _) => format!("You saved a copy{}. Open that file to check it.", on(at)),
+        (Some((_, at)), _) => format!("You saved a copy{}. Choose that file to check it.", on(at)),
         (None, Some((_, at))) => format!(
             "You checked a copy{}. Save one on another drive too.",
             on(at)
@@ -849,7 +849,7 @@ fn backup_groups(here: Vec<El<Msg>>, save: El<Msg>, open: El<Msg>) -> El<Msg> {
                     .key("open")
                     .child(setting(
                         "Restore from a file",
-                        "Look inside before you restore.",
+                        "Sesame checks it before anything changes.",
                     ))
                     .child(open),
             ),
@@ -873,7 +873,10 @@ impl Desktop {
             .count();
         let about = match held {
             0 => "A backup keeps your items if this vault is damaged.".to_owned(),
-            _ => format!("{} on this computer", quantity(held, "backup")),
+            _ => format!(
+                "{} on this computer. Keep one on another drive too.",
+                quantity(held, "backup")
+            ),
         };
         let mut panel = page(Page::Backups, "", None)
             .child(backup_stage(
@@ -905,13 +908,14 @@ impl Desktop {
                 .child(el("strong").text(if restore {
                     "Replace this vault with the backup?"
                 } else {
-                    "Open this backup"
+                    "Check this backup"
                 }))
                 .child(el("p").text(if restore {
                     file.when.clone()
                 } else {
                     format!("{}. Nothing changes until you restore it.", file.when)
                 }))
+                .child(el("p").class("backup-file").text(vault_text(&file.name)))
                 .child(
                     el("label")
                         .class("workflow-field")
@@ -958,13 +962,14 @@ impl Desktop {
                 form.child(
                     el("div")
                         .class("workflow-actions")
+                        .child(s.button("backup-cancel", "Cancel", "text-button", Cancel))
                         .child(
                             s.button(
                                 "backup-submit",
                                 if restore {
                                     "Replace vault"
                                 } else {
-                                    "Open backup"
+                                    "Check backup"
                                 },
                                 "primary-button",
                                 ConfirmBackup,
@@ -974,8 +979,7 @@ impl Desktop {
                                 "",
                                 s.writing || (older && !s.accept_rollback),
                             ),
-                        )
-                        .child(s.button("backup-cancel", "Cancel", "text-button", Cancel)),
+                        ),
                 ),
             );
         }
@@ -984,24 +988,35 @@ impl Desktop {
         };
         let rows = files.iter().enumerate().map(|(i, file)| {
             let verified = data.verified.as_ref().filter(|v| &v.file == file);
+            let name = vault_text(&file.name);
             let summary = if let Some(v) = verified {
-                format!("{} inside", quantity(v.logins, "login"))
+                format!("Opens fine · {} inside", quantity(v.logins, "login"))
             } else if file.external {
-                vault_text(&file.name)
+                name.clone()
             } else {
-                String::new()
+                format!("{} KB", file.bytes.div_ceil(1024))
             };
             el("article")
                 .key(i)
-                .child(details("setting-copy", &short_when(&file.when), &summary))
+                .child(
+                    details("setting-copy", &short_when(&file.when), &summary).attr("title", &name),
+                )
                 .child(
                     el("div")
                         .class("backup-actions")
-                        .children(verified.is_none().then(|| {
+                        .children((verified.is_none() || !file.external).then(|| {
                             s.button(
                                 &format!("backup-verify-{i}"),
-                                "Restore…",
-                                "secondary-button",
+                                if verified.is_some() {
+                                    "Check again"
+                                } else {
+                                    "Check…"
+                                },
+                                if verified.is_some() {
+                                    "text-button"
+                                } else {
+                                    "secondary-button"
+                                },
                                 ChooseBackup(i, false),
                             )
                         }))

@@ -43,7 +43,7 @@ pub(super) fn place_glyph(place: &Collection) -> &'static str {
         Collection::Favourites => "star",
         Collection::Recent => "history",
         Collection::Tag(_) => "tag",
-        Collection::Folder(_) | Collection::Stored(_) => "folder",
+        Collection::Folder(_) | Collection::Stored(_) | Collection::Unfiled => "folder",
     }
 }
 
@@ -183,6 +183,7 @@ impl Desktop {
         let mut choices = Vec::new();
         let mut collections = 0;
         let mut folders = 0;
+        let mut tags = 0;
         let mut kinds = 0;
         let popup = el("div").class("choice-menu");
         let popup = match menu {
@@ -290,8 +291,13 @@ impl Desktop {
                     });
                 }
                 collections = choices.len();
+                let (tagged, filed): (Vec<_>, Vec<_>) = filed
+                    .into_iter()
+                    .partition(|(_, place)| matches!(place, Collection::Tag(_)));
+                folders = filed.len();
                 choices.extend(filed.into_iter().map(entry));
-                folders = choices.len() - collections;
+                tags = tagged.len();
+                choices.extend(tagged.into_iter().map(entry));
                 let held = self.held_kinds();
                 if held.len() > 1 || self.list.kind_filter.is_some() {
                     choices.push(Choice {
@@ -311,7 +317,7 @@ impl Desktop {
                         count: held_by(&|item| item.kind == kind),
                     }));
                 }
-                kinds = choices.len() - collections - folders;
+                kinds = choices.len() - collections - folders - tags;
                 if self.store.allows_folders() && self.bulk.is_none() && !self.list.pinned_list {
                     choices.push(Choice {
                         id: "toggle-folder-form".into(),
@@ -351,6 +357,7 @@ impl Desktop {
                     (folders > 0)
                         .then(|| group("Folders").children(buttons.by_ref().take(folders))),
                 )
+                .children((tags > 0).then(|| group("Tags").children(buttons.by_ref().take(tags))))
                 .children(
                     (kinds > 0).then(|| group("Item type").children(buttons.by_ref().take(kinds))),
                 )

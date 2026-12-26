@@ -299,10 +299,15 @@ impl Desktop {
                             ends: entry.expires_at,
                             copied: self.copy.confirms_card(&entry.id),
                         };
-                        let manage = |id: String, glyph, label: &str| {
+                        let manage = |id: String, glyph, label: &str, remove: bool| {
                             let label = format!("{label} code for {issuer}");
                             state
-                                .button(&id, "", "icon-button", ServiceAction::ManageCode(i, false))
+                                .button(
+                                    &id,
+                                    "",
+                                    "icon-button",
+                                    ServiceAction::ManageCode(i, remove),
+                                )
                                 .attr("aria-label", &label)
                                 .attr("title", &label)
                                 .child(icon(glyph, 16, 1.8))
@@ -321,11 +326,20 @@ impl Desktop {
                                 ),
                             )
                             .children(self.store.allows_login_options().then(|| {
-                                el("div").class("code-actions").child(manage(
-                                    format!("code-edit-{i}"),
-                                    "pencil",
-                                    "Edit",
-                                ))
+                                el("div")
+                                    .class("code-actions")
+                                    .child(manage(
+                                        format!("code-edit-{i}"),
+                                        "pencil",
+                                        "Edit",
+                                        false,
+                                    ))
+                                    .child(manage(
+                                        format!("code-remove-{i}"),
+                                        "trash",
+                                        "Remove",
+                                        true,
+                                    ))
                             }))
                     })),
             ),

@@ -365,7 +365,14 @@ impl Desktop {
                 .options
                 .as_ref()
                 .filter(|_| available && field == SecretField::Password)
-                .map(|options| widgets::strength(options.password_score));
+                .map(|options| {
+                    let guessable = options.issue_kinds.contains(&"compromised-pattern");
+                    widgets::strength(if guessable {
+                        options.password_score.min(2)
+                    } else {
+                        options.password_score
+                    })
+                });
             let check = (id == "password")
                 .then(|| self.login_check_link(i))
                 .flatten();

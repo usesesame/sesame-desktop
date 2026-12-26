@@ -766,9 +766,7 @@ fn first_login_survives_a_window_restart() {
     click(&mut w, "nav-history");
     click(&mut w, "nav-backups");
     click(&mut w, "backup-create");
-    wait_for(&mut w, |w| {
-        alert_says(w, "Sesame saved an encrypted copy in the backups folder")
-    });
+    wait_for(&mut w, |w| alert_says(w, "Backup saved"));
     assert_eq!(std::fs::read_dir(dir.0.join("backups")).unwrap().count(), 1);
     session.notify(HostState::Blocked);
     assert!(w.runtime.advance(Duration::ZERO).session_reset);

@@ -65,6 +65,11 @@ pub enum Collection {
     Tag(String),
     Folder(&'static str),
     Stored(Arc<backend::Folder>),
+    Unfiled,
+}
+
+pub(super) fn same_tag(one: &str, other: &str) -> bool {
+    one.to_lowercase() == other.to_lowercase()
 }
 
 impl Collection {
@@ -76,6 +81,7 @@ impl Collection {
             Self::Tag(tag) => tag,
             Self::Folder(name) => name,
             Self::Stored(folder) => &folder.name,
+            Self::Unfiled => "Unfiled",
         }
     }
 
@@ -84,7 +90,8 @@ impl Collection {
             Self::All => true,
             Self::Favourites => login.favourite,
             Self::Recent => login.used > 0,
-            Self::Tag(tag) => login.tags.contains(tag),
+            Self::Tag(tag) => login.tags.iter().any(|held| same_tag(held, tag)),
+            Self::Unfiled => login.folder.is_none(),
             Self::Folder(name) => login.folder.as_ref().and_then(Destination::named) == Some(*name),
             Self::Stored(folder) => {
                 matches!(&login.folder, Some(Destination::Stored(f)) if f.id == folder.id)

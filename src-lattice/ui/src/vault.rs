@@ -6,6 +6,7 @@ use crate::backend::RecordKind;
 use crate::workflows::WorkflowMsg;
 pub(crate) use home::since;
 pub use menu::VaultMenu;
+use std::collections::HashSet;
 
 pub(super) fn entry_subtitle(login: &Login) -> String {
     vault_text(if !login.username.is_empty() {
@@ -39,6 +40,7 @@ fn build_entry_row(
     i: usize,
     selected: bool,
     checked: Option<bool>,
+    breached: bool,
     query: &str,
 ) -> El<Msg> {
     let selecting = checked.is_some();
@@ -92,13 +94,14 @@ fn build_entry_row(
                 .child(small),
         );
     if login.needs_work {
+        let reason = security::issue_label(login.options.as_deref(), breached);
         details = details.child(
             el("span")
                 .class("entry-warning")
                 .id(&format!("entry-warning-{i}"))
                 .attr("role", "img")
-                .attr("aria-label", "Needs a look")
-                .attr("title", "Needs a look")
+                .attr("aria-label", &reason)
+                .attr("title", &reason)
                 .text("!"),
         );
     }
@@ -193,6 +196,7 @@ impl Desktop {
         i: usize,
         selected: bool,
         checked: Option<bool>,
+        breached: bool,
         query: Rc<str>,
     ) -> Child<Msg> {
         let dep = (
@@ -200,10 +204,11 @@ impl Desktop {
             selected,
             (login.rev, login.icon_generation, login.needs_work),
             checked,
+            breached,
             query.clone(),
         );
         memo(i, dep, move || {
-            build_entry_row(&login, i, selected, checked, &query)
+            build_entry_row(&login, i, selected, checked, breached, &query)
         })
     }
 
@@ -401,6 +406,8 @@ impl Desktop {
         let asked = query.clone();
         let row_indices = indices.clone();
         let data = logins.clone();
+        let breached: Rc<HashSet<usize>> = Rc::new(self.breached_logins().into_iter().collect());
+        let told = breached.clone();
         let dependency = move |row: usize| {
             row_indices.keys().get(row).map(|&i| {
                 (
@@ -408,6 +415,7 @@ impl Desktop {
                     (data[i].rev, data[i].icon_generation, data[i].needs_work),
                     selected == Some(i),
                     marks.as_ref().map(|s| s.keys().contains(&i)),
+                    told.contains(&i),
                     asked.clone(),
                 )
             })
@@ -419,6 +427,7 @@ impl Desktop {
                 i,
                 selected == Some(i),
                 selection.as_ref().map(|s| s.keys().contains(&i)),
+                breached.contains(&i),
                 query.clone(),
             )
         };
@@ -483,7 +492,7 @@ impl Desktop {
             return workspace
                 .child(
                     el("div")
-                        .class("vault-notices")
+                        .class("vault-notices bare")
                         .children(notice)
                         .children(self.first_steps()),
                 )
@@ -803,14 +812,41 @@ impl Desktop {
         {
             options.push(Collection::Recent);
         }
-        if matches!(self.list.collection, Collection::Tag(_)) {
-            options.push(self.list.collection.clone());
-        }
         if let Some(folders) = &self.store.folders {
             options.extend(folders.iter().cloned().map(Collection::Stored));
         } else {
             options.extend(self.destinations().into_iter().map(Collection::Folder));
         }
+        let has_folders = options
+            .iter()
+            .any(|place| matches!(place, Collection::Stored(_) | Collection::Folder(_)));
+        let loose = |login: &Rc<Login>| !login.deleted && login.folder.is_none();
+        if self.list.collection == Collection::Unfiled
+            || has_folders && self.logins.iter().any(loose)
+        {
+            options.push(Collection::Unfiled);
+        }
+        options.extend(self.held_tags().into_iter().map(Collection::Tag));
         options
+    }
+
+    fn held_tags(&self) -> Vec<String> {
+        let mut tags: Vec<String> = Vec::new();
+        let chosen = match &self.list.collection {
+            Collection::Tag(tag) => Some(tag),
+            _ => None,
+        };
+        let held = self
+            .logins
+            .iter()
+            .filter(|login| !login.deleted)
+            .flat_map(|login| &login.tags);
+        for tag in chosen.into_iter().chain(held) {
+            if !tags.iter().any(|known| collection::same_tag(known, tag)) {
+                tags.push(tag.clone());
+            }
+        }
+        tags.sort_by_key(|tag| tag.to_lowercase());
+        tags
     }
 }

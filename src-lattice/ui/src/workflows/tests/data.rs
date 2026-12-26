@@ -132,3 +132,39 @@ fn leaving_backups_forgets_the_typed_password() {
     let services = &rt.program.store.connected;
     assert!(services.export.is_none() && services.proof.is_empty());
 }
+
+#[test]
+fn a_backup_can_be_checked_again_and_says_where_it_is() {
+    let (mut rt, held, _) = opened(Default::default());
+    let file = backend::LocalBackup {
+        name: "sesame-2026-12-20.sesame".into(),
+        when: "20 Dec 2026, 09:00".into(),
+        bytes: 2_049,
+        external: false,
+        modified: 1,
+    };
+    held.lock().unwrap().backups = Some(vec![file.clone()]);
+    let services = rt.program.store.connected.data.as_mut().unwrap();
+    services.backups = Some(vec![file.clone()]);
+    click(&mut rt, "nav-history");
+    click(&mut rt, "nav-backups");
+    let seen = page(&rt);
+    assert!(seen.contains("1 backup on this computer. Keep one on another drive too."));
+    assert!(seen.contains("3 KB") && !seen.contains("sesame-2026-12-20.sesame"));
+    assert!(input::node(&rt, "backup-restore-0").is_none());
+    click(&mut rt, "backup-verify-0");
+    assert!(page(&rt).contains("Nothing changes until you restore it."));
+    assert!(page(&rt).contains("sesame-2026-12-20.sesame"));
+    click(&mut rt, "backup-cancel");
+    let services = rt.program.store.connected.data.as_mut().unwrap();
+    services.verified = Some(backend::BackupInfo {
+        file,
+        logins: 12,
+        revision: 1,
+    });
+    click(&mut rt, "nav-history");
+    click(&mut rt, "nav-backups");
+    assert!(page(&rt).contains("12 logins inside"));
+    assert!(input::node(&rt, "backup-verify-0").is_some());
+    assert!(input::node(&rt, "backup-restore-0").is_some());
+}

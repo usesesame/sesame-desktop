@@ -19,7 +19,7 @@
 .authenticator-row:active:not(:disabled) { transform: scale(.985); transition-duration: var(--t-press); }
 .authenticator-row:disabled { opacity: 1; }
 .authenticator-row:disabled .authenticator-code { color: var(--text-muted); }
-.authenticator-names { display: grid; min-width: 0; grid-column: 2 / -1; padding-right: 2.25rem; }
+.authenticator-names { display: grid; min-width: 0; grid-column: 2 / -1; padding-right: 4.25rem; }
 .authenticator-names strong, .authenticator-names small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .authenticator-names strong { font-size: var(--type-3); font-weight: var(--weight-bold); }
 .authenticator-names small { color: var(--text-muted); font-size: var(--type-2); }
@@ -131,6 +131,8 @@ button.checkup-login > svg { flex: none; color: var(--text-muted); }
 .strength-verdict { display: flex; align-items: center; justify-content: space-between; gap: var(--space-5); }
 .strength-verdict .security-verdict { min-width: 0; }
 .strength-verdict .dial { position: absolute; top: 50%; right: 2.25rem; width: 9rem; height: 9rem; margin-top: -4.5rem; }
+.backup-file { overflow-wrap: anywhere; color: var(--text-muted); font-size: var(--type-2); }
+.strength-reason { color: var(--stage-ink); font-size: var(--type-3); font-weight: var(--weight-bold); }
 .strength-privacy-note { color: var(--stage-ink-2); font-size: var(--type-3); }
 .strength-input-row { position: relative; display: grid; }
 .strength-input-tools { position: absolute; top: 0; right: .375rem; bottom: 0; display: flex; align-items: center; gap: .125rem; }
@@ -209,12 +211,6 @@ button.checkup-login > svg { flex: none; color: var(--text-muted); }
 .trash-row-detail strong { font-weight: var(--weight-bold); }
 .trash-row-detail small { color: var(--text-muted); font-size: var(--type-2); }
 .trash-row-actions { display: flex; flex: none; align-items: center; gap: var(--space-2); }
-.backup-list article { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-4) 1.125rem; }
-.backup-list article + article { border-top: 1px solid var(--border-soft); }
-.backup-list article > svg { flex: none; color: var(--text-muted); }
-.backup-list article > div { min-width: 0; flex: 1; }
-.backup-list h3 { font-weight: var(--weight-bold); }
-.backup-list p { color: var(--text-muted); font-size: var(--type-2); }
 
 .days-left.soon { color: var(--warn-text); font-weight: var(--weight-medium); }
 .activity-scope-line, .activity-empty { color: var(--text-muted); overflow-wrap: anywhere; }
@@ -259,7 +255,7 @@ button.activity-row-body:hover .activity-sentence { text-decoration: underline; 
   .generator-panel .generator-footer > button { min-height: 2.875rem; padding-inline: 1.5rem; }
   .generator-panel .generator-settings { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 1.25rem 4rem; padding: 1.75rem 2.25rem 2rem; }
   .generator-settings > .character-setting { grid-column: 2; grid-row: 1 / span 2; }
-  .character-setting > .generator-toggles-title, .character-setting strong { display: flex; min-height: 2.5rem; align-items: center; }
+  .character-setting strong { display: flex; min-height: 2.5rem; align-items: center; }
   .generator-settings .generator-toggles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .625rem; }
   .generator-settings .generator-toggles button { min-height: 3rem; }
   .strength-checker-view .password-output { gap: 1.25rem; min-height: 17rem; padding: 2rem 17rem 2rem 2.25rem; }
@@ -320,14 +316,13 @@ button.activity-row-body:hover .activity-sentence { text-decoration: underline; 
   .code-value { grid-column: 2; grid-row: 2; }
   .authenticator-code { font-size: 1.625rem; }
   .authenticator-row > .code-countdown { grid-column: 3; grid-row: 1 / span 2; }
-  .authenticator-names { padding-right: 4.5rem; }
+  .authenticator-names { padding-right: 6.5rem; }
   .code-value { position: static; }
   .code-copy-hint { position: absolute; top: 50%; right: 4rem; width: 2rem; height: 2rem; margin-top: -1rem; }
   .code-actions, .code-card > .icon-button { top: 50%; right: 6.25rem; margin-top: -.9375rem; }
   .history-list:not(.stored-versions) .history-row { flex-direction: column; flex-wrap: nowrap; align-items: stretch; padding-left: 4.125rem; }
   .history-list:not(.stored-versions) .history-row .history-row-detail { flex: none; flex-basis: auto; }
   .history-list:not(.stored-versions) .history-row-actions { justify-content: flex-start; }
-  .backup-list article { flex-wrap: wrap; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .utility-workspace > section > * { animation: glide-1 var(--t-in) var(--glide) both; }

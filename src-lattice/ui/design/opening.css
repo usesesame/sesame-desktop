@@ -76,6 +76,9 @@
 .setup-kit code { display: flex; }
 .unlock-card .workflow-actions { justify-content: center; }
 .unlock-card .workflow-form { gap: var(--space-3); }
+.unlock-card.unlocking { gap: var(--space-5); }
+.kit-file { text-align: left; }
+.kit-file label { margin-bottom: -.375rem; color: var(--text-2); font-size: var(--type-2); font-weight: var(--weight-medium); }
 
 @media (min-width: 1600px) and (min-height: 1000px) {
   :root { --door: 27.5rem; --arch: 13.75rem; }

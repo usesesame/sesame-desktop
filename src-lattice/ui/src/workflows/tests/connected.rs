@@ -1543,3 +1543,44 @@ fn the_list_divider_follows_the_pointer_and_saves_on_release() {
     assert_eq!(send(to(0.)), (400, false, 60.));
     assert_eq!(*saved.borrow(), [392, 400]);
 }
+
+#[test]
+fn a_flagged_row_says_what_is_wrong() {
+    let (mut rt, _) = setup(false);
+    saved_logins(&mut rt, 2);
+    with_issues(&mut rt, &["weak-password", "url"], "harbor.example");
+    rt.program.recompute_findings();
+    rt.program.refresh_shown();
+    redraw(&mut rt);
+    let label = |rt: &TestRt| {
+        let warning = input::node(rt, "entry-warning-0").unwrap();
+        let warning = rt.view().doc.element(warning).unwrap();
+        assert_eq!(warning.get_attr("aria-label"), warning.get_attr("title"));
+        warning.get_attr("title").map(str::to_owned)
+    };
+    assert_eq!(label(&rt).as_deref(), Some("Weak password and 1 more"));
+    let services = rt.program.store.connected.data.as_mut().unwrap();
+    services.desktop.breach.findings = vec![("sample-login".into(), 4)];
+    redraw(&mut rt);
+    assert_eq!(label(&rt).as_deref(), Some("Breached password and 2 more"));
+}
+
+#[test]
+fn a_saved_code_can_be_removed_from_the_codes_page() {
+    let (mut rt, _) = setup(false);
+    saved_logins(&mut rt, 1);
+    let services = rt.program.store.connected.data.as_ref().unwrap();
+    let revision = services.stamp.revision;
+    let login = std::rc::Rc::make_mut(&mut std::rc::Rc::make_mut(&mut rt.program.logins)[0]);
+    login.rev = revision;
+    let options = login.options.as_mut().unwrap();
+    options.has_totp = true;
+    options.record_id = "sample-login".into();
+    click(&mut rt, "nav-authenticator");
+    pump_worker(&mut rt);
+    click(&mut rt, "code-remove-0");
+    assert_eq!(rt.program.page, Some(Page::Vault));
+    assert!(rt.program.editing());
+    assert_eq!(focused(&rt), Some("save-login"));
+    assert!(screen_text(&rt, "Keep saved code"));
+}

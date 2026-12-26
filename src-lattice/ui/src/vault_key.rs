@@ -111,14 +111,19 @@ fn field(
     )
 }
 
-fn checkbox(id: &'static str, label: &'static str, checked: bool, message: KeyMsg) -> El<Msg> {
+pub(super) fn checkbox(
+    id: &'static str,
+    label: &'static str,
+    checked: bool,
+    message: Msg,
+) -> El<Msg> {
     el("label")
         .class("recovery-confirm")
         .child(
             el("input")
                 .id(id)
                 .checkbox(checked, false)
-                .on_click(Msg::Key(message)),
+                .on_click(message),
         )
         .child(el("span").text(label))
 }
@@ -245,7 +250,7 @@ impl Desktop {
                 "key-prune",
                 "Also delete the backups in this vault folder",
                 state.prune,
-                KeyMsg::Prune,
+                Msg::Key(KeyMsg::Prune),
             ));
         }
         fields = fields
@@ -329,7 +334,7 @@ impl Desktop {
                 "key-saved",
                 "I saved this outside Sesame",
                 state.saved,
-                KeyMsg::Saved,
+                Msg::Key(KeyMsg::Saved),
             ))
             .children(state.error.as_ref().map(|error| {
                 el("p")
@@ -403,7 +408,7 @@ impl Desktop {
             el("article")
                 .child(setting(
                     "Confirm before showing or copying",
-                    "Asks for your master password. One-time codes stay visible.",
+                    "Asks for your master password every two minutes. Codes stay visible.",
                 ))
                 .child(switch(
                     "toggle-ask-password",
@@ -434,7 +439,7 @@ impl Desktop {
             None => el("article")
                 .child(setting(
                     "Recovery kit",
-                    "Opens your vault if you forget your password.",
+                    "Works if you forget your password. A new one takes 72 hours.",
                 ))
                 .child(button(
                     "request-kit",

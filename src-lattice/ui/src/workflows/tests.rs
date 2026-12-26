@@ -1433,7 +1433,7 @@ fn unlock_prompt_follows_the_selected_method() {
     for (tab, expected) in [
         ("unlock-method-pin", "Enter your PIN"),
         ("unlock-method-password", "Open Sesame"),
-        ("unlock-method-recovery", "Use your recovery kit"),
+        ("unlock-method-recovery", "Use your kit"),
         ("unlock-method-hello", "Use Windows Hello"),
         ("unlock-method-password", "Open Sesame"),
     ] {
@@ -3282,6 +3282,20 @@ fn unified_search_focuses_the_only_action_in_an_empty_vault() {
         rt.view().focused(),
         Some(input::node(&rt, "add-item").unwrap())
     );
+}
+
+#[test]
+fn an_empty_vault_is_drawn_on_the_light_sheet() {
+    let sheet = Stylesheet::parse(&crate::assets::styles());
+    let mut rt = Application::new(Desktop::overview(false, true, 0)).into_runtime(
+        stylist(sheet, 1280., 800., false),
+        latticeui::layout::FixedAdvance,
+    );
+    rt.view_mut().update().unwrap();
+    let idle = vault_nodes(&rt, "vault-idle")[0];
+    let style = rt.view().frame().unwrap().styles.style(idle).unwrap();
+    let shown = style.background_color;
+    assert!(shown.a == 1. && shown.r > 0.8, "{shown:?}");
 }
 
 #[test]

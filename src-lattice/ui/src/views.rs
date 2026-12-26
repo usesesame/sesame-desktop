@@ -88,7 +88,8 @@ impl Desktop {
                 let typed = setup.password.expose().chars().count();
                 let verdict = match typed {
                     0..12 => "At least 12 characters",
-                    _ => strength,
+                    _ => crypto_util::password_weakness(setup.password.expose())
+                        .unwrap_or(strength),
                 };
                 let mut form = el("form")
                     .child(el("label").attr("for", "setup-password").text("Master password"))
@@ -145,18 +146,14 @@ impl Desktop {
             }
             SetupStage::RecoveryKit if self.store.backed_by_vault() => el("section")
                 .class("unlock-card")
-                .child(el("h1").text("Save your recovery kit"))
-                .child(el("p").text("Write it down with the hyphens and keep it private. Anyone with this kit can open your vault."))
+                .child(el("h1").text("Your recovery kit"))
+                .child(el("p").text("Write it down with the hyphens and keep it private. Anyone who has it can open your vault."))
                 .child(vault_key::kit_code(&setup.recovery_kit).id("setup-recovery-kit"))
-                .children(self.can_copy_setup_kit().then(|| {
-                    let keys = if cfg!(target_os = "macos") { "Command+Shift+C" } else { "Ctrl+Shift+C" };
-                    el("p").id("kit-shortcut").text(format!("Press {keys} on the button below to copy the kit. Your clipboard history may keep it."))
-                }))
                 .children(self.can_copy_setup_kit().then(||if setup.kit_saved{
-                    el("p").attr("role","status").text("Recovery kit saved.")
-                }else{el("div").class("workflow-form")
-                    .child(el("p").text("Enter your master password to save a readable text file. Keep the file somewhere private."))
-                    .child(el("input").id("kit-save-proof").attr("type","password").attr("aria-label","Master password").attr("placeholder","Master password").secret_value(&setup.password)
+                    el("p").attr("role","status").text("Saved to a file.")
+                }else{el("div").class("workflow-form kit-file")
+                    .child(el("label").attr("for","kit-save-proof").text("Master password, to save it as a text file"))
+                    .child(el("input").id("kit-save-proof").attr("type","password").secret_value(&setup.password)
                         .on_secret_input(|s|Msg::Workflow(WorkflowMsg::SetupPassword(s))))
                     .child(el("button").class("secondary-button").attr("type","button").on_click(Msg::Workflow(WorkflowMsg::SetupSaveKit)).text("Save to a file"))
                     .children(setup.error.as_ref().map(|err|el("p").class("form-error").attr("role","alert").text(err.to_string())))
@@ -170,6 +167,10 @@ impl Desktop {
                             .then_some(Msg::Workflow(WorkflowMsg::SetupCopyKit))
                     })
                     .on_click(Msg::Workflow(WorkflowMsg::SetupCompleteRecovery)).text("I saved the kit"))
+                .children(self.can_copy_setup_kit().then(|| {
+                    let keys = if cfg!(target_os = "macos") { "Command+Shift+C" } else { "Ctrl+Shift+C" };
+                    el("p").id("kit-shortcut").class("tiny-note").text(format!("{keys} on this button copies the kit. Your clipboard history may keep it."))
+                }))
                 .child(setup_lock_button())
                 .children(self.copy.status()),
             SetupStage::RecoveryInterrupted if self.store.backed_by_vault() => el("section")

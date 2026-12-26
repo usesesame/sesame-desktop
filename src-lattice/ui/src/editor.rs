@@ -341,15 +341,15 @@ impl Desktop {
         self.workflows.leave_page();
         self.page = Some(Page::Vault);
         self.begin_edit(key);
+        let Some(form) = self.editor.form.as_mut() else {
+            return;
+        };
+        form.more = true;
         if remove {
-            if let Some(form) = self.editor.form.as_ref() {
-                self.editor_action(form.serial, Action::RemoveTotp, cx);
-                cx.focus("save-login");
-            }
+            let serial = form.serial;
+            self.editor_action(serial, Action::RemoveTotp, cx);
+            cx.focus("save-login");
         } else {
-            if let Some(form) = self.editor.form.as_mut() {
-                form.more = true;
-            }
             cx.focus("login-totp");
         }
     }

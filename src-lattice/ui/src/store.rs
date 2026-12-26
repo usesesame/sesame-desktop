@@ -40,7 +40,6 @@ pub(super) struct Store {
     next: u64,
     pub(super) folders: Option<Vec<Arc<Folder>>>,
     worker: Option<Worker>,
-    fail_next: bool,
     pub(super) notice: Option<&'static str>,
     pub(super) requires_password: bool,
     reopening: Option<u64>,
@@ -255,9 +254,7 @@ impl Store {
         if let Some(worker) = self.worker.as_mut() {
             worker.submit(ticket, Request::Save(Box::new(request), proof), cx.sender())
         } else {
-            let outcome = if std::mem::take(&mut self.fail_next) {
-                Err(Failure::Storage)
-            } else if !preview_website(&request.fields.website) {
+            let outcome = if !preview_website(&request.fields.website) {
                 Err(Failure::InvalidSite)
             } else {
                 Ok(ResultData::Memory)
@@ -434,7 +431,6 @@ impl Store {
         self.connected.reset(None);
         self.notice = None;
         self.folders = None;
-        self.fail_next = false;
         self.searching = None;
         self.search_again = false;
         self.matches = None;
@@ -460,10 +456,6 @@ struct NoteDraft {
 }
 
 impl Desktop {
-    pub fn fail_next_save(&mut self) {
-        self.store.fail_next = true;
-    }
-
     pub fn with_vault(dark: bool, rows: Vec<Row>, vault: impl Vault) -> Self {
         Self::with_worker(dark, Loaded::legacy(rows), Worker::start(vault))
     }

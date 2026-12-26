@@ -369,3 +369,73 @@ fn the_demo_shows_what_sync_is_doing() {
     click(&mut rt, "sync-disable");
     assert_eq!(status(&rt), None);
 }
+
+#[test]
+fn setting_up_sync_waits_until_the_recovery_kit_is_saved() {
+    let (mut rt, held, _) = opened(DesktopServices {
+        sync: Some(SyncDetails {
+            linked: Some("Desk".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    after_the_first_check(&mut rt, &held);
+    click(&mut rt, "nav-settings");
+    click(&mut rt, "settings-tab-sync");
+    click(&mut rt, "sync-create");
+    assert!(screen_text(
+        &rt,
+        "Keep a backup too. Only a device that already syncs can add another, so Sync can't help if you lose them all."
+    ));
+    type_into(&mut rt, "sync-proof", "fictional");
+    let serial = rt.program.store.connected.serial;
+    let submit = crate::connected::ServiceAction::SubmitSync(SyncAction::Create);
+    rt.sender().send(Msg::Service(serial, submit)).unwrap();
+    pump_worker(&mut rt);
+    assert!(sent(&held).is_empty());
+    click(&mut rt, "sync-kit-saved");
+    click(&mut rt, "sync-submit");
+    pump_worker(&mut rt);
+    assert_eq!(sent(&held), ["create"]);
+}
+
+#[test]
+fn a_copy_from_before_joining_cannot_be_restored() {
+    let copy = |name: &str, restorable| SyncCopy {
+        name: name.into(),
+        description: format!("{name} · 4 items"),
+        restorable,
+    };
+    let (mut rt, held, _) = opened(DesktopServices {
+        sync: Some(SyncDetails {
+            linked: Some("Desk".into()),
+            enrolled: true,
+            holds_records: true,
+            copies: Some(vec![copy("before", false), copy("conflict", true)]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    after_the_first_check(&mut rt, &held);
+    click(&mut rt, "nav-settings");
+    click(&mut rt, "settings-tab-sync");
+    assert!(input::node(&rt, "sync-copy-0").is_none());
+    assert!(screen_text(
+        &rt,
+        "Opens with your password or kit from then. It can't replace the synced vault."
+    ));
+    let serial = rt.program.store.connected.serial;
+    let open = crate::connected::ServiceAction::SyncForm(SyncAction::RestoreCopy(0));
+    rt.sender().send(Msg::Service(serial, open)).unwrap();
+    rt.advance(Duration::ZERO);
+    rt.view_mut().update().unwrap();
+    assert!(input::node(&rt, "sync-submit").is_none());
+    click(&mut rt, "nav-vault");
+    click(&mut rt, "nav-settings");
+    click(&mut rt, "settings-tab-sync");
+    click(&mut rt, "sync-copy-1");
+    type_into(&mut rt, "sync-proof", "fictional");
+    click(&mut rt, "sync-submit");
+    pump_worker(&mut rt);
+    assert_eq!(sent(&held), ["restore-copy"]);
+}

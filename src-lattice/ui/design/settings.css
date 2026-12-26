@@ -115,7 +115,6 @@
 .import-choice .sort-control { width: 11.5rem; }
 .import-choice .sort-select-trigger { height: 2.25rem; border-radius: .625rem; padding: 0 .625rem 0 .875rem; font-size: var(--type-2); }
 .picker-placeholder { flex: 1; color: var(--text-muted); text-align: left; }
-.settings-list .terminal-options { height: 2.125rem; border-radius: .625rem; font-size: var(--type-2); font-weight: var(--weight-bold); }
 .settings-list .theme-toggle button, .settings-list :is(.auto-lock-options, .clipboard-clear-options) button { min-height: 1.75rem; padding-inline: .75rem; }
 .recovery-confirm { display: flex; align-items: center; gap: .625rem; color: var(--text); }
 
@@ -142,7 +141,6 @@
   .about-links .text-button { padding-inline: .375rem; font-size: var(--type-2); }
 }
 .settings-groups > button { justify-self: start; }
-.settings-group > .workflow-list { border-radius: var(--radius-xl); padding: .125rem 1.125rem; background: var(--surface); box-shadow: var(--shadow-card); }
 .about-brand { display: flex; flex-direction: column; align-items: center; border-radius: 1.25rem; padding: 2rem 1.25rem 1.25rem; background: var(--surface); box-shadow: var(--shadow-card); text-align: center; }
 .about-mark { display: block; width: 4.5rem; height: 4.5rem; margin-bottom: 1rem; }
 .about-brand h3 { font-family: var(--font-display); font-variation-settings: var(--font-display-settings); font-size: var(--type-6); font-weight: 480; line-height: 1.15; }
