@@ -4,12 +4,20 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { hostTargetTriple } from './browser-host.mjs'
+import { assertShippedProgram } from './desktop-program.mjs'
 import { installPinnedTool, toolPins } from './prepare-linux-bundle-tools.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
 const manifest = path.join(root, 'src-lattice', 'Cargo.toml')
 export const nativeBundleTarget = path.join(root, 'src-lattice', 'target', 'bundle')
 export const nativeBuildArguments = ['--no-default-features', '--features', 'gpu', '--bins']
+export const nativePrograms = { app: 'sesame-lattice', host: 'sesame-lattice-browser-host', cli: 'sesame-lattice-cli' }
+export const nativeLicences = [
+  path.join('src-lattice', 'ui', 'design', 'fonts', 'OFL-Fraunces.txt'),
+  path.join('src-lattice', 'ui', 'design', 'fonts', 'OFL-SchibstedGrotesk.txt'),
+  path.join('src-lattice', 'ui', 'design', 'fonts', 'OFL-SplineSansMono.txt'),
+  'LICENSE',
+]
 export const nativeIcons = {
   '32x32': '32x32.png',
   '64x64': '64x64.png',
@@ -42,7 +50,10 @@ export function nativeWindowsConfig(stage) {
       category: tauri.bundle.category,
       shortDescription: tauri.bundle.shortDescription,
       externalBin: [forward(path.join(stage, 'sesame-browser-host'))],
-      resources: { [forward(path.join(stage, 'sesame-cli.exe'))]: 'cli/sesame.exe' },
+      resources: {
+        [forward(path.join(stage, 'sesame-cli.exe'))]: 'cli/sesame.exe',
+        ...Object.fromEntries(nativeLicences.map((file) => [forward(path.join(root, file)), `licenses/${path.basename(file)}`])),
+      },
       icon: tauri.bundle.icon.map(source),
       windows: {
         allowDowngrades,
@@ -69,25 +80,33 @@ export function missingServiceSettings(environment) {
   return ['SESAME_API_BASE_URL', 'VITE_SESAME_SITE_ORIGIN'].filter((name) => !environment[name]?.trim())
 }
 
-function build(target) {
-  const missing = missingServiceSettings(process.env)
-  if (missing.length > 0) throw new Error(`Set ${missing.join(' and ')} before packaging. Without them the app cannot link an account or send a report.`)
-  const environment = { ...process.env, CARGO_TARGET_DIR: target }
+export function buildNativePrograms(target, buildArguments, environment = process.env) {
+  const settings = { ...environment, CARGO_TARGET_DIR: target }
   if (process.platform === 'win32') {
-    environment.RUSTFLAGS = [process.env.RUSTFLAGS?.trim(), '-C target-feature=+crt-static'].filter(Boolean).join(' ')
+    settings.RUSTFLAGS = [environment.RUSTFLAGS?.trim(), '-C target-feature=+crt-static'].filter(Boolean).join(' ')
   }
-  run('cargo', ['build', '--locked', '--release', '--manifest-path', manifest, ...nativeBuildArguments], { env: environment })
+  run('cargo', ['build', '--locked', '--release', '--manifest-path', manifest, ...buildArguments], { env: settings })
+  const suffix = process.platform === 'win32' ? '.exe' : ''
+  return Object.fromEntries(Object.entries(nativePrograms).map(([role, name]) => [role, path.join(target, 'release', `${name}${suffix}`)]))
 }
 
-function bundleWindows(target) {
+export function buildShippedPrograms(target, environment = process.env) {
+  const missing = missingServiceSettings(environment)
+  if (missing.length > 0) throw new Error(`Set ${missing.join(' and ')} before packaging. Without them the app cannot link an account or send a report.`)
+  const programs = buildNativePrograms(target, nativeBuildArguments, environment)
+  assertShippedProgram({ app: 'native', program: programs.app, beside: [programs.host, programs.cli] })
+  return programs
+}
+
+function bundleWindows(target, programs) {
   const release = path.join(target, 'release')
   const stage = path.join(target, 'stage')
   const project = path.join(stage, 'project')
   rmSync(stage, { recursive: true, force: true })
   stageWindowsProject(project, stage)
-  copyFileSync(path.join(release, 'sesame-lattice.exe'), path.join(release, 'sesame.exe'))
-  copyFileSync(path.join(release, 'sesame-lattice-browser-host.exe'), path.join(stage, `sesame-browser-host-${hostTargetTriple()}.exe`))
-  copyFileSync(path.join(release, 'sesame-lattice-cli.exe'), path.join(stage, 'sesame-cli.exe'))
+  copyFileSync(programs.app, path.join(release, 'sesame.exe'))
+  copyFileSync(programs.host, path.join(stage, `sesame-browser-host-${hostTargetTriple()}.exe`))
+  copyFileSync(programs.cli, path.join(stage, 'sesame-cli.exe'))
   run(process.execPath, [path.join(root, 'node_modules', '@tauri-apps', 'cli', 'tauri.js'), 'bundle', '--bundles', 'nsis'], {
     cwd: project,
     env: { ...process.env, CARGO_TARGET_DIR: target },
@@ -122,29 +141,36 @@ async function appImageTools(target, architecture) {
   return { runtime, directory: path.join(extracted, 'appimagetool-prefix', 'usr', 'bin') }
 }
 
-async function bundleLinux(target) {
-  const architecture = { x64: 'x86_64', arm64: 'aarch64' }[process.arch]
-  const release = path.join(target, 'release')
-  const stage = path.join(target, 'stage')
-  const output = path.join(release, 'bundle')
-  for (const directory of [stage, output]) rmSync(directory, { recursive: true, force: true })
-  mkdirSync(path.join(stage, 'icons'), { recursive: true })
-  for (const [binary, name] of [['sesame-lattice', 'sesame'], ['sesame-lattice-browser-host', 'sesame-browser-host']]) {
-    copyFileSync(path.join(release, binary), path.join(stage, name))
+export function stageLinuxPackage(stage, programs) {
+  rmSync(stage, { recursive: true, force: true })
+  for (const folder of ['icons', 'licenses']) mkdirSync(path.join(stage, folder), { recursive: true })
+  for (const [program, name] of [[programs.app, 'sesame'], [programs.host, 'sesame-browser-host']]) {
+    copyFileSync(program, path.join(stage, name))
     chmodSync(path.join(stage, name), 0o755)
   }
   for (const [size, file] of Object.entries(nativeIcons)) {
     copyFileSync(path.join(root, 'src-tauri', 'icons', file), path.join(stage, 'icons', `${size}.png`))
   }
-  const tools = await appImageTools(target, architecture)
+  for (const file of nativeLicences) copyFileSync(path.join(root, file), path.join(stage, 'licenses', path.basename(file)))
+}
+
+export function packLinux(stage, output, environment = process.env) {
+  rmSync(output, { recursive: true, force: true })
   const { version } = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
-  run('bash', [path.join(root, 'src-lattice', 'ui', 'packaging', 'linux', 'build-packages.sh'), version, stage, output], {
-    env: {
-      ...process.env,
-      PATH: `${tools.directory}${path.delimiter}${process.env.PATH}`,
-      APPIMAGE_RUNTIME_FILE: tools.runtime,
-      SESAME_REQUIRE_ALL_PACKAGES: '1',
-    },
+  run('bash', [path.join(root, 'src-lattice', 'ui', 'packaging', 'linux', 'build-packages.sh'), version, stage, output], { env: environment })
+}
+
+async function bundleLinux(target, programs) {
+  const architecture = { x64: 'x86_64', arm64: 'aarch64' }[process.arch]
+  const stage = path.join(target, 'stage')
+  const output = path.join(target, 'release', 'bundle')
+  stageLinuxPackage(stage, programs)
+  const tools = await appImageTools(target, architecture)
+  packLinux(stage, output, {
+    ...process.env,
+    PATH: `${tools.directory}${path.delimiter}${process.env.PATH}`,
+    APPIMAGE_RUNTIME_FILE: tools.runtime,
+    SESAME_REQUIRE_ALL_PACKAGES: '1',
   })
   for (const kind of ['deb', 'rpm', 'appimage']) {
     for (const file of readdirSync(path.join(output, kind))) process.stdout.write(`${path.join(output, kind, file)}\n`)
@@ -153,9 +179,9 @@ async function bundleLinux(target) {
 
 async function main() {
   if (process.platform !== 'win32' && process.platform !== 'linux') throw new Error('Native packaging requires Linux or Windows.')
-  build(nativeBundleTarget)
-  if (process.platform === 'win32') bundleWindows(nativeBundleTarget)
-  else await bundleLinux(nativeBundleTarget)
+  const programs = buildShippedPrograms(nativeBundleTarget)
+  if (process.platform === 'win32') bundleWindows(nativeBundleTarget, programs)
+  else await bundleLinux(nativeBundleTarget, programs)
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

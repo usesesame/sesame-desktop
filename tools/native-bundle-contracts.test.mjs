@@ -21,7 +21,7 @@ test('the native Windows installer replaces the current one in place', () => {
   assert.ok(nsis.template.endsWith(`/src-tauri/${tauri.bundle.windows.nsis.template}`))
   assert.ok(existsSync(nsis.template) && existsSync(nsis.installerHooks))
   for (const icon of native.bundle.icon) assert.ok(existsSync(icon), icon)
-  assert.deepEqual(Object.values(native.bundle.resources), ['cli/sesame.exe'])
+  assert.deepEqual(Object.values(native.bundle.resources).filter((file) => !file.startsWith('licenses/')), ['cli/sesame.exe'])
   assert.ok(native.bundle.externalBin[0].endsWith('/sesame-browser-host'))
 })
 

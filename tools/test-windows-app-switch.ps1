@@ -153,6 +153,9 @@ $nativeHash = Get-InstalledHash
 Assert-True ($nativeVersion -eq $currentVersion) 'both apps carry the same version'
 Assert-True ($nativeHash -ne $currentHash) 'the native app replaced the current one'
 Assert-True (-not (Test-Path -LiteralPath (Join-Path $folder 'verify-updater-artifact.exe'))) 'the native app leaves no program it does not use'
+foreach ($licence in 'LICENSE', 'OFL-Fraunces.txt', 'OFL-SchibstedGrotesk.txt', 'OFL-SplineSansMono.txt') {
+  Assert-True (Test-Path -LiteralPath (Join-Path $folder "licenses\$licence")) "the native app brings $licence"
+}
 Test-Launch 'the native app'
 $details = (Get-Item -LiteralPath $program).VersionInfo
 Assert-True ($details.ProductName -eq 'Sesame' -and $details.ProductVersion -eq $nativeVersion) 'the native program names itself and its version'
