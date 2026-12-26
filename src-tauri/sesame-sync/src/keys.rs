@@ -341,6 +341,8 @@ mod hybrid_tests {
     use super::super::xwing::{SecretKey, CIPHERTEXT_BYTES};
     use super::*;
     use crate::stack_probe::StackLeftovers;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
     use sesame_core::key_bytes::CLEARED_PACKAGE_STACK_BYTES;
 
     const VAULT: &str = "vault0000000000000001";
@@ -465,6 +467,21 @@ mod hybrid_tests {
         assert!(open_vault_key_hybrid(&package, &other, VAULT, 4).is_err());
         assert!(open_vault_key_hybrid(&package, &recipient, "vault0000000000000002", 4).is_err());
         assert!(open_vault_key_hybrid(&package, &recipient, VAULT, 5).is_err());
+    }
+
+    #[test]
+    fn a_hybrid_package_sealed_with_ml_kem_0_3_7_still_opens() {
+        let stored: serde_json::Value =
+            serde_json::from_str(include_str!("older-hybrid-package.json")).expect("package file");
+        assert_eq!(stored["sealedWith"], "ml-kem 0.3.7");
+        let package = URL_SAFE_NO_PAD
+            .decode(stored["package"].as_str().expect("package"))
+            .expect("base64");
+        let recipient = SecretKey::from_seed([5u8; 32]);
+        assert_eq!(
+            open_vault_key_hybrid(&package, &recipient, VAULT, 4).expect("open"),
+            [7u8; 32]
+        );
     }
 
     #[test]
