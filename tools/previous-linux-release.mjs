@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { compareVersions } from './release-set.mjs'
 
 export const PREVIOUS_SUMS_ASSET = 'SHA256SUMS-linux'
+export const PREVIOUS_WINDOWS_SUMS_ASSET = 'SHA256SUMS'
 
 export function previousDebName(version) {
   return `Sesame_${version}_amd64.deb`
@@ -15,7 +16,16 @@ function uploadedAssetNames(release) {
     .map((asset) => asset.name)
 }
 
-export function selectPreviousLinuxRelease(pages, candidateVersion) {
+const publishedPackages = {
+  linux: { packageKey: 'deb', packageName: previousDebName, sums: PREVIOUS_SUMS_ASSET },
+  windows: { packageKey: 'installer', packageName: (version) => `Sesame_${version}_x64-setup.exe`, sums: PREVIOUS_WINDOWS_SUMS_ASSET },
+}
+
+export const selectPreviousLinuxRelease = (pages, candidateVersion) => selectPreviousRelease(pages, candidateVersion, 'linux')
+
+export function selectPreviousRelease(pages, candidateVersion, platform) {
+  if (!Object.hasOwn(publishedPackages, platform)) throw new Error(`No packages are known for ${platform}.`)
+  const { packageKey, packageName, sums } = publishedPackages[platform]
   if (typeof candidateVersion !== 'string' || !/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(candidateVersion)) {
     throw new Error(`The candidate version ${candidateVersion} is not major.minor.patch.`)
   }
@@ -26,29 +36,29 @@ export function selectPreviousLinuxRelease(pages, candidateVersion) {
     const match = /^v((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$/.exec(release.tag_name ?? '')
     if (!match || compareVersions(match[1], candidateVersion) >= 0) continue
     const names = uploadedAssetNames(release)
-    const deb = previousDebName(match[1])
-    if (names.filter((name) => name === deb).length !== 1 || !names.includes(PREVIOUS_SUMS_ASSET)) continue
-    eligible.push({ tag: release.tag_name, version: match[1], deb })
+    const wanted = packageName(match[1])
+    if (names.filter((name) => name === wanted).length !== 1 || !names.includes(sums)) continue
+    eligible.push({ tag: release.tag_name, version: match[1], [packageKey]: wanted })
   }
   if (eligible.length === 0) {
-    throw new Error(`No published release older than ${candidateVersion} carries both ${previousDebName('<version>')} and ${PREVIOUS_SUMS_ASSET}.`)
+    throw new Error(`No published release older than ${candidateVersion} carries both ${packageName('<version>')} and ${sums}.`)
   }
   return eligible.sort((left, right) => compareVersions(right.version, left.version))[0]
 }
 
 function parseArguments(argv) {
-  const options = {}
+  const options = { platform: 'linux' }
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index]
     const value = argv[index + 1]
-    if ((argument !== '--candidate' && argument !== '--releases') || value === undefined || value.startsWith('--')) {
-      throw new Error('Usage: node tools/previous-linux-release.mjs --candidate <version> --releases <gh api --paginate --slurp output>')
+    if ((argument !== '--candidate' && argument !== '--releases' && argument !== '--platform') || value === undefined || value.startsWith('--')) {
+      throw new Error('Usage: node tools/previous-linux-release.mjs --candidate <version> --releases <gh api --paginate --slurp output> [--platform <linux|windows>]')
     }
     options[argument.slice(2)] = value
     index += 1
   }
   if (!options.candidate || !options.releases) {
-    throw new Error('Usage: node tools/previous-linux-release.mjs --candidate <version> --releases <gh api --paginate --slurp output>')
+    throw new Error('Usage: node tools/previous-linux-release.mjs --candidate <version> --releases <gh api --paginate --slurp output> [--platform <linux|windows>]')
   }
   return options
 }
@@ -56,7 +66,7 @@ function parseArguments(argv) {
 async function main() {
   const options = parseArguments(process.argv.slice(2))
   const pages = JSON.parse(await readFile(options.releases, 'utf8'))
-  const selected = selectPreviousLinuxRelease(pages, options.candidate)
+  const selected = selectPreviousRelease(pages, options.candidate, options.platform)
   process.stdout.write(`${selected.tag}\n`)
 }
 

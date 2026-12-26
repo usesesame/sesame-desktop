@@ -123,7 +123,9 @@ const packageGates = (app) => [
   packageGate(app, 'appimage', 'AppImage', 'linux-appimage-shipped-evidence'),
 ]
 
-const linuxUpdate = (candidate, out) => new RegExp(`\\n {10}for kind in deb rpm AppImage; do\\n {12}${inSession}/test-linux-app-update\\.mjs \\\\\\n +--previous "\\$\\(ls previous-release/\\*\\.\\$kind\\)" \\\\\\n +--previous-sums previous-release/SHA256SUMS-linux \\\\\\n +--package "\\$\\(ls ${candidate}\\*\\.\\$kind\\)" \\\\\\n +--out ${out}\\n {10}done\\s*$`)
+const linuxUpdate = (candidate, out) => new RegExp(`\\n {10}for kind in deb rpm AppImage; do\\n {12}${inSession}/test-app-update\\.mjs \\\\\\n +--previous "\\$\\(ls previous-release/\\*\\.\\$kind\\)" \\\\\\n +--previous-sums previous-release/SHA256SUMS-linux \\\\\\n +--package "\\$\\(ls ${candidate}\\*\\.\\$kind\\)" \\\\\\n +--out ${out}\\n {10}done\\s*$`)
+
+const windowsUpdate = (candidate) => new RegExp(`\\n {10}node tools/test-app-update\\.mjs \\\\\\n +--previous "\\$\\(ls previous-release/\\*-setup\\.exe\\)" \\\\\\n +--previous-sums previous-release/SHA256SUMS \\\\\\n +--package ${candidate} \\\\\\n +--out windows-update-evidence\\s*$`)
 
 const required = {
   'release-early-access.yml': {
@@ -139,6 +141,11 @@ const required = {
       both: [/run: npm run release:check\s*$/, /run: node tools\/create-sbom\.mjs --release windows\s*$/, /supply-chain:sbom:audit -- --sbom "release-evidence\/sesame-\$version\.cdx\.json"\s*$/, /run: node tools\/windows-installer-digest\.mjs record release-packages\s*$/],
       native: [nativeSettings('windows', 'sesame-lattice\\.exe')],
       tauri: [/npx tauri build --bundles nsis --config \$config -- --locked\s*$/],
+    },
+    'test-update': {
+      both: [/previous-linux-release\.mjs --platform windows [\s\S]*gh release download "\$tag"[^\n]* --pattern SHA256SUMS --dir previous-release\s*$/],
+      native: [windowsUpdate('"\\$installer"')],
+      tauri: [],
     },
   },
   'release-linux-early-access.yml': {
@@ -167,7 +174,7 @@ const required = {
 }
 
 const signingWaitsFor = {
-  'release-early-access.yml': ['build', 'native-tests'],
+  'release-early-access.yml': ['build', 'test-update', 'native-tests'],
   'release-linux-early-access.yml': ['build-and-test', 'test-packages', 'native-tests'],
 }
 const jobsThatPack = { 'release-early-access.yml': 'build', 'release-linux-early-access.yml': 'build-and-test' }
@@ -202,6 +209,10 @@ function releaseProblems(workflow, text) {
             problems.push(`${name}: ${error.message}`)
             continue
           }
+          if (name === 'test-update' && app === 'native') {
+            const proof = running.find((step) => /test-app-update/.test(step)) ?? ''
+            if (!/\n {10}installer="release-input\/release-packages\/nsis\/\$EXPECTED_INSTALLER"\n {10}echo "\$EXPECTED_SHA256 \*\$installer" \| sha256sum --check --strict\n {10}node /.test(proof)) problems.push('the Windows update proof does not check which installer it tries')
+          }
           const known = [...(wanted.both ?? []), ...wanted[app]]
           for (const pattern of known) {
             const count = running.filter((step) => pattern.test(step)).length
@@ -231,7 +242,7 @@ test('a release step that is dropped, skipped, weakened or run for the wrong app
     return text.replace(from, () => to)
   }
   const withoutStep = (title) => (text) => {
-    const step = text.split(/\n(?= {6}- )/).find((entry) => entry.startsWith(`      - name: ${title}\n`))
+    const step = text.split(/\n(?= {6}- )/).find((entry) => entry.startsWith(`      - name: ${title}\n`))?.split(/\n\n(?= {2}[a-z])/)[0]
     assert.ok(step, `no step is called ${title}`)
     return text.replace(`${step.trimEnd()}\n`, () => '')
   }
@@ -246,7 +257,11 @@ test('a release step that is dropped, skipped, weakened or run for the wrong app
     'the native vault proof tests the other app': [windows, change('run-vault-restore-gate.mjs --native', 'run-vault-restore-gate.mjs')],
     'the vault proof of the older app runs beside the native one': [windows, change(`        if: needs.gate.outputs[matrix.platform] == 'tauri'\n        shell: bash\n`, '        shell: bash\n')],
     'the native tests are dropped': [windows, withoutStep('Check and test every edition of the native app')],
-    'signing starts before the native tests end': [windows, change('needs: [build, native-tests]', 'needs: [build]')],
+    'signing starts before the native tests end': [windows, change('needs: [build, test-update, native-tests]', 'needs: [build, test-update]')],
+    'signing starts before the update is proven': [windows, change('needs: [build, test-update, native-tests]', 'needs: [build, native-tests]')],
+    'the Windows update from the published app is dropped': [windows, withoutStep('Prove that updating the published app keeps the vault')],
+    'the Windows update proof tries an installer nobody recorded': [windows, change('          echo "$EXPECTED_SHA256 *$installer" | sha256sum --check --strict\n', '')],
+    'the Windows update proof tries the published installer again': [windows, change('--package "$installer"', '--package "$(ls previous-release/*-setup.exe)"')],
     'the Linux signing starts before the native tests end': [linux, change('needs: [build-and-test, test-packages, native-tests]', 'needs: [build-and-test, test-packages]')],
     'the native tests may be skipped as a job': [linux, inJob('native-tests', change('    runs-on:', '    if: false\n    runs-on:'))],
     'the native tests may fail': [linux, inJob('native-tests', change('    runs-on:', '    continue-on-error: true\n    runs-on:'))],
@@ -287,6 +302,11 @@ test('every pull request that touches the app tries the update before a release 
   const proven = list.findIndex((step) => linuxUpdate('src-lattice/target/bundle/release/bundle/"\\$\\{kind,,\\}"/', 'linux-app-switch/update').test(step))
   assert.ok(fetched > 0 && proven > fetched)
   assert.doesNotMatch(`${list[fetched]}${list[proven]}`, /\bif:|continue-on-error/)
+  const windows = steps(jobs(readWorkflow('ci.yml')).get('windows-app-switch'))
+  const place = (pattern) => windows.findIndex((step) => pattern.test(step))
+  const [download, update, swap] = [/previous-linux-release\.mjs --platform windows/, windowsUpdate('"\\$\\(ls src-lattice/target/bundle/release/bundle/nsis/\\*-setup\\.exe\\)"'), /test-windows-app-switch\.ps1/].map(place)
+  assert.ok(download > 0 && update > download && swap > update)
+  assert.doesNotMatch(`${windows[download]}${windows[update]}`, /\bif:|continue-on-error/)
 })
 
 test('every shipped build of the native app follows the update transport check', () => {

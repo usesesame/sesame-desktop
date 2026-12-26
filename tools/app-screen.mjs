@@ -1,49 +1,91 @@
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
+import path from 'node:path'
+import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
 
 import { pause } from './app-update-journey.mjs'
 
 const run = promisify(execFile)
-const appWindow = '^Sesame$'
 const settled = 2_500
 
-export function x11Screen(environment = process.env) {
-  const xdotool = async (...args) => (await run('xdotool', args, { env: environment, timeout: 60_000 })).stdout.trim()
-  const focus = () => xdotool('search', '--sync', '--onlyvisible', '--name', appWindow, 'windowfocus', '--sync')
-  const press = async (...keys) => {
+export function screenActions({ focus, press, type }) {
+  const pressAll = async (...keys) => {
     for (const key of keys) {
-      await xdotool('key', '--clearmodifiers', key)
+      await press(key)
       await pause(150)
     }
   }
-  const type = (text) => xdotool('type', '--clearmodifiers', '--delay', '30', text)
   return {
     opened: focus,
     async unlock(password) {
       await focus()
-      await press('ctrl+a')
+      await pressAll('ctrl+a')
       await type(password)
-      await press('Return')
+      await pressAll('Return')
     },
     async approve() {
       await focus()
       for (let question = 0; question < 2; question += 1) {
         await pause(settled)
-        await press('Tab', 'Return')
+        await pressAll('Tab', 'Return')
       }
     },
     async addLogin(title) {
       await focus()
-      await press('shift+Tab', 'ctrl+n')
+      await pressAll('shift+Tab', 'ctrl+n')
       await pause(1_500)
       await type(title)
-      await press('shift+Tab', 'shift+Tab', 'Return')
+      await pressAll('shift+Tab', 'shift+Tab', 'Return')
     },
     async lock() {
       await focus()
       await pause(settled)
-      await press('ctrl+l')
+      await pressAll('ctrl+l')
       await pause(settled)
     },
+  }
+}
+
+export function x11Screen(environment) {
+  const xdotool = async (...args) => (await run('xdotool', args, { env: environment, timeout: 60_000 })).stdout.trim()
+  return {
+    ...screenActions({
+      focus: () => xdotool('search', '--sync', '--onlyvisible', '--name', '^Sesame$', 'windowfocus', '--sync'),
+      press: (key) => xdotool('key', '--clearmodifiers', key),
+      type: (text) => xdotool('type', '--clearmodifiers', '--delay', '30', text),
+    }),
+    close: () => {},
+  }
+}
+
+export function windowsScreen(program, command = ['powershell', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(import.meta.dirname, 'windows-screen.ps1'), '-Program', program]) {
+  const helper = spawn(command[0], command.slice(1), { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true })
+  const waiting = []
+  const answers = createInterface({ input: helper.stdout })
+  answers.on('line', (line) => waiting.shift()?.(line))
+  const ended = new Promise((resolve) => {
+    helper.on('error', (error) => resolve(error.message))
+    helper.on('close', (code) => resolve(`it ended with ${code}`))
+  })
+  helper.stdin.on('error', () => {})
+  const ask = async (action, value = '') => {
+    const line = await Promise.race([
+      new Promise((resolve) => {
+        waiting.push(resolve)
+        helper.stdin.write(`${JSON.stringify({ action, value })}\n`)
+      }),
+      ended.then((reason) => { throw new Error(`The keyboard helper stopped: ${reason}.`) }),
+    ])
+    const { ok, value: answer, error } = JSON.parse(line)
+    if (!ok) throw new Error(error)
+    return answer
+  }
+  return {
+    ...screenActions({
+      focus: async () => Number(await ask('focus')),
+      press: (key) => ask('press', key),
+      type: (text) => ask('type', text),
+    }),
+    close: () => helper.stdin.end(),
   }
 }

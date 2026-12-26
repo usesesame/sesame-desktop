@@ -316,6 +316,34 @@ jobs:
           name: windows-current-installer
           path: current-installer
 
+      - name: Fetch the newest older published release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases" > previous-releases.json
+          tag=$(node tools/previous-linux-release.mjs --platform windows --candidate "$version" --releases previous-releases.json)
+          mkdir previous-release
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "Sesame_${tag#v}_x64-setup.exe" --pattern SHA256SUMS --dir previous-release
+
+      - name: Prove that updating the published app keeps the vault
+        shell: bash
+        run: |
+          node tools/test-app-update.mjs \
+            --previous "$(ls previous-release/*-setup.exe)" \
+            --previous-sums previous-release/SHA256SUMS \
+            --package "$(ls src-lattice/target/bundle/release/bundle/nsis/*-setup.exe)" \
+            --out windows-update-evidence
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-update-evidence
+          path: windows-update-evidence
+          if-no-files-found: warn
+          retention-days: 30
+
       - name: Swap the two desktop apps in both directions
         shell: powershell
         run: |
@@ -998,7 +1026,7 @@ jobs:
       - name: Prove that updating the published app keeps the vault
         run: |
           for kind in deb rpm AppImage; do
-            bash tools/run-in-login-session.sh xvfb-run -a node tools/test-linux-app-update.mjs \
+            bash tools/run-in-login-session.sh xvfb-run -a node tools/test-app-update.mjs \
               --previous "$(ls previous-release/*.$kind)" \
               --previous-sums previous-release/SHA256SUMS-linux \
               --package "$(ls src-lattice/target/bundle/release/bundle/"${kind,,}"/*.$kind)" \

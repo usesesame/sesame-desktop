@@ -32,7 +32,7 @@ import {
   validateLinuxShippedEvidence,
   verifyPreviousPackage,
 } from './linux-shipped-package-gate.mjs'
-import { selectPreviousLinuxRelease } from './previous-linux-release.mjs'
+import { selectPreviousRelease, selectPreviousLinuxRelease } from './previous-linux-release.mjs'
 
 const repository = process.cwd()
 const journeyStepNames = ['login.save', 'vault.backup.verified', 'vault.backup.entries', 'vault.lock', 'vault.unlock', 'login.read_after_unlock', 'restart.unlock', 'restart.login.read', 'login.edit', 'login.read_after_edit', 'login.delete', 'login.gone', 'login.gone_after_unlock']
@@ -568,6 +568,13 @@ test('the previous release is the newest published one older than the candidate 
   const pages = [[fictionalRelease('v1.4.0'), fictionalRelease('v1.3.9')], [fictionalRelease('v1.2.0'), fictionalRelease('v1.10.0', { draft: true })]]
   assert.deepEqual(selectPreviousLinuxRelease(pages, '1.5.0'), { tag: 'v1.4.0', version: '1.4.0', deb: 'Sesame_1.4.0_amd64.deb' })
   assert.equal(selectPreviousLinuxRelease([fictionalRelease('v1.2.0'), fictionalRelease('v1.10.0')], '1.11.0').tag, 'v1.10.0')
+})
+
+test('the previous Windows release needs the installer and the checksums that list it', () => {
+  const release = (tag, names) => ({ ...fictionalRelease(tag), assets: names.map((name) => ({ name, state: 'uploaded' })) })
+  const pages = [release('v1.4.0', ['Sesame_1.4.0_x64-setup.exe']), release('v1.3.0', ['SHA256SUMS']), release('v1.2.0', ['Sesame_1.2.0_x64-setup.exe', 'SHA256SUMS'])]
+  assert.deepEqual(selectPreviousRelease(pages, '1.5.0', 'windows'), { tag: 'v1.2.0', version: '1.2.0', installer: 'Sesame_1.2.0_x64-setup.exe' })
+  assert.throws(() => selectPreviousRelease(pages, '1.5.0', 'macos'), /No packages are known for macos/)
 })
 
 test('the candidate itself, newer releases, drafts, prereleases and other tags are never the previous release', () => {

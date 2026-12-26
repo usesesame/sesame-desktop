@@ -434,7 +434,7 @@ jobs:
         if: needs.gate.outputs.linux == 'native'
         run: |
           for kind in deb rpm AppImage; do
-            bash tools/run-in-login-session.sh xvfb-run -a node tools/test-linux-app-update.mjs \
+            bash tools/run-in-login-session.sh xvfb-run -a node tools/test-app-update.mjs \
               --previous "$(ls previous-release/*.$kind)" \
               --previous-sums previous-release/SHA256SUMS-linux \
               --package "$(ls release-packages/*.$kind)" \

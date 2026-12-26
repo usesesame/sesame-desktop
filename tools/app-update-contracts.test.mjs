@@ -5,7 +5,9 @@ import path from 'node:path'
 import test from 'node:test'
 
 import { approvalMessage, askTerminal, judgeAddedItem, judgeEveryItem, judgeSameItems, lockedMessage, parseItems, proveUpdate, requiredUpdateSteps, updateFixture, updateRecord } from './app-update-journey.mjs'
-import { parseArguments, versionOf } from './test-linux-app-update.mjs'
+import { windowsScreen } from './app-screen.mjs'
+import { assertCleanWindowsMachine, leftoverFiles, updaterArguments } from './app-update-systems.mjs'
+import { parseArguments, versionOf } from './test-app-update.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
 const password = 'fictional password'
@@ -177,4 +179,47 @@ test('the Linux update proof needs two packages of one kind and their names', ()
   assert.equal(versionOf('b/Sesame-1.2.3-1.x86_64.rpm'), '1.2.3')
   assert.equal(versionOf('b/Sesame_1.2.3_amd64.AppImage'), '1.2.3')
   assert.throws(() => versionOf('b/sesame.deb'), /does not name its version/)
+  const windows = given.with(1, 'a/Sesame_1.2.2_x64-setup.exe').with(5, 'b/Sesame_1.2.3_x64-setup.exe')
+  assert.equal(parseArguments(windows).platform, 'windows')
+  assert.equal(versionOf('b/Sesame_1.2.3_x64-setup.exe'), '1.2.3')
+  assert.throws(() => parseArguments([...windows, '--extracted']), /Only a deb/)
+})
+
+test('the Windows proof never touches a machine that someone uses', async (t) => {
+  const folder = await mkdtemp(path.join(tmpdir(), 'sesame-used-machine-'))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  const missing = path.join(folder, 'missing')
+  assert.doesNotThrow(() => assertCleanWindowsMachine({ throwaway: true }, [missing]))
+  assert.throws(() => assertCleanWindowsMachine({ throwaway: false }, [missing]), /whole machine/)
+  assert.throws(() => assertCleanWindowsMachine({ throwaway: true }, [missing, folder]), /not clean/)
+})
+
+test('an update leaves nothing of the older app in the Windows folder', () => {
+  const brought = ['sesame.exe', 'cli\\sesame.exe', 'licenses\\LICENSE']
+  assert.deepEqual(leftoverFiles(['Sesame.exe', 'uninstall.exe', 'cli/sesame.exe', 'licenses/LICENSE'], brought), [])
+  assert.deepEqual(leftoverFiles([...brought, 'uninstall.exe', 'verify-updater-artifact.exe'], brought), ['verify-updater-artifact.exe'])
+})
+
+test('the Windows proof starts the installer the way the published updater does', async () => {
+  const updater = await readFile(path.join(root, 'src-tauri', 'sesame-platform', 'src', 'held_installer.rs'), 'utf8')
+  assert.ok(updater.includes(`assert_eq!(installer_parameters(&[]), "${updaterArguments.join(' ')}");`))
+})
+
+test('the Windows keyboard helper is asked one thing at a time and its refusals stop the proof', async () => {
+  const helper = (code) => windowsScreen('sesame.exe', [process.execPath, '-e', code])
+  const screen = helper(`
+    const seen = []
+    require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
+      const { action, value } = JSON.parse(line)
+      seen.push(action + ':' + value)
+      console.log(JSON.stringify(value === 'seen' ? { ok: false, error: seen.join(' ') } : { ok: true, value: action === 'focus' ? 42 : null }))
+    })`)
+  assert.equal(await screen.opened(), 42)
+  await screen.unlock('fictional')
+  await assert.rejects(screen.unlock('seen'), /^Error: focus: focus: press:ctrl\+a type:fictional press:Return focus: press:ctrl\+a type:seen$/)
+  screen.close()
+  await assert.rejects(helper('process.exit(3)').opened(), /keyboard helper stopped: it ended with 3/)
+  const script = await readFile(path.join(root, 'tools', 'windows-screen.ps1'), 'utf8')
+  assert.match(script, /\$process\.Path -eq \$Program/)
+  assert.match(script, /function Send-Chord \{\r?\n {2}param\(\[int\[\]\]\$Chord\)\r?\n {2}if \(\[Sesame\.Screen\]::GetForegroundWindow\(\) -ne \$script:window\) \{ throw /)
 })

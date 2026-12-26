@@ -333,8 +333,55 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  test-update:
+    needs: [gate, build]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - name: Download the built installer
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sesame-build-${{ github.ref_name }}
+          path: release-input
+
+      - name: Fetch the newest older published release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases" > previous-releases.json
+          tag=$(node tools/previous-linux-release.mjs --platform windows --candidate "$version" --releases previous-releases.json)
+          mkdir previous-release
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "Sesame_${tag#v}_x64-setup.exe" --pattern SHA256SUMS --dir previous-release
+
+      - name: Prove that updating the published app keeps the vault
+        if: needs.gate.outputs.windows == 'native'
+        shell: bash
+        env:
+          EXPECTED_INSTALLER: ${{ needs.build.outputs.installer }}
+          EXPECTED_SHA256: ${{ needs.build.outputs.installer-sha256 }}
+        run: |
+          installer="release-input/release-packages/nsis/$EXPECTED_INSTALLER"
+          echo "$EXPECTED_SHA256 *$installer" | sha256sum --check --strict
+          node tools/test-app-update.mjs \
+            --previous "$(ls previous-release/*-setup.exe)" \
+            --previous-sums previous-release/SHA256SUMS \
+            --package "$installer" \
+            --out windows-update-evidence
+
   sign-and-attest:
-    needs: [build, native-tests]
+    needs: [build, test-update, native-tests]
     runs-on: windows-latest
     environment: release-build
     permissions:
