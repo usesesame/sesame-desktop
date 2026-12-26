@@ -28,10 +28,11 @@
           "UBUNTU-CVE-2026-114691",
           "UBUNTU-CVE-2026-115455",
           "UBUNTU-CVE-2026-115456",
-          "UBUNTU-CVE-2026-125709"
+          "UBUNTU-CVE-2026-125709",
+          "UBUNTU-CVE-2026-159686"
         ],
-        "reason": "The AppImage bundles only libatomic from this source package, for a bundled library that needs it. Every advisory is in libstdc++, which the AppImage does not carry, so Sesame uses the computer's own copy and gets its fix from the computer's updates. Ubuntu has published no fix for 24.04 and rates the advisories below high.",
-        "reviewed": "2026-12-06",
+        "reason": "The AppImage bundles only libatomic from this source package, for a bundled library that needs it. Six of the advisories are in libstdc++, which the AppImage does not carry, so Sesame uses the computer's own copy and gets its fix from the computer's updates. UBUNTU-CVE-2026-159686 is in the code GCC generates with -mcmse for Arm Cortex-M chips with TrustZone. The AppImage holds only x86-64 code, so it contains none of that code. The bundled version already has Ubuntu's fix for UBUNTU-CVE-2026-102010. Ubuntu has published no fix for 24.04 for the others and rates them all below high.",
+        "reviewed": "2026-12-26",
         "expires": "2027-03-06"
       },
       {
