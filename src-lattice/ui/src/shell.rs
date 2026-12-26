@@ -346,7 +346,7 @@ impl Desktop {
                     .text(label)
             }),
         );
-        let mut form = el("form");
+        let mut form = el("form").key(heading);
         match method {
             backend::UnlockMethod::Password => {
                 form = form
