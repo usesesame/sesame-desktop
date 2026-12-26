@@ -716,7 +716,9 @@ fn the_door_closes_over_empty_surfaces_when_the_vault_locks() {
     assert!(names.iter().all(|name| !shown.contains(name)), "{shown}");
     let room = vault_nodes(&rt, "closing-room")[0];
     assert_eq!(words(&rt, room), "");
-    only(&rt, "closing-door");
+    let motion = |class| animations(&rt, vault_nodes(&rt, class)[0]);
+    assert_eq!(motion("closing-door"), ["door-close"]);
+    assert!(motion("door-key").is_empty());
     assert_eq!(rt.view().focused(), input::node(&rt, crate::PASSWORD_ID));
 }
 
