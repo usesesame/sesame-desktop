@@ -7,7 +7,7 @@ import path from 'node:path'
 import test from 'node:test'
 
 import { parseCargoLock } from './dependency-admission.mjs'
-import { PACKAGE_RUN_SCHEMA, PACKAGE_BUILD_KINDS, disabledWebviewFeatures, judgeWebviewAbsent, judgeWebviewFeatures, requiredPackageSteps, validateLinuxPackageEvidence } from './linux-installed-package-gate.mjs'
+import { PACKAGE_RUN_SCHEMA, PACKAGE_BUILD_KINDS, disabledWebviewFeatures, judgeWebviewAbsent, judgeWebviewFeatures, readProtectedFile, requiredPackageSteps, validateLinuxPackageEvidence } from './linux-installed-package-gate.mjs'
 import { APPIMAGE_RUN_SCHEMA, RPM_RUN_SCHEMA, SHIPPED_RUN_SCHEMA, apprunHooksForceX11, evidenceFilenameByFormat, formatForPackage, judgeScreenLock, judgeTerminalHelp, judgeTerminalNotRunning, requiredAppImageSteps, requiredNativeSteps, requiredRpmSteps, requiredShippedSteps, runTerminalVerb, shippedPackageRuntimeRootBase, shippedPackageWorkRootBase, terminalVerbEnvironment, validateLinuxAppImageShippedEvidence, validateLinuxRpmShippedEvidence, validateLinuxShippedEvidence } from './linux-shipped-package-gate.mjs'
 import { digest, fetchTool, installPinnedTool, pinnedBundleTools, verifiedCliVersion } from './prepare-linux-bundle-tools.mjs'
 import { assertSbomOfApp, desktopApps } from './release-app.mjs'
@@ -122,6 +122,14 @@ test('the installed app must show every disabled webview feature as absent', () 
   assert.equal(judgeWebviewFeatures({ ok: false, error: 'desktop_e2e_webview_features timed out' }).error, 'desktop_e2e_webview_features timed out')
   assert.equal(judgeWebviewFeatures(undefined).ok, false)
   assert.ok(requiredPackageSteps('tauri').includes('webview.features'))
+})
+
+test('the gate asks as the administrator for the memory map that the app keeps from others', async () => {
+  const refuse = async () => { throw new Error('EACCES') }
+  const asAdministrator = async (file) => `${file} for the administrator`
+  assert.equal(await readProtectedFile('/proc/7/maps', { read: async () => 'plain', asAdministrator: refuse }), 'plain')
+  assert.equal(await readProtectedFile('/proc/7/maps', { read: refuse, asAdministrator }), '/proc/7/maps for the administrator')
+  assert.equal(await readProtectedFile('/proc/7/maps', { read: refuse, asAdministrator: refuse }), '')
 })
 
 test('the native app is only accepted without a web engine in its memory', () => {

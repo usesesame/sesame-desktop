@@ -318,21 +318,6 @@ jobs:
           name: windows-current-installer
           path: current-installer
 
-      - name: Restore every historical fixture through the native app
-        shell: bash
-        run: |
-          node tools/build-native-test-app.mjs
-          node tools/run-vault-restore-gate.mjs --native \
-            --binary src-lattice/target/test-bridge/app/sesame.exe --out windows-restored-vaults
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: windows-restored-vaults
-          path: windows-restored-vaults
-          if-no-files-found: warn
-          retention-days: 30
-
       - name: Fetch the newest older published release
         shell: bash
         env:
@@ -368,6 +353,21 @@ jobs:
           $native = @(Get-ChildItem -Path src-lattice/target/bundle/release/bundle/nsis -Filter '*-setup.exe' -File)
           if ($current.Count -ne 1 -or $native.Count -ne 1) { throw "Expected one installer for each app, found $($current.Count) and $($native.Count)." }
           ./tools/test-windows-app-switch.ps1 -CurrentInstaller $current[0].FullName -NativeInstaller $native[0].FullName
+
+      - name: Restore every historical fixture through the native app
+        shell: bash
+        run: |
+          node tools/build-native-test-app.mjs
+          node tools/run-vault-restore-gate.mjs --native \
+            --binary src-lattice/target/test-bridge/app/sesame.exe --out windows-restored-vaults
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-restored-vaults
+          path: windows-restored-vaults
+          if-no-files-found: warn
+          retention-days: 30
 
   desktop:
     needs: [plan, windows-rust-lint, windows-rust-test, windows-native, windows-installer, windows-app-switch]

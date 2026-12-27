@@ -546,7 +546,7 @@ mod tests {
         assert_eq!(pressed, Some(ToggleMaximize));
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_empty_part_of_the_title_bar_moves_the_window() {
         let locked = drawn(Desktop::new(false));

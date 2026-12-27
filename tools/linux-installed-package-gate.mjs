@@ -79,6 +79,10 @@ async function command(executable, args) {
   return stdout.trim()
 }
 
+export async function readProtectedFile(path, { read = (file) => readFile(file, 'utf8'), asAdministrator = (file) => command('sudo', ['-n', 'cat', file]) } = {}) {
+  return read(path).catch(() => asAdministrator(path)).catch(() => '')
+}
+
 async function executableFile(path) {
   const info = await stat(path).catch(() => null)
   return info?.isFile() === true && (info.mode & 0o111) !== 0
@@ -238,7 +242,7 @@ async function runAppLifecycle({ app, binary, vaultRoot, logPath, environment, j
     if (!connected) return steps
     recordStep(steps, 'browser.registration', browserRegistration(binary, environment))
     recordStep(steps, webviewStep[app], app === 'native'
-      ? judgeWebviewAbsent(await readFile(`/proc/${child.pid}/maps`, 'utf8').catch(() => ''), binary)
+      ? judgeWebviewAbsent(await readProtectedFile(`/proc/${child.pid}/maps`), binary)
       : judgeWebviewFeatures(await bridge.call('desktop_e2e_webview_features', {})))
     await driveFirstSession({ bridge, steps, journey, vaultRoot })
   } catch (error) {
@@ -410,6 +414,7 @@ async function main() {
   }
   await writeFile(path.join(out, 'linux-installed-package.json'), `${JSON.stringify(record, null, 2)}\n`)
   if (!options.keep) await rm(workRoot, { recursive: true, force: true })
+  for (const step of steps.filter((entry) => !entry.ok)) process.stdout.write(`FAILED ${step.name}: ${step.error}\n`)
   process.stdout.write(`Linux installed package: ${record.result}, ${steps.filter((step) => step.ok).length}/${steps.length} steps passed${restore ? `, ${restore.runs.filter((entry) => entry.result === 'passed').length}/${restore.runs.length} fixtures passed` : ''}.\n`)
   return record.result === 'passed' ? 0 : 1
 }
