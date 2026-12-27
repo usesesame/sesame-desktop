@@ -402,6 +402,7 @@ pub struct DesktopServices {
     pub rollback: Option<(u64, u64)>,
     pub update_checks: Option<bool>,
     pub new_kit: Option<NewKit>,
+    pub kit_unsaved: bool,
     pub kit_request: Option<KitRequest>,
     pub asks_password: bool,
     pub screen_capture: Option<bool>,

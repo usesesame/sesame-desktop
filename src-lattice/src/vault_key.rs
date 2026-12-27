@@ -69,6 +69,7 @@ impl HostCore {
             },
             generation,
         });
+        self.note_unsaved_kit();
         Ok(())
     }
 
@@ -246,8 +247,12 @@ impl HostCore {
             }
             KeyChange::IssueKit { proof, prune } => self.issue_kit(proof, prune, live, clock),
             KeyChange::KitSaved => {
+                let forgotten = self.forget_unsaved_kit();
                 let held = self.new_kit.lock().map_err(|_| Failure::Storage)?.take();
-                if let Some(generation) = held.and_then(|kit| kit.generation) {
+                let Some(held) = held else {
+                    return forgotten.map_err(|_| Failure::Storage);
+                };
+                if let Some(generation) = held.generation {
                     self.state.confirm_new_kit(generation);
                 }
                 return Ok(());

@@ -965,7 +965,12 @@ impl RecordVault for LatticeVaultHost {
                 });
             }
             Change::SaveKit(kit, proof) => {
-                return self.core.save_kit(Some(stamp), kit, proof, live);
+                let newest = self.core.held_kit().is_some_and(|held| held.kit == kit);
+                self.core.save_kit(Some(stamp), kit, proof, live)?;
+                if newest {
+                    let _ = self.core.forget_unsaved_kit();
+                }
+                return Ok(());
             }
             Change::Key(change) => {
                 return self
@@ -1105,6 +1110,9 @@ impl RecordVault for LatticeVaultHost {
             let recovery = Zeroizing::new(kit.expose().to_owned());
             drop(kit);
             application::unlock::unlock_recovery_vault_in_state(&core.state, core, recovery)
+                .inspect(|_| {
+                    let _ = core.forget_unsaved_kit();
+                })
                 .map_err(unproven)
         })
     }

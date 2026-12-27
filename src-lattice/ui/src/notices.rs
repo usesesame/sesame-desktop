@@ -203,8 +203,26 @@ impl Desktop {
     pub(super) fn first_steps(&self) -> Option<El<Msg>> {
         let s = &self.store.connected;
         let desktop = &s.data.as_ref()?.desktop;
-        let (text, actions) = if self.store.new_vault && !self.workflows.security_prefs.pin_enabled
-        {
+        let kit_unsaved = desktop.kit_unsaved && desktop.kit_request.is_none();
+        let (text, actions) = if kit_unsaved {
+            (
+                "Your new recovery kit wasn't saved, and your old one no longer works.",
+                [
+                    el("button")
+                        .id("replace-kit")
+                        .attr("type", "button")
+                        .class("secondary-button")
+                        .on_click(Msg::Key(KeyMsg::Replace))
+                        .text("Request a new kit"),
+                    el("button")
+                        .id("kit-kept")
+                        .attr("type", "button")
+                        .class("text-button")
+                        .on_click(Msg::Key(KeyMsg::Kept))
+                        .text("I saved it"),
+                ],
+            )
+        } else if self.store.new_vault && !self.workflows.security_prefs.pin_enabled {
             (
                 "Your vault is ready. You can unlock it with a PIN.",
                 [
@@ -246,13 +264,19 @@ impl Desktop {
         Some(
             el("section")
                 .class("pending-changes")
-                .attr("aria-label", "First steps")
+                .attr("aria-label", "Notice")
                 .child(
                     el("div")
                         .class("pending-change")
                         .child(el("p").text(text))
                         .child(el("div").class("pending-change-actions").children(actions)),
-                ),
+                )
+                .children(self.key_error().filter(|_| kit_unsaved).map(|error| {
+                    el("p")
+                        .class("form-error")
+                        .attr("role", "alert")
+                        .text(error.to_string())
+                })),
         )
     }
 

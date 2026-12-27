@@ -293,6 +293,7 @@ input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .45; }
 .pending-change { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4); }
 .pending-change + .pending-change { border-top: 1px solid var(--border-soft); }
 .pending-change p { min-width: 0; flex: 1 1 16rem; overflow-wrap: anywhere; }
+.pending-changes > .form-error { padding: 0 var(--space-4) var(--space-3); }
 .pending-change.attention p { color: var(--warn-text); }
 .pending-change-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
 

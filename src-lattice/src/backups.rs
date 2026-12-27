@@ -154,6 +154,8 @@ impl HostCore {
             .map_err(|_| Failure::RefreshRequired)?;
         sesame_app::sync::state::forget(&directory.join("activity-settings.json"))
             .map_err(|_| Failure::RefreshRequired)?;
+        self.forget_unsaved_kit()
+            .map_err(|_| Failure::RefreshRequired)?;
         if let Ok(mut notice) = self.rollback.lock() {
             *notice = None;
         }
