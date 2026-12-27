@@ -4,7 +4,10 @@ use latticeui::{
     platform::shell::{self, TrayMenuAction},
     ui::Sender,
 };
-use std::sync::{Arc, Mutex, mpsc};
+use std::{
+    sync::{Arc, Mutex, mpsc},
+    time::Instant,
+};
 
 enum Register {
     Tray(bool),
@@ -35,9 +38,14 @@ pub trait SystemStartup: Send {
     fn apply(&self, enabled: bool) -> Result<(), String>;
 }
 
+pub trait LastUse: Send + 'static {
+    fn last_use(&mut self) -> Option<Instant>;
+}
+
 pub struct DesktopShell {
     native: NativeShellHost,
     system: Option<Box<dyn SystemStartup>>,
+    last_use: mpsc::SyncSender<()>,
     caps: ShellCapabilities,
     minimized: bool,
     installed: bool,
@@ -116,17 +124,28 @@ fn register(id: String, tooltip: &'static str, target: Target, receiver: mpsc::R
 }
 
 impl DesktopShell {
-    pub fn trial(id: &str, minimized: bool) -> Result<Self, String> {
+    pub fn trial(id: &str, minimized: bool, computer: impl LastUse) -> Result<Self, String> {
         let executable =
             std::env::current_exe().map_err(|_| "Sesame could not locate the trial executable.")?;
         let mut native = NativeShellHost::new(id, "Sesame trial", executable);
         native.launch_args = vec!["--trial".into()];
-        Self::start(id, "Sesame trial", native, minimized, false)
+        Self::start(id, "Sesame trial", native, minimized, false, computer)
     }
 
-    pub fn installed(executable: PathBuf, minimized: bool) -> Result<Self, String> {
+    pub fn installed(
+        executable: PathBuf,
+        minimized: bool,
+        computer: impl LastUse,
+    ) -> Result<Self, String> {
         let native = NativeShellHost::new(STARTUP_ENTRY, "Sesame", executable);
-        Self::start(SESAME_APP_ID, "Sesame local vault", native, minimized, true)
+        Self::start(
+            SESAME_APP_ID,
+            "Sesame local vault",
+            native,
+            minimized,
+            true,
+            computer,
+        )
     }
 
     fn start(
@@ -135,6 +154,7 @@ impl DesktopShell {
         native: NativeShellHost,
         minimized: bool,
         installed: bool,
+        mut computer: impl LastUse,
     ) -> Result<Self, String> {
         let target = Target::default();
         let (requests, receiver) = mpsc::sync_channel(2);
@@ -144,9 +164,22 @@ impl DesktopShell {
             .name("desktop-shell".into())
             .spawn(move || register(name, tooltip, events, receiver))
             .map_err(|_| "Sesame could not start desktop integration.")?;
+        let (last_use, asked) = mpsc::sync_channel(1);
+        let answers = target.clone();
+        std::thread::Builder::new()
+            .name("last-use".into())
+            .spawn(move || {
+                for () in asked {
+                    if let Some(at) = computer.last_use() {
+                        post(&answers, Event::LastUse(at));
+                    }
+                }
+            })
+            .map_err(|_| "Sesame could not start desktop integration.")?;
         Ok(Self {
             native,
             system: None,
+            last_use,
             target,
             requests,
             minimized,
@@ -201,6 +234,9 @@ impl ShellHost for DesktopShell {
     }
     fn registers_in_background(&self) -> bool {
         true
+    }
+    fn ask_last_use(&mut self) {
+        let _ = self.last_use.try_send(());
     }
     fn opened_minimized(&self) -> bool {
         self.minimized

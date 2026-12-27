@@ -5,6 +5,14 @@ use std::time::{Duration, Instant};
 
 const WARNING: Duration = Duration::from_secs(30);
 const TICK: Duration = Duration::from_secs(1);
+const ASK_AHEAD: Duration = Duration::from_secs(2);
+pub(super) const USE_THAT_COUNTS: &str = if cfg!(windows) {
+    "Any use of your computer counts."
+} else if cfg!(target_os = "linux") {
+    "Activity in Sesame counts. On GNOME, any use of your computer does too."
+} else {
+    "Only activity in Sesame counts."
+};
 pub(super) const UNWATCHED_SCREEN: &str = "Sesame can't lock itself when your screen locks or your computer sleeps. Lock it before you step away.";
 
 #[derive(Default)]
@@ -28,10 +36,27 @@ impl Idle {
         self.warning = None;
     }
 
+    fn used(&mut self, at: Instant, now: Instant) -> bool {
+        let at = at.min(now);
+        let later = self.active.is_some_and(|active| at > active);
+        if later {
+            self.active(at);
+        }
+        later
+    }
+
+    fn ends_soon(&self, limit: Duration, now: Instant) -> bool {
+        self.active
+            .is_some_and(|active| active + limit <= now + WARNING + ASK_AHEAD)
+    }
+
     fn plan(&mut self, limit: Duration, now: Instant) -> Option<(Duration, u64)> {
         let active = *self.active.get_or_insert(now);
         let left = (active + limit).saturating_duration_since(now);
-        let wait = if left > WARNING { left - WARNING } else { TICK };
+        let wait = [WARNING + ASK_AHEAD, WARNING]
+            .into_iter()
+            .find(|ahead| left > *ahead)
+            .map_or(TICK, |ahead| left - ahead);
         self.warning = (left <= WARNING).then(|| left.as_secs_f32().ceil() as u64);
         let due = now + wait;
         if self
@@ -59,10 +84,15 @@ pub(super) fn deliberate(event: &latticeui::platform::Event) -> bool {
 impl Desktop {
     pub(super) fn plan_idle_warning(&mut self, now: Instant) -> Option<(Duration, Msg)> {
         self.page?;
-        let minutes = u64::from(self.workflows.security_prefs.auto_lock_minutes).max(1);
+        let limit = self.idle_limit();
         self.idle
-            .plan(Duration::from_secs(minutes * 60), now)
+            .plan(limit, now)
             .map(|(wait, serial)| (wait, Msg::Live(Event::IdleCheck(serial))))
+    }
+
+    pub(super) fn idle_limit(&self) -> Duration {
+        let minutes = u64::from(self.workflows.security_prefs.auto_lock_minutes).max(1);
+        Duration::from_secs(minutes * 60)
     }
 
     pub(super) fn check_idle(&mut self, serial: u64, cx: &mut Context<Msg>) {
@@ -70,7 +100,20 @@ impl Desktop {
             return;
         }
         self.idle.due = None;
+        if self.page.is_some()
+            && self.idle.ends_soon(self.idle_limit(), Instant::now())
+            && let Some(host) = &mut self.shell_host
+        {
+            host.ask_last_use();
+        }
         self.arm_idle_warning(cx);
+    }
+
+    pub(super) fn computer_used(&mut self, at: Instant, cx: &mut Context<Msg>) {
+        if self.page.is_some() && self.idle.used(at, Instant::now()) {
+            cx.used_elsewhere(at);
+            self.arm_idle_warning(cx);
+        }
     }
 
     pub(super) fn arm_idle_warning(&mut self, cx: &mut Context<Msg>) {
@@ -392,9 +435,13 @@ mod tests {
         let start = Instant::now();
         let mut idle = Idle::default();
         idle.active(start);
-        let (wait, first) = idle.plan(LIMIT, start).unwrap();
-        assert_eq!((wait, idle.warning), (LIMIT - WARNING, None));
+        let (wait, early) = idle.plan(LIMIT, start).unwrap();
+        assert_eq!((wait, idle.warning), (LIMIT - WARNING - ASK_AHEAD, None));
         assert!(idle.plan(LIMIT, after(start, 100)).is_none());
+        idle.due = None;
+        let (wait, first) = idle.plan(LIMIT, after(start, 268)).unwrap();
+        assert!(first != early);
+        assert_eq!((wait, idle.warning), (ASK_AHEAD, None));
         idle.due = None;
         let (wait, second) = idle.plan(LIMIT, after(start, 270)).unwrap();
         assert!(second != first);
@@ -419,7 +466,34 @@ mod tests {
         let (wait, _) = idle
             .plan(Duration::from_secs(60), after(start, 282))
             .unwrap();
-        assert_eq!(wait, Duration::from_secs(29));
+        assert_eq!(wait, Duration::from_secs(27));
+    }
+
+    #[test]
+    fn only_later_use_that_already_happened_moves_the_countdown() {
+        let start = Instant::now();
+        let mut idle = Idle::default();
+        assert!(!idle.used(start, start));
+        assert_eq!(idle.active, None);
+        idle.active(start);
+        idle.plan(LIMIT, after(start, 280)).unwrap();
+        assert!(!idle.used(start, after(start, 280)));
+        assert_eq!(idle.warning, Some(20));
+        assert!(idle.used(after(start, 279), after(start, 280)));
+        assert_eq!((idle.active, idle.warning), (Some(after(start, 279)), None));
+        assert!(idle.used(after(start, 9_000), after(start, 281)));
+        assert_eq!(idle.active, Some(after(start, 281)));
+    }
+
+    #[test]
+    fn the_computer_is_asked_shortly_before_the_warning() {
+        let start = Instant::now();
+        let mut idle = Idle::default();
+        assert!(!idle.ends_soon(LIMIT, after(start, 299)));
+        idle.active(start);
+        assert!(!idle.ends_soon(LIMIT, after(start, 267)));
+        assert!(idle.ends_soon(LIMIT, after(start, 268)));
+        assert!(idle.ends_soon(LIMIT, after(start, 400)));
     }
 
     #[test]

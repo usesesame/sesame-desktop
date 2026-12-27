@@ -5379,6 +5379,7 @@ mod account;
 mod connected;
 mod data;
 mod home;
+mod idle;
 mod items;
 mod motion;
 mod pin;

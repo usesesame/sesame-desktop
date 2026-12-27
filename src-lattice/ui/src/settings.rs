@@ -462,7 +462,7 @@ impl Desktop {
                                         el("div")
                                             .class("setting-copy")
                                             .child(el("strong").text("Lock automatically"))
-                                            .child(el("p").text("Only activity in Sesame counts."))
+                                            .child(el("p").text(notices::USE_THAT_COUNTS))
                                             .children(self.screen_lock_is_unwatched().then(|| {
                                                 el("p")
                                                     .id("screen-lock-warning")

@@ -393,9 +393,10 @@ good-faith report that turns out to be out of scope is not held against you.
   `~/.local/share/sesame/browser-host` because the mounted image has no stable
   path. Unlike the deb and rpm, that copy sits in a folder your own programs can
   write to, and the app checks the copy by the contents of its executable.
-- The automatic lock counts from the last time you used the Sesame window. It
-  doesn't notice work in other programs, so it can lock while you are at the
-  computer.
+- On Windows and GNOME, the automatic lock counts from the last time you used
+  the computer. Sesame doesn't ask other Linux desktops, so there it counts from
+  the last time you used the Sesame window. A program that runs as you can fake
+  that use and keep the vault open until the screen locks.
 - Website icons are off until you turn them on. Sesame fetches an icon only from
   a public address, accepts only ICO and PNG files of at most 128 KiB, and
   decodes each one in Rust with dimension and memory limits. It re-encodes the

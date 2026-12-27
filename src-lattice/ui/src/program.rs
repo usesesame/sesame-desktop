@@ -142,9 +142,7 @@ impl Program for Desktop {
     }
 
     fn idle_reset(&self) -> Option<(std::time::Duration, Msg)> {
-        let secs = u64::from(self.workflows.security_prefs.auto_lock_minutes).max(1) * 60;
-        self.can_lock()
-            .then_some((std::time::Duration::from_secs(secs), Msg::Lock))
+        self.can_lock().then(|| (self.idle_limit(), Msg::Lock))
     }
 
     fn allow_view_clipboard_export(&self) -> bool {
