@@ -42,6 +42,9 @@ longer runs inside a browser engine.
 
 - The app no longer needs WebView2.
 - The minimise and maximise buttons follow your version of Windows.
+- When Sesame updates itself, the installer closes only Sesame. It used to
+  close every program that had Sesame's file open. If another program keeps
+  that file busy, the update stops and your old version stays in place.
 
 ## 0.8.2
 

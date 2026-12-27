@@ -139,6 +139,38 @@ function Test-Launch {
   Assert-True (-not (Test-ProfileHeld)) "$Name lets go of the profile when it stops"
 }
 
+function Open-App {
+  param([string]$Name)
+  $process = Start-Process -FilePath $program -PassThru
+  $null = $process.Handle
+  $deadline = (Get-Date).AddSeconds(60)
+  while ((Find-SesameWindow $process.Id) -eq [IntPtr]::Zero) {
+    if ($process.HasExited -or (Get-Date) -gt $deadline) { throw "Failed: $Name did not open a window." }
+    Start-Sleep -Milliseconds 100
+  }
+  return $process
+}
+
+function Start-FileReader {
+  $ready = Join-Path ([IO.Path]::GetTempPath()) "sesame-file-reader-$([guid]::NewGuid()).txt"
+  $script = "`$file = [IO.File]::Open('$program', 'Open', 'Read', 'ReadWrite, Delete'); [IO.File]::WriteAllText('$ready', 'ready'); Start-Sleep 900"
+  $process = Start-Process -FilePath powershell -ArgumentList '-NoProfile', '-Command', "`"$script`"" -WindowStyle Hidden -PassThru
+  $null = $process.Handle
+  $deadline = (Get-Date).AddSeconds(60)
+  while (-not (Test-Path -LiteralPath $ready)) {
+    if ($process.HasExited -or (Get-Date) -gt $deadline) { throw "The program that reads $program did not start." }
+    Start-Sleep -Milliseconds 100
+  }
+  Remove-Item -LiteralPath $ready -Force
+  return $process
+}
+
+function Stop-FileReader {
+  param($Process)
+  Stop-Process -Id $Process.Id -Force
+  $Process.WaitForExit()
+}
+
 if (Test-Path -LiteralPath $folder) { throw "$folder already exists, so this machine is not clean." }
 if (Test-Path -LiteralPath $profileFolder) { throw "$profileFolder already exists, so this machine is not clean." }
 
@@ -148,7 +180,12 @@ $currentHash = Get-InstalledHash
 Test-Launch 'the current app'
 
 Write-Host 'Switch to the native app'
+$reader = Start-FileReader
+$open = Open-App 'the current app'
 $nativeVersion = Install-App $NativeInstaller 'the native app'
+Assert-True $open.HasExited 'the native installer closes the open app'
+Assert-True (-not $reader.HasExited) 'the native installer leaves a program that reads the app file open'
+Stop-FileReader $reader
 $nativeHash = Get-InstalledHash
 Assert-True ($nativeVersion -eq $currentVersion) 'both apps carry the same version'
 Assert-True ($nativeHash -ne $currentHash) 'the native app replaced the current one'
@@ -167,8 +204,13 @@ Test-Launch 'the current app again'
 
 Write-Host 'Switch once more and uninstall the native app'
 $null = Install-App $NativeInstaller 'the native app again'
+$reader = Start-FileReader
+$open = Open-App 'the native app'
 $code = Invoke-Program (Join-Path $folder 'uninstall.exe') @('/S', "_?=$folder")
 Assert-True ($code -eq 0) "the native app uninstalls, got $code"
+Assert-True $open.HasExited 'the native uninstaller closes the open app'
+Assert-True (-not $reader.HasExited) 'the native uninstaller leaves a program that reads the app file open'
+Stop-FileReader $reader
 Assert-True (@($uninstallKeys | Where-Object { Test-Path -LiteralPath $_ }).Count -eq 0) 'the uninstall leaves no entry in the installed apps list'
 Assert-True (-not (Test-Path -LiteralPath $hostKey)) 'the uninstall removes the browser helper registration'
 Assert-True ((Get-TerminalPathCount) -eq 0) 'the uninstall takes the sesame command off the Path'
