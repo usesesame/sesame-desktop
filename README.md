@@ -58,7 +58,7 @@ system, run `npm run desktop:lattice:bundle`. The guide to the
 | --- | --- | --- |
 | Local vault: create, unlock, search, import, back up, export | Yes | Yes |
 | Tray, quick access, start at sign-in | Yes | Yes |
-| Global quick access shortcut | Yes | X11 sessions only |
+| Global quick access shortcut | Yes | If your desktop offers it |
 | Browser extension connection | Yes | DEB and RPM builds, validation pending |
 | Automatic lock on screen lock | Yes | Built, validation pending |
 | Automatic lock on inactivity | Yes | Yes |
@@ -76,7 +76,9 @@ at those times. Settings, About Sesame turns this off.
 
 A few things on Linux need your attention:
 
-- Wayland has no global shortcut, so open quick access from the tray icon.
+- The quick access shortcut needs a desktop that offers global shortcuts to
+  apps, such as KDE Plasma or Hyprland. On others, open quick access from the
+  tray icon.
 - Sesame follows your screen lock through systemd. Without it, Sesame opens
   with a warning and only locks when you lock it or stop using it.
 - PIN unlock and account linking need a Secret Service wallet. Sesame starts
