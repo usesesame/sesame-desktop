@@ -5,6 +5,7 @@ import { RELEASE_REPOSITORY, fileSha256 } from './release-evidence-lib.mjs'
 import { LINUX_RELEASE_KIND, LINUX_RELEASE_WORKFLOW } from './linux-release-evidence.mjs'
 import { validateLinuxPackageEvidence } from './linux-installed-package-gate.mjs'
 import { validateLinuxAppImageShippedEvidence, validateLinuxRpmShippedEvidence, validateLinuxShippedEvidence } from './linux-shipped-package-gate.mjs'
+import { assertSbomOfApp, chosenApp } from './release-app.mjs'
 
 const [appimageInput, debInput, rpmInput, sbomInput, outputInput] = process.argv.slice(2)
 if (!appimageInput || !debInput || !rpmInput || !sbomInput || !outputInput) {
@@ -26,14 +27,16 @@ if (repository !== RELEASE_REPOSITORY || ref !== `refs/tags/v${version}` || !/^[
   throw new Error('Linux release evidence must come from the protected Sesame version tag in usesesame/sesame-desktop.')
 }
 
+const app = chosenApp('linux')
 const shippedEvidencePath = path.resolve(required('SESAME_SHIPPED_PACKAGE_EVIDENCE'))
 const vaultEvidencePath = path.resolve(required('SESAME_VAULT_PACKAGE_EVIDENCE'))
 const rpmEvidencePath = path.resolve(required('SESAME_RPM_PACKAGE_EVIDENCE'))
 const appimageEvidencePath = path.resolve(required('SESAME_APPIMAGE_PACKAGE_EVIDENCE'))
-const shippedEvidence = validateLinuxShippedEvidence(JSON.parse(await readFile(shippedEvidencePath, 'utf8')))
-const vaultEvidence = validateLinuxPackageEvidence(JSON.parse(await readFile(vaultEvidencePath, 'utf8')))
-const rpmEvidence = validateLinuxRpmShippedEvidence(JSON.parse(await readFile(rpmEvidencePath, 'utf8')))
-const appimageEvidence = validateLinuxAppImageShippedEvidence(JSON.parse(await readFile(appimageEvidencePath, 'utf8')))
+const shippedEvidence = validateLinuxShippedEvidence(JSON.parse(await readFile(shippedEvidencePath, 'utf8')), { app })
+const vaultEvidence = validateLinuxPackageEvidence(JSON.parse(await readFile(vaultEvidencePath, 'utf8')), { app })
+const rpmEvidence = validateLinuxRpmShippedEvidence(JSON.parse(await readFile(rpmEvidencePath, 'utf8')), { app })
+const appimageEvidence = validateLinuxAppImageShippedEvidence(JSON.parse(await readFile(appimageEvidencePath, 'utf8')), { app })
+assertSbomOfApp(JSON.parse(await readFile(path.resolve(sbomInput), 'utf8')), app, version)
 
 const output = path.resolve(outputInput)
 await mkdir(output, { recursive: false })

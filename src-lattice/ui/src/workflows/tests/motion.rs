@@ -1,5 +1,6 @@
 use super::*;
 use latticeui::dom::NodeRef;
+use latticeui::style::cascade::Styled;
 
 fn styled(scene: &str, still: bool) -> TestRt {
     let mut style = stylist(crate::assets::load().sheet, 1120., 760., false);
@@ -12,8 +13,7 @@ fn styled(scene: &str, still: bool) -> TestRt {
 }
 
 fn settle(rt: &mut TestRt) {
-    crate::flow::settle(rt);
-    crate::hop::settle(rt);
+    crate::marks::settle(rt);
     rt.view_mut().update().unwrap();
 }
 
@@ -241,6 +241,12 @@ fn animations(rt: &TestRt, node: usize) -> Vec<String> {
     motion.animation_name.iter().flatten().cloned().collect()
 }
 
+fn node_in(rt: &TestRt, node: usize, tag: &str) -> bool {
+    let doc = &rt.view().doc;
+    let mut ups = doc.ancestors(node);
+    ups.any(|up| doc.element(up).is_some_and(|element| element.tag == tag))
+}
+
 fn slot(rt: &TestRt, section: &str) -> usize {
     input::node(rt, &format!("home-slot-{section}")).unwrap()
 }
@@ -255,7 +261,7 @@ fn sections(rt: &TestRt) -> Vec<String> {
 fn hopping(rt: &TestRt) -> Vec<String> {
     vault_nodes(rt, "home-slot")
         .into_iter()
-        .filter(|&node| style(rt, node).contains("--hop"))
+        .filter(|&node| style(rt, node).contains("/*hop*/"))
         .filter_map(|node| attr(rt, node, "data-section").map(str::to_owned))
         .collect()
 }
@@ -291,6 +297,10 @@ fn a_card_that_grew_never_plays_its_entrance_again() {
     wait(&mut rt);
     assert!(only(&rt, "chosen-list") == chosen);
     assert_eq!(marks(&rt), 0);
+    assert!(animations(&rt, list).is_empty());
+    press(&mut rt, "check-2");
+    assert!(animations(&rt, list)[0].starts_with("flow-"));
+    wait(&mut rt);
     assert!(animations(&rt, list).is_empty());
 }
 
@@ -343,13 +353,13 @@ fn a_moved_section_hops_past_the_others_and_settles() {
     wait(&mut rt);
     assert_eq!(sections(&rt)[..2], ["favourites", "health"]);
     press(&mut rt, "home-down-favourites");
-    assert_eq!(sections(&rt)[..2], ["health", "favourites"]);
+    assert_eq!(sections(&rt)[..3], ["health", "recent", "favourites"]);
     let moved = hopping(&rt);
     assert!(moved.contains(&"favourites".to_owned()));
     assert!(moved.contains(&"health".to_owned()));
     let lead = slot(&rt, "favourites");
     assert!(attr(&rt, lead, "data-lead").is_some());
-    assert!(style(&rt, lead).contains("--hop-y:-"));
+    assert!(style(&rt, lead).contains("translate(0px,-"));
     wait(&mut rt);
     assert!(hopping(&rt).is_empty());
     assert!(attr(&rt, lead, "data-lead").is_none());
@@ -361,7 +371,7 @@ fn a_moved_section_hops_past_the_others_and_settles() {
     assert!(!hopping(&rt).is_empty());
     wait(&mut rt);
     for card in vault_nodes(&rt, "home-card") {
-        assert!(!style(&rt, card).contains("--hop"));
+        assert!(!style(&rt, card).contains("/*hop*/"));
     }
 
     press(&mut rt, "home-down-favourites");
@@ -392,8 +402,8 @@ fn a_held_section_follows_the_pointer_and_the_others_make_room() {
     button(&mut rt, true);
     let held = slot(&rt, &last);
     assert!(style(&rt, held).contains("translate(0px,0px)"));
-    point(&mut rt, (from.0 + 12., from.1 - 9.));
-    assert!(style(&rt, held).contains("translate(12px,-9px)"));
+    point(&mut rt, (from.0, from.1 - 9.));
+    assert!(style(&rt, held).contains("translate(0px,-9px)"));
     assert_eq!(sections(&rt), before);
 
     let to = middle(&rt, "favourites");
@@ -414,10 +424,82 @@ fn a_held_section_follows_the_pointer_and_the_others_make_room() {
     assert_eq!(hopping(&rt), std::slice::from_ref(&last));
 
     button(&mut rt, false);
-    assert!(style(&rt, slot(&rt, &last)).contains("--hop-x"));
+    assert!(style(&rt, slot(&rt, &last)).contains("animation:hop-"));
     wait(&mut rt);
     assert!(hopping(&rt).is_empty());
     assert_eq!(sections(&rt), after);
+}
+
+#[test]
+fn the_dots_between_the_arrows_pick_the_section_up() {
+    let mut rt = styled("list", false);
+    press(&mut rt, "edit-home");
+    wait(&mut rt);
+    let dots = vault_nodes(&rt, "home-dots")
+        .into_iter()
+        .find(|&dots| {
+            rt.view()
+                .doc
+                .ancestors(dots)
+                .any(|up| up == slot(&rt, "recent"))
+        })
+        .unwrap();
+    let area = rt
+        .view()
+        .frame()
+        .unwrap()
+        .layout
+        .get(dots)
+        .unwrap()
+        .border_box;
+    let at = (area.x + area.width / 2., area.y + area.height / 2.);
+    let before = areas(&rt);
+    point(&mut rt, at);
+    button(&mut rt, true);
+    point(&mut rt, (at.0, at.1 + 300.));
+    assert!(style(&rt, slot(&rt, "recent")).contains("/*hop*/"));
+    button(&mut rt, false);
+    wait(&mut rt);
+    assert_ne!(areas(&rt), before);
+}
+
+#[test]
+fn moving_a_section_leaves_the_styles_inside_every_card_alone() {
+    let mut rt = styled("list", false);
+    press(&mut rt, "edit-home");
+    wait(&mut rt);
+    let inside = |rt: &TestRt| {
+        let doc = &rt.view().doc;
+        let styles = &rt.view().frame().unwrap().styles;
+        let cards = vault_nodes(rt, "home-slot").into_iter();
+        let parts = cards.flat_map(|slot| {
+            let within = doc.descendants(slot).into_iter();
+            within.filter(move |&node| doc.ancestors(node).take(2).all(|up| up != slot))
+        });
+        parts
+            .filter(|&node| node_in(rt, node, "section"))
+            .map(|node| (doc.handle(node), styles.styles[node].clone().unwrap()))
+            .collect::<Vec<_>>()
+    };
+    let same = |rt: &TestRt, before: &[(Option<NodeRef>, Styled)]| {
+        let now = inside(rt);
+        before.iter().all(|(node, style)| {
+            let (_, shown) = now.iter().find(|(known, _)| known == node).unwrap();
+            style.custom == shown.custom
+        })
+    };
+    let last = sections(&rt).last().unwrap().clone();
+    let (from, to) = (middle(&rt, &last), middle(&rt, "favourites"));
+    let before = inside(&rt);
+    assert!(before.len() > 20);
+    point(&mut rt, from);
+    button(&mut rt, true);
+    assert!(same(&rt, &before));
+    point(&mut rt, to);
+    assert!(!hopping(&rt).is_empty());
+    assert!(same(&rt, &before));
+    button(&mut rt, false);
+    assert!(same(&rt, &before));
 }
 
 #[test]
@@ -441,48 +523,130 @@ fn reset_is_offered_only_while_something_differs() {
     assert!(rt.program.home.layout.saved().is_empty());
 }
 
-fn carried(grip: f32, steps: u16) -> Vec<Vec<String>> {
-    let mut rt = styled("list", false);
-    press(&mut rt, "edit-home");
-    wait(&mut rt);
-    let mut orders = vec![sections(&rt)];
-    let layout = &rt.view().frame().unwrap().layout;
-    let area = layout.get(slot(&rt, "folders")).unwrap().border_box;
-    let from = (area.x + area.width * grip, area.y + 12.);
-    let rise = area.y - middle(&rt, "favourites").1 - 30.;
-    point(&mut rt, from);
-    button(&mut rt, true);
+fn areas(rt: &TestRt) -> Vec<String> {
+    vault_nodes(rt, "home-slot")
+        .into_iter()
+        .filter_map(|node| {
+            let section = attr(rt, node, "data-section")?;
+            let area = attr(rt, node, "data-area")?;
+            Some(format!("{section} {area}"))
+        })
+        .collect()
+}
+
+fn carried(rt: &mut TestRt, from: (f32, f32), to: (f32, f32), steps: u16) -> Vec<Vec<String>> {
+    let mut seen = vec![areas(rt)];
+    point(rt, from);
+    button(rt, true);
     for step in 1..=steps {
         let part = f32::from(step) / f32::from(steps);
-        point(&mut rt, (from.0, from.1 - rise * part));
-        let now = sections(&rt);
-        if orders.last() != Some(&now) {
-            orders.push(now);
+        let along = |from: f32, to: f32| from + (to - from) * part;
+        point(rt, (along(from.0, to.0), along(from.1, to.1)));
+        let now = areas(rt);
+        if seen.last() != Some(&now) {
+            seen.push(now);
         }
     }
-    button(&mut rt, false);
-    wait(&mut rt);
-    assert_eq!(orders.last(), Some(&sections(&rt)));
-    orders
+    button(rt, false);
+    wait(rt);
+    seen
 }
 
 #[test]
-fn a_wide_section_lands_on_the_side_it_is_held_at_any_speed() {
-    for (grip, landed) in [
-        (0.2, ["favourites", "folders", "health", "recent"]),
-        (0.8, ["favourites", "health", "folders", "recent"]),
-    ] {
-        for steps in [6, 60] {
-            let orders = carried(grip, steps);
-            assert_eq!(orders.last().unwrap()[..4], landed, "{grip} in {steps}");
-            for (at, order) in orders.iter().enumerate() {
-                assert!(
-                    !orders[..at].contains(order),
-                    "{grip} in {steps}: {orders:?}"
-                );
-            }
+fn a_section_lands_under_the_pointer_at_any_speed_and_never_flickers() {
+    let mut landed = Vec::new();
+    for steps in [4, 24, 90] {
+        let mut rt = styled("list", false);
+        press(&mut rt, "edit-home");
+        wait(&mut rt);
+        let (from, to) = (middle(&rt, "health"), middle(&rt, "recent"));
+        let seen = carried(&mut rt, from, to, steps);
+        for (at, areas) in seen.iter().enumerate() {
+            assert!(!seen[..at].contains(areas), "in {steps}: {seen:?}");
         }
+        assert_eq!(sections(&rt)[1..3], ["recent", "health"]);
+        landed.push(areas(&rt));
     }
+    assert!(landed.iter().all(|areas| *areas == landed[0]), "{landed:?}");
+}
+
+#[test]
+fn a_dragged_corner_resizes_the_section_and_its_neighbour_gives_way() {
+    let mut rt = styled("list", false);
+    press(&mut rt, "edit-home");
+    wait(&mut rt);
+    let layout = &rt.view().frame().unwrap().layout;
+    let handle = input::node(&rt, "home-size-health").unwrap();
+    let area = layout.get(handle).unwrap().border_box;
+    let health = layout.get(slot(&rt, "health")).unwrap().border_box;
+    let recent = layout.get(slot(&rt, "recent")).unwrap().border_box;
+    let from = (area.x + area.width / 2., area.y + area.height / 2.);
+    let least = rt.program.sheet().least();
+    let seen = carried(&mut rt, from, (from.0 + 700., from.1), 50);
+    assert!(seen.len() > 1, "{seen:?}");
+    let layout = &rt.view().frame().unwrap().layout;
+    let now = |section: &str| layout.get(slot(&rt, section)).unwrap().border_box;
+    assert!(now("health").width > health.width);
+    let plan = rt.program.plan();
+    let wide = |section: HomeSection| {
+        let card = plan.cards.iter().find(|card| card.section == section);
+        card.unwrap().wide
+    };
+    if now("recent").y == recent.y {
+        assert!(now("recent").width < recent.width);
+        assert!(wide(HomeSection::Recent) >= least);
+    } else {
+        assert!(now("recent").y > recent.y);
+    }
+    assert!(hopping(&rt).is_empty());
+}
+
+#[test]
+fn a_section_carried_past_the_edge_stays_in_sight() {
+    for (across, down) in [(-900., 0.), (900., 0.), (0., -900.), (0., 2_000.)] {
+        let mut rt = styled("list", false);
+        press(&mut rt, "edit-home");
+        wait(&mut rt);
+        let board = rt.program.hops.board().unwrap();
+        let from = middle(&rt, "health");
+        point(&mut rt, from);
+        button(&mut rt, true);
+        for step in 1..=20 {
+            let part = step as f32 / 20.;
+            point(&mut rt, (from.0 + across * part, from.1 + down * part));
+        }
+        let held = rt.program.home_drag.held().unwrap().clone();
+        let slot = slot(&rt, "health");
+        let at = crate::hop::on_page(rt.view(), slot, held.pointer).unwrap();
+        let spot = held.spot(at);
+        assert!(spot.x > board.x - 24.);
+        assert!(spot.x + spot.width < board.x + board.width + 24.);
+        assert!(spot.y > board.y - 24.);
+        assert!(spot.y < board.y + board.height + 24.);
+        button(&mut rt, false);
+        wait(&mut rt);
+        assert!(hopping(&rt).is_empty());
+    }
+}
+
+#[test]
+fn letting_go_of_a_resized_section_does_not_count_as_a_press() {
+    let mut rt = styled("list", false);
+    press(&mut rt, "edit-home");
+    wait(&mut rt);
+    let handle = input::node(&rt, "home-size-folders").unwrap();
+    let area = rt.view().frame().unwrap().layout.get(handle).unwrap();
+    let area = area.border_box;
+    let from = (area.x + area.width / 2., area.y + area.height / 2.);
+    carried(&mut rt, from, (from.0 - 24., from.1 + 160.), 12);
+    let plan = rt.program.plan();
+    let folders = plan
+        .cards
+        .iter()
+        .find(|card| card.section == HomeSection::Folders)
+        .unwrap();
+    assert_eq!(folders.wide, 12);
+    assert!(folders.chosen.is_some());
 }
 
 #[test]
@@ -512,13 +676,13 @@ fn less_motion_moves_sections_at_once_but_still_follows_the_pointer() {
     let mut rt = styled("list", true);
     press(&mut rt, "edit-home");
     press(&mut rt, "home-down-favourites");
-    assert_eq!(sections(&rt)[..2], ["health", "favourites"]);
+    assert_eq!(sections(&rt)[..3], ["health", "recent", "favourites"]);
     assert!(hopping(&rt).is_empty());
     let from = middle(&rt, "favourites");
     point(&mut rt, from);
     button(&mut rt, true);
-    point(&mut rt, (from.0 + 30., from.1));
-    assert!(style(&rt, slot(&rt, "favourites")).contains("translate(30px,0px)"));
+    point(&mut rt, (from.0, from.1 - 30.));
+    assert!(style(&rt, slot(&rt, "favourites")).contains("translate(0px,-30px)"));
     button(&mut rt, false);
     assert!(hopping(&rt).is_empty());
 }

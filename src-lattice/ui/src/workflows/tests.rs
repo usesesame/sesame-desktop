@@ -267,7 +267,9 @@ impl RecordVault for CapableVault {
             return Err(Failure::Conflict);
         }
         let st = self.state.lock().unwrap();
-        if pin.expose() == st.pin {
+        if st.pin.is_empty() {
+            Err(Failure::Storage)
+        } else if pin.expose() == st.pin {
             Ok(Self::snapshot_from(&st))
         } else {
             Err(Failure::Denied)
@@ -1095,6 +1097,7 @@ fn security_duplicates_merge_and_breach_scan_lifecycle() {
     let groups = rt.program.duplicate_login_groups();
     assert_eq!(groups.len(), 1);
     let (keep, drop_idx) = (groups[0][0], groups[0][1]);
+    click(&mut rt, "show-duplicates");
     click(&mut rt, &format!("merge-dup-{keep}-{drop_idx}"));
     assert!(rt.program.logins[drop_idx].deleted);
     assert!(
@@ -1599,7 +1602,7 @@ fn round1_regressions_live_audit_timeouts_csv_totp_retirement_and_default_caps()
     rt.sender().send(Msg::Navigate(Page::Security)).unwrap();
     rt.advance(Duration::ZERO);
     rt.view_mut().update().unwrap();
-    assert!(input::node(&rt, "reused-passwords-group").is_some());
+    assert!(input::node(&rt, "show-reused-passwords").is_some());
 
     rt.sender()
         .send(Msg::Navigate(Page::Authenticator))
@@ -5062,6 +5065,19 @@ fn screens_review_system_startup_marks_system_when_light_already_matches() {
 }
 
 #[test]
+fn a_site_logo_is_one_picture_and_a_blank_or_broken_one_leaves_the_letters() {
+    let red = [200, 40, 40, 255].repeat(96 * 48);
+    let logo = crate::site_graphic(96, 48, &red).expect("a logo");
+    let logo = &logo.drawing;
+    let area = logo.view_box().rect();
+    assert_eq!((area.width, area.height), (96., 48.));
+    assert!(logo.shapes().is_empty());
+    assert!(crate::site_graphic(96, 48, &[0; 96 * 48 * 4]).is_none());
+    assert!(crate::site_graphic(96, 48, &red[4..]).is_none());
+    assert!(crate::site_graphic(300, 1, &[255; 1200]).is_none());
+}
+
+#[test]
 fn website_icons_distinguish_unsupported_vaults_from_sample_data() {
     let (vault, mut snap, state) = CapableVault::new();
     state.lock().unwrap().records.clear();
@@ -5301,7 +5317,7 @@ fn a_login_that_needs_a_look_says_why() {
         issue_kinds: kinds.to_vec(),
         ..Default::default()
     };
-    let label = |kinds, breached| crate::security::issue_label(Some(&options(kinds)), breached);
+    let label = |kinds, breached| crate::findings::issue_label(Some(&options(kinds)), breached);
     assert_eq!(label(&["weak-password"], false), "Weak password");
     assert_eq!(label(&[], true), "Breached password");
     assert_eq!(
@@ -5363,6 +5379,7 @@ mod account;
 mod connected;
 mod data;
 mod home;
+mod idle;
 mod items;
 mod motion;
 mod pin;

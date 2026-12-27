@@ -32,7 +32,7 @@ import {
   validateLinuxShippedEvidence,
   verifyPreviousPackage,
 } from './linux-shipped-package-gate.mjs'
-import { selectPreviousLinuxRelease } from './previous-linux-release.mjs'
+import { selectPreviousRelease, selectPreviousLinuxRelease } from './previous-linux-release.mjs'
 
 const repository = process.cwd()
 const journeyStepNames = ['login.save', 'vault.backup.verified', 'vault.backup.entries', 'vault.lock', 'vault.unlock', 'login.read_after_unlock', 'restart.unlock', 'restart.login.read', 'login.edit', 'login.read_after_edit', 'login.delete', 'login.gone', 'login.gone_after_unlock']
@@ -139,10 +139,10 @@ test('the journey saves a login, reads it back after unlock and restart, edits i
 
 test('every journey step is required by the installed-package record', () => {
   for (const name of journeyStepNames.filter((entry) => !entry.startsWith('vault.lock') && entry !== 'vault.unlock')) {
-    assert.ok(requiredPackageSteps.includes(name), `${name} is not required`)
+    assert.ok(requiredPackageSteps('tauri').includes(name), `${name} is not required`)
   }
-  assert.ok(requiredPackageSteps.includes('app.stop'))
-  assert.ok(requiredPackageSteps.includes('restart.stop'))
+  assert.ok(requiredPackageSteps('tauri').includes('app.stop'))
+  assert.ok(requiredPackageSteps('tauri').includes('restart.stop'))
 })
 
 test('the login payload carries every field the Rust command expects', () => {
@@ -159,6 +159,16 @@ test('the journey uses only commands the desktop registers and permits', async (
     assert.match(handler, new RegExp(`commands::${command},`), `${command} is not registered`)
     assert.match(permissions, new RegExp(`"${command}"`), `${command} is not permitted`)
   }
+})
+
+test('both proofs ask the native app for nothing its test bridge does not know', async () => {
+  const bridge = await readFile(path.join(repository, 'src-lattice', 'src', 'test_bridge.rs'), 'utf8')
+  const { app } = await runJourney()
+  const asked = new Set(app.state.calls)
+  const restore = await readFile(path.join(repository, 'tools', 'run-vault-restore-gate.mjs'), 'utf8')
+  for (const [, command] of restore.matchAll(/bridge\.call\('([a-z_]+)'/g)) asked.add(command)
+  assert.ok(asked.has('restore_backup') && asked.has('save_login') && asked.has('delete_local_vault'))
+  for (const command of asked) assert.match(bridge, new RegExp(`^ {12}"${command}" => `, 'm'), `the native test bridge does not know ${command}`)
 })
 
 test('a saved login that reads back with a different password fails the journey', async () => {
@@ -241,7 +251,7 @@ function installedRecord(overrides = {}) {
     installKind: 'dpkg',
     package: { filename: 'Sesame_1.2.3_amd64.deb', sha256: 'a'.repeat(64), bytes: 1024, name: 'sesame', version: '1.2.3', architecture: 'amd64' },
     binarySha256: 'b'.repeat(64),
-    steps: requiredPackageSteps.map((name) => ({ name, ok: true })),
+    steps: requiredPackageSteps('tauri').map((name) => ({ name, ok: true })),
     restore: { failed: 0, runs: ['v0.1.0', 'v0.1.1', 'v0.2.0', 'v0.2.1', 'v0.2.2'].map((fixtureId) => ({ fixtureId, result: 'passed', reportSha256: 'c'.repeat(64) })) },
     result: 'passed',
     skipped: false,
@@ -252,12 +262,12 @@ function installedRecord(overrides = {}) {
 }
 
 test('an installed-package record without a passing journey step is not evidence', () => {
-  assert.equal(validateLinuxPackageEvidence(installedRecord()).result, 'passed')
+  assert.equal(validateLinuxPackageEvidence(installedRecord(), { app: 'tauri' }).result, 'passed')
   for (const name of ['login.save', 'login.read_after_unlock', 'restart.login.read', 'login.read_after_edit', 'login.gone', 'app.stop', 'restart.stop']) {
-    const failed = installedRecord({ steps: requiredPackageSteps.map((entry) => ({ name: entry, ok: entry !== name })) })
-    assert.throws(() => validateLinuxPackageEvidence(failed), new RegExp(`did not pass ${name.replace('.', '\\.')}`))
-    const missing = installedRecord({ steps: requiredPackageSteps.filter((entry) => entry !== name).map((entry) => ({ name: entry, ok: true })) })
-    assert.throws(() => validateLinuxPackageEvidence(missing), new RegExp(`did not pass ${name.replace('.', '\\.')}`))
+    const failed = installedRecord({ steps: requiredPackageSteps('tauri').map((entry) => ({ name: entry, ok: entry !== name })) })
+    assert.throws(() => validateLinuxPackageEvidence(failed, { app: 'tauri' }), new RegExp(`did not pass ${name.replace('.', '\\.')}`))
+    const missing = installedRecord({ steps: requiredPackageSteps('tauri').filter((entry) => entry !== name).map((entry) => ({ name: entry, ok: true })) })
+    assert.throws(() => validateLinuxPackageEvidence(missing, { app: 'tauri' }), new RegExp(`did not pass ${name.replace('.', '\\.')}`))
   }
 })
 
@@ -417,6 +427,7 @@ test('the upgrade must leave the candidate version installed', () => {
 function shippedRecord(overrides = {}) {
   return {
     schema: SHIPPED_RUN_SCHEMA,
+    app: 'tauri',
     format: 'deb',
     platform: 'linux',
     architecture: 'x86_64',
@@ -437,13 +448,13 @@ function shippedRecord(overrides = {}) {
 test('a record that names a previous package needs every upgrade step to pass', () => {
   const previousPackage = { filename: fictionalName, sha256: 'c'.repeat(64), bytes: 10, name: 'sesame', version: '0.0.1', architecture: 'amd64' }
   const steps = [...requiredShippedSteps, ...requiredUpgradeSteps]
-  assert.equal(validateLinuxShippedEvidence(shippedRecord({ previousPackage, steps: steps.map((name) => ({ name, ok: true })) })).result, 'passed')
+  assert.equal(validateLinuxShippedEvidence(shippedRecord({ previousPackage, steps: steps.map((name) => ({ name, ok: true })) }), { app: 'tauri' }).result, 'passed')
   for (const name of ['upgrade.previous_digest', 'upgrade.version_order', 'upgrade.previous_stop', 'upgrade.candidate_installed', 'upgrade.candidate_launch', 'upgrade.candidate_stop']) {
     assert.ok(requiredUpgradeSteps.includes(name), `${name} is not required`)
     const failed = shippedRecord({ previousPackage, steps: steps.map((entry) => ({ name: entry, ok: entry !== name })) })
-    assert.throws(() => validateLinuxShippedEvidence(failed), new RegExp(`did not pass ${name.replace('.', '\\.')}`))
+    assert.throws(() => validateLinuxShippedEvidence(failed, { app: 'tauri' }), new RegExp(`did not pass ${name.replace('.', '\\.')}`))
   }
-  assert.throws(() => validateLinuxShippedEvidence(shippedRecord({ previousPackage, steps: requiredShippedSteps.map((name) => ({ name, ok: true })) })), /did not pass upgrade\.previous_digest/)
+  assert.throws(() => validateLinuxShippedEvidence(shippedRecord({ previousPackage, steps: requiredShippedSteps.map((name) => ({ name, ok: true })) }), { app: 'tauri' }), /did not pass upgrade\.previous_digest/)
 })
 
 test('the shipped gate needs the previous release checksums whenever it is given a previous package', async () => {
@@ -493,7 +504,7 @@ esac
     process.env.PATH = `${directory}${path.delimiter}${previousPath}`
     const packages = rpmPackages('/fictional/rpmdb', 'x86_64')
     assert.deepEqual(await packages.metadata('native.rpm'), { name: 'sesame', version: '1.2.3', release: '1', architecture: 'x86_64' })
-    const paths = { binary: '/usr/bin/sesame', host: '/usr/bin/sesame-browser-host' }
+    const paths = { binary: '/usr/bin/sesame', host: '/usr/bin/sesame-browser-host', listing: ['/usr/bin/sesame', '/usr/bin/sesame-browser-host'] }
     assert.deepEqual(await packages.install('current.rpm'), paths)
     assert.deepEqual(await packages.switchTo('native.rpm'), paths)
     assert.deepEqual(await packages.switchTo('current.rpm'), paths)
@@ -521,18 +532,22 @@ function workflowStep(workflow, jobStart, jobEnd, marker) {
 test('both Linux workflows prove the upgrade from the newest older published release with a read-only token', async () => {
   for (const [file, jobStart, jobEnd] of [['ci.yml', '  linux-bundles:', '  linux-installed:'], ['release-linux-early-access.yml', '\n  build-and-test:\n', '\n  sign-and-attest:\n']]) {
     const workflow = await readFile(path.join(repository, '.github', 'workflows', file), 'utf8')
-    const step = workflowStep(workflow, jobStart, jobEnd, '--previous ')
+    const step = workflowStep(workflow, jobStart, jobEnd, 'gh release download "$tag"')
+    const gates = workflow.slice(workflow.indexOf(jobStart), workflow.indexOf(jobEnd)).split('\n      - ').filter((entry) => entry.includes('linux-shipped-package-gate.mjs') && entry.includes('--previous '))
+    assert.equal(gates.length, file === 'ci.yml' ? 1 : 2, `${file} does not run the upgrade gate for each app it can ship`)
     assert.match(step, /GH_TOKEN: \$\{\{ github\.token \}\}/, `${file} does not use the job token`)
     assert.match(step, /version=\$\(node -p "require\('\.\/package\.json'\)\.version"\)/, `${file} does not take the candidate version from package.json`)
     assert.match(step, /gh api --paginate --slurp "repos\/\$GITHUB_REPOSITORY\/releases" > previous-releases\.json/, `${file} does not list every release`)
     assert.match(step, /tag=\$\(node tools\/previous-linux-release\.mjs --candidate "\$version" --releases previous-releases\.json\)/, `${file} does not select the previous release by version and assets`)
     assert.match(step, /gh release download "\$tag" --repo "\$GITHUB_REPOSITORY" --pattern "Sesame_\$\{tag#v\}_amd64\.deb" --pattern 'SHA256SUMS-linux' --dir previous-release/, `${file} does not download the selected release deb and its checksums`)
     assert.doesNotMatch(step, /gh release download --repo|--clobber|<\(/, `${file} must download the selected tag and fail when the selection fails`)
-    assert.match(step, /--format deb\b/)
-    assert.match(step, /--previous "previous-release\/Sesame_\$\{tag#v\}_amd64\.deb"/, `${file} does not pass the selected deb to the gate`)
-    assert.match(step, /--previous-sums previous-release\/SHA256SUMS-linux/, `${file} does not pass the release checksums to the gate`)
+    for (const gate of gates) {
+      assert.match(gate, /--format deb\b/)
+      assert.match(gate, /--previous "(?:previous-release\/Sesame_\$\{tag#v\}_amd64\.deb|\$\(ls previous-release\/\*\.deb\))"/, `${file} does not pass the selected deb to the gate`)
+      assert.match(gate, /--previous-sums previous-release\/SHA256SUMS-linux/, `${file} does not pass the release checksums to the gate`)
+      assert.ok(workflow.indexOf(gate) + gate.indexOf('linux-shipped-package-gate.mjs') > workflow.indexOf('gh release download "$tag"'), `${file} must download before it runs the gate`)
+    }
     assert.ok(step.indexOf('previous-linux-release.mjs') < step.indexOf('gh release download'), `${file} must select the release before it downloads`)
-    assert.ok(step.indexOf('gh release download') < step.indexOf('linux-shipped-package-gate.mjs'), `${file} must download before it runs the gate`)
     const job = workflow.slice(workflow.indexOf(jobStart), workflow.indexOf(jobEnd))
     assert.doesNotMatch(job, /contents: write/, `${file} gives the upgrade job write access`)
   }
@@ -553,6 +568,13 @@ test('the previous release is the newest published one older than the candidate 
   const pages = [[fictionalRelease('v1.4.0'), fictionalRelease('v1.3.9')], [fictionalRelease('v1.2.0'), fictionalRelease('v1.10.0', { draft: true })]]
   assert.deepEqual(selectPreviousLinuxRelease(pages, '1.5.0'), { tag: 'v1.4.0', version: '1.4.0', deb: 'Sesame_1.4.0_amd64.deb' })
   assert.equal(selectPreviousLinuxRelease([fictionalRelease('v1.2.0'), fictionalRelease('v1.10.0')], '1.11.0').tag, 'v1.10.0')
+})
+
+test('the previous Windows release needs the installer and the checksums that list it', () => {
+  const release = (tag, names) => ({ ...fictionalRelease(tag), assets: names.map((name) => ({ name, state: 'uploaded' })) })
+  const pages = [release('v1.4.0', ['Sesame_1.4.0_x64-setup.exe']), release('v1.3.0', ['SHA256SUMS']), release('v1.2.0', ['Sesame_1.2.0_x64-setup.exe', 'SHA256SUMS'])]
+  assert.deepEqual(selectPreviousRelease(pages, '1.5.0', 'windows'), { tag: 'v1.2.0', version: '1.2.0', installer: 'Sesame_1.2.0_x64-setup.exe' })
+  assert.throws(() => selectPreviousRelease(pages, '1.5.0', 'macos'), /No packages are known for macos/)
 })
 
 test('the candidate itself, newer releases, drafts, prereleases and other tags are never the previous release', () => {

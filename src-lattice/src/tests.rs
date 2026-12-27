@@ -113,6 +113,74 @@ fn paths_match_tauri_app_identity_and_repo_assets_resolve() {
 }
 
 #[test]
+fn a_lock_wipes_the_vault_while_another_job_is_still_running() {
+    #[cfg(target_os = "linux")]
+    if run_in_test_wallet() {
+        return;
+    }
+    let temp = TempDataDir::new("lock-beside-a-job");
+    let core = HostCore::new(AppPaths::from_data_dir(temp.0.clone()));
+    let password = Zeroizing::new(fictional_password());
+    application::unlock::create_vault_in_state(&core.state, core.as_ref(), password).unwrap();
+    let open = |core: &HostCore| core.state.session.lock().unwrap().is_some();
+    let revision = core
+        .state
+        .session
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .revision();
+    let mut host = LatticeVaultHost::new(core.clone());
+    let lock_now = host.session_revoker().unwrap();
+
+    let wiped = core
+        .write_session(&|| true, |core| {
+            lock_now();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while open(core) && std::time::Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            Ok(!open(core))
+        })
+        .unwrap();
+    assert!(wiped);
+    assert!(core.state.has_closed());
+
+    host.lock();
+    assert!(!core.state.has_closed());
+    let record = crate::rollback::read_record(&temp.0).unwrap();
+    assert_eq!(record.revision, revision);
+}
+
+#[test]
+fn a_wipe_that_starts_late_leaves_the_vault_that_was_opened_again() {
+    #[cfg(target_os = "linux")]
+    if run_in_test_wallet() {
+        return;
+    }
+    let temp = TempDataDir::new("late-wipe");
+    let core = HostCore::new(AppPaths::from_data_dir(temp.0.clone()));
+    let password = Zeroizing::new(fictional_password());
+    let setup =
+        application::unlock::create_vault_in_state(&core.state, core.as_ref(), password.clone())
+            .unwrap();
+    application::unlock::complete_recovery_setup_in_state(
+        &core.state,
+        Zeroizing::new(setup.recovery_kit),
+    )
+    .unwrap();
+    let late = core.wipe_what_is_open_now();
+    let mut host = LatticeVaultHost::new(core.clone());
+    host.lock();
+    host.unlock(password.as_str().into(), &|| true).unwrap();
+
+    late();
+
+    assert!(core.state.session.lock().unwrap().is_some());
+}
+
+#[test]
 fn lattice_vault_host_persists_full_lifecycle_on_disk() {
     #[cfg(target_os = "linux")]
     if run_in_test_wallet() {

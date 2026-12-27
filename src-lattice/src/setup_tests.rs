@@ -117,7 +117,6 @@ fn create_resume_confirm_and_revoke_through_native_window() {
     };
     {
         let (mut w, _session, _core) = open_window(&dir, false);
-        click(&mut w, "unlock-method-pin");
         enter(&mut w, "unlock-pin", "135790");
         click(&mut w, "unlock-pin-submit");
         wait_for(&mut w, |w| w.runtime.program.page() == Some(Page::Vault));

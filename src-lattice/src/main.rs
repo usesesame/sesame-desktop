@@ -9,6 +9,8 @@ static ALLOCATOR: WipingAllocator = WipingAllocator(std::alloc::System);
 mod launcher;
 mod notes;
 mod sign_in;
+#[cfg(feature = "test-bridge")]
+mod test_bridge;
 
 #[cfg(any(target_os = "linux", windows))]
 fn connect(

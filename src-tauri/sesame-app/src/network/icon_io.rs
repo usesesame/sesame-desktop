@@ -100,7 +100,7 @@ async fn resolve_public_host(host: String) -> VaultResult<ValidatedHost> {
     Ok(ValidatedHost { host, addresses })
 }
 
-/// One redirect only: HTTPS, same registrable domain, re-checked through the public-address pin.
+/// One redirect only: HTTPS, between the bare and the www name, re-checked through the public-address pin.
 async fn fetch_icon(validated: ValidatedHost) -> VaultResult<Vec<u8>> {
     contain_panic(async move { fetch_site_icon(&validated).await }).await
 }
@@ -114,17 +114,45 @@ async fn contain_panic<T: Send + 'static>(
 }
 
 async fn fetch_site_icon(validated: &ValidatedHost) -> VaultResult<Vec<u8>> {
-    match fetch_site_path(validated, "/favicon.ico").await {
-        Ok(response) => match read_icon(response).await {
-            Ok(icon) => Ok(icon),
-            Err(_) => fetch_declared_icon(validated).await,
+    let asked = Asked::default();
+    let usual =
+        async { read_icon(fetch_site_path(validated, "/favicon.ico", &asked).await?).await };
+    sharpest_icon(usual, fetch_declared_icon(validated, &asked)).await
+}
+
+async fn sharpest_icon(
+    usual: impl std::future::Future<Output = VaultResult<Vec<u8>>>,
+    declared: impl std::future::Future<Output = VaultResult<Vec<u8>>>,
+) -> VaultResult<Vec<u8>> {
+    match usual.await {
+        Ok(icon) if icon_side(&icon) >= SHARP_ICON_SIDE => Ok(icon),
+        Ok(icon) => match declared.await {
+            Ok(other) => Ok(larger_icon(icon, other)),
+            Err(_) => Ok(icon),
         },
-        Err(_) => fetch_declared_icon(validated).await,
+        Err(_) => declared.await,
     }
 }
 
-async fn fetch_site_path(validated: &ValidatedHost, path: &str) -> VaultResult<reqwest::Response> {
-    let mut response = request_url(validated, &format!("https://{}{path}", validated.host)).await?;
+fn icon_side(png: &[u8]) -> u32 {
+    png_dimensions(png).map_or(0, |(width, height)| width.max(height))
+}
+
+fn larger_icon(first: Vec<u8>, second: Vec<u8>) -> Vec<u8> {
+    if icon_side(&second) > icon_side(&first) {
+        second
+    } else {
+        first
+    }
+}
+
+async fn fetch_site_path(
+    validated: &ValidatedHost,
+    path: &str,
+    asked: &Asked,
+) -> VaultResult<reqwest::Response> {
+    let address = asked.note(format!("https://{}{path}", validated.host));
+    let mut response = request_url(validated, &address).await?;
     if response.status().is_redirection() {
         let location = response
             .headers()
@@ -133,7 +161,8 @@ async fn fetch_site_path(validated: &ValidatedHost, path: &str) -> VaultResult<r
             .ok_or_else(|| "That website did not provide an icon.".to_string())?;
         let target = redirect_target(&validated.host, location)?;
         let hop = resolve_public_host(target).await?;
-        response = request_url(&hop, &format!("https://{}{path}", hop.host)).await?;
+        let address = asked.note(format!("https://{}{path}", hop.host));
+        response = request_url(&hop, &address).await?;
     }
     if !response.status().is_success() {
         return Err("That website did not provide an icon.".to_string());
@@ -141,30 +170,61 @@ async fn fetch_site_path(validated: &ValidatedHost, path: &str) -> VaultResult<r
     Ok(response)
 }
 
-async fn fetch_declared_icon(validated: &ValidatedHost) -> VaultResult<Vec<u8>> {
-    let page = fetch_site_path(validated, "/").await?;
+async fn fetch_declared_icon(validated: &ValidatedHost, asked: &Asked) -> VaultResult<Vec<u8>> {
+    let page = fetch_site_path(validated, "/", asked).await?;
     let page_url = page.url().clone();
     let html = read_limited(page, MAX_PAGE_BYTES).await?;
-    let candidates =
-        declared_icon_urls(&String::from_utf8_lossy(&html), &page_url, &validated.host);
-    for candidate in candidates.into_iter().take(MAX_ICON_CANDIDATES) {
-        let Some(host) = candidate.host_str().map(str::to_string) else {
-            continue;
-        };
-        let Ok(target) = resolve_public_host(host).await else {
-            continue;
-        };
-        let Ok(response) = request_url(&target, candidate.as_str()).await else {
-            continue;
-        };
-        if !response.status().is_success() {
-            continue;
+    let html = String::from_utf8_lossy(&html);
+    let candidates = asked.leave_out(declared_icon_urls(&html, &page_url, &validated.host));
+    sharpest_candidate(candidates, fetch_candidate).await
+}
+
+impl Asked {
+    fn note(&self, address: String) -> String {
+        if let Ok(mut asked) = self.0.lock() {
+            asked.push(address.clone());
         }
-        if let Ok(icon) = read_icon(response).await {
+        address
+    }
+
+    fn leave_out(&self, mut candidates: Vec<url::Url>) -> Vec<url::Url> {
+        if let Ok(asked) = self.0.lock() {
+            candidates.retain(|candidate| !asked.iter().any(|known| known == candidate.as_str()));
+        }
+        candidates
+    }
+}
+
+async fn fetch_candidate(candidate: url::Url) -> VaultResult<Vec<u8>> {
+    let refused = || "That website did not provide an icon.".to_string();
+    let host = candidate.host_str().map(str::to_string);
+    let target = resolve_public_host(host.ok_or_else(refused)?).await?;
+    let response = request_url(&target, candidate.as_str()).await?;
+    if !response.status().is_success() {
+        return Err(refused());
+    }
+    read_icon(response).await
+}
+
+async fn sharpest_candidate<F: std::future::Future<Output = VaultResult<Vec<u8>>>>(
+    candidates: Vec<url::Url>,
+    fetch: impl Fn(url::Url) -> F,
+) -> VaultResult<Vec<u8>> {
+    let mut best: Option<Vec<u8>> = None;
+    for candidate in candidates.into_iter().take(MAX_ICON_CANDIDATES) {
+        let Ok(icon) = fetch(candidate).await else {
+            continue;
+        };
+        let icon = match best.take() {
+            Some(kept) => larger_icon(kept, icon),
+            None => icon,
+        };
+        if icon_side(&icon) >= SHARP_ICON_SIDE {
             return Ok(icon);
         }
+        best = Some(icon);
     }
-    Err("That website did not provide an icon.".to_string())
+    best.ok_or_else(|| "That website did not provide an icon.".to_string())
 }
 
 async fn read_icon(mut response: reqwest::Response) -> VaultResult<Vec<u8>> {
@@ -250,7 +310,7 @@ fn declared_icon_urls(html: &str, page_url: &url::Url, site_host: &str) -> Vec<u
         Some(end) => &html[..end],
         None => html,
     };
-    let mut ranked: Vec<(u8, usize, url::Url)> = Vec::new();
+    let mut ranked: Vec<((bool, u8, u32), url::Url)> = Vec::new();
     let mut cursor = 0;
     let mut seen = 0;
     while let Some(offset) = find_ascii_case_insensitive(&head[cursor..], "<link") {
@@ -289,32 +349,33 @@ fn declared_icon_urls(html: &str, page_url: &url::Url, site_host: &str) -> Vec<u
         if href.is_empty() || media_type.contains("svg") {
             continue;
         }
-        let Ok(candidate) = page_url.join(&href) else {
+        let Ok(mut candidate) = page_url.join(&href) else {
             continue;
         };
+        candidate.set_fragment(None);
         if candidate.path().to_ascii_lowercase().ends_with(".svg")
             || !allowed_icon_url(&candidate, site_host)
         {
             continue;
         }
-        let size = attribute(&attributes, "sizes")
-            .and_then(|sizes| {
-                sizes
-                    .split(['x', 'X'])
-                    .next()
-                    .and_then(|value| value.trim().parse::<usize>().ok())
-            })
-            .unwrap_or(0);
-        let distance = if size == 0 { 1_000 } else { size.abs_diff(64) };
-        if !ranked.iter().any(|(_, _, existing)| existing == &candidate) {
-            ranked.push((rank, distance, candidate));
+        let sizes: Vec<u32> = attribute(&attributes, "sizes")
+            .unwrap_or_default()
+            .split_ascii_whitespace()
+            .filter_map(|size| size.split(['x', 'X']).next()?.parse().ok())
+            .collect();
+        let accepted = sizes.iter().filter(|size| **size <= MAX_ICON_DIMENSION);
+        let size = accepted.max().copied();
+        if size.is_none() && !sizes.is_empty() {
+            continue;
+        }
+        let blurry = size.is_some_and(|size| size < SHARP_ICON_SIDE);
+        let distance = size.map_or(u32::MAX, |size| size.abs_diff(MAX_SHOWN_SIDE));
+        if !ranked.iter().any(|(_, existing)| existing == &candidate) {
+            ranked.push(((blurry, rank, distance), candidate));
         }
     }
-    ranked.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
-    ranked
-        .into_iter()
-        .map(|(_, _, candidate)| candidate)
-        .collect()
+    ranked.sort_by_key(|(order, _)| *order);
+    ranked.into_iter().map(|(_, candidate)| candidate).collect()
 }
 
 fn allowed_icon_url(candidate: &url::Url, site_host: &str) -> bool {
@@ -415,9 +476,7 @@ fn redirect_target(original: &str, location: &str) -> VaultResult<String> {
     }
     let host = target.host_str().ok_or_else(refused)?.to_ascii_lowercase();
     let original = original.to_ascii_lowercase();
-    let same_site =
-        host == original || host == format!("www.{original}") || original == format!("www.{host}");
-    if !same_site {
+    if host != format!("www.{original}") && original != format!("www.{host}") {
         return Err(refused());
     }
     Ok(host)
@@ -802,10 +861,22 @@ fn read_cached_png(path: &Path) -> Option<Vec<u8>> {
     Some(png)
 }
 
-fn cache_is_fresh(metadata: &CacheMetadata, now: u64) -> bool {
-    metadata
-        .fetched_at
-        .is_some_and(|fetched| now.saturating_sub(fetched) < SUCCESS_TTL_SECS)
+fn save_icon(paths: &CachePaths, png: &[u8], now: u64) -> VaultResult<()> {
+    let metadata = CacheMetadata {
+        fetched_at: Some(now),
+        failed_at: None,
+        media_type: Some(PNG_MEDIA_TYPE.to_string()),
+        looked_for_larger: true,
+    };
+    write_atomic(&paths.image, png)?;
+    write_metadata(&paths.metadata, &metadata)
+}
+
+fn cache_is_fresh(metadata: &CacheMetadata, png: &[u8], now: u64) -> bool {
+    (metadata.looked_for_larger || icon_side(png) >= SHARP_ICON_SIDE)
+        && metadata
+            .fetched_at
+            .is_some_and(|fetched| now.saturating_sub(fetched) < SUCCESS_TTL_SECS)
 }
 
 fn failure_is_recent(metadata: &CacheMetadata, now: u64) -> bool {

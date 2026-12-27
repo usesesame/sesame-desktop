@@ -126,7 +126,7 @@
         </div>
       </article>
       <article>
-        <div class="setting-copy"><strong>Website icons</strong><p>Sesame fetches each site's icon once and keeps it for 30 days, so each saved site sees one request. {websiteIconCacheLabel}</p></div>
+        <div class="setting-copy"><strong>Website icons</strong><p>Sesame gets each icon from the saved site, which can see the request, and keeps it for 30 days. {websiteIconCacheLabel}</p></div>
         <div class="website-icon-actions"><button type="button" class="text-button" disabled={websiteIconCacheWorking || websiteIconCacheEntryCount === 0} on:click={onClearWebsiteIconCache}>Clear cache</button><button type="button" class="switch" class:active={siteIconsEnabled} role="switch" aria-checked={siteIconsEnabled} aria-label="Website icons" disabled={siteIconsWorking} on:click={() => onSetSiteIconsEnabled(!siteIconsEnabled)}><span></span></button></div>
       </article>
     </div>

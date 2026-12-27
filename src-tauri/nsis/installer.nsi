@@ -4,7 +4,7 @@
 ; https://raw.githubusercontent.com/tauri-apps/tauri/tauri-v2.11.4/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi
 ; Retrieved and pinned 2026-08-11 for `INS-001`.
 ; Refreshed against the Tauri 2.12.1 stock template (bundler 2.10.1): the
-; Restart Manager include and the full executable path in CheckIfAppIsRunning.
+; Restart Manager include.
 ;
 ; Sesame's changes from upstream (search this file for "SESAME:" to find all
 ; of them):
@@ -29,13 +29,16 @@
 ;      the running app check, while cli\sesame.exe still exists to do it, and
 ;      unregisters the browser native host only after that, so an uninstall
 ;      that stops on the Path leaves the browser integration working.
-;   7. The running app checks first wait, for a bounded time, while only
-;      Windows Explorer or a critical system process holds the main
-;      executable, as Explorer does while it reads the icon of a shortcut the
-;      install just made. The uninstaller retries each program file it
-;      removes for a bounded time, and if one is still there it exits 2 and
-;      keeps uninstall.exe and the uninstall and install location keys so the
-;      uninstall can run again.
+;   7. SESAME_CLOSE_RUNNING_APP replaces CheckIfAppIsRunning. Upstream closes
+;      every program that has the main executable open, whatever it is, with
+;      administrator rights. Sesame closes only processes that run from that
+;      exact file and waits, for a bounded time, until the file can be
+;      replaced or removed. If it still can't, an install stops before it
+;      copies anything and an uninstall before it removes anything. A failed
+;      copy of that file stops the install too. The uninstaller retries each
+;      program file it removes for a bounded time, and if one is still there
+;      it exits 2 and keeps uninstall.exe and the uninstall and install
+;      location keys so the uninstall can run again.
 ;   8. An installer or uninstaller that runs with administrator rights keeps
 ;      its plugins and the WebView2 bootstrapper in a folder under Program
 ;      Files, which only administrators can write. Upstream uses $TEMP, where
@@ -207,7 +210,92 @@ Var Webview2InstallExitCode
 !macroend
 
 ; SESAME: change 7.
-!macro SESAME_WAIT_FOR_SHELL_TO_RELEASE executablePath
+!define /ifndef ERROR_MORE_DATA 234
+
+!macro SESAME_RESOLVE_PATH path
+  Push ${path}
+  StrCpy ${path} ""
+  System::Call 'kernel32::CreateFileW(w s, i 0, i 7, p 0, i 3, i 0, p 0) p .r0'
+  ${If} $0 P<> -1
+    System::Call 'kernel32::GetFinalPathNameByHandleW(p r0, w .s, i ${NSIS_MAX_STRLEN}, i 0) i .r1'
+    Pop ${path}
+    ${If} $1 = 0
+    ${OrIf} $1 >= ${NSIS_MAX_STRLEN}
+      StrCpy ${path} ""
+    ${EndIf}
+    System::Call 'kernel32::CloseHandle(p r0)'
+  ${EndIf}
+!macroend
+
+!macro SESAME_CHECK_REMOVABLE path
+  Push "${path}"
+  StrCpy $1 0
+  System::Call 'kernel32::CreateFileW(w s, i 0x10000, i 7, p 0, i 3, i 0, p 0) p .r0'
+  ${If} $0 P<> -1
+    System::Call 'kernel32::SetFileInformationByHandle(p r0, i 21, *i 3, i 4) i .r1'
+    ${If} $1 <> 0
+      System::Call 'kernel32::SetFileInformationByHandle(p r0, i 21, *i 0, i 4)'
+    ${Else}
+      System::Call 'kernel32::SetFileInformationByHandle(p r0, i 4, *i 1, i 4) i .r1'
+      System::Call 'kernel32::SetFileInformationByHandle(p r0, i 4, *i 0, i 4)'
+    ${EndIf}
+    System::Call 'kernel32::CloseHandle(p r0)'
+  ${EndIf}
+!macroend
+
+!macro SESAME_FIND_RUNNING_APP executablePath
+  StrCpy $5 0
+  StrCpy $R2 0
+  StrCpy $R1 "${executablePath}"
+  !insertmacro SESAME_RESOLVE_PATH $R1
+  !insertmacro RestartManager_StartSession $R0
+  ${If} $R0 != ""
+    !insertmacro RestartManager_RegisterFile $R0 "${executablePath}"
+    ${If} $0 = 0
+      System::Call 'RSTRTMGR::RmGetList(i $R0, *i 0 r1, *i 0 r2, p 0, *i 0 r3) i .r0'
+      ${If} $0 = ${ERROR_MORE_DATA}
+        IntOp $2 $1 + 16
+        IntOp $4 $2 * 668
+        System::Alloc $4
+        Pop $4
+        IntOp $R2 $2 * ${SYSSIZEOF_RM_UNIQUE_PROCESS}
+        System::Alloc $R2
+        Pop $R2
+        System::Call 'RSTRTMGR::RmGetList(i $R0, *i 0 r1, *i r2 r2, p r4, *i 0 r3) i .r0'
+        ${If} $0 = 0
+        ${AndIf} $2 > 0
+          ${For} $3 1 $2
+            IntOp $1 $3 - 1
+            IntOp $1 $1 * 668
+            ${IntPtrOp} $1 $4 + $1
+            System::Call '*$1(i .r7, i .r8, i .r9)'
+            StrCpy $R3 ""
+            System::Call 'kernel32::OpenProcess(i 0x1000, i 0, i r7) p .r0'
+            ${If} $0 P<> 0
+              System::Call 'kernel32::QueryFullProcessImageNameW(p r0, i 0, w .R3, *i ${NSIS_MAX_STRLEN}) i .r1'
+              ${If} $1 = 0
+                StrCpy $R3 ""
+              ${EndIf}
+              System::Call 'kernel32::CloseHandle(p r0)'
+              !insertmacro SESAME_RESOLVE_PATH $R3
+            ${EndIf}
+            ${If} $R1 != ""
+            ${AndIf} $R3 == $R1
+              IntOp $1 $5 * ${SYSSIZEOF_RM_UNIQUE_PROCESS}
+              ${IntPtrOp} $1 $R2 + $1
+              System::Call '*$1(i r7, i r8, i r9)'
+              IntOp $5 $5 + 1
+            ${EndIf}
+          ${Next}
+        ${EndIf}
+        System::Free $4
+      ${EndIf}
+    ${EndIf}
+    !insertmacro RestartManager_EndSession $R0
+  ${EndIf}
+!macroend
+
+!macro SESAME_CLOSE_RUNNING_APP executablePath action
   Push $0
   Push $1
   Push $2
@@ -215,54 +303,81 @@ Var Webview2InstallExitCode
   Push $4
   Push $5
   Push $6
+  Push $7
+  Push $8
+  Push $9
   Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  StrCpy $R4 ""
   StrCpy $6 0
+  ${If} ${FileExists} "${executablePath}"
+    SetFileAttributes "${executablePath}" NORMAL
+    ClearErrors
+  ${EndIf}
   ${Do}
-    StrCpy $5 "free"
-    !insertmacro RestartManager_StartSession $R0
-    ${If} $R0 != ""
-      !insertmacro RestartManager_RegisterFile $R0 "${executablePath}"
-      ${If} $0 = 0
-        System::Call 'RSTRTMGR::RmGetList(i $R0, *i 0 r1, *i 0 r2, p 0, *i 0 r3) i .r0'
-        ${If} $0 = ${ERROR_MORE_DATA}
-          IntOp $4 $1 * 668
-          System::Alloc $4
-          Pop $4
-          System::Call 'RSTRTMGR::RmGetList(i $R0, *i 0 r1, *i r1 r2, p r4, *i 0 r3) i .r0'
-          ${If} $0 = 0
-            StrCpy $5 "shell"
-            ${For} $3 1 $2
-              IntOp $1 $3 * 668
-              IntOp $1 $1 - 16
-              ${IntPtrOp} $1 $4 + $1
-              System::Call '*$1(i .r1)'
-              ${If} $1 <> ${RmExplorer}
-              ${AndIf} $1 <> ${RmCritical}
-                StrCpy $5 "app"
-              ${EndIf}
-            ${Next}
-          ${ElseIf} $0 = ${ERROR_MORE_DATA}
-            StrCpy $5 "shell"
-          ${Else}
-            StrCpy $5 "app"
-          ${EndIf}
-          System::Free $4
-        ${ElseIf} $0 <> 0
-          StrCpy $5 "app"
-        ${EndIf}
+    !insertmacro SESAME_FIND_RUNNING_APP "${executablePath}"
+    ${If} $5 > 0
+      ${If} $R4 == ""
+      ${AndIfNot} ${Silent}
+      ${AndIf} $PassiveMode <> 1
+        MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "Sesame is open. Choose OK to close it and continue." /SD IDOK IDOK sesame_close_running_app
+        System::Free $R2
+        Abort "Sesame is open, so nothing was changed."
+        sesame_close_running_app:
       ${EndIf}
-      !insertmacro RestartManager_EndSession $R0
+      StrCpy $R4 "asked"
+      !insertmacro RestartManager_StartSession $R0
+      ${If} $R0 != ""
+        System::Call 'RSTRTMGR::RmRegisterResources(i $R0, i 0, p 0, i r5, p R2, i 0, p 0) i .r0'
+        ${If} $0 = 0
+          System::Call 'RSTRTMGR::RmShutdown(i $R0, i ${RmForceShutdown}, p 0) i .r0'
+        ${EndIf}
+        !insertmacro RestartManager_EndSession $R0
+      ${EndIf}
+      IntOp $6 $6 + 19
     ${EndIf}
-    ${If} $5 != "shell"
-      ${ExitDo}
+    ${If} $R2 P<> 0
+      System::Free $R2
+    ${EndIf}
+    ${If} $5 = 0
+      ${IfNot} ${FileExists} "${executablePath}"
+        ${ExitDo}
+      ${EndIf}
+      !if "${action}" == "replace"
+        ClearErrors
+        FileOpen $0 "${executablePath}" a
+        ${IfNot} ${Errors}
+          FileClose $0
+          ${ExitDo}
+        ${EndIf}
+        ClearErrors
+      !else
+        !insertmacro SESAME_CHECK_REMOVABLE "${executablePath}"
+        ${If} $1 <> 0
+          ${ExitDo}
+        ${EndIf}
+      !endif
     ${EndIf}
     IntOp $6 $6 + 1
     ${If} $6 >= 100
-      ${ExitDo}
+      ${If} $5 > 0
+        Abort "Sesame is still open, so nothing was changed. Close it and try again."
+      ${EndIf}
+      Abort "Sesame's files are still in use, so nothing was changed. Close Sesame and your other programs or restart the computer, then try again."
     ${EndIf}
     Sleep 100
   ${Loop}
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
   Pop $R0
+  Pop $9
+  Pop $8
+  Pop $7
   Pop $6
   Pop $5
   Pop $4
@@ -888,11 +1003,12 @@ Section Install
     !insertmacro NSIS_HOOK_PREINSTALL
   !endif
 
-  !insertmacro SESAME_WAIT_FOR_SHELL_TO_RELEASE "$INSTDIR\${MAINBINARYNAME}.exe"
-  !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !insertmacro SESAME_CLOSE_RUNNING_APP "$INSTDIR\${MAINBINARYNAME}.exe" replace
 
   ; Copy main executable
+  AllowSkipFiles off
   File "${MAINBINARYSRCPATH}"
+  AllowSkipFiles on
 
   ; Copy resources
   {{#each resources_dirs}}
@@ -1031,8 +1147,7 @@ Section Uninstall
     !insertmacro NSIS_HOOK_PREUNINSTALL
   !endif
 
-  !insertmacro SESAME_WAIT_FOR_SHELL_TO_RELEASE "$INSTDIR\${MAINBINARYNAME}.exe"
-  !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !insertmacro SESAME_CLOSE_RUNNING_APP "$INSTDIR\${MAINBINARYNAME}.exe" remove
 
   ; SESAME: change 6.
   !insertmacro SESAME_REMOVE_TERMINAL_PATH

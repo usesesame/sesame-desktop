@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::key_bytes::{with_cleared_stack, KeyBytes};
 use crate::VaultResult;
@@ -25,6 +26,7 @@ const DEVICE_KEY_CHANGED: &str = "The Sesame key in your system wallet changed, 
 const SECRET_TOOL_STDOUT_LIMIT: usize = 4096;
 const SECRET_SERVICE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const SECRET_SERVICE_TOTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+static NO_WALLET_ANSWERED: AtomicBool = AtomicBool::new(false);
 
 fn trusted_binary_in(directories: &[&str], name: &str) -> Option<PathBuf> {
     directories
@@ -162,6 +164,7 @@ fn lookup_linux_device_key_within(
     budget: std::time::Duration,
 ) -> VaultResult<ToolOutput> {
     lookup_linux_device_key_within_using(
+        &NO_WALLET_ANSWERED,
         budget,
         |timeout| run_linux_device_key_lookup(secret_tool, timeout),
         start_wallet_daemons,
@@ -169,6 +172,7 @@ fn lookup_linux_device_key_within(
 }
 
 fn lookup_linux_device_key_within_using<F, R>(
+    no_wallet_answered: &AtomicBool,
     budget: std::time::Duration,
     mut lookup: F,
     remediate: R,
@@ -179,28 +183,32 @@ where
 {
     let deadline = std::time::Instant::now() + budget;
     let mut output = lookup(SECRET_SERVICE_TIMEOUT.min(budget))?;
-    if device_key_lookup_settled(&output) {
-        return Ok(output);
+    if !device_key_lookup_settled(&output) && !no_wallet_answered.load(Ordering::Acquire) {
+        remediate();
+        output = retry_device_key_lookup(output, deadline, lookup);
     }
-    remediate();
-    loop {
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+    no_wallet_answered.store(!device_key_lookup_settled(&output), Ordering::Release);
+    Ok(output)
+}
+
+fn retry_device_key_lookup(
+    mut output: ToolOutput,
+    deadline: std::time::Instant,
+    mut lookup: impl FnMut(std::time::Duration) -> VaultResult<ToolOutput>,
+) -> ToolOutput {
+    let left = || deadline.saturating_duration_since(std::time::Instant::now());
+    while !device_key_lookup_settled(&output) && !left().is_zero() {
+        std::thread::sleep(std::time::Duration::from_millis(100).min(left()));
+        let remaining = left();
         if remaining.is_zero() {
-            return Ok(output);
+            break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(100).min(remaining));
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        if remaining.is_zero() {
-            return Ok(output);
-        }
-        output = match lookup(remaining.min(SECRET_SERVICE_TIMEOUT)) {
-            Ok(output) => output,
-            Err(_) => return Ok(output),
-        };
-        if device_key_lookup_settled(&output) {
-            return Ok(output);
+        match lookup(remaining.min(SECRET_SERVICE_TIMEOUT)) {
+            Ok(next) => output = next,
+            Err(_) => break,
         }
     }
+    output
 }
 
 fn read_linux_device_key(secret_tool: &Path) -> VaultResult<Option<KeyBytes>> {
@@ -518,6 +526,7 @@ mod tests {
         let mut calls = 0;
         let started = std::time::Instant::now();
         let output = lookup_linux_device_key_within_using(
+            &AtomicBool::new(false),
             budget,
             |timeout| {
                 calls += 1;
@@ -539,6 +548,48 @@ mod tests {
         assert!(!output.status.success());
         assert!(elapsed >= budget);
         assert!(elapsed < budget + std::time::Duration::from_secs(10));
+        Ok(())
+    }
+
+    #[test]
+    fn a_missing_wallet_is_waited_for_once_and_found_again_when_it_starts() -> VaultResult<()> {
+        use std::os::unix::process::ExitStatusExt;
+
+        let budget = std::time::Duration::from_millis(250);
+        let unanswered = AtomicBool::new(false);
+        let ask = |wallet_runs: bool| {
+            let mut calls = 0;
+            let mut started = 0;
+            let output = lookup_linux_device_key_within_using(
+                &unanswered,
+                budget,
+                |_| {
+                    calls += 1;
+                    Ok(ToolOutput {
+                        status: std::process::ExitStatus::from_raw(if wallet_runs {
+                            0
+                        } else {
+                            256
+                        }),
+                        stdout: zeroize::Zeroizing::new(Vec::new()),
+                        stderr: if wallet_runs {
+                            Vec::new()
+                        } else {
+                            b"not activatable".to_vec()
+                        },
+                    })
+                },
+                || started += 1,
+            )?;
+            VaultResult::Ok((output.status.success(), calls, started))
+        };
+
+        let (found, calls, started) = ask(false)?;
+        assert!(!found && calls > 1 && started == 1);
+        assert_eq!(ask(false)?, (false, 1, 0));
+        assert_eq!(ask(true)?, (true, 1, 0));
+        let (found, calls, started) = ask(false)?;
+        assert!(!found && calls > 1 && started == 1);
         Ok(())
     }
 

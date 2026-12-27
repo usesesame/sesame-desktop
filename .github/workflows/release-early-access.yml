@@ -23,6 +23,8 @@ env:
   # that is not marked as a pre-release, which is why publish no longer does.
   SESAME_UPDATE_MANIFEST_URL: https://github.com/${{ github.repository }}/releases/latest/download/latest.json
   SESAME_UPDATE_FRESHNESS_URL: https://github.com/${{ github.repository }}/releases/download/freshness/freshness.json
+  SESAME_NATIVE_UPDATE_MANIFEST_URL: https://github.com/${{ github.repository }}/releases/latest/download/latest.json
+  SESAME_NATIVE_UPDATE_FRESHNESS_URL: https://github.com/${{ github.repository }}/releases/download/freshness/freshness.json
   SESAME_SUPPORTED_WINDOWS: Windows 10,Windows 11
   # The GitHub release carries the real notes, checksum, and verification
   # instructions. The marketing site has no per-version page, so pointing there
@@ -35,6 +37,9 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    outputs:
+      linux: ${{ steps.app.outputs.linux }}
+      windows: ${{ steps.app.outputs.windows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,6 +60,10 @@ jobs:
             echo "Release tag does not match package version $version." >&2
             exit 1
           fi
+
+      - name: Read which app each system ships
+        id: app
+        run: node tools/release-app.mjs
 
   # Every published binary must open and migrate the historical fixture corpus
   # on each supported platform. The job builds the app with the test bridge
@@ -118,18 +127,37 @@ jobs:
       - run: npm ci
 
       - name: Stage the browser host sidecar
+        if: needs.gate.outputs[matrix.platform] == 'tauri'
         run: npm run desktop:host:stage
 
       - name: Build the app with the test bridge
+        if: needs.gate.outputs[matrix.platform] == 'tauri'
         run: npx tauri build --features wdio --config src-tauri/tauri.wdio.conf.json --no-bundle -- --locked
 
       - name: Restore every historical fixture through the app
+        if: needs.gate.outputs[matrix.platform] == 'tauri'
         shell: bash
         run: |
           if [ "${{ matrix.platform }}" = "linux" ]; then
             xvfb-run -a node tools/run-vault-restore-gate.mjs --binary src-tauri/target/release/sesame --out vault-compatibility
           else
             node tools/run-vault-restore-gate.mjs --binary src-tauri/target/release/sesame.exe --out vault-compatibility
+          fi
+
+      - name: Build the native app with the test bridge
+        if: needs.gate.outputs[matrix.platform] == 'native'
+        run: node tools/build-native-test-app.mjs
+
+      - name: Restore every historical fixture through the native app
+        if: needs.gate.outputs[matrix.platform] == 'native'
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            bash tools/run-in-login-session.sh xvfb-run -a node tools/run-vault-restore-gate.mjs --native \
+              --binary src-lattice/target/test-bridge/app/sesame --out vault-compatibility
+          else
+            node tools/run-vault-restore-gate.mjs --native \
+              --binary src-lattice/target/test-bridge/app/sesame.exe --out vault-compatibility
           fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -139,8 +167,32 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+  native-tests:
+    needs: gate
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - uses: dtolnay/rust-toolchain@f8be11a05b1d4f3fcebe6410cc16743212b999b0 # 1.98.0
+        with:
+          components: rustfmt, clippy
+
+      - name: Check and test every edition of the native app
+        if: needs.gate.outputs.windows == 'native'
+        env:
+          RUST_TEST_THREADS: '2'
+        run: npm run desktop:lattice:ci
+
   build:
-    needs: [vault-compatibility]
+    needs: [gate, vault-compatibility]
     runs-on: windows-latest
     permissions:
       contents: read
@@ -200,7 +252,13 @@ jobs:
           node tools/verify-glib-vendor.mjs
 
       - name: Generate the reviewed dependency evidence
-        run: npm run supply-chain:sbom
+        run: node tools/create-sbom.mjs --release windows
+
+      - name: Audit the locked SBOM against OSV advisories
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          npm run supply-chain:sbom:audit -- --sbom "release-evidence/sesame-$version.cdx.json"
 
       # option_env! turns any missing value into a build with updates silently
       # switched off, which is how 0.1.0 shipped unable to update itself. Fail
@@ -230,7 +288,25 @@ jobs:
       - name: Refuse a build environment that weakens update transport
         run: node tools/refuse-insecure-update-build.mjs
 
+      - name: Build the immutable unsigned Windows installer of the native app
+        if: needs.gate.outputs.windows == 'native'
+        shell: bash
+        env:
+          SESAME_UPDATER_PUBLIC_KEY: ${{ vars.SESAME_UPDATER_PUBLIC_KEY }}
+          SESAME_RELEASE_CANDIDATE_PUBLIC_KEY: ${{ vars.SESAME_RELEASE_CANDIDATE_PUBLIC_KEY }}
+          SESAME_RELEASE_CANDIDATE_KEY_ID: ${{ vars.SESAME_RELEASE_CANDIDATE_KEY_ID }}
+          SESAME_UPDATE_FRESHNESS_PUBLIC_KEY: ${{ vars.SESAME_UPDATE_FRESHNESS_PUBLIC_KEY }}
+          SESAME_UPDATE_FRESHNESS_KEY_ID: ${{ vars.SESAME_UPDATE_FRESHNESS_KEY_ID }}
+        run: |
+          node tools/native-release-settings.mjs windows
+          npm run desktop:lattice:bundle
+          node tools/native-release-settings.mjs windows src-lattice/target/bundle/release/sesame-lattice.exe
+
+      - name: Refuse a build environment that weakens update transport
+        run: node tools/refuse-insecure-update-build.mjs
+
       - name: Build the immutable unsigned Windows installer
+        if: needs.gate.outputs.windows == 'tauri'
         shell: pwsh
         env:
           SESAME_UPDATER_PUBLIC_KEY: ${{ vars.SESAME_UPDATER_PUBLIC_KEY }}
@@ -245,26 +321,67 @@ jobs:
 
       - name: Record the installer digest for the signing job
         id: installer
-        shell: pwsh
-        run: |
-          $installers = @(Get-ChildItem -Path src-tauri/target/release/bundle/nsis -Filter '*-setup.exe' -File)
-          if ($installers.Count -ne 1) { throw "Expected exactly one NSIS installer, found $($installers.Count)." }
-          $sha256 = (Get-FileHash -LiteralPath $installers[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-          "name=$($installers[0].Name)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-          "sha256=$sha256" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        run: node tools/windows-installer-digest.mjs record release-packages
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sesame-build-${{ github.ref_name }}
           path: |
-            src-tauri/target/release/bundle/nsis/*-setup.exe
+            release-packages
             release-evidence/*.cdx.json
             vault-compatibility-merged.json
           if-no-files-found: error
           retention-days: 14
 
+  test-update:
+    needs: [gate, build]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - name: Download the built installer
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sesame-build-${{ github.ref_name }}
+          path: release-input
+
+      - name: Fetch the newest older published release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases" > previous-releases.json
+          tag=$(node tools/previous-linux-release.mjs --platform windows --candidate "$version" --releases previous-releases.json)
+          mkdir previous-release
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "Sesame_${tag#v}_x64-setup.exe" --pattern SHA256SUMS --dir previous-release
+
+      - name: Prove that updating the published app keeps the vault
+        if: needs.gate.outputs.windows == 'native'
+        shell: bash
+        env:
+          EXPECTED_INSTALLER: ${{ needs.build.outputs.installer }}
+          EXPECTED_SHA256: ${{ needs.build.outputs.installer-sha256 }}
+        run: |
+          installer="release-input/release-packages/nsis/$EXPECTED_INSTALLER"
+          echo "$EXPECTED_SHA256 *$installer" | sha256sum --check --strict
+          node tools/test-app-update.mjs \
+            --previous "$(ls previous-release/*-setup.exe)" \
+            --previous-sums previous-release/SHA256SUMS \
+            --package "$installer" \
+            --out windows-update-evidence
+
   sign-and-attest:
-    needs: build
+    needs: [build, test-update, native-tests]
     runs-on: windows-latest
     environment: release-build
     permissions:
@@ -335,7 +452,7 @@ jobs:
           SESAME_VAULT_COMPATIBILITY_FILE: release-input/vault-compatibility-merged.json
         run: |
           $discovery = Join-Path $env:RUNNER_TEMP 'sesame-release-packages.json'
-          node tools/release-set-cli.mjs discover windows release-input/src-tauri/target/release/bundle $env:SESAME_RELEASE_ARCHITECTURE $discovery
+          node tools/release-set-cli.mjs discover windows release-input/release-packages $env:SESAME_RELEASE_ARCHITECTURE $discovery
           $packageSet = Get-Content -Raw -LiteralPath $discovery | ConvertFrom-Json
           $installer = $packageSet.packages[0].path
           $signature = $packageSet.packages[0].updaterSignaturePath

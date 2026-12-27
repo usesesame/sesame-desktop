@@ -51,6 +51,7 @@ pub fn run_terminal_client(arguments: &[std::ffi::OsString]) -> i32 {
 pub fn run_terminal_command(arguments: &[std::ffi::OsString]) -> i32 {
     terminal_client::run_from_environment(arguments, env!("CARGO_PKG_VERSION"))
 }
+mod unsaved_kit;
 pub mod updater_bridge;
 mod vault_key;
 

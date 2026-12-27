@@ -26,6 +26,10 @@ if [ ! -f "$BIN_DIR/icons/128x128.png" ]; then
   echo "Expected icons/128x128.png in $BIN_DIR" >&2
   exit 1
 fi
+if [ ! -f "$BIN_DIR/licenses/LICENSE" ]; then
+  echo "Expected licenses/LICENSE in $BIN_DIR" >&2
+  exit 1
+fi
 
 available() {
   if command -v "$1" >/dev/null 2>&1; then return 0; fi
@@ -41,7 +45,7 @@ trap 'rm -rf "$STAGE"' EXIT
 umask 022
 
 install_files() {
-  local destination="$1" icon size
+  local destination="$1" icon licence size
   mkdir -p "$destination/usr/bin" "$destination/usr/share/applications"
   install -m 0755 "$BIN_DIR/sesame" "$destination/usr/bin/sesame"
   install -m 0755 "$BIN_DIR/sesame-browser-host" "$destination/usr/bin/sesame-browser-host"
@@ -49,6 +53,9 @@ install_files() {
   for icon in "$BIN_DIR"/icons/*.png; do
     size="$(basename "$icon" .png)"
     install -D -m 0644 "$icon" "$destination/usr/share/icons/hicolor/$size/apps/sesame.png"
+  done
+  for licence in "$BIN_DIR"/licenses/*; do
+    install -D -m 0644 "$licence" "$destination/usr/share/licenses/sesame/$(basename "$licence")"
   done
 }
 
@@ -106,6 +113,7 @@ if [ "\$1" = "0" ] && [ -x /usr/bin/sesame-browser-host ]; then
 fi
 
 %files
+%dir /usr/share/licenses/sesame
 $(cd "$RPM_FILES" && find usr -type f -printf '/%p\n' | LC_ALL=C sort)
 EOF
   rpmbuild --quiet --define "_topdir $RPM_TOP" -bb "$RPM_TOP/SPECS/sesame.spec"

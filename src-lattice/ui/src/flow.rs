@@ -49,10 +49,10 @@ impl Default for Flow {
             seen: HashMap::new(),
             list: None,
             picking: false,
-            picked: Marks::new("--flow"),
+            picked: Marks::new("flow"),
             reveals: HashMap::new(),
             picked_until: 0.0,
-            marked: Marks::new("--flow"),
+            marked: Marks::new("flow"),
             until: 0.0,
             turn: false,
         }
@@ -230,8 +230,15 @@ impl Flow {
     }
 }
 
+pub fn restore<M: TextMeasure>(rt: &mut Runtime<Desktop, M>) {
+    if rt.program.flow.asked && !rt.program.list.pinned_list {
+        let mut flow = std::mem::take(&mut rt.program.flow);
+        flow.restore(&mut rt.view_mut().doc);
+        rt.program.flow = flow;
+    }
+}
+
 pub fn settle<M: TextMeasure>(rt: &mut Runtime<Desktop, M>) {
-    hop::restore(rt);
     let now = rt.view().clock();
     let waiting = !rt.program.flow.marked.is_empty() && now >= rt.program.flow.until;
     let picked = !rt.program.flow.picked.is_empty() && now >= rt.program.flow.picked_until;
@@ -243,9 +250,6 @@ pub fn settle<M: TextMeasure>(rt: &mut Runtime<Desktop, M>) {
     let asked = std::mem::take(&mut flow.asked);
     let view = rt.view_mut();
     let still = view.stylist.env.reduced_motion;
-    if asked {
-        flow.restore(&mut view.doc);
-    }
     if waiting || still {
         flow.clear(&mut view.doc);
     }

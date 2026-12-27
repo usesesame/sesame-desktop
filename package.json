@@ -2,7 +2,7 @@
   "name": "sesame",
   "private": true,
   "license": "AGPL-3.0-or-later",
-  "version": "0.8.2",
+  "version": "0.9.0",
   "type": "module",
   "scripts": {
     "desktop:dev": "vite",
@@ -12,6 +12,7 @@
     "desktop:lattice:bundle": "node tools/bundle-native-desktop.mjs",
     "desktop:lattice:installer": "node tools/package-native-desktop.mjs --installer",
     "desktop:lattice:test": "cargo test --locked --manifest-path src-lattice/Cargo.toml",
+    "desktop:lattice:ci": "node tools/check-native-desktop.mjs",
     "desktop:build": "vite build",
     "desktop:build:wdio": "vite build --mode wdio",
     "desktop:version:check": "node tools/version-contract.mjs check",

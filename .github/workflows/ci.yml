@@ -200,7 +200,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@f8be11a05b1d4f3fcebe6410cc16743212b999b0 # 1.98.0
         with:
-          components: clippy
+          components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -208,20 +208,10 @@ jobs:
           key: windows-native
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Run Clippy on the native app
-        shell: bash
-        run: |
-          cargo clippy --manifest-path src-lattice/Cargo.toml --locked --all-targets -- -D warnings
-          cargo clippy --manifest-path src-lattice/Cargo.toml --locked --all-targets --no-default-features --features gpu -- -D warnings
-
-      - name: Test the native app
-        shell: bash
+      - name: Check and test every edition of the native app
         env:
           RUST_TEST_THREADS: '2'
-        run: |
-          cargo test --manifest-path src-lattice/Cargo.toml --locked --no-fail-fast
-          cargo test --manifest-path src-lattice/Cargo.toml --locked --no-fail-fast -p sesame-lattice --no-default-features --features gpu
-          cargo test --manifest-path src-tauri/Cargo.toml --locked -p sesame-platform --features trial
+        run: npm run desktop:lattice:ci
 
   windows-installer:
     needs: [plan, lint, typecheck]
@@ -312,7 +302,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: src-lattice -> target/bundle
+          workspaces: |
+            src-lattice -> target/bundle
+            src-lattice -> target/test-bridge
           key: windows-app-switch
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
@@ -326,6 +318,34 @@ jobs:
           name: windows-current-installer
           path: current-installer
 
+      - name: Fetch the newest older published release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases" > previous-releases.json
+          tag=$(node tools/previous-linux-release.mjs --platform windows --candidate "$version" --releases previous-releases.json)
+          mkdir previous-release
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "Sesame_${tag#v}_x64-setup.exe" --pattern SHA256SUMS --dir previous-release
+
+      - name: Prove that updating the published app keeps the vault
+        shell: bash
+        run: |
+          node tools/test-app-update.mjs \
+            --previous "$(ls previous-release/*-setup.exe)" \
+            --previous-sums previous-release/SHA256SUMS \
+            --package "$(ls src-lattice/target/bundle/release/bundle/nsis/*-setup.exe)" \
+            --out windows-update-evidence
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-update-evidence
+          path: windows-update-evidence
+          if-no-files-found: warn
+          retention-days: 30
+
       - name: Swap the two desktop apps in both directions
         shell: powershell
         run: |
@@ -333,6 +353,21 @@ jobs:
           $native = @(Get-ChildItem -Path src-lattice/target/bundle/release/bundle/nsis -Filter '*-setup.exe' -File)
           if ($current.Count -ne 1 -or $native.Count -ne 1) { throw "Expected one installer for each app, found $($current.Count) and $($native.Count)." }
           ./tools/test-windows-app-switch.ps1 -CurrentInstaller $current[0].FullName -NativeInstaller $native[0].FullName
+
+      - name: Restore every historical fixture through the native app
+        shell: bash
+        run: |
+          node tools/build-native-test-app.mjs
+          node tools/run-vault-restore-gate.mjs --native \
+            --binary src-lattice/target/test-bridge/app/sesame.exe --out windows-restored-vaults
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-restored-vaults
+          path: windows-restored-vaults
+          if-no-files-found: warn
+          retention-days: 30
 
   desktop:
     needs: [plan, windows-rust-lint, windows-rust-test, windows-native, windows-installer, windows-app-switch]
@@ -428,16 +463,10 @@ jobs:
       - name: Run the Rust tests
         run: npm run desktop:test:rust
 
-      - name: Check the native vault window with disposable profiles
+      - name: Check and test every edition of the native app
         env:
           RUST_TEST_THREADS: '2'
-        run: |
-          cargo fmt --manifest-path src-lattice/Cargo.toml --check
-          cargo clippy --manifest-path src-lattice/Cargo.toml --locked --all-targets -- -D warnings
-          cargo clippy --manifest-path src-lattice/Cargo.toml --locked --all-targets --no-default-features --features gpu -- -D warnings
-          cargo test --manifest-path src-lattice/Cargo.toml --locked
-          cargo test --manifest-path src-lattice/Cargo.toml --locked -p sesame-lattice --no-default-features --features gpu
-          cargo test --manifest-path src-tauri/Cargo.toml --locked -p sesame-platform --features trial
+        run: npm run desktop:lattice:ci
 
       - name: Prove the native approval dialog defaults to Cancel
         run: xvfb-run -a env SESAME_XDOTOOL=xdotool cargo test --manifest-path src-tauri/Cargo.toml --locked -p sesame --lib native_confirm -- --ignored --test-threads=1
@@ -788,13 +817,19 @@ jobs:
           node-version-file: .node-version
           cache: npm
 
+      - name: Read which app each system ships
+        id: app
+        run: node tools/release-app.mjs
+
       - uses: dtolnay/rust-toolchain@f8be11a05b1d4f3fcebe6410cc16743212b999b0 # 1.98.0
         with:
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: src-tauri
+          workspaces: |
+            src-tauri
+            src-lattice -> target/test-bridge
           key: linux-installed-ubuntu-24.04
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
@@ -809,6 +844,7 @@ jobs:
             libdbus-1-dev \
             libayatana-appindicator3-dev \
             librsvg2-dev \
+            libfontconfig1-dev \
             libsecret-tools \
             gnome-keyring \
             patchelf \
@@ -831,7 +867,22 @@ jobs:
       # The shipped binary has no test bridge, so the package that installs
       # here is the test-featured build. It exercises the real deb layout,
       # dpkg install, launch, vault operations, restart, and removal.
+      - name: Prove the installed native package lifecycle
+        if: steps.app.outputs.linux == 'native'
+        run: |
+          node tools/build-native-test-app.mjs --deb
+          bash tools/run-in-login-session.sh xvfb-run -a node tools/linux-installed-package-gate.mjs --native \
+            --package "$(ls src-lattice/target/test-bridge/bundle/deb/*.deb)" \
+            --out linux-package-evidence
+
+      - name: Restore every historical fixture through the native app
+        if: steps.app.outputs.linux == 'native'
+        run: |
+          bash tools/run-in-login-session.sh xvfb-run -a node tools/run-vault-restore-gate.mjs --native \
+            --binary src-lattice/target/test-bridge/app/sesame --out linux-package-evidence/restored
+
       - name: Prove the installed package lifecycle
+        if: steps.app.outputs.linux == 'tauri'
         env:
           VITE_SESAME_WDIO: 'true'
         run: |
@@ -852,7 +903,9 @@ jobs:
     needs: [plan, lint, typecheck]
     if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'extension-station') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 20
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'off'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -863,15 +916,22 @@ jobs:
           node-version-file: .node-version
           cache: npm
 
+      - name: Read which app each system ships
+        id: app
+        run: node tools/release-app.mjs
+
       - uses: dtolnay/rust-toolchain@f8be11a05b1d4f3fcebe6410cc16743212b999b0 # 1.98.0
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: src-tauri
+          workspaces: |
+            src-tauri
+            src-lattice -> target/test-bridge
           key: extension-station
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install the webview libraries and a virtual display
+        if: steps.app.outputs.linux == 'tauri'
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y \
@@ -890,7 +950,21 @@ jobs:
             xvfb \
             xdotool
 
+      - name: Install what the native app needs to build, start and be driven
+        if: steps.app.outputs.linux == 'native'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            libdbus-1-dev \
+            libfontconfig1-dev \
+            libsecret-tools \
+            xdg-utils \
+            dbus \
+            xdotool \
+            xvfb
+
       - name: Allow unprivileged user namespaces for the web view sandbox
+        if: steps.app.outputs.linux == 'tauri'
         run: |
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -899,11 +973,13 @@ jobs:
 
       - name: Read the pinned extension commit
         id: extension-pin
+        if: steps.app.outputs.linux == 'tauri'
         run: |
           echo "repository=$(jq -r .repository src-tauri/contracts/browser/extension-pin.json)" >> "$GITHUB_OUTPUT"
           echo "commit=$(jq -r .commit src-tauri/contracts/browser/extension-pin.json)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.app.outputs.linux == 'tauri'
         with:
           repository: ${{ steps.extension-pin.outputs.repository }}
           ref: ${{ steps.extension-pin.outputs.commit }}
@@ -913,12 +989,26 @@ jobs:
       - run: npm ci
 
       - name: Install the extension dependencies and a Chromium that can load it
+        if: steps.app.outputs.linux == 'tauri'
         working-directory: sesame-browser-extension
         run: |
           npm ci
           npx playwright-core install --with-deps chromium
 
+      - uses: ./.github/actions/package-browser
+        if: steps.app.outputs.linux == 'native'
+
+      - name: Fill a login from the real extension through the native app
+        if: steps.app.outputs.linux == 'native'
+        run: |
+          node tools/build-native-test-app.mjs
+          bash tools/run-in-login-session.sh xvfb-run -a node tools/test-extension-native-host.mjs --native \
+            --app-directory src-lattice/target/test-bridge/app \
+            --extension-directory sesame-browser-extension \
+            --evidence-directory extension-station-evidence
+
       - name: Fill a login from the real extension
+        if: steps.app.outputs.linux == 'tauri'
         run: |
           xvfb-run -a dbus-run-session -- node tools/test-extension-native-host.mjs \
             --extension-directory sesame-browser-extension \
@@ -968,6 +1058,7 @@ jobs:
             dbus \
             bubblewrap \
             xdg-dbus-proxy \
+            xdotool \
             xvfb
 
       - name: Allow unprivileged user namespaces for the web view sandbox
@@ -997,6 +1088,27 @@ jobs:
               --package "$native" --previous "$current" --previous-sums current-sums --out "linux-app-switch/$kind-native"
             bash tools/run-in-login-session.sh xvfb-run -a node tools/linux-shipped-package-gate.mjs --switch \
               --package "$current" --previous "$native" --previous-sums native-sums --out "linux-app-switch/$kind-back"
+          done
+
+      - name: Fetch the newest older published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases" > previous-releases.json
+          tag=$(node tools/previous-linux-release.mjs --candidate "$version" --releases previous-releases.json)
+          mkdir previous-release
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "Sesame_${tag#v}_amd64.deb" --pattern 'SHA256SUMS-linux' --dir previous-release \
+            --pattern "Sesame_${tag#v}_amd64.AppImage" --pattern "Sesame-${tag#v}-1.x86_64.rpm"
+
+      - name: Prove that updating the published app keeps the vault
+        run: |
+          for kind in deb rpm AppImage; do
+            bash tools/run-in-login-session.sh xvfb-run -a node tools/test-app-update.mjs \
+              --previous "$(ls previous-release/*.$kind)" \
+              --previous-sums previous-release/SHA256SUMS-linux \
+              --package "$(ls src-lattice/target/bundle/release/bundle/"${kind,,}"/*.$kind)" \
+              --out linux-app-switch/update
           done
 
       - name: Prove the native rpm and AppImage install, launch and answer a browser

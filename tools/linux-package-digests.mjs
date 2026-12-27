@@ -3,6 +3,7 @@ import { appendFile, lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
+import { builtPackagesOf } from './release-app.mjs'
 import { assertSafeReleaseFilename, sha256 } from './release-evidence-lib.mjs'
 import { discoverLinuxPackages, linuxFormats, linuxPackageSuffix } from './release-platforms/linux.mjs'
 
@@ -67,10 +68,10 @@ export async function verifyPackages(directory, records) {
 }
 
 async function main([command, ...args]) {
-  if (command === 'record' && args.length >= 3) {
-    const [bundleRoot, destination, ...formats] = args
+  if (command === 'record' && args.length >= 2) {
+    const [destination, ...formats] = args
     if (!process.env.GITHUB_OUTPUT) throw new Error('GITHUB_OUTPUT is required to record digests.')
-    const records = await recordPackages(bundleRoot, destination, formats)
+    const records = await recordPackages(builtPackagesOf('linux', process.cwd()), destination, formats)
     await appendFile(process.env.GITHUB_OUTPUT, `packages=${JSON.stringify(records)}\n`)
     for (const record of records) process.stdout.write(`Recorded ${record.sha256}  ${record.filename}\n`)
     return
@@ -81,7 +82,7 @@ async function main([command, ...args]) {
     for (const record of records) process.stdout.write(`Verified ${record.sha256}  ${record.filename}\n`)
     return
   }
-  throw new Error('Usage: node tools/linux-package-digests.mjs record <bundle-root> <destination> <format...> | verify <directory>')
+  throw new Error('Usage: node tools/linux-package-digests.mjs record <destination> <format...> | verify <directory>')
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

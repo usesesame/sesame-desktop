@@ -142,9 +142,7 @@ impl Program for Desktop {
     }
 
     fn idle_reset(&self) -> Option<(std::time::Duration, Msg)> {
-        let secs = u64::from(self.workflows.security_prefs.auto_lock_minutes).max(1) * 60;
-        self.can_lock()
-            .then_some((std::time::Duration::from_secs(secs), Msg::Lock))
+        self.can_lock().then(|| (self.idle_limit(), Msg::Lock))
     }
 
     fn allow_view_clipboard_export(&self) -> bool {
@@ -168,6 +166,7 @@ impl Program for Desktop {
     fn document_retired(&mut self) {
         self.quick = None;
         let unlocking = self.store.unlocking();
+        self.doubt_the_pin();
         self.store.retire();
         self.approval.close();
         self.approval.clipboard_result(false);
@@ -190,6 +189,7 @@ impl Program for Desktop {
         self.account_menu = None;
         self.items = Default::default();
         self.clear_open = false;
+        self.findings = Default::default();
         self.home.editing = false;
         self.list.forget_recent();
         self.list.query.clear();
@@ -220,10 +220,10 @@ impl Program for Desktop {
         let compact = width <= 860.;
         let scale = interface_scale(width, height);
         let changed = wide != self.wide || compact != self.compact_settings || scale != self.scale;
-        let roomy = self.roomy();
+        let shape = self.home_shape();
         self.scale = scale;
         self.room = width / scale;
-        let changed = changed || roomy != self.roomy();
+        let changed = changed || shape != self.home_shape();
         self.compact_settings = compact;
         if !compact {
             self.workflows.settings_picker.dismiss();
@@ -635,7 +635,7 @@ impl Desktop {
         let previous_menu = self.list.menu.take();
         if cx.from_input() {
             self.home.arriving = false;
-            self.home.editing &= matches!(msg, Msg::Home(_));
+            self.home.editing &= matches!(msg, Msg::Home(_) | Msg::ListWidth(_));
         }
         match msg {
             Msg::Live(_)
@@ -858,6 +858,15 @@ impl Desktop {
                     self.list.open(i);
                 }
             }
+            Msg::Back if self.list.detail && self.list.fix.is_some() => {
+                let opened = self.list.selected;
+                self.list.fix = None;
+                self.list.detail = false;
+                self.handle(Msg::Navigate(Page::Security), cx);
+                if let Some(key) = opened {
+                    self.focus_finding(key, cx);
+                }
+            }
             Msg::Back => {
                 self.store.connected.leave();
                 self.list.detail = false;
@@ -960,6 +969,8 @@ impl Desktop {
                 }
             }
             Msg::ToggleClear => self.clear_open = !self.clear_open,
+            Msg::ShowFindings(kind) => self.choose_findings(kind),
+            Msg::MoreFindings => self.more_findings(cx),
             Msg::Theme(dark) => {
                 self.follow_system = false;
                 self.dark = dark;

@@ -1679,7 +1679,7 @@ dependencies = [
 [[package]]
 name = "latticeui"
 version = "0.1.0"
-source = "git+https://github.com/usesesame/lattice.git?rev=12ef39da8fb5ce19568c21de4c6df947a8ad5d4a#12ef39da8fb5ce19568c21de4c6df947a8ad5d4a"
+source = "git+https://github.com/usesesame/lattice.git?rev=662f69aca8b9c1911d96635feb1d8572ad35e3a4#662f69aca8b9c1911d96635feb1d8572ad35e3a4"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -3123,7 +3123,7 @@ dependencies = [
 
 [[package]]
 name = "sesame-lattice"
-version = "0.8.2"
+version = "0.9.0"
 dependencies = [
  "ed25519-dalek",
  "latticeui",
@@ -3143,7 +3143,7 @@ dependencies = [
 
 [[package]]
 name = "sesame-native-ui"
-version = "0.8.2"
+version = "0.9.0"
 dependencies = [
  "latticeui",
  "sesame-core",
@@ -3443,7 +3443,7 @@ dependencies = [
 [[package]]
 name = "taffy"
 version = "0.16.1"
-source = "git+https://github.com/usesesame/lattice.git?rev=12ef39da8fb5ce19568c21de4c6df947a8ad5d4a#12ef39da8fb5ce19568c21de4c6df947a8ad5d4a"
+source = "git+https://github.com/usesesame/lattice.git?rev=662f69aca8b9c1911d96635feb1d8572ad35e3a4#662f69aca8b9c1911d96635feb1d8572ad35e3a4"
 dependencies = [
  "cssparser",
  "rustc-hash 2.1.5",

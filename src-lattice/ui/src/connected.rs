@@ -90,8 +90,6 @@ pub enum ServiceAction {
     ConfirmRetention,
     NoteLock(usize, bool),
     ConfirmNoteLock,
-    ShowFinding(&'static str),
-    ShowMore(&'static str),
     Compare(usize),
     Pick(usize),
     ComparePicked,
@@ -142,7 +140,6 @@ pub(super) struct State {
     pub activity: Option<Arc<backend::ActivityPage>>,
     pub merge: Option<super::security::Merge>,
     pub picking: Option<(usize, Vec<bool>)>,
-    pub finding: Option<(&'static str, usize)>,
     pub ask_scan: bool,
     pub clear_activity: bool,
     pub retention: Option<u32>,
@@ -705,18 +702,6 @@ impl Desktop {
             }
             StopScan if self.page == Some(Page::Security) && data.desktop.breach.running => {
                 (Request::Change(stamp, Change::StopBreachCheck), "")
-            }
-            ShowFinding(kind) if self.page == Some(Page::Security) => {
-                let open = s.finding.is_some_and(|(name, _)| name == kind);
-                s.finding = (!open).then_some((kind, security::LIST_STEP));
-                return;
-            }
-            ShowMore(kind) if self.page == Some(Page::Security) => {
-                if let Some((name, shown)) = s.finding.as_mut().filter(|(name, _)| *name == kind) {
-                    *shown += security::LIST_STEP;
-                    cx.focus(&format!("show-{}", name.to_lowercase().replace(' ', "-")));
-                }
-                return;
             }
             AllActivity if self.page == Some(Page::Activity) => {
                 self.store.activity_item = None;
@@ -1469,7 +1454,7 @@ impl Desktop {
                 self.lock(cx);
                 self.workflows.unlock_method = backend::UnlockMethod::Password;
                 self.workflows.security_prefs.pin_offered = pin;
-                self.unlock.restored = Some(said.map_or("Backup restored.".into(), Into::into));
+                self.unlock.note = Some(said.map_or("Backup restored.".into(), Into::into));
             }
             Ok(ResultData::Changed(updated, said)) => {
                 match updated {

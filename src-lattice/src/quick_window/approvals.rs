@@ -568,6 +568,48 @@ fn a_password_typed_straight_after_locking_still_signs_in() {
 }
 
 #[test]
+fn a_job_that_waited_through_a_lock_leaves_the_next_password_alone() {
+    #[cfg(target_os = "linux")]
+    if run_in_test_wallet() {
+        return;
+    }
+    let dir = TempDataDir::new("lock-behind-a-job");
+    let Opened {
+        core,
+        mut window,
+        session: _session,
+        password,
+        ..
+    } = unlocked_window(&dir);
+
+    std::thread::scope(|scope| {
+        let (entered, started) = std::sync::mpsc::channel();
+        let (release, resume) = std::sync::mpsc::channel::<()>();
+        let core = &core;
+        scope.spawn(move || {
+            core.write_session(&|| true, |_| {
+                entered.send(()).unwrap();
+                resume.recv().unwrap();
+                Ok(())
+            })
+        });
+        started.recv().unwrap();
+        click(&mut window, "nav-authenticator");
+        std::thread::sleep(Duration::from_millis(100));
+        tray_lock(&mut window);
+        wait_for(&mut window, |_| {
+            core.state.session.lock().unwrap().is_none()
+        });
+        enter(&mut window, "master-password", &password);
+        release.send(()).unwrap();
+    });
+    wait_for(&mut window, |_| !core.state.has_closed());
+    settle(&mut window, &core);
+    click(&mut window, "unlock-vault");
+    wait_for(&mut window, |w| w.runtime.program.page().is_some());
+}
+
+#[test]
 fn a_lock_from_elsewhere_still_clears_the_window() {
     #[cfg(target_os = "linux")]
     if run_in_test_wallet() {

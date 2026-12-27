@@ -239,6 +239,8 @@ fn nothing_opens_the_profile_before_its_lock_and_copy() {
         theme: None,
         integrations: false,
         shell: None,
+        #[cfg(feature = "test-bridge")]
+        test: None,
     };
     let other_app = ProfileLock::acquire(paths.data_dir()).unwrap();
     let refused = open(opening(), || panic!("the profile is in use"));
@@ -272,6 +274,8 @@ fn a_computer_without_a_login_session_opens_and_keeps_its_gate_open() {
             theme: None,
             integrations: false,
             shell: None,
+            #[cfg(feature = "test-bridge")]
+            test: None,
         },
         session_monitor,
     )
@@ -331,6 +335,8 @@ fn a_second_graphical_login_keeps_the_vault_closed() {
             theme: None,
             integrations: false,
             shell: None,
+            #[cfg(feature = "test-bridge")]
+            test: None,
         },
         session_monitor,
     );
@@ -344,7 +350,12 @@ fn a_second_graphical_login_keeps_the_vault_closed() {
 
 #[test]
 fn starting_again_raises_the_window_that_cannot_open_the_vault() {
-    let shell = DesktopShell::installed(env::current_exe().unwrap(), false).unwrap();
+    let shell = DesktopShell::installed(
+        env::current_exe().unwrap(),
+        false,
+        super::last_use::ComputerUse::default(),
+    )
+    .unwrap();
     let activator = shell.activator();
     drop(shell);
     let mut window = blocked_window(Theme::Light, "Fictional reason.".into(), &activator);

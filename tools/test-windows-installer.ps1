@@ -32,6 +32,78 @@ function Invoke-Installer {
   return $process.ExitCode
 }
 
+function Start-FileHolder {
+  param([string]$Path, [string]$Share, [int]$Seconds = 900, [switch]$OnlyMapped)
+  $ready = Join-Path $env:RUNNER_TEMP "sesame-file-holder-$([guid]::NewGuid()).txt"
+  $steps = @("`$file = [IO.File]::Open('$Path', 'Open', 'Read', '$Share')")
+  if ($OnlyMapped) {
+    $steps += "`$map = [IO.MemoryMappedFiles.MemoryMappedFile]::CreateFromFile(`$file, [NullString]::Value, 0, 'Read', `$null, 'None', `$true)"
+    $steps += "`$view = `$map.CreateViewAccessor(0, 0, 'Read')"
+    $steps += '$file.Dispose()'
+  }
+  $steps += "[IO.File]::WriteAllText('$ready', 'ready')", "Start-Sleep $Seconds", '$file.Dispose()', 'Start-Sleep 900'
+  $script = "`$ErrorActionPreference = 'Stop'; $($steps -join '; ')"
+  $holder = Start-Process -FilePath powershell -ArgumentList '-NoProfile', '-Command', "`"$script`"" -WindowStyle Hidden -PassThru
+  $null = $holder.Handle
+  $deadline = (Get-Date).AddSeconds(60)
+  while (-not (Test-Path -LiteralPath $ready)) {
+    if ($holder.HasExited -or (Get-Date) -gt $deadline) { throw "The program that holds $Path did not start." }
+    Start-Sleep -Milliseconds 100
+  }
+  Remove-Item -LiteralPath $ready -Force
+  return $holder
+}
+
+function Stop-FileHolder {
+  param($Holder)
+  Stop-Process -Id $Holder.Id -Force
+  $Holder.WaitForExit()
+}
+
+function Start-InstalledApp {
+  $app = Start-Process -FilePath $installedProgram -PassThru
+  $null = $app.Handle
+  $deadline = (Get-Date).AddSeconds(60)
+  while ($app.MainWindowHandle -eq [IntPtr]::Zero) {
+    if ($app.HasExited -or (Get-Date) -gt $deadline) { throw 'The installed app did not open a window.' }
+    Start-Sleep -Milliseconds 100
+    $app.Refresh()
+  }
+  return $app
+}
+
+function Get-ProgramHash { (Get-FileHash -LiteralPath $installedProgram -Algorithm SHA256).Hash }
+
+function Invoke-WhenFree {
+  param([scriptblock]$Action)
+  $deadline = (Get-Date).AddSeconds(30)
+  while ($true) {
+    try { return & $Action } catch {
+      if ((Get-Date) -gt $deadline) { throw }
+      Start-Sleep -Milliseconds 200
+    }
+  }
+}
+
+function Set-OldProgram {
+  $program = Invoke-WhenFree { [IO.File]::Open($installedProgram, 'Open', 'Write', 'ReadWrite, Delete') }
+  $null = $program.Seek(0, 'End')
+  $program.WriteByte(0)
+  $program.Dispose()
+  $hash = Get-ProgramHash
+  Assert-True ($hash -ne $shippedHash) 'the installed app file differs from the one in the installer'
+  return $hash
+}
+
+function Get-TerminalPathCount {
+  $value = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+  return @($value.Split(';') | Where-Object { $_.TrimEnd('\') -ieq (Join-Path $expectedDirectory 'cli') }).Count
+}
+
+function Get-InstalledFiles {
+  return @(Get-ChildItem -LiteralPath $expectedDirectory -Recurse -File | ForEach-Object { "$($_.FullName) $($_.Length)" } | Sort-Object) -join "`n"
+}
+
 function Get-ProtectedCopies {
   Get-ChildItem -LiteralPath $env:ProgramFiles -Directory -Filter "$productName-uninstall-*" |
     ForEach-Object { Join-Path $_.FullName 'uninstall-copy.exe' } |
@@ -112,9 +184,78 @@ Assert-True (Test-Path -LiteralPath (Join-Path $expectedDirectory 'uninstall.exe
 $locationKey = Get-InstallLocationKey
 Assert-True ($null -ne $locationKey) 'the install records its location'
 
+Write-Host 'Install while Sesame and other programs run'
+$installedProgram = Join-Path $expectedDirectory $mainBinary
+$shippedHash = Get-ProgramHash
+$otherDirectory = Join-Path $env:SystemDrive 'SesameOtherProgram'
+New-Item -ItemType Directory -Path $otherDirectory -Force | Out-Null
+$otherProgram = Join-Path $otherDirectory $mainBinary
+Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32\PING.EXE') -Destination $otherProgram
+$namesake = Start-Process -FilePath $otherProgram -ArgumentList '-n', '900', '127.0.0.1' -WindowStyle Hidden -PassThru
+$null = $namesake.Handle
+$reader = Start-FileHolder $installedProgram 'ReadWrite, Delete'
+$app = Start-InstalledApp
+$code = Invoke-Installer $installer @('/S')
+Assert-True ($code -eq 0) "the install over an open app exits 0, got $code"
+Assert-True $app.HasExited 'the install closes the open app'
+Assert-True (-not $reader.HasExited) 'the install leaves a program that reads the app file open'
+Assert-True (-not $namesake.HasExited) "the install leaves another program called $mainBinary open"
+
+$app = Start-InstalledApp
+$code = Invoke-Installer $installer @('/P', '/UPDATE')
+Assert-True ($code -eq 0) "an update over an open app exits 0 without a question, got $code"
+Assert-True $app.HasExited 'an update closes the open app'
+Assert-True (-not $reader.HasExited) 'an update leaves a program that reads the app file open'
+
+Write-Host 'Install while another program keeps the app file'
+$null = Set-OldProgram
+$visitor = Start-FileHolder $installedProgram 'Read' 6
+$code = Invoke-Installer $installer @('/S')
+Assert-True ($code -eq 0) "the install waits for a program that keeps the file for a moment, got $code"
+Assert-True ((Get-ProgramHash) -eq $shippedHash) 'the install replaces the app after the wait'
+Assert-True (-not $visitor.HasExited) 'the install leaves the program it waited for'
+Stop-FileHolder $visitor
+$oldHash = Set-OldProgram
+Set-ItemProperty -LiteralPath $uninstallKey -Name 'DisplayVersion' -Value '0.0.1'
+foreach ($onlyMapped in $false, $true) {
+  $kind = if ($onlyMapped) { 'has the app file in memory' } else { 'keeps the app file open' }
+  $share = if ($onlyMapped) { 'ReadWrite, Delete' } else { 'Read' }
+  $keeper = Start-FileHolder $installedProgram $share -OnlyMapped:$onlyMapped
+  $filesBefore = Get-InstalledFiles
+  $code = Invoke-Installer $installer @('/S')
+  Assert-True ($code -eq 2) "the install stops when a program $kind, got $code"
+  Assert-True ((Get-ProgramHash) -eq $oldHash) "the old app stays when a program $kind"
+  Assert-True ((Get-ItemProperty -LiteralPath $uninstallKey).DisplayVersion -eq '0.0.1') "the old version stays recorded when a program $kind"
+  Assert-True ((Get-InstalledFiles) -eq $filesBefore) "every file stays when a program $kind"
+  Assert-True (-not $keeper.HasExited) "the install leaves a program that $kind"
+  Stop-FileHolder $keeper
+}
+
+Write-Host 'Uninstall while another program keeps the app file'
+$keeper = Start-FileHolder $installedProgram 'Read'
+$filesBefore = Get-InstalledFiles
+$code = Invoke-Installer (Join-Path $expectedDirectory 'uninstall.exe') @('/S', "_?=$expectedDirectory")
+Assert-True ($code -eq 2) "the uninstall stops when it cannot remove the app, got $code"
+Assert-True ((Get-InstalledFiles) -eq $filesBefore) 'the uninstall that stopped left every file in place'
+Assert-True ((Get-TerminalPathCount) -eq 1) 'the uninstall that stopped left the sesame command on the Path'
+Assert-True ((Get-UninstallKey) -eq $uninstallKey) 'the uninstall that stopped left Sesame in the installed apps list'
+Assert-True (-not $keeper.HasExited) 'the uninstall leaves the program that keeps the file open'
+Stop-FileHolder $keeper
+Set-ItemProperty -LiteralPath $installedProgram -Name 'IsReadOnly' -Value $true
+$code = Invoke-Installer $installer @('/S')
+Assert-True ($code -eq 0) "the install exits 0 once the file is free, even if it is read-only, got $code"
+Assert-True ((Get-ProgramHash) -eq $shippedHash) 'the next install replaces the app'
+Assert-True ((Get-ItemProperty -LiteralPath $uninstallKey).DisplayVersion -eq $version) 'the next install records its version'
+
 Write-Host 'Silent uninstall'
+$app = Start-InstalledApp
 $code = Invoke-Installer (Join-Path $expectedDirectory 'uninstall.exe') @('/S', "_?=$expectedDirectory")
 Assert-True ($code -eq 0) "the silent uninstall exits 0, got $code"
+Assert-True $app.HasExited 'the uninstall closes the open app'
+Assert-True (-not $reader.HasExited) 'the uninstall leaves a program that reads the app file open'
+Assert-True (-not $namesake.HasExited) "the uninstall leaves another program called $mainBinary open"
+$reader, $namesake | ForEach-Object { Stop-FileHolder $_ }
+Remove-Item -LiteralPath $otherDirectory -Recurse -Force
 Assert-True (-not (Test-Path -LiteralPath (Join-Path $expectedDirectory $mainBinary))) "$mainBinary is removed"
 Assert-True ($null -eq (Get-UninstallKey)) 'the uninstall key is removed'
 Remove-Item -LiteralPath $expectedDirectory -Recurse -Force -ErrorAction SilentlyContinue
@@ -207,8 +348,10 @@ Assert-True (-not (Test-Path -LiteralPath $decoyMarker)) 'a traversal path into 
 Assert-True (Test-Path -LiteralPath (Join-Path $untrustedDirectory 'uninstall.exe')) 'the old uninstaller behind the traversal path is left in place'
 Assert-True (Test-Path -LiteralPath (Join-Path $expectedDirectory $mainBinary)) "$mainBinary is installed in Program Files"
 
+Invoke-WhenFree { Remove-Item -LiteralPath $installedProgram -Force }
 $code = Invoke-Installer (Join-Path $expectedDirectory 'uninstall.exe') @('/S', "_?=$expectedDirectory")
-Assert-True ($code -eq 0) "the final uninstall exits 0, got $code"
+Assert-True ($code -eq 0) "the final uninstall exits 0 although the app file is already gone, got $code"
+Assert-True ($null -eq (Get-UninstallKey)) 'the final uninstall removes the uninstall key'
 Remove-Item -LiteralPath $expectedDirectory, $untrustedDirectory, $trustedOldDirectory -Recurse -Force -ErrorAction SilentlyContinue
 
 Write-Host 'Plugin folders of every run above'

@@ -17,7 +17,9 @@ const candidate = {
   configurationSha256: 'b'.repeat(64),
   workflowIdentity: 'https://github.com/example-org/example-repo/.github/workflows/release.yml@refs/tags/v9.9.9',
   workflowRunId: '1234567890',
+  apps: { linux: 'tauri', windows: 'native' },
 }
+const buildKinds = { linux: 'tauri-wdio-test-build', windows: 'native-test-bridge-build' }
 const coreSourceTemplate = `pub const VAULT_FORMAT_VERSION: u8 = 11;
 pub const LEGACY_PAYLOAD_AAD: &[u8] = b"sesame:vault-payload:v1";
 pub const FORMAT_9_PAYLOAD_AAD: &[u8] = b"sesame:vault-payload:format:9";
@@ -89,7 +91,7 @@ function fictionalRun({ matrix, matrixDigest, platform, fixtureId, overrides = {
     configurationSha256: candidate.configurationSha256,
     workflowIdentity: candidate.workflowIdentity,
     workflowRunId: candidate.workflowRunId,
-    buildKind: 'tauri-wdio-test-build',
+    buildKind: buildKinds[platform],
     matrixDigest,
     fixtureManifestSha256: matrix.fixtureManifestSha256,
     fixtureId,
@@ -259,6 +261,7 @@ const runMutations = [
   { name: 'architecture', change: { architecture: 'aarch64' }, message: /mix architecture values/ },
   { name: 'binary digest', change: { binarySha256: 'f'.repeat(64) }, message: /mix binary digest values/ },
   { name: 'build kind', change: { buildKind: 'shipped-build' }, message: /full app build with the test bridge/ },
+  { name: 'app', change: { buildKind: buildKinds.windows }, message: /test bridge of the tauri app on linux/ },
 ]
 
 for (const mutation of runMutations) {
@@ -289,6 +292,7 @@ test('merging needs a complete candidate identity', async () => {
     ['configurationSha256', /no build configuration digest/],
     ['workflowIdentity', /no workflow identity/],
     ['workflowRunId', /no workflow run/],
+    ['apps', /does not name its app for linux/],
   ]) {
     assert.throws(() => mergeInstalledEvidence({ runs, matrix, policy, matrixDigest, candidate: { ...candidate, [field]: null } }), message)
   }
@@ -327,6 +331,9 @@ const evidenceMutations = [
   { name: 'fixture build record', message: /different version than the rest of the linux build/, apply: (evidence) => { delete evidence.platforms[0].fixtures[1].build } },
   { name: 'platform architecture', message: /unknown architecture/, apply: (evidence) => { evidence.platforms[0].architecture = 'riscv64' } },
   { name: 'platform build kind', message: /full app build with the test bridge/, apply: (evidence) => { evidence.platforms[0].buildKind = 'shipped-build' } },
+  { name: 'platform app', message: /full app build with the test bridge/, apply: (evidence) => { evidence.platforms[0].buildKind = buildKinds.windows } },
+  { name: 'chosen app', message: /names other apps than the release candidate/, apply: (evidence) => { evidence.candidate.apps.linux = 'native' } },
+  { name: 'chosen apps record', message: /names other apps than the release candidate/, apply: (evidence) => { delete evidence.candidate.apps } },
   { name: 'platform list repeats a platform', message: /lists a platform more than once/, apply: (evidence) => { evidence.platforms.push(structuredClone(evidence.platforms[0])) } },
 ]
 
@@ -351,9 +358,10 @@ test('evidence for one candidate does not validate against another', async () =>
 
 async function fictionalBuildRoot(version = '9.9.9') {
   const root = await mkdtemp(path.join(tmpdir(), 'sesame-vault-build-'))
-  await mkdir(path.join(root, 'src-tauri'), { recursive: true })
+  for (const folder of ['src-tauri', 'src-lattice/ui', 'release']) await mkdir(path.join(root, folder), { recursive: true })
   await writeFile(path.join(root, 'package.json'), `${JSON.stringify({ name: 'fictional', version })}\n`)
   for (const file of TEST_BUILD_CONFIGURATION_FILES) await writeFile(path.join(root, file), `fictional ${file}\n`)
+  await writeFile(path.join(root, 'release', 'desktop-app.json'), `${JSON.stringify(candidate.apps, null, 2)}\n`)
   return root
 }
 
@@ -370,10 +378,12 @@ test('the test-build configuration digest changes with each configuration file',
     const baseline = await computeTestBuildConfigurationDigest(root)
     assert.match(baseline, /^[0-9a-f]{64}$/)
     for (const file of TEST_BUILD_CONFIGURATION_FILES) {
+      const before = await readFile(path.join(root, file))
       await writeFile(path.join(root, file), 'changed\n')
       assert.notEqual(await computeTestBuildConfigurationDigest(root), baseline, `${file} does not change the digest`)
-      await writeFile(path.join(root, file), `fictional ${file}\n`)
+      await writeFile(path.join(root, file), before)
     }
+    for (const file of ['release/desktop-app.json', 'src-lattice/Cargo.lock', 'src-tauri/Cargo.lock']) assert.ok(TEST_BUILD_CONFIGURATION_FILES.includes(file), file)
     assert.equal(await computeTestBuildConfigurationDigest(root), baseline)
   } finally { await rm(root, { recursive: true, force: true }) }
 })
@@ -387,6 +397,7 @@ test('the release candidate comes from the tagged workflow run and the checked-o
     assert.equal(loaded.workflowRunId, '1234567890')
     assert.equal(loaded.workflowIdentity, 'https://github.com/example-org/example-repo/.github/workflows/release-early-access.yml@refs/tags/v9.9.9')
     assert.equal(loaded.configurationSha256, await computeTestBuildConfigurationDigest(root))
+    assert.deepEqual(loaded.apps, candidate.apps)
     for (const name of Object.keys(ciEnvironment)) {
       await assert.rejects(loadReleaseCandidate(root, { ...ciEnvironment, [name]: '' }), new RegExp(`${name} is required`))
     }
@@ -428,7 +439,7 @@ test('the release workflow gates publication on installed-app compatibility evid
   const publish = workflow.slice(workflow.indexOf('publish-candidate:'))
   assert.match(publish, /needs: \[sign-and-attest, verify-fresh, candidate-receipt\]/, 'publication does not wait for the evidence jobs')
   const build = workflow.slice(workflow.indexOf('\n  build:\n'), workflow.indexOf('\n  sign-and-attest:\n'))
-  assert.match(build, /needs: \[vault-compatibility\]/, 'the release build does not wait for installed-app compatibility')
+  assert.match(build, /\n {4}needs: \[gate, vault-compatibility\]\n/, 'the release build does not wait for installed-app compatibility')
 })
 
 test('the policy file records the format decision the gate enforces', async () => {

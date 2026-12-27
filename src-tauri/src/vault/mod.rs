@@ -19,7 +19,9 @@ pub use sesame_core::types::*;
 #[allow(unused_imports)]
 pub use sesame_core::util::*;
 
-pub use sesame_core::{UnlockedVault, VaultResult, VaultState, SERVICE_CONNECTION_FORMAT_VERSION};
+pub use sesame_core::{
+    ClosedVault, UnlockedVault, VaultResult, VaultState, SERVICE_CONNECTION_FORMAT_VERSION,
+};
 
 pub fn report_key_page_fallback(app: &tauri::AppHandle, unlocked: &UnlockedVault) {
     if unlocked.key_uses_page_fallback() {

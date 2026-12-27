@@ -190,7 +190,7 @@ pub fn unlock_vault_in_state(
 }
 
 pub fn lock_if_unlocked(state: &VaultState, effects: &dyn DesktopEffects) -> VaultResult<bool> {
-    if !state.lock_if_unlocked()? {
+    if !state.lock_if_unlocked()? && !state.has_closed() {
         return Ok(false);
     }
     lock_and_notify(state, effects)?;
@@ -199,14 +199,16 @@ pub fn lock_if_unlocked(state: &VaultState, effects: &dyn DesktopEffects) -> Vau
 
 /// The event half of locking; every lock entry point calls this so behavior cannot drift.
 pub fn lock_and_notify(state: &VaultState, effects: &dyn DesktopEffects) -> VaultResult<()> {
-    effects.observe_lock(state);
     state.lock_for_lifecycle()?;
+    let closed = state.take_closed();
+    effects.observe_lock();
     let _ = effects.clear_armed_clipboard();
     effects.revoke_presence();
     effects.forget_terminal_allowances();
     effects.cancel_breach_scan();
-    effects
-        .emit_vault_locked()
-        .map_err(|_| "Sesame could not notify the interface that the vault locked.".to_string())?;
-    Ok(())
+    let told = effects.emit_vault_locked();
+    if let Some(closed) = &closed {
+        effects.remember_closed(closed);
+    }
+    told.map_err(|_| "Sesame could not notify the interface that the vault locked.".to_string())
 }

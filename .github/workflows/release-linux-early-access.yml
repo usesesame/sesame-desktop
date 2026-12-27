@@ -25,6 +25,9 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    outputs:
+      linux: ${{ steps.app.outputs.linux }}
+      windows: ${{ steps.app.outputs.windows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,6 +49,10 @@ jobs:
             exit 1
           fi
 
+      - name: Read which app each system ships
+        id: app
+        run: node tools/release-app.mjs
+
   build-and-test:
     needs: gate
     runs-on: ubuntu-24.04
@@ -55,6 +62,7 @@ jobs:
       deb-rpm-digests: ${{ steps.deb-rpm.outputs.packages }}
       appimage-digests: ${{ steps.appimage.outputs.packages }}
     env:
+      SESAME_NATIVE_UPDATE_FRESHNESS_URL: https://github.com/${{ github.repository }}/releases/download/freshness/freshness.json
       # Public half of the account-service capability signing key, stored as a
       # repository variable. It must hold the same value the server publishes.
       SESAME_CAPABILITY_PUBLIC_KEY: ${{ vars.SESAME_CAPABILITY_PUBLIC_KEY }}
@@ -134,18 +142,21 @@ jobs:
         run: npm run release:check
 
       - name: Generate the reviewed dependency evidence
-        run: npm run supply-chain:sbom
+        run: node tools/create-sbom.mjs --release linux
 
       - name: Verify the vendored glib tree
         run: node tools/verify-glib-vendor.mjs
 
       - name: Pin the Linux bundling tools by version and hash
+        if: needs.gate.outputs.linux == 'tauri'
         run: node tools/prepare-linux-bundle-tools.mjs
 
       - name: Install Cosign to verify the pinned WebKitGTK runtime
+        if: needs.gate.outputs.linux == 'tauri'
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4, Cosign v3.1.5
 
       - name: Fetch and verify the WebKitGTK runtime that main published
+        if: needs.gate.outputs.linux == 'tauri'
         env:
           GH_TOKEN: ${{ github.token }}
         run: node tools/fetch-webkit-runtime.mjs --key "webkit-runtime-${{ hashFiles('tools/webkit-runtime/**', 'tools/build-webkit-runtime.mjs') }}" --out webkit-runtime-output
@@ -153,7 +164,18 @@ jobs:
       - name: Refuse a build environment that weakens update transport
         run: node tools/refuse-insecure-update-build.mjs
 
+      - name: Build the immutable packages of the native app
+        if: needs.gate.outputs.linux == 'native'
+        run: |
+          node tools/native-release-settings.mjs linux
+          npm run desktop:lattice:bundle
+          node tools/native-release-settings.mjs linux src-lattice/target/bundle/release/sesame-lattice
+
+      - name: Refuse a build environment that weakens update transport
+        run: node tools/refuse-insecure-update-build.mjs
+
       - name: Build the immutable deb and rpm, which use the system WebKitGTK
+        if: needs.gate.outputs.linux == 'tauri'
         run: >-
           npx tauri build --bundles deb,rpm
           --config '{"bundle":{"createUpdaterArtifacts":false,"useLocalToolsDir":true}}'
@@ -161,15 +183,17 @@ jobs:
 
       - name: Record the deb and rpm digests before anything else runs
         id: deb-rpm
-        run: node tools/linux-package-digests.mjs record src-tauri/target/release/bundle release-packages deb rpm
+        run: node tools/linux-package-digests.mjs record release-packages deb rpm
 
       - name: Put the pinned WebKitGTK in place for the AppImage
+        if: needs.gate.outputs.linux == 'tauri'
         run: node tools/install-webkit-runtime.mjs --runtime webkit-runtime-output --record webkit-runtime-plan.json
 
       - name: Refuse a build environment that weakens update transport
         run: node tools/refuse-insecure-update-build.mjs
 
       - name: Build the immutable AppImage with the pinned WebKitGTK
+        if: needs.gate.outputs.linux == 'tauri'
         run: >-
           npx tauri build --verbose --bundles appimage
           --config '{"bundle":{"createUpdaterArtifacts":false,"useLocalToolsDir":true}}'
@@ -183,11 +207,12 @@ jobs:
       # adds the bundled usr directory to LD_LIBRARY_PATH so WebKit's sandbox
       # binds the relative helper paths into the namespace.
       - name: Strip host libraries and patch the sandbox paths from the AppImage
+        if: needs.gate.outputs.linux == 'tauri'
         run: node tools/strip-appimage-host-libs.mjs "$(ls src-tauri/target/release/bundle/appimage/*.AppImage)"
 
       - name: Record the AppImage digest before anything else runs
         id: appimage
-        run: node tools/linux-package-digests.mjs record src-tauri/target/release/bundle release-packages appimage
+        run: node tools/linux-package-digests.mjs record release-packages appimage
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -198,8 +223,46 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  native-tests:
+    needs: gate
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - uses: dtolnay/rust-toolchain@f8be11a05b1d4f3fcebe6410cc16743212b999b0 # 1.98.0
+        with:
+          components: rustfmt, clippy
+
+      - name: Install the libraries and tools the native tests need
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            gnome-keyring \
+            libdbus-1-dev \
+            libfontconfig1-dev \
+            libxkbcommon0 \
+            xkb-data \
+            libsecret-tools \
+            xdg-utils \
+            dbus \
+            xvfb
+
+      - name: Check and test every edition of the native app
+        if: needs.gate.outputs.linux == 'native'
+        env:
+          RUST_TEST_THREADS: '2'
+        run: npm run desktop:lattice:ci
+
   test-packages:
-    needs: build-and-test
+    needs: [build-and-test, gate]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -252,6 +315,7 @@ jobs:
             rpm \
             bubblewrap \
             xdg-dbus-proxy \
+            xdotool \
             xvfb
           sudo apt-get install --only-upgrade --no-install-recommends -y \
             curl \
@@ -272,12 +336,15 @@ jobs:
       - run: npm ci
 
       - name: Pin the Linux bundling tools by version and hash
+        if: needs.gate.outputs.linux == 'tauri'
         run: node tools/prepare-linux-bundle-tools.mjs
 
       - name: Install Cosign to verify the pinned WebKitGTK runtime
+        if: needs.gate.outputs.linux == 'tauri'
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4, Cosign v3.1.5
 
       - name: Fetch and verify the WebKitGTK runtime that main published
+        if: needs.gate.outputs.linux == 'tauri'
         env:
           GH_TOKEN: ${{ github.token }}
         run: node tools/fetch-webkit-runtime.mjs --key "webkit-runtime-${{ hashFiles('tools/webkit-runtime/**', 'tools/build-webkit-runtime.mjs') }}" --out webkit-runtime-output
@@ -285,13 +352,22 @@ jobs:
       - uses: ./.github/actions/package-browser
 
       - name: Prove the shipped deb installs, launches, and unregisters
+        if: needs.gate.outputs.linux == 'tauri'
         run: |
           xvfb-run -a node tools/linux-shipped-package-gate.mjs \
             --format deb \
             --package "$(ls release-packages/*.deb)" \
             --out linux-shipped-evidence
 
-      - name: Prove the shipped deb upgrades from the newest older published release
+      - name: Prove the shipped native deb installs, launches, and unregisters
+        if: needs.gate.outputs.linux == 'native'
+        run: |
+          bash tools/run-in-login-session.sh xvfb-run -a node tools/linux-shipped-package-gate.mjs --native \
+            --format deb \
+            --package "$(ls release-packages/*.deb)" \
+            --out linux-shipped-evidence
+
+      - name: Fetch the newest older published release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -299,29 +375,74 @@ jobs:
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases" > previous-releases.json
           tag=$(node tools/previous-linux-release.mjs --candidate "$version" --releases previous-releases.json)
           mkdir previous-release
-          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "Sesame_${tag#v}_amd64.deb" --pattern 'SHA256SUMS-linux' --dir previous-release
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "Sesame_${tag#v}_amd64.deb" --pattern 'SHA256SUMS-linux' --dir previous-release \
+            --pattern "Sesame_${tag#v}_amd64.AppImage" --pattern "Sesame-${tag#v}-1.x86_64.rpm"
+
+      - name: Prove the shipped deb upgrades from the newest older published release
+        if: needs.gate.outputs.linux == 'tauri'
+        run: |
           xvfb-run -a node tools/linux-shipped-package-gate.mjs \
             --format deb \
             --package "$(ls release-packages/*.deb)" \
-            --previous "previous-release/Sesame_${tag#v}_amd64.deb" \
+            --previous "$(ls previous-release/*.deb)" \
+            --previous-sums previous-release/SHA256SUMS-linux \
+            --out linux-deb-upgrade-evidence
+
+      - name: Prove the shipped native deb upgrades from the newest older published release
+        if: needs.gate.outputs.linux == 'native'
+        run: |
+          bash tools/run-in-login-session.sh xvfb-run -a node tools/linux-shipped-package-gate.mjs --native \
+            --format deb \
+            --package "$(ls release-packages/*.deb)" \
+            --previous "$(ls previous-release/*.deb)" \
             --previous-sums previous-release/SHA256SUMS-linux \
             --out linux-deb-upgrade-evidence
 
       - name: Prove the shipped rpm installs, launches, and unregisters
+        if: needs.gate.outputs.linux == 'tauri'
         run: |
           xvfb-run -a node tools/linux-shipped-package-gate.mjs \
             --format rpm \
             --package "$(ls release-packages/*.rpm)" \
             --out linux-rpm-shipped-evidence
 
+      - name: Prove the shipped native rpm installs, launches, and unregisters
+        if: needs.gate.outputs.linux == 'native'
+        run: |
+          bash tools/run-in-login-session.sh xvfb-run -a node tools/linux-shipped-package-gate.mjs --native \
+            --format rpm \
+            --package "$(ls release-packages/*.rpm)" \
+            --out linux-rpm-shipped-evidence
+
       - name: Prove the shipped AppImage launches and stages its browser helper
+        if: needs.gate.outputs.linux == 'tauri'
         run: |
           xvfb-run -a node tools/linux-shipped-package-gate.mjs \
             --format appimage \
             --package "$(ls release-packages/*.AppImage)" \
             --out linux-appimage-shipped-evidence
 
+      - name: Prove the shipped native AppImage launches and stages its browser helper
+        if: needs.gate.outputs.linux == 'native'
+        run: |
+          bash tools/run-in-login-session.sh xvfb-run -a node tools/linux-shipped-package-gate.mjs --native \
+            --format appimage \
+            --package "$(ls release-packages/*.AppImage)" \
+            --out linux-appimage-shipped-evidence
+
+      - name: Prove that updating the published app keeps the vault
+        if: needs.gate.outputs.linux == 'native'
+        run: |
+          for kind in deb rpm AppImage; do
+            bash tools/run-in-login-session.sh xvfb-run -a node tools/test-app-update.mjs \
+              --previous "$(ls previous-release/*.$kind)" \
+              --previous-sums previous-release/SHA256SUMS-linux \
+              --package "$(ls release-packages/*.$kind)" \
+              --out linux-update-evidence
+          done
+
       - name: Inventory the bundled AppImage libraries
+        if: needs.gate.outputs.linux == 'tauri'
         run: |
           version=$(node -p "require('./package.json').version")
           npm run supply-chain:sbom:appimage -- \
@@ -330,13 +451,21 @@ jobs:
             --out "release-evidence/sesame-$version-appimage.cdx.json"
 
       - name: Audit the locked SBOM and the AppImage inventory against OSV advisories
+        if: needs.gate.outputs.linux == 'tauri'
         run: |
           version=$(node -p "require('./package.json').version")
           npm run supply-chain:sbom:audit -- \
             --sbom "release-evidence/sesame-$version.cdx.json" \
             --sbom "release-evidence/sesame-$version-appimage.cdx.json"
 
+      - name: Audit the locked SBOM of the native app against OSV advisories
+        if: needs.gate.outputs.linux == 'native'
+        run: |
+          version=$(node -p "require('./package.json').version")
+          npm run supply-chain:sbom:audit -- --sbom "release-evidence/sesame-$version.cdx.json"
+
       - name: Check the bundled WebKitGTK against the upstream advisories
+        if: needs.gate.outputs.linux == 'tauri'
         run: |
           version=$(node -p "require('./package.json').version")
           node tools/check-webkitgtk-advisories.mjs --sbom "release-evidence/sesame-$version-appimage.cdx.json"
@@ -344,6 +473,7 @@ jobs:
       # The shipped binary has no test bridge, so vault behavior is proven on
       # the test-featured package through the same installed-package layout.
       - name: Prove the installed package vault lifecycle
+        if: needs.gate.outputs.linux == 'tauri'
         env:
           VITE_SESAME_WDIO: 'true'
         run: |
@@ -351,6 +481,14 @@ jobs:
           npx tauri build --features wdio --config src-tauri/tauri.wdio.conf.json --bundles deb -- --locked
           xvfb-run -a node tools/linux-installed-package-gate.mjs \
             --package "$(ls src-tauri/target/release/bundle/deb/*.deb)" \
+            --out linux-vault-evidence
+
+      - name: Prove the installed native package vault lifecycle
+        if: needs.gate.outputs.linux == 'native'
+        run: |
+          node tools/build-native-test-app.mjs --deb
+          bash tools/run-in-login-session.sh xvfb-run -a node tools/linux-installed-package-gate.mjs --native \
+            --package "$(ls src-lattice/target/test-bridge/bundle/deb/*.deb)" \
             --out linux-vault-evidence
 
       - name: Check that no test changed the packages
@@ -381,7 +519,7 @@ jobs:
           retention-days: 14
 
   sign-and-attest:
-    needs: [build-and-test, test-packages]
+    needs: [build-and-test, test-packages, native-tests]
     runs-on: ubuntu-24.04
     environment: release-build
     permissions:

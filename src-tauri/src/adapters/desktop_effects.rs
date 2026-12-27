@@ -13,7 +13,7 @@ use crate::release::ReleasePresence;
 use crate::sync::coordinator::ManualRun;
 use crate::vault::recovery_health::RecoveryHealth;
 use crate::vault::throttle::{PersistedPinThrottle, PinAttemptGuard};
-use crate::vault::{UnlockedVault, VaultResult, VaultSnapshot, VaultState};
+use crate::vault::{ClosedVault, UnlockedVault, VaultResult, VaultSnapshot};
 
 pub(crate) struct DesktopHostEffects<'a> {
     app: &'a AppHandle,
@@ -52,8 +52,12 @@ impl DesktopEffects for DesktopHostEffects<'_> {
         Some(SyncStore::new(data_dir))
     }
 
-    fn observe_lock(&self, state: &VaultState) {
-        crate::rollback_guard::observe_lock(self.app, state);
+    fn observe_lock(&self) {
+        crate::rollback_guard::observe_lock(self.app);
+    }
+
+    fn remember_closed(&self, closed: &ClosedVault) {
+        crate::rollback_guard::remember_closed(self.app, closed);
     }
 
     fn clear_armed_clipboard(&self) -> VaultResult<()> {

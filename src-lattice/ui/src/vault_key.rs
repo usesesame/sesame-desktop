@@ -29,6 +29,8 @@ pub enum KeyMsg {
     AllowCapture(bool),
     CancelRequest,
     Review,
+    Replace,
+    Kept,
     Saved,
     SaveFile,
     Done,
@@ -161,6 +163,11 @@ impl Desktop {
 
     pub(super) fn key_dialog_open(&self) -> bool {
         self.new_kit().is_some() || self.workflows.vault_key.form.is_some()
+    }
+
+    pub(super) fn key_error(&self) -> Option<&Arc<str>> {
+        let error = self.workflows.vault_key.error.as_ref();
+        error.filter(|_| !self.key_dialog_open())
     }
 
     pub(super) fn key_dialog(&self) -> Option<El<Msg>> {
@@ -494,7 +501,7 @@ impl Desktop {
                     KeyMsg::CancelRequest,
                 )),
         };
-        let shown_error = state.error.as_ref().filter(|_| !self.key_dialog_open());
+        let shown_error = self.key_error();
         el("section")
             .class("settings-group")
             .child(el("h3").text("Password and recovery"))
@@ -547,6 +554,13 @@ impl Desktop {
             KeyMsg::Review if !shown => {
                 self.update(Msg::Navigate(Page::Settings), cx);
                 self.handle_workflow(WorkflowMsg::SelectSettingsTab(SettingsTab::Security), cx);
+            }
+            KeyMsg::Replace if !shown => {
+                self.key_action(KeyMsg::Review, cx);
+                self.key_action(KeyMsg::Open(KeyForm::RequestKit), cx);
+            }
+            KeyMsg::Kept if !shown => {
+                self.send_key_change(Change::Key(KeyChange::KitSaved), Sent::Plain, cx)
             }
             KeyMsg::Open(form) if settings && !shown => {
                 state.close();

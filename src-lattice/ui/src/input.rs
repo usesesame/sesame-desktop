@@ -148,6 +148,9 @@ pub fn dispatch<M: TextMeasure>(rt: &mut Runtime<Desktop, M>, event: &Event) -> 
         reply.session_reset |= moved.session_reset;
         reply.close |= moved.close;
     }
+    if rt.program.list_drag.active() {
+        reply.cursor = Some(latticeui::platform::Cursor::ColResize);
+    }
     if let Some(moved) = home_drag::follow(rt, event) {
         reply.redraw |= moved.redraw;
         reply.session_reset |= moved.session_reset;
@@ -190,7 +193,7 @@ pub fn start<M: TextMeasure>(runtime: &mut Runtime<Desktop, M>) {
             } else if runtime.program.is_setup_active() {
                 "setup-password"
             } else {
-                PASSWORD_ID
+                runtime.program.unlock_target()
             },
         )
     {

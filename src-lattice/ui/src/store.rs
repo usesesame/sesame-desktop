@@ -6,6 +6,8 @@ use backend::{
 use std::time::Duration;
 use worker::{Request, ResultData, Worker};
 
+const PIN_FAILED: &str = "Sesame couldn't check your PIN. Use your master password, and set a new PIN if this keeps happening.";
+
 pub(super) const REFRESH_FAILED: &str = "Sesame couldn't refresh the vault. Refresh before saving.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -138,6 +140,21 @@ impl Store {
 
     pub(super) fn pin_busy(&self) -> bool {
         matches!(self.mutating, Some((_, MutationKind::Pin)))
+    }
+
+    #[cfg(test)]
+    pub(super) fn pretend_changing(&mut self, kind: MutationKind) {
+        self.mutating = Some((self.ticket(), kind));
+    }
+
+    pub(super) fn may_end_the_pin(&self) -> bool {
+        matches!(
+            self.mutating,
+            Some((
+                _,
+                MutationKind::Key | MutationKind::Pin | MutationKind::Service(..)
+            ))
+        )
     }
 
     pub(super) fn asks_password(&self) -> bool {
@@ -477,6 +494,8 @@ impl Desktop {
         model.workflows.security_prefs.windows_hello_available = vault.supports_windows_hello();
         model.workflows.security_prefs.pin_offered =
             access.as_ref().is_none_or(|host| host.pin_ready());
+        model.workflows.security_prefs.password_first = access.is_none();
+        model.workflows.unlock_method = model.workflows.security_prefs.usual_unlock();
         model.store.supports_notes = notes.is_some();
         model.store.worker = Some(Worker::with_sign_in(Indexed::locked(vault, notes), access));
         model
@@ -631,9 +650,7 @@ impl Desktop {
             );
         }
         if let Some(enabled) = services.as_ref().and_then(|s| s.desktop.pin_enabled) {
-            let prefs = &mut self.workflows.security_prefs;
-            prefs.pin_enabled = enabled;
-            prefs.pin_offered = enabled;
+            self.workflows.security_prefs.set_pin_enabled(enabled);
         }
         if let Some(enabled) = services.as_ref().and_then(|s| s.desktop.hello_enabled) {
             self.workflows.security_prefs.windows_hello_available = enabled;
@@ -963,8 +980,10 @@ impl Desktop {
                 self.store.new_vault = self.is_setup_active() && pin == Some(false);
                 self.workflows.setup = Default::default();
                 if let Some(enabled) = pin {
-                    self.workflows.security_prefs.pin_enabled = enabled;
-                    self.workflows.security_prefs.pin_offered = enabled;
+                    self.workflows.security_prefs.set_pin_enabled(enabled);
+                }
+                if self.workflows.unlock_method == UnlockMethod::Pin {
+                    self.workflows.security_prefs.password_first = false;
                 }
                 self.workflows.security_prefs.pin_attempts = 0;
                 self.apply_snapshot(Arc::unwrap_or_clone(rows), cx);
@@ -995,8 +1014,9 @@ impl Desktop {
                         self.workflows.setup = Default::default();
                         self.workflows.unlock_method = UnlockMethod::Password;
                         self.workflows.security_prefs.pin_offered = pin;
+                        self.workflows.security_prefs.pin_in_doubt = false;
                         self.unlock.error = None;
-                        self.unlock.restored = Some(
+                        self.unlock.note = Some(
                             "Backup restored. Unlock with the password or recovery kit for that backup."
                                 .into(),
                         );
@@ -1065,6 +1085,15 @@ impl Desktop {
                     }
                     self.unlock.error = Some("Incorrect PIN. Try again.".into());
                     cx.focus("unlock-pin");
+                    return;
+                }
+                if self.workflows.unlock_method == UnlockMethod::Pin
+                    && matches!(result, Err(Failure::Storage))
+                {
+                    self.workflows.security_prefs.password_first = true;
+                    self.workflows.unlock_method = UnlockMethod::Password;
+                    self.unlock.note = Some(PIN_FAILED.into());
+                    cx.focus(PASSWORD_ID);
                     return;
                 }
                 if let Err(Failure::Said(reason)) = &result {

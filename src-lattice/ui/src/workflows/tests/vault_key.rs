@@ -117,6 +117,7 @@ impl RecordVault for KeyVault {
             }
             Change::Key(KeyChange::KitSaved) => {
                 held.desktop.new_kit = None;
+                held.desktop.kit_unsaved = false;
                 "saved"
             }
             Change::Key(KeyChange::AskPassword(on, proof)) => {
@@ -396,6 +397,51 @@ fn a_kit_request_shows_everywhere_until_it_is_cancelled() {
     assert_eq!(sent(&held), ["cancel"]);
     assert!(input::node(&rt, "review-kit-request").is_none());
     assert!(input::node(&rt, "request-kit").is_some());
+}
+
+fn with_a_lost_kit() -> (TestRt, Arc<Mutex<Held>>) {
+    let (mut rt, held) = security();
+    held.lock().unwrap().desktop.kit_unsaved = true;
+    click(&mut rt, "toggle-ask-password");
+    pump_worker(&mut rt);
+    assert_eq!(sent(&held), ["ask"]);
+    click(&mut rt, "nav-vault");
+    assert!(account::page(&rt).contains(LOST_KIT));
+    (rt, held)
+}
+
+const LOST_KIT: &str = "Did you save your new recovery kit? Your old one no longer works.";
+
+#[test]
+fn a_lost_kit_leads_to_a_request_for_another() {
+    let (mut rt, held) = with_a_lost_kit();
+    click(&mut rt, "replace-kit");
+    type_into(&mut rt, "key-current", "fictional");
+    click(&mut rt, "key-submit");
+    pump_worker(&mut rt);
+    assert_eq!(sent(&held), ["request"]);
+    click(&mut rt, "nav-vault");
+    assert!(!account::page(&rt).contains(LOST_KIT));
+    click(&mut rt, "review-kit-request");
+    click(&mut rt, "cancel-kit-request");
+    pump_worker(&mut rt);
+    click(&mut rt, "nav-vault");
+    assert!(account::page(&rt).contains(LOST_KIT));
+}
+
+#[test]
+fn a_kit_that_was_saved_after_all_clears_the_notice() {
+    let (mut rt, held) = with_a_lost_kit();
+    held.lock().unwrap().refuse = Some(Failure::Storage);
+    click(&mut rt, "kit-kept");
+    pump_worker(&mut rt);
+    assert!(account::page(&rt).contains(LOST_KIT));
+    assert!(account::page(&rt).contains("Sesame couldn't finish this. Try again."));
+    click(&mut rt, "kit-kept");
+    pump_worker(&mut rt);
+    assert_eq!(sent(&held), ["saved"]);
+    assert!(!account::page(&rt).contains(LOST_KIT));
+    assert!(!account::page(&rt).contains("Sesame couldn't finish this."));
 }
 
 #[test]

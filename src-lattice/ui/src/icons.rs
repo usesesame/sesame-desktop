@@ -21,6 +21,7 @@ pub const ICONS: &[(&str, &[Part])] = &[
             Part::Solid(&Part::Circle(15., 18., 1.5)),
         ],
     ),
+    ("corner", &[Part::Path("M20.4 7.7A18 18 0 0 1 7.7 20.4")]),
     (
         "grid",
         &[

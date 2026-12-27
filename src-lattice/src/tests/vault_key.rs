@@ -5,7 +5,7 @@ use sesame_app::application;
 use sesame_app::application::recovery_replacement::TrustedTime;
 use sesame_app::application::sync::SyncStore;
 use sesame_app::sync::state::SyncState;
-use sesame_native_ui::backend::{KeyChange, ReleaseKind, SecretField};
+use sesame_native_ui::backend::{Change, KeyChange, ReleaseKind, SecretField};
 use std::sync::Arc;
 use zeroize::Zeroizing;
 
@@ -189,6 +189,161 @@ fn a_new_kit_stays_until_confirmed_and_a_lock_forgets_it() {
     vault.host.unlock(last.as_str().into(), &|| true).unwrap();
     assert!(vault.core.held_kit().is_none());
     vault.host.lock();
+}
+
+fn told_unsaved(vault: &Opened) -> bool {
+    vault.host.services().unwrap().unwrap().desktop.kit_unsaved
+}
+
+fn with_a_lost_kit(label: &str) -> (Opened, String, String) {
+    let mut vault = opened(label);
+    assert!(!told_unsaved(&vault));
+    let next = fictional_password();
+    vault
+        .change(change(&vault.password, &vault.kit, &next), None)
+        .unwrap();
+    let lost = vault.core.held_kit().unwrap().kit.expose().to_owned();
+    assert!(!told_unsaved(&vault));
+    vault.host.lock();
+    vault.host.unlock(next.as_str().into(), &|| true).unwrap();
+    assert!(told_unsaved(&vault));
+    (vault, next, lost)
+}
+
+#[test]
+fn a_kit_lost_to_a_lock_is_told_until_the_person_says_they_have_it() {
+    #[cfg(target_os = "linux")]
+    if super::run_in_test_wallet() {
+        return;
+    }
+    let (mut vault, next, lost) = with_a_lost_kit("kit-lost");
+    let noted = vault.dir.0.join(crate::unsaved_kit::FILE_NAME);
+    let body = std::fs::read_to_string(&noted).unwrap();
+    for secret in [&lost, &vault.kit, &next] {
+        assert!(!body.contains(secret.as_str()));
+        assert!(!body.contains(&secret.replace('-', "")));
+    }
+    vault.host.lock();
+    let mut later =
+        LatticeVaultHost::new(HostCore::new(AppPaths::from_data_dir(vault.dir.0.clone())));
+    later.unlock(next.as_str().into(), &|| true).unwrap();
+    assert!(later.services().unwrap().unwrap().desktop.kit_unsaved);
+    later.lock();
+    vault.host.unlock(next.as_str().into(), &|| true).unwrap();
+    vault.change(KeyChange::KitSaved, None).unwrap();
+    assert!(!told_unsaved(&vault) && !noted.exists());
+    vault.host.lock();
+    vault.host.unlock(next.as_str().into(), &|| true).unwrap();
+    assert!(!told_unsaved(&vault));
+    vault.host.lock();
+}
+
+#[test]
+fn a_confirmed_kit_is_never_called_lost() {
+    #[cfg(target_os = "linux")]
+    if super::run_in_test_wallet() {
+        return;
+    }
+    let mut vault = opened("kit-confirmed");
+    let next = fictional_password();
+    vault
+        .change(change(&vault.password, &vault.kit, &next), None)
+        .unwrap();
+    vault.change(KeyChange::KitSaved, None).unwrap();
+    vault.host.lock();
+    vault.host.unlock(next.as_str().into(), &|| true).unwrap();
+    assert!(!told_unsaved(&vault));
+    vault.host.lock();
+}
+
+#[test]
+fn a_kit_saved_to_a_file_is_never_called_lost() {
+    #[cfg(target_os = "linux")]
+    if super::run_in_test_wallet() {
+        return;
+    }
+    let mut vault = opened("kit-file");
+    let files = TempDataDir::new("kit-file-elsewhere");
+    let next = fictional_password();
+    vault
+        .change(change(&vault.password, &vault.kit, &next), None)
+        .unwrap();
+    let kit = vault.core.held_kit().unwrap().kit;
+    let mut save = |kit: Secret, proof: &str, name: &str| {
+        let path = files.0.join(name);
+        crate::attachments::CHOSEN.set(Some(path.clone()));
+        let stamp = vault.core.current().unwrap().0;
+        let saved = vault
+            .host
+            .change(stamp, Change::SaveKit(kit, proof.into()), &|| true);
+        (saved.is_ok(), path.exists())
+    };
+    let noted = vault.dir.0.join(crate::unsaved_kit::FILE_NAME);
+    assert_eq!(
+        save(kit.clone(), &vault.password, "refused.txt"),
+        (false, false)
+    );
+    assert!(noted.exists());
+    assert_eq!(save(kit, &next, "kept.txt"), (true, true));
+    assert!(!noted.exists());
+    vault.host.lock();
+    vault.host.unlock(next.as_str().into(), &|| true).unwrap();
+    assert!(!told_unsaved(&vault));
+    vault.host.lock();
+}
+
+#[test]
+fn opening_with_the_kit_shows_it_was_never_lost() {
+    #[cfg(target_os = "linux")]
+    if super::run_in_test_wallet() {
+        return;
+    }
+    let (mut vault, next, lost) = with_a_lost_kit("kit-found");
+    vault.host.lock();
+    assert!(
+        vault
+            .host
+            .unlock_recovery(vault.kit.as_str().into(), &|| true)
+            .is_err()
+    );
+    vault.host.unlock(next.as_str().into(), &|| true).unwrap();
+    assert!(told_unsaved(&vault));
+    vault.host.lock();
+    vault
+        .host
+        .unlock_recovery(lost.as_str().into(), &|| true)
+        .unwrap();
+    assert!(!told_unsaved(&vault));
+    vault.host.lock();
+}
+
+#[test]
+fn a_note_about_another_kit_or_a_damaged_one_says_nothing() {
+    #[cfg(target_os = "linux")]
+    if super::run_in_test_wallet() {
+        return;
+    }
+    let (vault, next, _) = with_a_lost_kit("kit-other");
+    let noted = vault.dir.0.join(crate::unsaved_kit::FILE_NAME);
+    let right = std::fs::read(&noted).unwrap();
+    for wrong in [
+        br#"{"kitNonce":"another"}"#.to_vec(),
+        br#"{"kitNonce":""}"#.to_vec(),
+        b"{".to_vec(),
+        Vec::new(),
+        vec![b' '; 4096],
+    ] {
+        std::fs::write(&noted, wrong).unwrap();
+        assert!(!told_unsaved(&vault));
+    }
+    std::fs::write(&noted, right).unwrap();
+    assert!(told_unsaved(&vault));
+    let stamp = vault.core.current().unwrap().0;
+    vault
+        .core
+        .remove_local_vault(stamp, next.as_str().into(), &|| true)
+        .unwrap();
+    assert!(!noted.exists());
 }
 
 #[test]

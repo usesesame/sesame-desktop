@@ -86,7 +86,7 @@ impl Desktop {
     pub(super) fn enter_vault(&mut self, cx: &mut Context<Msg>) {
         self.unlock.password.wipe();
         self.unlock.error = None;
-        self.unlock.restored = None;
+        self.unlock.note = None;
         self.workflows.unlock_pin.wipe();
         self.workflows.unlock_recovery.wipe();
         self.workflows.security_prefs.pin_attempts = 0;
@@ -101,7 +101,14 @@ impl Desktop {
         cx.focus(self.vault_focus_target());
     }
 
+    pub(super) fn doubt_the_pin(&mut self) {
+        if self.store.may_end_the_pin() {
+            self.workflows.security_prefs.pin_in_doubt = true;
+        }
+    }
+
     pub(super) fn lock(&mut self, cx: &mut Context<Msg>) {
+        self.doubt_the_pin();
         self.quick = None;
         self.store.typing = None;
         self.approval.stop_sync();
@@ -124,6 +131,7 @@ impl Desktop {
         self.workflows.wipe_secrets(Some(cx));
         self.integrations.wipe_transient();
         self.clear_open = false;
+        self.findings = Default::default();
         self.store.item_log = None;
         self.store.activity_item = None;
         self.store.login_check = None;
@@ -139,6 +147,6 @@ impl Desktop {
             .log_activity(backend::ActivityKind::VaultLocked, "Local vault", "Locked");
         cx.forget_item();
         self.refresh_shown();
-        cx.focus(PASSWORD_ID);
+        cx.focus(self.unlock_target());
     }
 }

@@ -1,3 +1,4 @@
+use super::*;
 use latticeui::dom::{Document, NodeId, NodeRef};
 
 const SETTLED: &str = "data-settled";
@@ -8,16 +9,32 @@ struct Mark {
     css: String,
 }
 
+pub fn settle<M: TextMeasure>(rt: &mut Runtime<Desktop, M>) {
+    hop::restore(rt);
+    flow::restore(rt);
+    selection::place_markers(rt);
+    flow::settle(rt);
+    hop::settle(rt);
+}
+
+fn inline_style(doc: &Document, node: NodeId) -> &str {
+    doc.element(node)
+        .and_then(|element| element.inline_style.as_deref())
+        .unwrap_or_default()
+}
+
 pub(super) struct Marks {
-    ours: &'static str,
+    opens: String,
+    closes: String,
     held: Vec<Mark>,
     settled: Vec<NodeRef>,
 }
 
 impl Marks {
-    pub fn new(ours: &'static str) -> Self {
+    pub fn new(ours: &str) -> Self {
         Self {
-            ours,
+            opens: format!("/*{ours}*/"),
+            closes: format!("/*{ours} ends*/"),
             held: Vec::new(),
             settled: Vec::new(),
         }
@@ -95,27 +112,31 @@ impl Marks {
     }
 
     fn own_style(&self, doc: &Document, node: NodeId) -> String {
-        let style = doc
-            .element(node)
-            .and_then(|element| element.inline_style.as_deref())
-            .unwrap_or_default();
-        let mut own = style[..style.find(self.ours).unwrap_or(style.len())].to_owned();
-        if !own.is_empty() && !own.ends_with(';') {
-            own.push(';');
-        }
-        own
+        let style = inline_style(doc, node);
+        let Some((before, ours)) = style.split_once(&self.opens) else {
+            return style.to_owned();
+        };
+        let after = ours.split_once(&self.closes).map_or("", |(_, after)| after);
+        format!("{before}{after}")
     }
 
     fn write(&self, doc: &mut Document, node: NodeId, mark: &Mark) {
         if let Some((name, value)) = mark.attr {
             doc.set_attr(node, name, Some(value));
         }
-        let own = self.own_style(doc, node);
-        let style = if mark.css.is_empty() {
-            own
+        let ours = if mark.css.is_empty() {
+            String::new()
         } else {
-            format!("{own}{}:1;{}", self.ours, mark.css)
+            format!("{}{}{}", self.opens, mark.css, self.closes)
         };
+        if !ours.is_empty() && inline_style(doc, node).contains(&ours) {
+            return;
+        }
+        let mut style = self.own_style(doc, node);
+        if !ours.is_empty() && !style.is_empty() && !style.ends_with([';', '/']) {
+            style.push(';');
+        }
+        style += &ours;
         doc.set_inline_style(node, (!style.is_empty()).then_some(&style));
     }
 }

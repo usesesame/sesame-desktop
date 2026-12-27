@@ -7,7 +7,7 @@ use zeroize::Zeroizing;
 use crate::sync::coordinator::ManualRun;
 use crate::vault::recovery_health::RecoveryHealth;
 use crate::vault::throttle::{PersistedPinThrottle, PinAttemptGuard};
-use crate::vault::{UnlockedVault, VaultResult, VaultSnapshot, VaultState};
+use crate::vault::{ClosedVault, UnlockedVault, VaultResult, VaultSnapshot};
 
 pub mod approval_slot;
 pub mod backups;
@@ -129,7 +129,8 @@ pub trait DesktopEffects: Sync {
     fn observe_unlock(&self, snapshot: &VaultSnapshot);
     fn claim_idle_sync_store(&self) -> Option<(sync::SyncStore, ManualRun)>;
     fn sync_store(&self) -> Option<sync::SyncStore>;
-    fn observe_lock(&self, state: &VaultState);
+    fn observe_lock(&self);
+    fn remember_closed(&self, closed: &ClosedVault);
     fn clear_armed_clipboard(&self) -> VaultResult<()>;
     fn copy_secret(
         &self,

@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path'
 import process from 'node:process'
 
 import { UNSTAGED_TAURI_CONFIG, executableSuffix } from './browser-host.mjs'
-import { launchApp, openBridge, recordStep, stopApp } from './desktop-e2e-bridge.mjs'
+import { judgeAppStop, launchApp, openBridge, recordStep, stopApp } from './desktop-e2e-bridge.mjs'
 import {
   fictionalLogin,
   checkUpgrade,
@@ -22,13 +22,12 @@ import {
   stationOriginPolicy,
 } from './extension-journey.mjs'
 import { brokerSocketFits, createApprover, createCallQueue, isLoopbackOrigin, judgeStation, nativeDialogTitles, requiredStationSteps, stationTargetDirectory, stationTauriConfig } from './extension-station.mjs'
+import { nativeStationPrograms, nativeStationSteps, openNativeDriver } from './native-extension-app.mjs'
 
 const root = resolve('.')
 const manifest = join(root, 'src-tauri', 'Cargo.toml')
 const suffix = executableSuffix()
 const targetDirectory = stationTargetDirectory(root, process.env)
-const desktopExe = join(targetDirectory, 'debug', `sesame${suffix}`)
-const hostExe = join(targetDirectory, 'debug', `sesame-browser-host${suffix}`)
 const masterPassword = 'fictional extension station vault'
 
 function parseArguments(argv) {
@@ -45,10 +44,13 @@ function parseArguments(argv) {
       const path = argv[++index]
       if (!path || path.startsWith('--')) throw new Error(`Missing unpacked directory for ${argument}`)
       options[argument === '--upgrade-from' ? 'from' : 'to'] = resolve(path)
-    } else if (argument === '--keep') options.keep = true
+    } else if (argument === '--native') options.native = true
+    else if (argument === '--app-directory') options.appDirectory = resolve(argv[++index] ?? '')
+    else if (argument === '--keep') options.keep = true
     else throw new Error(`Unknown argument: ${argument}`)
   }
   if (Boolean(options.from) !== Boolean(options.to)) throw new Error('Supply both unpacked versions for the upgrade check.')
+  if (options.appDirectory && !options.native) throw new Error('--app-directory names a native test build, so it needs --native.')
   return options
 }
 
@@ -62,7 +64,9 @@ function run(command, args, environment) {
   if (result.status !== 0) throw new Error(`${command} ${args.join(' ')} failed`)
 }
 
-function buildBinaries(testRoot, browser) {
+function buildTauriPrograms(testRoot, browser) {
+  const app = join(targetDirectory, 'debug', `sesame${suffix}`)
+  const host = join(targetDirectory, 'debug', `sesame-browser-host${suffix}`)
   const frontendDist = join(testRoot, 'dist')
   const wdioConfig = JSON.parse(readFileSync(join(root, 'src-tauri', 'tauri.wdio.conf.json'), 'utf8'))
   const config = stationTauriConfig({ wdioConfig, unstagedConfig: UNSTAGED_TAURI_CONFIG, frontendDist })
@@ -74,8 +78,9 @@ function buildBinaries(testRoot, browser) {
     '--features', 'wdio,browser-helper-dev,tauri/custom-protocol',
     '--bin', 'sesame', '--bin', 'sesame-browser-host',
   ], environment)
-  if (!existsSync(desktopExe)) throw new Error(`Desktop binary not found at ${desktopExe}`)
-  if (!existsSync(hostExe)) throw new Error(`Browser host binary not found at ${hostExe}`)
+  if (!existsSync(app)) throw new Error(`Desktop binary not found at ${app}`)
+  if (!existsSync(host)) throw new Error(`Browser host binary not found at ${host}`)
+  return { app, host }
 }
 
 function readHostContract(extensionDirectory) {
@@ -99,25 +104,25 @@ function scratchEnvironment(testRoot) {
   return { ...process.env, ...directories }
 }
 
-function writeHostManifest(testRoot, contract) {
+function writeHostManifest(testRoot, contract, host) {
   const directory = join(testRoot, 'native-host')
   mkdirSync(directory, { recursive: true })
   const path = join(directory, 'app.usesesame.browser.json')
   writeFileSync(path, `${JSON.stringify({
     name: contract.host_name,
     description: 'Sesame Browser Helper native host',
-    path: realpathSync(hostExe),
+    path: realpathSync(host),
     type: 'stdio',
     allowed_origins: [`chrome-extension://${contract.official_extension_id}/`],
   }, null, 2)}\n`)
   return path
 }
 
-function appRegisteredOrigins(environment, contract) {
+function appRegisteredOrigins(environment, contract, host) {
   const path = join(environment.XDG_CONFIG_HOME, 'google-chrome', 'NativeMessagingHosts', `${contract.host_name}.json`)
   try {
     const registered = JSON.parse(readFileSync(path, 'utf8'))
-    const sameHost = realpathSync(registered.path) === realpathSync(hostExe)
+    const sameHost = realpathSync(registered.path) === realpathSync(host)
     const sameOrigins = JSON.stringify(registered.allowed_origins) === JSON.stringify(contract.allowed_origins)
     return sameHost && sameOrigins
       ? { ok: true, value: registered.allowed_origins }
@@ -176,14 +181,14 @@ async function waitForBrokerSocket(environment, desktop) {
   throw new Error('The desktop broker did not create its socket within 60 seconds.')
 }
 
-async function pairBrowser(station, call, answerNativeDialog) {
+async function pairBrowser(station, call, driver) {
   const unpaired = await station.connect()
   if (unpaired?.diagnostic?.code !== 'pairing-required' || unpaired?.state === 'ready') {
     throw new Error('An unpaired browser must ask for pairing before it can fill.')
   }
   const start = await call('manage_browser_pairing', { action: 'start' })
   if (!start.ok) throw new Error('The desktop did not open enrollment.')
-  await station.pair(() => answerNativeDialog('pair'))
+  await station.pair(driver.confirmPairing)
 }
 
 function focusDesktop(pid) {
@@ -194,7 +199,8 @@ function focusDesktop(pid) {
   if (focus.status !== 0) throw new Error('Could not focus the test desktop for approval.')
 }
 
-async function checkPackages({ options, steps, call, approver, answerNativeDialog, desktopPid, testRoot }, connectionOptions, origin) {
+async function checkPackages({ options, steps, call, driver, testRoot }, connectionOptions, origin) {
+  const { approver } = driver
   const expected = readHostContract(options.extensionDirectory).official_extension_id
   const manifest = path => JSON.parse(readFileSync(join(path, 'manifest.json'), 'utf8'))
   const shipping = JSON.parse(readFileSync(join(options.extensionDirectory, 'manifests', 'chrome.json'), 'utf8'))
@@ -207,7 +213,7 @@ async function checkPackages({ options, steps, call, approver, answerNativeDialo
     const unpacked = upgrade ? options.from : options.to
     let installed = await openJourney({ ...connectionOptions, scratch, unpacked })
     try {
-      await pairBrowser(installed, call, answerNativeDialog)
+      await pairBrowser(installed, call, driver)
       const version = upgrade ? source.version : target.version
       const initial = judgeReconnect({ id: expected, version }, installed.identity, await installed.connect())
       if (!initial.ok) throw new Error(initial.error)
@@ -224,7 +230,7 @@ async function checkPackages({ options, steps, call, approver, answerNativeDialo
       approver.allow(stationOriginPolicy([origin]), async () => {
         if (beforeApproval) return
         beforeApproval = await installed.fieldValues(login.page)
-        focusDesktop(desktopPid)
+        await driver.focus()
       })
       login.press()
       const values = await installed.waitForFill(login.page)
@@ -239,13 +245,14 @@ async function checkPackages({ options, steps, call, approver, answerNativeDialo
 }
 
 async function journey(settings) {
-  const { options, steps, call, approver, answerNativeDialog, hostManifest, environment, testRoot, evidenceDirectory, fixtures } = settings
+  const { options, steps, call, driver, hostManifest, environment, testRoot, evidenceDirectory, fixtures } = settings
+  const { approver } = driver
   const [home, other] = fixtures
   const connectionOptions = { extensionDirectory: options.extensionDirectory, hostManifest, environment }
   if (options.from) await checkPackages(settings, connectionOptions, home.origin)
   let station = await openJourney({ ...connectionOptions, scratch: testRoot })
   try {
-    await pairBrowser(station, call, answerNativeDialog)
+    await pairBrowser(station, call, driver)
     const connection = await station.connect()
     const connected = connection?.diagnostic?.code === 'connected' && connection?.state === 'ready' && connection?.capabilities?.desktopAvailable === true
     recordStep(steps, 'extension.connect', {
@@ -274,11 +281,11 @@ async function journey(settings) {
     await station.release(foreign)
 
     const unlock = async () => {
-      const unlocked = await call('unlock_vault', { request: { masterPassword } })
+      const unlocked = await driver.unlock()
       if (!unlocked.ok) throw new Error('The desktop did not unlock for the pending fill.')
     }
     const beginLockedFill = async () => {
-      const locked = await call('lock_vault')
+      const locked = await driver.lock()
       if (!locked.ok) throw new Error(`The vault did not lock: ${locked.error}`)
       const before = promptCount(approver, home.origin)
       const attempt = await station.attemptFill(`${home.origin}/login`, { locked: true })
@@ -315,6 +322,39 @@ async function journey(settings) {
   }
 }
 
+function openTauriDriver({ call, pid }) {
+  const answerNativeDialog = (kind) => {
+    const titles = kind === 'pair' ? '^Pair this browser$' : `^(${nativeDialogTitles.join('|')})$`
+    const answer = spawn('xdotool', ['search', '--sync', '--all', '--pid', String(pid), '--name', titles, 'windowfocus', '--sync', 'sleep', '1.6', 'key', 'Tab', 'Return'], { stdio: 'ignore' })
+    const timer = setTimeout(() => answer.kill(), 20000)
+    const answered = new Promise((resolveAnswer) => {
+      answer.on('exit', () => { clearTimeout(timer); resolveAnswer() })
+      answer.on('error', () => { clearTimeout(timer); resolveAnswer() })
+    })
+    answered.cancel = () => answer.kill()
+    return answered
+  }
+  return {
+    focus: () => focusDesktop(pid),
+    confirmPairing: () => answerNativeDialog('pair'),
+    approver: createApprover({ call, answerNativeDialog }),
+    unlock: () => call('unlock_vault', { request: { masterPassword } }),
+    lock: () => call('lock_vault'),
+  }
+}
+
+async function reopenLocked({ steps, call, stop, launch, driver }) {
+  const stopped = recordStep(steps, 'app.stop', judgeAppStop(await stop()))
+  if (!stopped.ok) throw new Error(stopped.error)
+  launch()
+  const status = await call('get_vault_status')
+  const locked = status.ok && status.value.exists === true && status.value.unlocked === false
+  recordStep(steps, 'app.reopen', { ok: locked, error: status.error ?? 'The desktop did not reopen with a locked vault.' })
+  if (!locked) throw new Error('The desktop did not reopen with a locked vault.')
+  const unlocked = recordStep(steps, 'vault.unlock', await driver.unlock())
+  if (!unlocked.ok) throw new Error(unlocked.error)
+}
+
 async function main() {
   if (process.platform !== 'linux') {
     console.log('The Linux extension native-host harness runs only on Linux; use npm run desktop:host:test on Windows.')
@@ -326,7 +366,11 @@ async function main() {
   }
 
   const options = parseArguments(process.argv.slice(2))
-  const required = options.from ? [...requiredStationSteps, 'extension.fresh-fill', 'extension.upgrade', 'extension.upgrade-fill'] : requiredStationSteps
+  const required = [
+    ...requiredStationSteps,
+    ...(options.native ? nativeStationSteps : []),
+    ...(options.from ? ['extension.fresh-fill', 'extension.upgrade', 'extension.upgrade-fill'] : []),
+  ]
   if (!existsSync(options.extensionDirectory)) throw new Error(`The extension checkout is missing: ${options.extensionDirectory}`)
   const contract = readHostContract(options.extensionDirectory)
   const testRoot = mkdtempSync(join(tmpdir(), 'sesame-extension-native-host-'))
@@ -337,10 +381,10 @@ async function main() {
   mkdirSync(evidenceDirectory, { recursive: true })
   const extensionRequire = createRequire(join(options.extensionDirectory, 'package.json'))
   const browser = realpathSync(process.env.SESAME_BROWSER_TEST_EXECUTABLE || extensionRequire('playwright-core').chromium.executablePath())
-  buildBinaries(testRoot, browser)
+  const programs = options.native ? nativeStationPrograms(options.appDirectory) : buildTauriPrograms(testRoot, browser)
 
   const desktopEnvironment = scratchEnvironment(testRoot)
-  const hostManifest = writeHostManifest(testRoot, contract)
+  const hostManifest = writeHostManifest(testRoot, contract, programs.host)
   const browserEnvironment = {
     ...process.env,
     XDG_RUNTIME_DIR: desktopEnvironment.XDG_RUNTIME_DIR,
@@ -356,19 +400,15 @@ async function main() {
   const bridge = await openBridge(`extension-station-${Math.random().toString(16).slice(2)}${Date.now().toString(16)}`)
   const call = createCallQueue((command, args) => bridge.call(command, args))
   const fixtures = [await startFixtureServer(), await startFixtureServer()]
-  const desktop = launchApp({ binary: desktopExe, root: testRoot, bridge, log, env: desktopEnvironment })
-  const answerNativeDialog = (kind) => {
-    const titles = kind === 'pair' ? '^Pair this browser$' : `^(${nativeDialogTitles.join('|')})$`
-    const answer = spawn('xdotool', ['search', '--sync', '--all', '--pid', String(desktop.pid), '--name', titles, 'windowfocus', '--sync', 'sleep', '1.6', 'key', 'Tab', 'Return'], { stdio: 'ignore' })
-    const timer = setTimeout(() => answer.kill(), 20000)
-    const answered = new Promise((resolveAnswer) => {
-      answer.on('exit', () => { clearTimeout(timer); resolveAnswer() })
-      answer.on('error', () => { clearTimeout(timer); resolveAnswer() })
-    })
-    answered.cancel = () => answer.kill()
-    return answered
-  }
-  const approver = createApprover({ call, answerNativeDialog })
+  const profile = options.native ? join(testRoot, 'profile') : testRoot
+  mkdirSync(profile, { recursive: true, mode: 0o700 })
+  let desktop = null
+  const launch = () => { desktop = launchApp({ binary: programs.app, root: profile, bridge, log, env: desktopEnvironment }) }
+  launch()
+  const driver = options.native
+    ? openNativeDriver({ call, environment: { ...process.env, ...desktopEnvironment }, masterPassword })
+    : openTauriDriver({ call, pid: desktop.pid })
+  const { approver } = driver
   let failure = null
 
   try {
@@ -376,7 +416,7 @@ async function main() {
     recordStep(steps, 'app.launch', { ok: connected, error: connected ? undefined : 'The desktop never connected to the test bridge.' })
     if (!connected) throw new Error('The desktop never connected to the test bridge.')
     await waitForBrokerSocket(desktopEnvironment, desktop)
-    recordStep(steps, 'browser.registration', appRegisteredOrigins(desktopEnvironment, contract))
+    recordStep(steps, 'browser.registration', appRegisteredOrigins(desktopEnvironment, contract, programs.host))
 
     const created = await call('create_vault', { request: { masterPassword } })
     recordStep(steps, 'vault.create', { ok: created.ok, error: created.error })
@@ -390,10 +430,12 @@ async function main() {
     })
     recordStep(steps, 'vault.seed', { ok: seeded.ok, error: seeded.error })
 
+    if (options.native) await reopenLocked({ steps, call, stop: () => stopApp(desktop), launch, driver })
+
     approver.allow((origin) => isLoopbackOrigin(origin))
     approver.start()
     recordStep(steps, 'extension.suite', await runExtensionSuite(options.extensionDirectory, browserEnvironment, options.testNamePattern, evidenceDirectory))
-    await journey({ options, steps, call, approver, desktopPid: desktop.pid, answerNativeDialog, hostManifest, environment: browserEnvironment, testRoot, evidenceDirectory, fixtures })
+    await journey({ options, steps, call, driver, hostManifest, environment: browserEnvironment, testRoot, evidenceDirectory, fixtures })
     await approver.stop()
     const clean = approver.failures.length === 0 && approver.refusals.length === 0
     recordStep(steps, 'approvals.expected', {

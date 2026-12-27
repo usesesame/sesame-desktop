@@ -22,6 +22,10 @@ use sesame_native_ui::remembered::Theme;
 use sesame_native_ui::shell_bridge::{Activator, DesktopShell};
 use sesame_native_ui::{Application, Desktop, Window, load, stylist};
 
+#[cfg(any(target_os = "linux", windows))]
+mod last_use;
+#[cfg(all(test, target_os = "linux"))]
+mod last_use_tests;
 #[cfg(target_os = "linux")]
 mod login_session;
 #[cfg(all(test, target_os = "linux"))]
@@ -134,6 +138,8 @@ struct Opening {
     theme: Option<Theme>,
     integrations: bool,
     shell: Option<DesktopShell>,
+    #[cfg(feature = "test-bridge")]
+    test: Option<crate::test_bridge::Test>,
 }
 
 #[cfg(any(target_os = "linux", windows))]
@@ -199,6 +205,10 @@ fn open(
     if opening.integrations {
         core.start_integrations(window.runtime.sender())?;
     }
+    #[cfg(feature = "test-bridge")]
+    if let Some(test) = opening.test {
+        test.start(core)?;
+    }
     Ok((window, theme, profile))
 }
 
@@ -262,8 +272,14 @@ fn installed(_: impl Iterator<Item = std::ffi::OsString>) -> Result<(), String> 
 
 #[cfg(any(target_os = "linux", windows))]
 fn installed(args: impl Iterator<Item = std::ffi::OsString>) -> Result<(), String> {
+    #[cfg(feature = "test-bridge")]
+    let test = crate::test_bridge::Test::from_environment(env::args_os().skip(1))?;
     let minimized = starts_minimized(args)?;
-    let shell = DesktopShell::installed(edition::startup_executable()?, minimized)?;
+    let shell = DesktopShell::installed(
+        edition::startup_executable()?,
+        minimized,
+        last_use::ComputerUse::default(),
+    )?;
     #[cfg(windows)]
     let shell = shell.with_system_startup(sesame_lattice::startup::WindowsStartup::default());
     let activator = shell.activator();
@@ -275,7 +291,11 @@ fn installed(args: impl Iterator<Item = std::ffi::OsString>) -> Result<(), Strin
     if matches!(instance, Ok(SingleInstanceRole::Secondary)) {
         return Ok(());
     }
-    let opened = AppPaths::installed().and_then(|paths| {
+    #[cfg(feature = "test-bridge")]
+    let paths = test.paths();
+    #[cfg(not(feature = "test-bridge"))]
+    let paths = AppPaths::installed();
+    let opened = paths.and_then(|paths| {
         sesame_core::platform::create_private_dir(paths.data_dir())
             .map_err(|_| "Sesame couldn't open its data folder. Check its permissions.")?;
         open(
@@ -285,6 +305,8 @@ fn installed(args: impl Iterator<Item = std::ffi::OsString>) -> Result<(), Strin
                 theme: None,
                 integrations: true,
                 shell: Some(shell),
+                #[cfg(feature = "test-bridge")]
+                test: Some(test),
             },
             session_monitor,
         )
@@ -364,7 +386,13 @@ fn preview(config: LaunchConfig) -> Result<(), String> {
     };
     let shell = config
         .trial
-        .then(|| DesktopShell::trial(PREVIEW_ID, config.start_minimized))
+        .then(|| {
+            DesktopShell::trial(
+                PREVIEW_ID,
+                config.start_minimized,
+                last_use::ComputerUse::default(),
+            )
+        })
         .transpose()?;
     let (window, theme, profile) = open(
         Opening {
@@ -373,6 +401,8 @@ fn preview(config: LaunchConfig) -> Result<(), String> {
             theme: config.theme,
             integrations: config.integrations,
             shell,
+            #[cfg(feature = "test-bridge")]
+            test: None,
         },
         session_monitor,
     )?;

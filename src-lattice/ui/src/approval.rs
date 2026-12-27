@@ -135,6 +135,7 @@ pub enum Event {
     Sync(u64, Box<backend::SyncDetails>),
     UpdateReady(String),
     IdleCheck(u64),
+    LastUse(std::time::Instant),
     StayUnlocked,
     PairingExpired(String),
     Tray(bool, bool),
@@ -583,6 +584,7 @@ impl Desktop {
                 self.integrations.about.available = Some(version);
             }
             Event::IdleCheck(serial) if !input => self.check_idle(serial, cx),
+            Event::LastUse(at) if !input => self.computer_used(at, cx),
             Event::Icons(epoch, icons) if !input => {
                 if let Some(data) = self.store.connected.data.as_mut().filter(|d| {
                     d.stamp.epoch == epoch

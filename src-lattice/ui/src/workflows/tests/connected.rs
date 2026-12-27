@@ -753,7 +753,7 @@ fn unlocking_offers_a_pin_only_when_one_is_set_and_names_the_restored_copy() {
     rt.view_mut().update().unwrap();
     assert!(input::node(&rt, "unlock-method-pin").is_none());
     rt.program.workflows.security_prefs.pin_offered = true;
-    rt.program.unlock.restored = Some("Sesame kept the previous vault as copy.sesame.".into());
+    rt.program.unlock.note = Some("Sesame kept the previous vault as copy.sesame.".into());
     rt.sender().send(Msg::Password("x".into())).unwrap();
     rt.advance(Duration::ZERO);
     rt.view_mut().update().unwrap();
@@ -1121,7 +1121,7 @@ fn security_opens_breached_logins_shortens_long_lists_and_merges_a_choice() {
     .into();
     let logins = (0..3)
         .map(|index| DuplicateLogin {
-            id: format!("login-{index}"),
+            id: ["sample-login", "login-1", "login-2"][index].into(),
             title: format!("Harbor {index}"),
             site: "harbor.example".into(),
             username: "alex".into(),
@@ -1138,11 +1138,17 @@ fn security_opens_breached_logins_shortens_long_lists_and_merges_a_choice() {
     }
     click(&mut rt, "nav-security");
     assert!(screen_text(&rt, "2 of 7 in good shape"));
-    assert!(screen_text(&rt, "Expired cards"));
-    assert!(screen_text(&rt, "Show all 7"));
+    assert!(screen_text(&rt, "Fix these first"));
+    assert!(screen_text(&rt, "Expired card"));
+    assert_eq!(vault_nodes(&rt, "checkup-login").len(), 7);
+    assert!(input::node(&rt, "finding-logins-with-breached-passwords-3").is_some());
+    assert!(input::node(&rt, "compare-0").is_none());
     click(&mut rt, "show-old-passwords");
-    assert!(screen_text(&rt, "Show fewer"));
+    assert!(!screen_text(&rt, "Fix these first"));
+    assert_eq!(vault_nodes(&rt, "checkup-login").len(), 7);
 
+    click(&mut rt, "show-duplicates");
+    assert!(screen_text(&rt, "3 logins for harbor.example"));
     click(&mut rt, "compare-0");
     assert!(events.try_recv().is_err());
     click(&mut rt, "pick-login-1");
@@ -1336,17 +1342,14 @@ fn with_issues(rt: &mut TestRt, kinds: &[&'static str], site: &str) {
 
 fn open_finding(rt: &mut TestRt, title: &'static str) {
     click(rt, "nav-security");
+    let kind = format!("show-{}", crate::findings::slug(title));
+    if input::node(rt, &kind).is_some() {
+        click(rt, &kind);
+    }
     let doc = &rt.view().doc;
-    let list = doc
-        .descendants(doc.root())
-        .into_iter()
-        .find(|&node| {
-            doc.element(node)
-                .is_some_and(|el| el.get_attr("aria-label") == Some(title))
-        })
-        .unwrap();
+    assert!(screen_text(rt, title));
     let row = doc
-        .descendants(list)
+        .descendants(doc.root())
         .into_iter()
         .find(|&node| {
             doc.element(node)
@@ -1424,6 +1427,58 @@ fn a_login_opened_from_security_says_what_is_wrong_and_offers_the_fix() {
 }
 
 #[test]
+fn security_shows_each_login_once_and_going_back_returns_to_it() {
+    let (mut rt, _) = setup(false);
+    saved_logins(&mut rt, 4);
+    let kinds: [&[&'static str]; 4] = [
+        &["old-password", "url"],
+        &["weak-password", "reused-password", "url", "totp"],
+        &["reused-password"],
+        &[],
+    ];
+    for (login, kinds) in std::rc::Rc::make_mut(&mut rt.program.logins)
+        .iter_mut()
+        .zip(kinds)
+    {
+        let options = LoginOptions {
+            issue_kinds: kinds.to_vec(),
+            ..Default::default()
+        };
+        std::rc::Rc::make_mut(login).options = Some(Box::new(options));
+    }
+    redraw(&mut rt);
+    click(&mut rt, "nav-security");
+    let order: Vec<_> = vault_nodes(&rt, "checkup-login")
+        .into_iter()
+        .map(|node| rt.view().doc.element(node).unwrap().id.clone().unwrap())
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "finding-weak-passwords-1",
+            "finding-reused-passwords-2",
+            "finding-old-passwords-0"
+        ]
+    );
+    assert!(screen_text(&rt, "Weak, reused and 2 more"));
+    assert!(screen_text(&rt, "Over a year old, no website"));
+
+    click(&mut rt, "show-reused-passwords");
+    assert_eq!(vault_nodes(&rt, "checkup-login").len(), 2);
+    assert!(screen_text(&rt, "Also weak, no website and 1 more"));
+    click(&mut rt, "finding-reused-passwords-2");
+    assert_eq!(rt.program.page, Some(Page::Vault));
+    click(&mut rt, "back");
+    assert_eq!(rt.program.page, Some(Page::Security));
+    assert_eq!(vault_nodes(&rt, "checkup-login").len(), 2);
+    assert_eq!(focused(&rt), Some("finding-reused-passwords-2"));
+
+    with_issues(&mut rt, &["url"], "");
+    assert!(input::node(&rt, "show-reused-passwords").is_none());
+    assert_eq!(vault_nodes(&rt, "checkup-login").len(), 4);
+}
+
+#[test]
 fn a_breached_login_opened_from_security_names_the_breach() {
     let (mut rt, _) = setup(false);
     saved_logins(&mut rt, 1);
@@ -1446,14 +1501,14 @@ fn a_long_finding_lists_every_login() {
     let (mut rt, _) = setup(false);
     saved_logins(&mut rt, 260);
     click(&mut rt, "nav-security");
-    click(&mut rt, "show-old-passwords");
-    assert_eq!(vault_nodes(&rt, "checkup-login").len(), 200);
-    assert!(screen_text(&rt, "Showing 200 of 260"));
+    assert_eq!(vault_nodes(&rt, "checkup-login").len(), 40);
+    assert!(screen_text(&rt, "Showing 40 of 260"));
+    click(&mut rt, "more-old-passwords");
+    assert_eq!(vault_nodes(&rt, "checkup-login").len(), 240);
+    assert_eq!(focused(&rt), Some("finding-old-passwords-40"));
     click(&mut rt, "more-old-passwords");
     assert_eq!(vault_nodes(&rt, "checkup-login").len(), 260);
     assert!(input::node(&rt, "more-old-passwords").is_none());
-    click(&mut rt, "show-old-passwords");
-    assert_eq!(vault_nodes(&rt, "checkup-login").len(), 5);
 }
 
 #[test]
@@ -1542,6 +1597,44 @@ fn the_list_divider_follows_the_pointer_and_saves_on_release() {
     assert_eq!(send(Event::Focus(false)), (400, false, 60.));
     assert_eq!(send(to(0.)), (400, false, 60.));
     assert_eq!(*saved.borrow(), [392, 400]);
+}
+
+#[test]
+fn dragging_the_list_divider_leaves_the_rest_of_the_page_alone() {
+    use latticeui::platform::{Button, Cursor};
+    let (model, _rx) = attached_model(false, false);
+    let mut rt = Application::new(model).into_runtime(
+        stylist(crate::load().sheet, 1120., 760., false),
+        latticeui::layout::FixedAdvance,
+    );
+    rt.view_mut().update().unwrap();
+    saved_logins(&mut rt, 20);
+    redraw(&mut rt);
+    let divider = input::node(&rt, "list-resizer").unwrap();
+    let bounds = rt.view().visible_bounds(divider).unwrap();
+    let (x, y) = (bounds.x + bounds.width / 2., bounds.y + 40.);
+    let over = |dx: f32| Event::PointerMoved { x: x + dx, y };
+    assert_eq!(dispatch(&mut rt, &over(0.)).cursor, Some(Cursor::ColResize));
+    dispatch(
+        &mut rt,
+        &Event::PointerButton {
+            button: Button::Left,
+            pressed: true,
+        },
+    );
+    rt.view_mut().update().unwrap();
+    let elements = rt.view().doc.len();
+    let mut restyles = 0;
+    for step in 1..20 {
+        let reply = dispatch(&mut rt, &over(step as f32));
+        assert_eq!(reply.cursor, Some(Cursor::ColResize));
+        assert_eq!(rt.program.list_width, 340 + step);
+        rt.view_mut().update().unwrap();
+        restyles += usize::from(rt.view().frame().unwrap().styles.restyled() * 10 > elements);
+    }
+    assert!(restyles <= 2, "{restyles} of 19 steps restyled the page");
+    let beyond = dispatch(&mut rt, &over(400.));
+    assert_eq!(beyond.cursor, Some(Cursor::ColResize));
 }
 
 #[test]

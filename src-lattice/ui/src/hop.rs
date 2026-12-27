@@ -1,4 +1,5 @@
 use super::*;
+use crate::home_drag::Held;
 use crate::marks::Marks;
 use latticeui::{
     dom::{Document, NodeId},
@@ -9,6 +10,7 @@ use latticeui::{
 pub(super) const LASTS: f64 = 0.46;
 const GLIDE: Easing = Easing::Bezier(0.22, 1., 0.36, 1.);
 const NOTICED: f32 = 0.5;
+const STILL: &str = "animation:none !important;";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Spot {
@@ -45,7 +47,7 @@ impl Spot {
 struct Slot {
     section: HomeSection,
     node: NodeId,
-    span: String,
+    area: String,
 }
 
 #[derive(Clone, Copy)]
@@ -55,17 +57,28 @@ struct Place {
     from: Option<Spot>,
 }
 
+struct Change {
+    order: Vec<(HomeSection, String)>,
+    seen: Vec<(HomeSection, Spot)>,
+    dropped: Option<HomeSection>,
+    rests: bool,
+    travels: bool,
+}
+
 pub(super) struct Hops {
     pub asked: bool,
     pub lead: Option<HomeSection>,
     editing: bool,
     order: Vec<(HomeSection, String)>,
     places: Vec<Place>,
+    board: Option<Spot>,
     marks: Marks,
+    stills: Marks,
     page: Marks,
     pinned: f32,
     tail: f32,
     carried: Option<(HomeSection, Spot)>,
+    change: Option<Change>,
     started: f64,
     moving: bool,
     turn: bool,
@@ -79,11 +92,14 @@ impl Default for Hops {
             editing: false,
             order: Vec::new(),
             places: Vec::new(),
-            marks: Marks::new("--hop"),
-            page: Marks::new("--hop"),
+            board: None,
+            marks: Marks::new("hop"),
+            stills: Marks::new("still"),
+            page: Marks::new("hop"),
             pinned: 0.,
             tail: 0.,
             carried: None,
+            change: None,
             started: 0.,
             moving: false,
             turn: false,
@@ -97,14 +113,11 @@ fn slots(doc: &Document) -> Vec<Slot> {
         .filter_map(|node| {
             let element = doc.element(node)?;
             let section = HomeSection::named(element.get_attr("data-section")?)?;
-            let span = element
-                .classes
-                .iter()
-                .filter(|name| name.starts_with("of-"));
+            let area = element.get_attr("data-area").unwrap_or_default();
             Some(Slot {
                 section,
                 node,
-                span: span.cloned().collect::<Vec<_>>().join(" "),
+                area: area.to_owned(),
             })
         })
         .collect()
@@ -140,6 +153,20 @@ fn measured<M: TextMeasure>(view: &View<M>, slots: &[Slot]) -> Vec<Place> {
         .collect()
 }
 
+fn measured_board<M: TextMeasure>(view: &View<M>, slots: &[Slot]) -> Option<Spot> {
+    let layout = &view.frame()?.layout;
+    let slot = slots.first()?.node;
+    let board = view.doc.ancestors(slot).next()?;
+    let within = layout.get(page(&view.doc, slot)?)?.border_box;
+    let area = layout.get(board)?.border_box;
+    Some(Spot {
+        x: area.x - within.x,
+        y: area.y - within.y,
+        width: area.width,
+        height: area.height,
+    })
+}
+
 pub(super) fn on_page<M: TextMeasure>(
     view: &View<M>,
     slot: NodeId,
@@ -165,6 +192,10 @@ impl Hops {
     pub fn shown(&self, section: HomeSection, now: f64) -> Option<Spot> {
         let place = self.places.iter().find(|place| place.section == section)?;
         Some(self.at(now, place))
+    }
+
+    pub fn board(&self) -> Option<Spot> {
+        self.board
     }
 
     pub fn rest(&self, section: HomeSection) -> Option<Spot> {
@@ -261,7 +292,7 @@ impl Hops {
                 })
                 .collect();
             for &part in &parts {
-                self.marks.settle(doc, part);
+                self.stills.set(doc, part, None, STILL.to_owned());
             }
             let (moved, wider, taller) = (from.moved(rest), from.wider(rest), from.taller(rest));
             if held == Some(slot.section) || !moved && !wider && !taller {
@@ -271,7 +302,7 @@ impl Hops {
             let mut names = Vec::new();
             if moved {
                 css += &format!(
-                    "--hop-x:{}px;--hop-y:{}px;",
+                    "transform:translate({}px,{}px);",
                     from.x - rest.x,
                     from.y - rest.y
                 );
@@ -290,7 +321,7 @@ impl Hops {
             if !names.is_empty() {
                 let runs = names
                     .iter()
-                    .map(|name| format!("{name}-{turn} {LASTS}s var(--glide) backwards"))
+                    .map(|name| format!("{name}-{turn} {LASTS}s var(--glide) both"))
                     .collect::<Vec<_>>()
                     .join(",");
                 css += &format!("animation:{runs};");
@@ -316,66 +347,84 @@ impl Hops {
     }
 }
 
-pub(super) fn restore<M: TextMeasure>(rt: &mut Runtime<Desktop, M>) {
-    if rt.program.hops.asked {
-        let mut hops = std::mem::take(&mut rt.program.hops);
-        let doc = &mut rt.view_mut().doc;
-        hops.marks.restore(doc);
-        hops.page.restore(doc);
-        rt.program.hops = hops;
-    }
+fn held<M: TextMeasure>(rt: &Runtime<Desktop, M>) -> Option<Held> {
+    let editing = rt.program.home.editing;
+    rt.program.home_drag.held().filter(|_| editing).cloned()
 }
 
-pub fn settle<M: TextMeasure>(rt: &mut Runtime<Desktop, M>) {
+pub fn restore<M: TextMeasure>(rt: &mut Runtime<Desktop, M>) {
     let now = rt.view().clock();
     let editing = rt.program.home.editing;
-    let held = rt.program.home_drag.held().filter(|_| editing);
-    let hops = &rt.program.hops;
+    let held = held(rt);
+    let mut hops = std::mem::take(&mut rt.program.hops);
+    let asked = std::mem::take(&mut hops.asked);
     let ended = hops.moving && now >= hops.started + LASTS;
     let dropped = hops
         .carried
         .map(|(section, _)| section)
-        .filter(|&section| held.is_none_or(|held| held.section != section));
-    if !hops.asked && !ended && held.is_none() && dropped.is_none() {
-        return;
-    }
-    let mut hops = std::mem::take(&mut rt.program.hops);
-    let asked = std::mem::take(&mut hops.asked);
-    let view = rt.view_mut();
-    let still = view.stylist.env.reduced_motion;
-    let slots = slots(&view.doc);
+        .filter(|&section| held.as_ref().is_none_or(|held| held.section != section));
     if asked || ended || dropped.is_some() {
-        let order: Vec<_> = slots
-            .iter()
-            .map(|slot| (slot.section, slot.span.clone()))
+        let view = rt.view_mut();
+        let still = view.stylist.env.reduced_motion;
+        let doc = &mut view.doc;
+        let order: Vec<_> = slots(doc)
+            .into_iter()
+            .map(|slot| (slot.section, slot.area))
             .collect();
         let reordered = (editing || hops.editing)
             && !hops.order.is_empty()
             && !order.is_empty()
             && order != hops.order;
         let travels = !still && (reordered || dropped.is_some());
-        if travels || ended || !hops.moving {
-            let seen = hops.seen(now);
-            hops.clear(&mut view.doc);
-            if dropped.is_some() {
-                hops.carried = None;
-            }
+        let rests = travels || ended || !hops.moving;
+        let seen = hops.seen(now);
+        if rests {
+            hops.clear(doc);
+            hops.carried = hops.carried.filter(|_| dropped.is_none());
+        }
+        hops.stills.restore(doc);
+        hops.marks.restore(doc);
+        hops.page.restore(doc);
+        hops.change = Some(Change {
+            order,
+            seen,
+            dropped,
+            rests,
+            travels,
+        });
+    }
+    rt.program.hops = hops;
+}
+
+pub fn settle<M: TextMeasure>(rt: &mut Runtime<Desktop, M>) {
+    let now = rt.view().clock();
+    let editing = rt.program.home.editing;
+    let held = held(rt);
+    if rt.program.hops.change.is_none() && held.is_none() {
+        return;
+    }
+    let mut hops = std::mem::take(&mut rt.program.hops);
+    let view = rt.view_mut();
+    let slots = slots(&view.doc);
+    if let Some(change) = hops.change.take() {
+        if change.rests {
             if view.update().is_err() {
                 rt.program.hops = Hops::default();
                 return;
             }
             hops.places = measured(view, &slots);
-            if travels {
-                let holding = held.map(|held| held.section);
-                hops.start(&mut view.doc, &slots, &seen, holding, dropped);
+            hops.board = measured_board(view, &slots);
+            if change.travels {
+                let holding = held.as_ref().map(|held| held.section);
+                hops.start(&mut view.doc, &slots, &change.seen, holding, change.dropped);
                 hops.started = now;
                 hops.moving = true;
             }
             hops.editing = editing;
-            hops.hold_page(view, &slots, held.is_some(), travels);
+            hops.hold_page(view, &slots, held.is_some(), change.travels);
         }
         hops.lead = None;
-        hops.order = order;
+        hops.order = change.order;
         hops.editing = editing;
     }
     if let Some(held) = held

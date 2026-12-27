@@ -45,11 +45,16 @@ fn the_home_page_keeps_the_chosen_sections_and_their_order() {
     click(&mut rt, "home-show-health");
     click(&mut rt, "home-show-types");
     click(&mut rt, "home-up-folders");
-    let kept = ["favourites", "-health", "folders", "recent", "types"];
-    assert_eq!(*saved.borrow(), kept);
-    assert_eq!(sections(&rt), ["favourites", "folders", "recent", "types"]);
+    let kept = saved.borrow().clone();
+    let order = ["favourites", "-health", "recent", "folders", "types"];
+    assert_eq!(kept[..5], order);
+    assert_eq!(sections(&rt), ["folders", "favourites", "recent", "types"]);
 
-    let (mut rt, saved) = remembering(&kept);
+    let words: Vec<&str> = kept.iter().map(String::as_str).collect();
+    let (rt, _) = remembering(&words);
+    assert_eq!(sections(&rt), ["folders", "favourites", "recent", "types"]);
+
+    let (mut rt, saved) = remembering(&["favourites", "-health", "folders", "recent", "types"]);
     assert_eq!(sections(&rt), ["favourites", "folders", "recent", "types"]);
     click(&mut rt, "edit-home");
     click(&mut rt, "home-reset");
@@ -86,6 +91,33 @@ fn sections_change_only_while_the_page_is_being_edited() {
     click(&mut rt, "edit-home");
     hide(&mut rt);
     assert_eq!(saved.borrow()[2], "-recent");
+}
+
+#[test]
+fn making_the_list_wider_keeps_the_page_open_for_editing() {
+    let mut rt = Application::new(Desktop::scene(false, true, "list")).into_runtime(
+        stylist(crate::load().sheet, 1120., 760., false),
+        latticeui::layout::FixedAdvance,
+    );
+    rt.view_mut().update().unwrap();
+    click(&mut rt, "edit-home");
+    let divider = input::node(&rt, "list-resizer").unwrap();
+    let bounds = rt.view().visible_bounds(divider).unwrap();
+    let (x, y) = (bounds.x + bounds.width / 2., bounds.y + 40.);
+    let button = |pressed| Event::PointerButton {
+        button: Button::Left,
+        pressed,
+    };
+    let over = |x| Event::PointerMoved { x, y };
+    let before = rt.program.list_width;
+    for event in [over(x), button(true), over(x + 30.), button(false)] {
+        input::dispatch(&mut rt, &event);
+        refresh_view(&mut rt);
+    }
+    assert_eq!(rt.program.list_width, before + 30);
+    assert!(rt.program.home.editing);
+    click(&mut rt, "nav-history");
+    assert!(!rt.program.home.editing);
 }
 
 #[test]
@@ -145,26 +177,37 @@ fn hiding_a_section_stops_copies_from_it() {
 #[test]
 fn a_dragged_section_lands_where_it_was_dropped() {
     let (mut rt, saved) = remembering(&[]);
-    let place = |rt: &mut TestRt, section, onto| {
-        let message = crate::HomeMsg::Place(section, onto);
-        rt.program.home_message(message, &mut Context::default());
+    let place = |rt: &mut TestRt, section, (x, y): (usize, usize)| {
+        for message in [crate::HomeMsg::Place(section, x, y), crate::HomeMsg::Drop] {
+            rt.program.home_message(message, &mut Context::default());
+        }
         refresh_view(rt);
     };
     rt.program.room = 1_280.;
-    place(&mut rt, HomeSection::Folders, HomeSection::Favourites);
+    place(&mut rt, HomeSection::Folders, (0, 0));
     assert!(saved.borrow().is_empty());
     click(&mut rt, "edit-home");
-    rt.program.room = 2_100.;
-    place(&mut rt, HomeSection::Health, HomeSection::Favourites);
-    assert!(saved.borrow().is_empty());
-    rt.program.room = 1_280.;
-    place(&mut rt, HomeSection::Folders, HomeSection::Favourites);
+    place(&mut rt, HomeSection::Folders, (0, 0));
     assert_eq!(sections(&rt), ["folders", "favourites", "health", "recent"]);
-    place(&mut rt, HomeSection::Folders, HomeSection::Folders);
+    let kept = saved.borrow().clone();
     assert_eq!(
-        *saved.borrow(),
-        ["folders", "favourites", "health", "recent", "-types"]
+        kept[..5],
+        ["favourites", "health", "recent", "folders", "-types"]
     );
+    assert_eq!(kept[5], "mid-folders-am");
+    assert!(kept[5..].iter().all(|word| word.starts_with("mid-")));
+
+    rt.program.room = 2_100.;
+    refresh_view(&mut rt);
+    place(&mut rt, HomeSection::Health, (0, 0));
+    let kept = saved.borrow().clone();
+    assert!(kept.contains(&"wide-health-ae".to_owned()), "{kept:?}");
+    assert!(kept.contains(&"wide-favourites-ei".to_owned()), "{kept:?}");
+    assert!(kept.contains(&"mid-folders-am".to_owned()), "{kept:?}");
+
+    let words: Vec<&str> = kept.iter().map(String::as_str).collect();
+    let (again, _) = remembering(&words);
+    assert_eq!(again.program.home.layout, rt.program.home.layout);
 }
 
 #[test]
@@ -692,16 +735,16 @@ fn copying_twice_from_the_same_recent_row_copies_the_same_login() {
     for first in ways {
         let mut rt = remembering_use([ago(1), ago(2), ago(3)], Needs::Nothing);
         pump_worker(&mut rt);
-        assert_eq!(recent_names(&rt), ["Harbor", "Studio"]);
+        assert_eq!(recent_names(&rt), ["Harbor", "Studio", "Orchard"]);
         for copy in [first, &from_row] {
             copy(&mut rt);
             assert_eq!(copied_password(&mut rt), "fictional password of Studio");
             assert!(rt.program.logins[1].used > ago(1));
-            assert_eq!(recent_names(&rt), ["Harbor", "Studio"]);
+            assert_eq!(recent_names(&rt), ["Harbor", "Studio", "Orchard"]);
         }
         click(&mut rt, "nav-trash");
         click(&mut rt, "nav-vault");
-        assert_eq!(recent_names(&rt), ["Studio", "Harbor"]);
+        assert_eq!(recent_names(&rt), ["Studio", "Harbor", "Orchard"]);
     }
 }
 
@@ -736,10 +779,10 @@ fn a_use_that_is_saved_late_does_not_move_the_rows_of_recent() {
     rt.sender().send(late).unwrap();
     pump_worker(&mut rt);
     assert!(rt.program.logins[2].used > ago(1));
-    assert_eq!(recent_names(&rt), ["Harbor", "Studio"]);
+    assert_eq!(recent_names(&rt), ["Harbor", "Studio", "Orchard"]);
     click(&mut rt, "nav-trash");
     click(&mut rt, "nav-vault");
-    assert_eq!(recent_names(&rt), ["Orchard", "Harbor"]);
+    assert_eq!(recent_names(&rt), ["Orchard", "Harbor", "Studio"]);
 }
 
 #[test]
@@ -753,10 +796,10 @@ fn a_use_on_another_device_does_not_move_the_rows_of_recent() {
     rt.sender().send(Msg::Refresh).unwrap();
     pump_worker(&mut rt);
     assert!(rt.program.logins[2].used > ago(1));
-    assert_eq!(recent_names(&rt), ["Harbor", "Studio"]);
+    assert_eq!(recent_names(&rt), ["Harbor", "Studio", "Orchard"]);
     click(&mut rt, "nav-trash");
     click(&mut rt, "nav-vault");
-    assert_eq!(recent_names(&rt), ["Orchard", "Harbor"]);
+    assert_eq!(recent_names(&rt), ["Orchard", "Harbor", "Studio"]);
 }
 
 #[test]
@@ -768,7 +811,7 @@ fn a_first_use_elsewhere_joins_a_filtered_recent_below_the_rows_on_screen() {
     pump_worker(&mut rt);
     click(&mut rt, "account-2");
     click(&mut rt, "back");
-    assert_eq!(recent_names(&rt), ["Orchard", "Harbor"]);
+    assert_eq!(recent_names(&rt), ["Orchard", "Harbor", "Studio"]);
     let filter = Msg::Collection(Collection::Recent);
     rt.sender().send(filter).unwrap();
     pump_worker(&mut rt);
@@ -888,4 +931,226 @@ fn recent_says_how_long_ago_an_item_was_opened() {
         assert_eq!(part(&rt, "home-when").unwrap(), words);
     }
     HELD_CLOCK.set(None);
+}
+
+#[test]
+fn a_wide_home_opens_a_type_that_holds_no_favourite() {
+    let mut rt = make_runtime(Desktop::scene(false, true, "home"));
+    rt.program.room = 2300.;
+    for login in std::rc::Rc::make_mut(&mut rt.program.logins) {
+        std::rc::Rc::make_mut(login).favourite = false;
+    }
+    let kind = RecordKind::Login;
+    rt.sender().send(Msg::KindFilter(Some(kind))).unwrap();
+    rt.advance(Duration::ZERO);
+    rt.view_mut().update().unwrap();
+    assert!(rt.program.roomy());
+    let shown: Vec<_> = (0..rt.program.logins.len())
+        .filter(|&key| rt.program.on_home(key))
+        .collect();
+    assert!(!shown.is_empty());
+    assert!(shown.iter().all(|&key| rt.program.logins[key].kind == kind));
+}
+
+fn card(rt: &TestRt, section: HomeSection) -> (usize, usize, usize, usize) {
+    let plan = rt.program.plan();
+    let card = plan.cards.iter().find(|card| card.section == section);
+    let card = card.unwrap();
+    (card.x, card.y, card.wide, card.tall)
+}
+
+fn drawn(rt: &TestRt, section: &str) -> latticeui::layout::Rect {
+    let slot = input::node(rt, &format!("home-slot-{section}")).unwrap();
+    rt.view()
+        .frame()
+        .unwrap()
+        .layout
+        .get(slot)
+        .unwrap()
+        .border_box
+}
+
+#[test]
+fn every_section_fits_its_place_in_windows_of_any_width() {
+    for width in [980., 1_120., 1_360., 1_700., 2_560.] {
+        let mut rt = make_runtime(Desktop::scene(false, true, "list"));
+        input::dispatch(
+            &mut rt,
+            &Event::Resized {
+                width,
+                height: 1_300.,
+                scale: 1.,
+            },
+        );
+        refresh_view(&mut rt);
+        click(&mut rt, "edit-home");
+        if input::node(&rt, "home-show-types").is_some() && !sections(&rt).contains(&"types") {
+            click(&mut rt, "home-show-types");
+        }
+        for section in ["favourites", "health", "recent", "folders", "types"] {
+            let slot = drawn(&rt, section);
+            let view = rt.view();
+            let layout = &view.frame().unwrap().layout;
+            let node = input::node(&rt, &format!("home-slot-{section}")).unwrap();
+            for inside in view.doc.descendants(node) {
+                let parts = ["pass", "home-row", "place-tile", "home-verdict"];
+                let part = view
+                    .doc
+                    .element(inside)
+                    .is_some_and(|element| parts.iter().any(|part| element.has_class(part)));
+                if !part {
+                    continue;
+                }
+                let area = layout.get(inside).unwrap().border_box;
+                assert!(
+                    area.y + area.height <= slot.y + slot.height + 1.
+                        && area.x + area.width <= slot.x + slot.width + 1.,
+                    "{section} at {width}: {area:?} in {slot:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_section_can_be_made_smaller_and_larger_with_the_keyboard() {
+    let (mut rt, saved) = remembering(&[]);
+    rt.program.room = 2_100.;
+    click(&mut rt, "edit-home");
+    let (.., wide, tall) = card(&rt, HomeSection::Recent);
+    let press = |rt: &mut TestRt, key: Key| {
+        let handle = input::node(rt, "home-size-recent").unwrap();
+        rt.view_mut().focus(Some(handle), true);
+        crate::dispatch(
+            rt,
+            &Event::Key(KeyEvent {
+                key,
+                pressed: true,
+                repeat: false,
+                text: None,
+                modifiers: Modifiers::default(),
+            }),
+        );
+        refresh_view(rt);
+    };
+    press(&mut rt, Key::Left);
+    press(&mut rt, Key::Up);
+    let (x, _, narrower, shorter) = card(&rt, HomeSection::Recent);
+    assert_eq!((x, narrower, shorter), (0, wide - 1, tall - 1));
+    let word = |wide: usize, tall: usize| {
+        let letter = |at: usize| char::from(b'a' + at as u8);
+        format!("wide-recent-a{}{}", letter(wide), letter(tall))
+    };
+    assert!(saved.borrow().contains(&word(wide - 1, tall - 1)));
+    press(&mut rt, Key::Right);
+    press(&mut rt, Key::Down);
+    assert_eq!(card(&rt, HomeSection::Recent).2, wide);
+    for _ in 0..30 {
+        press(&mut rt, Key::Up);
+        press(&mut rt, Key::Left);
+    }
+    let (_, _, narrow, short) = card(&rt, HomeSection::Recent);
+    assert_eq!((narrow, short), (rt.program.sheet().least(), 2));
+    assert!(!vault_nodes(&rt, "home-recent").is_empty());
+}
+
+#[test]
+fn a_press_on_the_corner_steps_through_the_sizes() {
+    let mut rt = make_runtime(Desktop::scene(false, true, "list"));
+    rt.program.room = 2_100.;
+    click(&mut rt, "edit-home");
+    let mut seen = vec![card(&rt, HomeSection::Folders).2];
+    for _ in 0..6 {
+        click(&mut rt, "home-size-folders");
+        let wide = card(&rt, HomeSection::Folders).2;
+        if seen.contains(&wide) {
+            break;
+        }
+        seen.push(wide);
+    }
+    seen.sort_unstable();
+    assert_eq!(seen.last(), Some(&12));
+    assert!(seen.len() >= 4, "{seen:?}");
+}
+
+#[test]
+fn every_section_can_be_drawn_at_every_size() {
+    for width in [1_120., 2_560.] {
+        let mut rt = make_runtime(Desktop::scene(false, true, "list"));
+        input::dispatch(
+            &mut rt,
+            &Event::Resized {
+                width,
+                height: 1_300.,
+                scale: 1.,
+            },
+        );
+        refresh_view(&mut rt);
+        click(&mut rt, "edit-home");
+        if input::node(&rt, "home-show-types").is_some() {
+            click(&mut rt, "home-show-types");
+        }
+        let mut slim = 0;
+        for section in HomeSection::ALL {
+            for wide in [12, 6, 4, 2, 1] {
+                for tall in [24, 5, 3, 2, 1] {
+                    let size = crate::HomeMsg::Size(section, wide, tall);
+                    rt.program.home_message(size, &mut Context::default());
+                    refresh_view(&mut rt);
+                    slim += vault_nodes(&rt, "slim").len();
+                }
+            }
+            assert!(input::node(&rt, &format!("home-slot-{}", section.id())).is_some());
+        }
+        assert!(slim > 0, "no tile was ever too low for its icons");
+    }
+}
+
+#[test]
+fn a_smaller_favourites_section_keeps_every_card() {
+    let mut rt = make_runtime(Desktop::scene(false, true, "list"));
+    rt.program.room = 2_100.;
+    click(&mut rt, "edit-home");
+    let logins = rt.program.logins.iter();
+    let picked = logins.filter(|item| item.favourite && !item.deleted);
+    let picked = picked.count();
+    for (wide, tall) in [(2, 3), (4, 1), (4, 2), (6, 1), (12, 1), (12, 6)] {
+        let size = crate::HomeMsg::Size(HomeSection::Favourites, wide, tall);
+        rt.program.home_message(size, &mut Context::default());
+        refresh_view(&mut rt);
+        assert_eq!(vault_nodes(&rt, "pass").len(), picked, "{wide} by {tall}");
+    }
+}
+
+#[test]
+fn a_layout_made_in_a_large_window_returns_after_a_small_one() {
+    let mut rt = make_runtime(Desktop::scene(false, true, "list"));
+    let resize = |rt: &mut TestRt, width: f32| {
+        input::dispatch(
+            rt,
+            &Event::Resized {
+                width,
+                height: 1_300.,
+                scale: 1.,
+            },
+        );
+        refresh_view(rt);
+    };
+    resize(&mut rt, 2_560.);
+    click(&mut rt, "edit-home");
+    for (section, x, y) in [(HomeSection::Folders, 0, 0), (HomeSection::Health, 4, 0)] {
+        let message = crate::HomeMsg::Place(section, x, y);
+        rt.program.home_message(message, &mut Context::default());
+        refresh_view(&mut rt);
+    }
+    let made = rt.program.plan().cards;
+    for width in [1_360., 1_000., 1_700.] {
+        resize(&mut rt, width);
+        let plan = rt.program.plan();
+        let least = plan.sheet.least();
+        assert!(plan.cards.iter().all(|card| card.wide >= least), "{width}");
+        assert_eq!(plan.cards.len(), made.len());
+    }
+    resize(&mut rt, 2_560.);
+    assert_eq!(rt.program.plan().cards, made);
 }

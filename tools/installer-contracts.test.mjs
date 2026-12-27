@@ -387,6 +387,65 @@ test('the elevated installer runs the WebView2 setup it carries, from the protec
   assert.equal(section[download + 2], '!endif')
 })
 
+test('the installer closes only programs that run from the installed app file', () => {
+  const lines = instructions(read('src-tauri', 'nsis', 'installer.nsi'))
+  const macroBody = (name) => {
+    const start = lines.findIndex((line) => line.startsWith(`!macro ${name} `))
+    assert.ok(start >= 0, `${name} was not found, so this contract read nothing`)
+    return lines.slice(start + 1, lines.indexOf('!macroend', start))
+  }
+
+  assert.ok(!lines.some((line) => /CheckIfAppIsRunning|RestartManager_Shutdown|TerminateProcess|taskkill|KillProcess/i.test(line)), 'the installer closes programs in another way')
+  assert.equal(lines.filter((line) => line.includes('RmShutdown')).length, 1)
+
+  const found = macroBody('SESAME_FIND_RUNNING_APP')
+  assert.equal(found[found.indexOf('StrCpy $R1 "${executablePath}"') + 1], '!insertmacro SESAME_RESOLVE_PATH $R1')
+  assert.ok(found.includes('!insertmacro SESAME_RESOLVE_PATH $R3'), 'the two paths are compared in different forms')
+  const same = found.indexOf('${AndIf} $R3 == $R1')
+  assert.equal(found[same - 1], '${If} $R1 != ""')
+  assert.deepEqual(found.slice(same + 1, same + 6), [
+    'IntOp $1 $5 * ${SYSSIZEOF_RM_UNIQUE_PROCESS}',
+    '${IntPtrOp} $1 $R2 + $1',
+    "System::Call '*$1(i r7, i r8, i r9)'",
+    'IntOp $5 $5 + 1',
+    '${EndIf}',
+  ], 'a process is recorded without its start time or without the path check')
+  assert.equal(found.filter((line) => line === 'IntOp $5 $5 + 1').length, 1)
+
+  const closed = macroBody('SESAME_CLOSE_RUNNING_APP')
+  const shutdown = closed.findIndex((line) => line.includes('RmShutdown'))
+  assert.deepEqual(closed.slice(shutdown - 4, shutdown), [
+    '!insertmacro RestartManager_StartSession $R0',
+    '${If} $R0 != ""',
+    "System::Call 'RSTRTMGR::RmRegisterResources(i $R0, i 0, p 0, i r5, p R2, i 0, p 0) i .r0'",
+    '${If} $0 = 0',
+  ], 'the session that closes programs knows more than the processes of the app')
+  const answers = (body) => body.filter((line) => line.startsWith('StrCpy $R4 '))
+  assert.deepEqual(answers(closed.slice(0, closed.indexOf('${Do}'))), ['StrCpy $R4 ""'], 'the question is skipped because of what an earlier page left behind')
+  assert.equal(answers(closed).length, 2, 'the question can come back')
+  assert.ok(!found.some((line) => line.includes('$R4')), 'looking for the app overwrites the answer')
+  assert.deepEqual(closed.slice(closed.indexOf('${If} $5 > 0'), shutdown - 4), [
+    '${If} $5 > 0',
+    '${If} $R4 == ""',
+    '${AndIfNot} ${Silent}',
+    '${AndIf} $PassiveMode <> 1',
+    'MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "Sesame is open. Choose OK to close it and continue." /SD IDOK IDOK sesame_close_running_app',
+    'System::Free $R2',
+    'Abort "Sesame is open, so nothing was changed."',
+    'sesame_close_running_app:',
+    '${EndIf}',
+    'StrCpy $R4 "asked"',
+  ], 'an open app closes without the question, after Cancel, or an update stops to ask')
+
+  const uses = lines.filter((line) => line.startsWith('!insertmacro SESAME_CLOSE_RUNNING_APP '))
+  assert.deepEqual(uses, ['replace', 'remove'].map((action) => `!insertmacro SESAME_CLOSE_RUNNING_APP "$INSTDIR\\\${MAINBINARYNAME}.exe" ${action}`))
+  const install = lines.slice(lines.indexOf('Section Install'), lines.indexOf('Section Uninstall'))
+  const uninstall = lines.slice(lines.indexOf('Section Uninstall'))
+  assert.deepEqual(uninstall.slice(1, 5), ['!ifmacrodef NSIS_HOOK_PREUNINSTALL', '!insertmacro NSIS_HOOK_PREUNINSTALL', '!endif', uses[1]], 'the uninstall changes something before it knows that the app file can go')
+  const copied = install.indexOf('File "${MAINBINARYSRCPATH}"')
+  assert.deepEqual(install.slice(copied - 2, copied + 2), [uses[0], 'AllowSkipFiles off', 'File "${MAINBINARYSRCPATH}"', 'AllowSkipFiles on'], 'the app file is copied before it is free, or can be skipped')
+})
+
 test('no command the elevated installer runs comes from the registry of the current user', () => {
   const lines = instructions(read('src-tauri', 'nsis', 'installer.nsi'))
   const reads = lines.filter((line) => /^ReadReg\w+ \$\w+ (?:HKCU|HKEY_CURRENT_USER)\b/i.test(line))

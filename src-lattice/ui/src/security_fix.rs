@@ -1,5 +1,5 @@
 use super::*;
-use crate::security::{BREACHED, TWO_FACTOR};
+use crate::findings::{BREACHED, TWO_FACTOR};
 use backend::LoginOptions;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,7 +60,7 @@ impl Desktop {
         let blocked = self.store.mutation_blocked();
         let step = |step, label: &str, class: &str| {
             el("button")
-                .id(&format!("fix-{}", security::slug(label)))
+                .id(&format!("fix-{}", findings::slug(label)))
                 .attr("type", "button")
                 .class(class)
                 .attr_if("disabled", "", blocked && step != Step::Site)
@@ -69,7 +69,7 @@ impl Desktop {
         };
         let mut actions = el("div").class("pending-change-actions");
         let main = "secondary-button";
-        let kind = security::finding_kind(name);
+        let kind = findings::finding_kind(name);
         let text = match kind {
             Some("url") if has("url") => {
                 actions = actions.child(step(Step::Website, "Add website", main));

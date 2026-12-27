@@ -1,6 +1,6 @@
 # Sesame native desktop
 
-This app opens a Lattice window on Sesame's Rust vault services. Releases still ship the Tauri app. The commands below start a preview build, which keeps its own profile. Use fictional data and a new folder for it. Keep your everyday vault in the installed app.
+This is Sesame's desktop app for Windows and Linux. It opens a Lattice window on Sesame's Rust vault services. The commands below start a trial build, which keeps its own profile. Use fictional data and a new folder for it. Keep your everyday vault in the installed app.
 
 ## Try the window
 
@@ -52,13 +52,13 @@ Activity lets you choose how long to keep local records. Shortening that time re
 
 Settings has a Data section for imports and exports. CSV and JSON exports can contain readable passwords. Choose an encrypted backup to keep a protected copy.
 
-## Share a profile with the desktop app
+## Share a profile with an older version
 
-Only one Sesame app can open a profile at a time. The native app and the desktop app take the same lock, so the second one asks you to quit the first. A disk that does not support file locks has no such protection, and there Sesame relies on its check before each save. Releases of the desktop app up to 0.8.1 do not know about the lock. Quit them yourself before you open the same profile here.
+Only one Sesame app can open a profile at a time. This app and version 0.8.2 take the same lock, so the second one asks you to quit the first. A disk that does not support file locks has no such protection, and there Sesame relies on its check before each save. Versions up to 0.8.1 do not know about the lock. Quit them yourself before you open the same profile here.
 
-Before the native app opens a vault that another app saved last, it copies the file to `backups/sesame-before-switch-*.sesame` and compares the copy with the original. If the copy fails, the app stops and leaves the vault alone. It keeps the first copy and the four newest ones.
+Before this app opens a vault that another app saved last, it copies the file to `backups/sesame-before-switch-*.sesame` and compares the copy with the original. If the copy fails, the app stops and leaves the vault alone. It keeps the first copy and the four newest ones.
 
-Both apps keep the theme, timeouts, tray, sort order, shortcut and website icon choices in `desktop-preferences.json`. The desktop app writes that file from its own settings, so a choice made in the native app does not carry back.
+Both versions keep the theme, timeouts, tray, sort order, shortcut and website icon choices in `desktop-preferences.json`. Version 0.8.2 writes that file from its own settings, so a choice made here does not carry back.
 
 ## Native integrations under development
 
@@ -108,7 +108,7 @@ From the repository root, run the following command on Linux or Windows with Car
 npm run desktop:lattice:package
 ```
 
-Look in `src-lattice/target/packages` for the archive. Extract the entire folder and run `./Sesame-Trial` on Linux or `Sesame-Trial.cmd` on Windows. The launcher starts the trial with the browser and terminal listeners enabled. Local archives are unsigned. The installed desktop still uses Tauri.
+Look in `src-lattice/target/packages` for the archive. Extract the entire folder and run `./Sesame-Trial` on Linux or `Sesame-Trial.cmd` on Windows. The launcher starts the trial with the browser and terminal listeners enabled. Local archives are unsigned.
 
 On Windows, with NSIS on the build path, run `npm run desktop:lattice:installer` to prepare a per-user installer for Sesame Native Trial. The installer uses the same isolated trial profile. Remove browser registrations and disable startup before uninstalling. Removing the app leaves the trial vault on disk.
 

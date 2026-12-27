@@ -150,6 +150,7 @@ impl HostCore {
             diagnostics: self.diagnostics_count(),
             backup_health: None,
             new_kit: self.held_kit(),
+            kit_unsaved: self.newest_kit_unsaved(),
             kit_request: self.kit_request(),
             asks_password: self.asks_for_password(),
             screen_capture: self.screen_capture(),

@@ -350,6 +350,85 @@ pub(super) fn real_vault(dark: bool, wide: bool) -> Desktop {
     model
 }
 
+const TOWNS: [&str; 16] = [
+    "Alder", "Birch", "Cedar", "Dune", "Elm", "Fern", "Grove", "Heath", "Iris", "Juniper", "Kelp",
+    "Lark", "Moss", "Nettle", "Oak", "Pine",
+];
+const TRADES: [&str; 4] = ["Bank", "Books", "Travel", "Garden Club Members"];
+
+fn fill_busy<M: TextMeasure>(rt: &mut Runtime<Desktop, M>) {
+    let named = |index: usize| {
+        let (town, trade) = (TOWNS[index % 16], TRADES[index / 16]);
+        let site = format!("{}-{}.example", town.to_lowercase(), index / 16);
+        (format!("{town} {trade}"), site)
+    };
+    let logins = (0..64).map(|index| {
+        let (title, site) = named(index);
+        let issues = [
+            ("weak-password", index % 9 == 2),
+            ("reused-password", index % 5 == 2),
+            ("old-password", index % 3 == 0),
+            ("duplicate", index % 16 == 4),
+            ("url", index % 21 == 7),
+            ("totp", index % 8 != 1),
+            ("recovery", index % 7 != 1),
+        ];
+        Rc::new(Login {
+            initials: title.chars().take(1).collect(),
+            title,
+            username: ["alex@home.test", "alex", "alex.meadow@studio.test"][index % 3].into(),
+            site: if index % 21 == 7 { String::new() } else { site },
+            has_password: true,
+            kind: RecordKind::Login,
+            options: Some(Box::new(LoginOptions {
+                record_id: format!("item-{index}"),
+                issue_kinds: issues
+                    .into_iter()
+                    .filter_map(|(kind, found)| found.then_some(kind))
+                    .collect(),
+                ..Default::default()
+            })),
+            ..Default::default()
+        })
+    });
+    rt.program.logins = Rc::new(logins.collect());
+    let data = rt.program.store.connected.data.as_mut().unwrap();
+    let desktop = &mut data.desktop;
+    desktop.row_keys = (0..64)
+        .map(|index| (format!("item-{index}").into(), index))
+        .collect();
+    desktop.good_logins = rt
+        .program
+        .logins
+        .iter()
+        .filter(|login| login.options.as_ref().unwrap().issue_kinds.is_empty())
+        .count();
+    desktop.breach = BreachSummary {
+        finished: true,
+        message: "2 passwords appear in known breaches. Replace these first.".into(),
+        findings: vec![("item-12".into(), 4), ("item-31".into(), 1)],
+        ..Default::default()
+    };
+    desktop.two_factor = (0..64)
+        .step_by(6)
+        .map(|index| format!("item-{index}"))
+        .collect();
+    desktop.duplicates = [[4, 20], [36, 52]]
+        .map(|pair| {
+            pair.map(|index| DuplicateLogin {
+                id: format!("item-{index}"),
+                title: named(index).0,
+                site: named(index).1,
+                username: "alex".into(),
+                reason: "",
+            })
+            .into()
+        })
+        .into();
+    rt.program.recompute_findings();
+    rt.program.refresh_shown();
+}
+
 fn visit<M: TextMeasure>(rt: &mut Runtime<Desktop, M>, place: &str) {
     if let Some(tab) = place.strip_prefix("settings-") {
         press(rt, "nav-settings");
@@ -484,7 +563,7 @@ fn settle<M: TextMeasure>(rt: &mut Runtime<Desktop, M>) {
     }
 }
 
-const SCENES: &str = "locked blocked setup list detail search empty sort-open authenticator tools tools-passphrase tools-strength activity history trash backups security settings-general settings-security settings-account settings-sync settings-browser settings-extras settings-data settings-about browser-approval demo-select+check-0+check-2 demo-select+check-0+move demo-add-item+add-card demo-add-item+add-secure-note demo-filter real-list real-detail real-account-1+edit-login real-account-1+check-breach real-nav-authenticator real-nav-security real-nav-history real-nav-history+nav-activity real-nav-backups real-nav-trash real-approval real-quick real-synced real-sync-trouble real-nav-settings+settings-tab-sync+sync-create demo-account-1+copy-password+back demo-add-item+add-login+login-matching";
+const SCENES: &str = "locked blocked setup list detail search empty sort-open authenticator tools tools-passphrase tools-strength activity history trash backups security settings-general settings-security settings-account settings-sync settings-browser settings-extras settings-data settings-about browser-approval demo-select+check-0+check-2 demo-select+check-0+move demo-add-item+add-card demo-add-item+add-secure-note demo-filter real-list real-detail real-account-1+edit-login real-account-1+check-breach real-nav-authenticator real-nav-security busy-nav-security busy-nav-security+show-duplicates real-nav-history real-nav-history+nav-activity real-nav-backups real-nav-trash real-approval real-quick real-synced real-sync-trouble real-nav-settings+settings-tab-sync+sync-create demo-account-1+copy-password+back demo-add-item+add-login+login-matching";
 const SETTINGS: &str = " real-settings-general real-settings-security real-settings-browser real-settings-data real-settings-extras";
 
 fn draw(
@@ -502,8 +581,9 @@ fn draw(
     let mut warnings = loaded.sheet.warnings.clone();
     let real = scene.strip_prefix("real-");
     let demo = scene.strip_prefix("demo-");
+    let busy = scene.strip_prefix("busy-");
     let mut model = match scene {
-        _ if real.is_some() => real_vault(dark, w > 960),
+        _ if real.is_some() || busy.is_some() => real_vault(dark, w > 960),
         _ if demo.is_some() => Desktop::scene(dark, w > 960, "list"),
         "blocked" => Desktop::blocked(dark, sesame_core::profile_lock::PROFILE_IN_USE),
         _ => Desktop::scene(dark, w > 960, scene),
@@ -513,7 +593,10 @@ fn draw(
     model.room = w as f32 / model.scale;
     let mut rt = Runtime::new(model, sheet, loaded.text);
     start(&mut rt);
-    if let Some(place) = real.or(demo) {
+    if busy.is_some() {
+        fill_busy(&mut rt);
+    }
+    if let Some(place) = real.or(demo).or(busy) {
         visit(&mut rt, place);
     }
     crate::selection::place_markers(&mut rt);

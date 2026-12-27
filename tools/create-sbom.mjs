@@ -5,6 +5,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { desktopGraph, nativeGraph } from './dependency-admission.mjs'
+import { billOfMaterials, chosenApp } from './release-app.mjs'
 import { packageNameFromModuleId, readShippedPackages } from './shipped-packages.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
@@ -13,9 +14,20 @@ const destination = process.env.SESAME_SBOM_OUTPUT_DIR
   : path.join(root, 'release-evidence')
 const read = (file) => readFile(path.join(root, file), 'utf8')
 const digest = (value) => createHash('sha256').update(value).digest('hex')
-const native = process.argv.includes('--native')
+const invoked = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+
+export function describedApp(argv) {
+  const [option, platform, ...rest] = argv
+  if (option === undefined) return { app: 'tauri', filename: billOfMaterials.tauri.artifact }
+  if (option === '--native' && platform === undefined) return { app: 'native', filename: billOfMaterials.native.artifact }
+  if (option === '--release' && platform !== undefined && rest.length === 0) return { app: chosenApp(platform), filename: 'sesame' }
+  throw new Error('Usage: node tools/create-sbom.mjs [--native | --release <linux|windows>]')
+}
+
+const { app, filename } = describedApp(invoked ? process.argv.slice(2) : [])
+const native = app === 'native'
 const graph = native ? nativeGraph : desktopGraph
-const artifact = native ? 'sesame-native' : 'sesame'
+const { artifact } = billOfMaterials[app]
 const npmLock = graph.coversNpm ? await read('package-lock.json') : ''
 const cargoLock = await read(graph.cargoLockFile)
 // The Go module lives in the server repository. When this runs there the Go
@@ -272,11 +284,9 @@ const main = async () => {
     sbomSha256: digest(JSON.stringify(bom)),
     protectedValuesIncluded: false,
   }
-  await writeFile(path.join(destination, `${artifact}-${manifest.version}.cdx.json`), `${JSON.stringify(bom, null, 2)}\n`)
-  await writeFile(path.join(destination, `${artifact}-${manifest.version}.provenance.json`), `${JSON.stringify(provenance, null, 2)}\n`)
+  await writeFile(path.join(destination, `${filename}-${manifest.version}.cdx.json`), `${JSON.stringify(bom, null, 2)}\n`)
+  await writeFile(path.join(destination, `${filename}-${manifest.version}.provenance.json`), `${JSON.stringify(provenance, null, 2)}\n`)
   console.log(`Wrote ${components.length} locked components to release-evidence/`)
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  await main()
-}
+if (invoked) await main()

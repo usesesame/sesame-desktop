@@ -28,7 +28,7 @@ h1[tabindex="-1"]:focus, h2[tabindex="-1"]:focus, h3[tabindex="-1"]:focus { outl
 :where(button, .code-card, .knob, .menu-chevron) { transform: translateY(0); }
 
 .primary-button, .secondary-button, .danger-button, .text-button, .add-login-button, .icon-button, .more-button, .card-favourite,
-.copy-button, .sort-select-trigger, .select-logins-button, .round-trigger, .active-filter, .tag-chip, .window-control, .entry-row, .checkup-login, .home-row, .home-card, .settings-sections button, .sidebar nav button, .lock-button, .vault-status button, .modal-close {
+.copy-button, .sort-select-trigger, .select-logins-button, .round-trigger, .active-filter, .tag-chip, .window-control, .entry-row, .checkup-login, .home-row, .home-card, .settings-sections button, .finding-kinds button, .sidebar nav button, .lock-button, .vault-status button, .modal-close {
   transition: background-color var(--t-fast) ease, color var(--t-fast) ease, box-shadow var(--t-fast) ease, transform var(--t-mid) var(--ease-out);
 }
 .primary-button, .secondary-button, .danger-button, .add-login-button {
@@ -293,6 +293,7 @@ input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .45; }
 .pending-change { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4); }
 .pending-change + .pending-change { border-top: 1px solid var(--border-soft); }
 .pending-change p { min-width: 0; flex: 1 1 16rem; overflow-wrap: anywhere; }
+.pending-changes > .form-error { padding: 0 var(--space-4) var(--space-3); }
 .pending-change.attention p { color: var(--warn-text); }
 .pending-change-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
 
@@ -308,8 +309,8 @@ input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .45; }
 @keyframes slide-b { from { transform: translateY(var(--flow-by)); } to { transform: none; } }
 @keyframes fresh-a { from { opacity: 0; transform: translateY(-.5rem); } to { opacity: 1; transform: none; } }
 @keyframes fresh-b { from { opacity: 0; transform: translateY(-.5rem); } to { opacity: 1; transform: none; } }
-@keyframes hop-a { from { transform: translate(var(--hop-x), var(--hop-y)); } to { transform: none; } }
-@keyframes hop-b { from { transform: translate(var(--hop-x), var(--hop-y)); } to { transform: none; } }
+@keyframes hop-a { to { transform: none; } }
+@keyframes hop-b { to { transform: none; } }
 @keyframes hop-wide-a { from { width: var(--hop-from); } to { width: var(--hop-to); } }
 @keyframes hop-wide-b { from { width: var(--hop-from); } to { width: var(--hop-to); } }
 @keyframes hop-tall-a { from { height: var(--hop-from); } to { height: var(--hop-to); } }

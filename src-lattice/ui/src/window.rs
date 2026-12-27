@@ -147,6 +147,10 @@ impl App for Window {
         }
     }
 
+    fn drags_window(&self, x: f32, y: f32) -> bool {
+        crate::shell::drags_window(self.runtime.view(), x, y)
+    }
+
     fn take_window_command(&mut self) -> Option<platform::WindowCommand> {
         self.runtime.program.window_command.take()
     }
@@ -343,9 +347,7 @@ impl App for Window {
 
     fn draw(&mut self, canvas: &mut Canvas) -> Vec<PixelRect> {
         let started = std::time::Instant::now();
-        crate::selection::place_markers(&mut self.runtime);
-        crate::flow::settle(&mut self.runtime);
-        crate::hop::settle(&mut self.runtime);
+        crate::marks::settle(&mut self.runtime);
         let areas = self.runtime.draw(canvas);
         let spent = started.elapsed().as_secs_f64() * 1000.0;
         if self.frame_log {
@@ -368,9 +370,7 @@ impl App for Window {
         &mut self,
         surface: latticeui::raster::SurfaceInfo,
     ) -> Option<latticeui::view::PreparedFrame<'_>> {
-        crate::selection::place_markers(&mut self.runtime);
-        crate::flow::settle(&mut self.runtime);
-        crate::hop::settle(&mut self.runtime);
+        crate::marks::settle(&mut self.runtime);
         self.runtime.prepare(surface)
     }
 }
@@ -384,6 +384,20 @@ mod tests {
     fn preview(model: Desktop) -> Runtime<Desktop, FixedAdvance> {
         let style = crate::stylist(Stylesheet::parse(""), 390., 800., false);
         Application::new(model).into_runtime(style, FixedAdvance)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn drawn(model: Desktop) -> Runtime<Desktop, FixedAdvance> {
+        let style = crate::stylist(crate::load().sheet, 1120., 760., false);
+        let mut runtime = Application::new(model).into_runtime(style, FixedAdvance);
+        runtime.view_mut().update().unwrap();
+        runtime
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn middle(runtime: &Runtime<Desktop, FixedAdvance>, node: usize) -> (f32, f32) {
+        let bounds = runtime.view().visible_bounds(node).unwrap();
+        (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.)
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -424,6 +438,7 @@ mod tests {
         let sender = runtime.sender();
         sender
             .send(Msg::TitleBar(TitleBarState {
+                buttons: Default::default(),
                 maximized: true,
                 hovered: Some(WindowCommand::ToggleMaximize),
             }))
@@ -454,6 +469,107 @@ mod tests {
                 .unwrap()
                 .has_class("native-hover")
         );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_window_buttons_follow_the_order_and_side_the_desktop_asks_for() {
+        use platform::{TitleBarState, WindowButtons, WindowCommand::*};
+        let mut runtime = drawn(Desktop::new(false));
+        let mut show = |buttons| {
+            let state = TitleBarState {
+                buttons,
+                ..TitleBarState::default()
+            };
+            runtime.sender().send(crate::Msg::TitleBar(state)).unwrap();
+            runtime.tick(std::time::Instant::now());
+            runtime.view_mut().update().unwrap();
+            let view = runtime.view();
+            let mut shown: Vec<_> = view
+                .doc
+                .descendants(view.doc.root())
+                .into_iter()
+                .filter_map(|node| {
+                    let element = view.doc.element(node)?;
+                    let name = if element.has_class("window-control") {
+                        element.get_attr("aria-label")?
+                    } else if element.has_class("chrome-brand") {
+                        "the name"
+                    } else {
+                        return None;
+                    };
+                    Some((view.visible_bounds(node)?.x as i32, name.to_string()))
+                })
+                .collect();
+            shown.sort();
+            shown.into_iter().map(|(_, name)| name).collect::<Vec<_>>()
+        };
+        let left = WindowButtons::new([Close, Minimize, ToggleMaximize], []);
+        let expected = ["Close Sesame", "Minimize", "Maximize", "the name"];
+        assert_eq!(show(left), expected);
+        let split = WindowButtons::new([ToggleMaximize], [Close]);
+        assert_eq!(show(split), ["Maximize", "the name", "Close Sesame"]);
+        assert_eq!(show(WindowButtons::new([], [])), ["the name"]);
+        let usual = ["the name", "Minimize", "Maximize", "Close Sesame"];
+        assert_eq!(show(WindowButtons::default()), usual);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_held_window_button_never_presses_the_one_that_takes_its_place() {
+        use platform::{Button, TitleBarState, WindowButtons, WindowCommand::*};
+        let mut runtime = drawn(Desktop::new(false));
+        let show = |runtime: &mut Runtime<Desktop, FixedAdvance>, left: &[_]| {
+            let state = TitleBarState {
+                buttons: WindowButtons::new(left.iter().copied(), []),
+                ..TitleBarState::default()
+            };
+            runtime.sender().send(crate::Msg::TitleBar(state)).unwrap();
+            runtime.tick(std::time::Instant::now());
+            runtime.view_mut().update().unwrap();
+        };
+        show(&mut runtime, &[Close, Minimize, ToggleMaximize]);
+        let (x, y) = middle(&runtime, control(&runtime, "Minimize"));
+        let button = |pressed| Event::PointerButton {
+            button: Button::Left,
+            pressed,
+        };
+        runtime.event(&Event::PointerMoved { x, y });
+        runtime.event(&button(true));
+        show(&mut runtime, &[Close, ToggleMaximize]);
+        assert_eq!(middle(&runtime, control(&runtime, "Maximize")), (x, y));
+        runtime.event(&button(false));
+        assert_eq!(runtime.program.window_command.take(), None);
+        runtime.event(&button(true));
+        runtime.event(&button(false));
+        let pressed = runtime.program.window_command.take();
+        assert_eq!(pressed, Some(ToggleMaximize));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_empty_part_of_the_title_bar_moves_the_window() {
+        let locked = drawn(Desktop::new(false));
+        let open = drawn(Desktop::overview(false, true, 100));
+        let mut desktop = Desktop::overview(false, true, 100);
+        desktop.begin_edit(None);
+        let dialog = drawn(desktop);
+        for (name, runtime) in [("locked", &locked), ("open", &open), ("dialog", &dialog)] {
+            let drags = |(x, y)| crate::shell::drags_window(runtime.view(), x, y);
+            assert!(drags((300., 18.)), "{name}: the empty bar");
+            assert!(drags((60., 18.)), "{name}: the name");
+            assert!(!drags((300., 60.)), "{name}: below the bar");
+            assert!(!drags((-1., 18.)), "{name}: outside the window");
+        }
+        for (name, runtime) in [("locked", &locked), ("open", &open)] {
+            for label in ["Minimize", "Maximize", "Close Sesame"] {
+                let (x, y) = middle(runtime, control(runtime, label));
+                assert!(
+                    !crate::shell::drags_window(runtime.view(), x, y),
+                    "{name}: {label}"
+                );
+            }
+        }
     }
 
     #[cfg(not(target_os = "macos"))]
