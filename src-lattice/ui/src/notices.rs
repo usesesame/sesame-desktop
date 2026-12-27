@@ -6,6 +6,13 @@ use std::time::{Duration, Instant};
 const WARNING: Duration = Duration::from_secs(30);
 const TICK: Duration = Duration::from_secs(1);
 const ASK_AHEAD: Duration = Duration::from_secs(2);
+pub(super) const USE_THAT_COUNTS: &str = if cfg!(windows) {
+    "Any use of your computer counts."
+} else if cfg!(target_os = "linux") {
+    "Only activity in Sesame counts, except on GNOME."
+} else {
+    "Only activity in Sesame counts."
+};
 pub(super) const UNWATCHED_SCREEN: &str = "Sesame can't lock itself when your screen locks or your computer sleeps. Lock it before you step away.";
 
 #[derive(Default)]

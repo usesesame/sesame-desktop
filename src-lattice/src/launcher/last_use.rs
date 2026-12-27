@@ -48,6 +48,18 @@ mod system {
     }
 }
 
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::{Duration, system::Input};
+    use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+
+    #[test]
+    fn windows_says_how_long_the_computer_was_idle() {
+        let idle = Input.idle_for().expect("Windows answers");
+        assert!(idle <= Duration::from_millis(unsafe { GetTickCount64() }));
+    }
+}
+
 #[cfg(any(windows, test))]
 pub(super) fn ticks_between(earlier: u32, now: u32) -> Duration {
     Duration::from_millis(now.wrapping_sub(earlier).into())
