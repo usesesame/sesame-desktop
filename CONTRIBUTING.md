@@ -4,7 +4,9 @@ This repository is the Sesame desktop app:
 
 - `src/`: the Svelte interface
 - `src-tauri/`: the Tauri host and the Rust vault core
-- `design/`: the design tokens every Sesame surface shares
+- `src-lattice/`: the native desktop app in development, which keeps its own
+  colours, spacing and copy of the fonts in `ui/design/`
+- `design/`: the design tokens and fonts for the Svelte interface
 - `tools/`: contract checks, release helpers, and CI scripts
 - `.github/`: delivery controls
 

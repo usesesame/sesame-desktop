@@ -44,6 +44,7 @@ pub enum Reply {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Choice {
+    pub kind: backend::RecordKind,
     pub label: String,
     pub detail: String,
     pub note: String,
@@ -88,6 +89,11 @@ impl std::fmt::Debug for Offer {
     }
 }
 
+pub enum Display {
+    Code(Secret),
+    Kit(Secret),
+}
+
 pub struct Offer {
     pub id: u64,
     pub title: String,
@@ -101,7 +107,7 @@ pub struct Offer {
     pub proof: bool,
     pub sync: bool,
     pub decline: &'static str,
-    pub display: Option<Secret>,
+    pub display: Option<Display>,
     pub remember: Option<&'static str>,
     pub active: AtomicBool,
     pub reply: SyncSender<Reply>,
@@ -187,6 +193,9 @@ impl Panel {
     }
     pub fn close(&mut self) {
         self.dismiss(Reply::Unavailable);
+        self.refuse_held();
+    }
+    fn refuse_held(&mut self) {
         for offer in self.held.drain(..) {
             let _ = offer.reply.try_send(Reply::Unavailable);
         }
@@ -249,6 +258,15 @@ impl Panel {
         let offer = self.current.as_ref()?;
         let id = offer.id;
         let cancel = Msg::Live(Event::Decline(id));
+        let origin = (!offer.origin.is_empty()).then(|| {
+            asking(
+                "Requesting page",
+                "globe",
+                el("code")
+                    .id("live-origin")
+                    .child(el("bdi").text(vault_text(&offer.origin))),
+            )
+        });
         let mut fields = el("div").class("editor-fields").children(
             offer
                 .detail
@@ -256,18 +274,6 @@ impl Panel {
                 .enumerate()
                 .map(|(index, line)| el("p").key(index).text(vault_text(line))),
         );
-        if !offer.origin.is_empty() {
-            fields = fields.child(
-                el("div")
-                    .class("approval-origin")
-                    .child(el("span").text("Requesting page"))
-                    .child(
-                        el("code")
-                            .id("live-origin")
-                            .child(el("bdi").text(vault_text(&offer.origin))),
-                    ),
-            );
-        }
         if !offer.caution.is_empty() {
             fields = fields.child(
                 el("div")
@@ -282,7 +288,7 @@ impl Panel {
                     })),
             );
         }
-        if let Some(value) = &offer.display {
+        if let Some(Display::Code(value) | Display::Kit(value)) = &offer.display {
             fields = fields.child(
                 el("input")
                     .id("live-code")
@@ -355,86 +361,96 @@ impl Panel {
                 ));
         }
         let ready = self.can_answer() && (!offer.proof || !self.proof.is_empty());
-        fields = fields.children(offer.choices.iter().enumerate().map(|(i, choice)| {
-            if !choice.action.is_empty() {
-                return approval_row(choice).key(i).child(
-                    el("button")
-                        .id(&format!("live-choice-{i}"))
-                        .attr("type", "button")
-                        .class(if offer.choices.len() == 1 {
-                            "primary-button"
-                        } else {
-                            "secondary-button"
-                        })
-                        .attr(
-                            "aria-label",
-                            &format!("{} {}", choice.action, vault_text(&choice.label)),
-                        )
-                        .attr_if("disabled", "", !ready)
-                        .on_click(Msg::Live(Event::Choose(id, i)))
-                        .text(choice.action),
-                );
-            }
-            el("button")
+        let answer = |i: usize, choice: &Choice, class: &str| {
+            let button = el("button")
                 .key(i)
                 .id(&format!("live-choice-{i}"))
                 .attr("type", "button")
-                .class(if offer.choices.len() == 1 {
-                    "primary-button"
-                } else {
-                    "secondary-button"
-                })
+                .class(class)
                 .attr_if("disabled", "", !ready)
-                .on_click(Msg::Live(Event::Choose(id, i)))
-                .text(vault_text(&choice.label))
+                .on_click(Msg::Live(Event::Choose(id, i)));
+            if choice.action.is_empty() {
+                return button.text(vault_text(&choice.label));
+            }
+            button
+                .attr(
+                    "aria-label",
+                    &format!("{} {}", choice.action, vault_text(&choice.label)),
+                )
+                .text(choice.action)
+        };
+        let only = match offer.choices.as_slice() {
+            [choice] => Some(answer(0, choice, "primary-button")),
+            _ => None,
+        };
+        fields = fields.children(offer.choices.iter().enumerate().filter_map(|(i, choice)| {
+            let button = only
+                .is_none()
+                .then(|| answer(i, choice, "secondary-button"));
+            if choice.action.is_empty() {
+                return button;
+            }
+            Some(approval_row(choice).key(i).children(button))
         }));
+        let backdrop = el("div").key(id).class("modal-backdrop native-editor");
+        let (heading, first) = ("live-heading", "live-decline");
+        let backdrop = match offer.display {
+            Some(Display::Kit(_)) => backdrop.modal(heading, first, SEARCH_ID, cancel.clone()),
+            _ => backdrop.dialog(heading, first, SEARCH_ID, cancel.clone()),
+        };
         Some(
-            el("div")
-                .key(id)
-                .class("modal-backdrop native-editor")
-                .modal("live-heading", "live-decline", SEARCH_ID, cancel.clone())
-                .child(
-                    el("section")
-                        .class("modal login-editor confirm-edit approval-modal")
-                        .child(
-                            el("header")
-                                .class("editor-header")
-                                .child(el("h2").id("live-heading").text(vault_text(&offer.title))),
-                        )
-                        .child(fields)
-                        .child(
-                            el("footer")
-                                .class("login-actions-bar")
-                                .children(self.waiting_text(offer).map(|text| {
-                                    el("span")
-                                        .id("live-expiry")
-                                        .class("approval-expiry")
-                                        .text(text)
-                                }))
-                                .children(offer.extra.map(|label| {
-                                    el("button")
-                                        .id("live-extra")
-                                        .attr("type", "button")
-                                        .class("text-button")
-                                        .attr_if("disabled", "", !self.can_answer())
-                                        .on_click(Msg::Live(Event::Extra(id)))
-                                        .text(label)
-                                }))
-                                .child(
-                                    el("button")
-                                        .id("live-decline")
-                                        .attr("type", "button")
-                                        .class("text-button")
-                                        .on_click(cancel)
-                                        .text(offer.decline),
-                                ),
-                        ),
-                ),
+            backdrop.child(
+                el("section")
+                    .class("modal login-editor confirm-edit approval-modal")
+                    .child(
+                        el("header")
+                            .class("editor-header")
+                            .child(el("h2").id("live-heading").text(vault_text(&offer.title)))
+                            .children(origin),
+                    )
+                    .child(fields)
+                    .child(
+                        el("footer")
+                            .class("login-actions-bar")
+                            .children(self.waiting_text(offer).map(|text| {
+                                el("span")
+                                    .id("live-expiry")
+                                    .class("approval-expiry")
+                                    .text(text)
+                            }))
+                            .children(offer.extra.map(|label| {
+                                el("button")
+                                    .id("live-extra")
+                                    .attr("type", "button")
+                                    .class("text-button")
+                                    .attr_if("disabled", "", !self.can_answer())
+                                    .on_click(Msg::Live(Event::Extra(id)))
+                                    .text(label)
+                            }))
+                            .child(
+                                el("button")
+                                    .id("live-decline")
+                                    .attr("type", "button")
+                                    .class("secondary-button")
+                                    .on_click(cancel)
+                                    .text(offer.decline),
+                            )
+                            .children(only),
+                    ),
+            ),
         )
     }
 }
 
-fn approval_row(choice: &Choice) -> El<Msg> {
+pub(super) fn asking(label: &str, glyph: &str, value: El<Msg>) -> El<Msg> {
+    el("p")
+        .class("approval-origin")
+        .child(icon(glyph, 16, 1.8))
+        .child(el("span").class("sr-only").text(format!("{label}: ")))
+        .child(value)
+}
+
+pub(super) fn approval_row(choice: &Choice) -> El<Msg> {
     let mut text = el("span")
         .class("approval-choice-text")
         .child(el("strong").child(el("bdi").text(vault_text(&choice.label))));
@@ -445,7 +461,10 @@ fn approval_row(choice: &Choice) -> El<Msg> {
                 .child(el("bdi").text(vault_text(line))),
         );
     }
-    el("div").class("approval-choice").child(text)
+    el("div")
+        .class("approval-choice")
+        .child(widgets::title_avatar(&choice.label, Some(choice.kind)))
+        .child(text)
 }
 
 const WAITING: &str = "A request is waiting. Finish or close this to see it.";
@@ -464,6 +483,10 @@ impl Desktop {
             && self.items.deleting.is_none()
             && self.items.naming.is_none()
             && (offer.sync || !self.store.mutation_blocked())
+    }
+
+    fn opening(&self) -> bool {
+        self.page.is_none() && self.store.unlocking()
     }
 
     fn show_offer(&mut self, offer: Arc<Offer>, cx: &mut Context<Msg>) {
@@ -491,6 +514,9 @@ impl Desktop {
         self.approval
             .held
             .retain(|offer| offer.active.load(Ordering::Acquire));
+        if self.page.is_none() && !self.opening() {
+            self.approval.refuse_held();
+        }
         if self.page.is_some()
             && self
                 .approval
@@ -585,6 +611,7 @@ impl Desktop {
                 }
             }
             Event::ScanFinished(epoch, report) if !input => {
+                self.hold_home();
                 if let Some(data) = self
                     .store
                     .connected
@@ -593,6 +620,8 @@ impl Desktop {
                     .filter(|d| d.stamp.epoch == epoch)
                 {
                     data.desktop.breach = report;
+                    self.recompute_findings();
+                    self.refresh_shown();
                 }
             }
             Event::LoginChecked(epoch, id, found) if !input => {
@@ -643,7 +672,7 @@ impl Desktop {
                 if ok {
                     self.remember(|choice| choice.keep_in_tray = enabled);
                 } else {
-                    prefs.shortcut_error = Some("Sesame could not update the tray icon.");
+                    prefs.shortcut_error = Some("Sesame couldn't update the tray icon.");
                 }
             }
             Event::Shortcut(label) if !input => {
@@ -657,7 +686,8 @@ impl Desktop {
                     prefs.shortcut_input.clone_from(&label);
                     self.remember(|choice| choice.shortcut = label);
                 } else {
-                    prefs.shortcut_error = Some("The desktop could not register that shortcut.");
+                    prefs.shortcut_error =
+                        Some("Sesame couldn't register that shortcut. Try another one.");
                 }
             }
             Event::Quit if !input => {
@@ -680,6 +710,9 @@ impl Desktop {
                 self.approval.focused = active;
                 if !active {
                     self.quick = None;
+                    self.unlock.peek = false;
+                    self.workflows.tools.peek = false;
+                    self.store.connected.proof_shown = false;
                     self.approval.clipboard_result(false);
                     self.workflows.release_armed = false;
                     self.approval.proof = Secret::new();
@@ -687,9 +720,10 @@ impl Desktop {
                 self.approval.arm(cx);
             }
             Event::Show(offer) if !input => {
-                let clear = self.can_show(&offer);
+                let opening = self.opening();
+                let clear = !opening && self.can_show(&offer);
                 if !offer.active.load(Ordering::Acquire)
-                    || self.page.is_none()
+                    || (self.page.is_none() && !opening)
                     || self.is_setup_active()
                     || (!clear && (offer.sync || self.approval.held.len() >= MOST_HELD))
                 {
@@ -698,7 +732,9 @@ impl Desktop {
                     self.show_offer(offer, cx);
                 } else {
                     self.window_command = Some(WindowCommand::ShowAndFocus);
-                    self.store.notice = Some(WAITING);
+                    if !opening {
+                        self.store.notice = Some(WAITING);
+                    }
                     self.approval.held.push(offer);
                 }
             }

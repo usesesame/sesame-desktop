@@ -11,6 +11,17 @@ pub enum FieldEdit {
     Clear(usize),
 }
 
+impl FieldEdit {
+    pub(super) fn control(&self) -> String {
+        match self {
+            Self::Add | Self::Remove(_) => "login-add-field".into(),
+            Self::Label(i, _) => format!("extra-name-{i}"),
+            Self::Value(i, _) | Self::Clear(i) => format!("extra-value-{i}"),
+            Self::Hidden(i) => format!("extra-hidden-{i}"),
+        }
+    }
+}
+
 impl Editor {
     pub(super) fn edit_field(&mut self, edit: FieldEdit, cx: &mut Context<Msg>) -> bool {
         let Some(options) = &self.fields.options else {
@@ -75,11 +86,7 @@ impl Editor {
         let serial = self.serial;
         el("section")
             .class("editor-section login-fields-editor")
-            .child(
-                el("div")
-                    .child(el("h3").text("Custom fields"))
-                    .child(el("p").text("Leave a hidden value blank to keep the one you saved.")),
-            )
+            .child(el("h3").text("Custom fields"))
             .children(fields.iter().enumerate().map(|(i, field)| {
                 let kept = field.saved_value().is_some();
                 let n = i + 1;
@@ -122,7 +129,7 @@ impl Editor {
                         el("span")
                             .class("switch")
                             .class_if("active", field.hidden)
-                            .child(el("span")),
+                            .child(widgets::knob()),
                     )
                     .child(el("span").text("Hidden"));
                 let remove = self
@@ -154,7 +161,7 @@ impl Editor {
                             )
                             .text("Remove saved value")
                         } else {
-                            el("p").text("Saving as text will remove the saved hidden value.")
+                            el("p").text("Saving this removes the saved hidden value.")
                         }
                     }))
             }))

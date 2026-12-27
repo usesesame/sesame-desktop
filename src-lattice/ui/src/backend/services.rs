@@ -101,6 +101,7 @@ impl SyncAction {
                 .copies
                 .as_ref()?
                 .get(index)
+                .filter(|copy| copy.restorable)
                 .map(|copy| copy.name.as_str()),
             _ => None,
         }
@@ -121,6 +122,7 @@ pub struct SyncDevice {
 pub struct SyncCopy {
     pub name: String,
     pub description: String,
+    pub restorable: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,6 +137,14 @@ pub struct SyncHeadline {
     pub label: String,
     pub tone: SyncTone,
     pub needs_attention: bool,
+}
+
+impl SyncHeadline {
+    pub(crate) fn words(&self) -> &str {
+        self.label
+            .split_once(" · ")
+            .map_or(self.label.as_str(), |(_, words)| words)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -303,7 +313,7 @@ pub struct SiteIcons {
     pub loading: bool,
     pub count: usize,
     pub bytes: u64,
-    pub images: std::collections::HashMap<String, std::sync::Arc<latticeui::svg::Graphic>>,
+    pub images: crate::SiteImages,
 }
 impl std::fmt::Debug for SiteIcons {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

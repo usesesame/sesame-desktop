@@ -13,6 +13,7 @@ pub enum Edit {
     Type(usize, &'static str),
     Show(Hidden),
     Forget(usize),
+    More,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -51,6 +52,14 @@ impl TypedCreateForm {
         }
         self.inferred =
             self.fields.value("brand").is_empty() && self.fields.value("key_type").is_empty();
+        self.asks_network = !self.fields.value("brand").is_empty();
+        self.more = ["notes", "tags"]
+            .iter()
+            .any(|key| !self.fields.value(key).trim().is_empty());
+        self.split_expiry = two_field_expiry(
+            self.fields.value("expiry_month"),
+            self.fields.value("expiry_year"),
+        );
     }
 
     pub(super) fn heading(&self) -> &'static str {
@@ -66,31 +75,24 @@ impl TypedCreateForm {
             };
         }
         match self.kind {
-            RecordKind::Card => "Add a card",
-            RecordKind::Identity => "Add an identity",
-            RecordKind::Wifi => "Add a Wi-Fi network",
-            RecordKind::SshKey => "Add an SSH key",
-            RecordKind::SoftwareLicense => "Add a software licence",
-            RecordKind::Document => "Add a document",
-            _ => "Add a custom record",
-        }
-    }
-
-    pub(super) fn save_label(&self) -> &'static str {
-        match self.kind {
-            RecordKind::Card => "Save card",
-            RecordKind::Identity => "Save identity",
-            RecordKind::Wifi => "Save network",
-            RecordKind::SshKey => "Save key",
-            RecordKind::SoftwareLicense => "Save licence",
-            RecordKind::Document => "Save document",
-            _ => "Save record",
+            RecordKind::Card => "Add card",
+            RecordKind::Identity => "Add identity",
+            RecordKind::Wifi => "Add Wi-Fi network",
+            RecordKind::SshKey => "Add SSH key",
+            RecordKind::SoftwareLicense => "Add software licence",
+            RecordKind::Document => "Add document",
+            _ => "Add custom record",
         }
     }
 
     pub(super) fn update_item(&mut self, edit: Edit, cx: &mut Context<Msg>) {
         let custom = &mut self.fields.custom;
         match edit {
+            Edit::Value("expiry", value) if self.kind == RecordKind::Card && !self.split_expiry => {
+                let (month, year) = expiry_parts(value);
+                self.fields.values.insert("expiry_month", month);
+                self.fields.values.insert("expiry_year", year);
+            }
             Edit::Value(key, value)
                 if !self.fields.clear.contains(key)
                     && self.kind.fields().iter().any(|f| f.key == key) =>
@@ -103,6 +105,7 @@ impl TypedCreateForm {
                 self.fields.values.insert(key, value);
                 if matches!(key, "brand" | "key_type") {
                     self.inferred = self.fields.value(key).trim().is_empty();
+                    self.asks_network |= key == "brand";
                 } else if self.inferred {
                     match key {
                         "number" => {
@@ -147,6 +150,10 @@ impl TypedCreateForm {
                 }
                 return;
             }
+            Edit::More => {
+                self.more = !self.more;
+                return;
+            }
             Edit::Forget(i) if i < custom.len() => {
                 custom[i].kept_from = None;
                 cx.focus(&format!("item-value-{i}"));
@@ -168,6 +175,11 @@ impl TypedCreateForm {
         self.error = None;
     }
 
+    fn shows_network(&self) -> bool {
+        let number = self.fields.value("number");
+        self.asks_network || number.len() >= 6 && card_network(number).is_none()
+    }
+
     fn item_input(&self, field: &ItemField, pending: bool) -> El<Msg> {
         let key = field.key;
         let saved = self.saved_hidden.contains(key);
@@ -181,8 +193,6 @@ impl TypedCreateForm {
                 "expiry_month" => "MM",
                 "expiry_year" => "YYYY",
                 "tags" => "Separate tags with commas",
-                "security_type" => "e.g. WPA3",
-                "key_type" => "e.g. Ed25519",
                 "purchase_date" | "issue_date" | "expiry_date" => "YYYY-MM-DD",
                 _ => "",
             }
@@ -213,7 +223,12 @@ impl TypedCreateForm {
         });
         let show = (field.hidden && key != "private_key")
             .then(|| self.show_button(Hidden::Field(key), field.label, pending || clearing));
-        if !saved && show.is_none() {
+        let concealable = show.is_some();
+        let input = match show {
+            Some(show) => el("div").class("secret-box").child(input).child(show),
+            None => input,
+        };
+        if !saved && !concealable {
             let choices = (key == "security_type").then(|| {
                 el("div")
                     .class("item-options")
@@ -258,7 +273,6 @@ impl TypedCreateForm {
                             .attr("for", &format!("item-{key}"))
                             .text(field.label),
                     )
-                    .children(show)
                     .children(saved.then(|| {
                         el("button")
                             .class("text-button")
@@ -285,6 +299,39 @@ impl TypedCreateForm {
             .children(warning)
     }
 
+    fn expiry_input(&self, pending: bool) -> El<Msg> {
+        let warning = ["expiry_month", "expiry_year"]
+            .into_iter()
+            .find_map(|key| self.warning(key));
+        let year = short_year(self.fields.value("expiry_year"));
+        let mut value = Secret::with_capacity(8);
+        value.push_str(self.fields.value("expiry_month"));
+        if !year.is_empty() {
+            value.push('/');
+            value.push_str(year);
+        }
+        el("label")
+            .child(el("span").text("Expiry"))
+            .child(
+                el("input")
+                    .id("item-expiry")
+                    .attr("type", "text")
+                    .attr("maxlength", "7")
+                    .attr("placeholder", "MM/YY")
+                    .attr("spellcheck", "false")
+                    .attr_if("disabled", "", pending)
+                    .attr_if("aria-invalid", "true", warning.is_some())
+                    .secret_value(&value)
+                    .on_secret_input(|s| message(Edit::Value("expiry", s))),
+            )
+            .children(warning.map(|text| {
+                el("span")
+                    .class("field-warning")
+                    .attr("role", "status")
+                    .text(text)
+            }))
+    }
+
     fn show_button(&self, hidden: Hidden, label: &str, disabled: bool) -> El<Msg> {
         let shown = self.shown.contains(&hidden);
         let (id, name) = match hidden {
@@ -293,14 +340,26 @@ impl TypedCreateForm {
         };
         let word = if shown { "Hide" } else { "Show" };
         el("button")
-            .class("text-button")
+            .class("icon-button")
             .attr("type", "button")
             .id(&id)
             .attr("aria-label", &format!("{word} {name}"))
+            .attr("title", word)
             .attr("aria-pressed", &shown.to_string())
             .attr_if("disabled", "", disabled)
             .on_click(message(Edit::Show(hidden)))
-            .text(word)
+            .child(icon(if shown { "eye-off" } else { "eye" }, 18, 1.8))
+    }
+
+    pub(super) fn card_preview(&self) -> El<Msg> {
+        let month = Some(self.fields.value("expiry_month")).filter(|month| !month.is_empty());
+        let year = Some(short_year(self.fields.value("expiry_year"))).filter(|y| !y.is_empty());
+        card_face(
+            self.fields.value("brand"),
+            self.fields.value("number"),
+            self.fields.value("cardholder_name"),
+            &format!("{}/{}", month.unwrap_or("MM"), year.unwrap_or("YY")),
+        )
     }
 
     fn warning(&self, key: &str) -> Option<String> {
@@ -310,11 +369,11 @@ impl TypedCreateForm {
         let number = self.fields.value("number");
         match key {
             "number" => (number.len() >= 12 && !passes_check_digit(number))
-                .then(|| "Check this number. A digit looks mistyped.".into()),
+                .then(|| "Check this number for a typo.".into()),
             "expiry_month" => {
                 let month = self.fields.value(key);
                 (!month.is_empty() && !matches!(month.parse(), Ok(1..=12)))
-                    .then(|| "A month runs from 01 to 12.".into())
+                    .then(|| "Use 01 to 12.".into())
             }
             "expiry_year" => card_expired(
                 self.fields.value("expiry_month"),
@@ -457,18 +516,46 @@ impl TypedCreateForm {
                     .text("Add field"),
             );
         }
+        let tucked = self.kind != RecordKind::CustomRecord;
+        let mut extra = Vec::new();
         let mut fields = self.kind.fields().iter();
         while let Some(field) = fields.next() {
-            let input = self.item_input(field, pending);
+            if tucked && matches!(field.key, "notes" | "tags") {
+                extra.push(self.item_input(field, pending));
+                continue;
+            }
+            if field.key == "brand" && !self.shows_network() {
+                continue;
+            }
+            if field.key == "expiry_month" && self.split_expiry {
+                let year = fields.next().map(|year| self.item_input(year, pending));
+                body = body.child(
+                    el("div")
+                        .class("editor-two-column item-pair")
+                        .child(self.item_input(field, pending))
+                        .children(year),
+                );
+                continue;
+            }
+            if field.key == "security_code" && self.split_expiry {
+                let network = fields.next().map(|brand| self.item_input(brand, pending));
+                body = body.child(
+                    el("div")
+                        .class("editor-two-column item-pair")
+                        .child(self.item_input(field, pending))
+                        .children(network),
+                );
+                continue;
+            }
+            let input = if field.key == "expiry_month" && !self.split_expiry {
+                fields.next();
+                self.expiry_input(pending)
+            } else {
+                self.item_input(field, pending)
+            };
             if matches!(
                 field.key,
-                "expiry_month"
-                    | "security_code"
-                    | "email"
-                    | "city"
-                    | "postal_code"
-                    | "issue_date"
-                    | "purchased_from"
+                "expiry_month" | "email" | "city" | "postal_code" | "issue_date" | "purchased_from"
             ) && let Some(next) = fields.next()
             {
                 body = body.child(
@@ -481,6 +568,26 @@ impl TypedCreateForm {
                 body = body.child(input);
             }
         }
+        if tucked {
+            body = body
+                .child(
+                    el("button")
+                        .id("item-more")
+                        .class("editor-more")
+                        .attr("type", "button")
+                        .attr("aria-expanded", &self.more.to_string())
+                        .attr_if("disabled", "", pending)
+                        .on_click(message(Edit::More))
+                        .child(el("span").text("More options"))
+                        .child(chevron_down()),
+                )
+                .child(
+                    el("div")
+                        .class("editor-extra")
+                        .attr_if("hidden", "", !self.more)
+                        .children(extra),
+                );
+        }
         body.children(ask.then(|| self.proof_field(pending)))
     }
 
@@ -491,9 +598,61 @@ impl TypedCreateForm {
                 .attr("type", "password")
                 .attr_if("disabled", "", pending)
                 .secret_value(&self.proof)
-                .on_secret_input(|s| Msg::Workflow(WorkflowMsg::TypedProof(s))),
+                .on_secret_input(|s| Msg::Workflow(WorkflowMsg::TypedProof(s)))
+                .on_key(shell::on_enter(Msg::Workflow(WorkflowMsg::SaveTypedCreate))),
         )
     }
+}
+
+pub(super) fn card_face(brand: &str, number: &str, holder: &str, expiry: &str) -> El<Msg> {
+    let brand = Some(brand)
+        .filter(|brand| !brand.is_empty())
+        .or_else(|| card_network(number))
+        .unwrap_or_default();
+    let last = number.get(number.len().saturating_sub(4)..).unwrap_or("");
+    let last = (number.len() >= 12).then_some(last);
+    let hidden = || {
+        el("span")
+            .class("card-dots")
+            .children((0..4).map(|_| el("i")))
+    };
+    let unnamed = holder.is_empty();
+    let holder = if unnamed { "Name on card" } else { holder };
+    el("div")
+        .key("card-preview")
+        .class("card-preview")
+        .attr("aria-hidden", "true")
+        .child(
+            el("div")
+                .class("card-preview-top")
+                .child(el("span").class("card-chip"))
+                .child(el("strong").child(el("bdi").text(vault_text(brand)))),
+        )
+        .child(
+            el("div")
+                .class("card-preview-number")
+                .child(hidden())
+                .child(hidden())
+                .child(hidden())
+                .child(match last {
+                    Some(last) => el("span").text(last),
+                    None => hidden(),
+                }),
+        )
+        .child(
+            el("div")
+                .class("card-preview-foot")
+                .child(
+                    el("bdi")
+                        .class_if("faint", unnamed)
+                        .text(vault_text(holder)),
+                )
+                .child(
+                    el("span")
+                        .class_if("faint", expiry == "MM/YY")
+                        .text(vault_text(expiry)),
+                ),
+        )
 }
 
 fn card_value(key: &str, value: Secret) -> Secret {
@@ -518,6 +677,59 @@ fn card_value(key: &str, value: Secret) -> Secret {
         return month;
     }
     digits
+}
+
+fn short_year(year: &str) -> &str {
+    match year.len() {
+        4 => year.strip_prefix("20").unwrap_or(year),
+        _ => year,
+    }
+}
+
+fn two_field_expiry(month: &str, year: &str) -> bool {
+    let digits = |text: &str| text.bytes().all(|b| b.is_ascii_digit());
+    !(digits(month) && digits(year))
+        || month.len() > 2
+        || !(year.len() <= 2 || year.len() == 4 && year.starts_with("20"))
+        || month.is_empty() && !year.is_empty()
+}
+
+fn expiry_parts(typed: Secret) -> (Secret, Secret) {
+    let typed = typed.expose();
+    let (before, after) = typed.split_once('/').unwrap_or((typed, ""));
+    let mut month = Secret::with_capacity(2);
+    let mut year = Secret::with_capacity(4);
+    for digit in before.chars().filter(char::is_ascii_digit) {
+        match month.expose().len() {
+            0 if digit > '1' => {
+                month.push('0');
+                month.push(digit);
+            }
+            0 | 1 => month.push(digit),
+            _ => year.push(digit),
+        }
+    }
+    if typed.contains('/') && month.expose() == "1" {
+        month = "01".into();
+    }
+    for digit in after.chars().filter(char::is_ascii_digit) {
+        year.push(digit);
+    }
+    let kept = if year.expose().starts_with("20") {
+        4
+    } else {
+        2
+    };
+    let mut year: Secret = year.expose().get(..kept).unwrap_or(year.expose()).into();
+    if year.expose().len() == 2 {
+        let mut full = Secret::from("20");
+        full.push_str(year.expose());
+        year = full;
+    }
+    if month.is_empty() {
+        year = Secret::default();
+    }
+    (month, year)
 }
 
 fn passes_check_digit(number: &str) -> bool {
@@ -637,6 +849,67 @@ mod tests {
         assert!(form.warning("number").is_some());
         form.fields.values.insert("expiry_month", "13".into());
         assert!(form.warning("expiry_month").is_some());
+    }
+
+    #[test]
+    fn one_expiry_field_fills_the_month_and_the_year() {
+        let cx = &mut Context::default();
+        for (typed, month, year) in [
+            ("9", "09", ""),
+            ("1", "1", ""),
+            ("1/", "01", ""),
+            ("12", "12", ""),
+            ("12/2", "12", "2"),
+            ("12/20", "12", "2020"),
+            ("12/202", "12", "202"),
+            ("12/2027", "12", "2027"),
+            ("12/27", "12", "2027"),
+            ("12/275", "12", "2027"),
+            ("0927", "09", "2027"),
+            ("9/30", "09", "2030"),
+            ("/30", "", ""),
+            ("soon", "", ""),
+        ] {
+            let mut form = TypedCreateForm::new(RecordKind::Card);
+            form.update_item(Edit::Value("expiry", typed.into()), cx);
+            assert_eq!(form.fields.value("expiry_month"), month, "{typed}");
+            assert_eq!(form.fields.value("expiry_year"), year, "{typed}");
+        }
+    }
+
+    #[test]
+    fn an_unusual_saved_expiry_keeps_its_two_fields() {
+        let load = |month: &str, year: &str| {
+            let mut form = TypedCreateForm::new(RecordKind::Card);
+            let field = |key, value: &str| backend::StoredField {
+                key: Some(key),
+                date: false,
+                label: String::new(),
+                value: value.into(),
+                slot: None,
+            };
+            form.load_stored(
+                &[field("expiry_month", month), field("expiry_year", year)],
+                &[],
+            );
+            form
+        };
+        for (month, year) in [("12", "2027"), ("09", "27"), ("4", ""), ("", "")] {
+            assert!(!load(month, year).split_expiry, "{month} {year}");
+        }
+        let cx = &mut Context::default();
+        for (month, year) in [
+            ("June", "2027"),
+            ("12", "1999"),
+            ("", "2027"),
+            ("012", "2027"),
+        ] {
+            let mut form = load(month, year);
+            assert!(form.split_expiry, "{month} {year}");
+            form.update_item(Edit::Value("expiry", "01/30".into()), cx);
+            assert_eq!(form.fields.value("expiry_month"), month);
+            assert_eq!(form.fields.value("expiry_year"), year);
+        }
     }
 
     #[test]

@@ -58,8 +58,17 @@ test('the native app starts without an assets folder', () => {
   assert.doesNotMatch(read('tools', 'package-native-desktop.mjs'), /'design\/|'src\/app\.css'/)
 })
 
-test('both desktop apps draw from the same colours, type and spacing', () => {
-  assert.equal(read('src-lattice', 'ui', 'design', 'tokens.css'), read('design', 'tokens.css'))
+function typefaces(css) {
+  return {
+    faces: css.match(/@font-face\s*\{[^}]*\}/g).map((face) => face.replace(/\s+/g, ' ')),
+    leads: ['ui', 'display', 'code'].map((use) => css.match(new RegExp(`--font-${use}:\\s*("[^"]+")`))[1]),
+  }
+}
+
+test('both desktop apps use the same typefaces', () => {
+  const native = typefaces(read('src-lattice', 'ui', 'design', 'tokens.css'))
+  assert.equal(native.faces.length, 3)
+  assert.deepEqual(native, typefaces(read('design', 'tokens.css')))
   for (const font of readdirSync(join(root, 'design', 'fonts'))) {
     assert.deepEqual(readFileSync(join(root, 'src-lattice', 'ui', 'design', 'fonts', font)), readFileSync(join(root, 'design', 'fonts', font)), font)
   }

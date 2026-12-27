@@ -23,7 +23,7 @@ impl RecordKind {
         match self {
             Self::Card => {
                 const FIELDS: &[ItemField] = &[
-                    field("cardholder_name", "Cardholder name", 256, false),
+                    field("cardholder_name", "Name on card", 256, false),
                     field("number", "Card number", 32, true),
                     field("expiry_month", "Expiry month", 8, false),
                     field("expiry_year", "Expiry year", 8, false),

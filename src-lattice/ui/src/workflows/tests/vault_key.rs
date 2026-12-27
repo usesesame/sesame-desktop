@@ -10,6 +10,7 @@ pub(super) struct Held {
     pub provider: Option<Provider>,
     pub check: Option<ServerCheck>,
     pub report: Option<Report>,
+    pub backups: Option<Vec<LocalBackup>>,
 }
 
 pub(super) struct KeyVault(pub Arc<Mutex<Held>>);
@@ -54,7 +55,7 @@ impl RecordVault for KeyVault {
             desktop: held.desktop.clone(),
             pending: None,
             terminal_requests: vec![],
-            backups: None,
+            backups: held.backups.clone(),
             verified: None,
             stamp: stamp(held.revision),
             history: vec![],
@@ -103,6 +104,12 @@ impl RecordVault for KeyVault {
                     time_confirmed: true,
                 });
                 "request"
+            }
+            Change::Key(KeyChange::IssueKit { proof, prune }) => {
+                assert!(proof.expose() == "fictional" && !prune);
+                held.desktop.kit_request = None;
+                held.desktop.new_kit = Some(kit);
+                "issue"
             }
             Change::Key(KeyChange::CancelRequest) => {
                 held.desktop.kit_request = None;
@@ -170,12 +177,32 @@ impl RecordVault for KeyVault {
                 ..
             } => "resolve",
             Change::Sync {
+                action: SyncAction::Create,
+                ..
+            } => "create",
+            Change::Sync {
+                action: SyncAction::RestoreCopy(_),
+                target,
+                ..
+            } => {
+                assert_eq!(target.as_deref(), Some("conflict"));
+                "restore-copy"
+            }
+            Change::Sync {
                 action: SyncAction::TurnOff,
                 proof,
                 ..
             } => {
                 assert!(proof.expose() == "fictional");
                 "off"
+            }
+            Change::Export(format, proof) => {
+                assert_eq!(proof.expose(), "fictional");
+                match format {
+                    ExportFormat::Backup => "export-backup",
+                    ExportFormat::Csv => "export-csv",
+                    ExportFormat::Json => "export-json",
+                }
             }
             Change::SaveKit(kit, proof) => {
                 assert!(kit.expose().len() == 29 && proof.expose() == "fictional");
@@ -257,8 +284,15 @@ impl RecordVault for KeyVault {
     fn lock(&mut self) {}
 }
 
-fn security() -> (TestRt, Arc<Mutex<Held>>) {
-    let held = Arc::new(Mutex::new(Held::default()));
+pub(super) fn security() -> (TestRt, Arc<Mutex<Held>>) {
+    security_with(DesktopServices::default())
+}
+
+fn security_with(desktop: DesktopServices) -> (TestRt, Arc<Mutex<Held>>) {
+    let held = Arc::new(Mutex::new(Held {
+        desktop,
+        ..Default::default()
+    }));
     let model = Desktop::with_records(false, Snapshot::default(), KeyVault(held.clone())).unwrap();
     let mut rt = make_runtime(model);
     click(&mut rt, "nav-settings");
@@ -310,6 +344,8 @@ fn changing_the_password_checks_the_form_and_keeps_the_new_kit_on_screen() {
     rt.program.workflows.security_prefs.pin_enabled = true;
     rt.program.workflows.security_prefs.pin_offered = true;
     click(&mut rt, "key-submit");
+    vault_chord(&mut rt, 'l');
+    assert!(rt.program.page.is_some() && disabled(&rt, "key-submit"));
     pump_worker(&mut rt);
     assert_eq!(sent(&held), ["password"]);
     let prefs = &rt.program.workflows.security_prefs;
@@ -319,6 +355,7 @@ fn changing_the_password_checks_the_form_and_keeps_the_new_kit_on_screen() {
         "AAAA-BBBB-CCCC-DDDD-EEEE-FFFF"
     );
     assert!(disabled(&rt, "key-done"));
+    vault_chord(&mut rt, 'l');
     rt.advance(Duration::from_secs(120));
     rt.view_mut().update().unwrap();
     assert!(input::node(&rt, "new-recovery-kit").is_some());
@@ -362,6 +399,30 @@ fn a_kit_request_shows_everywhere_until_it_is_cancelled() {
 }
 
 #[test]
+fn the_lock_shortcut_waits_while_a_requested_kit_is_made() {
+    let (mut rt, held) = security_with(DesktopServices {
+        kit_request: Some(KitRequest {
+            requested: "23 Dec 2026, 14:05".into(),
+            ready_on: "26 Dec 2026, 14:05".into(),
+            ready: true,
+            time_confirmed: true,
+        }),
+        ..Default::default()
+    });
+    click(&mut rt, "issue-kit");
+    type_into(&mut rt, "key-current", "fictional");
+    click(&mut rt, "key-submit");
+    vault_chord(&mut rt, 'l');
+    assert!(rt.program.page.is_some() && disabled(&rt, "key-submit"));
+    pump_worker(&mut rt);
+    assert_eq!(sent(&held), ["issue"]);
+    assert_eq!(
+        text(&rt, "new-recovery-kit"),
+        "AAAA-BBBB-CCCC-DDDD-EEEE-FFFF"
+    );
+}
+
+#[test]
 fn asking_for_the_password_turns_on_at_once_and_off_with_proof() {
     let (mut rt, held) = security();
     click(&mut rt, "toggle-ask-password");
@@ -398,6 +459,7 @@ fn an_unsaved_note_asks_before_it_closes_and_saves_without_a_password() {
     click(&mut rt, "typed-cancel");
     assert!(input::node(&rt, "typed-discard").is_some());
     click(&mut rt, "typed-keep");
+    assert_eq!(rt.view().focused(), input::node(&rt, "typed-cancel"));
     held.lock().unwrap().refuse = Some(Failure::Denied);
     click(&mut rt, "typed-save");
     pump_worker(&mut rt);

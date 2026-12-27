@@ -2,6 +2,7 @@ use super::fictional_password;
 use super::{AppPaths, Failure, HostCore, LatticeVaultHost, RecordVault, TempDataDir};
 use sesame_app::application::sync::SyncStore;
 use sesame_app::application::{lifecycle, unlock};
+use sesame_app::sync::conflict_backup::{Side, write_verified};
 use sesame_app::sync::coordinator::{Halt, Outcome, Phase};
 use sesame_app::sync::state::SyncState;
 use sesame_native_ui::backend::{Change, SyncAction, SyncDetails};
@@ -160,4 +161,57 @@ fn an_older_vault_waits_for_a_choice_before_it_syncs() {
         .unwrap();
     let services = vault.host.services().unwrap().unwrap();
     assert_eq!(services.desktop.rollback, None);
+}
+
+#[test]
+fn a_copy_from_before_joining_is_listed_but_never_restored() {
+    #[cfg(target_os = "linux")]
+    if super::run_in_test_wallet() {
+        return;
+    }
+    let mut vault = opened("sync-copies");
+    let store = vault.join_records();
+    {
+        let guard = vault.core.state.session.lock().unwrap();
+        let session = guard.as_ref().unwrap();
+        let payload = serde_json::to_vec(&*session.open_payload().unwrap()).unwrap();
+        for (side, stamp) in [
+            (Side::BeforeJoin, "20261226-010000"),
+            (Side::OtherDevice, "20261226-020000"),
+        ] {
+            write_verified(&store.backup_dir(), session, side, 0, &payload, stamp).unwrap();
+        }
+    }
+    let password = vault.password.clone();
+    vault.sync(SyncAction::ListCopies, "").unwrap();
+    let details = vault.details();
+    let copies = details.copies.clone().unwrap();
+    assert_eq!(copies.len(), 2);
+    for (index, copy) in copies.iter().enumerate() {
+        let early = copy.description.starts_with("Saved before joining");
+        assert_eq!(copy.restorable, !early, "{}", copy.description);
+        let target = SyncAction::RestoreCopy(index).target(&details);
+        assert_eq!(target, (!early).then_some(copy.name.as_str()));
+        if early {
+            let stamp = vault.core.current().unwrap().0;
+            let refused = vault.host.change(
+                stamp,
+                Change::Sync {
+                    action: SyncAction::RestoreCopy(index),
+                    target: Some(copy.name.clone()),
+                    proof: password.as_str().into(),
+                    code: Default::default(),
+                    server: String::new(),
+                    fingerprint: String::new(),
+                    label: String::new(),
+                },
+                &|| true,
+            );
+            assert!(
+                matches!(refused, Err(Failure::RefreshRequired)),
+                "{refused:?}"
+            );
+            assert!(vault.core.current().unwrap().0 == stamp);
+        }
+    }
 }

@@ -1,4 +1,5 @@
 use super::*;
+use latticeui::platform::AccessAction;
 
 pub(super) fn node<M: TextMeasure>(rt: &Runtime<Desktop, M>, id: &str) -> Option<usize> {
     let doc = &rt.view().doc;
@@ -82,6 +83,21 @@ pub fn dispatch<M: TextMeasure>(rt: &mut Runtime<Desktop, M>, event: &Event) -> 
             }]);
         }
     }
+    if let Event::Key(key) = event
+        && matches!(key.key, Key::Char('c' | 'C'))
+        && crate::copies(key)
+        && focused == Some("quick-search")
+        && let Some(field) = rt.view().focused()
+        && rt.view().field(field).is_none_or(|text| {
+            let (from, to) = text.selection();
+            from == to
+        })
+    {
+        return rt.apply(vec![latticeui::view::Action::Key {
+            target: Some(field),
+            event: key.clone(),
+        }]);
+    }
     let resize_focus = if matches!(event, Event::Resized { .. }) {
         focused.and_then(|id| {
             id.strip_prefix("account-")
@@ -107,8 +123,22 @@ pub fn dispatch<M: TextMeasure>(rt: &mut Runtime<Desktop, M>, event: &Event) -> 
                     .state(n)
                     .contains(latticeui::dom::State::FOCUS_VISIBLE)
             }));
+    let sliding = match event {
+        Event::PointerMoved { .. } | Event::TouchMoved { .. } | Event::Modifiers(_) => true,
+        Event::Key(key) => focused == Some("tools-range") && key.key != Key::Tab,
+        Event::Access(request) => matches!(
+            request.action,
+            AccessAction::Increment | AccessAction::Decrement
+        ),
+        _ => false,
+    };
+    let grabbing = matches!(
+        event,
+        Event::PointerButton { pressed: true, .. } | Event::TouchDown { .. }
+    );
     let dark = rt.program.dark;
     rt.program.pointer_action = pointer;
+    rt.program.workflows.tools.sizing &= sliding;
     if notices::deliberate(event) {
         rt.program.idle.active(std::time::Instant::now());
     }
@@ -118,7 +148,13 @@ pub fn dispatch<M: TextMeasure>(rt: &mut Runtime<Desktop, M>, event: &Event) -> 
         reply.session_reset |= moved.session_reset;
         reply.close |= moved.close;
     }
+    if let Some(moved) = home_drag::follow(rt, event) {
+        reply.redraw |= moved.redraw;
+        reply.session_reset |= moved.session_reset;
+        reply.close |= moved.close;
+    }
     rt.program.pointer_action = false;
+    rt.program.workflows.tools.sizing &= sliding || grabbing;
     if let Some((wait, message)) = rt.program.plan_idle_warning(std::time::Instant::now()) {
         let _ = rt.context().after(wait, message);
     }

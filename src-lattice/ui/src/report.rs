@@ -80,7 +80,6 @@ impl Desktop {
                         .text(&receipt.code),
                 )
                 .children(receipt.notes.iter().map(|note| el("p").text(note)))
-                .children(self.copy.status())
                 .child(
                     el("div")
                         .class("workflow-actions")
@@ -153,12 +152,14 @@ impl Desktop {
             }.map(|note| el("p").text(note)))
             .children(left_out(held.left_out).map(|note| el("p").text(note)))
             .child(
-                el("pre")
-                    .id("report-text")
-                    .class("report-text")
-                    .attr("tabindex", "0")
-                    .attr("aria-label", "Report text")
-                    .text(&*held.text),
+                el("div").class("report-box").child(
+                    el("pre")
+                        .id("report-text")
+                        .class("report-text")
+                        .attr("tabindex", "0")
+                        .attr("aria-label", "Report text")
+                        .text(&*held.text),
+                ),
             )
             .child(actions)
     }

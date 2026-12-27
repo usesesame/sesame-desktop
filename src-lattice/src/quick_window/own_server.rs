@@ -69,7 +69,7 @@ fn a_desktop_pairs_with_an_own_server_and_disconnects_when_it_is_gone() {
 
     pair(&mut window, &link(&fake.fingerprint()), "not the password");
     wait_for(&mut window, |w| {
-        page(w).contains("Check your master password and try again.")
+        page(w).contains("Check your master password and try again")
     });
     assert!(!connection.exists());
     assert!(!server.paths().iter().any(|path| path == "/v1/desktop/link"));

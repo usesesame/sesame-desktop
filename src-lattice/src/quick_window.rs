@@ -24,6 +24,7 @@ enum Request {
 }
 #[derive(Serialize, Deserialize)]
 struct Row {
+    kind: String,
     title: String,
     subtitle: String,
     actions: Vec<String>,
@@ -203,6 +204,7 @@ fn interact(
                             rows: rows
                                 .iter()
                                 .map(|r| Row {
+                                    kind: r.kind.into(),
                                     title: display(&r.title),
                                     subtitle: display(&r.subtitle),
                                     actions: r.actions.iter().map(|a| a.label.to_owned()).collect(),

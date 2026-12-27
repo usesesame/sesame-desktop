@@ -6,6 +6,7 @@ use sesame_app::application::{
 };
 use sesame_core::unix_timestamp;
 use sesame_native_ui::approval::{Choice, Entry};
+use sesame_native_ui::backend::RecordKind;
 
 pub(crate) struct Prompt {
     pub title: String,
@@ -113,6 +114,7 @@ fn logins(
         .map(|row| {
             (
                 Choice {
+                    kind: RecordKind::Login,
                     label: row.title.clone(),
                     detail: account(row),
                     note: joined(matched(row.match_kind, &row.saved_origin), note(row)),
@@ -182,12 +184,17 @@ fn describe(event: &ApprovalEvent, hint: Option<&ReleaseRecordHint>) -> Prompt {
     };
     match event {
         ApprovalEvent::Fill(e) => {
-            prompt.title = format!("Fill {}?", e.hostname);
+            prompt.title = "Fill a login?".into();
             prompt.detail = "Sesame fills the fields and does not submit the form.".into();
             prompt.origin = e.origin.clone();
             prompt.caution = caution(hint);
             (prompt.choices, prompt.ids) =
                 logins(&e.candidates, "Fill login", |row| history(hint, &row.id));
+            if let [only] = e.candidates.as_slice()
+                && !only.title.trim().is_empty()
+            {
+                prompt.title = format!("Fill {}?", only.title);
+            }
         }
         ApprovalEvent::Change(e) => {
             prompt.title = format!("Change the password for {}?", e.hostname);
@@ -240,6 +247,7 @@ fn describe(event: &ApprovalEvent, hint: Option<&ReleaseRecordHint>) -> Prompt {
                     logins(&e.candidates, "Update login", |_| String::new());
             } else {
                 prompt.choices = vec![Choice {
+                    kind: RecordKind::Login,
                     label: e.title.clone(),
                     detail: if e.username.is_empty() {
                         "No username captured".into()
@@ -253,7 +261,7 @@ fn describe(event: &ApprovalEvent, hint: Option<&ReleaseRecordHint>) -> Prompt {
             }
         }
         ApprovalEvent::Card(e) => {
-            prompt.title = format!("Fill {}?", e.hostname);
+            prompt.title = "Fill a card?".into();
             prompt.detail = format!("The page asks for: {}.", requested(&e.requested_fields));
             prompt.origin = e.origin.clone();
             prompt.caution = caution(hint);
@@ -268,6 +276,7 @@ fn describe(event: &ApprovalEvent, hint: Option<&ReleaseRecordHint>) -> Prompt {
                     };
                     (
                         Choice {
+                            kind: RecordKind::Card,
                             label: card.title().into(),
                             detail: if card.last_four.is_empty() {
                                 brand.into()
@@ -283,7 +292,7 @@ fn describe(event: &ApprovalEvent, hint: Option<&ReleaseRecordHint>) -> Prompt {
                 .unzip();
         }
         ApprovalEvent::Identity(e) => {
-            prompt.title = format!("Fill {}?", e.hostname);
+            prompt.title = "Fill your details?".into();
             prompt.detail = format!("The page asks for: {}.", requested(&e.requested_fields));
             prompt.origin = e.origin.clone();
             prompt.caution = caution(hint);
@@ -293,6 +302,7 @@ fn describe(event: &ApprovalEvent, hint: Option<&ReleaseRecordHint>) -> Prompt {
                 .map(|identity| {
                     (
                         Choice {
+                            kind: RecordKind::Identity,
                             label: identity.label.clone(),
                             detail: String::new(),
                             note: history(hint, &identity.id),
@@ -304,7 +314,7 @@ fn describe(event: &ApprovalEvent, hint: Option<&ReleaseRecordHint>) -> Prompt {
                 .unzip();
         }
         ApprovalEvent::Totp(e) => {
-            prompt.title = format!("Fill a one-time code on {}?", e.hostname);
+            prompt.title = "Fill a one-time code?".into();
             prompt.detail = "Sesame puts the code into the page and does not copy it.".into();
             prompt.origin = e.origin.clone();
             prompt.caution = caution(hint);
@@ -314,6 +324,7 @@ fn describe(event: &ApprovalEvent, hint: Option<&ReleaseRecordHint>) -> Prompt {
                 .map(|row| {
                     (
                         Choice {
+                            kind: RecordKind::Login,
                             label: if row.title.is_empty() {
                                 row.username.clone()
                             } else {

@@ -25,7 +25,7 @@ const TIME_KEPT: Duration = Duration::from_secs(10 * 60);
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const KEY_REPLACED: &str =
     "Your old kit no longer opens this vault, and PIN and Windows Hello are off.";
-const KEY_KEPT: &str = "Your old kit no longer opens this vault, and PIN and Windows Hello are off. If an old copy may be exposed, use Change key in Sync.";
+const KEY_KEPT: &str = "Your old kit no longer opens this vault, and PIN and Windows Hello are off. If someone may have your old password or kit, also change the vault key in Sync settings.";
 
 pub(crate) struct HeldKit {
     shown: NewKit,

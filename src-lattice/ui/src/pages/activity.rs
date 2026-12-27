@@ -1,6 +1,13 @@
 use super::*;
 use crate::backend::RetentionPolicy;
 
+fn span(days: u32) -> String {
+    match days {
+        365 => "1 year".into(),
+        _ => format!("{days} days"),
+    }
+}
+
 impl Desktop {
     fn recorded_activity(&self) -> El<Msg> {
         use ServiceAction::*;
@@ -10,24 +17,16 @@ impl Desktop {
             .as_ref()
             .and_then(|log| log.since.as_ref())
             .map(|date| format!("Since {date}"));
-        let mut panel = page(
-            Page::Activity,
-            since
-                .as_deref()
-                .unwrap_or("See when Sesame used your vault on this device."),
-            None,
-        )
-        .child(s.status(self.store.refresh_required));
+        let mut panel = page(Page::Activity, since.as_deref().unwrap_or_default(), None)
+            .child(s.status(self.store.refresh_required));
         if s.clear_activity {
             return workspace(
                 panel.child(
                     el("div")
                         .class("workflow-confirm")
                         .child(el("strong").text("Clear activity on this device?"))
-                        .child(el("p").text(
-                            "This removes the activity record. Your vault items stay in place.",
-                        ))
-                        .child(s.proof_input("activity-proof", "Master password"))
+                        .child(el("p").text("Your vault items stay."))
+                        .child(s.proof_field("activity-proof", "Master password"))
                         .child(
                             el("div")
                                 .class("workflow-actions")
@@ -65,12 +64,14 @@ impl Desktop {
                 panel.child(
                     el("div")
                         .class("workflow-confirm")
-                        .child(el("strong").text(format!("Keep activity for {days} days?")))
-                        .children(shorter.then(|| {
-                            el("p").text("Sesame will remove older activity from this device.")
-                        }))
+                        .child(el("strong").text(format!("Keep activity for {}?", span(days))))
                         .children(
-                            shorter.then(|| s.proof_input("retention-proof", "Master password")),
+                            shorter.then(|| {
+                                el("p").text("This deletes older activity on this device.")
+                            }),
+                        )
+                        .children(
+                            shorter.then(|| s.proof_field("retention-proof", "Master password")),
                         )
                         .child(
                             el("div")
@@ -92,63 +93,37 @@ impl Desktop {
             );
         }
         let next = log.query.offset.saturating_add(log.rows.len() as u32);
-        panel = panel
-            .child(
-                el("div")
-                    .class("workflow-actions")
-                    .child(s.button(
-                        "activity-filter",
-                        if log.query.refused {
-                            "Show all"
+        let refused = log.query.refused;
+        let mut filter = Some(
+            el("div")
+                .class("auto-lock-options")
+                .attr("role", "group")
+                .attr("aria-label", "Show")
+                .child(selection::marker())
+                .children([(false, "All"), (true, "Blocked")].map(|(only, label)| {
+                    let chosen = refused == only;
+                    s.button(
+                        if only {
+                            "activity-filter"
                         } else {
-                            "Refused and unanswered"
+                            "activity-every"
                         },
-                        "secondary-button",
-                        Activity(0, !log.query.refused),
-                    ))
-                    .child(s.button(
-                        "activity-reload",
-                        "Refresh",
-                        "text-button",
-                        Activity(0, log.query.refused),
-                    ))
-                    .child(s.button(
-                        "activity-clear-log",
-                        "Clear activity",
-                        "text-button",
-                        ClearActivity(true),
-                    )),
-            )
-            .child(
-                el("div")
-                    .class("workflow-actions")
-                    .child(el("span").text("Keep activity for"))
-                    .children([30, 90, 180, 365].into_iter().map(|days| {
-                        s.button(
-                            &format!("retention-{days}"),
-                            &format!("{days} days"),
-                            if days == log.retention_days {
-                                "secondary-button"
-                            } else {
-                                "text-button"
-                            },
-                            Retention(Some(days)),
-                        )
-                        .attr(
-                            "aria-pressed",
-                            if days == log.retention_days {
-                                "true"
-                            } else {
-                                "false"
-                            },
-                        )
-                        .attr_if(
-                            "disabled",
-                            "",
-                            days == log.retention_days,
-                        )
-                    })),
-            );
+                        label,
+                        if chosen { "active" } else { "" },
+                        Activity(0, only),
+                    )
+                    .key(label)
+                    .attr(
+                        "title",
+                        if only {
+                            "Blocked or ignored requests"
+                        } else {
+                            ""
+                        },
+                    )
+                    .attr("aria-pressed", if chosen { "true" } else { "false" })
+                })),
+        );
         if let Some(text) = &log.notice {
             panel = panel.child(
                 el("p")
@@ -179,11 +154,13 @@ impl Desktop {
             );
         }
         if log.rows.is_empty() {
-            panel = panel.child(el("p").class("activity-empty").text(if log.query.refused {
-                "No refused or unanswered requests."
-            } else {
-                "No activity recorded."
-            }));
+            panel = panel
+                .child(el("div").class("page-tools").children(filter.take()))
+                .child(el("p").class("activity-empty").text(if log.query.refused {
+                    "Nothing was blocked or ignored."
+                } else {
+                    "No activity recorded."
+                }));
         } else {
             let days = log
                 .rows
@@ -196,33 +173,70 @@ impl Desktop {
                             el("header")
                                 .class("activity-day-heading")
                                 .child(el("h3").text(&rows[0].day))
-                                .child(el("span").text(quantity(rows.len(), "event"))),
+                                .children(filter.take()),
                         )
                         .child(self.activity_rows(rows, false))
                 });
             panel = panel.child(el("div").class("activity-list").children(days));
         }
+        let retention = el("div")
+            .class("settings-list activity-retention")
+            .child(
+                el("article").child(setting("Keep activity for", "")).child(
+                    el("div")
+                        .class("auto-lock-options")
+                        .attr("role", "group")
+                        .attr("aria-label", "Keep activity for")
+                        .child(selection::marker())
+                        .children([30, 90, 180, 365].into_iter().map(|days| {
+                            let kept = days == log.retention_days;
+                            s.button(
+                                &format!("retention-{days}"),
+                                &span(days),
+                                if kept { "active" } else { "" },
+                                Retention((!kept).then_some(days)),
+                            )
+                            .key(days)
+                            .attr("aria-pressed", if kept { "true" } else { "false" })
+                        })),
+                ),
+            )
+            .child(
+                el("article")
+                    .child(setting("Clear activity", "Your vault items stay."))
+                    .child(
+                        s.button(
+                            "activity-clear-log",
+                            "Clear",
+                            "secondary-button settings-manage danger",
+                            ClearActivity(true),
+                        )
+                        .attr("aria-label", "Clear activity"),
+                    ),
+            );
         workspace(
-            panel.child(
-                el("div")
-                    .class("workflow-actions")
-                    .children((log.query.offset > 0).then(|| {
-                        s.button(
-                            "activity-previous",
-                            "Newer",
-                            "secondary-button",
-                            Activity(log.query.offset.saturating_sub(50), log.query.refused),
-                        )
-                    }))
-                    .children((next < log.total).then(|| {
-                        s.button(
-                            "activity-next",
-                            "Older",
-                            "secondary-button",
-                            Activity(next, log.query.refused),
-                        )
-                    })),
-            ),
+            panel
+                .child(
+                    el("div")
+                        .class("workflow-actions")
+                        .children((log.query.offset > 0).then(|| {
+                            s.button(
+                                "activity-previous",
+                                "Newer",
+                                "secondary-button",
+                                Activity(log.query.offset.saturating_sub(50), log.query.refused),
+                            )
+                        }))
+                        .children((next < log.total).then(|| {
+                            s.button(
+                                "activity-next",
+                                "Older",
+                                "secondary-button",
+                                Activity(next, log.query.refused),
+                            )
+                        })),
+                )
+                .child(retention),
         )
     }
 
@@ -232,11 +246,7 @@ impl Desktop {
         }
         let state = &self.workflows;
         let entries = &state.activity;
-        let mut panel = page(
-            Page::Activity,
-            "See when Sesame used your vault on this device.",
-            None,
-        );
+        let mut panel = page(Page::Activity, "", None);
         if entries.is_empty() {
             panel = panel.child(
                 el("p")
@@ -271,8 +281,7 @@ impl Desktop {
                         .child(
                             el("header")
                                 .class("activity-day-heading")
-                                .child(el("h3").text("Recent activity"))
-                                .child(el("span").text(quantity(entries.len(), "event"))),
+                                .child(el("h3").text("Recent activity")),
                         )
                         .child(rows),
                 ),
@@ -295,16 +304,13 @@ impl Desktop {
         );
         let mut settings = el("div").class("settings-list").child(
             el("article")
-                .child(setting(
-                    "Record activity",
-                    "Keep up to 200 recent events in memory.",
-                ))
+                .child(setting("Record activity", ""))
                 .child(retention),
         );
         if !entries.is_empty() {
             settings = settings.child(if state.clearing {
                 el("article")
-                    .child(setting("Clear all activity?", "You cannot undo this."))
+                    .child(setting("Clear all activity?", "You can't undo this."))
                     .child(button(
                         "activity-cancel",
                         "Cancel",
@@ -317,18 +323,17 @@ impl Desktop {
                     ))
             } else {
                 el("article")
-                    .child(setting("Clear activity", "Remove the events listed here."))
-                    .child(button(
-                        "activity-clear",
-                        "Clear activity",
-                        WorkflowMsg::ActivityClear,
-                    ))
+                    .child(setting("Clear activity", "Your vault items stay."))
+                    .child(
+                        button("activity-clear", "Clear", WorkflowMsg::ActivityClear)
+                            .attr("aria-label", "Clear activity"),
+                    )
             });
         }
         workspace(
             panel.child(
                 el("section")
-                    .class("settings-group activity-settings")
+                    .class("settings-group")
                     .child(el("h3").class("section-title").text("Activity settings"))
                     .child(settings),
             ),

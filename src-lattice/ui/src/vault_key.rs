@@ -98,6 +98,7 @@ fn field(
     value: &Secret,
     busy: bool,
     update: fn(Secret) -> KeyMsg,
+    submit: KeyMsg,
 ) -> El<Msg> {
     el("label").child(el("span").text(label)).child(
         el("input")
@@ -105,18 +106,24 @@ fn field(
             .attr("type", "password")
             .attr_if("disabled", "", busy)
             .secret_value(value)
-            .on_secret_input(move |value| Msg::Key(update(value))),
+            .on_secret_input(move |value| Msg::Key(update(value)))
+            .on_key(shell::on_enter(Msg::Key(submit))),
     )
 }
 
-fn checkbox(id: &'static str, label: &'static str, checked: bool, message: KeyMsg) -> El<Msg> {
+pub(super) fn checkbox(
+    id: &'static str,
+    label: &'static str,
+    checked: bool,
+    message: Msg,
+) -> El<Msg> {
     el("label")
         .class("recovery-confirm")
         .child(
             el("input")
                 .id(id)
                 .checkbox(checked, false)
-                .on_click(Msg::Key(message)),
+                .on_click(message),
         )
         .child(el("span").text(label))
 }
@@ -171,7 +178,7 @@ impl Desktop {
             ),
             KeyForm::RequestKit => (
                 "Request a new recovery kit",
-                "The new kit is ready in 72 hours. Sesame shows a reminder until then.",
+                "The new kit is ready in 72 hours.",
                 "Request kit",
             ),
             KeyForm::IssueKit => (
@@ -195,6 +202,7 @@ impl Desktop {
             &state.current,
             busy,
             KeyMsg::Current,
+            KeyMsg::Submit,
         ));
         if form == KeyForm::Password {
             fields = fields
@@ -209,6 +217,7 @@ impl Desktop {
                     &state.kit,
                     busy,
                     KeyMsg::Kit,
+                    KeyMsg::Submit,
                 ))
                 .child(
                     el("button")
@@ -217,7 +226,7 @@ impl Desktop {
                         .class("text-button change-password-forgot")
                         .attr_if("disabled", "", busy)
                         .on_click(Msg::Key(KeyMsg::Open(KeyForm::RequestKit)))
-                        .text("Lost your kit? Request a new one"),
+                        .text("Lost your kit?"),
                 )
                 .child(field(
                     "key-next",
@@ -225,6 +234,7 @@ impl Desktop {
                     &state.next,
                     busy,
                     KeyMsg::Next,
+                    KeyMsg::Submit,
                 ))
                 .child(field(
                     "key-confirm",
@@ -232,6 +242,7 @@ impl Desktop {
                     &state.confirm,
                     busy,
                     KeyMsg::Confirm,
+                    KeyMsg::Submit,
                 ));
         }
         if form == KeyForm::IssueKit {
@@ -239,7 +250,7 @@ impl Desktop {
                 "key-prune",
                 "Also delete the backups in this vault folder",
                 state.prune,
-                KeyMsg::Prune,
+                Msg::Key(KeyMsg::Prune),
             ));
         }
         fields = fields
@@ -272,12 +283,18 @@ impl Desktop {
                             .text(if busy { "Working…" } else { action }),
                     ),
             );
-        Some(dialog(
+        let dialog = dialog(
             heading,
             "key-current",
             KeyMsg::Close,
             vec![el("p").text(detail), fields],
-        ))
+        );
+        let making_kit = busy && matches!(form, KeyForm::Password | KeyForm::IssueKit);
+        Some(if making_kit {
+            dialog
+        } else {
+            dialog.on_key(widgets::lock_key)
+        })
     }
 
     fn new_kit_dialog(&self, kit: &backend::NewKit) -> El<Msg> {
@@ -297,7 +314,7 @@ impl Desktop {
                 el("p")
                     .class("change-password-note")
                     .attr("role", "status")
-                    .text("Sesame saved the kit to a file."),
+                    .text("Saved to a file."),
             )
         } else {
             form.child(field(
@@ -306,6 +323,7 @@ impl Desktop {
                 &state.current,
                 busy,
                 KeyMsg::Current,
+                KeyMsg::SaveFile,
             ))
             .child(
                 el("button")
@@ -322,7 +340,7 @@ impl Desktop {
                 "key-saved",
                 "I saved this outside Sesame",
                 state.saved,
-                KeyMsg::Saved,
+                Msg::Key(KeyMsg::Saved),
             ))
             .children(state.error.as_ref().map(|error| {
                 el("p")
@@ -382,7 +400,7 @@ impl Desktop {
                 el("article")
                     .child(setting(
                         "Allow screen capture",
-                        "Show Sesame in screenshots and screen sharing.",
+                        "This includes screen sharing.",
                     ))
                     .child(switch(
                         "toggle-screen-capture",
@@ -395,12 +413,12 @@ impl Desktop {
         rows.push(
             el("article")
                 .child(setting(
-                    "Ask for master password before showing or copying",
-                    "Each check lasts two minutes. One-time codes still show.",
+                    "Confirm before showing or copying",
+                    "Asks for your master password every two minutes. Codes stay visible.",
                 ))
                 .child(switch(
                     "toggle-ask-password",
-                    "Ask for master password before showing or copying",
+                    "Confirm before showing or copying",
                     desktop.asks_password,
                     Msg::Key(if desktop.asks_password {
                         KeyMsg::Open(KeyForm::StopAsking)
@@ -427,11 +445,11 @@ impl Desktop {
             None => el("article")
                 .child(setting(
                     "Recovery kit",
-                    "A new kit has a 72-hour waiting period.",
+                    "Works if you forget your password. A new one takes 72 hours.",
                 ))
                 .child(button(
                     "request-kit",
-                    "Request new kit",
+                    "Make a new kit",
                     "secondary-button settings-manage",
                     KeyMsg::Open(KeyForm::RequestKit),
                 )),
@@ -479,7 +497,7 @@ impl Desktop {
         let shown_error = state.error.as_ref().filter(|_| !self.key_dialog_open());
         el("section")
             .class("settings-group")
-            .child(el("h3").text("Your vault key"))
+            .child(el("h3").text("Password and recovery"))
             .children(shown_error.map(|error| {
                 el("p")
                     .id("key-error")

@@ -141,13 +141,16 @@ pub fn set_website_icons_enabled_at(
     })
 }
 
-pub fn save_carried_preferences_at(
-    path: &Path,
-    preferences: &CarriedPreferences,
-) -> VaultResult<()> {
+pub fn save_carried_preferences_at(path: &Path, sent: &serde_json::Value) -> VaultResult<()> {
     let _guard = SETTINGS_FILE_LOCK
         .lock()
         .map_err(|_| "Sesame could not save your preferences.".to_string())?;
+    let mut preferences = CarriedPreferences::from_untrusted(sent);
+    if sent.get("homeSections").is_none() {
+        if let Some(saved) = CarriedPreferences::read_at(path) {
+            preferences.home_sections = saved.home_sections;
+        }
+    }
     preferences.write_at(path)
 }
 
@@ -179,6 +182,24 @@ mod tests {
             .grant_with_password(&session, state.session_epoch(), "fictional master password")
             .expect("granted presence");
         (state, presence)
+    }
+
+    #[test]
+    fn a_page_that_sends_no_home_layout_keeps_the_saved_one() {
+        let settings = test_path("home-layout");
+        let path = settings.with_file_name("desktop-preferences.json");
+        let send = |sent: serde_json::Value| {
+            save_carried_preferences_at(&path, &sent).expect("saved");
+            CarriedPreferences::read_at(&path).expect("readable")
+        };
+        let chosen = send(serde_json::json!({ "homeSections": ["recent", "-folders"] }));
+        assert_eq!(chosen.home_sections, ["recent", "-folders"]);
+        let kept = send(serde_json::json!({ "listWidth": 412 }));
+        assert_eq!(kept.list_width, 412);
+        assert_eq!(kept.home_sections, ["recent", "-folders"]);
+        let usual = send(serde_json::json!({ "homeSections": [] }));
+        assert!(usual.home_sections.is_empty());
+        let _ = fs::remove_dir_all(settings.parent().expect("settings parent"));
     }
 
     #[test]

@@ -60,7 +60,7 @@ pub enum Field {
 impl Field {
     fn spec(self) -> (&'static str, &'static str, usize) {
         match self {
-            Self::Name => ("login-title", "Login name", 160),
+            Self::Name => ("login-title", "Name", 160),
             Self::Website => ("login-url", "Website", 2048),
             Self::Email => ("login-email", "Email", 2048),
             Self::Websites => ("login-websites", "Additional websites", 16384),
@@ -90,6 +90,7 @@ impl Field {
 pub enum Action {
     Matching(PickerEvent),
     ToggleGenerator,
+    More,
     Generate,
     Length(i8),
     ToggleOption(GeneratorOption),
@@ -115,6 +116,32 @@ pub enum Action {
     Keep,
     Discard,
     Save,
+}
+
+impl Action {
+    pub(super) fn opens_or_closes_a_list(&self) -> bool {
+        matches!(self, Self::Folder(_) | Self::Matching(_))
+    }
+
+    fn control(&self) -> Option<String> {
+        Some(match self {
+            Self::Change(field, _) => field.spec().0.into(),
+            Self::Password(_) | Self::Generate | Self::Length(_) | Self::ToggleOption(_) => {
+                "login-password".into()
+            }
+            Self::Folder(_) | Self::SuggestedFolder => "login-folder".into(),
+            Self::Matching(_) => "login-matching".into(),
+            Self::More => "login-more".into(),
+            Self::AddTag(_) => "login-tags".into(),
+            Self::CreateAlias => "login-email".into(),
+            Self::Totp(_) | Self::RemoveTotp => "login-totp".into(),
+            Self::BackupCodes(_) => "login-backup-codes".into(),
+            Self::KeepCodes => "login-keep-codes".into(),
+            Self::NoRecovery => "login-no-recovery".into(),
+            Self::Custom(edit) => edit.control(),
+            _ => return None,
+        })
+    }
 }
 
 const SAVE_FAILED: (&str, &str) = ("login-title", "Sesame couldn't save this login. Try again.");
@@ -164,6 +191,7 @@ struct Editor {
     hints: suggestions::Hints,
     changes: LoginChanges,
     generator_open: bool,
+    more: bool,
     generator: PasswordOptions,
     reveal: bool,
     reveal_sequence: u64,
@@ -171,6 +199,7 @@ struct Editor {
     can_delete: bool,
     saved_password: bool,
     missing_folder: bool,
+    last_used: String,
     password: Secret,
     dirty: bool,
     step: Step,
@@ -188,6 +217,14 @@ pub(super) struct Session {
 }
 
 impl Session {
+    pub(super) fn name(&mut self, title: String) {
+        if let Some(form) = self.form.as_mut() {
+            form.fields.name = title;
+            form.suggested_name = false;
+            form.dirty = true;
+        }
+    }
+
     pub fn active(&self) -> bool {
         self.form.is_some()
     }
@@ -259,13 +296,7 @@ impl Login {
     ) {
         self.title = title;
         self.title_lower = self.title.to_lowercase();
-        self.initials = self
-            .title
-            .split_whitespace()
-            .take(2)
-            .filter_map(|s| s.chars().next())
-            .collect::<String>()
-            .to_uppercase();
+        self.initials = widgets::initials(&self.title);
         self.site = site;
         self.username = username;
         self.username_lower = self.username.to_lowercase();
@@ -310,11 +341,14 @@ impl Desktop {
         self.workflows.leave_page();
         self.page = Some(Page::Vault);
         self.begin_edit(key);
+        let Some(form) = self.editor.form.as_mut() else {
+            return;
+        };
+        form.more = true;
         if remove {
-            if let Some(form) = self.editor.form.as_ref() {
-                self.editor_action(form.serial, Action::RemoveTotp, cx);
-                cx.focus("save-login");
-            }
+            let serial = form.serial;
+            self.editor_action(serial, Action::RemoveTotp, cx);
+            cx.focus("save-login");
         } else {
             cx.focus("login-totp");
         }
@@ -374,6 +408,7 @@ impl Desktop {
             ),
             changes: LoginChanges::default(),
             generator_open: false,
+            more: target.is_some(),
             generator: PasswordOptions::default(),
             reveal: false,
             reveal_sequence: 0,
@@ -383,6 +418,7 @@ impl Desktop {
                 && key.is_some_and(|i| self.logins[i].has_password),
             can_delete: target.is_some() && self.store.allows_bulk_and_favourite(),
             missing_folder: false,
+            last_used: "login-title".into(),
             error: None,
             said: None,
             pending: None,
@@ -482,7 +518,7 @@ impl Desktop {
             match action {
                 Action::Keep | Action::Cancel => {
                     form.step = Step::Edit;
-                    cx.focus("login-title");
+                    cx.focus(&form.last_used);
                 }
                 Action::ConfirmDelete if form.can_delete => {
                     let target = form.target;
@@ -505,7 +541,7 @@ impl Desktop {
                 Action::Discard => self.editor.form = None,
                 Action::Keep | Action::Cancel => {
                     form.step = Step::Edit;
-                    cx.focus("login-title");
+                    cx.focus(&form.last_used);
                 }
                 _ => {}
             }
@@ -515,6 +551,9 @@ impl Desktop {
             || form.matching.is_open() && !matches!(action, Action::Matching(_))
         {
             return;
+        }
+        if let Some(control) = action.control() {
+            form.last_used = control;
         }
         match action {
             Action::Cancel if form.dirty => {
@@ -557,6 +596,10 @@ impl Desktop {
             }
             Action::ToggleGenerator => {
                 form.generator_open = !form.generator_open;
+                return;
+            }
+            Action::More => {
+                form.more = !form.more;
                 return;
             }
             Action::Reveal if !form.password.is_empty() => {
@@ -953,10 +996,12 @@ impl Desktop {
             Ok(ResultData::Saved(row, snapshot)) if self.store.backed_by_vault() => {
                 match snapshot {
                     Some(Ok(all)) => {
-                        let key = form.target.map_or(self.logins.len(), |(key, _)| key);
+                        let known = form.target.map(|(key, _)| key);
+                        let key = known.unwrap_or(self.logins.len());
                         self.editor.form = None;
                         self.list.open(key);
                         self.apply_snapshot(Arc::unwrap_or_clone(all), cx);
+                        self.tell_item(key, if known.is_some() { "saved" } else { "added" });
                         cx.focus("edit-login");
                         return;
                     }
@@ -1022,7 +1067,16 @@ impl Desktop {
             self.set_order(shown);
         }
         self.markers_dirty = true;
+        self.apply_icons();
         self.list.open(key);
+        self.tell_item(
+            key,
+            if form.target.is_some() {
+                "saved"
+            } else {
+                "added"
+            },
+        );
         cx.focus("edit-login");
     }
 }

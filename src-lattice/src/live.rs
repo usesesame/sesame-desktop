@@ -7,7 +7,7 @@ use sesame_app::application::{
 use sesame_app::release::ReleasePresence;
 use sesame_native_ui::{
     Msg,
-    approval::{Answer, Bridge, Choice, ClipboardJob, Entry, Event, Offer, Reply},
+    approval::{Answer, Bridge, Choice, ClipboardJob, Display, Entry, Event, Offer, Reply},
 };
 use sesame_platform::browser_host::registration;
 use std::sync::{
@@ -46,7 +46,7 @@ pub(crate) struct Request<'a> {
     pub ends: Option<Instant>,
     pub proof: bool,
     pub sync: bool,
-    pub display: Option<latticeui::secret::Secret>,
+    pub display: Option<Display>,
     pub remember: Option<&'static str>,
 }
 
@@ -197,7 +197,7 @@ impl DesktopBridge {
         title: &str,
         detail: &str,
         action: &str,
-        display: Option<latticeui::secret::Secret>,
+        display: Option<Display>,
         wanted: &dyn Fn() -> bool,
     ) -> bool {
         self.prompt(
@@ -219,7 +219,7 @@ impl DesktopBridge {
         choices: Vec<String>,
         proof: bool,
         sync: bool,
-        display: Option<latticeui::secret::Secret>,
+        display: Option<Display>,
         wanted: &dyn Fn() -> bool,
     ) -> Option<Answer> {
         answered(self.show(

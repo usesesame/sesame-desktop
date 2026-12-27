@@ -101,7 +101,7 @@ fn browser_prompts_explain_each_request_and_report_how_it_ended() {
         shown(&mut window);
         let text = prompt_text(&window);
         for part in [
-            "Fill orchard.example.com?",
+            "Fill Orchard?",
             SITE,
             "Orchard",
             "reader@example.invalid",

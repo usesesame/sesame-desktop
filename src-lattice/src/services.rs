@@ -31,7 +31,7 @@ pub(crate) fn when(seconds: u64) -> String {
     )
 }
 
-fn record_kind(name: &str) -> Option<sesame_native_ui::backend::RecordKind> {
+pub(crate) fn record_kind(name: &str) -> Option<sesame_native_ui::backend::RecordKind> {
     use sesame_native_ui::backend::RecordKind::*;
     Some(match name {
         "login" => Login,

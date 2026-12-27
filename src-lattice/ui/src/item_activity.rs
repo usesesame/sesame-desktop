@@ -94,8 +94,10 @@ impl Desktop {
                     None => sentence,
                 };
                 let detail = match (in_item, row.note.is_empty()) {
-                    (true, true) => format!("{} at {}", row.date, row.time),
-                    (true, false) => format!("{} at {} · {}", row.date, row.time, row.note),
+                    (true, true) => format!("{}, {}", short_date(&row.date), row.time),
+                    (true, false) => {
+                        format!("{}, {} · {}", short_date(&row.date), row.time, row.note)
+                    }
                     (false, _) => row.note.clone(),
                 };
                 let key = (!in_item)
@@ -117,8 +119,19 @@ impl Desktop {
                     .key(row.seq)
                     .class("activity-row")
                     .class_if("refused", row.refused)
-                    .children((!in_item).then(|| el("time").text(&row.time)))
+                    .children((!in_item).then(|| {
+                        match key {
+                            Some(key) => widgets::entry_avatar(&self.logins[key], false),
+                            None if row.after.is_some() && !row.title.is_empty() => {
+                                widgets::title_avatar(&row.title, None)
+                            }
+                            None => el("span")
+                                .class("entry-avatar activity-mark")
+                                .child(icon("vault", 18, 1.7)),
+                        }
+                    }))
                     .child(body)
+                    .children((!in_item).then(|| el("time").text(&row.time)))
             }))
     }
 
@@ -146,9 +159,7 @@ impl Desktop {
                 .class("details-section item-activity")
                 .child(heading)
                 .child(if page.rows.is_empty() {
-                    el("p")
-                        .class("item-notes")
-                        .text("Nothing recorded for this item yet.")
+                    el("p").class("item-notes").text("No activity yet.")
                 } else {
                     self.activity_rows(&page.rows, true)
                 }),
@@ -168,4 +179,12 @@ impl Desktop {
         self.sync_totp_timer(cx);
         self.load_activity(cx);
     }
+}
+
+fn short_date(date: &str) -> String {
+    let mut words: Vec<_> = date.split(' ').collect();
+    if let Some(month) = words.get_mut(1) {
+        *month = month.get(..3).unwrap_or(month);
+    }
+    words.join(" ")
 }

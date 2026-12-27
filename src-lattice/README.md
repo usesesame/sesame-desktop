@@ -28,7 +28,7 @@ To choose a different folder, give the preview a new folder name in an existing 
 npm run desktop:lattice -- --new-profile ./fictional-profile
 ```
 
-Choose a master password and follow the recovery instructions. Add a login and try the password generator. You can save additional websites, a browser filling rule, a two-factor secret, recovery details and custom fields. Leave a saved secret blank to keep it. Edit the login name, then open History to preview and restore the previous version. The Backups page saves an encrypted copy under `backups` in that folder.
+Choose a master password and follow the recovery instructions. Add a login and try the password generator. You can save additional websites, a browser filling rule, a two-factor secret, recovery details and custom fields. Leave a saved secret blank to keep it. Edit the login name, then open History to preview and restore the previous version. The Backups tab in History saves an encrypted copy under `backups` in that folder.
 
 Close the window before reopening the same folder. Only one process should use a profile at a time.
 
@@ -42,7 +42,7 @@ Settings lets you set or remove a PIN and choose websites where Sesame skips sav
 
 ## Scope
 
-The preview can show codes saved with logins. In the trial, choose Add item to save a login, card, secure note, identity, Wi-Fi network, SSH key, software licence, document or custom record. You can open saved items and confirm your master password to show a hidden value. You can edit all nine item types. Open a saved item and choose the pencil. Leave a hidden value blank to keep it. For a custom record, remove the field to discard its saved value. In a disposable profile, use a document to attach, save or remove files. Authenticator opens the login editor to add, change or remove a code. History groups versions by item. Moving a selection to Trash applies to every item type. Permanent deletion requires the master password.
+The preview can show codes saved with logins. In the trial, choose Add item to save a login, card, secure note, identity, Wi-Fi network, SSH key, software licence, document or custom record. You can open saved items and confirm your master password to show a hidden value. You can edit all nine item types. Open a saved item and choose the pencil. Leave a hidden value blank to keep it. For a custom record, remove the field to discard its saved value. In a disposable profile, use a document to attach, save or remove files. Codes opens the login editor to add, change or remove a code. History has tabs for versions, activity and backups, and groups versions by item. Moving a selection to Trash applies to every item type. Permanent deletion requires the master password.
 
 During setup, choose Restore a backup to open an encrypted Sesame export in an empty profile. Enter the backup password or recovery kit and choose the file. The first restore needs a filesystem that supports hard links. To save a kit during setup or after a password change, confirm your master password and choose a new text file. Anyone who can read the file can use the kit.
 

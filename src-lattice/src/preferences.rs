@@ -74,6 +74,7 @@ impl HostCore {
             keep_in_tray: saved.keep_in_tray,
             shortcut: saved.quick_access_shortcut,
             list_width: saved.list_width,
+            home: saved.home_sections,
         }
     }
 
@@ -88,6 +89,7 @@ impl HostCore {
             next.keep_in_tray = choice.keep_in_tray;
             next.quick_access_shortcut.clone_from(&choice.shortcut);
             next.list_width = choice.list_width;
+            next.home_sections.clone_from(&choice.home);
         });
     }
 }
@@ -124,10 +126,12 @@ mod tests {
                 keep_in_tray: false,
                 shortcut: "Ctrl+Shift+Space".into(),
                 list_width: 412,
+                home: Vec::new(),
             }
         );
         choice.theme = Theme::System;
         choice.sort = 1;
+        choice.home = vec!["recent".into(), "-folders".into()];
         core.remember(&choice);
         core.save_timeouts((30, 60)).unwrap();
 

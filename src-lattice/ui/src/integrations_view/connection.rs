@@ -6,15 +6,11 @@ use backend::{BrowserProblem, DesktopServices};
 pub(super) fn advice(problem: Option<&BrowserProblem>) -> String {
     use BrowserProblem::*;
     match problem {
-        Some(HelperMissing) => {
-            "This copy of Sesame has no browser helper. Reinstall Sesame to connect a browser."
-                .into()
-        }
+        Some(HelperMissing) => "The browser helper is missing. Reinstall Sesame.".into(),
         Some(ServedElsewhere) => {
-            "Another Sesame on this computer is using the browser connection. Quit it, then restart this one."
-                .into()
+            "Another Sesame is using the browser connection. Quit it, then restart this one.".into()
         }
-        Some(Files) => "The files that let browsers find Sesame are missing or changed.".into(),
+        Some(Files) => "The browser connection files are missing or changed.".into(),
         Some(Registration(families)) => {
             let names: Vec<_> = families.iter().map(|family| family.name()).collect();
             let names = match names.as_slice() {
@@ -23,11 +19,9 @@ pub(super) fn advice(problem: Option<&BrowserProblem>) -> String {
                 }
                 _ => names.concat(),
             };
-            format!("Sesame is not registered with {names}.")
+            format!("Sesame isn't registered with {names}.")
         }
-        Some(Stopped) | None => {
-            "The browser connection stopped. Quit Sesame and open it again.".into()
-        }
+        Some(Stopped) | None => "The browser connection stopped. Quit and reopen Sesame.".into(),
     }
 }
 
@@ -66,7 +60,7 @@ impl AboutState {
     pub(super) fn downloading(&self) -> Option<String> {
         self.progress.as_ref().map(|progress| {
             format!(
-                "Downloading Sesame {}, {}% complete.",
+                "Downloading Sesame {}, {}%.",
                 vault_text(&progress.version),
                 progress.percent
             )

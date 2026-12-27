@@ -1,5 +1,5 @@
 use crate::{
-    Desktop, Page,
+    Desktop, Msg, Page,
     backend::SecretField,
     integrations::KeyRotationStage,
     item_form::Hidden,
@@ -11,6 +11,9 @@ pub(super) enum Shown {
     Page(Page),
     Tool(Tool),
     Generated(u64),
+    Checked,
+    Door,
+    Proof,
     Item(usize),
     ItemSecret(usize, SecretField),
     LoginForm(u64),
@@ -27,6 +30,12 @@ pub(super) enum Shown {
     Prompt(u64),
 }
 
+impl Msg {
+    pub(super) fn opens_or_closes_a_list(&self) -> bool {
+        matches!(self, Self::Edit(_, action) if action.opens_or_closes_a_list())
+    }
+}
+
 impl Desktop {
     pub(super) fn edits_or_filters_secrets(&self) -> bool {
         self.editor.active()
@@ -41,7 +50,10 @@ impl Desktop {
         if self.page == Some(Page::Tools) {
             shown.push(Shown::Tool(self.workflows.tools.mode));
             shown.push(Shown::Generated(self.workflows.tools.discarded));
+            shown.extend(self.workflows.tools.peek.then_some(Shown::Checked));
         }
+        shown.extend(self.unlock.peek.then_some(Shown::Door));
+        shown.extend(self.store.connected.proof_shown.then_some(Shown::Proof));
         shown.extend(
             self.list
                 .selected

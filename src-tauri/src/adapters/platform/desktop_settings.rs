@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use sesame_app::carried_preferences::{CarriedPreferences, CARRIED_PREFERENCES_FILE};
+use sesame_app::carried_preferences::CARRIED_PREFERENCES_FILE;
 pub use sesame_app::desktop_settings::*;
 use tauri::{AppHandle, Manager, State};
 use zeroize::Zeroizing;
@@ -105,7 +105,7 @@ pub async fn save_desktop_preferences(
 ) -> VaultResult<()> {
     crate::commands::off_window_thread(app, move |app| {
         let path = settings_path(app)?.with_file_name(CARRIED_PREFERENCES_FILE);
-        save_carried_preferences_at(&path, &CarriedPreferences::from_untrusted(&preferences))
+        save_carried_preferences_at(&path, &preferences)
     })
     .await
 }

@@ -1,4 +1,4 @@
-use sesame_core::password_analysis::analyse_password_value;
+use sesame_core::password_analysis::{analyse_password_value, check_new_master_password};
 
 #[test]
 fn a_long_varied_password_scores_at_the_top_with_nothing_to_report() {
@@ -47,4 +47,20 @@ fn length_alone_does_not_earn_a_top_score_without_variety() {
 fn a_passphrase_of_ordinary_words_is_still_credited_for_length() {
     let analysis = analyse_password_value("correct horse battery staple");
     assert!(analysis.score >= 3, "scored {}", analysis.score);
+}
+
+#[test]
+fn a_short_word_repeated_to_fill_the_length_is_a_pattern() {
+    for value in [
+        "tulipharbourtulipharbour",
+        "Abcd1!aBCD1!",
+        "xyxyxyxyxyxyxyxy",
+    ] {
+        assert!(
+            analyse_password_value(value).has("compromised-pattern"),
+            "{value} was not recognised"
+        );
+        assert!(check_new_master_password(value).is_err(), "{value}");
+    }
+    assert!(!analyse_password_value("tulipharbour-tulipharbour").has("compromised-pattern"));
 }

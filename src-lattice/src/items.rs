@@ -250,7 +250,7 @@ pub fn item_details(item: &TaggedItem) -> VaultResult<ItemPayload> {
         TaggedItem::Card(entry) => {
             add(
                 Some("cardholder_name"),
-                "Cardholder name",
+                "Name on card",
                 &entry.cardholder_name,
                 None,
                 false,

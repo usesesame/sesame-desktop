@@ -153,3 +153,126 @@ fn deleting_a_folder_says_where_its_items_go_and_waits_for_a_second_press() {
     assert_eq!(state.lock().unwrap().folders.len(), 1);
     assert_eq!(state.lock().unwrap().records.len(), 2);
 }
+
+#[test]
+fn the_filter_menu_lists_every_tag_once_and_the_items_without_a_folder() {
+    let (mut rt, _) = vault(false);
+    let rows = Rc::make_mut(&mut rt.program.logins);
+    Rc::make_mut(&mut rows[0]).tags = vec!["Boats".into(), "archive".into()];
+    Rc::make_mut(&mut rows[1]).tags = vec!["boats".into()];
+    Rc::make_mut(&mut rows[1]).folder = None;
+    rt.program.refresh_shown();
+    let places = rt.program.collections();
+    let tags: Vec<_> = places
+        .iter()
+        .filter(|place| matches!(place, Collection::Tag(_)))
+        .map(Collection::label)
+        .collect();
+    assert_eq!(tags, ["archive", "Boats"]);
+    let at = |wanted: &str| {
+        let found = places.iter().position(|place| place.label() == wanted);
+        format!("filter-{}", found.unwrap())
+    };
+    for (place, shown) in [
+        ("Boats", vec![0, 1]),
+        ("archive", vec![0]),
+        ("Unfiled", vec![1]),
+    ] {
+        click(&mut rt, "filter");
+        let entry = input::node(&rt, &at(place)).unwrap();
+        let doc = &rt.view().doc;
+        let words: String = doc
+            .descendants(entry)
+            .into_iter()
+            .filter_map(|node| doc.text(node))
+            .collect();
+        assert_eq!(words, format!("{place}{}", shown.len()));
+        click(&mut rt, &at(place));
+        assert_eq!(rt.program.shown_indices(), shown, "{place}");
+    }
+}
+
+#[test]
+fn the_lock_shortcut_works_over_every_dialog() {
+    let request = |rt: &mut TestRt, display| {
+        let (mut offer, answer) = super::shown::offer(1);
+        offer.display = display;
+        let show = crate::approval::Event::Show(Arc::new(offer));
+        rt.sender().send(Msg::Live(show)).unwrap();
+        super::typing::refresh_view(rt);
+        answer
+    };
+    let locks = |mut rt: TestRt, dialog: &str| {
+        assert!(input::node(&rt, dialog).is_some(), "{dialog}");
+        vault_chord(&mut rt, 'l');
+        assert!(rt.program.page.is_none(), "{dialog}");
+        assert!(input::node(&rt, dialog).is_none(), "{dialog}");
+    };
+    let code = crate::approval::Display::Code("fictional-pairing-code".into());
+    for display in [None, Some(code)] {
+        let (mut rt, _) = vault(false);
+        let answer = request(&mut rt, display);
+        locks(rt, "live-decline");
+        assert!(matches!(
+            answer.try_recv(),
+            Ok(crate::approval::Reply::Unavailable)
+        ));
+    }
+    for (steps, dialog) in [
+        (
+            &["account-0", "item-more", "account-delete"][..],
+            "delete-confirm",
+        ),
+        (&["account-0", "edit-login"], "editor-heading"),
+    ] {
+        let (mut rt, _) = vault(false);
+        for step in steps {
+            click(&mut rt, step);
+        }
+        locks(rt, dialog);
+    }
+    let (mut rt, _) = vault(false);
+    let focus = crate::approval::Event::Focus(true);
+    rt.sender().send(Msg::Live(focus)).unwrap();
+    rt.sender().send(Msg::OpenQuick).unwrap();
+    super::typing::refresh_view(&mut rt);
+    locks(rt, "quick-search");
+    for (steps, dialog) in [
+        (&["change-master-password"][..], "key-current"),
+        (&["nav-vault", "add-item", "add-secure-note"], "typed-title"),
+    ] {
+        let (mut rt, _) = super::vault_key::security();
+        for step in steps {
+            click(&mut rt, step);
+        }
+        locks(rt, dialog);
+    }
+    let (mut rt, _) = super::vault_key::security();
+    click(&mut rt, "request-kit");
+    type_into(&mut rt, "key-current", "fictional");
+    click(&mut rt, "key-submit");
+    locks(rt, "key-submit");
+    let (rt, _, _) = super::sync::opened(crate::backend::DesktopServices {
+        rollback: Some((4, 24)),
+        ..Default::default()
+    });
+    locks(rt, "older-keep");
+}
+
+#[test]
+fn the_lock_shortcut_leaves_a_replacement_recovery_kit_on_screen() {
+    let (mut rt, _) = vault(false);
+    let (mut offer, answer) = super::shown::offer(1);
+    offer.display = Some(crate::approval::Display::Kit("FICTIONAL-KIT".into()));
+    let show = crate::approval::Event::Show(Arc::new(offer));
+    rt.sender().send(Msg::Live(show)).unwrap();
+    super::typing::refresh_view(&mut rt);
+    vault_chord(&mut rt, 'l');
+    assert!(rt.program.page.is_some() && input::node(&rt, "live-code").is_some());
+    assert!(answer.try_recv().is_err());
+    click(&mut rt, "live-decline");
+    assert!(matches!(
+        answer.try_recv(),
+        Ok(crate::approval::Reply::Declined)
+    ));
+}

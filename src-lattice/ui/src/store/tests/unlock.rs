@@ -1,5 +1,7 @@
 use super::*;
+use crate::approval::{Event as Live, Offer, Reply};
 use latticeui::platform::session::{HostSession, HostState, Monitor};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 struct Adapter {
     revoke: mpsc::Sender<()>,
@@ -380,4 +382,76 @@ fn unified_empty_unlock_focuses_the_first_login_action() {
     assert_eq!(rt.view().focused(), Some(add));
     enter(&mut rt);
     assert!(rt.program.editing());
+}
+
+fn ask(rt: &mut Test, id: u64) -> (Arc<Offer>, mpsc::Receiver<Reply>) {
+    let (reply, answer) = mpsc::sync_channel(1);
+    let offer = Arc::new(Offer {
+        id,
+        title: "A fictional terminal wants a code".into(),
+        detail: String::new(),
+        origin: String::new(),
+        caution: String::new(),
+        choices: vec![],
+        entry: None,
+        extra: None,
+        ends: None,
+        proof: false,
+        sync: false,
+        decline: "Decline",
+        display: None,
+        remember: None,
+        active: AtomicBool::new(true),
+        reply,
+    });
+    let show = Msg::Live(Live::Show(offer.clone()));
+    rt.sender().send(show).unwrap();
+    rt.advance(Duration::ZERO);
+    rt.view_mut().update().unwrap();
+    (offer, answer)
+}
+
+fn asks(rt: &Test) -> bool {
+    input::node(rt, "live-decline").is_some()
+}
+
+#[test]
+fn a_request_that_arrives_while_the_vault_opens_is_asked_once_it_is_open() {
+    let (mut rt, host) = start_locked(HostState::Active);
+    submit(&mut rt, &host);
+    let (_offer, answer) = ask(&mut rt, 1);
+    let (ended, gone) = ask(&mut rt, 2);
+    assert!(!asks(&rt) && answer.try_recv().is_err() && gone.try_recv().is_err());
+    ended.active.store(false, Ordering::Release);
+    host.approve();
+    host.expect("current");
+    settle(&mut rt);
+    assert_eq!(rt.program.page, Some(Page::Vault));
+    assert!(asks(&rt) && answer.try_recv().is_err());
+    click(&mut rt, "live-decline");
+    assert!(matches!(answer.try_recv(), Ok(Reply::Declined)));
+    settle(&mut rt);
+    assert!(!asks(&rt) && gone.try_recv().is_err());
+}
+
+#[test]
+fn a_locked_vault_refuses_requests_and_a_failed_or_cancelled_unlock_keeps_none() {
+    let refused = |answer: &mpsc::Receiver<Reply>| {
+        assert!(matches!(answer.try_recv(), Ok(Reply::Unavailable)));
+    };
+    let (mut rt, host) = start_locked(HostState::Active);
+    refused(&ask(&mut rt, 1).1);
+    submit(&mut rt, &host);
+    let (_offer, failed) = ask(&mut rt, 2);
+    host.resume.send(Err(Failure::Busy)).unwrap();
+    host.expect("current");
+    host.expect("locked");
+    settle(&mut rt);
+    assert_closed(&rt);
+    refused(&failed);
+    submit(&mut rt, &host);
+    let (_offer, cancelled) = ask(&mut rt, 3);
+    click(&mut rt, "cancel-unlock");
+    refused(&cancelled);
+    assert!(!asks(&rt));
 }

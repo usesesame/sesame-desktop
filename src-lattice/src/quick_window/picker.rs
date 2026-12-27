@@ -5,7 +5,7 @@ use latticeui::{
     text::SystemText,
     ui::{Context, El, Program, Runtime, el},
 };
-use sesame_native_ui::{load, stylist};
+use sesame_native_ui::{glyph, load, record_avatar, stylist};
 
 #[derive(Clone)]
 enum Action {
@@ -79,8 +79,12 @@ impl Program for Picker {
                             el("button")
                                 .class("quick-open")
                                 .attr("type", "button")
-                                .attr("title", "Open in Sesame")
+                                .attr("title", OPEN)
                                 .on_click(Action::Select(serial, index, None))
+                                .child(record_avatar(
+                                    &row.title,
+                                    crate::services::record_kind(&row.kind),
+                                ))
                                 .child(
                                     el("span")
                                         .class("quick-copy")
@@ -89,39 +93,56 @@ impl Program for Picker {
                                 ),
                         )
                         .children((row.actions.len() > 1 && index != selected).then(|| {
-                            el("button")
-                                .class("text-button")
-                                .attr("type", "button")
-                                .text("More")
+                            icon_action("more", format!("More for {}", row.title))
                                 .on_click(Action::Highlight(serial, index))
                         }))
                         .children(
                             row.actions
                                 .first()
-                                .filter(|label| label.as_str() != "Open in Sesame")
+                                .filter(|label| label.as_str() != OPEN)
                                 .map(|label| {
-                                    el("button")
-                                        .class("text-button")
-                                        .attr("type", "button")
-                                        .text(label.clone())
-                                        .on_click(Action::Select(serial, index, Some(0)))
+                                    icon_action("copy", label.clone()).on_click(Action::Select(
+                                        serial,
+                                        index,
+                                        Some(0),
+                                    ))
                                 }),
                         ),
                 );
             }
-            if let Some(row) = self.page.rows.get(selected) {
-                results = results.child(el("div").class("picker-actions").children(
-                    row.actions.iter().enumerate().skip(1).map(|(index, name)| {
+        }
+        let actions = self
+            .page
+            .rows
+            .get(selected)
+            .filter(|_| self.requested == serial)
+            .map(|row| {
+                let opens = row.actions.iter().any(|label| label == OPEN);
+                el("div")
+                    .class("picker-actions")
+                    .attr("role", "group")
+                    .attr("aria-label", &format!("Actions for {}", row.title))
+                    .children(row.actions.iter().enumerate().map(|(index, name)| {
                         el("button")
                             .key(index)
                             .attr("type", "button")
-                            .class("secondary-button")
+                            .class(if index == 0 {
+                                "primary-button"
+                            } else {
+                                "secondary-button"
+                            })
                             .on_click(Action::Select(serial, selected, Some(index)))
                             .text(name.clone())
-                    }),
-                ));
-            }
-        }
+                    }))
+                    .children((!opens).then(|| {
+                        el("button")
+                            .key("open")
+                            .attr("type", "button")
+                            .class("text-button")
+                            .on_click(Action::Select(serial, selected, None))
+                            .text(OPEN)
+                    }))
+            });
         el("body").child(
             el("main")
                 .class("native-quick")
@@ -151,7 +172,8 @@ impl Program for Picker {
                             _ => None,
                         }),
                 )
-                .child(results),
+                .child(results)
+                .children(actions),
         )
     }
     fn update(&mut self, action: Action, cx: &mut Context<Action>) {
@@ -192,6 +214,7 @@ impl Program for Picker {
                     && index < self.page.rows.len() =>
             {
                 self.selected = index;
+                cx.focus("picker-input");
             }
             Action::Move(down) if cx.from_input() => {
                 self.selected = if down {
@@ -220,6 +243,17 @@ impl Program for Picker {
             _ => {}
         }
     }
+}
+
+const OPEN: &str = "Open in Sesame";
+
+fn icon_action(name: &str, label: String) -> El<Action> {
+    el("button")
+        .class("icon-button")
+        .attr("type", "button")
+        .attr("title", &label)
+        .attr("aria-label", &label)
+        .child(glyph(name, 16, 1.8))
 }
 
 const FOCUS_GRACE: Duration = Duration::from_millis(1200);
@@ -336,6 +370,10 @@ mod tests {
     use super::*;
 
     fn popup() -> Popup {
+        popup_with(false, vec![])
+    }
+
+    fn popup_with(dark: bool, rows: Vec<Row>) -> Popup {
         let assets = load();
         let (pipe, _) = std::sync::mpsc::sync_channel(4);
         let picker = Picker {
@@ -344,21 +382,137 @@ mod tests {
             selected: 0,
             page: Arc::new(Screen {
                 serial: 1,
-                dark: false,
+                dark,
                 capture: true,
-                rows: vec![],
+                rows,
             }),
             focused: true,
             pipe,
         };
         Popup(
-            Runtime::new(
-                picker,
-                stylist(assets.sheet, 580., 540., false),
-                assets.text,
-            ),
+            Runtime::new(picker, stylist(assets.sheet, 580., 540., dark), assets.text),
             None,
         )
+    }
+
+    fn saved_rows() -> Vec<Row> {
+        let row = |kind: &str, title: &str, subtitle: &str, actions: &[&str]| Row {
+            kind: kind.into(),
+            title: title.into(),
+            subtitle: subtitle.into(),
+            actions: actions.iter().map(|name| (*name).into()).collect(),
+        };
+        let login = ["Copy password", "Copy username", "Copy 2FA code"];
+        vec![
+            row("login", "GitHub", "alex@home.test", &login),
+            row("login", "Harbor Bank", "alex@home.test", &login),
+            row("login", "Orbit Travel", "alex@studio.test", &login[..2]),
+            row("identity", "Passport", "Identity", &["Copy full name"]),
+            row("secure_note", "Spare key", "", &[OPEN]),
+        ]
+    }
+
+    fn brightness(canvas: &Canvas, x: usize, y: usize) -> u32 {
+        canvas.pixel(x, y)[..3]
+            .iter()
+            .map(|part| u32::from(*part))
+            .sum()
+    }
+
+    #[test]
+    fn the_picker_is_readable_in_both_themes() {
+        for dark in [false, true] {
+            let mut popup = popup_with(dark, saved_rows());
+            let mut canvas = Canvas::new(580, 540, 1., latticeui::style::value::Rgba::WHITE);
+            popup.draw(&mut canvas);
+            if let Some(folder) = std::env::var_os("SESAME_DESIGN_OUT") {
+                let mut bytes = b"P6\n580 540\n255\n".to_vec();
+                for y in 0..540 {
+                    for x in 0..580 {
+                        bytes.extend_from_slice(&canvas.pixel(x, y)[..3]);
+                    }
+                }
+                let theme = if dark { "dark" } else { "light" };
+                let name = format!("quick-window-580-{theme}.ppm");
+                std::fs::write(std::path::Path::new(&folder).join(name), bytes).unwrap();
+            }
+            for (x, y) in [(3, 3), (576, 3), (3, 536), (576, 536)] {
+                let edge = brightness(&canvas, x, y);
+                assert!(
+                    if dark { edge < 200 } else { edge > 700 },
+                    "{x},{y}: {edge}"
+                );
+            }
+            let tree = popup.0.view().doc.clone();
+            let title = tree
+                .descendants(tree.root())
+                .into_iter()
+                .find(|node| tree.text(*node) == Some("Harbor Bank"))
+                .unwrap();
+            let place = popup
+                .0
+                .view()
+                .visible_bounds(tree.parent(title).unwrap())
+                .unwrap();
+            assert!(place.x >= 16. && place.width > 40., "{place:?}");
+            let page = brightness(&canvas, 3, 536);
+            let contrast = (place.x as usize..(place.x + place.width) as usize)
+                .flat_map(|x| {
+                    (place.y as usize..(place.y + place.height) as usize).map(move |y| (x, y))
+                })
+                .map(|(x, y)| brightness(&canvas, x, y).abs_diff(page))
+                .max()
+                .unwrap();
+            assert!(contrast > 380, "dark {dark}: {contrast}");
+        }
+    }
+
+    fn labels(popup: &mut Popup, class: &str) -> Vec<String> {
+        popup.0.view_mut().update().unwrap();
+        let doc = &popup.0.view().doc;
+        let bar = doc.descendants(doc.root()).into_iter().find(|node| {
+            doc.element(*node)
+                .is_some_and(|found| found.has_class(class))
+        });
+        bar.into_iter()
+            .flat_map(|bar| doc.descendants(bar))
+            .filter_map(|node| doc.text(node).map(str::to_owned))
+            .collect()
+    }
+
+    fn press(popup: &mut Popup, label: &str) {
+        popup.0.view_mut().update().unwrap();
+        let doc = &popup.0.view().doc;
+        let node = doc
+            .descendants(doc.root())
+            .into_iter()
+            .find(|node| {
+                doc.element(*node)
+                    .is_some_and(|found| found.get_attr("aria-label") == Some(label))
+            })
+            .unwrap();
+        popup.0.apply(vec![latticeui::view::Action::Click(node)]);
+    }
+
+    #[test]
+    fn the_action_bar_belongs_to_the_chosen_item() {
+        let mut popup = popup_with(false, saved_rows());
+        let first = ["Copy password", "Copy username", "Copy 2FA code", OPEN];
+        assert_eq!(labels(&mut popup, "picker-actions"), first);
+        press(&mut popup, "More for Orbit Travel");
+        assert_eq!(popup.0.program.selected, 2);
+        let next = ["Copy password", "Copy username", OPEN];
+        assert_eq!(labels(&mut popup, "picker-actions"), next);
+        let redraw = |popup: &mut Popup| {
+            popup.0.sender().send(Action::Start).unwrap();
+            popup.0.advance(Duration::ZERO);
+        };
+        popup.0.program.selected = 4;
+        redraw(&mut popup);
+        assert_eq!(labels(&mut popup, "picker-actions"), [OPEN]);
+        popup.0.program.requested += 1;
+        redraw(&mut popup);
+        assert!(labels(&mut popup, "picker-actions").is_empty());
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! `compromised-pattern` means the value follows a pattern attackers routinely try, never a breach claim.
 
 use serde::Serialize;
+use zeroize::Zeroizing;
 
 use crate::util::unix_timestamp;
 use crate::{PasswordIssue, VaultEntry};
@@ -25,7 +26,7 @@ impl PasswordAnalysis {
 /// No vault context: no reuse or account-token checks, same scoring underneath.
 pub fn analyse_password_value(password: &str) -> PasswordAnalysis {
     let common = is_common_password(password);
-    let known_pattern = has_known_pattern(password);
+    let known_pattern = has_known_pattern(password) || is_repeated_unit(password);
     let mut score = base_score(password);
     if common {
         score = score.min(1);
@@ -67,10 +68,7 @@ pub fn check_new_master_password(password: &str) -> crate::VaultResult<()> {
         ));
     }
     let analysis = analyse_password_value(password);
-    if analysis.has("common-password")
-        || analysis.has("compromised-pattern")
-        || is_repeated_unit(password)
-    {
+    if analysis.has("common-password") || analysis.has("compromised-pattern") {
         return Err("That master password follows a pattern attackers try first. Choose another one, or use a generated passphrase.".into());
     }
     if analysis.score < MIN_MASTER_PASSWORD_SCORE {
@@ -82,7 +80,7 @@ pub fn check_new_master_password(password: &str) -> crate::VaultResult<()> {
 pub fn analyse_password(entry: &VaultEntry, reused: bool) -> PasswordAnalysis {
     let password = entry.password.as_str();
     let common = is_common_password(password);
-    let compromised_pattern = has_known_pattern(password);
+    let compromised_pattern = has_known_pattern(password) || is_repeated_unit(password);
     let mut score = base_score(password);
     if common {
         score = score.min(1);
@@ -167,10 +165,10 @@ fn base_score(password: &str) -> u8 {
         score = score.saturating_add(1).min(4);
     }
 
-    let mut unique = std::collections::HashSet::new();
-    for character in password.chars() {
-        unique.insert(character);
-    }
+    let mut unique = Zeroizing::new(Vec::with_capacity(length));
+    unique.extend(password.chars());
+    unique.sort_unstable();
+    unique.dedup();
     if length >= 8 && unique.len() * 3 < length {
         score = score.saturating_sub(1);
     }
@@ -205,12 +203,14 @@ fn is_common_password(password: &str) -> bool {
         "welcome",
         "welcome1",
     ];
-    let normalized = password.trim().to_ascii_lowercase();
-    COMMON.contains(&normalized.as_str())
+    let password = password.trim();
+    COMMON
+        .iter()
+        .any(|common| password.eq_ignore_ascii_case(common))
 }
 
 fn has_known_pattern(password: &str) -> bool {
-    let password = password.to_ascii_lowercase();
+    let password = Zeroizing::new(password.to_ascii_lowercase());
     if password.is_empty() {
         return false;
     }
@@ -219,7 +219,9 @@ fn has_known_pattern(password: &str) -> bool {
 }
 
 fn is_repeated_unit(value: &str) -> bool {
-    let characters: Vec<char> = value.to_lowercase().chars().collect();
+    let longest = value.chars().flat_map(char::to_lowercase).count();
+    let mut characters = Zeroizing::new(Vec::with_capacity(longest));
+    characters.extend(value.chars().flat_map(char::to_lowercase));
     let length = characters.len();
     (1..=length / 2).any(|unit| {
         length % unit == 0

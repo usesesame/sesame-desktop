@@ -3,6 +3,8 @@ use super::{fictional_password, random_id};
 use latticeui::secret::Secret;
 use sesame_app::application;
 use sesame_app::application::recovery_replacement::TrustedTime;
+use sesame_app::application::sync::SyncStore;
+use sesame_app::sync::state::SyncState;
 use sesame_native_ui::backend::{KeyChange, ReleaseKind, SecretField};
 use std::sync::Arc;
 use zeroize::Zeroizing;
@@ -317,4 +319,47 @@ fn the_password_setting_decides_when_a_secret_needs_the_password() {
     vault.core.presence.revoke();
     assert!(reveal(&mut vault, None).is_ok());
     vault.host.lock();
+}
+
+#[test]
+fn a_synced_vault_says_when_its_key_was_kept() {
+    #[cfg(target_os = "linux")]
+    if super::run_in_test_wallet() {
+        return;
+    }
+    for synced in [false, true] {
+        let vault = opened(if synced { "key-synced" } else { "key-alone" });
+        if synced {
+            SyncStore::new(vault.dir.0.clone())
+                .save_state(&SyncState::new(
+                    "fictionalVault00000001",
+                    "fictionalDevice00001",
+                ))
+                .unwrap();
+        }
+        let warns = |vault: &Opened| {
+            let note = vault.core.held_kit().unwrap().note;
+            assert!(note.starts_with("Your old kit no longer opens this vault"));
+            note.ends_with("old password or kit, also change the vault key in Sync settings.")
+        };
+        let next = fictional_password();
+        vault
+            .change(change(&vault.password, &vault.kit, &next), None)
+            .unwrap();
+        assert_eq!(warns(&vault), synced);
+        vault.change(KeyChange::KitSaved, None).unwrap();
+        vault
+            .change(KeyChange::RequestKit(next.as_str().into()), Some(START))
+            .unwrap();
+        vault
+            .change(
+                KeyChange::IssueKit {
+                    proof: next.as_str().into(),
+                    prune: false,
+                },
+                Some(START + WAIT),
+            )
+            .unwrap();
+        assert_eq!(warns(&vault), synced);
+    }
 }
