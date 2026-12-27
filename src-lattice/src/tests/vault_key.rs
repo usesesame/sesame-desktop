@@ -5,7 +5,7 @@ use sesame_app::application;
 use sesame_app::application::recovery_replacement::TrustedTime;
 use sesame_app::application::sync::SyncStore;
 use sesame_app::sync::state::SyncState;
-use sesame_native_ui::backend::{KeyChange, ReleaseKind, SecretField};
+use sesame_native_ui::backend::{Change, KeyChange, ReleaseKind, SecretField};
 use std::sync::Arc;
 use zeroize::Zeroizing;
 
@@ -250,6 +250,42 @@ fn a_confirmed_kit_is_never_called_lost() {
         .change(change(&vault.password, &vault.kit, &next), None)
         .unwrap();
     vault.change(KeyChange::KitSaved, None).unwrap();
+    vault.host.lock();
+    vault.host.unlock(next.as_str().into(), &|| true).unwrap();
+    assert!(!told_unsaved(&vault));
+    vault.host.lock();
+}
+
+#[test]
+fn a_kit_saved_to_a_file_is_never_called_lost() {
+    #[cfg(target_os = "linux")]
+    if super::run_in_test_wallet() {
+        return;
+    }
+    let mut vault = opened("kit-file");
+    let files = TempDataDir::new("kit-file-elsewhere");
+    let next = fictional_password();
+    vault
+        .change(change(&vault.password, &vault.kit, &next), None)
+        .unwrap();
+    let kit = vault.core.held_kit().unwrap().kit;
+    let mut save = |kit: Secret, proof: &str, name: &str| {
+        let path = files.0.join(name);
+        crate::attachments::CHOSEN.set(Some(path.clone()));
+        let stamp = vault.core.current().unwrap().0;
+        let saved = vault
+            .host
+            .change(stamp, Change::SaveKit(kit, proof.into()), &|| true);
+        (saved.is_ok(), path.exists())
+    };
+    let noted = vault.dir.0.join(crate::unsaved_kit::FILE_NAME);
+    assert_eq!(
+        save(kit.clone(), &vault.password, "refused.txt"),
+        (false, false)
+    );
+    assert!(noted.exists());
+    assert_eq!(save(kit, &next, "kept.txt"), (true, true));
+    assert!(!noted.exists());
     vault.host.lock();
     vault.host.unlock(next.as_str().into(), &|| true).unwrap();
     assert!(!told_unsaved(&vault));
