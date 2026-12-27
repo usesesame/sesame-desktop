@@ -81,6 +81,25 @@ fn use_of_the_computer_moves_the_warning_and_the_lock_together() {
 }
 
 #[test]
+fn reading_a_list_with_the_wheel_or_a_finger_ends_the_warning() {
+    let (dx, dy) = (0.0, 40.0);
+    for turn in [Event::Wheel { dx, dy }, Event::Scroll { dx, dy }] {
+        let mut rt = make_runtime(Desktop::overview(false, true, 3));
+        assert!(!rt.advance(Duration::from_secs(280)).session_reset);
+        unused_for(&mut rt, Duration::from_secs(280));
+        check(&mut rt);
+        assert!(warns(&rt));
+        let moved = Event::PointerMoved { x: 500.0, y: 400.0 };
+        input::dispatch(&mut rt, &moved);
+        assert!(warns(&rt), "moving the pointer is not use");
+        input::dispatch(&mut rt, &turn);
+        assert!(!warns(&rt), "{turn:?} left the warning up");
+        assert!(!rt.advance(LIMIT - Duration::from_secs(1)).session_reset);
+        assert!(rt.advance(Duration::from_secs(1)).session_reset);
+    }
+}
+
+#[test]
 fn without_an_answer_the_vault_locks_on_time() {
     let asked = Asked::default();
     let mut rt = make_runtime(Desktop::overview(false, true, 3).with_shell_host(asked));
