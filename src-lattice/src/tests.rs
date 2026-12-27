@@ -154,6 +154,33 @@ fn a_lock_wipes_the_vault_while_another_job_is_still_running() {
 }
 
 #[test]
+fn a_wipe_that_starts_late_leaves_the_vault_that_was_opened_again() {
+    #[cfg(target_os = "linux")]
+    if run_in_test_wallet() {
+        return;
+    }
+    let temp = TempDataDir::new("late-wipe");
+    let core = HostCore::new(AppPaths::from_data_dir(temp.0.clone()));
+    let password = Zeroizing::new(fictional_password());
+    let setup =
+        application::unlock::create_vault_in_state(&core.state, core.as_ref(), password.clone())
+            .unwrap();
+    application::unlock::complete_recovery_setup_in_state(
+        &core.state,
+        Zeroizing::new(setup.recovery_kit),
+    )
+    .unwrap();
+    let late = core.wipe_what_is_open_now();
+    let mut host = LatticeVaultHost::new(core.clone());
+    host.lock();
+    host.unlock(password.as_str().into(), &|| true).unwrap();
+
+    late();
+
+    assert!(core.state.session.lock().unwrap().is_some());
+}
+
+#[test]
 fn lattice_vault_host_persists_full_lifecycle_on_disk() {
     #[cfg(target_os = "linux")]
     if run_in_test_wallet() {

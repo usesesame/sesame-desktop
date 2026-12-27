@@ -144,6 +144,7 @@ impl HostCore {
     fn asking_window(&self) -> Option<Window> {
         let window = self.reset.lock().ok()?.clone();
         if self.state.session.lock().is_ok_and(|open| open.is_none())
+            && !self.state.has_closed()
             && let Ok(mut opener) = self.opener.lock()
         {
             opener.clone_from(&window);
@@ -166,12 +167,18 @@ impl HostCore {
         self.cli.cancel_pending();
     }
 
-    fn lock_beside_the_worker(self: &Arc<Self>) {
+    pub(crate) fn wipe_what_is_open_now(self: &Arc<Self>) -> impl FnOnce() + Send + 'static {
         let generation = self.state.lock_generation();
         let core = self.clone();
+        move || {
+            let _ = core.state.lock_opened_until(generation);
+        }
+    }
+
+    fn lock_beside_the_worker(self: &Arc<Self>) {
         let _ = std::thread::Builder::new()
             .name("vault-lock".into())
-            .spawn(move || core.state.lock_opened_until(generation));
+            .spawn(self.wipe_what_is_open_now());
     }
 
     fn stop_releases(&self) {
