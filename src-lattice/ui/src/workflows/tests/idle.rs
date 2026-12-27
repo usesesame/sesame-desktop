@@ -83,7 +83,12 @@ fn use_of_the_computer_moves_the_warning_and_the_lock_together() {
 #[test]
 fn reading_a_list_with_the_wheel_or_a_finger_ends_the_warning() {
     let (dx, dy) = (0.0, 40.0);
-    for turn in [Event::Wheel { dx, dy }, Event::Scroll { dx, dy }] {
+    let touch = Event::TouchDown {
+        id: 1,
+        x: 500.0,
+        y: 400.0,
+    };
+    for turn in [Event::Wheel { dx, dy }, Event::Scroll { dx, dy }, touch] {
         let mut rt = make_runtime(Desktop::overview(false, true, 3));
         assert!(!rt.advance(Duration::from_secs(280)).session_reset);
         unused_for(&mut rt, Duration::from_secs(280));
