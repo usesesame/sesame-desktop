@@ -77,8 +77,7 @@ at those times. Settings, About Sesame turns this off.
 A few things on Linux need your attention:
 
 - The quick access shortcut needs a desktop that offers global shortcuts to
-  apps, such as KDE Plasma or Hyprland. On others, open quick access from the
-  tray icon.
+  apps, such as KDE Plasma. On others, open quick access from the tray icon.
 - Sesame follows your screen lock through systemd. Without it, Sesame opens
   with a warning and only locks when you lock it or stop using it.
 - PIN unlock and account linking need a Secret Service wallet. Sesame starts

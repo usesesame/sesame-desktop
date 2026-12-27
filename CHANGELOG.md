@@ -39,20 +39,21 @@ settings do too if you update from 0.8.2.
 - **Updates leave your other apps alone!** Sesame closes only itself now. If
   another program is holding on to its file, the update stops and the version
   you have stays put.
-- **Window buttons that fit right in!** Minimise and maximise match your version
-  of Windows.
 
 ### Before you jump in
 
 - Sesame saves a copy of your vault in your backups folder before the new app
   opens it for the first time.
-- Still on 0.8.1 or older? Your settings start fresh, so check your lock and
-  clipboard times after you update. To keep your settings, install 0.8.2 and
-  open it once first.
-- Want to go back? 0.8.2 can still open your vault. Only the settings you change
-  in 0.9.0 stay behind.
-- If your quick access shortcut uses Space, an arrow key or the number pad, pick
-  a new one in Settings. Letters, digits and function keys all work.
+- Still on 0.8.1 or older? Most of your settings start fresh, so check your lock
+  and clipboard times after you update. To keep them all, install 0.8.2 and open
+  it once first.
+- Want to go back? 0.8.2 can still open your vault. Most settings you change in
+  0.9.0 stay behind.
+- The quick access shortcut now needs Ctrl, Alt or the Windows key with a letter,
+  a digit or F1 to F12. If yours uses something else, pick a new one in Settings.
+  Type function keys out, like Ctrl+Alt+F9.
+- On Linux, that shortcut also needs a desktop that offers global shortcuts to
+  apps, such as KDE Plasma. On others, open quick access from the tray.
 
 We can't wait to hear what you think! [Tell us what you love and what we should
 fix](https://github.com/usesesame/sesame-desktop/issues).
