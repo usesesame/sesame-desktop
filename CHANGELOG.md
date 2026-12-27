@@ -12,7 +12,8 @@ This is the big one! We rebuilt every screen of Sesame as a real native app for
 Windows and Linux. The web browser engine inside is gone, and there's a brand
 new look from top to bottom!
 
-And the best part? Your vault, settings and paired browsers come right along!
+And the best part? Your vault and paired browsers come right along! Your
+settings do too if you update from 0.8.2.
 
 ### What's new
 
@@ -45,6 +46,9 @@ And the best part? Your vault, settings and paired browsers come right along!
 
 - Sesame saves a copy of your vault in your backups folder before the new app
   opens it for the first time.
+- Still on 0.8.1 or older? Your settings start fresh, so check your lock and
+  clipboard times after you update. To keep your settings, install 0.8.2 and
+  open it once first.
 - Want to go back? 0.8.2 can still open your vault. Only the settings you change
   in 0.9.0 stay behind.
 - If your quick access shortcut uses Space, an arrow key or the number pad, pick
