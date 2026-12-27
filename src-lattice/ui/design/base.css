@@ -309,8 +309,8 @@ input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .45; }
 @keyframes slide-b { from { transform: translateY(var(--flow-by)); } to { transform: none; } }
 @keyframes fresh-a { from { opacity: 0; transform: translateY(-.5rem); } to { opacity: 1; transform: none; } }
 @keyframes fresh-b { from { opacity: 0; transform: translateY(-.5rem); } to { opacity: 1; transform: none; } }
-@keyframes hop-a { from { transform: translate(var(--hop-x), var(--hop-y)); } to { transform: none; } }
-@keyframes hop-b { from { transform: translate(var(--hop-x), var(--hop-y)); } to { transform: none; } }
+@keyframes hop-a { to { transform: none; } }
+@keyframes hop-b { to { transform: none; } }
 @keyframes hop-wide-a { from { width: var(--hop-from); } to { width: var(--hop-to); } }
 @keyframes hop-wide-b { from { width: var(--hop-from); } to { width: var(--hop-to); } }
 @keyframes hop-tall-a { from { height: var(--hop-from); } to { height: var(--hop-to); } }

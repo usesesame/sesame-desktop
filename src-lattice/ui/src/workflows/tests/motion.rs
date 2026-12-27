@@ -1,5 +1,6 @@
 use super::*;
 use latticeui::dom::NodeRef;
+use latticeui::style::cascade::Styled;
 
 fn styled(scene: &str, still: bool) -> TestRt {
     let mut style = stylist(crate::assets::load().sheet, 1120., 760., false);
@@ -12,8 +13,7 @@ fn styled(scene: &str, still: bool) -> TestRt {
 }
 
 fn settle(rt: &mut TestRt) {
-    crate::flow::settle(rt);
-    crate::hop::settle(rt);
+    crate::marks::settle(rt);
     rt.view_mut().update().unwrap();
 }
 
@@ -241,6 +241,12 @@ fn animations(rt: &TestRt, node: usize) -> Vec<String> {
     motion.animation_name.iter().flatten().cloned().collect()
 }
 
+fn node_in(rt: &TestRt, node: usize, tag: &str) -> bool {
+    let doc = &rt.view().doc;
+    let mut ups = doc.ancestors(node);
+    ups.any(|up| doc.element(up).is_some_and(|element| element.tag == tag))
+}
+
 fn slot(rt: &TestRt, section: &str) -> usize {
     input::node(rt, &format!("home-slot-{section}")).unwrap()
 }
@@ -255,7 +261,7 @@ fn sections(rt: &TestRt) -> Vec<String> {
 fn hopping(rt: &TestRt) -> Vec<String> {
     vault_nodes(rt, "home-slot")
         .into_iter()
-        .filter(|&node| style(rt, node).contains("--hop"))
+        .filter(|&node| style(rt, node).contains("/*hop*/"))
         .filter_map(|node| attr(rt, node, "data-section").map(str::to_owned))
         .collect()
 }
@@ -291,6 +297,10 @@ fn a_card_that_grew_never_plays_its_entrance_again() {
     wait(&mut rt);
     assert!(only(&rt, "chosen-list") == chosen);
     assert_eq!(marks(&rt), 0);
+    assert!(animations(&rt, list).is_empty());
+    press(&mut rt, "check-2");
+    assert!(animations(&rt, list)[0].starts_with("flow-"));
+    wait(&mut rt);
     assert!(animations(&rt, list).is_empty());
 }
 
@@ -349,7 +359,7 @@ fn a_moved_section_hops_past_the_others_and_settles() {
     assert!(moved.contains(&"health".to_owned()));
     let lead = slot(&rt, "favourites");
     assert!(attr(&rt, lead, "data-lead").is_some());
-    assert!(style(&rt, lead).contains("--hop-y:-"));
+    assert!(style(&rt, lead).contains("translate(0px,-"));
     wait(&mut rt);
     assert!(hopping(&rt).is_empty());
     assert!(attr(&rt, lead, "data-lead").is_none());
@@ -361,7 +371,7 @@ fn a_moved_section_hops_past_the_others_and_settles() {
     assert!(!hopping(&rt).is_empty());
     wait(&mut rt);
     for card in vault_nodes(&rt, "home-card") {
-        assert!(!style(&rt, card).contains("--hop"));
+        assert!(!style(&rt, card).contains("/*hop*/"));
     }
 
     press(&mut rt, "home-down-favourites");
@@ -414,10 +424,49 @@ fn a_held_section_follows_the_pointer_and_the_others_make_room() {
     assert_eq!(hopping(&rt), std::slice::from_ref(&last));
 
     button(&mut rt, false);
-    assert!(style(&rt, slot(&rt, &last)).contains("--hop-x"));
+    assert!(style(&rt, slot(&rt, &last)).contains("animation:hop-"));
     wait(&mut rt);
     assert!(hopping(&rt).is_empty());
     assert_eq!(sections(&rt), after);
+}
+
+#[test]
+fn moving_a_section_leaves_the_styles_inside_every_card_alone() {
+    let mut rt = styled("list", false);
+    press(&mut rt, "edit-home");
+    wait(&mut rt);
+    let inside = |rt: &TestRt| {
+        let doc = &rt.view().doc;
+        let styles = &rt.view().frame().unwrap().styles;
+        let cards = vault_nodes(rt, "home-slot").into_iter();
+        let parts = cards.flat_map(|slot| {
+            let within = doc.descendants(slot).into_iter();
+            within.filter(move |&node| doc.ancestors(node).take(2).all(|up| up != slot))
+        });
+        parts
+            .filter(|&node| node_in(rt, node, "section"))
+            .map(|node| (doc.handle(node), styles.styles[node].clone().unwrap()))
+            .collect::<Vec<_>>()
+    };
+    let same = |rt: &TestRt, before: &[(Option<NodeRef>, Styled)]| {
+        let now = inside(rt);
+        before.iter().all(|(node, style)| {
+            let (_, shown) = now.iter().find(|(known, _)| known == node).unwrap();
+            style.custom == shown.custom
+        })
+    };
+    let last = sections(&rt).last().unwrap().clone();
+    let (from, to) = (middle(&rt, &last), middle(&rt, "favourites"));
+    let before = inside(&rt);
+    assert!(before.len() > 20);
+    point(&mut rt, from);
+    button(&mut rt, true);
+    assert!(same(&rt, &before));
+    point(&mut rt, to);
+    assert!(!hopping(&rt).is_empty());
+    assert!(same(&rt, &before));
+    button(&mut rt, false);
+    assert!(same(&rt, &before));
 }
 
 #[test]

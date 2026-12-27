@@ -347,9 +347,7 @@ impl App for Window {
 
     fn draw(&mut self, canvas: &mut Canvas) -> Vec<PixelRect> {
         let started = std::time::Instant::now();
-        crate::selection::place_markers(&mut self.runtime);
-        crate::flow::settle(&mut self.runtime);
-        crate::hop::settle(&mut self.runtime);
+        crate::marks::settle(&mut self.runtime);
         let areas = self.runtime.draw(canvas);
         let spent = started.elapsed().as_secs_f64() * 1000.0;
         if self.frame_log {
@@ -372,9 +370,7 @@ impl App for Window {
         &mut self,
         surface: latticeui::raster::SurfaceInfo,
     ) -> Option<latticeui::view::PreparedFrame<'_>> {
-        crate::selection::place_markers(&mut self.runtime);
-        crate::flow::settle(&mut self.runtime);
-        crate::hop::settle(&mut self.runtime);
+        crate::marks::settle(&mut self.runtime);
         self.runtime.prepare(surface)
     }
 }
