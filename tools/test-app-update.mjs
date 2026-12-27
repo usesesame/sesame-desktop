@@ -122,10 +122,7 @@ async function main() {
         return { version }
       },
       browserHelper: async () => {
-        const helper = await system.registeredHelper()
-        if (!helper || sha256(await readFile(helper)) !== sha256(await readFile(contents.candidate.helper))) {
-          throw new Error('Browsers are not pointed at the helper of the updated app.')
-        }
+        if (!(await system.bringsItsHelper(installed, contents.candidate))) throw new Error('Browsers are not pointed at the helper of the updated app.')
       },
     })
   } catch (error) {

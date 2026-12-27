@@ -1,16 +1,18 @@
 import { execFile, spawn } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
-import { chmod, copyFile, mkdir, realpath, rename, rm } from 'node:fs/promises'
+import { chmod, copyFile, mkdir, readFile, realpath, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
 import { x11Screen, windowsScreen } from './app-screen.mjs'
 import { until } from './app-update-journey.mjs'
-import { appProcessAlive, judgeAppStop, linuxBrowserEnvironment, readChromeHostManifest, stopApp } from './desktop-e2e-bridge.mjs'
+import { appProcessAlive, judgeAppStop, linuxBrowserEnvironment, readChromeHostManifest, sha256, stopApp } from './desktop-e2e-bridge.mjs'
 import { debPackages, rpmPackages } from './linux-shipped-package-gate.mjs'
 
 const run = promisify(execFile)
 const profileName = 'app.usesesame.desktop'
+export const helperStampMarker = 'sesame-peer-v1!!'
+const sameFile = async (one, other) => typeof one === 'string' && (await readFile(one)).equals(await readFile(other))
 const programFile = (folder, suffix = '') => ({ folder, program: path.join(folder, `sesame${suffix}`), helper: path.join(folder, `sesame-browser-host${suffix}`) })
 
 function startedApp(installed, environment) {
@@ -70,13 +72,29 @@ function linuxPackage({ format, extracted, workRoot, home, unpack }) {
   }
 }
 
+export function stampedHelper(helper, program) {
+  const length = Buffer.alloc(8)
+  length.writeBigUInt64LE(BigInt(program.length))
+  return Buffer.concat([helper, Buffer.from(helperStampMarker, 'latin1'), length, Buffer.from(sha256(program), 'hex')])
+}
+
+async function appImageHelper(manifest, installed, contents) {
+  if (typeof manifest.path !== 'string') return false
+  const { appImage } = JSON.parse(await readFile(path.join(path.dirname(manifest.path), 'app.json'), 'utf8'))
+  const expected = stampedHelper(await readFile(contents.helper), await readFile(contents.program))
+  return appImage === installed.program && expected.equals(await readFile(manifest.path))
+}
+
 export function linuxSystem({ format, extracted, workRoot, runtimeRoot }) {
   const environment = linuxBrowserEnvironment(workRoot, runtimeRoot)
   const unpack = async (packagePath, folder) => {
     await mkdir(folder, { recursive: true })
     if (format === 'deb') await run('dpkg-deb', ['-x', packagePath, folder])
     else if (format === 'rpm') await run('bash', ['-c', 'set -euo pipefail; rpm2archive -n - < "$1" | tar -x -C "$2"', 'unpack', packagePath, folder])
-    else await run(packagePath, ['--appimage-extract'], { cwd: folder, maxBuffer: 64 * 1024 * 1024 })
+    else {
+      await chmod(packagePath, 0o755)
+      await run(packagePath, ['--appimage-extract'], { cwd: folder, maxBuffer: 64 * 1024 * 1024 })
+    }
     const base = format === 'appimage' ? path.join(folder, 'squashfs-root') : folder
     return { ...programFile(path.join(base, 'usr', 'bin')), folder: base }
   }
@@ -88,7 +106,10 @@ export function linuxSystem({ format, extracted, workRoot, runtimeRoot }) {
     desktop,
     screen: (installed) => x11Screen(desktop(installed)),
     launch: async (installed) => startedApp(installed, desktop(installed)),
-    registeredHelper: () => readChromeHostManifest(environment).path,
+    bringsItsHelper: async (installed, contents) => {
+      const manifest = readChromeHostManifest(environment)
+      return format === 'appimage' ? appImageHelper(manifest, installed, contents) : sameFile(manifest.path, contents.helper)
+    },
   }
 }
 
@@ -169,9 +190,9 @@ export function windowsSystem({ throwaway }) {
       return startedApp(installed, process.env)
     },
     reopenedByInstaller: () => reopened,
-    async registeredHelper() {
+    async bringsItsHelper(_, contents) {
       const manifest = await registryValue('HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\app.usesesame.browser')
-      return JSON.parse(readFileSync(manifest, 'utf8')).path
+      return sameFile(JSON.parse(readFileSync(manifest, 'utf8')).path, contents.helper)
     },
     async remove() {
       await run(path.join(folder, 'uninstall.exe'), ['/S', `_?=${folder}`], { timeout: 300_000 })

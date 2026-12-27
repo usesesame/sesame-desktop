@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
 import { approvalMessage, askTerminal, judgeAddedItem, judgeEveryItem, judgeSameItems, lockedMessage, parseItems, proveUpdate, requiredUpdateSteps, updateFixture, updateRecord } from './app-update-journey.mjs'
 import { windowsScreen } from './app-screen.mjs'
-import { assertCleanWindowsMachine, leftoverFiles, updaterArguments } from './app-update-systems.mjs'
+import { assertCleanWindowsMachine, helperStampMarker, leftoverFiles, linuxSystem, stampedHelper, updaterArguments } from './app-update-systems.mjs'
+import { chromeHostManifestPath } from './desktop-e2e-bridge.mjs'
 import { parseArguments, versionOf } from './test-app-update.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
@@ -183,6 +184,46 @@ test('the Linux update proof needs two packages of one kind and their names', ()
   assert.equal(parseArguments(windows).platform, 'windows')
   assert.equal(versionOf('b/Sesame_1.2.3_x64-setup.exe'), '1.2.3')
   assert.throws(() => parseArguments([...windows, '--extracted']), /Only a deb/)
+})
+
+test('the Linux update proof unpacks an AppImage that was just downloaded', async (t) => {
+  const folder = await mkdtemp(path.join(tmpdir(), 'sesame-update-download-'))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  const download = path.join(folder, 'Sesame_1.2.3_amd64.AppImage')
+  await writeFile(download, '#!/bin/sh\nmkdir -p squashfs-root/usr/bin && echo "$1" > squashfs-root/usr/bin/sesame\n', { mode: 0o644 })
+  const system = linuxSystem({ format: 'appimage', extracted: false, workRoot: folder, runtimeRoot: folder })
+  const { program } = await system.unpack(download, path.join(folder, 'previous'))
+  assert.equal(await readFile(program, 'utf8'), '--appimage-extract\n')
+})
+
+test('browsers reach the updated AppImage only through a helper stamped for it', async (t) => {
+  const identity = await readFile(path.join(root, 'src-tauri', 'sesame-platform', 'src', 'browser_host', 'identity.rs'), 'utf8')
+  assert.ok(identity.includes(`const DESKTOP_MARKER: &[u8; 16] = b"${helperStampMarker}";`))
+
+  const folder = await mkdtemp(path.join(tmpdir(), 'sesame-update-helper-'))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  const system = linuxSystem({ format: 'appimage', extracted: false, workRoot: folder, runtimeRoot: folder })
+  const contents = { program: path.join(folder, 'sesame'), helper: path.join(folder, 'sesame-browser-host') }
+  const installed = { program: path.join(folder, 'Sesame.AppImage') }
+  const manifests = path.dirname(chromeHostManifestPath(system.desktop({ environment: {} })))
+  const staged = path.join(folder, 'staged')
+  await mkdir(manifests, { recursive: true })
+  await mkdir(staged)
+  await writeFile(contents.program, 'fictional new app')
+  await writeFile(contents.helper, 'fictional new helper')
+  const brings = async (bytes, appImage = installed.program) => {
+    await writeFile(path.join(staged, 'helper'), bytes)
+    await writeFile(path.join(staged, 'app.json'), JSON.stringify({ appImage }))
+    return system.bringsItsHelper(installed, contents)
+  }
+  assert.equal(await system.bringsItsHelper(installed, contents), false)
+  await writeFile(chromeHostManifestPath(system.desktop({ environment: {} })), JSON.stringify({ path: path.join(staged, 'helper') }))
+  const stamped = (helper, app) => stampedHelper(Buffer.from(helper), Buffer.from(app))
+  assert.equal(await brings(stamped('fictional new helper', 'fictional new app')), true)
+  assert.equal(await brings(stamped('fictional old helper', 'fictional new app')), false)
+  assert.equal(await brings(stamped('fictional new helper', 'fictional old app')), false)
+  assert.equal(await brings('fictional new helper'), false)
+  assert.equal(await brings(stamped('fictional new helper', 'fictional new app'), '/elsewhere/Sesame.AppImage'), false)
 })
 
 test('the Windows proof never touches a machine that someone uses', async (t) => {

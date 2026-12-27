@@ -12,12 +12,13 @@ const isProgram = (bytes) => bytes.subarray(0, 4).toString('latin1') === '\x7fEL
 export const holdsTestBridge = (bytes) => bytes.includes(testBridgeMarker)
 export const appOfProgram = (bytes) => (bytes.includes(tauriMarker) ? 'tauri' : 'native')
 
-function filesIn(entry) {
-  if (!statSync(entry).isDirectory()) return [entry]
-  return readdirSync(entry, { recursive: true, withFileTypes: true })
-    .filter((file) => file.isFile())
-    .map((file) => path.join(file.parentPath, file.name))
-}
+const filesUnder = (folder) => readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
+  const place = path.join(folder, entry.name)
+  if (entry.isDirectory()) return filesUnder(place)
+  return entry.isFile() ? [place] : []
+})
+
+const filesIn = (entry) => (statSync(entry).isDirectory() ? filesUnder(entry) : [entry])
 
 function readApp(app, program) {
   if (!desktopApps.includes(app)) throw new Error(`Name the app as ${desktopApps.join(' or ')}.`)

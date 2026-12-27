@@ -20,6 +20,8 @@ Add-Type -Namespace Sesame -Name Screen -MemberDefinition @'
 '@
 
 $keys = @{ shift = 0xA0; ctrl = 0xA2; Tab = 0x09; Return = 0x0D }
+$alt = 0x12
+$politeTries = 8
 $script:window = [IntPtr]::Zero
 
 function Find-Window {
@@ -61,14 +63,23 @@ function Request-Foreground {
   if ($attached) { $null = [Sesame.Screen]::AttachThreadInput($own, $front, $false) }
 }
 
+function Request-ForegroundAsTyped {
+  param([IntPtr]$Window)
+  Send-Key $alt $true
+  $null = [Sesame.Screen]::SetForegroundWindow($Window)
+  Send-Key $alt $false
+}
+
 function Set-Focus {
   $deadline = (Get-Date).AddSeconds(60)
+  $tries = 0
   while ((Get-Date) -lt $deadline) {
     $found = Find-Window
     if ($found) {
       $script:window = $found.Window
       if ([Sesame.Screen]::GetForegroundWindow() -eq $script:window) { return $found.Process }
-      Request-Foreground $script:window
+      $tries += 1
+      if ($tries -le $politeTries) { Request-Foreground $script:window } else { Request-ForegroundAsTyped $script:window }
     }
     Start-Sleep -Milliseconds 250
   }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -59,6 +59,15 @@ test('a program that a test can drive is refused wherever it sits in what is shi
   assert.throws(() => assertShippedProgram({ app: 'native', program: file(folder, 'sesame', program(testBridgeMarker)) }), /can be driven by a test/)
   assert.throws(() => assertShippedProgram({ app: 'native', program: file(folder, 'empty', '') }), /is not a program/)
   assert.throws(() => assertShippedProgram({ app: 'native', program: path.join(folder, 'missing') }), /ENOENT/)
+}))
+
+test('a folder that links to itself is read once and hides no test program', { skip: process.platform === 'win32' }, () => withFolder((folder) => {
+  const app = file(folder, 'usr/bin/sesame', program(tauriMarker))
+  file(folder, 'usr/lib/deep/loader.so', program())
+  symlinkSync('.', path.join(folder, 'usr', '_s'))
+  assert.deepEqual(assertShippedProgram({ app: 'tauri', program: app, beside: [folder] }), { app: 'tauri', files: 2 })
+  file(folder, 'usr/lib/deep/helper', program(testBridgeMarker))
+  assert.throws(() => assertShippedProgram({ app: 'tauri', program: app, beside: [folder] }), /helper can be driven by a test/)
 }))
 
 test('the program of one app is refused where the other is expected', () => withFolder((folder) => {
