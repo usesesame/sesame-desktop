@@ -82,7 +82,7 @@ impl Desktop {
             }))
     }
 
-    fn pin_length(&self) -> usize {
+    pub(super) fn pin_length(&self) -> usize {
         if self.store.backed_by_vault() {
             workflows::MIN_SAVED_PIN_DIGITS
         } else {

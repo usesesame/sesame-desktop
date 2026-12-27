@@ -168,6 +168,7 @@ impl Program for Desktop {
     fn document_retired(&mut self) {
         self.quick = None;
         let unlocking = self.store.unlocking();
+        self.doubt_the_pin();
         self.store.retire();
         self.approval.close();
         self.approval.clipboard_result(false);

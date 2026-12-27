@@ -206,7 +206,7 @@ impl Desktop {
         let kit_unsaved = desktop.kit_unsaved && desktop.kit_request.is_none();
         let (text, actions) = if kit_unsaved {
             (
-                "Your new recovery kit wasn't saved, and your old one no longer works.",
+                "Did you save your new recovery kit? Your old one no longer works.",
                 [
                     el("button")
                         .id("replace-kit")

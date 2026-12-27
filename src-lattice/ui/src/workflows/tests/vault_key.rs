@@ -410,7 +410,7 @@ fn with_a_lost_kit() -> (TestRt, Arc<Mutex<Held>>) {
     (rt, held)
 }
 
-const LOST_KIT: &str = "Your new recovery kit wasn't saved, and your old one no longer works.";
+const LOST_KIT: &str = "Did you save your new recovery kit? Your old one no longer works.";
 
 #[test]
 fn a_lost_kit_leads_to_a_request_for_another() {

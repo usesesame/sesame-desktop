@@ -190,6 +190,60 @@ fn a_pin_that_cannot_be_checked_hands_over_to_the_master_password() {
 }
 
 #[test]
+fn a_pin_sent_too_early_stays_on_the_pin_page() {
+    let (mut rt, _host, _state) = locked_with_pin(true);
+    for pin in ["1", "135", "24681"] {
+        enter_pin(&mut rt, pin);
+        assert_eq!(asked_for(&rt), ("unlock-pin", true));
+        assert_eq!(typed(&rt), pin);
+        let error = rt.program.unlock.error.as_deref();
+        assert_eq!(error, Some("Enter at least 6 digits."));
+        assert!(rt.program.unlock.note.is_none());
+        assert_eq!(rt.program.workflows.security_prefs.pin_attempts, 0);
+    }
+    enter_pin(&mut rt, "246810");
+    lock_again(&mut rt);
+    assert_eq!(asked_for(&rt), ("unlock-pin", true));
+}
+
+#[test]
+fn a_lock_during_a_key_change_asks_for_the_master_password() {
+    use store::MutationKind::*;
+    for (kind, first) in [
+        (Key, "master-password"),
+        (Pin, "master-password"),
+        (Service(1, "Synced."), "master-password"),
+        (Favourite, "unlock-pin"),
+    ] {
+        for by_screen in [false, true] {
+            let (mut rt, mut host, _state) = locked_with_pin(true);
+            enter_pin(&mut rt, "246810");
+            assert_eq!(rt.program.page, Some(Page::Vault));
+            rt.program.store.pretend_changing(kind);
+            if by_screen {
+                host.notify(HostState::Blocked);
+                rt.advance(Duration::ZERO);
+                host.notify(HostState::Active);
+            } else {
+                rt.sender().send(Msg::Lock).unwrap();
+            }
+            pump_worker(&mut rt);
+            assert!(rt.program.page.is_none());
+            assert_eq!(asked_for(&rt).0, first);
+            if first == "unlock-pin" {
+                click(&mut rt, "unlock-method-password");
+            }
+            assert!(input::node(&rt, "unlock-method-pin").is_some());
+            type_secret(&mut rt, "master-password", "correct-horse-master-pass");
+            click(&mut rt, "unlock-vault");
+            pump_worker(&mut rt);
+            lock_again(&mut rt);
+            assert_eq!(asked_for(&rt), ("unlock-pin", true));
+        }
+    }
+}
+
+#[test]
 fn too_many_wrong_pins_still_end_at_the_master_password() {
     let (mut rt, _host, _state) = locked_with_pin(true);
     for _ in 0..MAX_PIN_ATTEMPTS {

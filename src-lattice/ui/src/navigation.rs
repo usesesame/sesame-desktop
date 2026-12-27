@@ -101,7 +101,14 @@ impl Desktop {
         cx.focus(self.vault_focus_target());
     }
 
+    pub(super) fn doubt_the_pin(&mut self) {
+        if self.store.may_end_the_pin() {
+            self.workflows.security_prefs.pin_in_doubt = true;
+        }
+    }
+
     pub(super) fn lock(&mut self, cx: &mut Context<Msg>) {
+        self.doubt_the_pin();
         self.quick = None;
         self.store.typing = None;
         self.approval.stop_sync();

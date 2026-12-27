@@ -27,8 +27,9 @@ longer runs inside a browser engine.
 - Website icons are sharp on high resolution screens.
 - When you save or copy something, a short message confirms it. Errors show
   beside the field or button they belong to.
-- **Ctrl+L** locks your vault from any dialog too. A new recovery kit stays on
-  screen until you have saved it.
+- **Ctrl+L** locks your vault from any dialog too, but not while a new recovery
+  kit is on screen. If Sesame locks itself before you save the kit, it asks about
+  it after you unlock.
 
 ### Linux
 

@@ -142,6 +142,21 @@ impl Store {
         matches!(self.mutating, Some((_, MutationKind::Pin)))
     }
 
+    #[cfg(test)]
+    pub(super) fn pretend_changing(&mut self, kind: MutationKind) {
+        self.mutating = Some((self.ticket(), kind));
+    }
+
+    pub(super) fn may_end_the_pin(&self) -> bool {
+        matches!(
+            self.mutating,
+            Some((
+                _,
+                MutationKind::Key | MutationKind::Pin | MutationKind::Service(..)
+            ))
+        )
+    }
+
     pub(super) fn asks_password(&self) -> bool {
         self.connected
             .data
@@ -635,9 +650,7 @@ impl Desktop {
             );
         }
         if let Some(enabled) = services.as_ref().and_then(|s| s.desktop.pin_enabled) {
-            let prefs = &mut self.workflows.security_prefs;
-            prefs.pin_enabled = enabled;
-            prefs.pin_offered = enabled;
+            self.workflows.security_prefs.set_pin_enabled(enabled);
         }
         if let Some(enabled) = services.as_ref().and_then(|s| s.desktop.hello_enabled) {
             self.workflows.security_prefs.windows_hello_available = enabled;
@@ -967,8 +980,7 @@ impl Desktop {
                 self.store.new_vault = self.is_setup_active() && pin == Some(false);
                 self.workflows.setup = Default::default();
                 if let Some(enabled) = pin {
-                    self.workflows.security_prefs.pin_enabled = enabled;
-                    self.workflows.security_prefs.pin_offered = enabled;
+                    self.workflows.security_prefs.set_pin_enabled(enabled);
                 }
                 if self.workflows.unlock_method == UnlockMethod::Pin {
                     self.workflows.security_prefs.password_first = false;
@@ -1002,6 +1014,7 @@ impl Desktop {
                         self.workflows.setup = Default::default();
                         self.workflows.unlock_method = UnlockMethod::Password;
                         self.workflows.security_prefs.pin_offered = pin;
+                        self.workflows.security_prefs.pin_in_doubt = false;
                         self.unlock.error = None;
                         self.unlock.note = Some(
                             "Backup restored. Unlock with the password or recovery kit for that backup."
