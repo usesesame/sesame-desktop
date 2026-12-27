@@ -1287,7 +1287,12 @@ impl Desktop {
                     .class("home-moves")
                     .child(shift(Way::Left))
                     .child(shift(Way::Up))
-                    .child(icon("grip", 16, 1.8))
+                    .child(
+                        el("span")
+                            .class("home-dots")
+                            .attr("title", "Drag to move")
+                            .child(icon("grip", 16, 1.8)),
+                    )
                     .child(shift(Way::Down))
                     .child(shift(Way::Right)),
             )

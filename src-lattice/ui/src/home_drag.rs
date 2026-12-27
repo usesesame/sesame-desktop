@@ -147,7 +147,7 @@ fn gripped<M: TextMeasure>(
         let Some(element) = view.doc.element(node) else {
             continue;
         };
-        if element.has_class("home-grip") {
+        if element.has_class("home-grip") || element.has_class("home-dots") {
             hold = Some(Hold::Move);
         } else if element.has_class("home-size") {
             let leftwards = element.has_class("left");

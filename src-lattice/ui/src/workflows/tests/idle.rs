@@ -131,7 +131,7 @@ fn a_system_that_hangs_holds_up_nothing_and_its_late_answer_still_counts() {
         for _ in 0..50 {
             shell.ask_last_use();
         }
-        done.send(shell)
+        let _ = done.send(shell);
     });
     let shell = asked
         .recv_timeout(Duration::from_secs(5))

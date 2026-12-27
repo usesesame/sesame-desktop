@@ -431,6 +431,39 @@ fn a_held_section_follows_the_pointer_and_the_others_make_room() {
 }
 
 #[test]
+fn the_dots_between_the_arrows_pick_the_section_up() {
+    let mut rt = styled("list", false);
+    press(&mut rt, "edit-home");
+    wait(&mut rt);
+    let dots = vault_nodes(&rt, "home-dots")
+        .into_iter()
+        .find(|&dots| {
+            rt.view()
+                .doc
+                .ancestors(dots)
+                .any(|up| up == slot(&rt, "recent"))
+        })
+        .unwrap();
+    let area = rt
+        .view()
+        .frame()
+        .unwrap()
+        .layout
+        .get(dots)
+        .unwrap()
+        .border_box;
+    let at = (area.x + area.width / 2., area.y + area.height / 2.);
+    let before = areas(&rt);
+    point(&mut rt, at);
+    button(&mut rt, true);
+    point(&mut rt, (at.0, at.1 + 300.));
+    assert!(style(&rt, slot(&rt, "recent")).contains("/*hop*/"));
+    button(&mut rt, false);
+    wait(&mut rt);
+    assert_ne!(areas(&rt), before);
+}
+
+#[test]
 fn moving_a_section_leaves_the_styles_inside_every_card_alone() {
     let mut rt = styled("list", false);
     press(&mut rt, "edit-home");

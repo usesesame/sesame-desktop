@@ -323,7 +323,7 @@ fn a_note_about_another_kit_or_a_damaged_one_says_nothing() {
     if super::run_in_test_wallet() {
         return;
     }
-    let (mut vault, next, _) = with_a_lost_kit("kit-other");
+    let (vault, next, _) = with_a_lost_kit("kit-other");
     let noted = vault.dir.0.join(crate::unsaved_kit::FILE_NAME);
     let right = std::fs::read(&noted).unwrap();
     for wrong in [
