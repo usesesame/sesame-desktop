@@ -26,7 +26,7 @@ pub enum Section {
 }
 
 impl Section {
-    pub(super) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 5] = [
         Self::Favourites,
         Self::Health,
         Self::Recent,
@@ -1141,12 +1141,12 @@ impl Desktop {
                 .filter(|(_, item)| !item.deleted && held(item))
         };
         let count = inside().count();
-        let most = tiles.peeks.min(PEEKED + 1);
-        let shown = if count > most { most - 1 } else { count };
-        let peek = inside()
-            .take(shown.min(PEEKED))
-            .map(|(key, item)| widgets::entry_avatar(item, false).key(key));
         let peek = (!tiles.slim).then(|| {
+            let most = tiles.peeks.clamp(1, PEEKED + 1);
+            let shown = if count > most { most - 1 } else { count };
+            let peek = inside()
+                .take(shown.min(PEEKED))
+                .map(|(key, item)| widgets::entry_avatar(item, false).key(key));
             el("span")
                 .class("place-peek")
                 .attr("aria-hidden", "true")

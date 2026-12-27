@@ -1047,6 +1047,39 @@ fn a_press_on_the_corner_steps_through_the_sizes() {
 }
 
 #[test]
+fn every_section_can_be_drawn_at_every_size() {
+    for width in [1_120., 2_560.] {
+        let mut rt = make_runtime(Desktop::scene(false, true, "list"));
+        input::dispatch(
+            &mut rt,
+            &Event::Resized {
+                width,
+                height: 1_300.,
+                scale: 1.,
+            },
+        );
+        refresh_view(&mut rt);
+        click(&mut rt, "edit-home");
+        if input::node(&rt, "home-show-types").is_some() {
+            click(&mut rt, "home-show-types");
+        }
+        let mut slim = 0;
+        for section in HomeSection::ALL {
+            for wide in [12, 6, 4, 2, 1] {
+                for tall in [24, 5, 3, 2, 1] {
+                    let size = crate::HomeMsg::Size(section, wide, tall);
+                    rt.program.home_message(size, &mut Context::default());
+                    refresh_view(&mut rt);
+                    slim += vault_nodes(&rt, "slim").len();
+                }
+            }
+            assert!(input::node(&rt, &format!("home-slot-{}", section.id())).is_some());
+        }
+        assert!(slim > 0, "no tile was ever too low for its icons");
+    }
+}
+
+#[test]
 fn a_smaller_favourites_section_keeps_every_card() {
     let mut rt = make_runtime(Desktop::scene(false, true, "list"));
     rt.program.room = 2_100.;
