@@ -22,14 +22,14 @@ longer runs inside a browser engine.
 ### A new look
 
 - Home shows your favourites, the logins that need a look, what you opened last
-  and your folders. Choose **Customise** to move the sections or hide them.
+  and your folders. Choose **Customise** to move, resize or hide the sections.
 - Every page, dialog and menu is redrawn, in light and dark.
 - Website icons are sharp on high resolution screens.
 - When you save or copy something, a short message confirms it. Errors show
   beside the field or button they belong to.
-- **Ctrl+L** locks your vault from any dialog too, but not while a new recovery
-  kit is on screen. If Sesame locks itself before you save the kit, it asks about
-  it after you unlock.
+- **Ctrl+L** locks your vault from any dialog too, but not while a replacement
+  recovery kit is on screen. If Sesame locks itself before you save that kit, it
+  asks about it after you unlock.
 
 ### Linux
 
