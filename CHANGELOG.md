@@ -6,45 +6,55 @@ release cannot be published without saying what changed in it.
 
 ## 0.9.0
 
-Sesame has a new desktop app for Windows and Linux. It has a new design and no
-longer runs inside a browser engine.
+**Sesame is a native app now.** Until this version, Sesame ran inside a web
+browser engine. We rebuilt every screen so it doesn't need one anymore, and gave
+the whole app a new look while we were at it. It's our biggest update so far,
+and your vault, settings and paired browsers come with you.
+
+### What you'll notice first
+
+- **Everything looks new.** Every page, dialog and menu is redrawn, in light and
+  dark, and website icons are sharp on high resolution screens.
+- **Home is yours to arrange.** Your favourites, the logins that need a look,
+  what you opened last and your folders are all in one place. Choose
+  **Customise** to move, resize or hide any of them.
+- **Sesame tells you when it worked.** Save or copy something and a short
+  message says so. If something goes wrong, the message is right beside the
+  field or button.
+- **Lock it from almost anywhere.** **Ctrl+L** now works with a dialog open too.
+  The one exception is while a new recovery kit is on screen, so you can save it
+  first. If Sesame locks itself before you do, it asks about the kit after you
+  unlock.
+
+### On Linux
+
+- The AppImage went from 92 MB to 15 MB, because it no longer carries a browser
+  engine.
+- Sesame runs directly on Wayland, and its window buttons follow the order and
+  side your desktop uses.
+- Locking closes your vault at once, even when no system wallet is running.
+  Before, that could take up to 40 seconds.
+
+### On Windows
+
+- You don't need WebView2 for Sesame anymore.
+- The minimise and maximise buttons match your version of Windows.
+- Updating closes only Sesame. It used to close every program that had Sesame's
+  file open. If another program keeps that file busy, the update stops and your
+  old version stays in place.
 
 ### Before you update
 
-- Your vault, settings and paired browsers stay as they are. Before the new app
-  opens your vault for the first time, it saves a copy in your backups folder.
-- If your quick access shortcut uses Space, an arrow key or the number pad,
-  choose a new one in Settings. The new app accepts letters, digits and
+- **You get a backup first.** Before the new app opens your vault for the first
+  time, it saves a copy in your backups folder.
+- **You can go back.** 0.8.2 can still open your vault. Settings you change in
+  0.9.0 don't carry back.
+- **Check your quick access shortcut.** If it uses Space, an arrow key or the
+  number pad, pick a new one in Settings. The new app takes letters, digits and
   function keys.
-- The vault format is the same as in 0.8.2, so 0.8.2 can still open your vault
-  if you need to go back. Settings you change in 0.9.0 don't carry back.
 
-### A new look
-
-- Home shows your favourites, the logins that need a look, what you opened last
-  and your folders. Choose **Customise** to move, resize or hide the sections.
-- Every page, dialog and menu is redrawn, in light and dark.
-- Website icons are sharp on high resolution screens.
-- When you save or copy something, a short message confirms it. Errors show
-  beside the field or button they belong to.
-- **Ctrl+L** locks your vault from any dialog too, but not while a replacement
-  recovery kit is on screen. If Sesame locks itself before you save that kit, it
-  asks about it after you unlock.
-
-### Linux
-
-- The app no longer needs WebKitGTK and runs directly on Wayland.
-- The window buttons follow the order and side your desktop uses.
-- Locking closes your vault at once when no system wallet is running. In earlier
-  versions it could stay open for up to 40 seconds.
-
-### Windows
-
-- The app no longer needs WebView2.
-- The minimise and maximise buttons follow your version of Windows.
-- When Sesame updates itself, the installer closes only Sesame. It used to
-  close every program that had Sesame's file open. If another program keeps
-  that file busy, the update stops and your old version stays in place.
+Something looks off? [Tell
+us](https://github.com/usesesame/sesame-desktop/issues) and we'll look into it.
 
 ## 0.8.2
 
