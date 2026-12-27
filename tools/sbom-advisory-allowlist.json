@@ -163,6 +163,13 @@
       "reason": "OSV lists no fixed version for Ubuntu 24.04. The flaw is in WebKitGTK's Skia, ANGLE or CSP handling and is reached through crafted web content. Sesame's webview loads only its bundled pages under a content security policy of default-src 'self', so no remote page reaches it. The AppImage bundles this library from its build image.",
       "reviewed": "2026-11-08",
       "expires": "2027-02-05"
+    },
+    {
+      "id": "RUSTSEC-2026-0724",
+      "package": "zbus",
+      "reason": "The fix is only in zbus 6.9.0, and no zbus 5 release has it. The newest accesskit_unix and the newest Tauri opener and single instance plugins all need zbus 5. Another program on the same Linux computer can send a message that ends Sesame's connection to the message bus. The flaw exposes no data. When the native app loses the connection that watches the login session, it locks the vault, which stays locked until Sesame is restarted. The Tauri app connects again by itself.",
+      "reviewed": "2026-12-27",
+      "expires": "2027-01-26"
     }
   ]
 }
