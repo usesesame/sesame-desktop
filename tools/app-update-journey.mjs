@@ -204,7 +204,9 @@ export async function proveUpdate({ steps, fixture, vault, addTitle, open, close
   await step('candidate.reads_a_field', async () => {
     if (await readField(desktop, item, field) !== expected) throw new Error(`The updated app gives another ${field}.`)
   })
-  await step('candidate.brings_its_browser_helper', browserHelper)
+  await step('candidate.brings_its_browser_helper', async () => {
+    if (await browserHelper() !== true) throw new Error('Browsers are not pointed at the helper of the updated app.')
+  })
   await step('candidate.adds_an_item_and_locks', async () => {
     const digestBefore = await vaultDigest(vault)
     await desktop.screen.addLogin(addTitle)

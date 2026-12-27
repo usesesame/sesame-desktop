@@ -6,7 +6,7 @@ import test from 'node:test'
 
 import { approvalMessage, askTerminal, judgeAddedItem, judgeEveryItem, judgeSameItems, lockedMessage, parseItems, proveUpdate, requiredUpdateSteps, updateFixture, updateRecord } from './app-update-journey.mjs'
 import { windowsScreen } from './app-screen.mjs'
-import { assertCleanWindowsMachine, helperStampMarker, leftoverFiles, linuxSystem, stampedHelper, updaterArguments } from './app-update-systems.mjs'
+import { assertCleanWindowsMachine, helperStampMarker, leftoverFiles, linuxSystem, stampedHelper, updaterArguments, windowsSystem } from './app-update-systems.mjs'
 import { chromeHostManifestPath } from './desktop-e2e-bridge.mjs'
 import { parseArguments, versionOf } from './test-app-update.mjs'
 
@@ -79,7 +79,7 @@ async function rehearse(t, faults = {}) {
     },
     installedApp: async () => { if (faults.notInstalled) throw new Error('The installed program is not the one in the updated package.') },
     savedWithin: 150,
-    browserHelper: async () => { if (faults.oldHelper) throw new Error('Browsers are not pointed at the helper of the updated app.') },
+    browserHelper: async () => (faults.oldHelper ? faults.oldHelper.answer : true),
   }).catch(() => {})
   return updateRecord({ platform: 'linux', format: 'deb', previous: {}, candidate: {}, steps, startedAt: '' })
 }
@@ -99,7 +99,7 @@ test('the update proof stops at the step where an update goes wrong', async (t) 
     'update.installed': { notInstalled: true },
     'candidate.unlocks_and_reads_every_item': { losesItem: true },
     'candidate.reads_a_field': { otherField: true },
-    'candidate.brings_its_browser_helper': { oldHelper: true },
+    'candidate.brings_its_browser_helper': { oldHelper: { answer: false } },
     'candidate.adds_an_item_and_locks': { addsNothing: true },
     'candidate.stop': { crashes: 2 },
     'candidate.keeps_the_item_after_a_restart': { forgetsAfterRestart: true },
@@ -111,6 +111,8 @@ test('the update proof stops at the step where an update goes wrong', async (t) 
     assert.equal(record.result, 'failed', name)
     assert.deepEqual(record.steps.filter((step) => !step.ok).map((step) => step.name), [name])
   }
+  const saysNothing = await rehearse(t, { oldHelper: { answer: undefined } })
+  assert.match(saysNothing.steps.at(-1).error, /not pointed at the helper/)
   const unlocked = await rehearse(t, { opensUnlocked: true })
   assert.equal(unlocked.steps.at(-1).name, 'candidate.unlocks_and_reads_every_item')
   const neverLocks = await rehearse(t, { staysUnlocked: true })
@@ -209,7 +211,7 @@ async function helperTrial(t, format) {
   await writeFile(contents.program, 'fictional new app')
   await writeFile(contents.helper, 'fictional new helper')
   const check = () => system.bringsItsHelper(installed, contents)
-  await assert.rejects(check(), /not pointed at the helper/)
+  assert.equal(await check(), false)
   await writeFile(manifest, JSON.stringify({ path: registered }))
   return async (helper, appImage = installed.program) => {
     await writeFile(registered, helper)
@@ -221,10 +223,39 @@ async function helperTrial(t, format) {
 for (const format of ['deb', 'rpm']) {
   test(`browsers have to reach the helper of the updated ${format}`, async (t) => {
     const registered = await helperTrial(t, format)
-    await registered('fictional new helper')
-    await assert.rejects(registered('fictional old helper'), /not pointed at the helper/)
+    assert.equal(await registered('fictional new helper'), true)
+    assert.equal(await registered('fictional old helper'), false)
   })
 }
+
+test('browsers have to reach the helper of the updated Windows app', async (t) => {
+  const folder = await mkdtemp(path.join(tmpdir(), 'sesame-update-windows-'))
+  const before = { ProgramFiles: process.env.ProgramFiles, LOCALAPPDATA: process.env.LOCALAPPDATA }
+  t.after(async () => {
+    for (const [name, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+    await rm(folder, { recursive: true, force: true })
+  })
+  for (const name of Object.keys(before)) process.env[name] = path.join(folder, name)
+  const manifest = path.join(folder, 'manifest.json')
+  const registered = path.join(folder, 'registered.exe')
+  const contents = { helper: path.join(folder, 'packaged.exe') }
+  await writeFile(contents.helper, 'fictional new helper')
+  await writeFile(manifest, JSON.stringify({ path: registered }))
+  const asked = []
+  const check = (found) => windowsSystem({ throwaway: true }, async (key) => {
+    asked.push(key)
+    return found
+  }).bringsItsHelper({}, contents)
+  await writeFile(registered, 'fictional new helper')
+  assert.equal(await check(manifest), true)
+  assert.equal(await check(undefined), false)
+  await writeFile(registered, 'fictional old helper')
+  assert.equal(await check(manifest), false)
+  assert.deepEqual([...new Set(asked)], ['HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\app.usesesame.browser'])
+})
 
 test('browsers reach the updated AppImage only through a helper stamped for it', async (t) => {
   const identity = await readFile(path.join(root, 'src-tauri', 'sesame-platform', 'src', 'browser_host', 'identity.rs'), 'utf8')
@@ -233,10 +264,10 @@ test('browsers reach the updated AppImage only through a helper stamped for it',
   const registered = await helperTrial(t, 'appimage')
   const stamped = (helper, app) => stampedHelper(Buffer.from(helper), Buffer.from(app))
   const right = stamped('fictional new helper', 'fictional new app')
-  await registered(right)
-  await assert.rejects(registered(right, '/elsewhere/Sesame.AppImage'), /not pointed at the helper/)
+  assert.equal(await registered(right), true)
+  assert.equal(await registered(right, '/elsewhere/Sesame.AppImage'), false)
   for (const wrong of [stamped('fictional old helper', 'fictional new app'), stamped('fictional new helper', 'fictional old app'), 'fictional new helper']) {
-    await assert.rejects(registered(wrong), /not pointed at the helper/)
+    assert.equal(await registered(wrong), false)
   }
 })
 

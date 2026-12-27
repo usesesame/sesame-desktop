@@ -76,8 +76,8 @@ function Set-Focus {
   $shown = $false
   while ((Get-Date) -lt $deadline) {
     $found = Find-Window
-    $shown = $null -ne $found
     if ($found) {
+      $shown = $true
       $script:window = $found.Window
       if ([Sesame.Screen]::GetForegroundWindow() -eq $script:window) { return $found.Process }
       $tries += 1
@@ -89,6 +89,7 @@ function Set-Focus {
   $holder = [uint32]0
   $null = [Sesame.Screen]::GetWindowThreadProcessId([Sesame.Screen]::GetForegroundWindow(), [ref]$holder)
   $name = (Get-Process -Id $holder -ErrorAction SilentlyContinue).Name
+  if (-not $name) { $name = 'another program' }
   throw "The app showed its window, but $name kept the keyboard for a minute."
 }
 

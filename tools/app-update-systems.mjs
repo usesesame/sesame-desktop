@@ -13,9 +13,6 @@ const run = promisify(execFile)
 const profileName = 'app.usesesame.desktop'
 export const helperStampMarker = 'sesame-peer-v1!!'
 const sameFile = async (one, other) => typeof one === 'string' && (await readFile(one)).equals(await readFile(other))
-const requireHelper = (brought) => {
-  if (!brought) throw new Error('Browsers are not pointed at the helper of the updated app.')
-}
 const programFile = (folder, suffix = '') => ({ folder, program: path.join(folder, `sesame${suffix}`), helper: path.join(folder, `sesame-browser-host${suffix}`) })
 
 function startedApp(installed, environment) {
@@ -111,7 +108,7 @@ export function linuxSystem({ format, extracted, workRoot, runtimeRoot }) {
     launch: async (installed) => startedApp(installed, desktop(installed)),
     bringsItsHelper: async (installed, contents) => {
       const manifest = readChromeHostManifest(environment)
-      requireHelper(await (format === 'appimage' ? appImageHelper(manifest, installed, contents) : sameFile(manifest.path, contents.helper)))
+      return format === 'appimage' ? appImageHelper(manifest, installed, contents) : sameFile(manifest.path, contents.helper)
     },
   }
 }
@@ -147,7 +144,7 @@ const processAlive = (id) => {
   }
 }
 
-export function windowsSystem({ throwaway }) {
+export function windowsSystem({ throwaway }, readRegistry = registryValue) {
   assertCleanWindowsMachine({ throwaway })
   const folder = windowsInstallFolder()
   const installed = { ...programFile(folder, '.exe'), terminal: [path.join(folder, 'cli', 'sesame.exe')], environment: {} }
@@ -176,7 +173,7 @@ export function windowsSystem({ throwaway }) {
     },
     async version() {
       for (const root of ['HKLM\\SOFTWARE', 'HKLM\\SOFTWARE\\WOW6432Node']) {
-        const version = await registryValue(`${root}\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Sesame`, 'DisplayVersion').catch(() => undefined)
+        const version = await readRegistry(`${root}\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Sesame`, 'DisplayVersion').catch(() => undefined)
         if (version) return version
       }
       return ''
@@ -194,8 +191,8 @@ export function windowsSystem({ throwaway }) {
     },
     reopenedByInstaller: () => reopened,
     async bringsItsHelper(_, contents) {
-      const manifest = await registryValue('HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\app.usesesame.browser')
-      requireHelper(await sameFile(JSON.parse(readFileSync(manifest, 'utf8')).path, contents.helper))
+      const manifest = await readRegistry('HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\app.usesesame.browser')
+      return manifest !== undefined && sameFile(JSON.parse(readFileSync(manifest, 'utf8')).path, contents.helper)
     },
     async remove() {
       await run(path.join(folder, 'uninstall.exe'), ['/S', `_?=${folder}`], { timeout: 300_000 })
