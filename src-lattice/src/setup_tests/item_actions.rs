@@ -380,8 +380,14 @@ fn a_reviewed_recovery_and_note_tags_reach_the_vault() {
     entry.recovery_not_applicable = false;
     let (mut w, _session, core) = opened(&dir, entry);
     click(&mut w, "nav-security");
+    let kind = "show-recovery-details-to-review";
     let finding = "finding-recovery-details-to-review-0";
-    wait_for(&mut w, |w| node(w, finding).is_some());
+    wait_for(&mut w, |w| {
+        node(w, kind).is_some() || node(w, finding).is_some()
+    });
+    if node(&w, kind).is_some() {
+        click(&mut w, kind);
+    }
     click(&mut w, finding);
     click(&mut w, "fix-no-recovery");
     wait_for(&mut w, |_| saved(&core).recovery_not_applicable);

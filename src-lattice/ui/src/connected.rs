@@ -1454,7 +1454,7 @@ impl Desktop {
                 self.lock(cx);
                 self.workflows.unlock_method = backend::UnlockMethod::Password;
                 self.workflows.security_prefs.pin_offered = pin;
-                self.unlock.restored = Some(said.map_or("Backup restored.".into(), Into::into));
+                self.unlock.note = Some(said.map_or("Backup restored.".into(), Into::into));
             }
             Ok(ResultData::Changed(updated, said)) => {
                 match updated {

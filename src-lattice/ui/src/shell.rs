@@ -12,7 +12,7 @@ pub(super) struct Unlock {
     pub(super) peek: bool,
     pub(super) error: Option<std::borrow::Cow<'static, str>>,
     pub(super) waiting: Option<String>,
-    pub(super) restored: Option<std::borrow::Cow<'static, str>>,
+    pub(super) note: Option<std::borrow::Cow<'static, str>>,
 }
 
 pub(super) fn drags_window<M: TextMeasure>(view: &View<M>, x: f32, y: f32) -> bool {
@@ -488,7 +488,7 @@ impl Desktop {
                 .class_if("with-pin", method == backend::UnlockMethod::Pin)
                 .attr("aria-labelledby", "unlock-heading")
                 .child(el("h1").id("unlock-heading").text(heading))
-                .children(self.unlock.restored.as_ref().map(|said| {
+                .children(self.unlock.note.as_ref().map(|said| {
                     el("p")
                         .id("restore-result")
                         .class("workflow-notice")

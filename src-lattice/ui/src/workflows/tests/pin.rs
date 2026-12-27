@@ -92,3 +92,111 @@ fn a_keypad_digit_never_reaches_a_debug_log() {
         assert!(!said.contains(|c: char| c.is_ascii_digit()), "{said}");
     }
 }
+
+struct KnownPin(bool);
+
+impl backend::SignIn for KnownPin {
+    fn open(&mut self, _: Secret, _: &dyn Fn() -> bool) -> Result<backend::Admission, Failure> {
+        Ok(backend::Admission::Complete)
+    }
+    fn create(&mut self, _: Secret, _: &dyn Fn() -> bool) -> Result<Secret, Failure> {
+        Err(Failure::Denied)
+    }
+    fn replace_pending_kit(&mut self, _: &dyn Fn() -> bool) -> Result<Secret, Failure> {
+        Err(Failure::Denied)
+    }
+    fn confirm(&mut self, _: Secret, _: &dyn Fn() -> bool) -> Result<(), Failure> {
+        Err(Failure::Denied)
+    }
+    fn pin_enabled(&self) -> Result<bool, Failure> {
+        Ok(self.0)
+    }
+    fn change_pin(
+        &mut self,
+        _: backend::PinChange,
+        _: &dyn Fn() -> bool,
+    ) -> Result<backend::PinOutcome, Failure> {
+        Ok(backend::PinOutcome::Enabled)
+    }
+}
+
+fn locked_with_pin(set: bool) -> (TestRt, HostSession, Arc<Mutex<CapableVaultState>>) {
+    let (vault, _, state) = CapableVault::new();
+    let access = Some(Box::new(KnownPin(set)) as Box<dyn backend::SignIn>);
+    let model = Desktop::locked_with_access(false, vault, access, None);
+    let (rt, host) = make_monitored_runtime(model);
+    (rt, host, state)
+}
+
+fn enter_pin(rt: &mut TestRt, pin: &str) {
+    type_secret(rt, "unlock-pin", pin);
+    click(rt, "unlock-pin-submit");
+    pump_worker(rt);
+}
+
+fn lock_again(rt: &mut TestRt) {
+    assert_eq!(rt.program.page, Some(Page::Vault));
+    rt.sender().send(Msg::Lock).unwrap();
+    pump_worker(rt);
+    assert!(rt.program.page.is_none());
+}
+
+fn asked_for(rt: &TestRt) -> (&'static str, bool) {
+    let field = rt.program.unlock_target();
+    let node = input::node(rt, field);
+    (field, node.is_some() && node == rt.view().focused())
+}
+
+#[test]
+fn a_vault_with_a_pin_asks_for_it_first_at_every_lock() {
+    let (mut rt, _host, _state) = locked_with_pin(true);
+    crate::start(&mut rt);
+    assert_eq!(asked_for(&rt), ("unlock-pin", true));
+    enter_pin(&mut rt, "246810");
+    lock_again(&mut rt);
+    assert_eq!(asked_for(&rt), ("unlock-pin", true));
+
+    let (mut rt, _host, _state) = locked_with_pin(false);
+    crate::start(&mut rt);
+    assert_eq!(asked_for(&rt), ("master-password", true));
+    assert!(input::node(&rt, "unlock-method-pin").is_none());
+}
+
+#[test]
+fn a_pin_that_cannot_be_checked_hands_over_to_the_master_password() {
+    let (mut rt, _host, state) = locked_with_pin(true);
+    let key = std::mem::take(&mut state.lock().unwrap().pin);
+    enter_pin(&mut rt, "246810");
+    assert_eq!(asked_for(&rt), ("master-password", true));
+    assert!(rt.program.unlock.error.is_none());
+    let said = rt.program.unlock.note.as_deref().unwrap();
+    assert!(said.contains("Use your master password"), "{said}");
+    assert_eq!(rt.program.workflows.security_prefs.pin_attempts, 0);
+    assert!(rt.program.workflows.unlock_pin.is_empty());
+
+    type_secret(&mut rt, "master-password", "correct-horse-master-pass");
+    click(&mut rt, "unlock-vault");
+    pump_worker(&mut rt);
+    lock_again(&mut rt);
+    assert_eq!(asked_for(&rt), ("master-password", true));
+
+    state.lock().unwrap().pin = key;
+    rt.program.unlock.note = Some("Backup restored.".into());
+    click(&mut rt, "unlock-method-pin");
+    assert!(rt.program.unlock.note.is_none());
+    enter_pin(&mut rt, "246810");
+    lock_again(&mut rt);
+    assert_eq!(asked_for(&rt), ("unlock-pin", true));
+}
+
+#[test]
+fn too_many_wrong_pins_still_end_at_the_master_password() {
+    let (mut rt, _host, _state) = locked_with_pin(true);
+    for _ in 0..MAX_PIN_ATTEMPTS {
+        enter_pin(&mut rt, "000000");
+    }
+    assert_eq!(asked_for(&rt), ("master-password", true));
+    rt.sender().send(Msg::Lock).unwrap();
+    pump_worker(&mut rt);
+    assert_eq!(asked_for(&rt).0, "master-password");
+}

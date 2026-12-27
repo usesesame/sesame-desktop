@@ -700,6 +700,7 @@ pub(super) struct SecurityPrefs {
     pub(super) strict_presence: bool,
     pub(super) pin_enabled: bool,
     pub(super) pin_offered: bool,
+    pub(super) password_first: bool,
     pub(super) stored_pin: Secret,
     pub(super) pin_attempts: u8,
     pub(super) windows_hello_available: bool,
@@ -711,6 +712,16 @@ pub(super) struct SecurityPrefs {
     pub(super) pin_draft: Secret,
     pub(super) notice: Option<String>,
     pub(super) error: Option<&'static str>,
+}
+
+impl SecurityPrefs {
+    pub(super) fn usual_unlock(&self) -> UnlockMethod {
+        if self.pin_offered && !self.password_first && self.pin_attempts < MAX_PIN_ATTEMPTS {
+            UnlockMethod::Pin
+        } else {
+            UnlockMethod::Password
+        }
+    }
 }
 
 impl Default for SecurityPrefs {
@@ -727,6 +738,7 @@ impl Default for SecurityPrefs {
             strict_presence: false,
             pin_enabled: false,
             pin_offered: false,
+            password_first: false,
             stored_pin: Secret::new(),
             pin_attempts: 0,
             windows_hello_available: false,
@@ -1093,7 +1105,7 @@ impl Workflows {
         self.data.import_input.clear();
         self.data.last_export = None;
         self.data.diagnostics_export = None;
-        self.unlock_method = UnlockMethod::Password;
+        self.unlock_method = self.security_prefs.usual_unlock();
         self.unlock_pin.wipe();
         self.unlock_recovery.wipe();
         self.setup.wipe_inputs();
@@ -3126,6 +3138,9 @@ impl Desktop {
                     self.workflows.unlock_recovery.wipe();
                     self.workflows.unlock_method = method;
                     self.unlock.error = None;
+                    if method == UnlockMethod::Pin {
+                        self.unlock.note = None;
+                    }
                 }
                 cx.focus(self.unlock_target());
             }
@@ -3502,6 +3517,7 @@ impl Desktop {
                 prefs.form = None;
                 prefs.pin_enabled = matches!(outcome, PinOutcome::Enabled);
                 prefs.pin_offered = prefs.pin_enabled;
+                prefs.password_first = false;
                 prefs.pin_attempts = 0;
                 prefs.device.notice = match outcome {
                     PinOutcome::Enabled => None,

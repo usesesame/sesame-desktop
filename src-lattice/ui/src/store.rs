@@ -6,6 +6,8 @@ use backend::{
 use std::time::Duration;
 use worker::{Request, ResultData, Worker};
 
+const PIN_FAILED: &str = "Sesame couldn't check your PIN. Use your master password, and set a new PIN if this keeps happening.";
+
 pub(super) const REFRESH_FAILED: &str = "Sesame couldn't refresh the vault. Refresh before saving.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -477,6 +479,8 @@ impl Desktop {
         model.workflows.security_prefs.windows_hello_available = vault.supports_windows_hello();
         model.workflows.security_prefs.pin_offered =
             access.as_ref().is_none_or(|host| host.pin_ready());
+        model.workflows.security_prefs.password_first = access.is_none();
+        model.workflows.unlock_method = model.workflows.security_prefs.usual_unlock();
         model.store.supports_notes = notes.is_some();
         model.store.worker = Some(Worker::with_sign_in(Indexed::locked(vault, notes), access));
         model
@@ -966,6 +970,9 @@ impl Desktop {
                     self.workflows.security_prefs.pin_enabled = enabled;
                     self.workflows.security_prefs.pin_offered = enabled;
                 }
+                if self.workflows.unlock_method == UnlockMethod::Pin {
+                    self.workflows.security_prefs.password_first = false;
+                }
                 self.workflows.security_prefs.pin_attempts = 0;
                 self.apply_snapshot(Arc::unwrap_or_clone(rows), cx);
                 self.enter_vault(cx);
@@ -996,7 +1003,7 @@ impl Desktop {
                         self.workflows.unlock_method = UnlockMethod::Password;
                         self.workflows.security_prefs.pin_offered = pin;
                         self.unlock.error = None;
-                        self.unlock.restored = Some(
+                        self.unlock.note = Some(
                             "Backup restored. Unlock with the password or recovery kit for that backup."
                                 .into(),
                         );
@@ -1065,6 +1072,15 @@ impl Desktop {
                     }
                     self.unlock.error = Some("Incorrect PIN. Try again.".into());
                     cx.focus("unlock-pin");
+                    return;
+                }
+                if self.workflows.unlock_method == UnlockMethod::Pin
+                    && matches!(result, Err(Failure::Storage))
+                {
+                    self.workflows.security_prefs.password_first = true;
+                    self.workflows.unlock_method = UnlockMethod::Password;
+                    self.unlock.note = Some(PIN_FAILED.into());
+                    cx.focus(PASSWORD_ID);
                     return;
                 }
                 if let Err(Failure::Said(reason)) = &result {

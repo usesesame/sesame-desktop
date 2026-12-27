@@ -152,11 +152,15 @@ fn a_pin_dropped_by_a_key_change_is_reported_as_off() {
 }
 
 fn submit_pin(window: &mut Window, pin: &str) {
-    click(window, "unlock-method-pin");
+    if node(window, "unlock-pin").is_none() {
+        click(window, "unlock-method-pin");
+    }
     enter(window, "unlock-pin", pin);
     click(window, "unlock-pin-submit");
     wait_for(window, |w| {
-        node(w, "unlock-error").is_some() || node(w, "account-0").is_some()
+        ["unlock-error", "restore-result", "account-0"]
+            .iter()
+            .any(|id| node(w, id).is_some())
     });
 }
 
@@ -224,6 +228,36 @@ fn native_window_edits_locks_and_reopens_a_pin_vault() {
         application::logins::reveal_login_secret_in_state(&core.state, &core.presence, &saved.id)
             .unwrap();
     assert!(actual.as_str() == secret.as_str());
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_pin_whose_key_left_the_wallet_hands_over_to_the_master_password() {
+    if super::run_in_test_wallet() {
+        return;
+    }
+    let fixture = Fixture::new();
+    let core = HostCore::new(fixture.core.paths().clone());
+    let assets = load();
+    let (monitor, _session) = Monitor::from_host(HostState::Active);
+    let mut window =
+        Application::locked_records(false, LatticeVaultHost::new(core.clone()), monitor)
+            .window(stylist(assets.sheet, 1100., 750., false), assets.text);
+    core.bind_reset_sender(window.runtime.reset_sender());
+    window.runtime.view_mut().update().unwrap();
+    let cleared = std::process::Command::new("secret-tool")
+        .args(["clear", "application", "app.usesesame.desktop"])
+        .args(["purpose", "device-protection-v1"])
+        .status()
+        .unwrap();
+    assert!(cleared.success());
+    submit_pin(&mut window, PIN);
+    assert!(node(&window, "unlock-pin").is_none());
+    enter(&mut window, "master-password", &fixture.password);
+    click(&mut window, "unlock-vault");
+    wait_for(&mut window, |_| {
+        application::records::vault_snapshot_in_state(&core.state).is_ok()
+    });
 }
 
 #[test]

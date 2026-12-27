@@ -193,7 +193,7 @@ pub fn start<M: TextMeasure>(runtime: &mut Runtime<Desktop, M>) {
             } else if runtime.program.is_setup_active() {
                 "setup-password"
             } else {
-                PASSWORD_ID
+                runtime.program.unlock_target()
             },
         )
     {

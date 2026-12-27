@@ -753,7 +753,7 @@ fn unlocking_offers_a_pin_only_when_one_is_set_and_names_the_restored_copy() {
     rt.view_mut().update().unwrap();
     assert!(input::node(&rt, "unlock-method-pin").is_none());
     rt.program.workflows.security_prefs.pin_offered = true;
-    rt.program.unlock.restored = Some("Sesame kept the previous vault as copy.sesame.".into());
+    rt.program.unlock.note = Some("Sesame kept the previous vault as copy.sesame.".into());
     rt.sender().send(Msg::Password("x".into())).unwrap();
     rt.advance(Duration::ZERO);
     rt.view_mut().update().unwrap();

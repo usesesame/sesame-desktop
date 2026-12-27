@@ -267,7 +267,9 @@ impl RecordVault for CapableVault {
             return Err(Failure::Conflict);
         }
         let st = self.state.lock().unwrap();
-        if pin.expose() == st.pin {
+        if st.pin.is_empty() {
+            Err(Failure::Storage)
+        } else if pin.expose() == st.pin {
             Ok(Self::snapshot_from(&st))
         } else {
             Err(Failure::Denied)
