@@ -66,6 +66,7 @@ test('a beta is never built without its account key or with a test or update set
   for (const value of [undefined, '', 'A'.repeat(42), `${'A'.repeat(42)}!`]) {
     assert.throws(() => requireBuildSettings({ SESAME_CAPABILITY_PUBLIC_KEY: value }), /not a 32-byte/)
   }
+  assert.deepEqual(settingsNoBetaMayCarry, ['SESAME_BROWSER_TEST_EXECUTABLE', 'SESAME_NATIVE_UPDATE_MANIFEST_URL', 'SESAME_NATIVE_UPDATE_FRESHNESS_URL'])
   for (const name of settingsNoBetaMayCarry) {
     for (const value of ['', '1']) assert.throws(() => requireBuildSettings({ ...key, [name]: value }), new RegExp(name))
   }
