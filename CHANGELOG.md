@@ -35,6 +35,8 @@ longer runs inside a browser engine.
 
 - The app no longer needs WebKitGTK and runs directly on Wayland.
 - The window buttons follow the order and side your desktop uses.
+- Locking closes your vault at once when no system wallet is running. In earlier
+  versions it could stay open for up to 40 seconds.
 
 ### Windows
 
