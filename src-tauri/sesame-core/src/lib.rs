@@ -140,6 +140,12 @@ pub fn payload_aad_for_file(
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClosedVault {
+    pub vault_id: String,
+    pub revision: u64,
+}
+
 pub struct VaultState {
     pub session: Mutex<Option<UnlockedVault>>,
     pub unlock_gate: Mutex<()>,
@@ -155,6 +161,7 @@ pub struct VaultState {
     auto_lock_minutes: AtomicU64,
     session_epoch: AtomicU64,
     lock_generation: AtomicU64,
+    closed: Mutex<Option<ClosedVault>>,
     new_kits: Mutex<NewKitHolds>,
     pub last_local_backup: Mutex<Option<std::time::Instant>>,
     pub release_record: release_record::RecordState,
@@ -188,6 +195,7 @@ impl Default for VaultState {
             auto_lock_minutes: AtomicU64::new(5),
             session_epoch: AtomicU64::new(1),
             lock_generation: AtomicU64::new(0),
+            closed: Mutex::new(None),
             new_kits: Mutex::new(NewKitHolds::default()),
             last_local_backup: Mutex::default(),
             release_record: release_record::RecordState::default(),
@@ -344,10 +352,8 @@ impl VaultState {
     ) -> VaultResult<std::sync::MutexGuard<'_, Option<UnlockedVault>>> {
         let mut session = self.begin_lifecycle_change()?;
         confirm(session.as_ref())?;
-        self.release_record.close(session.as_ref());
-        *session = None;
-        self.discard_pending_import();
-        self.mark_locked();
+        self.wipe(&mut session);
+        self.take_closed();
         Ok(session)
     }
 
@@ -366,10 +372,8 @@ impl VaultState {
         let mut session = self.begin_lifecycle_change()?;
         let result = replace(session.as_ref());
         if result.is_ok() {
-            self.release_record.close(session.as_ref());
-            *session = None;
-            self.discard_pending_import();
-            self.mark_locked();
+            self.wipe(&mut session);
+            self.take_closed();
         }
         result
     }
@@ -379,13 +383,53 @@ impl VaultState {
             .session
             .lock()
             .map_err(|_| "Sesame could not lock the vault session.".to_string())?;
+        self.wipe(&mut session);
+        Ok(())
+    }
+
+    pub fn lock_opened_until(&self, generation: u64) -> VaultResult<()> {
+        let mut session = self
+            .session
+            .lock()
+            .map_err(|_| "Sesame could not lock the vault session.".to_string())?;
+        if session
+            .as_ref()
+            .is_some_and(|open| open.opened_in_lock_generation <= generation)
+        {
+            self.wipe(&mut session);
+        }
+        Ok(())
+    }
+
+    fn wipe(&self, session: &mut Option<UnlockedVault>) {
+        let closed = session.as_ref().and_then(|open| {
+            Some(ClosedVault {
+                vault_id: open.vault_id()?.to_string(),
+                revision: open.revision(),
+            })
+        });
+        if closed.is_some() {
+            *self.closed_note() = closed;
+        }
         self.release_record.close(session.as_ref());
         *session = None;
         // Parsed import entries are secrets; they never outlive an unlocked vault.
         self.discard_pending_import();
         self.mark_locked();
-        drop(session);
-        Ok(())
+    }
+
+    fn closed_note(&self) -> std::sync::MutexGuard<'_, Option<ClosedVault>> {
+        self.closed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn has_closed(&self) -> bool {
+        self.closed_note().is_some()
+    }
+
+    pub fn take_closed(&self) -> Option<ClosedVault> {
+        self.closed_note().take()
     }
 }
 
@@ -541,6 +585,10 @@ impl UnlockedVault {
 
     pub fn vault_id(&self) -> Option<&str> {
         self.records.vault_id()
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.records.revision()
     }
 
     pub fn trash_item_preview(&self, id: &str) -> VaultResult<ItemPreview> {

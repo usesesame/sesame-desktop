@@ -113,6 +113,47 @@ fn paths_match_tauri_app_identity_and_repo_assets_resolve() {
 }
 
 #[test]
+fn a_lock_wipes_the_vault_while_another_job_is_still_running() {
+    #[cfg(target_os = "linux")]
+    if run_in_test_wallet() {
+        return;
+    }
+    let temp = TempDataDir::new("lock-beside-a-job");
+    let core = HostCore::new(AppPaths::from_data_dir(temp.0.clone()));
+    let password = Zeroizing::new(fictional_password());
+    application::unlock::create_vault_in_state(&core.state, core.as_ref(), password).unwrap();
+    let open = |core: &HostCore| core.state.session.lock().unwrap().is_some();
+    let revision = core
+        .state
+        .session
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .revision();
+    let mut host = LatticeVaultHost::new(core.clone());
+    let lock_now = host.session_revoker().unwrap();
+
+    let wiped = core
+        .write_session(&|| true, |core| {
+            lock_now();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while open(core) && std::time::Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            Ok(!open(core))
+        })
+        .unwrap();
+    assert!(wiped);
+    assert!(core.state.has_closed());
+
+    host.lock();
+    assert!(!core.state.has_closed());
+    let record = crate::rollback::read_record(&temp.0).unwrap();
+    assert_eq!(record.revision, revision);
+}
+
+#[test]
 fn lattice_vault_host_persists_full_lifecycle_on_disk() {
     #[cfg(target_os = "linux")]
     if run_in_test_wallet() {

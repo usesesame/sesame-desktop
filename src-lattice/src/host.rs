@@ -16,7 +16,8 @@ use sesame_app::sync::coordinator::ManualRun;
 use sesame_app::vault::recovery_health::{self, RecoveryHealth};
 use sesame_app::vault::throttle::{PersistedPinThrottle, PinAttemptGuard};
 use sesame_app::vault::{
-    LoginCard, LoginInput, UnlockedVault, VaultResult, VaultSnapshot, VaultState, normalise_url,
+    ClosedVault, LoginCard, LoginInput, UnlockedVault, VaultResult, VaultSnapshot, VaultState,
+    normalise_url,
 };
 use sesame_core::release_record::EntryKind;
 use sesame_core::storage;
@@ -165,6 +166,14 @@ impl HostCore {
         self.cli.cancel_pending();
     }
 
+    fn lock_beside_the_worker(self: &Arc<Self>) {
+        let generation = self.state.lock_generation();
+        let core = self.clone();
+        let _ = std::thread::Builder::new()
+            .name("vault-lock".into())
+            .spawn(move || core.state.lock_opened_until(generation));
+    }
+
     fn stop_releases(&self) {
         self.revoke_presence();
         self.withdraw_prompts();
@@ -207,7 +216,7 @@ impl DesktopEffects for HostCore {
         Some(SyncStore::new(self.paths.data_dir().to_path_buf()))
     }
 
-    fn observe_lock(&self, state: &VaultState) {
+    fn observe_lock(&self) {
         self.icons.stop();
         self.drop_new_kit();
         if let Ok(mut copies) = self.sync_copies.lock() {
@@ -216,15 +225,14 @@ impl DesktopEffects for HostCore {
         if let Ok(mut cache) = self.devices.lock() {
             *cache = None;
         }
-        if let Some(snapshot) = state
-            .session
-            .lock()
-            .ok()
-            .and_then(|s| s.as_ref().map(|v| v.snapshot()))
-        {
-            self.observe_unlock(&snapshot);
+        if let Ok(mut notice) = self.rollback.lock() {
+            *notice = None;
         }
         self.withdraw_prompts();
+    }
+
+    fn remember_closed(&self, closed: &ClosedVault) {
+        let _ = crate::rollback::observe(self.paths.data_dir(), &closed.vault_id, closed.revision);
     }
 
     fn clear_armed_clipboard(&self) -> VaultResult<()> {
@@ -1036,7 +1044,10 @@ impl RecordVault for LatticeVaultHost {
 
     fn session_revoker(&self) -> Option<Box<dyn Fn() + Send>> {
         let core = self.core.clone();
-        Some(Box::new(move || core.stop_releases()))
+        Some(Box::new(move || {
+            core.stop_releases();
+            core.lock_beside_the_worker();
+        }))
     }
 
     fn lock(&mut self) {

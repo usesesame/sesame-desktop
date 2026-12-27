@@ -3,7 +3,7 @@ use std::sync::Mutex;
 
 use tauri::{AppHandle, Manager, State};
 
-use crate::vault::{VaultResult, VaultSnapshot, VaultState};
+use crate::vault::{ClosedVault, VaultResult, VaultSnapshot, VaultState};
 
 pub use sesame_platform::rollback_record::*;
 
@@ -39,19 +39,15 @@ pub fn observe_unlock(app: &AppHandle, snapshot: &VaultSnapshot) {
     guard.set(notice);
 }
 
-pub fn observe_lock(app: &AppHandle, state: &VaultState) {
-    let snapshot = state
-        .session
-        .lock()
-        .ok()
-        .and_then(|session| session.as_ref().map(|unlocked| unlocked.snapshot()));
-    if let (Some(snapshot), Some(dir)) = (snapshot, data_dir(app)) {
-        if let Some(vault_id) = snapshot.vault_id.as_deref() {
-            let _ = observe(&dir, vault_id, snapshot.revision);
-        }
-    }
+pub fn observe_lock(app: &AppHandle) {
     if let Some(guard) = app.try_state::<RollbackGuard>() {
         guard.set(None);
+    }
+}
+
+pub fn remember_closed(app: &AppHandle, closed: &ClosedVault) {
+    if let Some(dir) = data_dir(app) {
+        let _ = observe(&dir, &closed.vault_id, closed.revision);
     }
 }
 

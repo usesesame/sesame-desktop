@@ -179,6 +179,10 @@ impl VaultRecordStore {
         self.index.vault_id.as_deref()
     }
 
+    pub fn revision(&self) -> u64 {
+        self.index.revision
+    }
+
     fn open_payload_with_key(&self, key: &[u8; 32]) -> VaultResult<OpenedPayload> {
         let header = Zeroizing::new(open::<VaultHeader>(
             key,

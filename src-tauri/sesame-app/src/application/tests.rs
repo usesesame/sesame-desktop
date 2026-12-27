@@ -11,11 +11,12 @@ use crate::vault::recovery_health::RecoveryHealth;
 use crate::vault::storage::write_vault_file;
 use crate::vault::throttle::{PersistedPinThrottle, PinAttemptGuard};
 use crate::vault::{
-    random_id, Card, TaggedItem, UnlockedVault, VaultResult, VaultSnapshot, VaultState, WifiNetwork,
+    random_id, Card, ClosedVault, TaggedItem, UnlockedVault, VaultResult, VaultSnapshot,
+    VaultState, WifiNetwork,
 };
 
 use super::browser_fill::ApprovalKind;
-use super::lifecycle::{lock_and_notify, unlock_vault_in_state};
+use super::lifecycle::{lock_and_notify, lock_if_unlocked, unlock_vault_in_state};
 use super::records::{
     login_card_in_state, login_summary_in_state, record_view_in_state, redacted_view,
     vault_snapshot_in_state,
@@ -38,9 +39,12 @@ pub(super) const COPY_EPOCH: u64 = 41;
 pub(super) enum Effect {
     ReportKeyPageFallback,
     ObserveUnlock,
-    ObserveLock {
-        session_present: bool,
+    ObserveLock,
+    RememberClosed {
+        vault_id: String,
+        revision: u64,
     },
+    LockedVaultWasOpenDuring(&'static str),
     ClearArmedClipboard,
     CopySecret {
         value: String,
@@ -102,6 +106,7 @@ pub(super) struct FakeEffects<'a> {
     throttle: Mutex<Option<PersistedPinThrottle>>,
     epoch_advance_on_pin_write: Option<&'a VaultState>,
     copy_probe: Option<&'a VaultState>,
+    lock_probe: Option<&'a VaultState>,
     sync: Option<(PathBuf, Coordinator)>,
     native_answer: bool,
     native_queue: Mutex<std::collections::VecDeque<bool>>,
@@ -123,6 +128,7 @@ impl<'a> FakeEffects<'a> {
             throttle: Mutex::new(None),
             epoch_advance_on_pin_write: None,
             copy_probe: None,
+            lock_probe: None,
             sync: None,
             native_answer: true,
             native_queue: Mutex::new(std::collections::VecDeque::new()),
@@ -236,6 +242,21 @@ impl<'a> FakeEffects<'a> {
         }
     }
 
+    fn probing_locks(self, state: &'a VaultState) -> Self {
+        Self {
+            lock_probe: Some(state),
+            ..self
+        }
+    }
+
+    fn expect_a_wiped_vault(&self, during: &'static str) {
+        if let Some(state) = self.lock_probe {
+            if state.session.lock().expect("session lock").is_some() {
+                self.record(Effect::LockedVaultWasOpenDuring(during));
+            }
+        }
+    }
+
     pub(super) fn failing_copy(path: PathBuf) -> Self {
         Self {
             fail_copy: true,
@@ -287,9 +308,17 @@ impl DesktopEffects for FakeEffects<'_> {
         Some(SyncStore::new(data_dir.clone()))
     }
 
-    fn observe_lock(&self, state: &VaultState) {
-        let session_present = state.session.lock().expect("session lock").is_some();
-        self.record(Effect::ObserveLock { session_present });
+    fn observe_lock(&self) {
+        self.expect_a_wiped_vault("the lock");
+        self.record(Effect::ObserveLock);
+    }
+
+    fn remember_closed(&self, closed: &ClosedVault) {
+        self.expect_a_wiped_vault("the wallet");
+        self.record(Effect::RememberClosed {
+            vault_id: closed.vault_id.clone(),
+            revision: closed.revision,
+        });
     }
 
     fn clear_armed_clipboard(&self) -> VaultResult<()> {
@@ -1024,12 +1053,13 @@ fn a_wrong_password_installs_nothing() {
 }
 
 #[test]
-fn locking_observes_before_clearing_and_records_every_effect_in_order() {
+fn locking_wipes_the_vault_first_and_asks_the_wallet_last() {
     let vault = TestVault::with_login("fictional-login", "https://northwind.example");
     let presence = ReleasePresence::default();
     grant(&vault, &presence);
-    let effects = FakeEffects::with_presence(PathBuf::new(), &presence);
+    let effects = FakeEffects::with_presence(PathBuf::new(), &presence).probing_locks(&vault.state);
     let before = vault.state.session_epoch();
+    let remembered = remembering(&vault.state);
 
     lock_and_notify(&vault.state, &effects).expect("locked");
 
@@ -1039,16 +1069,88 @@ fn locking_observes_before_clearing_and_records_every_effect_in_order() {
     assert_eq!(
         effects.calls(),
         vec![
-            Effect::ObserveLock {
-                session_present: true
-            },
+            Effect::ObserveLock,
             Effect::ClearArmedClipboard,
             Effect::RevokePresence,
             Effect::ForgetTerminalAllowances,
             Effect::CancelBreachScan,
             Effect::EmitVaultLocked,
+            remembered,
         ]
     );
+}
+
+fn remembering(state: &VaultState) -> Effect {
+    let session = state.session.lock().expect("session lock");
+    let open = session.as_ref().expect("an open vault");
+    Effect::RememberClosed {
+        vault_id: open.vault_id().expect("a vault id").to_string(),
+        revision: open.revision(),
+    }
+}
+
+#[test]
+fn a_vault_wiped_beside_a_busy_worker_is_finished_once_by_the_next_lock() {
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let effects = FakeEffects::new(PathBuf::new()).probing_locks(&vault.state);
+    let remembered = remembering(&vault.state);
+
+    vault
+        .state
+        .lock_opened_until(vault.state.lock_generation())
+        .expect("wiped");
+    assert!(vault.state.session.lock().expect("session lock").is_none());
+    assert!(effects.calls().is_empty());
+
+    assert_eq!(lock_if_unlocked(&vault.state, &effects), Ok(true));
+    assert_eq!(effects.calls().last(), Some(&remembered));
+    let calls = effects.calls().len();
+    assert_eq!(lock_if_unlocked(&vault.state, &effects), Ok(false));
+    assert_eq!(effects.calls().len(), calls);
+}
+
+#[test]
+fn a_late_lock_leaves_a_vault_that_was_opened_after_it() {
+    let vault = TempVault::new();
+    let state = VaultState::default();
+    let presence = ReleasePresence::default();
+    let effects = FakeEffects::with_presence(vault.path.clone(), &presence);
+    let open = || {
+        unlock_vault_in_state(
+            &state,
+            &presence,
+            &effects,
+            Zeroizing::new(MASTER_PASSWORD.to_string()),
+        )
+        .expect("unlocked");
+    };
+    open();
+    let asked = state.lock_generation();
+    lock_and_notify(&state, &effects).expect("locked");
+    open();
+
+    state.lock_opened_until(asked).expect("too late");
+
+    assert!(state.session.lock().expect("session lock").is_some());
+}
+
+#[test]
+fn a_replaced_vault_leaves_no_older_revision_to_remember() {
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    drop(
+        vault
+            .state
+            .begin_destructive_lifecycle_change(|_| Ok(()))
+            .expect("closed"),
+    );
+    assert!(!vault.state.has_closed());
+
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    vault
+        .state
+        .apply_lifecycle_replacement(|_| Ok(()))
+        .expect("replaced");
+    assert!(!vault.state.has_closed());
 }
 
 #[test]
@@ -1065,9 +1167,7 @@ fn locking_an_already_locked_vault_keeps_the_existing_behavior() {
     assert_eq!(
         effects.calls(),
         vec![
-            Effect::ObserveLock {
-                session_present: false
-            },
+            Effect::ObserveLock,
             Effect::ClearArmedClipboard,
             Effect::RevokePresence,
             Effect::ForgetTerminalAllowances,
@@ -1422,6 +1522,7 @@ fn an_emit_failure_returns_the_existing_error_and_still_clears_the_session() {
     let vault = TestVault::with_login("fictional-login", "https://northwind.example");
     let presence = ReleasePresence::default();
     let effects = FakeEffects::failing_emit(PathBuf::new());
+    let remembered = remembering(&vault.state);
 
     assert_eq!(
         lock_and_notify(&vault.state, &effects),
@@ -1432,14 +1533,13 @@ fn an_emit_failure_returns_the_existing_error_and_still_clears_the_session() {
     assert_eq!(
         effects.calls(),
         vec![
-            Effect::ObserveLock {
-                session_present: true
-            },
+            Effect::ObserveLock,
             Effect::ClearArmedClipboard,
             Effect::RevokePresence,
             Effect::ForgetTerminalAllowances,
             Effect::CancelBreachScan,
             Effect::EmitVaultLocked,
+            remembered,
         ]
     );
 }
