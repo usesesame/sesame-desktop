@@ -76,7 +76,10 @@ pub(super) fn deliberate(event: &latticeui::platform::Event) -> bool {
     match event {
         Key(key) => key.pressed && !key.repeat,
         PointerButton { pressed, .. } => *pressed,
-        TouchDown { .. } | Scroll { .. } | Wheel { .. } => true,
+        TouchDown { x, y, .. } => x.is_finite() && y.is_finite(),
+        Scroll { dx, dy } | Wheel { dx, dy } => {
+            dx.is_finite() && dy.is_finite() && (*dx != 0. || *dy != 0.)
+        }
         _ => false,
     }
 }

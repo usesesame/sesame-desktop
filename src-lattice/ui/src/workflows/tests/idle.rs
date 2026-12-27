@@ -92,6 +92,13 @@ fn reading_a_list_with_the_wheel_or_a_finger_ends_the_warning() {
         let moved = Event::PointerMoved { x: 500.0, y: 400.0 };
         input::dispatch(&mut rt, &moved);
         assert!(warns(&rt), "moving the pointer is not use");
+        for still in [
+            Event::Wheel { dx: 0., dy: 0. },
+            Event::Scroll { dx: 0., dy: 0. },
+        ] {
+            input::dispatch(&mut rt, &still);
+            assert!(warns(&rt), "{still:?} is not use");
+        }
         input::dispatch(&mut rt, &turn);
         assert!(!warns(&rt), "{turn:?} left the warning up");
         assert!(!rt.advance(LIMIT - Duration::from_secs(1)).session_reset);
