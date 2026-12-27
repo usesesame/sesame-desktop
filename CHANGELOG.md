@@ -6,45 +6,56 @@ release cannot be published without saying what changed in it.
 
 ## 0.9.0
 
-Sesame has a new desktop app for Windows and Linux. It has a new design and no
-longer runs inside a browser engine.
+**Sesame goes native!**
 
-### Before you update
+This is the big one! We rebuilt every screen of Sesame as a real native app for
+Windows and Linux. The web browser engine inside is gone, and there's a brand
+new look from top to bottom!
 
-- Your vault, settings and paired browsers stay as they are. Before the new app
-  opens your vault for the first time, it saves a copy in your backups folder.
-- If your quick access shortcut uses Space, an arrow key or the number pad,
-  choose a new one in Settings. The new app accepts letters, digits and
-  function keys.
-- The vault format is the same as in 0.8.2, so 0.8.2 can still open your vault
-  if you need to go back. Settings you change in 0.9.0 don't carry back.
+And the best part? Your vault and paired browsers come right along! Your
+settings do too if you update from 0.8.2.
 
-### A new look
+### What's new
 
-- Home shows your favourites, the logins that need a look, what you opened last
-  and your folders. Choose **Customise** to move, resize or hide the sections.
-- Every page, dialog and menu is redrawn, in light and dark.
-- Website icons are sharp on high resolution screens.
-- When you save or copy something, a short message confirms it. Errors show
-  beside the field or button they belong to.
-- **Ctrl+L** locks your vault from any dialog too, but not while a replacement
-  recovery kit is on screen. If Sesame locks itself before you save that kit, it
-  asks about it after you unlock.
+- **A brand new look!** Every page, dialog and menu is fresh, in light and dark.
+- **Make Home yours!** Choose **Customise**, then move sections around, resize
+  them or hide the ones you don't need.
+- **Lock up with Ctrl+L, even with a dialog open!** Only a new recovery kit on
+  your screen holds it back, so you can save it first.
+- **You'll know it worked!** Save or copy something and Sesame tells you right
+  away.
 
-### Linux
+### Linux, this one's for you!
 
-- The app no longer needs WebKitGTK and runs directly on Wayland.
-- The window buttons follow the order and side your desktop uses.
-- Locking closes your vault at once when no system wallet is running. In earlier
-  versions it could stay open for up to 40 seconds.
+- **The AppImage is over 6 times smaller!** It went from 92 MB to just 15 MB.
+- **Hello, Wayland!** Sesame runs on it directly, and the window buttons sit
+  where your desktop puts them.
+- **Locking happens right away, even without a system wallet!** It used to take
+  up to 40 seconds.
 
-### Windows
+### Windows gets some love too!
 
-- The app no longer needs WebView2.
-- The minimise and maximise buttons follow your version of Windows.
-- When Sesame updates itself, the installer closes only Sesame. It used to
-  close every program that had Sesame's file open. If another program keeps
-  that file busy, the update stops and your old version stays in place.
+- **Goodbye, WebView2!** Sesame doesn't need it anymore.
+- **Updates leave your other apps alone!** Sesame closes only itself now. If
+  another program is holding on to its file, the update stops and the version
+  you have stays put.
+- **Window buttons that fit right in!** Minimise and maximise match your version
+  of Windows.
+
+### Before you jump in
+
+- Sesame saves a copy of your vault in your backups folder before the new app
+  opens it for the first time.
+- Still on 0.8.1 or older? Your settings start fresh, so check your lock and
+  clipboard times after you update. To keep your settings, install 0.8.2 and
+  open it once first.
+- Want to go back? 0.8.2 can still open your vault. Only the settings you change
+  in 0.9.0 stay behind.
+- If your quick access shortcut uses Space, an arrow key or the number pad, pick
+  a new one in Settings. Letters, digits and function keys all work.
+
+We can't wait to hear what you think! [Tell us what you love and what we should
+fix](https://github.com/usesesame/sesame-desktop/issues).
 
 ## 0.8.2
 
