@@ -13,6 +13,9 @@ const run = promisify(execFile)
 const profileName = 'app.usesesame.desktop'
 export const helperStampMarker = 'sesame-peer-v1!!'
 const sameFile = async (one, other) => typeof one === 'string' && (await readFile(one)).equals(await readFile(other))
+const requireHelper = (brought) => {
+  if (!brought) throw new Error('Browsers are not pointed at the helper of the updated app.')
+}
 const programFile = (folder, suffix = '') => ({ folder, program: path.join(folder, `sesame${suffix}`), helper: path.join(folder, `sesame-browser-host${suffix}`) })
 
 function startedApp(installed, environment) {
@@ -108,7 +111,7 @@ export function linuxSystem({ format, extracted, workRoot, runtimeRoot }) {
     launch: async (installed) => startedApp(installed, desktop(installed)),
     bringsItsHelper: async (installed, contents) => {
       const manifest = readChromeHostManifest(environment)
-      return format === 'appimage' ? appImageHelper(manifest, installed, contents) : sameFile(manifest.path, contents.helper)
+      requireHelper(await (format === 'appimage' ? appImageHelper(manifest, installed, contents) : sameFile(manifest.path, contents.helper)))
     },
   }
 }
@@ -192,7 +195,7 @@ export function windowsSystem({ throwaway }) {
     reopenedByInstaller: () => reopened,
     async bringsItsHelper(_, contents) {
       const manifest = await registryValue('HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\app.usesesame.browser')
-      return sameFile(JSON.parse(readFileSync(manifest, 'utf8')).path, contents.helper)
+      requireHelper(await sameFile(JSON.parse(readFileSync(manifest, 'utf8')).path, contents.helper))
     },
     async remove() {
       await run(path.join(folder, 'uninstall.exe'), ['/S', `_?=${folder}`], { timeout: 300_000 })

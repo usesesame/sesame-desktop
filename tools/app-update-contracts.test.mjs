@@ -186,7 +186,7 @@ test('the Linux update proof needs two packages of one kind and their names', ()
   assert.throws(() => parseArguments([...windows, '--extracted']), /Only a deb/)
 })
 
-test('the Linux update proof unpacks an AppImage that was just downloaded', async (t) => {
+test('the Linux update proof unpacks an AppImage that was just downloaded', { skip: process.platform === 'win32' }, async (t) => {
   const folder = await mkdtemp(path.join(tmpdir(), 'sesame-update-download-'))
   t.after(() => rm(folder, { recursive: true, force: true }))
   const download = path.join(folder, 'Sesame_1.2.3_amd64.AppImage')
@@ -196,34 +196,48 @@ test('the Linux update proof unpacks an AppImage that was just downloaded', asyn
   assert.equal(await readFile(program, 'utf8'), '--appimage-extract\n')
 })
 
+async function helperTrial(t, format) {
+  const folder = await mkdtemp(path.join(tmpdir(), 'sesame-update-helper-'))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  const system = linuxSystem({ format, extracted: false, workRoot: folder, runtimeRoot: folder })
+  const contents = { program: path.join(folder, 'sesame'), helper: path.join(folder, 'sesame-browser-host') }
+  const installed = { program: path.join(folder, 'Sesame.AppImage') }
+  const registered = path.join(folder, 'registered', 'sesame-browser-host')
+  const manifest = chromeHostManifestPath({ XDG_CONFIG_HOME: path.join(folder, 'browser-config') })
+  await mkdir(path.dirname(manifest), { recursive: true })
+  await mkdir(path.dirname(registered))
+  await writeFile(contents.program, 'fictional new app')
+  await writeFile(contents.helper, 'fictional new helper')
+  const check = () => system.bringsItsHelper(installed, contents)
+  await assert.rejects(check(), /not pointed at the helper/)
+  await writeFile(manifest, JSON.stringify({ path: registered }))
+  return async (helper, appImage = installed.program) => {
+    await writeFile(registered, helper)
+    await writeFile(path.join(path.dirname(registered), 'app.json'), JSON.stringify({ appImage }))
+    return check()
+  }
+}
+
+for (const format of ['deb', 'rpm']) {
+  test(`browsers have to reach the helper of the updated ${format}`, async (t) => {
+    const registered = await helperTrial(t, format)
+    await registered('fictional new helper')
+    await assert.rejects(registered('fictional old helper'), /not pointed at the helper/)
+  })
+}
+
 test('browsers reach the updated AppImage only through a helper stamped for it', async (t) => {
   const identity = await readFile(path.join(root, 'src-tauri', 'sesame-platform', 'src', 'browser_host', 'identity.rs'), 'utf8')
   assert.ok(identity.includes(`const DESKTOP_MARKER: &[u8; 16] = b"${helperStampMarker}";`))
 
-  const folder = await mkdtemp(path.join(tmpdir(), 'sesame-update-helper-'))
-  t.after(() => rm(folder, { recursive: true, force: true }))
-  const system = linuxSystem({ format: 'appimage', extracted: false, workRoot: folder, runtimeRoot: folder })
-  const contents = { program: path.join(folder, 'sesame'), helper: path.join(folder, 'sesame-browser-host') }
-  const installed = { program: path.join(folder, 'Sesame.AppImage') }
-  const manifests = path.dirname(chromeHostManifestPath(system.desktop({ environment: {} })))
-  const staged = path.join(folder, 'staged')
-  await mkdir(manifests, { recursive: true })
-  await mkdir(staged)
-  await writeFile(contents.program, 'fictional new app')
-  await writeFile(contents.helper, 'fictional new helper')
-  const brings = async (bytes, appImage = installed.program) => {
-    await writeFile(path.join(staged, 'helper'), bytes)
-    await writeFile(path.join(staged, 'app.json'), JSON.stringify({ appImage }))
-    return system.bringsItsHelper(installed, contents)
-  }
-  assert.equal(await system.bringsItsHelper(installed, contents), false)
-  await writeFile(chromeHostManifestPath(system.desktop({ environment: {} })), JSON.stringify({ path: path.join(staged, 'helper') }))
+  const registered = await helperTrial(t, 'appimage')
   const stamped = (helper, app) => stampedHelper(Buffer.from(helper), Buffer.from(app))
-  assert.equal(await brings(stamped('fictional new helper', 'fictional new app')), true)
-  assert.equal(await brings(stamped('fictional old helper', 'fictional new app')), false)
-  assert.equal(await brings(stamped('fictional new helper', 'fictional old app')), false)
-  assert.equal(await brings('fictional new helper'), false)
-  assert.equal(await brings(stamped('fictional new helper', 'fictional new app'), '/elsewhere/Sesame.AppImage'), false)
+  const right = stamped('fictional new helper', 'fictional new app')
+  await registered(right)
+  await assert.rejects(registered(right, '/elsewhere/Sesame.AppImage'), /not pointed at the helper/)
+  for (const wrong of [stamped('fictional old helper', 'fictional new app'), stamped('fictional new helper', 'fictional old app'), 'fictional new helper']) {
+    await assert.rejects(registered(wrong), /not pointed at the helper/)
+  }
 })
 
 test('the Windows proof never touches a machine that someone uses', async (t) => {

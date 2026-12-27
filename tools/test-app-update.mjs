@@ -121,9 +121,7 @@ async function main() {
         if (version !== packages.candidate.version) throw new Error(`The system reports ${version || 'no version'} after the update.`)
         return { version }
       },
-      browserHelper: async () => {
-        if (!(await system.bringsItsHelper(installed, contents.candidate))) throw new Error('Browsers are not pointed at the helper of the updated app.')
-      },
+      browserHelper: () => system.bringsItsHelper(installed, contents.candidate),
     })
   } catch (error) {
     if (steps.every((step) => step.ok)) steps.push({ name: 'update.run', ok: false, error: error.message })

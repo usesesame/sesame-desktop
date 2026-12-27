@@ -73,8 +73,10 @@ function Request-ForegroundAsTyped {
 function Set-Focus {
   $deadline = (Get-Date).AddSeconds(60)
   $tries = 0
+  $shown = $false
   while ((Get-Date) -lt $deadline) {
     $found = Find-Window
+    $shown = $null -ne $found
     if ($found) {
       $script:window = $found.Window
       if ([Sesame.Screen]::GetForegroundWindow() -eq $script:window) { return $found.Process }
@@ -83,7 +85,11 @@ function Set-Focus {
     }
     Start-Sleep -Milliseconds 250
   }
-  throw 'The app showed no window that takes the keyboard within a minute.'
+  if (-not $shown) { throw 'The app showed no window within a minute.' }
+  $holder = [uint32]0
+  $null = [Sesame.Screen]::GetWindowThreadProcessId([Sesame.Screen]::GetForegroundWindow(), [ref]$holder)
+  $name = (Get-Process -Id $holder -ErrorAction SilentlyContinue).Name
+  throw "The app showed its window, but $name kept the keyboard for a minute."
 }
 
 function Invoke-Action {
