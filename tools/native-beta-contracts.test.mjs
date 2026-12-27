@@ -246,8 +246,28 @@ test('only a verified beta gets the name testers are given', () => {
   assert.match(jobs.sign, /LINUX_PACKAGES: \$\{\{ needs\.linux\.outputs\.packages \}\}\n +WINDOWS_PACKAGES: \$\{\{ needs\.windows\.outputs\.packages \}\}\n +SBOM_SHA256: \$\{\{ needs\.gate\.outputs\.sbom \}\}/)
 })
 
-const runTool = (args, environment = {}) => spawnSync(process.execPath, [path.join(root, 'tools', 'native-beta.mjs'), ...args], {
-  encoding: 'utf8', env: { ...process.env, ...environment },
+const runTool = (args, environment = {}) => {
+  const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !settingsNoBetaMayCarry.includes(name)))
+  return spawnSync(process.execPath, [path.join(root, 'tools', 'native-beta.mjs'), ...args], {
+    encoding: 'utf8', env: { ...inherited, ...environment },
+  })
+}
+
+test('a release job can check the beta settings although it carries its own update address', () => {
+  const key = { SESAME_CAPABILITY_PUBLIC_KEY: 'A'.repeat(43) }
+  for (const name of settingsNoBetaMayCarry) {
+    const before = process.env[name]
+    process.env[name] = 'https://updates.example/freshness.json'
+    try {
+      assert.equal(runTool(['settings'], key).status, 0, name)
+      const carried = runTool(['settings'], { ...key, [name]: process.env[name] })
+      assert.equal(carried.status, 1, name)
+      assert.match(carried.stderr, new RegExp(name))
+    } finally {
+      if (before === undefined) delete process.env[name]
+      else process.env[name] = before
+    }
+  }
 })
 
 test('the commands the workflow runs stop on what they check', { skip: process.platform === 'win32' }, () => {
