@@ -7,6 +7,7 @@ use latticeui::view::Action;
 const FIRM: f32 = 0.62;
 const TRAVELLED: f32 = 4.;
 const REM: f32 = 16.;
+const GIVE: f32 = 24.;
 
 #[derive(Default)]
 pub(super) struct HomeDrag {
@@ -28,26 +29,44 @@ pub(super) struct Held {
     from: (f32, f32),
     spot: Spot,
     least: (f32, f32),
+    board: Spot,
     cell: (usize, usize),
     start: Rc<[Card]>,
     pub section: HomeSection,
     pub pointer: (f32, f32),
 }
 
+fn within(at: f32, low: f32, high: f32) -> f32 {
+    let give = |past: f32| GIVE * past / (past + GIVE);
+    if at < low {
+        low - give(low - at)
+    } else if at > high {
+        high + give(at - high)
+    } else {
+        at
+    }
+}
+
 impl Held {
     pub fn spot(&self, (x, y): (f32, f32)) -> Spot {
         let (across, down) = (x - self.from.0, y - self.from.1);
         let (least_wide, least_tall) = self.least;
-        let from = self.spot;
+        let (from, board) = (self.spot, self.board);
+        let (right, bottom) = (board.x + board.width, board.y + board.height);
         match self.hold {
             Hold::Move => Spot {
-                x: from.x + across,
-                y: from.y + down,
+                x: within(from.x + across, board.x, right - from.width),
+                y: within(from.y + down, board.y, bottom),
                 ..from
             },
             Hold::Size { leftwards } => {
                 let grown = if leftwards { -across } else { across };
-                let width = (from.width + grown).max(least_wide);
+                let room = if leftwards {
+                    from.x + from.width - board.x
+                } else {
+                    right - from.x
+                };
+                let width = within(from.width + grown, least_wide, room.max(least_wide));
                 let x = if leftwards {
                     from.x + from.width - width
                 } else {
@@ -57,7 +76,7 @@ impl Held {
                     x,
                     width,
                     y: from.y,
-                    height: (from.height + down).max(least_tall),
+                    height: within(from.height + down, least_tall, f32::MAX),
                 }
             }
         }
@@ -179,6 +198,7 @@ fn grab<M: TextMeasure>(
             plan.sheet.across(plan.sheet.least()) * grid.rem,
             plan.sheet.down(1) * grid.rem,
         ),
+        board: rt.program.hops.board()?,
         cell,
         start: plan.cards.into(),
         section,

@@ -579,6 +579,7 @@ impl Desktop {
         self.home.layout.settle(self.types_fit());
         self.home.layout.keep(plan.sheet.width, cards);
         self.forget_usual_board();
+        self.home.layout.forget_if_usual(self.types_fit());
     }
 
     fn forget_usual_board(&mut self) {

@@ -392,8 +392,8 @@ fn a_held_section_follows_the_pointer_and_the_others_make_room() {
     button(&mut rt, true);
     let held = slot(&rt, &last);
     assert!(style(&rt, held).contains("translate(0px,0px)"));
-    point(&mut rt, (from.0 + 12., from.1 - 9.));
-    assert!(style(&rt, held).contains("translate(12px,-9px)"));
+    point(&mut rt, (from.0, from.1 - 9.));
+    assert!(style(&rt, held).contains("translate(0px,-9px)"));
     assert_eq!(sections(&rt), before);
 
     let to = middle(&rt, "favourites");
@@ -520,6 +520,34 @@ fn a_dragged_corner_resizes_the_section_and_its_neighbour_gives_way() {
 }
 
 #[test]
+fn a_section_carried_past_the_edge_stays_in_sight() {
+    for (across, down) in [(-900., 0.), (900., 0.), (0., -900.), (0., 2_000.)] {
+        let mut rt = styled("list", false);
+        press(&mut rt, "edit-home");
+        wait(&mut rt);
+        let board = rt.program.hops.board().unwrap();
+        let from = middle(&rt, "health");
+        point(&mut rt, from);
+        button(&mut rt, true);
+        for step in 1..=20 {
+            let part = step as f32 / 20.;
+            point(&mut rt, (from.0 + across * part, from.1 + down * part));
+        }
+        let held = rt.program.home_drag.held().unwrap().clone();
+        let slot = slot(&rt, "health");
+        let at = crate::hop::on_page(rt.view(), slot, held.pointer).unwrap();
+        let spot = held.spot(at);
+        assert!(spot.x > board.x - 24.);
+        assert!(spot.x + spot.width < board.x + board.width + 24.);
+        assert!(spot.y > board.y - 24.);
+        assert!(spot.y < board.y + board.height + 24.);
+        button(&mut rt, false);
+        wait(&mut rt);
+        assert!(hopping(&rt).is_empty());
+    }
+}
+
+#[test]
 fn letting_go_of_a_resized_section_does_not_count_as_a_press() {
     let mut rt = styled("list", false);
     press(&mut rt, "edit-home");
@@ -571,8 +599,8 @@ fn less_motion_moves_sections_at_once_but_still_follows_the_pointer() {
     let from = middle(&rt, "favourites");
     point(&mut rt, from);
     button(&mut rt, true);
-    point(&mut rt, (from.0 + 30., from.1));
-    assert!(style(&rt, slot(&rt, "favourites")).contains("translate(30px,0px)"));
+    point(&mut rt, (from.0, from.1 - 30.));
+    assert!(style(&rt, slot(&rt, "favourites")).contains("translate(0px,-30px)"));
     button(&mut rt, false);
     assert!(hopping(&rt).is_empty());
 }
