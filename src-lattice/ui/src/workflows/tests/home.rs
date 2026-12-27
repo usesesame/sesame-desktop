@@ -94,6 +94,33 @@ fn sections_change_only_while_the_page_is_being_edited() {
 }
 
 #[test]
+fn making_the_list_wider_keeps_the_page_open_for_editing() {
+    let mut rt = Application::new(Desktop::scene(false, true, "list")).into_runtime(
+        stylist(crate::load().sheet, 1120., 760., false),
+        latticeui::layout::FixedAdvance,
+    );
+    rt.view_mut().update().unwrap();
+    click(&mut rt, "edit-home");
+    let divider = input::node(&rt, "list-resizer").unwrap();
+    let bounds = rt.view().visible_bounds(divider).unwrap();
+    let (x, y) = (bounds.x + bounds.width / 2., bounds.y + 40.);
+    let button = |pressed| Event::PointerButton {
+        button: Button::Left,
+        pressed,
+    };
+    let over = |x| Event::PointerMoved { x, y };
+    let before = rt.program.list_width;
+    for event in [over(x), button(true), over(x + 30.), button(false)] {
+        input::dispatch(&mut rt, &event);
+        refresh_view(&mut rt);
+    }
+    assert_eq!(rt.program.list_width, before + 30);
+    assert!(rt.program.home.editing);
+    click(&mut rt, "nav-history");
+    assert!(!rt.program.home.editing);
+}
+
+#[test]
 fn a_card_on_the_page_copies_its_password_without_opening_the_item() {
     let mut rt = make_runtime(Desktop::scene(false, true, "list"));
     let key = rt

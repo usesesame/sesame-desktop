@@ -635,7 +635,7 @@ impl Desktop {
         let previous_menu = self.list.menu.take();
         if cx.from_input() {
             self.home.arriving = false;
-            self.home.editing &= matches!(msg, Msg::Home(_));
+            self.home.editing &= matches!(msg, Msg::Home(_) | Msg::ListWidth(_));
         }
         match msg {
             Msg::Live(_)
