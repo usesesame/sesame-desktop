@@ -6,55 +6,52 @@ release cannot be published without saying what changed in it.
 
 ## 0.9.0
 
-**Sesame is a native app now.** Until this version, Sesame ran inside a web
-browser engine. We rebuilt every screen so it doesn't need one anymore, and gave
-the whole app a new look while we were at it. It's our biggest update so far,
-and your vault, settings and paired browsers come with you.
+**Sesame goes native!**
 
-### What you'll notice first
+This is the big one! We rebuilt every screen of Sesame as a real native app for
+Windows and Linux. The web browser engine inside is gone, and there's a brand
+new look from top to bottom!
 
-- **Everything looks new.** Every page, dialog and menu is redrawn, in light and
-  dark, and website icons are sharp on high resolution screens.
-- **Home is yours to arrange.** Your favourites, the logins that need a look,
-  what you opened last and your folders are all in one place. Choose
-  **Customise** to move, resize or hide any of them.
-- **Sesame tells you when it worked.** Save or copy something and a short
-  message says so. If something goes wrong, the message is right beside the
-  field or button.
-- **Lock it from almost anywhere.** **Ctrl+L** now works with a dialog open too.
-  The one exception is while a new recovery kit is on screen, so you can save it
-  first. If Sesame locks itself before you do, it asks about the kit after you
-  unlock.
+And the best part? Your vault, settings and paired browsers come right along!
 
-### On Linux
+### What's new
 
-- The AppImage went from 92 MB to 15 MB, because it no longer carries a browser
-  engine.
-- Sesame runs directly on Wayland, and its window buttons follow the order and
-  side your desktop uses.
-- Locking closes your vault at once, even when no system wallet is running.
-  Before, that could take up to 40 seconds.
+- **A brand new look!** Every page, dialog and menu is fresh, in light and dark.
+- **Make Home yours!** Choose **Customise**, then move sections around, resize
+  them or hide the ones you don't need.
+- **Lock up with Ctrl+L, even with a dialog open!** Only a new recovery kit on
+  your screen holds it back, so you can save it first.
+- **You'll know it worked!** Save or copy something and Sesame tells you right
+  away.
 
-### On Windows
+### Linux, this one's for you!
 
-- You don't need WebView2 for Sesame anymore.
-- The minimise and maximise buttons match your version of Windows.
-- Updating closes only Sesame. It used to close every program that had Sesame's
-  file open. If another program keeps that file busy, the update stops and your
-  old version stays in place.
+- **The AppImage is over 6 times smaller!** It went from 92 MB to just 15 MB.
+- **Hello, Wayland!** Sesame runs on it directly, and the window buttons sit
+  where your desktop puts them.
+- **Locking happens right away, even without a system wallet!** It used to take
+  up to 40 seconds.
 
-### Before you update
+### Windows gets some love too!
 
-- **You get a backup first.** Before the new app opens your vault for the first
-  time, it saves a copy in your backups folder.
-- **You can go back.** 0.8.2 can still open your vault. Settings you change in
-  0.9.0 don't carry back.
-- **Check your quick access shortcut.** If it uses Space, an arrow key or the
-  number pad, pick a new one in Settings. The new app takes letters, digits and
-  function keys.
+- **Goodbye, WebView2!** Sesame doesn't need it anymore.
+- **Updates leave your other apps alone!** Sesame closes only itself now. If
+  another program is holding on to its file, the update stops and the version
+  you have stays put.
+- **Window buttons that fit right in!** Minimise and maximise match your version
+  of Windows.
 
-Something looks off? [Tell
-us](https://github.com/usesesame/sesame-desktop/issues) and we'll look into it.
+### Before you jump in
+
+- Sesame saves a copy of your vault in your backups folder before the new app
+  opens it for the first time.
+- Want to go back? 0.8.2 can still open your vault. Only the settings you change
+  in 0.9.0 stay behind.
+- If your quick access shortcut uses Space, an arrow key or the number pad, pick
+  a new one in Settings. Letters, digits and function keys all work.
+
+We can't wait to hear what you think! [Tell us what you love and what we should
+fix](https://github.com/usesesame/sesame-desktop/issues).
 
 ## 0.8.2
 
