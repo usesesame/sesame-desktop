@@ -302,11 +302,9 @@ fn installed(args: impl Iterator<Item = std::ffi::OsString>) -> Result<(), Strin
     let shell = shell.with_system_startup(sesame_lattice::startup::WindowsStartup::default());
     let activator = shell.activator();
     let raise = activator.clone();
-    let instance =
-        SingleInstance::acquire_default(APP_IDENTIFIER, asks_for, move |kind| match kind {
-            ActivationKind::QuickAccess => raise.open_quick_access(),
-            ActivationKind::Show => raise.activate(),
-        });
+    let instance = SingleInstance::acquire_default(APP_IDENTIFIER, asks_for, move |kind| {
+        raise.asked_for(kind);
+    });
     if matches!(instance, Ok(SingleInstanceRole::Secondary)) {
         return Ok(());
     }

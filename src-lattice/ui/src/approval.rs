@@ -121,6 +121,13 @@ pub struct UpdateProgress {
     pub percent: u8,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShortcutAnswer {
+    Ready(String),
+    NoKeys(String),
+    Taken,
+}
+
 #[derive(Clone, Debug)]
 pub enum Event {
     UpdateResult(std::sync::Weak<()>, String),
@@ -142,7 +149,7 @@ pub enum Event {
     PairingExpired(String),
     Tray(bool, bool),
     TrayShown(bool),
-    Shortcut(Option<String>, bool),
+    Shortcut(ShortcutAnswer),
     Quit,
     Clipboard(Arc<ClipboardJob>),
     Show(Arc<Offer>),
@@ -689,22 +696,28 @@ impl Desktop {
                 self.integrations.shell.tray_missing = !shown;
                 self.settle_into_tray();
             }
-            Event::Shortcut(label, has_keys) if !input => {
+            Event::Shortcut(answer) if !input => {
                 let prefs = &mut self.integrations.shell;
                 let restored = std::mem::take(&mut prefs.restoring_shortcut);
                 prefs.registration_pending = false;
                 prefs.notice = None;
-                prefs.shortcut_keyless = label.is_some() && !has_keys;
-                if let Some(label) = label {
-                    prefs.notice =
-                        (!restored && has_keys).then(|| format!("{label} opens quick access."));
-                    prefs.quick_access_shortcut.clone_from(&label);
-                    prefs.shortcut_input.clone_from(&label);
-                    self.remember(|choice| choice.shortcut = label);
-                } else {
-                    prefs.shortcut_error =
-                        Some("Sesame couldn't register that shortcut. Try another one.");
-                }
+                let (label, has_keys) = match answer {
+                    ShortcutAnswer::Ready(label) => (label, true),
+                    ShortcutAnswer::NoKeys(label) => (label, false),
+                    ShortcutAnswer::Taken => {
+                        prefs.shortcut_error = Some(
+                            "Something else already uses those keys. Choose another shortcut.",
+                        );
+                        return;
+                    }
+                };
+                prefs.shortcut_error = None;
+                prefs.shortcut_keyless = !has_keys;
+                prefs.notice =
+                    (!restored && has_keys).then(|| format!("{label} opens quick access."));
+                prefs.quick_access_shortcut.clone_from(&label);
+                prefs.shortcut_input.clone_from(&label);
+                self.remember(|choice| choice.shortcut = label);
             }
             Event::Quit if !input => {
                 self.lock(cx);

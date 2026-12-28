@@ -164,7 +164,7 @@ impl Desktop {
                 "Start at sign-in",
                 if unavailable {
                     "Unavailable for this vault."
-                } else if always_minimized && !shell.tray_enabled {
+                } else if always_minimized && (!shell.tray_enabled || shell.tray_missing) {
                     "Sesame opens minimized and locked."
                 } else if always_minimized {
                     "Sesame opens in the tray, locked."
@@ -202,6 +202,12 @@ impl Desktop {
                     )),
             );
         }
+        let program = self
+            .shell_host
+            .as_ref()
+            .map_or_else(|| "sesame".into(), |host| host.command());
+        let advice =
+            format!("This desktop sets its own keys. Add one that runs {program} --quick-access.");
         let shortcut = if shell.shortcut_editing {
             el("div")
                 .class("workflow-form")
@@ -251,7 +257,7 @@ impl Desktop {
             setting(
                 "Quick access shortcut",
                 if shell.shortcut_keyless {
-                    "This desktop sets its own keys. Add one that runs sesame --quick-access."
+                    &advice
                 } else if no_shortcut {
                     "Unavailable for this vault."
                 } else if self.shell_host.is_some() {

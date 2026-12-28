@@ -2,7 +2,7 @@ use latticeui::platform::shell::{
     Autostart, AutostartSpec, MINIMIZED_LAUNCH_ARG, ShellCapabilities, UrlPolicy, capabilities,
     open_external_url, parse_shortcut, validate_external_url,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const SESAME_APP_ID: &str = "app.usesesame.desktop";
 
@@ -19,6 +19,9 @@ pub trait ShellHost: Send + 'static {
         false
     }
     fn ask_last_use(&mut self) {}
+    fn command(&self) -> String {
+        "sesame".into()
+    }
     fn opened_minimized(&self) -> bool {
         false
     }
@@ -91,6 +94,18 @@ impl ShellHost for NativeShellHost {
         capabilities()
     }
 
+    fn command(&self) -> String {
+        if self.executable == Path::new("/usr/bin/sesame") {
+            return "sesame".into();
+        }
+        let path = self.executable.display().to_string();
+        if path.contains(char::is_whitespace) {
+            format!("\"{path}\"")
+        } else {
+            path
+        }
+    }
+
     fn open_external_url(&mut self, url: &str) -> Result<(), String> {
         let checked = validate_external_url(url, UrlPolicy::Web).map_err(|e| e.to_string())?;
         open_external_url(&checked, UrlPolicy::Web).map_err(|e| e.to_string())
@@ -136,3 +151,26 @@ fn trial_only_supports_web_links() {
 mod desktop;
 mod mark;
 pub use desktop::{Activator, DesktopShell, LastUse, SystemStartup};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn advice_names_a_program_the_person_can_run() {
+        for (path, command) in [
+            ("/usr/bin/sesame", "sesame"),
+            (
+                "/home/reader/Sesame.AppImage",
+                "/home/reader/Sesame.AppImage",
+            ),
+            (
+                "/home/reader/My apps/Sesame",
+                "\"/home/reader/My apps/Sesame\"",
+            ),
+        ] {
+            let host = NativeShellHost::new(SESAME_APP_ID, "Sesame", path.into());
+            assert_eq!(host.command(), command);
+        }
+    }
+}
