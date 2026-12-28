@@ -200,6 +200,35 @@ mod tests {
     }
 
     #[test]
+    fn a_close_from_the_desktop_follows_the_tray_choice() {
+        use latticeui::platform::{self, App};
+        let window = |tray| {
+            let (mut desktop, _, _) = desktop(chosen("Ctrl+Shift+K"));
+            desktop.integrations.shell.tray_enabled = tray;
+            let sheet = latticeui::css::sheet::Stylesheet::parse("");
+            let style = crate::stylist(sheet, 1100., 800., false);
+            crate::Application::new(desktop).window(style, latticeui::text::SystemText::new())
+        };
+        let close = |window: &mut crate::window::Window| {
+            let reply = window.event(&platform::Event::CloseRequested);
+            (reply.close, window.take_window_command())
+        };
+        let hides = (false, Some(WindowCommand::Hide));
+        assert_eq!(close(&mut window(true)), hides);
+        assert_eq!(close(&mut window(false)), (true, None));
+
+        let mut writing = window(true);
+        writing.runtime.program.begin_edit(None);
+        assert_eq!(close(&mut writing), hides);
+        assert!(writing.runtime.program.editing());
+
+        let mut locked = window(true);
+        locked.runtime.sender().send(Msg::Lock).unwrap();
+        assert!(locked.tick(std::time::Instant::now()).session_reset);
+        assert_eq!(close(&mut locked), hides);
+    }
+
+    #[test]
     fn an_unusable_shortcut_is_reported_and_kept() {
         let (mut desktop, calls, saves) = desktop(chosen("Ctrl+Shift+Space"));
         desktop.restore_registrations();

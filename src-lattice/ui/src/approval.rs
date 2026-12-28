@@ -155,6 +155,7 @@ pub enum Event {
     Ready(u64),
     Focus(bool),
     Activate,
+    CloseAsked,
     StepBack,
     Refresh,
 }
@@ -700,6 +701,7 @@ impl Desktop {
                 self.hide_into_tray = false;
                 self.window_command = Some(WindowCommand::ShowAndFocus);
             }
+            Event::CloseAsked if !input => self.command_window(WindowCommand::Close, cx),
             Event::StepBack if !input => {
                 self.window_command = Some(if self.closes_to_tray() {
                     WindowCommand::Hide

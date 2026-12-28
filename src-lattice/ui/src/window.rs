@@ -187,6 +187,12 @@ impl App for Window {
                 broker.focus(true);
             }
         }
+        if matches!(event, Event::CloseRequested) && self.runtime.program.closes_to_tray() {
+            let asked = crate::Msg::Live(crate::approval::Event::CloseAsked);
+            let _ = self.runtime.sender().send(asked);
+            let reply = self.runtime.pump(std::time::Instant::now());
+            return self.rebound(reply);
+        }
         if let Event::Shell(shell_event) = event {
             let now = std::time::Instant::now();
             match shell_event {

@@ -153,6 +153,19 @@ impl Desktop {
             .children(right)
     }
 
+    pub(super) fn command_window(&mut self, command: WindowCommand, cx: &mut Context<Msg>) {
+        if self.store.typing.is_some() {
+            self.retire_release(cx);
+        }
+        self.window_command = Some(
+            if command == WindowCommand::Close && self.closes_to_tray() {
+                WindowCommand::Hide
+            } else {
+                command
+            },
+        );
+    }
+
     pub(super) fn closes_to_tray(&self) -> bool {
         self.integrations.shell.tray_enabled
             && self
