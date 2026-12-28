@@ -4,7 +4,7 @@ members = ["ui"]
 default-members = [".", "ui"]
 
 [workspace.dependencies]
-latticeui = { git = "https://github.com/usesesame/lattice.git", rev = "34e49bd3dc393bf301cd09c5f5c7c99c2f18b88e", default-features = false }
+latticeui = { git = "https://github.com/usesesame/lattice.git", rev = "5c7baf761ec4c4d6549b9eb43539bfecb3d9e2ba", default-features = false }
 
 [package]
 name = "sesame-lattice"
