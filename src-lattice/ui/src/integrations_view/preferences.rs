@@ -202,12 +202,10 @@ impl Desktop {
                     )),
             );
         }
-        let program = self
-            .shell_host
-            .as_ref()
-            .map_or_else(|| "sesame".into(), |host| host.command());
-        let advice =
-            format!("This desktop sets its own keys. Add one that runs {program} --quick-access.");
+        let mut advice = String::from("This desktop sets its own keys.");
+        if let Some(program) = self.shell_host.as_ref().and_then(|host| host.command()) {
+            advice.push_str(&format!(" Add one that runs {program} --quick-access."));
+        }
         let shortcut = if shell.shortcut_editing {
             el("div")
                 .class("workflow-form")

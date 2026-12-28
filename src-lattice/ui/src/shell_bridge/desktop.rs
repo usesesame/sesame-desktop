@@ -22,30 +22,34 @@ const DESKTOP_ENTRY: &str = "Sesame";
 const WINDOWS_ICON: u16 = 1;
 const WINDOWS_TRAY_ID: u32 = 2;
 
-type Target = Arc<Mutex<Option<Sender<Msg>>>>;
+#[derive(Default)]
+struct Aim {
+    sender: Option<Sender<Msg>>,
+    waiting: Option<ActivationKind>,
+}
+
+type Target = Arc<Mutex<Aim>>;
 
 #[derive(Clone, Default)]
 pub struct Activator(Target);
 
 impl Activator {
-    pub fn activate(&self) {
-        post(&self.0, Event::Activate)
-    }
-
-    pub fn open_quick_access(&self) {
-        action(&self.0, TrayMenuAction::QuickAccess)
-    }
-
     pub fn asked_for(&self, kind: ActivationKind) {
-        match kind {
-            ActivationKind::QuickAccess => self.open_quick_access(),
-            ActivationKind::Show => self.activate(),
+        if let Ok(mut aim) = self.0.lock() {
+            if let Some(sender) = &aim.sender {
+                let _ = sender.send(wanted(kind));
+            } else {
+                aim.waiting = Some(kind);
+            }
         }
     }
 
     pub fn aim_at(&self, sender: Sender<Msg>) {
-        if let Ok(mut target) = self.0.lock() {
-            *target = Some(sender);
+        if let Ok(mut aim) = self.0.lock() {
+            if let Some(kind) = aim.waiting.take() {
+                let _ = sender.send(wanted(kind));
+            }
+            aim.sender = Some(sender);
         }
     }
 }
@@ -82,33 +86,31 @@ impl Drop for Requests {
     }
 }
 
+fn wanted(kind: ActivationKind) -> Msg {
+    match kind {
+        ActivationKind::QuickAccess => Msg::OpenQuick,
+        ActivationKind::Show => Msg::Live(Event::Activate),
+    }
+}
+
 fn post(target: &Target, event: Event) {
-    if let Ok(guard) = target.lock()
-        && let Some(sender) = guard.as_ref()
+    if let Ok(aim) = target.lock()
+        && let Some(sender) = &aim.sender
     {
         let _ = sender.send(Msg::Live(event));
     }
 }
 
 fn action(target: &Target, menu: TrayMenuAction) {
-    if let Ok(guard) = target.lock()
-        && let Some(sender) = guard.as_ref()
+    if let Ok(aim) = target.lock()
+        && let Some(sender) = &aim.sender
     {
-        match menu {
-            TrayMenuAction::Open | TrayMenuAction::QuickAccess => {
-                let _ = sender.send(if menu == TrayMenuAction::QuickAccess {
-                    Msg::OpenQuick
-                } else {
-                    Msg::Live(Event::Activate)
-                });
-            }
-            TrayMenuAction::Lock => {
-                let _ = sender.send(Msg::Lock);
-            }
-            TrayMenuAction::Quit => {
-                let _ = sender.send(Msg::Live(Event::Quit));
-            }
-        }
+        let _ = sender.send(match menu {
+            TrayMenuAction::Open => wanted(ActivationKind::Show),
+            TrayMenuAction::QuickAccess => wanted(ActivationKind::QuickAccess),
+            TrayMenuAction::Lock => Msg::Lock,
+            TrayMenuAction::Quit => Msg::Live(Event::Quit),
+        });
     }
 }
 
@@ -321,7 +323,7 @@ impl ShellHost for DesktopShell {
     fn registers_in_background(&self) -> bool {
         true
     }
-    fn command(&self) -> String {
+    fn command(&self) -> Option<String> {
         self.native.command()
     }
     fn ask_last_use(&mut self) {
@@ -381,6 +383,20 @@ mod tests {
         assert!(matches!(messages[..], [Msg::OpenQuick]));
         let messages = heard(|to| to.asked_for(ActivationKind::Show));
         assert!(matches!(messages[..], [Msg::Live(Event::Activate)]));
+    }
+
+    #[test]
+    fn what_was_asked_for_during_the_start_opens_once_the_window_is_there() {
+        let style = crate::stylist(Stylesheet::parse(""), 390., 800., false);
+        let mut runtime = Runtime::new(Heard::default(), style, FixedAdvance);
+        let activator = Activator::default();
+        activator.asked_for(ActivationKind::Show);
+        activator.asked_for(ActivationKind::QuickAccess);
+        for _ in 0..2 {
+            activator.aim_at(runtime.sender());
+        }
+        runtime.advance(Duration::ZERO);
+        assert!(matches!(runtime.program.0[..], [Msg::OpenQuick]));
     }
 
     #[test]

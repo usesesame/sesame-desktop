@@ -369,7 +369,7 @@ fn starting_again_raises_the_window_that_cannot_open_the_vault() {
     drop(shell);
     let mut window = blocked_window(Theme::Light, "Fictional reason.".into(), &activator);
     assert_eq!(window.take_window_command(), None);
-    activator.activate();
+    activator.asked_for(ActivationKind::Show);
     window.runtime.advance(std::time::Duration::ZERO);
     assert_eq!(
         window.take_window_command(),

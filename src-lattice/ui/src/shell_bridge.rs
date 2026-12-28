@@ -19,8 +19,8 @@ pub trait ShellHost: Send + 'static {
         false
     }
     fn ask_last_use(&mut self) {}
-    fn command(&self) -> String {
-        "sesame".into()
+    fn command(&self) -> Option<String> {
+        None
     }
     fn opened_minimized(&self) -> bool {
         false
@@ -94,16 +94,27 @@ impl ShellHost for NativeShellHost {
         capabilities()
     }
 
-    fn command(&self) -> String {
+    fn command(&self) -> Option<String> {
+        if !self.launch_args.is_empty() {
+            return None;
+        }
         if self.executable == Path::new("/usr/bin/sesame") {
-            return "sesame".into();
+            return Some("sesame".into());
         }
         let path = self.executable.display().to_string();
-        if path.contains(char::is_whitespace) {
-            format!("\"{path}\"")
-        } else {
-            path
-        }
+        let plain = if cfg!(windows) { "/\\:._-" } else { "/._-" };
+        Some(
+            if path
+                .chars()
+                .all(|letter| letter.is_alphanumeric() || plain.contains(letter))
+            {
+                path
+            } else if cfg!(windows) {
+                format!("\"{path}\"")
+            } else {
+                format!("'{}'", path.replace('\'', r"'\''"))
+            },
+        )
     }
 
     fn open_external_url(&mut self, url: &str) -> Result<(), String> {
@@ -158,19 +169,30 @@ mod tests {
 
     #[test]
     fn advice_names_a_program_the_person_can_run() {
-        for (path, command) in [
-            ("/usr/bin/sesame", "sesame"),
-            (
-                "/home/reader/Sesame.AppImage",
-                "/home/reader/Sesame.AppImage",
-            ),
-            (
-                "/home/reader/My apps/Sesame",
-                "\"/home/reader/My apps/Sesame\"",
-            ),
+        let command = |path: &str| {
+            NativeShellHost::new(SESAME_APP_ID, "Sesame", path.into())
+                .command()
+                .unwrap()
+        };
+        assert_eq!(command("/usr/bin/sesame"), "sesame");
+        let image = "/home/reader/Sesame.AppImage";
+        assert_eq!(command(image), image);
+        #[cfg(target_os = "linux")]
+        for folder in [
+            "My apps",
+            "My $HOME",
+            "Reader's `id`",
+            "a\"b\\c;d",
+            "~",
+            "Žalia",
         ] {
-            let host = NativeShellHost::new(SESAME_APP_ID, "Sesame", path.into());
-            assert_eq!(host.command(), command);
+            let path = format!("/home/reader/{folder}/Sesame.AppImage");
+            let read = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(format!("printf '%s|' {}", command(&path)))
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8(read.stdout).unwrap(), format!("{path}|"));
         }
     }
 }

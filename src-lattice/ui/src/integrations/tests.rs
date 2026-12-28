@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell_bridge::{DesktopShell, LastUse};
 use crate::workflows::WorkflowMsg;
 use crate::workflows::tests::{alert, screen_text};
 use latticeui::view::Action;
@@ -35,6 +36,14 @@ fn type_into(rt: &mut TestRt, id: &str, text: &str) {
     rt.view_mut().update().unwrap();
 }
 
+struct Never;
+
+impl LastUse for Never {
+    fn last_use(&mut self) -> Option<std::time::Instant> {
+        None
+    }
+}
+
 #[test]
 fn settings_promise_a_shortcut_only_when_the_desktop_gave_it_keys() {
     use crate::approval::{Event, ShortcutAnswer};
@@ -51,7 +60,9 @@ fn settings_promise_a_shortcut_only_when_the_desktop_gave_it_keys() {
             [false, false, true],
         ),
     ] {
-        let mut rt = make_runtime(Desktop::scene(false, true, "settings-general"));
+        let shell = DesktopShell::installed("/usr/bin/sesame".into(), false, Never).unwrap();
+        let page = Desktop::scene(false, true, "settings-general").with_shell_host(shell);
+        let mut rt = make_runtime(page);
         let answer = Msg::Live(Event::Shortcut(answer));
         rt.sender().send(answer).unwrap();
         rt.advance(Duration::ZERO);
@@ -82,26 +93,27 @@ fn settings_promise_a_shortcut_only_when_the_desktop_gave_it_keys() {
 #[test]
 fn settings_name_the_program_that_is_really_running() {
     use crate::approval::{Event, ShortcutAnswer};
-    use crate::shell_bridge::{DesktopShell, LastUse};
-    struct Never;
-    impl LastUse for Never {
-        fn last_use(&mut self) -> Option<std::time::Instant> {
-            None
-        }
+    let image = "/home/reader/Sesame.AppImage";
+    for (shell, advice) in [
+        (
+            DesktopShell::installed(image.into(), false, Never),
+            "This desktop sets its own keys. Add one that runs /home/reader/Sesame.AppImage --quick-access.",
+        ),
+        (
+            DesktopShell::trial("app.usesesame.advice-test", false, Never),
+            "This desktop sets its own keys.",
+        ),
+    ] {
+        let page = Desktop::scene(false, true, "settings-general").with_shell_host(shell.unwrap());
+        let mut rt = make_runtime(page);
+        let answer = ShortcutAnswer::NoKeys("Ctrl+Alt+K".into());
+        rt.sender()
+            .send(Msg::Live(Event::Shortcut(answer)))
+            .unwrap();
+        rt.advance(Duration::ZERO);
+        rt.view_mut().update().unwrap();
+        assert!(screen_text(&rt, advice));
     }
-    let shell = DesktopShell::installed("/home/reader/Sesame.AppImage".into(), false, Never);
-    let page = Desktop::scene(false, true, "settings-general").with_shell_host(shell.unwrap());
-    let mut rt = make_runtime(page);
-    let answer = ShortcutAnswer::NoKeys("Ctrl+Alt+K".into());
-    rt.sender()
-        .send(Msg::Live(Event::Shortcut(answer)))
-        .unwrap();
-    rt.advance(Duration::ZERO);
-    rt.view_mut().update().unwrap();
-    assert!(screen_text(
-        &rt,
-        "This desktop sets its own keys. Add one that runs /home/reader/Sesame.AppImage --quick-access."
-    ));
 }
 
 #[test]
