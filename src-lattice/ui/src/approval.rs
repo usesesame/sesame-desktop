@@ -708,7 +708,7 @@ impl Desktop {
             }
             Event::Quit if !input => {
                 self.lock(cx);
-                self.window_command = Some(WindowCommand::Close);
+                cx.close();
             }
             Event::Activate if !input => {
                 self.hide_into_tray = false;

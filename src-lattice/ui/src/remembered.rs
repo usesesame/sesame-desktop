@@ -273,6 +273,21 @@ mod tests {
     }
 
     #[test]
+    fn quit_ends_sesame_where_closing_only_hides_it() {
+        use latticeui::platform::{self, App};
+        let (mut desktop, _, _) = desktop(chosen("Ctrl+Shift+K"));
+        desktop.integrations.shell.tray_enabled = true;
+        let mut window = window(desktop);
+        assert!(!window.event(&platform::Event::CloseRequested).close);
+        assert_eq!(window.take_window_command(), Some(WindowCommand::Hide));
+        let quit = Msg::Live(Event::Quit);
+        window.runtime.sender().send(quit).unwrap();
+        assert!(window.tick(std::time::Instant::now()).close);
+        assert_eq!(window.take_window_command(), None);
+        assert!(window.runtime.program.page.is_none());
+    }
+
+    #[test]
     fn a_close_from_the_desktop_follows_the_tray_choice() {
         use latticeui::platform::{self, App};
         let window = |tray| {
