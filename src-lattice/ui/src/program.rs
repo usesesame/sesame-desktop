@@ -329,6 +329,7 @@ impl Desktop {
             Msg::Window(command) => {
                 if cx.from_input() {
                     self.command_window(command, cx);
+                    self.free_window_button(command, cx);
                 }
                 return;
             }

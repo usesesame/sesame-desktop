@@ -166,6 +166,14 @@ impl Desktop {
         );
     }
 
+    pub(super) fn free_window_button(&self, pressed: WindowCommand, cx: &mut Context<Msg>) {
+        if self.page.is_none() && !self.is_setup_active() {
+            cx.focus(self.unlock_target());
+        } else if pressed != WindowCommand::ToggleMaximize {
+            cx.blur();
+        }
+    }
+
     pub(super) fn settle_into_tray(&mut self) {
         if self.hide_into_tray && self.closes_to_tray() {
             self.hide_into_tray = false;

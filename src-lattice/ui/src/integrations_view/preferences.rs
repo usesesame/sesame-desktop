@@ -250,10 +250,10 @@ impl Desktop {
         } else {
             setting(
                 "Quick access shortcut",
-                if no_shortcut {
-                    "Unavailable for this vault."
-                } else if shell.shortcut_keyless {
+                if shell.shortcut_keyless {
                     "This desktop sets its own keys. Add one that runs sesame --quick-access."
+                } else if no_shortcut {
+                    "Unavailable for this vault."
                 } else if self.shell_host.is_some() {
                     ""
                 } else {

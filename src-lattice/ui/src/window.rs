@@ -615,6 +615,46 @@ mod tests {
         assert!(!runtime.event(&Event::CloseRequested).close);
     }
 
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_pressed_window_button_leaves_the_keys_to_the_page() {
+        use platform::{Button, Key, KeyEvent, WindowCommand::*};
+        let press = |runtime: &mut Runtime<Desktop, FixedAdvance>, label| {
+            let (x, y) = middle(runtime, control(runtime, label));
+            runtime.event(&Event::PointerMoved { x, y });
+            for pressed in [true, false] {
+                let button = Button::Left;
+                runtime.event(&Event::PointerButton { button, pressed });
+            }
+            let command = runtime.program.window_command.take();
+            for pressed in [true, false] {
+                runtime.event(&Event::Key(KeyEvent {
+                    key: Key::Space,
+                    pressed,
+                    repeat: false,
+                    text: pressed.then(|| " ".into()),
+                    modifiers: Default::default(),
+                }));
+            }
+            (command, runtime.program.window_command.take())
+        };
+        let mut locked = drawn(Desktop::new(false));
+        let field = crate::input::node(&locked, crate::PASSWORD_ID).unwrap();
+        for (label, action) in [
+            ("Minimize", Minimize),
+            ("Maximize", ToggleMaximize),
+            ("Close Sesame", Close),
+        ] {
+            assert_eq!(press(&mut locked, label), (Some(action), None), "{label}");
+            assert_eq!(locked.view().focused(), Some(field), "{label}");
+        }
+        let mut open = drawn(Desktop::overview(false, true, 10));
+        for (label, action) in [("Minimize", Minimize), ("Close Sesame", Close)] {
+            assert_eq!(press(&mut open, label), (Some(action), None), "{label}");
+            assert_eq!(open.view().focused(), None, "{label}");
+        }
+    }
+
     #[test]
     fn the_window_keeps_still_once_the_processor_has_to_draw_it() {
         use platform::FrameBackend::{Cpu, Vulkan};

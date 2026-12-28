@@ -69,6 +69,10 @@ impl Desktop {
         let saved = &memory.choice.shortcut;
         shell.quick_access_shortcut.clone_from(saved);
         shell.shortcut_input.clone_from(saved);
+        if !host.capabilities().global_shortcuts {
+            shell.shortcut_keyless = true;
+            return;
+        }
         let registering = crate::integrations::validate_quick_access_shortcut(saved)
             .is_ok_and(|shortcut| host.apply_quick_access_shortcut(&shortcut).is_ok());
         shell.restoring_shortcut = registering;
@@ -92,13 +96,13 @@ mod tests {
 
     #[derive(Default)]
     struct Calls(Mutex<Vec<String>>);
-    struct Host(Arc<Calls>);
+    struct Host(Arc<Calls>, bool);
 
     impl ShellHost for Host {
         fn capabilities(&self) -> ShellCapabilities {
             ShellCapabilities {
                 system_tray: true,
-                global_shortcuts: true,
+                global_shortcuts: self.1,
                 ..capabilities()
             }
         }
@@ -138,11 +142,15 @@ mod tests {
     }
 
     fn desktop(choice: Remembered) -> (Desktop, Arc<Calls>, Saves) {
+        desktop_with(choice, true)
+    }
+
+    fn desktop_with(choice: Remembered, shortcuts: bool) -> (Desktop, Arc<Calls>, Saves) {
         let calls = Arc::new(Calls::default());
         let saves = Saves::default();
         let record = saves.clone();
         let desktop = Desktop::overview(true, true, 4)
-            .with_shell_host(Host(calls.clone()))
+            .with_shell_host(Host(calls.clone(), shortcuts))
             .remembering(choice, move |next| {
                 record.lock().unwrap().push(next.clone());
             });
@@ -163,6 +171,17 @@ mod tests {
         );
         let shell = &desktop.integrations.shell;
         assert!(shell.tray_enabled && shell.notice.is_none() && !shell.registration_pending);
+        assert_eq!(shell.quick_access_shortcut, "Ctrl+Shift+K");
+        assert!(saves.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_desktop_without_a_shortcut_service_gets_advice_instead_of_an_error() {
+        let (mut desktop, calls, saves) = desktop_with(chosen("Ctrl+Shift+K"), false);
+        desktop.restore_registrations();
+        assert_eq!(*calls.0.lock().unwrap(), ["tray true"]);
+        let shell = &desktop.integrations.shell;
+        assert!(shell.shortcut_keyless && shell.shortcut_error.is_none());
         assert_eq!(shell.quick_access_shortcut, "Ctrl+Shift+K");
         assert!(saves.lock().unwrap().is_empty());
     }
