@@ -151,14 +151,7 @@ impl DesktopShell {
         computer: impl LastUse,
     ) -> Result<Self, String> {
         let native = NativeShellHost::new(STARTUP_ENTRY, "Sesame", executable);
-        Self::start(
-            SESAME_APP_ID,
-            "Sesame local vault",
-            native,
-            minimized,
-            true,
-            computer,
-        )
+        Self::start(SESAME_APP_ID, "Sesame", native, minimized, true, computer)
     }
 
     fn start(
