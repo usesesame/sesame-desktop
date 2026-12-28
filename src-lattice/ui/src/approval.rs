@@ -150,6 +150,7 @@ pub enum Event {
     Tray(bool, bool),
     TrayShown(bool),
     Shortcut(ShortcutAnswer),
+    ShortcutPressed,
     Quit,
     Clipboard(Arc<ClipboardJob>),
     Show(Arc<Offer>),
@@ -718,6 +719,17 @@ impl Desktop {
                 prefs.quick_access_shortcut.clone_from(&label);
                 prefs.shortcut_input.clone_from(&label);
                 self.remember(|choice| choice.shortcut = label);
+            }
+            Event::ShortcutPressed if !input => {
+                let shell = &mut self.integrations.shell;
+                if self.approval.focused && shell.shortcut_editing {
+                    shell
+                        .shortcut_input
+                        .clone_from(&shell.quick_access_shortcut);
+                    shell.shortcut_error = None;
+                } else {
+                    self.open_quick(cx);
+                }
             }
             Event::Quit if !input => {
                 self.lock(cx);

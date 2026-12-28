@@ -108,6 +108,10 @@ fn action(target: &Target, menu: TrayMenuAction) {
     }
 }
 
+fn pressed(target: &Target) {
+    post(target, Event::ShortcutPressed);
+}
+
 fn reported(target: &Target, report: TrayReport) {
     match report {
         TrayReport::Chosen(menu) => action(target, menu),
@@ -169,9 +173,7 @@ fn register(id: String, tooltip: &'static str, target: Target, receiver: mpsc::R
                         desktop_entry: DESKTOP_ENTRY,
                         keys: parse_shortcut(label)?,
                     };
-                    shell::register_global_shortcut(shortcut, move || {
-                        action(&events, TrayMenuAction::QuickAccess)
-                    })
+                    shell::register_global_shortcut(shortcut, move || pressed(&events))
                 });
                 let answer = match result {
                     Ok(handle) if handle.has_keys() => ShortcutAnswer::Ready(label),
@@ -358,6 +360,12 @@ mod tests {
         assert!(matches!(messages[..], [Msg::OpenQuick]));
         let messages = heard(|to| to.asked_for(ActivationKind::Show));
         assert!(matches!(messages[..], [Msg::Live(Event::Activate)]));
+    }
+
+    #[test]
+    fn a_pressed_shortcut_is_told_apart_from_the_tray() {
+        let messages = heard(|to| pressed(&to.0));
+        assert!(matches!(messages[..], [Msg::Live(Event::ShortcutPressed)]));
     }
 
     #[test]
