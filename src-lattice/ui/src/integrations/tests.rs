@@ -80,6 +80,31 @@ fn settings_promise_a_shortcut_only_when_the_desktop_gave_it_keys() {
 }
 
 #[test]
+fn settings_name_the_program_that_is_really_running() {
+    use crate::approval::{Event, ShortcutAnswer};
+    use crate::shell_bridge::{DesktopShell, LastUse};
+    struct Never;
+    impl LastUse for Never {
+        fn last_use(&mut self) -> Option<std::time::Instant> {
+            None
+        }
+    }
+    let shell = DesktopShell::installed("/home/reader/Sesame.AppImage".into(), false, Never);
+    let page = Desktop::scene(false, true, "settings-general").with_shell_host(shell.unwrap());
+    let mut rt = make_runtime(page);
+    let answer = ShortcutAnswer::NoKeys("Ctrl+Alt+K".into());
+    rt.sender()
+        .send(Msg::Live(Event::Shortcut(answer)))
+        .unwrap();
+    rt.advance(Duration::ZERO);
+    rt.view_mut().update().unwrap();
+    assert!(screen_text(
+        &rt,
+        "This desktop sets its own keys. Add one that runs /home/reader/Sesame.AppImage --quick-access."
+    ));
+}
+
+#[test]
 fn refused_keys_leave_the_working_ones_on_the_page_and_in_memory() {
     use crate::approval::{Event, ShortcutAnswer};
     let taken = "Something else already uses those keys. Choose another shortcut.";
