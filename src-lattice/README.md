@@ -82,7 +82,7 @@ Run `npm run desktop:lattice:test` from the repository root to exercise the host
 
 ## Native controls
 
-Open Quick access from the tray or the global shortcut. On a desktop that gives apps no keys, bind one to `sesame --quick-access`. The separate picker searches the unlocked vault. Use the arrow keys to select a result and press Enter for its first action. Click the title to open the item. Choose More to see additional actions. An item that needs your password or PIN asks for it in the main window. The picker receives display labels and search results. The main window handles vault secrets and the clipboard.
+Open Quick access from the tray or the global shortcut. On a desktop that gives apps no keys, Settings shows the command to bind. The separate picker searches the unlocked vault. Use the arrow keys to select a result and press Enter for its first action. Click the title to open the item. Choose More to see additional actions. An item that needs your password or PIN asks for it in the main window. The picker receives display labels and search results. The main window handles vault secrets and the clipboard.
 
 In General, Website icons lets Sesame contact up to 500 distinct saved sites each time you unlock. Sesame remembers the switch. Clear cache removes the trial icon cache and turns off requests. In Security, you can start or stop a password breach check. That check uses the Have I Been Pwned range service.
 

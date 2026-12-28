@@ -16,8 +16,8 @@ amazing!**
 - **Copy and carry on!** Pick a login and the app you were in stays in front.
   If your Linux desktop doesn't allow that, Sesame steps forward for a moment.
 - **Ctrl+Alt+S works on current Hyprland!** Sesame sets it up by itself, and
-  you can pick other keys in Settings. If your desktop gives apps no keys, bind
-  one to `sesame --quick-access`.
+  you can pick other keys in Settings. If your desktop gives apps no keys,
+  Settings shows the command to bind.
 
 ### Fixed
 
