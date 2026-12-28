@@ -77,7 +77,8 @@ impl Desktop {
             .is_ok_and(|shortcut| host.apply_quick_access_shortcut(&shortcut).is_ok());
         shell.restoring_shortcut = registering;
         if !registering {
-            shell.shortcut_error = Some("Sesame could not register your shortcut. Choose another.");
+            shell.shortcut_refused =
+                Some("Sesame can't use your saved keys. Choose another shortcut.");
         }
     }
 }
@@ -194,7 +195,12 @@ mod tests {
         desktop.restore_registrations();
         let mut cx = Context::default();
         desktop.update(Msg::Live(Event::Tray(false, false)), &mut cx);
-        desktop.update(Msg::Live(Event::Shortcut(ShortcutAnswer::Taken)), &mut cx);
+        desktop.update(
+            Msg::Live(Event::Shortcut(ShortcutAnswer::Taken {
+                old_keys_work: true,
+            })),
+            &mut cx,
+        );
         assert!(!desktop.integrations.shell.tray_enabled);
         assert!(desktop.integrations.shell.shortcut_error.is_some());
         assert!(saves.lock().unwrap().is_empty());
@@ -244,6 +250,12 @@ mod tests {
         asleep.update(Msg::Live(Event::TrayShown(false)), &mut cx);
         asleep.update(Msg::Live(Event::TrayShown(true)), &mut cx);
         assert_eq!(asleep.window_command, None);
+
+        let mut picking = waiting();
+        picking.update(Msg::OpenQuick, &mut cx);
+        picking.window_command = None;
+        picking.update(Msg::Live(Event::TrayShown(true)), &mut cx);
+        assert_eq!(picking.window_command, None);
 
         let mut used = window(waiting());
         latticeui::platform::App::event(
@@ -323,7 +335,7 @@ mod tests {
         assert_eq!(*calls.0.lock().unwrap(), ["tray true"]);
         let shell = &desktop.integrations.shell;
         assert_eq!(shell.quick_access_shortcut, "Ctrl+Shift+Space");
-        assert!(shell.shortcut_error.is_some());
+        assert!(shell.shortcut_refused.is_some());
         assert!(saves.lock().unwrap().is_empty());
     }
 

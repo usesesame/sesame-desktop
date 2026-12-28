@@ -15,14 +15,14 @@ amazing!**
   with no window around it. Press Esc or click beside it and it's gone!
 - **Copy and carry on!** Pick a login and the app you were in stays in front.
   If your Linux desktop doesn't allow that, Sesame steps forward for a moment.
-- **Ctrl+Alt+S works on Hyprland!** Sesame sets it up by itself, and you can
-  pick other keys in Settings. If your desktop gives apps no keys, bind one to
-  `sesame --quick-access`.
+- **Ctrl+Alt+S works on current Hyprland!** Sesame sets it up by itself, and
+  you can pick other keys in Settings. If your desktop gives apps no keys, bind
+  one to `sesame --quick-access`.
 
 ### Fixed
 
-- **Copying a password works on Windows!** In 0.9.0 it never reached the
-  clipboard.
+- **Copying a password works on Windows!** In 0.9.0 it could get lost on the
+  way to the clipboard.
 - **Sesame's own icon is back in the Windows tray!** It returns by itself when
   the taskbar restarts, too. If you don't see it, look behind the arrow next to
   the clock and drag it out once.

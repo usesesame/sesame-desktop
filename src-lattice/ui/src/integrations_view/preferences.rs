@@ -256,7 +256,9 @@ impl Desktop {
         } else {
             setting(
                 "Quick access shortcut",
-                if shell.shortcut_keyless {
+                if let Some(refused) = shell.shortcut_refused {
+                    refused
+                } else if shell.shortcut_keyless {
                     &advice
                 } else if no_shortcut {
                     "Unavailable for this vault."
@@ -284,8 +286,10 @@ impl Desktop {
                         el("article")
                             .child(shortcut)
                             .children(
-                                (!shell.shortcut_editing && !shell.shortcut_keyless)
-                                    .then(|| key_caps(&shell.quick_access_shortcut)),
+                                (!shell.shortcut_editing
+                                    && !shell.shortcut_keyless
+                                    && shell.shortcut_refused.is_none())
+                                .then(|| key_caps(&shell.quick_access_shortcut)),
                             )
                             .children((!shell.shortcut_editing).then(|| {
                                 action(

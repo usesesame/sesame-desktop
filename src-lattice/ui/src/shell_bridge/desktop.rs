@@ -24,7 +24,7 @@ const WINDOWS_TRAY_ID: u32 = 2;
 
 type Target = Arc<Mutex<Option<Sender<Msg>>>>;
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Activator(Target);
 
 impl Activator {
@@ -67,13 +67,17 @@ pub struct DesktopShell {
     minimized: bool,
     installed: bool,
     target: Target,
-    requests: Option<mpsc::SyncSender<Register>>,
+    requests: Requests,
+}
+
+struct Requests {
+    sender: Option<mpsc::SyncSender<Register>>,
     finished: mpsc::Receiver<()>,
 }
 
-impl Drop for DesktopShell {
+impl Drop for Requests {
     fn drop(&mut self) {
-        self.requests = None;
+        self.sender = None;
         let _ = self.finished.recv_timeout(Duration::from_secs(1));
     }
 }
@@ -140,6 +144,25 @@ fn change<H>(
     }
 }
 
+fn answer<H>(
+    held: &mut Option<(String, H)>,
+    label: String,
+    register: impl FnMut(&str) -> Result<H, ShellError>,
+    has_keys: impl Fn(&H) -> bool,
+) -> ShortcutAnswer {
+    let error = match change(held, label.clone(), register) {
+        Ok(handle) if has_keys(handle) => return ShortcutAnswer::Ready(label),
+        Ok(_) => return ShortcutAnswer::NoKeys(label),
+        Err(error) => error,
+    };
+    let old_keys_work = held.as_ref().is_some_and(|(_, handle)| has_keys(handle));
+    match error {
+        ShellError::Unavailable(_) if old_keys_work => ShortcutAnswer::Declined,
+        ShellError::Unavailable(_) => ShortcutAnswer::NoKeys(label),
+        _ => ShortcutAnswer::Taken { old_keys_work },
+    }
+}
+
 fn register(id: String, tooltip: &'static str, target: Target, receiver: mpsc::Receiver<Register>) {
     let mut tray = None;
     let mut shortcut = None;
@@ -166,7 +189,7 @@ fn register(id: String, tooltip: &'static str, target: Target, receiver: mpsc::R
                 );
             }
             Register::Shortcut(label) => {
-                let result = change(&mut shortcut, label.clone(), |label| {
+                let register = |label: &str| {
                     let events = target.clone();
                     let shortcut = shell::GlobalShortcut {
                         app_id: &id,
@@ -174,12 +197,8 @@ fn register(id: String, tooltip: &'static str, target: Target, receiver: mpsc::R
                         keys: parse_shortcut(label)?,
                     };
                     shell::register_global_shortcut(shortcut, move || pressed(&events))
-                });
-                let answer = match result {
-                    Ok(handle) if handle.has_keys() => ShortcutAnswer::Ready(label),
-                    Ok(_) | Err(ShellError::Unavailable(_)) => ShortcutAnswer::NoKeys(label),
-                    Err(_) => ShortcutAnswer::Taken,
                 };
+                let answer = answer(&mut shortcut, label, register, |held| held.has_keys());
                 post(&target, Event::Shortcut(answer));
             }
         }
@@ -242,8 +261,10 @@ impl DesktopShell {
             system: None,
             last_use,
             target,
-            requests: Some(requests),
-            finished,
+            requests: Requests {
+                sender: Some(requests),
+                finished,
+            },
             minimized,
             installed,
             caps: capabilities(),
@@ -256,7 +277,7 @@ impl DesktopShell {
     }
 
     fn ask(&self, request: Register) -> Option<()> {
-        self.requests.as_ref()?.try_send(request).ok()
+        self.requests.sender.as_ref()?.try_send(request).ok()
     }
 
     pub fn activator(&self) -> Activator {
@@ -437,5 +458,66 @@ mod tests {
         assert_eq!(in_use.borrow().len(), 2);
         drop((held, elsewhere));
         assert!(in_use.borrow().is_empty());
+    }
+
+    #[test]
+    fn the_answer_says_which_keys_work_now() {
+        let gives_keys = |label: &str| label != "Ctrl+Alt+N";
+        let register = |label: &str| match label {
+            "Ctrl+Alt+U" => Err(ShellError::Unavailable("cancelled".into())),
+            "Ctrl+Alt+T" => Err(ShellError::Rejected("taken")),
+            other => Ok(other.to_owned()),
+        };
+        let mut held = None;
+        let mut set = |label: &str| {
+            let answer = answer(&mut held, label.into(), register, |held| gives_keys(held));
+            (answer, held.as_ref().map(|(label, _)| label.clone()))
+        };
+        let old = || Some("Ctrl+Alt+S".to_owned());
+        assert!(matches!(
+            set("Ctrl+Alt+T"),
+            (
+                ShortcutAnswer::Taken {
+                    old_keys_work: false
+                },
+                None
+            )
+        ));
+        assert!(
+            matches!(set("Ctrl+Alt+U"), (ShortcutAnswer::NoKeys(label), None) if label == "Ctrl+Alt+U")
+        );
+        assert!(
+            matches!(set("Ctrl+Alt+N"), (ShortcutAnswer::NoKeys(label), Some(_)) if label == "Ctrl+Alt+N")
+        );
+        assert!(matches!(
+            set("Ctrl+Alt+U"),
+            (ShortcutAnswer::NoKeys(_), Some(_))
+        ));
+        assert!(
+            matches!(set("Ctrl+Alt+S"), (ShortcutAnswer::Ready(label), kept) if label == "Ctrl+Alt+S" && kept == old())
+        );
+        assert!(matches!(set("Ctrl+Alt+U"), (ShortcutAnswer::Declined, kept) if kept == old()));
+        assert!(
+            matches!(set("Ctrl+Alt+T"), (ShortcutAnswer::Taken { old_keys_work: true }, kept) if kept == old())
+        );
+    }
+
+    #[test]
+    fn quitting_waits_until_the_keys_are_given_back() {
+        let (sender, receiver) = mpsc::sync_channel::<Register>(1);
+        let (running, finished) = mpsc::channel();
+        let given_back = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done = given_back.clone();
+        std::thread::spawn(move || {
+            assert!(receiver.recv().is_err());
+            std::thread::sleep(Duration::from_millis(50));
+            done.store(true, std::sync::atomic::Ordering::Release);
+            drop(running);
+        });
+        drop(Requests {
+            sender: Some(sender),
+            finished,
+        });
+        assert!(given_back.load(std::sync::atomic::Ordering::Acquire));
     }
 }

@@ -125,7 +125,8 @@ pub struct UpdateProgress {
 pub enum ShortcutAnswer {
     Ready(String),
     NoKeys(String),
-    Taken,
+    Taken { old_keys_work: bool },
+    Declined,
 }
 
 #[derive(Clone, Debug)]
@@ -705,14 +706,25 @@ impl Desktop {
                 let (label, has_keys) = match answer {
                     ShortcutAnswer::Ready(label) => (label, true),
                     ShortcutAnswer::NoKeys(label) => (label, false),
-                    ShortcutAnswer::Taken => {
-                        prefs.shortcut_error = Some(
-                            "Something else already uses those keys. Choose another shortcut.",
-                        );
+                    ShortcutAnswer::Taken { old_keys_work } => {
+                        let taken =
+                            "Something else already uses those keys. Choose another shortcut.";
+                        if old_keys_work {
+                            prefs.shortcut_error = Some(taken);
+                        } else {
+                            prefs.shortcut_keyless = false;
+                            prefs.shortcut_refused = Some(taken);
+                        }
+                        return;
+                    }
+                    ShortcutAnswer::Declined => {
+                        prefs.shortcut_error =
+                            Some("Your desktop didn't accept those keys. The old ones still work.");
                         return;
                     }
                 };
                 prefs.shortcut_error = None;
+                prefs.shortcut_refused = None;
                 prefs.shortcut_keyless = !has_keys;
                 prefs.notice =
                     (!restored && has_keys).then(|| format!("{label} opens quick access."));

@@ -8,7 +8,7 @@ use latticeui::platform::session::HostState;
 #[cfg(any(target_os = "linux", windows))]
 use latticeui::platform::session::{HostSession, Monitor};
 #[cfg(any(target_os = "linux", windows))]
-use latticeui::platform::shell::{ActivationKind, SingleInstance, SingleInstanceRole};
+use latticeui::platform::shell::{ActivationKind, ShellError, SingleInstance, SingleInstanceRole};
 use latticeui::platform::{self, WindowOptions};
 use sesame_lattice::edition;
 #[cfg(any(target_os = "linux", windows))]
@@ -286,6 +286,17 @@ fn installed(_: impl Iterator<Item = std::ffi::OsString>) -> Result<(), String> 
 }
 
 #[cfg(any(target_os = "linux", windows))]
+fn claim(
+    asks_for: ActivationKind,
+    activator: &Activator,
+) -> Result<SingleInstanceRole, ShellError> {
+    let running = activator.clone();
+    SingleInstance::acquire_default(APP_IDENTIFIER, asks_for, move |kind| {
+        running.asked_for(kind);
+    })
+}
+
+#[cfg(any(target_os = "linux", windows))]
 fn installed(args: impl Iterator<Item = std::ffi::OsString>) -> Result<(), String> {
     #[cfg(feature = "test-bridge")]
     let test = crate::test_bridge::Test::from_environment(env::args_os().skip(1))?;
@@ -301,10 +312,7 @@ fn installed(args: impl Iterator<Item = std::ffi::OsString>) -> Result<(), Strin
     #[cfg(windows)]
     let shell = shell.with_system_startup(sesame_lattice::startup::WindowsStartup::default());
     let activator = shell.activator();
-    let raise = activator.clone();
-    let instance = SingleInstance::acquire_default(APP_IDENTIFIER, asks_for, move |kind| {
-        raise.asked_for(kind);
-    });
+    let instance = claim(asks_for, &activator);
     if matches!(instance, Ok(SingleInstanceRole::Secondary)) {
         return Ok(());
     }

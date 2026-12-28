@@ -44,7 +44,12 @@ fn settings_promise_a_shortcut_only_when_the_desktop_gave_it_keys() {
     for (answer, shown) in [
         (ShortcutAnswer::Ready(label()), [true, false, false]),
         (ShortcutAnswer::NoKeys(label()), [false, true, false]),
-        (ShortcutAnswer::Taken, [false, false, true]),
+        (
+            ShortcutAnswer::Taken {
+                old_keys_work: false,
+            },
+            [false, false, true],
+        ),
     ] {
         let mut rt = make_runtime(Desktop::scene(false, true, "settings-general"));
         let answer = Msg::Live(Event::Shortcut(answer));
@@ -54,6 +59,16 @@ fn settings_promise_a_shortcut_only_when_the_desktop_gave_it_keys() {
         let said = ["Ctrl+Alt+K opens quick access", advice, taken];
         assert_eq!(said.map(|text| screen_text(&rt, text)), shown);
         assert_eq!(screen_text(&rt, "K"), shown[0]);
+        for page in [Page::Vault, Page::Settings] {
+            rt.sender().send(Msg::Navigate(page)).unwrap();
+            rt.advance(Duration::ZERO);
+            rt.view_mut().update().unwrap();
+        }
+        assert_eq!(
+            [advice, taken].map(|text| screen_text(&rt, text)),
+            shown[1..]
+        );
+        assert_eq!(screen_text(&rt, "Ctrl"), shown[0]);
         rt.sender()
             .send(Msg::Live(Event::Shortcut(ShortcutAnswer::Ready(label()))))
             .unwrap();
@@ -61,6 +76,32 @@ fn settings_promise_a_shortcut_only_when_the_desktop_gave_it_keys() {
         rt.view_mut().update().unwrap();
         assert!(screen_text(&rt, "Ctrl+Alt+K opens quick access"));
         assert!(!screen_text(&rt, taken) && !screen_text(&rt, advice));
+    }
+}
+
+#[test]
+fn refused_keys_leave_the_working_ones_on_the_page_and_in_memory() {
+    use crate::approval::{Event, ShortcutAnswer};
+    let taken = "Something else already uses those keys. Choose another shortcut.";
+    let declined = "Your desktop didn't accept those keys. The old ones still work.";
+    for (answer, said) in [
+        (
+            ShortcutAnswer::Taken {
+                old_keys_work: true,
+            },
+            taken,
+        ),
+        (ShortcutAnswer::Declined, declined),
+    ] {
+        let mut rt = make_runtime(Desktop::scene(false, true, "settings-general"));
+        let before = rt.program.integrations.shell.quick_access_shortcut.clone();
+        rt.sender()
+            .send(Msg::Live(Event::Shortcut(answer)))
+            .unwrap();
+        rt.advance(Duration::ZERO);
+        rt.view_mut().update().unwrap();
+        assert!(screen_text(&rt, said) && screen_text(&rt, "Ctrl"));
+        assert_eq!(rt.program.integrations.shell.quick_access_shortcut, before);
     }
 }
 
