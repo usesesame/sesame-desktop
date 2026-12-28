@@ -25,6 +25,7 @@ pub trait Bridge: Send + Sync {
     fn editing(&self, _editing: bool) {}
     fn bind(&self, sender: latticeui::ui::Sender<Msg>);
     fn focus(&self, focused: bool);
+    fn copies_in_background(&self, _available: bool) {}
     fn bind_reset(&self, sender: latticeui::ui::ResetSender<Msg>);
 }
 
@@ -72,6 +73,7 @@ pub struct ClipboardJob {
     pub value: Secret,
     pub lifetime: Duration,
     pub expires: Option<Instant>,
+    pub from_quick_access: bool,
     pub active: AtomicBool,
     pub reply: SyncSender<bool>,
 }
@@ -139,6 +141,7 @@ pub enum Event {
     StayUnlocked,
     PairingExpired(String),
     Tray(bool, bool),
+    TrayShown(bool),
     Shortcut(Option<String>),
     Quit,
     Clipboard(Arc<ClipboardJob>),
@@ -182,6 +185,11 @@ impl Panel {
     pub fn stop_sync(&mut self) {
         self.pending_icons = None;
         self.offered_conflict = None;
+    }
+    fn copies_for_quick_access(&self) -> bool {
+        self.clipboard
+            .as_ref()
+            .is_some_and(|job| job.from_quick_access)
     }
     pub fn clipboard_result(&mut self, success: bool) -> bool {
         if let Some(job) = self.clipboard.take() {
@@ -635,7 +643,7 @@ impl Desktop {
             Event::Ready(id) if !input && same(id) => {}
             Event::Clipboard(job) if !input => {
                 if !job.active.load(Ordering::Acquire)
-                    || !self.approval.focused
+                    || !(self.approval.focused || job.from_quick_access)
                     || self.approval.visible()
                     || self.key_dialog_open()
                     || self.approval.clipboard.is_some()
@@ -666,9 +674,7 @@ impl Desktop {
                 self.approval.clipboard = Some(job);
             }
             Event::Tray(enabled, ok) if !input => {
-                if std::mem::take(&mut self.hide_into_tray) && enabled {
-                    self.window_command = Some(WindowCommand::Hide);
-                }
+                self.hide_into_tray &= enabled;
                 let prefs = &mut self.integrations.shell;
                 prefs.tray_enabled = enabled;
                 prefs.registration_pending = false;
@@ -677,6 +683,11 @@ impl Desktop {
                 } else {
                     prefs.shortcut_error = Some("Sesame couldn't update the tray icon.");
                 }
+                self.settle_into_tray();
+            }
+            Event::TrayShown(shown) if !input => {
+                self.integrations.shell.tray_missing = !shown;
+                self.settle_into_tray();
             }
             Event::Shortcut(label) if !input => {
                 let prefs = &mut self.integrations.shell;
@@ -717,8 +728,10 @@ impl Desktop {
                     self.unlock.peek = false;
                     self.workflows.tools.peek = false;
                     self.store.connected.proof_shown = false;
-                    self.approval.clipboard_result(false);
-                    self.workflows.release_armed = false;
+                    if !self.approval.copies_for_quick_access() {
+                        self.approval.clipboard_result(false);
+                        self.workflows.release_armed = false;
+                    }
                     self.approval.proof = Secret::new();
                 }
                 self.approval.arm(cx);

@@ -258,10 +258,11 @@ fn finish_selection(
         }
         return Ok(false);
     };
-    if !core.bridge.raise(live) {
+    let in_background = core.bridge.copies_in_background.load(Ordering::Acquire);
+    if !in_background && !core.bridge.raise(live) {
         return Err(());
     }
-    let copy = || {
+    let copy = |in_background| {
         core.write_session(session, |core| {
             if !live() || core.current()?.0 != stamp {
                 return Err(Failure::Conflict);
@@ -275,16 +276,25 @@ fn finish_selection(
                     if !session() || !core.current().is_ok_and(|(current, _)| current == stamp) {
                         return Err("The vault changed.".into());
                     }
-                    core.bridge
-                        .copy_until(value, u64::from(core.timeouts().1) * 1000, expiry)
+                    core.bridge.copy_until(
+                        value,
+                        u64::from(core.timeouts().1) * 1000,
+                        expiry,
+                        in_background,
+                    )
                 },
             )
             .map(|_| core.activity_changed())
             .map_err(refused)
         })
     };
-    match copy() {
+    let mut raised = !in_background;
+    match copy(in_background) {
         Err(Failure::Denied) => {
+            if !core.bridge.raise(live) {
+                return Err(());
+            }
+            raised = true;
             let Some(answer) = core.bridge.ask(
                 "Quick access",
                 format!("{} for {}?", action.label, display(&item.title)),
@@ -300,14 +310,16 @@ fn finish_selection(
             core.accept_proof(Some(answer.proof.clone()))
                 .map_err(|_| ())?;
             drop(answer);
-            copy().map_err(|_| ())?;
+            copy(false).map_err(|_| ())?;
         }
         other => other.map_err(|_| ())?,
     }
-    core.bridge.send(Event::QuickStatus(
-        "Copied. Sesame will clear the clipboard automatically.",
-    ));
-    Ok(true)
+    if raised {
+        core.bridge.send(Event::QuickStatus(
+            "Copied. Sesame will clear the clipboard automatically.",
+        ));
+    }
+    Ok(raised)
 }
 
 #[cfg(test)]

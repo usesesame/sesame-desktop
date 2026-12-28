@@ -199,15 +199,67 @@ mod tests {
         assert_eq!(desktop.window_command, Some(WindowCommand::ShowAndFocus));
     }
 
+    fn window(desktop: Desktop) -> crate::window::Window {
+        let sheet = latticeui::css::sheet::Stylesheet::parse("");
+        let style = crate::stylist(sheet, 1100., 800., false);
+        crate::Application::new(desktop).window(style, latticeui::text::SystemText::new())
+    }
+
+    #[test]
+    fn a_minimized_start_waits_for_a_bar_that_opens_later() {
+        let waiting = || {
+            let (mut desktop, _, _) = desktop(chosen("Ctrl+Shift+K"));
+            desktop.restore_registrations();
+            let mut cx = Context::default();
+            desktop.update(Msg::Live(Event::TrayShown(false)), &mut cx);
+            desktop.update(Msg::Live(Event::Tray(true, true)), &mut cx);
+            assert!(desktop.window_command.is_none());
+            desktop
+        };
+        let mut cx = Context::default();
+        let mut asleep = waiting();
+        asleep.update(Msg::Live(Event::TrayShown(true)), &mut cx);
+        assert_eq!(asleep.window_command.take(), Some(WindowCommand::Hide));
+        asleep.update(Msg::Live(Event::TrayShown(false)), &mut cx);
+        asleep.update(Msg::Live(Event::TrayShown(true)), &mut cx);
+        assert_eq!(asleep.window_command, None);
+
+        let mut used = window(waiting());
+        latticeui::platform::App::event(
+            &mut used,
+            &latticeui::platform::Event::PointerButton {
+                button: latticeui::platform::Button::Left,
+                pressed: true,
+            },
+        );
+        let desktop = &mut used.runtime.program;
+        desktop.update(Msg::Live(Event::TrayShown(true)), &mut cx);
+        assert_eq!(desktop.window_command, None);
+    }
+
+    #[test]
+    fn closing_quits_while_no_tray_would_bring_the_window_back() {
+        let (mut desktop, _, _) = desktop(chosen("Ctrl+Shift+K"));
+        let mut cx = Context::default();
+        desktop.update(Msg::Live(Event::Tray(true, true)), &mut cx);
+        for (shown, command) in [
+            (false, WindowCommand::Close),
+            (true, WindowCommand::Hide),
+            (false, WindowCommand::Close),
+        ] {
+            desktop.update(Msg::Live(Event::TrayShown(shown)), &mut cx);
+            desktop.command_window(WindowCommand::Close, &mut cx);
+            assert_eq!(desktop.window_command.take(), Some(command));
+        }
+    }
+
     #[test]
     fn a_close_from_the_desktop_follows_the_tray_choice() {
         use latticeui::platform::{self, App};
         let window = |tray| {
             let (mut desktop, _, _) = desktop(chosen("Ctrl+Shift+K"));
             desktop.integrations.shell.tray_enabled = tray;
-            let sheet = latticeui::css::sheet::Stylesheet::parse("");
-            let style = crate::stylist(sheet, 1100., 800., false);
-            crate::Application::new(desktop).window(style, latticeui::text::SystemText::new())
+            window(desktop)
         };
         let close = |window: &mut crate::window::Window| {
             let reply = window.event(&platform::Event::CloseRequested);

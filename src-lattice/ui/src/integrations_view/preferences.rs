@@ -147,6 +147,8 @@ impl Desktop {
                 "Keep Sesame in the tray",
                 if no_tray {
                     "The system tray is unavailable."
+                } else if attached && shell.tray_enabled && shell.tray_missing {
+                    "This desktop shows no tray, so closing the window quits Sesame."
                 } else if attached && shell.tray_enabled {
                     "Closing the window keeps Sesame running."
                 } else if attached {

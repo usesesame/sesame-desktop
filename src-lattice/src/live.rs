@@ -26,6 +26,7 @@ pub(crate) struct DesktopBridge {
     pub(crate) quick_closed: AtomicBool,
     pub(crate) update_active: AtomicBool,
     pub(crate) focus: AtomicBool,
+    pub(crate) copies_in_background: AtomicBool,
     pub cli_ready: AtomicBool,
     pub browser_stopped: AtomicBool,
 }
@@ -86,6 +87,11 @@ impl Bridge for HostCore {
             self.background.focused();
         }
     }
+    fn copies_in_background(&self, available: bool) {
+        self.bridge
+            .copies_in_background
+            .store(available, Ordering::Release);
+    }
     fn excluded_from_capture(&self) -> bool {
         self.screen_capture() == Some(false)
     }
@@ -128,19 +134,20 @@ impl DesktopBridge {
         if !CLEAR_AFTER_CHOICES.iter().any(|s| ms == s * 1000) {
             return Err("Sesame could not copy the field.".into());
         }
-        self.copy_until(value, ms, None)
+        self.copy_until(value, ms, None, false)
     }
     pub(crate) fn copy_until(
         &self,
         value: &str,
         ms: u64,
         expires: Option<Instant>,
+        in_background: bool,
     ) -> Result<u64, String> {
         let error = "Sesame could not copy the field.";
         let generation = self.generation.load(Ordering::Acquire);
         let deadline = Instant::now() + Duration::from_secs(2);
         let current = || {
-            self.focus.load(Ordering::Acquire)
+            (in_background || self.focus.load(Ordering::Acquire))
                 && self.generation.load(Ordering::Acquire) == generation
                 && Instant::now() < deadline
         };
@@ -152,6 +159,7 @@ impl DesktopBridge {
             value: value.into(),
             lifetime: Duration::from_millis(ms),
             expires,
+            from_quick_access: in_background,
             active: AtomicBool::new(true),
             reply,
         });

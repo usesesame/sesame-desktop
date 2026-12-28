@@ -234,7 +234,7 @@ pub(super) fn window_glyph(kind: &str) -> El<Msg> {
 
 const KEYHOLE_FOOT: &str = "M226 247h60l27 126a22 22 0 0 1-22 27h-70a22 22 0 0 1-22-27l27-126Z";
 
-pub(super) fn brand_mark(class: &str) -> El<Msg> {
+pub(super) fn brand_mark<M: 'static>(class: &str) -> El<M> {
     let color = |r, g, b, a| Paint::Color(latticeui::style::value::Rgba::from_u8(r, g, b, a));
     let ink = color(0x29, 0x40, 0x33, 255);
     let graphic = ViewBox::new(42., 42., 428., 428.).ok().and_then(|view| {

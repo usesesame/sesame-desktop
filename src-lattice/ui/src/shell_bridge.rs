@@ -134,4 +134,5 @@ fn trial_only_supports_web_links() {
 }
 
 mod desktop;
+mod mark;
 pub use desktop::{Activator, DesktopShell, LastUse, SystemStartup};

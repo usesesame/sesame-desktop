@@ -228,6 +228,7 @@ fn show(
         width: WIDTH,
         height: HEIGHT,
         start_minimized: minimized,
+        panel: false,
     };
     platform::run(options, &mut window).map_err(|error| format!("Window failed: {error}"))
 }
@@ -250,8 +251,18 @@ fn blocked_window(theme: Theme, reason: String, activator: &Activator) -> Window
 const TRIAL_ARGUMENTS: [&str; 4] = ["--trial", "--demo", "--data-dir", "--new-profile"];
 
 #[cfg(any(target_os = "linux", windows))]
-fn starts_minimized(args: impl Iterator<Item = std::ffi::OsString>) -> Result<bool, String> {
-    let mut minimized = false;
+#[derive(Debug, PartialEq, Eq)]
+struct Launch {
+    minimized: bool,
+    asks_for: ActivationKind,
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn launch(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Launch, String> {
+    let mut launch = Launch {
+        minimized: false,
+        asks_for: ActivationKind::Show,
+    };
     for arg in args {
         let text = arg.to_string_lossy();
         let name = text.split('=').next().unwrap_or_default();
@@ -260,9 +271,13 @@ fn starts_minimized(args: impl Iterator<Item = std::ffi::OsString>) -> Result<bo
                 "This is the installed Sesame app, so it can't use {name}. Start the trial instead."
             ));
         }
-        minimized |= text == "--minimized";
+        match text.as_ref() {
+            "--minimized" => launch.minimized = true,
+            "--quick-access" => launch.asks_for = ActivationKind::QuickAccess,
+            _ => {}
+        }
     }
-    Ok(minimized)
+    Ok(launch)
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]
@@ -274,7 +289,10 @@ fn installed(_: impl Iterator<Item = std::ffi::OsString>) -> Result<(), String> 
 fn installed(args: impl Iterator<Item = std::ffi::OsString>) -> Result<(), String> {
     #[cfg(feature = "test-bridge")]
     let test = crate::test_bridge::Test::from_environment(env::args_os().skip(1))?;
-    let minimized = starts_minimized(args)?;
+    let Launch {
+        minimized,
+        asks_for,
+    } = launch(args)?;
     let shell = DesktopShell::installed(
         edition::startup_executable()?,
         minimized,
@@ -285,8 +303,9 @@ fn installed(args: impl Iterator<Item = std::ffi::OsString>) -> Result<(), Strin
     let activator = shell.activator();
     let raise = activator.clone();
     let instance =
-        SingleInstance::acquire_default(APP_IDENTIFIER, ActivationKind::Show, move |_| {
-            raise.activate()
+        SingleInstance::acquire_default(APP_IDENTIFIER, asks_for, move |kind| match kind {
+            ActivationKind::QuickAccess => raise.open_quick_access(),
+            ActivationKind::Show => raise.activate(),
         });
     if matches!(instance, Ok(SingleInstanceRole::Secondary)) {
         return Ok(());

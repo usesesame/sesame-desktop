@@ -166,8 +166,16 @@ impl Desktop {
         );
     }
 
+    pub(super) fn settle_into_tray(&mut self) {
+        if self.hide_into_tray && self.closes_to_tray() {
+            self.hide_into_tray = false;
+            self.window_command = Some(WindowCommand::Hide);
+        }
+    }
+
     pub(super) fn closes_to_tray(&self) -> bool {
         self.integrations.shell.tray_enabled
+            && !self.integrations.shell.tray_missing
             && self
                 .shell_host
                 .as_ref()

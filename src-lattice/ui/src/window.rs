@@ -187,6 +187,12 @@ impl App for Window {
                 broker.focus(true);
             }
         }
+        if matches!(
+            event,
+            Event::Key(_) | Event::PointerButton { .. } | Event::TouchDown { .. }
+        ) {
+            self.runtime.program.hide_into_tray = false;
+        }
         if matches!(event, Event::CloseRequested) && self.runtime.program.closes_to_tray() {
             let asked = crate::Msg::Live(crate::approval::Event::CloseAsked);
             let _ = self.runtime.sender().send(asked);
@@ -255,6 +261,12 @@ impl App for Window {
     ) -> Reply {
         let reply = self.runtime.cut_selection(key, write);
         self.rebound(reply)
+    }
+
+    fn copies_in_background(&mut self, available: bool) {
+        if let Some(broker) = &self.broker {
+            broker.copies_in_background(available);
+        }
     }
 
     fn clipboard_written(&mut self, success: bool) {
@@ -855,6 +867,7 @@ mod tests {
                 value: "fictional-value".into(),
                 lifetime: std::time::Duration::from_secs(30),
                 expires: None,
+                from_quick_access: false,
                 active: AtomicBool::new(true),
                 reply,
             }),
@@ -867,6 +880,42 @@ mod tests {
         window.event(&Event::Focus(false));
         window.runtime.advance(std::time::Duration::ZERO);
         assert_eq!(answer.try_recv(), Ok(false));
+    }
+
+    #[test]
+    fn only_a_choice_in_quick_access_copies_behind_another_window() {
+        use crate::approval::{ClipboardJob, Event as Live};
+        use std::sync::{Arc, atomic::AtomicBool, mpsc};
+
+        let style = crate::stylist(Stylesheet::parse(""), 1100., 800., false);
+        let mut window =
+            Application::new(Desktop::overview(false, true, 10)).window(style, SystemText::new());
+        let mut copy = |from_quick_access, then: &[Live]| {
+            let (reply, answer) = mpsc::sync_channel(4);
+            let job = ClipboardJob {
+                value: "fictional-value".into(),
+                lifetime: std::time::Duration::from_secs(30),
+                expires: None,
+                from_quick_access,
+                active: AtomicBool::new(true),
+                reply,
+            };
+            let sender = window.runtime.sender();
+            let job = Live::Clipboard(Arc::new(job));
+            for event in [Live::Focus(false), job].iter().chain(then) {
+                sender.send(crate::Msg::Live(event.clone())).unwrap();
+            }
+            window.runtime.advance(std::time::Duration::ZERO);
+            let copied = window.clipboard().len();
+            if copied > 0 {
+                window.clipboard_written(true);
+            }
+            (copied, answer.try_recv())
+        };
+        assert_eq!(copy(false, &[]), (0, Ok(false)));
+        assert_eq!(copy(true, &[]), (1, Ok(true)));
+        assert_eq!(copy(true, &[Live::Focus(false)]), (1, Ok(true)));
+        assert_eq!(copy(true, &[Live::Focus(true)]), (1, Ok(true)));
     }
 
     #[test]

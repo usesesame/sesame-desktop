@@ -203,8 +203,17 @@ fn the_installed_app_refuses_trial_arguments_before_it_touches_a_profile() {
         assert!(refused.contains("Start the trial instead"), "{refused}");
     }
     assert_eq!(names(paths.data_dir()), ["vault.sesame"]);
-    assert_eq!(starts_minimized(arguments(["--minimized"])), Ok(true));
-    assert_eq!(starts_minimized(arguments(["other"])), Ok(false));
+    for (argument, minimized, asks_for) in [
+        ("--minimized", true, ActivationKind::Show),
+        ("--quick-access", false, ActivationKind::QuickAccess),
+        ("other", false, ActivationKind::Show),
+    ] {
+        let expected = Launch {
+            minimized,
+            asks_for,
+        };
+        assert_eq!(launch(arguments([argument])), Ok(expected));
+    }
 }
 
 #[test]

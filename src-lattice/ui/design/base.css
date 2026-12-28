@@ -130,8 +130,8 @@ input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .45; }
 .search-box input:not([type="checkbox"]):not([type="range"]), .search-box input:not([type="checkbox"]):not([type="range"]):is(:hover, :focus) { min-height: 0; height: 100%; flex: 1; border-radius: 0; padding: 0; background: transparent; box-shadow: none; }
 .search-box button { display: grid; width: 1.375rem; height: 1.375rem; flex: none; place-items: center; border-radius: var(--radius-pill); color: var(--text-2); font-size: 1.05rem; line-height: 1; }
 .search-box button:hover { background: var(--control-active); }
-.search-box kbd, .shortcut-list kbd, .key-caps kbd, .quick-picker kbd { display: grid; min-width: 1.375rem; height: 1.375rem; flex: none; place-items: center; border-radius: .4375rem; padding: 0 .375rem 1px; color: var(--text-2); background-color: var(--key); box-shadow: var(--chip); font-family: var(--font-ui); font-size: var(--type-1); font-weight: var(--weight-bold); line-height: 1; }
-.shortcut-list kbd, .key-caps kbd, .quick-picker kbd { background-color: var(--field-bg); box-shadow: none; }
+.search-box kbd, .shortcut-list kbd, .key-caps kbd, .quick-picker kbd, .native-quick kbd { display: grid; min-width: 1.375rem; height: 1.375rem; flex: none; place-items: center; border-radius: .4375rem; padding: 0 .375rem 1px; color: var(--text-2); background-color: var(--key); box-shadow: var(--chip); font-family: var(--font-ui); font-size: var(--type-1); font-weight: var(--weight-bold); line-height: 1; }
+.shortcut-list kbd, .key-caps kbd, .quick-picker kbd, .native-quick kbd { background-color: var(--field-bg); box-shadow: none; }
 
 .sort-control, .filter-menu, .add-item-menu { position: relative; display: flex; min-width: 0; }
 .sort-select-trigger { display: flex; height: 2.625rem; min-width: 0; align-items: center; justify-content: space-between; gap: var(--space-2); border-radius: var(--radius-key); padding: 0 var(--space-3) 1px .875rem; font-size: var(--type-3); font-weight: var(--weight-medium); text-align: left; white-space: nowrap; }

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{Msg, approval::Event};
 use latticeui::{
-    platform::shell::{self, TrayMenuAction},
+    platform::shell::{self, TrayMenuAction, TrayReport},
     ui::Sender,
 };
 use std::{
@@ -15,6 +15,8 @@ enum Register {
 }
 
 const STARTUP_ENTRY: &str = "Sesame";
+const WINDOWS_ICON: u16 = 1;
+const WINDOWS_TRAY_ID: u32 = 2;
 
 type Target = Arc<Mutex<Option<Sender<Msg>>>>;
 
@@ -24,6 +26,10 @@ pub struct Activator(Target);
 impl Activator {
     pub fn activate(&self) {
         post(&self.0, Event::Activate)
+    }
+
+    pub fn open_quick_access(&self) {
+        action(&self.0, TrayMenuAction::QuickAccess)
     }
 
     pub fn aim_at(&self, sender: Sender<Msg>) {
@@ -97,8 +103,15 @@ fn register(id: String, tooltip: &'static str, target: Target, receiver: mpsc::R
                         app_id: id.clone(),
                         title: tooltip.into(),
                         tooltip: tooltip.into(),
+                        pictures: mark::pictures(),
+                        windows_icon: Some(WINDOWS_ICON),
+                        windows_id: WINDOWS_TRAY_ID,
                     };
-                    tray = shell::create_tray(config, move |menu| action(&events, menu)).ok();
+                    tray = shell::create_tray(config, move |report| match report {
+                        TrayReport::Chosen(menu) => action(&events, menu),
+                        TrayReport::Shown(shown) => post(&events, Event::TrayShown(shown)),
+                    })
+                    .ok();
                 }
                 post(
                     &target,
