@@ -5,7 +5,7 @@ use crate::{
     tests::{test_profile::*, test_window::*},
 };
 use latticeui::platform::{
-    App, Event as PlatformEvent,
+    App, Event as PlatformEvent, WindowCommand,
     session::{HostSession, HostState, Monitor},
     shell::ShellEvent,
 };
@@ -311,6 +311,84 @@ fn native_approvals_need_focus_and_quick_access_records_only_a_delivered_copy() 
         window.clipboard_written(true);
         assert_eq!(copy.join().unwrap(), Err(()));
         assert!(core.current().is_err());
+    });
+}
+
+#[test]
+fn quick_access_copies_from_behind_another_app_but_guarded_items_bring_sesame_forward() {
+    #[cfg(target_os = "linux")]
+    if run_in_test_wallet() {
+        return;
+    }
+    let dir = TempDataDir::new("background-copy");
+    let Opened {
+        core,
+        row,
+        mut window,
+        session: _session,
+        password,
+    } = unlocked_window(&dir);
+    let stamp = core.current().unwrap().0;
+    let keys = Keys::from([(Arc::from(row.as_str()), 0)]);
+    let item = quick::search_quick_access_items_in_state(&core.state, "Orchard")
+        .unwrap()
+        .remove(0);
+    let choice = |guarded| item.actions.iter().position(|a| a.guarded == guarded);
+    window.copies_in_background(true);
+    focused(&mut window, false);
+    let (core, keys, item) = (&core, &keys, &item);
+    let pick =
+        |choice| move || finish_selection(core, stamp, keys, item, choice, &|| true, &|| true);
+    let copied = |window: &mut NativeWindow| {
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            window.runtime.advance(Duration::from_millis(5));
+            if window.clipboard().len() == 1 {
+                window.clipboard_written(true);
+                return;
+            }
+            assert!(Instant::now() < until, "missing clipboard job");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    std::thread::scope(|scope| {
+        for guarded in [false, true, false] {
+            let copy = scope.spawn(pick(choice(guarded)));
+            copied(&mut window);
+            assert_eq!(copy.join().unwrap(), Ok(false));
+            assert_eq!(window.take_window_command(), None);
+        }
+        assert!(core.bridge.copy("fictional", 30_000).is_err());
+
+        core.presence.set_strict_secret_presence(true);
+        core.presence.revoke();
+        for keeps_focus in [true, false] {
+            core.presence.revoke();
+            let copy = scope.spawn(pick(choice(true)));
+            let mut raised = None;
+            let until = Instant::now() + Duration::from_secs(5);
+            while raised.is_none() {
+                assert!(Instant::now() < until, "Sesame stayed behind");
+                window.runtime.advance(Duration::from_millis(5));
+                raised = window.take_window_command();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(raised, Some(WindowCommand::ShowAndFocus));
+            assert!(window.clipboard().is_empty());
+            focused(&mut window, true);
+            wait_for(&mut window, |w| node(w, "live-proof").is_some());
+            enter(&mut window, "live-proof", password.as_str());
+            allow(&mut window);
+            if keeps_focus {
+                copied(&mut window);
+                assert_eq!(copy.join().unwrap(), Ok(true));
+            } else {
+                focused(&mut window, false);
+                assert_eq!(copy.join().unwrap(), Err(()));
+            }
+            window.take_window_command();
+            focused(&mut window, false);
+        }
     });
 }
 

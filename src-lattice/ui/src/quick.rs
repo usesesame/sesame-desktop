@@ -60,6 +60,7 @@ impl Desktop {
         cx.focus("back");
     }
     pub(super) fn open_quick(&mut self, cx: &mut Context<Msg>) {
+        self.hide_into_tray = false;
         if self.page.is_none() || !self.can_focus_search() {
             self.window_command = Some(WindowCommand::ShowAndFocus);
         }

@@ -203,8 +203,17 @@ fn the_installed_app_refuses_trial_arguments_before_it_touches_a_profile() {
         assert!(refused.contains("Start the trial instead"), "{refused}");
     }
     assert_eq!(names(paths.data_dir()), ["vault.sesame"]);
-    assert_eq!(starts_minimized(arguments(["--minimized"])), Ok(true));
-    assert_eq!(starts_minimized(arguments(["other"])), Ok(false));
+    for (argument, minimized, asks_for) in [
+        ("--minimized", true, ActivationKind::Show),
+        ("--quick-access", false, ActivationKind::QuickAccess),
+        ("other", false, ActivationKind::Show),
+    ] {
+        let expected = Launch {
+            minimized,
+            asks_for,
+        };
+        assert_eq!(launch(arguments([argument])), Ok(expected));
+    }
 }
 
 #[test]
@@ -360,10 +369,55 @@ fn starting_again_raises_the_window_that_cannot_open_the_vault() {
     drop(shell);
     let mut window = blocked_window(Theme::Light, "Fictional reason.".into(), &activator);
     assert_eq!(window.take_window_command(), None);
-    activator.activate();
+    activator.asked_for(ActivationKind::Show);
     window.runtime.advance(std::time::Duration::ZERO);
     assert_eq!(
         window.take_window_command(),
         Some(platform::WindowCommand::ShowAndFocus)
     );
+}
+
+#[test]
+fn a_second_start_opens_what_it_was_asked_for_in_the_first() {
+    use latticeui::css::sheet::Stylesheet;
+    use latticeui::layout::FixedAdvance;
+    use latticeui::ui::{Context, El, Program, Runtime, el};
+    use sesame_native_ui::Msg;
+    use std::time::{Duration, Instant};
+
+    #[derive(Default)]
+    struct Heard(Vec<Msg>);
+    impl Program for Heard {
+        type Msg = Msg;
+        fn update(&mut self, message: Msg, _: &mut Context<Msg>) {
+            self.0.push(message);
+        }
+        fn view(&self) -> El<Msg> {
+            el("div")
+        }
+    }
+
+    let Some(_home) = in_own_home() else { return };
+    let style = stylist(Stylesheet::parse(""), 390., 800., false);
+    let mut first = Runtime::new(Heard::default(), style, FixedAdvance);
+    let activator = Activator::default();
+    activator.aim_at(first.sender());
+    let role = claim(ActivationKind::Show, &activator).unwrap();
+    assert!(!matches!(role, SingleInstanceRole::Secondary));
+    let elsewhere = Activator::default();
+    for asks_for in [ActivationKind::QuickAccess, ActivationKind::Show] {
+        let role = claim(asks_for, &elsewhere).unwrap();
+        assert!(matches!(role, SingleInstanceRole::Secondary));
+        let until = Instant::now() + Duration::from_secs(5);
+        while first.program.0.is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+            first.advance(Duration::ZERO);
+        }
+        let heard = std::mem::take(&mut first.program.0);
+        assert_eq!(heard.len(), 1);
+        assert_eq!(
+            matches!(heard[0], Msg::OpenQuick),
+            asks_for == ActivationKind::QuickAccess
+        );
+    }
 }

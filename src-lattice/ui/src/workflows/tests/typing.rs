@@ -95,6 +95,33 @@ fn typing_goes_on_after_a_refused_shortcut_message_clears() {
 }
 
 #[test]
+fn the_pressed_shortcut_fills_its_own_field_instead_of_opening_quick_access() {
+    use crate::approval::Event;
+    for (editing, focused, opens) in [
+        (true, true, false),
+        (false, true, true),
+        (true, false, true),
+    ] {
+        let (mut rt, _, _) = opened(unlinked());
+        open(&mut rt, "settings-tab-general");
+        rt.program.integrations.shell.shortcut_editing = editing;
+        rt.program.integrations.shell.shortcut_input = "Ctrl+Shift+K".into();
+        rt.program.integrations.shell.shortcut_error = Some("Fictional refusal.");
+        for event in [Event::Focus(focused), Event::ShortcutPressed] {
+            rt.sender().send(Msg::Live(event)).unwrap();
+        }
+        refresh_view(&mut rt);
+        assert_eq!(rt.program.quick.is_some(), opens);
+        if !opens {
+            let shell = &rt.program.integrations.shell;
+            assert_eq!(shell.shortcut_input, shell.quick_access_shortcut);
+            assert!(!page(&rt).contains("Fictional refusal."));
+            assert!(shell.shortcut_editing);
+        }
+    }
+}
+
+#[test]
 fn a_vault_notice_leaves_the_open_item_in_place() {
     let (vault, snap, _) = CapableVault::new();
     let (mut rt, _host) =

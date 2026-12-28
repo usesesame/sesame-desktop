@@ -147,6 +147,8 @@ impl Desktop {
                 "Keep Sesame in the tray",
                 if no_tray {
                     "The system tray is unavailable."
+                } else if attached && shell.tray_enabled && shell.tray_missing {
+                    "This desktop shows no tray, so closing the window quits Sesame."
                 } else if attached && shell.tray_enabled {
                     "Closing the window keeps Sesame running."
                 } else if attached {
@@ -162,7 +164,7 @@ impl Desktop {
                 "Start at sign-in",
                 if unavailable {
                     "Unavailable for this vault."
-                } else if always_minimized && !shell.tray_enabled {
+                } else if always_minimized && (!shell.tray_enabled || shell.tray_missing) {
                     "Sesame opens minimized and locked."
                 } else if always_minimized {
                     "Sesame opens in the tray, locked."
@@ -199,6 +201,10 @@ impl Desktop {
                         },
                     )),
             );
+        }
+        let mut advice = String::from("This desktop sets its own keys.");
+        if let Some(program) = self.shell_host.as_ref().and_then(|host| host.command()) {
+            advice.push_str(&format!(" Add one that runs {program} --quick-access."));
         }
         let shortcut = if shell.shortcut_editing {
             el("div")
@@ -248,7 +254,11 @@ impl Desktop {
         } else {
             setting(
                 "Quick access shortcut",
-                if no_shortcut {
+                if let Some(refused) = shell.shortcut_refused {
+                    refused
+                } else if shell.shortcut_keyless {
+                    &advice
+                } else if no_shortcut {
                     "Unavailable for this vault."
                 } else if self.shell_host.is_some() {
                     ""
@@ -274,8 +284,10 @@ impl Desktop {
                         el("article")
                             .child(shortcut)
                             .children(
-                                (!shell.shortcut_editing)
-                                    .then(|| key_caps(&shell.quick_access_shortcut)),
+                                (!shell.shortcut_editing
+                                    && !shell.shortcut_keyless
+                                    && shell.shortcut_refused.is_none())
+                                .then(|| key_caps(&shell.quick_access_shortcut)),
                             )
                             .children((!shell.shortcut_editing).then(|| {
                                 action(

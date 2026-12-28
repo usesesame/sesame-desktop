@@ -72,4 +72,25 @@ mod tests {
             if cfg!(windows) { terminal } else { desktop }
         );
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_appimage_names_its_own_file_and_not_where_it_is_mounted() {
+        let image = std::ffi::OsStr::new("/home/reader/Sesame.AppImage");
+        if std::env::var_os("APPIMAGE").is_some_and(|set| set == image) {
+            assert_eq!(startup_executable().unwrap(), Path::new(image));
+            return;
+        }
+        let finished = std::process::Command::new(std::env::current_exe().unwrap())
+            .env("APPIMAGE", image)
+            .arg("--exact")
+            .arg(std::thread::current().name().unwrap())
+            .output()
+            .unwrap();
+        let output = String::from_utf8_lossy(&finished.stdout);
+        assert!(
+            finished.status.success() && output.contains("1 passed"),
+            "{output}"
+        );
+    }
 }

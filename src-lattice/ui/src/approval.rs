@@ -25,6 +25,7 @@ pub trait Bridge: Send + Sync {
     fn editing(&self, _editing: bool) {}
     fn bind(&self, sender: latticeui::ui::Sender<Msg>);
     fn focus(&self, focused: bool);
+    fn copies_in_background(&self, _available: bool) {}
     fn bind_reset(&self, sender: latticeui::ui::ResetSender<Msg>);
 }
 
@@ -72,6 +73,7 @@ pub struct ClipboardJob {
     pub value: Secret,
     pub lifetime: Duration,
     pub expires: Option<Instant>,
+    pub from_quick_access: bool,
     pub active: AtomicBool,
     pub reply: SyncSender<bool>,
 }
@@ -119,6 +121,14 @@ pub struct UpdateProgress {
     pub percent: u8,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShortcutAnswer {
+    Ready(String),
+    NoKeys(String),
+    Taken { old_keys_work: bool },
+    Declined,
+}
+
 #[derive(Clone, Debug)]
 pub enum Event {
     UpdateResult(std::sync::Weak<()>, String),
@@ -139,7 +149,9 @@ pub enum Event {
     StayUnlocked,
     PairingExpired(String),
     Tray(bool, bool),
-    Shortcut(Option<String>),
+    TrayShown(bool),
+    Shortcut(ShortcutAnswer),
+    ShortcutPressed,
     Quit,
     Clipboard(Arc<ClipboardJob>),
     Show(Arc<Offer>),
@@ -155,6 +167,7 @@ pub enum Event {
     Ready(u64),
     Focus(bool),
     Activate,
+    CloseAsked,
     StepBack,
     Refresh,
 }
@@ -181,6 +194,11 @@ impl Panel {
     pub fn stop_sync(&mut self) {
         self.pending_icons = None;
         self.offered_conflict = None;
+    }
+    fn copies_for_quick_access(&self) -> bool {
+        self.clipboard
+            .as_ref()
+            .is_some_and(|job| job.from_quick_access)
     }
     pub fn clipboard_result(&mut self, success: bool) -> bool {
         if let Some(job) = self.clipboard.take() {
@@ -634,7 +652,7 @@ impl Desktop {
             Event::Ready(id) if !input && same(id) => {}
             Event::Clipboard(job) if !input => {
                 if !job.active.load(Ordering::Acquire)
-                    || !self.approval.focused
+                    || !(self.approval.focused || job.from_quick_access)
                     || self.approval.visible()
                     || self.key_dialog_open()
                     || self.approval.clipboard.is_some()
@@ -665,9 +683,7 @@ impl Desktop {
                 self.approval.clipboard = Some(job);
             }
             Event::Tray(enabled, ok) if !input => {
-                if std::mem::take(&mut self.hide_into_tray) && enabled {
-                    self.window_command = Some(WindowCommand::Hide);
-                }
+                self.hide_into_tray &= enabled;
                 let prefs = &mut self.integrations.shell;
                 prefs.tray_enabled = enabled;
                 prefs.registration_pending = false;
@@ -676,30 +692,66 @@ impl Desktop {
                 } else {
                     prefs.shortcut_error = Some("Sesame couldn't update the tray icon.");
                 }
+                self.settle_into_tray();
             }
-            Event::Shortcut(label) if !input => {
+            Event::TrayShown(shown) if !input => {
+                self.integrations.shell.tray_missing = !shown;
+                self.settle_into_tray();
+            }
+            Event::Shortcut(answer) if !input => {
                 let prefs = &mut self.integrations.shell;
                 let restored = std::mem::take(&mut prefs.restoring_shortcut);
                 prefs.registration_pending = false;
                 prefs.notice = None;
-                if let Some(label) = label {
-                    prefs.notice = (!restored).then(|| format!("{label} opens quick access."));
-                    prefs.quick_access_shortcut.clone_from(&label);
-                    prefs.shortcut_input.clone_from(&label);
-                    self.remember(|choice| choice.shortcut = label);
+                let (label, has_keys) = match answer {
+                    ShortcutAnswer::Ready(label) => (label, true),
+                    ShortcutAnswer::NoKeys(label) => (label, false),
+                    ShortcutAnswer::Taken { old_keys_work } => {
+                        let taken =
+                            "Something else already uses those keys. Choose another shortcut.";
+                        if old_keys_work {
+                            prefs.shortcut_error = Some(taken);
+                        } else {
+                            prefs.shortcut_keyless = false;
+                            prefs.shortcut_refused = Some(taken);
+                        }
+                        return;
+                    }
+                    ShortcutAnswer::Declined => {
+                        prefs.shortcut_error =
+                            Some("Your desktop didn't accept those keys. The old ones still work.");
+                        return;
+                    }
+                };
+                prefs.shortcut_error = None;
+                prefs.shortcut_refused = None;
+                prefs.shortcut_keyless = !has_keys;
+                prefs.notice =
+                    (!restored && has_keys).then(|| format!("{label} opens quick access."));
+                prefs.quick_access_shortcut.clone_from(&label);
+                prefs.shortcut_input.clone_from(&label);
+                self.remember(|choice| choice.shortcut = label);
+            }
+            Event::ShortcutPressed if !input => {
+                let shell = &mut self.integrations.shell;
+                if self.approval.focused && shell.shortcut_editing {
+                    shell
+                        .shortcut_input
+                        .clone_from(&shell.quick_access_shortcut);
+                    shell.shortcut_error = None;
                 } else {
-                    prefs.shortcut_error =
-                        Some("Sesame couldn't register that shortcut. Try another one.");
+                    self.open_quick(cx);
                 }
             }
             Event::Quit if !input => {
                 self.lock(cx);
-                self.window_command = Some(WindowCommand::Close);
+                cx.close();
             }
             Event::Activate if !input => {
                 self.hide_into_tray = false;
                 self.window_command = Some(WindowCommand::ShowAndFocus);
             }
+            Event::CloseAsked if !input => self.command_window(WindowCommand::Close, cx),
             Event::StepBack if !input => {
                 self.window_command = Some(if self.closes_to_tray() {
                     WindowCommand::Hide
@@ -715,8 +767,10 @@ impl Desktop {
                     self.unlock.peek = false;
                     self.workflows.tools.peek = false;
                     self.store.connected.proof_shown = false;
-                    self.approval.clipboard_result(false);
-                    self.workflows.release_armed = false;
+                    if !self.approval.copies_for_quick_access() {
+                        self.approval.clipboard_result(false);
+                        self.workflows.release_armed = false;
+                    }
                     self.approval.proof = Secret::new();
                 }
                 self.approval.arm(cx);

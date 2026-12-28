@@ -11,7 +11,7 @@
       "version": "0.1",
       "source": "git",
       "repository": "https://github.com/usesesame/lattice.git",
-      "revision": "662f69aca8b9c1911d96635feb1d8572ad35e3a4",
+      "revision": "5c7baf761ec4c4d6549b9eb43539bfecb3d9e2ba",
       "reason": "The native window toolkit, maintained by Sesame and pinned to one commit."
     },
     {
@@ -58,7 +58,7 @@
       "version": "*",
       "source": "git",
       "repository": "https://github.com/usesesame/lattice.git",
-      "revision": "662f69aca8b9c1911d96635feb1d8572ad35e3a4",
+      "revision": "5c7baf761ec4c4d6549b9eb43539bfecb3d9e2ba",
       "reason": "The layout engine Lattice carries with its own changes at the same commit."
     },
     {

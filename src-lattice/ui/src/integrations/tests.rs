@@ -1,6 +1,7 @@
 use super::*;
+use crate::shell_bridge::{DesktopShell, LastUse};
 use crate::workflows::WorkflowMsg;
-use crate::workflows::tests::alert;
+use crate::workflows::tests::{alert, screen_text};
 use latticeui::view::Action;
 use std::time::Duration;
 
@@ -33,6 +34,186 @@ fn type_into(rt: &mut TestRt, id: &str, text: &str) {
         value,
     }]);
     rt.view_mut().update().unwrap();
+}
+
+struct Never;
+
+impl LastUse for Never {
+    fn last_use(&mut self) -> Option<std::time::Instant> {
+        None
+    }
+}
+
+#[test]
+fn settings_promise_a_shortcut_only_when_the_desktop_gave_it_keys() {
+    use crate::approval::{Event, ShortcutAnswer};
+    let advice = "This desktop sets its own keys. Add one that runs sesame --quick-access.";
+    let taken = "Something else already uses those keys. Choose another shortcut.";
+    let label = || "Ctrl+Alt+K".to_owned();
+    for (answer, shown) in [
+        (ShortcutAnswer::Ready(label()), [true, false, false]),
+        (ShortcutAnswer::NoKeys(label()), [false, true, false]),
+        (
+            ShortcutAnswer::Taken {
+                old_keys_work: false,
+            },
+            [false, false, true],
+        ),
+    ] {
+        let shell = DesktopShell::installed("/usr/bin/sesame".into(), false, Never).unwrap();
+        let page = Desktop::scene(false, true, "settings-general").with_shell_host(shell);
+        let mut rt = make_runtime(page);
+        let answer = Msg::Live(Event::Shortcut(answer));
+        rt.sender().send(answer).unwrap();
+        rt.advance(Duration::ZERO);
+        rt.view_mut().update().unwrap();
+        let said = ["Ctrl+Alt+K opens quick access", advice, taken];
+        assert_eq!(said.map(|text| screen_text(&rt, text)), shown);
+        assert_eq!(screen_text(&rt, "K"), shown[0]);
+        for page in [Page::Vault, Page::Settings] {
+            rt.sender().send(Msg::Navigate(page)).unwrap();
+            rt.advance(Duration::ZERO);
+            rt.view_mut().update().unwrap();
+        }
+        assert_eq!(
+            [advice, taken].map(|text| screen_text(&rt, text)),
+            shown[1..]
+        );
+        assert_eq!(screen_text(&rt, "Ctrl"), shown[0]);
+        rt.sender()
+            .send(Msg::Live(Event::Shortcut(ShortcutAnswer::Ready(label()))))
+            .unwrap();
+        rt.advance(Duration::ZERO);
+        rt.view_mut().update().unwrap();
+        assert!(screen_text(&rt, "Ctrl+Alt+K opens quick access"));
+        assert!(!screen_text(&rt, taken) && !screen_text(&rt, advice));
+    }
+}
+
+#[test]
+fn settings_name_the_program_that_is_really_running() {
+    use crate::approval::{Event, ShortcutAnswer};
+    let image = "/home/reader/Sesame.AppImage";
+    for (shell, advice) in [
+        (
+            DesktopShell::installed(image.into(), false, Never),
+            "This desktop sets its own keys. Add one that runs /home/reader/Sesame.AppImage --quick-access.",
+        ),
+        (
+            DesktopShell::trial("app.usesesame.advice-test", false, Never),
+            "This desktop sets its own keys.",
+        ),
+    ] {
+        let page = Desktop::scene(false, true, "settings-general").with_shell_host(shell.unwrap());
+        let mut rt = make_runtime(page);
+        let answer = ShortcutAnswer::NoKeys("Ctrl+Alt+K".into());
+        rt.sender()
+            .send(Msg::Live(Event::Shortcut(answer)))
+            .unwrap();
+        rt.advance(Duration::ZERO);
+        rt.view_mut().update().unwrap();
+        assert!(screen_text(&rt, advice));
+    }
+}
+
+#[test]
+fn refused_keys_leave_the_working_ones_on_the_page_and_in_memory() {
+    use crate::approval::{Event, ShortcutAnswer};
+    let taken = "Something else already uses those keys. Choose another shortcut.";
+    let declined = "Your desktop didn't accept those keys. The old ones still work.";
+    for (answer, said) in [
+        (
+            ShortcutAnswer::Taken {
+                old_keys_work: true,
+            },
+            taken,
+        ),
+        (ShortcutAnswer::Declined, declined),
+    ] {
+        let mut rt = make_runtime(Desktop::scene(false, true, "settings-general"));
+        let before = rt.program.integrations.shell.quick_access_shortcut.clone();
+        rt.sender()
+            .send(Msg::Live(Event::Shortcut(answer)))
+            .unwrap();
+        rt.advance(Duration::ZERO);
+        rt.view_mut().update().unwrap();
+        assert!(screen_text(&rt, said) && screen_text(&rt, "Ctrl"));
+        assert_eq!(rt.program.integrations.shell.quick_access_shortcut, before);
+    }
+}
+
+#[test]
+fn settings_say_what_closing_does_when_the_desktop_shows_no_tray() {
+    use crate::{approval::Event, shell_bridge::ShellHost};
+    use latticeui::platform::shell::{ShellCapabilities, capabilities};
+    struct Tray;
+    impl ShellHost for Tray {
+        fn capabilities(&self) -> ShellCapabilities {
+            ShellCapabilities {
+                system_tray: true,
+                autostart: true,
+                ..capabilities()
+            }
+        }
+        fn registers_in_background(&self) -> bool {
+            true
+        }
+        fn always_starts_minimized(&self) -> bool {
+            true
+        }
+        fn open_external_url(&mut self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn set_autostart(&mut self, _: bool, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn apply_quick_access_shortcut(&mut self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    struct Vault;
+    impl backend::RecordVault for Vault {
+        fn save(
+            &mut self,
+            _: backend::Draft<String, String>,
+            _: Option<Secret>,
+            _: &dyn Fn() -> bool,
+        ) -> Result<backend::Record, backend::Failure> {
+            Err(backend::Failure::Unsupported)
+        }
+        fn refresh(&mut self) -> Result<backend::Snapshot, backend::Failure> {
+            Ok(backend::Snapshot::default())
+        }
+        fn search(&mut self, _: &str) -> Result<Vec<String>, backend::Failure> {
+            Ok(Vec::new())
+        }
+        fn lock(&mut self) {}
+    }
+    let desktop = Desktop::with_records(false, backend::Snapshot::default(), Vault)
+        .unwrap()
+        .with_shell_host(Tray);
+    let mut rt = make_runtime(desktop);
+    rt.program.page = Some(crate::Page::Settings);
+    rt.program.workflows.settings_tab = SettingsTab::General;
+    let on = Msg::Live(Event::Tray(true, true));
+    rt.sender().send(on).unwrap();
+    for shown in [true, false, true] {
+        let told = Msg::Live(Event::TrayShown(shown));
+        rt.sender().send(told).unwrap();
+        rt.advance(Duration::ZERO);
+        rt.view_mut().update().unwrap();
+        for (text, expected) in [
+            ("Closing the window keeps Sesame running.", shown),
+            ("Sesame opens in the tray, locked.", shown),
+            (
+                "This desktop shows no tray, so closing the window quits Sesame.",
+                !shown,
+            ),
+            ("Sesame opens minimized and locked.", !shown),
+        ] {
+            assert_eq!(screen_text(&rt, text), expected, "{text}");
+        }
+    }
 }
 
 fn button_text(rt: &TestRt, id: &str) -> String {

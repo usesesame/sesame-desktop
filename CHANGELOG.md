@@ -4,6 +4,33 @@ Every released version has a section here. The release workflow reads the
 section matching the tag and puts it at the top of the GitHub release, so a
 release cannot be published without saying what changed in it.
 
+## 0.9.1
+
+**Your tray is back, copying works on Windows again, and quick access looks
+amazing!**
+
+### What's new
+
+- **Quick access floats now!** It's a clean panel over whatever you're doing,
+  with no window around it. Press Esc or click beside it and it's gone!
+- **Copy and carry on!** Pick a login and the app you were in stays in front.
+  If your Linux desktop doesn't allow that, Sesame steps forward for a moment.
+- **Ctrl+Alt+S works on current Hyprland!** Sesame sets it up by itself, and
+  you can pick other keys in Settings. If your desktop gives apps no keys,
+  Settings shows the command to bind.
+
+### Fixed
+
+- **Copying a password works on Windows!** In 0.9.0 it could get lost on the
+  way to the clipboard.
+- **Sesame's own icon is back in the Windows tray!** It returns by itself when
+  the taskbar restarts, too. If you don't see it, look behind the arrow next to
+  the clock and drag it out once.
+- **The tray menu works in Waybar!** It used to open as an empty box.
+- **Closing the window works on Hyprland!** Sesame steps into the tray and keeps
+  running. If your desktop has no tray, closing quits it.
+- **Set the same shortcut twice?** No more error!
+
 ## 0.9.0
 
 **Sesame goes native!**

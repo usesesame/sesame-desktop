@@ -328,16 +328,8 @@ impl Desktop {
             }
             Msg::Window(command) => {
                 if cx.from_input() {
-                    if self.store.typing.is_some() {
-                        self.retire_release(cx);
-                    }
-                    self.window_command = Some(
-                        if command == WindowCommand::Close && self.closes_to_tray() {
-                            WindowCommand::Hide
-                        } else {
-                            command
-                        },
-                    );
+                    self.command_window(command, cx);
+                    self.free_window_button(command, cx);
                 }
                 return;
             }

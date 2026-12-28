@@ -153,8 +153,37 @@ impl Desktop {
             .children(right)
     }
 
+    pub(super) fn command_window(&mut self, command: WindowCommand, cx: &mut Context<Msg>) {
+        if self.store.typing.is_some() {
+            self.retire_release(cx);
+        }
+        self.window_command = Some(
+            if command == WindowCommand::Close && self.closes_to_tray() {
+                WindowCommand::Hide
+            } else {
+                command
+            },
+        );
+    }
+
+    pub(super) fn free_window_button(&self, pressed: WindowCommand, cx: &mut Context<Msg>) {
+        if self.page.is_none() && !self.is_setup_active() {
+            cx.focus(self.unlock_target());
+        } else if pressed != WindowCommand::ToggleMaximize {
+            cx.blur();
+        }
+    }
+
+    pub(super) fn settle_into_tray(&mut self) {
+        if self.hide_into_tray && self.closes_to_tray() {
+            self.hide_into_tray = false;
+            self.window_command = Some(WindowCommand::Hide);
+        }
+    }
+
     pub(super) fn closes_to_tray(&self) -> bool {
         self.integrations.shell.tray_enabled
+            && !self.integrations.shell.tray_missing
             && self
                 .shell_host
                 .as_ref()

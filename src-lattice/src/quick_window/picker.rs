@@ -1,6 +1,9 @@
 use super::*;
 use latticeui::{
-    platform::{self, App, ClipboardRequest, Event as Input, Key, Reply, WindowOptions},
+    platform::{
+        self, App, ClipboardRequest, Event as Input, Key, Reply, WindowOptions,
+        panel_shows_what_is_behind,
+    },
     raster::{Canvas, PixelRect},
     text::SystemText,
     ui::{Context, El, Program, Runtime, el},
@@ -25,6 +28,7 @@ struct Picker {
     selected: usize,
     page: Arc<Screen>,
     focused: bool,
+    floating: bool,
     pipe: std::sync::mpsc::SyncSender<Request>,
 }
 
@@ -132,7 +136,11 @@ impl Program for Picker {
                                 "secondary-button"
                             })
                             .on_click(Action::Select(serial, selected, Some(index)))
-                            .text(name.clone())
+                            .child(el("span").text(name.clone()))
+                            .children(
+                                KEYS.get(index)
+                                    .map(|keys| el("kbd").attr("aria-hidden", "true").text(*keys)),
+                            )
                     }))
                     .children((!opens).then(|| {
                         el("button")
@@ -143,7 +151,11 @@ impl Program for Picker {
                             .text(OPEN)
                     }))
             });
-        el("body").child(
+        let mut body = el("body").class("quick-panel");
+        if self.floating {
+            body = body.class("floating");
+        }
+        body.child(
             el("main")
                 .class("native-quick")
                 .on_key(|e| {
@@ -154,23 +166,36 @@ impl Program for Picker {
                     }
                 })
                 .child(
-                    el("input")
-                        .id("picker-input")
-                        .attr("placeholder", "Search Sesame…")
-                        .attr("aria-label", "Search saved items")
-                        .attr("value", &self.query)
-                        .on_input(Action::Search)
-                        .on_key(move |e| match e.key {
-                            Key::Up | Key::Down if e.pressed => {
-                                Some(Action::Move(e.key == Key::Down))
-                            }
-                            Key::Enter if e.pressed && !e.repeat => Some(Action::Select(
-                                serial,
-                                selected,
-                                if e.modifiers.shift { second } else { primary },
-                            )),
-                            _ => None,
-                        }),
+                    el("div")
+                        .class("quick-field")
+                        .child(glyph("search", 20, 1.9))
+                        .child(
+                            el("input")
+                                .id("picker-input")
+                                .attr("placeholder", "Search your vault")
+                                .attr("aria-label", "Search saved items")
+                                .attr("value", &self.query)
+                                .on_input(Action::Search)
+                                .on_key(move |e| match e.key {
+                                    Key::Up | Key::Down if e.pressed => {
+                                        Some(Action::Move(e.key == Key::Down))
+                                    }
+                                    Key::Enter if e.pressed && !e.repeat => Some(Action::Select(
+                                        serial,
+                                        selected,
+                                        if e.modifiers.shift { second } else { primary },
+                                    )),
+                                    _ => None,
+                                }),
+                        )
+                        .child(
+                            el("button")
+                                .class("quick-close")
+                                .attr("type", "button")
+                                .attr("aria-label", "Close")
+                                .on_click(Action::Close)
+                                .child(el("kbd").text("Esc")),
+                        ),
                 )
                 .child(results)
                 .children(actions),
@@ -246,6 +271,14 @@ impl Program for Picker {
 }
 
 const OPEN: &str = "Open in Sesame";
+const KEYS: [&str; 2] = ["Enter", "Shift Enter"];
+const CARD: (u32, u32) = (640, 486);
+const SHADOW: u32 = 28;
+
+fn size(floating: bool) -> (u32, u32) {
+    let around = if floating { SHADOW * 2 } else { 0 };
+    (CARD.0 + around, CARD.1 + around)
+}
 
 fn icon_action(name: &str, label: String) -> El<Action> {
     el("button")
@@ -256,7 +289,7 @@ fn icon_action(name: &str, label: String) -> El<Action> {
         .child(glyph(name, 16, 1.8))
 }
 
-const FOCUS_GRACE: Duration = Duration::from_millis(1200);
+const FOCUS_GRACE: Duration = Duration::from_millis(if cfg!(windows) { 300 } else { 1200 });
 
 struct Popup(Runtime<Picker, SystemText>, Option<Instant>);
 impl App for Popup {
@@ -325,7 +358,9 @@ pub fn run() -> Result<(), String> {
     send(&mut pipe, &Request::Search(1, String::new())).map_err(|_| error)?;
     let first: Screen = receive(&mut input, 65536).map_err(|_| error)?;
     let assets = load();
-    let style = stylist(assets.sheet, 580., 540., first.dark);
+    let floating = panel_shows_what_is_behind();
+    let (width, height) = size(floating);
+    let style = stylist(assets.sheet, width as f32, height as f32, first.dark);
     let (tx, rx) = std::sync::mpsc::sync_channel::<Request>(4);
     let picker = Picker {
         query: String::new(),
@@ -333,6 +368,7 @@ pub fn run() -> Result<(), String> {
         selected: 0,
         page: Arc::new(first),
         focused: false,
+        floating,
         pipe: tx,
     };
     let mut app = Popup(Runtime::new(picker, style, assets.text), None);
@@ -358,9 +394,10 @@ pub fn run() -> Result<(), String> {
     let options = WindowOptions {
         title: "Sesame Quick access".into(),
         app_id: "app.usesesame.desktop.preview.quick".into(),
-        width: 580,
-        height: 540,
+        width,
+        height,
         start_minimized: false,
+        panel: true,
     };
     platform::run(options, &mut app).map_err(|_| error.into())
 }
@@ -374,6 +411,10 @@ mod tests {
     }
 
     fn popup_with(dark: bool, rows: Vec<Row>) -> Popup {
+        popup_on(false, dark, rows)
+    }
+
+    fn popup_on(floating: bool, dark: bool, rows: Vec<Row>) -> Popup {
         let assets = load();
         let (pipe, _) = std::sync::mpsc::sync_channel(4);
         let picker = Picker {
@@ -387,12 +428,12 @@ mod tests {
                 rows,
             }),
             focused: true,
+            floating,
             pipe,
         };
-        Popup(
-            Runtime::new(picker, stylist(assets.sheet, 580., 540., dark), assets.text),
-            None,
-        )
+        let (width, height) = size(floating);
+        let style = stylist(assets.sheet, width as f32, height as f32, dark);
+        Popup(Runtime::new(picker, style, assets.text), None)
     }
 
     fn saved_rows() -> Vec<Row> {
@@ -421,28 +462,30 @@ mod tests {
 
     #[test]
     fn the_picker_is_readable_in_both_themes() {
-        for dark in [false, true] {
-            let mut popup = popup_with(dark, saved_rows());
-            let mut canvas = Canvas::new(580, 540, 1., latticeui::style::value::Rgba::WHITE);
+        for (dark, floating) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut popup = popup_on(floating, dark, saved_rows());
+            let (width, height) = size(floating);
+            let (width, height) = (width as usize, height as usize);
+            let clear = latticeui::style::value::Rgba::TRANSPARENT;
+            let mut canvas = Canvas::new(width, height, 1., clear);
+            popup.draw(&mut canvas);
+            popup.0.advance(Duration::from_secs(1));
             popup.draw(&mut canvas);
             if let Some(folder) = std::env::var_os("SESAME_DESIGN_OUT") {
-                let mut bytes = b"P6\n580 540\n255\n".to_vec();
-                for y in 0..540 {
-                    for x in 0..580 {
-                        bytes.extend_from_slice(&canvas.pixel(x, y)[..3]);
-                    }
-                }
                 let theme = if dark { "dark" } else { "light" };
-                let name = format!("quick-window-580-{theme}.ppm");
-                std::fs::write(std::path::Path::new(&folder).join(name), bytes).unwrap();
+                let place = if floating { "floating" } else { "window" };
+                let name = format!("quick-access-{place}-{theme}.png");
+                std::fs::write(std::path::Path::new(&folder).join(name), canvas.to_png()).unwrap();
             }
-            for (x, y) in [(3, 3), (576, 3), (3, 536), (576, 536)] {
-                let edge = brightness(&canvas, x, y);
-                assert!(
-                    if dark { edge < 200 } else { edge > 700 },
-                    "{x},{y}: {edge}"
-                );
+            for x in [0, width - 1] {
+                for y in [0, height - 1] {
+                    let alpha = canvas.pixel(x, y)[3];
+                    assert_eq!(alpha, if floating { 0 } else { 255 }, "{x},{y}");
+                }
             }
+            let inset = if floating { SHADOW as usize } else { 0 };
+            let page = brightness(&canvas, inset + 40, height - inset - 3);
+            assert!(if dark { page < 200 } else { page > 700 }, "{page}");
             let tree = popup.0.view().doc.clone();
             let title = tree
                 .descendants(tree.root())
@@ -455,7 +498,6 @@ mod tests {
                 .visible_bounds(tree.parent(title).unwrap())
                 .unwrap();
             assert!(place.x >= 16. && place.width > 40., "{place:?}");
-            let page = brightness(&canvas, 3, 536);
             let contrast = (place.x as usize..(place.x + place.width) as usize)
                 .flat_map(|x| {
                     (place.y as usize..(place.y + place.height) as usize).map(move |y| (x, y))
@@ -474,9 +516,13 @@ mod tests {
             doc.element(*node)
                 .is_some_and(|found| found.has_class(class))
         });
+        let words = |node| {
+            let parts = doc.descendants(node).into_iter();
+            parts.filter_map(|part| doc.text(part)).collect::<Vec<_>>()
+        };
         bar.into_iter()
-            .flat_map(|bar| doc.descendants(bar))
-            .filter_map(|node| doc.text(node).map(str::to_owned))
+            .flat_map(|bar| doc.children(bar).to_vec())
+            .map(|button| words(button).join(", "))
             .collect()
     }
 
@@ -497,11 +543,16 @@ mod tests {
     #[test]
     fn the_action_bar_belongs_to_the_chosen_item() {
         let mut popup = popup_with(false, saved_rows());
-        let first = ["Copy password", "Copy username", "Copy 2FA code", OPEN];
+        let first = [
+            "Copy password, Enter",
+            "Copy username, Shift Enter",
+            "Copy 2FA code",
+            OPEN,
+        ];
         assert_eq!(labels(&mut popup, "picker-actions"), first);
         press(&mut popup, "More for Orbit Travel");
         assert_eq!(popup.0.program.selected, 2);
-        let next = ["Copy password", "Copy username", OPEN];
+        let next = ["Copy password, Enter", "Copy username, Shift Enter", OPEN];
         assert_eq!(labels(&mut popup, "picker-actions"), next);
         let redraw = |popup: &mut Popup| {
             popup.0.sender().send(Action::Start).unwrap();
@@ -509,7 +560,10 @@ mod tests {
         };
         popup.0.program.selected = 4;
         redraw(&mut popup);
-        assert_eq!(labels(&mut popup, "picker-actions"), [OPEN]);
+        assert_eq!(
+            labels(&mut popup, "picker-actions"),
+            ["Open in Sesame, Enter"]
+        );
         popup.0.program.requested += 1;
         redraw(&mut popup);
         assert!(labels(&mut popup, "picker-actions").is_empty());

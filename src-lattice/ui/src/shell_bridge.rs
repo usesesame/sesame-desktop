@@ -2,7 +2,7 @@ use latticeui::platform::shell::{
     Autostart, AutostartSpec, MINIMIZED_LAUNCH_ARG, ShellCapabilities, UrlPolicy, capabilities,
     open_external_url, parse_shortcut, validate_external_url,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const SESAME_APP_ID: &str = "app.usesesame.desktop";
 
@@ -19,6 +19,9 @@ pub trait ShellHost: Send + 'static {
         false
     }
     fn ask_last_use(&mut self) {}
+    fn command(&self) -> Option<String> {
+        None
+    }
     fn opened_minimized(&self) -> bool {
         false
     }
@@ -91,6 +94,29 @@ impl ShellHost for NativeShellHost {
         capabilities()
     }
 
+    fn command(&self) -> Option<String> {
+        if !self.launch_args.is_empty() {
+            return None;
+        }
+        if self.executable == Path::new("/usr/bin/sesame") {
+            return Some("sesame".into());
+        }
+        let path = self.executable.display().to_string();
+        let plain = if cfg!(windows) { "/\\:._-" } else { "/._-" };
+        Some(
+            if path
+                .chars()
+                .all(|letter| letter.is_alphanumeric() || plain.contains(letter))
+            {
+                path
+            } else if cfg!(windows) {
+                format!("\"{path}\"")
+            } else {
+                format!("'{}'", path.replace('\'', r"'\''"))
+            },
+        )
+    }
+
     fn open_external_url(&mut self, url: &str) -> Result<(), String> {
         let checked = validate_external_url(url, UrlPolicy::Web).map_err(|e| e.to_string())?;
         open_external_url(&checked, UrlPolicy::Web).map_err(|e| e.to_string())
@@ -134,4 +160,39 @@ fn trial_only_supports_web_links() {
 }
 
 mod desktop;
+mod mark;
 pub use desktop::{Activator, DesktopShell, LastUse, SystemStartup};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn advice_names_a_program_the_person_can_run() {
+        let command = |path: &str| {
+            NativeShellHost::new(SESAME_APP_ID, "Sesame", path.into())
+                .command()
+                .unwrap()
+        };
+        assert_eq!(command("/usr/bin/sesame"), "sesame");
+        let image = "/home/reader/Sesame.AppImage";
+        assert_eq!(command(image), image);
+        #[cfg(target_os = "linux")]
+        for folder in [
+            "My apps",
+            "My $HOME",
+            "Reader's `id`",
+            "a\"b\\c;d",
+            "~",
+            "Žalia",
+        ] {
+            let path = format!("/home/reader/{folder}/Sesame.AppImage");
+            let read = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(format!("printf '%s|' {}", command(&path)))
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8(read.stdout).unwrap(), format!("{path}|"));
+        }
+    }
+}
