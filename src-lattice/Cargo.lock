@@ -1679,7 +1679,7 @@ dependencies = [
 [[package]]
 name = "latticeui"
 version = "0.1.0"
-source = "git+https://github.com/usesesame/lattice.git?rev=662f69aca8b9c1911d96635feb1d8572ad35e3a4#662f69aca8b9c1911d96635feb1d8572ad35e3a4"
+source = "git+https://github.com/usesesame/lattice.git?rev=34e49bd3dc393bf301cd09c5f5c7c99c2f18b88e#34e49bd3dc393bf301cd09c5f5c7c99c2f18b88e"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -1697,6 +1697,7 @@ dependencies = [
  "taffy",
  "wayland-client",
  "wayland-protocols",
+ "wayland-protocols-wlr",
  "wgpu",
  "windows-sys 0.61.2",
  "winit",
@@ -3443,7 +3444,7 @@ dependencies = [
 [[package]]
 name = "taffy"
 version = "0.16.1"
-source = "git+https://github.com/usesesame/lattice.git?rev=662f69aca8b9c1911d96635feb1d8572ad35e3a4#662f69aca8b9c1911d96635feb1d8572ad35e3a4"
+source = "git+https://github.com/usesesame/lattice.git?rev=34e49bd3dc393bf301cd09c5f5c7c99c2f18b88e#34e49bd3dc393bf301cd09c5f5c7c99c2f18b88e"
 dependencies = [
  "cssparser",
  "rustc-hash 2.1.5",
@@ -3959,6 +3960,19 @@ dependencies = [
  "bitflags 2.13.2",
  "wayland-backend",
  "wayland-client",
+ "wayland-scanner",
+]
+
+[[package]]
+name = "wayland-protocols-wlr"
+version = "0.3.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eb04e52f7836d7c7976c78ca0250d61e33873c34156a2a1fc9474828ec268234"
+dependencies = [
+ "bitflags 2.13.2",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
  "wayland-scanner",
 ]
 
