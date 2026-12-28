@@ -610,6 +610,7 @@ impl Default for TerminalState {
 pub(super) struct ShellPrefs {
     pub(super) tray_enabled: bool,
     pub(super) tray_missing: bool,
+    pub(super) shortcut_keyless: bool,
     pub(super) registration_pending: bool,
     pub(super) autostart_enabled: bool,
     pub(super) start_minimized: bool,
@@ -626,6 +627,7 @@ impl Default for ShellPrefs {
         Self {
             tray_enabled: true,
             tray_missing: false,
+            shortcut_keyless: false,
             registration_pending: false,
             autostart_enabled: false,
             start_minimized: false,

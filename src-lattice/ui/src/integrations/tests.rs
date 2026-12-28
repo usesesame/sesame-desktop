@@ -1,6 +1,6 @@
 use super::*;
 use crate::workflows::WorkflowMsg;
-use crate::workflows::tests::alert;
+use crate::workflows::tests::{alert, screen_text};
 use latticeui::view::Action;
 use std::time::Duration;
 
@@ -33,6 +33,21 @@ fn type_into(rt: &mut TestRt, id: &str, text: &str) {
         value,
     }]);
     rt.view_mut().update().unwrap();
+}
+
+#[test]
+fn settings_promise_a_shortcut_only_when_the_desktop_gave_it_keys() {
+    let advice = "This desktop sets its own keys. Add one that runs sesame --quick-access.";
+    for has_keys in [true, false] {
+        let mut rt = make_runtime(Desktop::scene(false, true, "settings-general"));
+        let bound = crate::approval::Event::Shortcut(Some("Ctrl+Alt+K".into()), has_keys);
+        rt.sender().send(Msg::Live(bound)).unwrap();
+        rt.advance(Duration::ZERO);
+        rt.view_mut().update().unwrap();
+        assert_eq!(screen_text(&rt, "Ctrl+Alt+K opens quick access"), has_keys);
+        assert_eq!(screen_text(&rt, "K"), has_keys);
+        assert_eq!(screen_text(&rt, advice), !has_keys);
+    }
 }
 
 fn button_text(rt: &TestRt, id: &str) -> String {

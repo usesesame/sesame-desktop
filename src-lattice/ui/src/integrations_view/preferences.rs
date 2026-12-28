@@ -252,6 +252,8 @@ impl Desktop {
                 "Quick access shortcut",
                 if no_shortcut {
                     "Unavailable for this vault."
+                } else if shell.shortcut_keyless {
+                    "This desktop sets its own keys. Add one that runs sesame --quick-access."
                 } else if self.shell_host.is_some() {
                     ""
                 } else {
@@ -276,7 +278,7 @@ impl Desktop {
                         el("article")
                             .child(shortcut)
                             .children(
-                                (!shell.shortcut_editing)
+                                (!shell.shortcut_editing && !shell.shortcut_keyless)
                                     .then(|| key_caps(&shell.quick_access_shortcut)),
                             )
                             .children((!shell.shortcut_editing).then(|| {

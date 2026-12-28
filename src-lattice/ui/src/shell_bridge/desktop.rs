@@ -125,11 +125,12 @@ fn register(id: String, tooltip: &'static str, target: Target, receiver: mpsc::R
                         action(&events, TrayMenuAction::QuickAccess)
                     })
                 });
+                let has_keys = result.as_ref().is_ok_and(|handle| handle.has_keys());
                 let ok = result.is_ok();
                 if let Ok(handle) = result {
                     shortcut = Some(handle)
                 }
-                post(&target, Event::Shortcut(ok.then_some(label)));
+                post(&target, Event::Shortcut(ok.then_some(label), has_keys));
             }
         }
     }

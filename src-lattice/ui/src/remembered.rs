@@ -158,7 +158,7 @@ mod tests {
         let mut cx = Context::default();
         desktop.update(Msg::Live(Event::Tray(true, true)), &mut cx);
         desktop.update(
-            Msg::Live(Event::Shortcut(Some("Ctrl+Shift+K".into()))),
+            Msg::Live(Event::Shortcut(Some("Ctrl+Shift+K".into()), true)),
             &mut cx,
         );
         let shell = &desktop.integrations.shell;
@@ -173,7 +173,7 @@ mod tests {
         desktop.restore_registrations();
         let mut cx = Context::default();
         desktop.update(Msg::Live(Event::Tray(false, false)), &mut cx);
-        desktop.update(Msg::Live(Event::Shortcut(None)), &mut cx);
+        desktop.update(Msg::Live(Event::Shortcut(None, false)), &mut cx);
         assert!(!desktop.integrations.shell.tray_enabled);
         assert!(desktop.integrations.shell.shortcut_error.is_some());
         assert!(saves.lock().unwrap().is_empty());
