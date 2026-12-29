@@ -68,7 +68,7 @@
     },
     {
       "name": "tokio",
-      "version": "1.54",
+      "version": "1.55",
       "reason": "Already admitted for the shared Sesame libraries."
     },
     {
