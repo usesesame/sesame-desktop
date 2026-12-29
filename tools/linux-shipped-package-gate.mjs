@@ -440,6 +440,11 @@ export function rpmPackages(rpmDatabase, expectedArchitecture) {
       await command('sudo', ['-n', 'rpm', '--dbpath', rpmDatabase, '-i', '--nodeps', '--force', packagePath])
       return installed(packagePath)
     },
+    upgradeTo: async (packagePath) => {
+      await command('sudo', ['-n', 'rpm', '--dbpath', rpmDatabase, '-U', '--nodeps', packagePath])
+      return installed(packagePath)
+    },
+    installedVersion: () => rpm('-q', '--qf', '%{VERSION}', 'sesame').catch(() => ''),
   }
 }
 

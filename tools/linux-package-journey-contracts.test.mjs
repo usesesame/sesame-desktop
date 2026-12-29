@@ -467,7 +467,7 @@ test('the shipped gate needs the previous release checksums whenever it is given
   assert.match(rpmUpgrade.stderr, /only runs against deb/)
 })
 
-test('an rpm install proves that exactly the requested package is on the machine', { skip: process.platform === 'win32' }, async () => {
+test('an rpm install or update proves that exactly the requested package is on the machine', { skip: process.platform === 'win32' }, async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'sesame-rpm-install-'))
   const previousPath = process.env.PATH
   try {
@@ -480,7 +480,8 @@ case " $* " in
   *" -qp "*) printf '${'a'.repeat(64)}' ;;
   *" -q "*HEADER*) test -e '${installed}' && printf '${'a'.repeat(64)}' ;;
   *" -ql "*) printf '/usr/bin/sesame\\n/usr/bin/sesame-browser-host' ;;
-  *" -i "*) echo "$last" > '${installed}' ;;
+  *" -q "*VERSION*) test -e '${installed}' && printf '1.2.3' ;;
+  *" -i "*|*" -U --nodeps "*) echo "$last" > '${installed}' ;;
 esac
 `)
     for (const name of ['sudo', 'rpm']) await chmod(path.join(directory, name), 0o755)
@@ -489,8 +490,13 @@ esac
     assert.deepEqual(await packages.metadata('app.rpm'), { name: 'sesame', version: '1.2.3', release: '1', architecture: 'x86_64' })
     assert.deepEqual(await packages.install('app.rpm'), { binary: '/usr/bin/sesame', host: '/usr/bin/sesame-browser-host', listing: ['/usr/bin/sesame', '/usr/bin/sesame-browser-host'] })
     await rm(installed)
+    assert.equal(await packages.installedVersion(), '')
+    assert.equal((await packages.upgradeTo('app.rpm')).binary, '/usr/bin/sesame')
+    assert.equal(await packages.installedVersion(), '1.2.3')
+    await rm(installed)
     await writeFile(path.join(directory, 'sudo'), '#!/bin/sh\nexit 0\n')
     await assert.rejects(packages.install('app.rpm'))
+    await assert.rejects(packages.upgradeTo('app.rpm'))
   } finally {
     process.env.PATH = previousPath
     await rm(directory, { recursive: true, force: true })
