@@ -308,6 +308,7 @@ export function judgeRefusedFill(attempt, promptsBefore, approver, origin) {
   const hostname = new URL(origin).hostname
   const noMatch = attempt.feedback === `Sesame has no login it can fill on ${hostname}. In Sesame, check the login's website and its Browser filling setting.`
     || attempt.feedback === `Check the website and Browser filling setting for ${hostname}.`
+    || attempt.feedback === 'Check the website and Browser filling setting in Sesame.'
   if (!attempt.offered || !noMatch) return { ok: false, error: `The popup did not report that no login matched: ${attempt.feedback.slice(0, 200)}` }
   return { ok: true, value: { feedback: attempt.feedback.slice(0, 160) } }
 }
@@ -324,7 +325,8 @@ export function judgeLockedFill(attempt, promptsBefore, approver, origin, waitin
 }
 
 export function judgeCancelledFill(attempt, prompts) {
-  if (attempt.feedback !== 'Fill cancelled.' || prompts !== 0 || !emptyFields(attempt.values) || !emptyFields(attempt.afterUnlock)) {
+  const stopped = attempt.feedback === 'Fill cancelled.' || attempt.feedback === 'Check the new page, then try again.'
+  if (!stopped || prompts !== 0 || !emptyFields(attempt.values) || !emptyFields(attempt.afterUnlock)) {
     return { ok: false, error: 'Changing pages during unlock must cancel the request without filling or asking for approval.' }
   }
   return { ok: true }
