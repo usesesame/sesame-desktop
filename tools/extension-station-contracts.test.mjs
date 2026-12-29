@@ -287,6 +287,8 @@ test('a refusal counts only when nothing was filled, no approval was asked for a
   assert.equal(judgeRefusedFill(refused, 0, approver, otherOrigin).ok, true)
   const updated = { ...refused, feedback: 'Check the website and Browser filling setting for 127.0.0.1.' }
   assert.equal(judgeRefusedFill(updated, 0, approver, otherOrigin).ok, true)
+  const current = { ...refused, feedback: 'Check the website and Browser filling setting in Sesame.' }
+  assert.equal(judgeRefusedFill(current, 0, approver, otherOrigin).ok, true)
   assert.equal(judgeRefusedFill({ ...updated, offered: false }, 0, approver, otherOrigin).ok, false)
   assert.equal(judgeRefusedFill({ ...updated, feedback: 'Check the website and Browser filling setting for other.test.' }, 0, approver, otherOrigin).ok, false)
   assert.equal(judgeRefusedFill({ ...updated, feedback: 'No login form found.' }, 0, approver, otherOrigin).ok, false)
@@ -323,6 +325,7 @@ test('navigation must cancel the pending fill and leave both fields empty', () =
   const empty = { username: '', password: '' }
   const cancelled = { feedback: 'Fill cancelled.', values: empty, afterUnlock: empty }
   assert.equal(judgeCancelledFill(cancelled, 0).ok, true)
+  assert.equal(judgeCancelledFill({ ...cancelled, feedback: 'Check the new page, then try again.' }, 0).ok, true)
   assert.equal(judgeCancelledFill(cancelled, 1).ok, false)
   for (const change of [
     { afterUnlock: undefined }, { afterUnlock: { ...empty, password: 'filled' } }, { afterUnlock: { ...empty, username: 'filled' } },
