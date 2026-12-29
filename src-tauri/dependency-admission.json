@@ -223,7 +223,7 @@
     },
     {
       "name": "svelte",
-      "version": "5.61",
+      "version": "5.63",
       "source": "npm",
       "reason": "In use before this gate was adopted."
     },
