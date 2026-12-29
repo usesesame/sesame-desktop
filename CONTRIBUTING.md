@@ -5,10 +5,7 @@ This repository is the Sesame desktop app:
 - `src-lattice/`: the desktop app, with its colours, spacing and fonts in
   `ui/design/`
 - `src-tauri/`: the Rust vault core, the network and platform code the app
-  uses, and the host of the previous app
-- `src/` and `design/`: the interface of the previous app. Releases no longer
-  build it. It stays for a while so we can go back if the new app has a serious
-  fault
+  uses, and the Windows installer template
 - `tools/`: contract checks, release helpers, and CI scripts
 - `.github/`: delivery controls
 
@@ -51,10 +48,6 @@ The trial keeps its own vault. `npm run desktop:lattice -- --demo` shows the
 same interface with made-up logins and never touches a vault file. It is
 quicker for interface work, but anything touching the vault needs the trial.
 
-Working on the previous app also needs WebView2 on Windows, and WebKitGTK 4.1
-with its tray libraries on Linux. `npm run desktop:linux:prerequisites` names
-what is missing, and `npm run tauri:dev:browser` starts it.
-
 ## Never commit secrets
 
 Real vaults, password-manager exports, passwords, PINs, recovery kits, backup
@@ -78,14 +71,13 @@ you changed. Add `-- --list` to see the commands first.
 
 CI runs the rest on the pull request and in the merge queue, so you don't need
 the full suite on your own computer. If a CI job fails, run that job's failing
-test locally, fix it and push again. `npm run desktop:ci` runs the interface,
-contract and `src-tauri` checks in one command if you want them.
+test locally, fix it and push again. `npm run desktop:ci` runs the contract and
+`src-tauri` checks in one command if you want them.
 
 | To run | Use |
 | --- | --- |
-| One interface test | `npm run desktop:test:unit -- <file>` |
 | One Rust test | `npm run desktop:test:rust -- -p sesame-core <name>` |
-| The native app tests | `npm run desktop:lattice:test` |
+| The app tests | `npm run desktop:lattice:test` |
 | The contract tests | `npm run desktop:contracts` |
 
 A pull request that only changes app code leaves the installer and package jobs
@@ -96,7 +88,7 @@ uses. The `low-cost-test-kdf` feature turns it on, only as a test dependency,
 and an optimised build with that feature does not compile. Only a test program
 creates such a vault. Every other vault is created and opened at its full cost.
 
-Unit tests cover the Svelte controllers and Rust vault core. Installed-app
+Unit tests cover the app and the Rust vault core. Installed-app
 lifecycle evidence comes from `npm run desktop:linux:package:gate`,
 `npm run installer:evidence:collect`, and
 `npm run installer:evidence:compare`; the Windows row runs on the
@@ -118,13 +110,13 @@ Lint encodes most of these, so `npm run desktop:lint:js` and `npm run
 desktop:lint:rust` are the fastest way to find out whether your change fits.
 The reasons behind them:
 
-- No `console` output in the shipped frontend, and no raw error strings, paths,
-  domains, or entry identifiers in diagnostics. Diagnostics are made to be
+- No raw error strings, paths, domains, or entry identifiers in diagnostics. Diagnostics are made to be
   handed to support, so they carry codes and categories, never contents.
 - No `unwrap()` in the Rust vault core. A panic there strands someone in front
   of the one copy of a credential they cannot get any other way.
-- The Rust host owns secrets and filesystem access. The interface asks the host
-  for them and never opens a vault file itself.
+- The host in `src-lattice/src/` owns secrets and filesystem access. The screens
+  in `src-lattice/ui/` ask the host for them and never open a vault file
+  themselves.
 - No credential persistence in extension storage. The reasoning is in
   [DESIGN.md](https://github.com/usesesame/sesame-browser-extension/blob/main/DESIGN.md)
   in the extension repository.
@@ -158,14 +150,14 @@ verification described in the extension repository's
 [README](https://github.com/usesesame/sesame-browser-extension/blob/main/README.md).
 
 `npm run desktop:host:test:linux` runs the real extension in a real Chromium
-against the native host and a live test build of the desktop. The test pairs a
+against the browser helper and a live test build of the desktop. The test pairs a
 new profile, restarts Chromium and checks that the pairing still works. It
 fills a fictional login and checks that another origin gets nothing. With the vault
 locked, it checks that navigating to another page on the same site cancels
 the fill even after unlock. It also closes the popup and checks that the
 original page gets the login only after unlock and one desktop approval.
 The test bridge answers the prompts. It needs a display, so run it as
-`xvfb-run -a dbus-run-session -- npm run desktop:host:test:linux -- --extension-directory <checkout>`
+`bash tools/run-in-login-session.sh xvfb-run -a npm run desktop:host:test:linux -- --extension-directory <checkout>`
 with an extension checkout that has its dependencies installed. Pull requests
 run it against the extension release named in
 `src-tauri/contracts/browser/extension-pin.json`, and a nightly workflow runs it

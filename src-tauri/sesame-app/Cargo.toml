@@ -2,13 +2,12 @@
 name = "sesame-app"
 version = "0.1.0"
 license = "AGPL-3.0-or-later"
-description = "Sesame application rules for vault lifecycle, items, Sync and the browser protocol, with no dependency on Tauri."
+description = "Sesame application rules for vault lifecycle, items, Sync and the browser protocol."
 authors = ["Sesame"]
 edition = "2021"
 
 [features]
 test-support = []
-wdio = []
 
 [lints.clippy]
 unwrap_used = "deny"
@@ -36,7 +35,6 @@ psl = "2"
 unicode-security = "0.1"
 url = "2.5"
 zeroize = { version = "1.8", features = ["derive"] }
-ts-rs = "12.0.1"
 tokio = { version = "=1.55.0", features = ["net", "rt", "time"] }
 
 [dev-dependencies]

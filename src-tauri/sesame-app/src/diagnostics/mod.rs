@@ -723,8 +723,7 @@ pub fn write_report(destination: &Path, text: &str) -> DiagnosticResult<()> {
         .map_err(|_| "Sesame could not save the diagnostics report.".to_string())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
-#[ts(export)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ReportLinkage {
     Account,
@@ -809,3 +808,6 @@ impl DiagnosticReportState {
         }
     }
 }
+
+#[cfg(test)]
+pub(crate) mod report_tests;

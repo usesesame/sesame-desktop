@@ -12,24 +12,24 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const repository = 'usesesame/sesame-desktop'
 const commit = 'a'.repeat(40)
 const everyJob = [...codeJobs, ...packageJobs]
-const required = ['lint', 'typecheck', 'desktop', 'desktop-linux', 'supply-chain']
+const required = ['lint', 'contracts', 'desktop', 'desktop-linux', 'supply-chain']
 
 test('a pull request runs the package jobs unless it only touches app code', () => {
   assert.deepEqual(skipForPullRequest(['CHANGELOG.md', '.github/SECURITY.md']), everyJob)
-  assert.deepEqual(skipForPullRequest(['src/lib/App.svelte', 'src-tauri/sesame-core/src/crypto.rs', 'src-lattice/ui/design/workflows.css', 'README.md']), packageJobs)
+  assert.deepEqual(skipForPullRequest(['src-lattice/src/main.rs', 'src-tauri/sesame-core/src/crypto.rs', 'src-lattice/ui/design/workflows.css', 'README.md']), packageJobs)
   for (const file of [
     'EXPORT-FORMAT.md', 'package.json', 'package-lock.json', 'rust-toolchain.toml', 'tools/ci-plan.mjs', '.github/workflows/ci.yml',
-    '.cargo/config.toml', 'src-tauri/Cargo.lock', 'src-tauri/tauri.conf.json', 'src-tauri/build.rs', 'src-tauri/vendor/glib/src/lib.rs',
+    '.cargo/config.toml', 'src-tauri/Cargo.lock', 'src-tauri/nsis/installer.nsi', 'src-tauri/updater-verifier/src/main.rs',
     'src-tauri/sesame-platform/src/browser_host/identity.rs', 'src-tauri/contracts/sync/server-pin.json', 'src-lattice/ui/packaging/linux/build-packages.sh',
     'src-lattice/build.rs', 'something-new.txt', 'docs/CHANGELOG.md',
   ]) {
-    assert.deepEqual(skipForPullRequest(['src/lib/App.svelte', file]), [], file)
+    assert.deepEqual(skipForPullRequest(['src-lattice/src/main.rs', file]), [], file)
   }
   assert.deepEqual(skipForPullRequest([]), [])
 })
 
 test('main repeats every job unless the queue passed the commit and the build caches still match', () => {
-  assert.deepEqual(skipForMain({ passedInQueue: true, cached: true, files: ['src/lib/App.svelte', 'tools/ci-plan.mjs'] }), everyJob)
+  assert.deepEqual(skipForMain({ passedInQueue: true, cached: true, files: ['src-lattice/src/main.rs', 'tools/ci-plan.mjs'] }), everyJob)
   assert.deepEqual(skipForMain({ passedInQueue: false, cached: true, files: ['CHANGELOG.md'] }), [])
   assert.deepEqual(skipForMain({ passedInQueue: true, cached: false, files: ['CHANGELOG.md'] }), [])
   for (const file of ['src-tauri/Cargo.lock', 'src-lattice/Cargo.toml', 'package-lock.json', 'rust-toolchain.toml', '.github/workflows/ci.yml']) {
@@ -46,7 +46,7 @@ const push = { event: 'push', repository, payload: { ref: 'refs/heads/main', bef
 
 const saved = codeJobs.map((name) => ({ key: `v0-rust-key-${name}-Linux-x64-1` }))
 
-function github({ runs = [queueRun], jobs = passed, caches = saved, compare = { status: 'ahead', files: [{ filename: 'src/lib/App.svelte' }] } } = {}) {
+function github({ runs = [queueRun], jobs = passed, caches = saved, compare = { status: 'ahead', files: [{ filename: 'src-lattice/src/main.rs' }] } } = {}) {
   return (route) => {
     if (route.includes('/compare/')) return compare
     if (route.includes('/jobs?')) return { jobs }
@@ -92,7 +92,7 @@ test('an incomplete list of changed files never skips a job', () => {
     event: 'pull_request', repository, payload: { pull_request: { number: 1, changed_files: count } },
   })
   assert.deepEqual(pull(1, [{ filename: 'README.md' }]), everyJob)
-  assert.deepEqual(pull(1, [{ filename: 'README.md', previous_filename: 'src-tauri/build.rs' }]), [])
+  assert.deepEqual(pull(1, [{ filename: 'README.md', previous_filename: 'src-lattice/build.rs' }]), [])
   assert.throws(() => pull(2, [{ filename: 'README.md' }]))
 })
 
@@ -119,11 +119,11 @@ test('the queue runs every job', () => {
 
 test('a required check accepts a skipped job only when the plan named it', () => {
   const plan = (skip, result = 'success') => ({ plan: { result, outputs: { skip: JSON.stringify(skip) } } })
-  const jobs = { 'linux-rust': { result: 'success' }, 'linux-bundles': { result: 'skipped' } }
-  assert.deepEqual(unmetJobs('pull_request', { ...plan(['linux-bundles']), ...jobs }), [])
-  assert.deepEqual(unmetJobs('pull_request', { ...plan([]), ...jobs }), ['linux-bundles'])
-  assert.deepEqual(unmetJobs('merge_group', { ...plan(['linux-bundles']), ...jobs }), ['plan'])
-  assert.deepEqual(unmetJobs('pull_request', { ...plan(['linux-bundles'], 'failure'), ...jobs }), ['plan'])
+  const jobs = { 'linux-rust': { result: 'success' }, 'linux-packages': { result: 'skipped' } }
+  assert.deepEqual(unmetJobs('pull_request', { ...plan(['linux-packages']), ...jobs }), [])
+  assert.deepEqual(unmetJobs('pull_request', { ...plan([]), ...jobs }), ['linux-packages'])
+  assert.deepEqual(unmetJobs('merge_group', { ...plan(['linux-packages']), ...jobs }), ['plan'])
+  assert.deepEqual(unmetJobs('pull_request', { ...plan(['linux-packages'], 'failure'), ...jobs }), ['plan'])
   assert.deepEqual(unmetJobs('pull_request', jobs), ['plan'])
   for (const result of ['failure', 'cancelled']) {
     assert.deepEqual(unmetJobs('pull_request', { ...plan(['linux-rust']), 'linux-rust': { result } }), ['linux-rust'])
@@ -144,9 +144,9 @@ test('the workflow plans exactly the jobs it can skip and both required checks r
     assert.match(jobs.get(name), /^ {4}if: always\(\)$/m)
     assert.match(jobs.get(name), /NEEDS: \$\{\{ toJSON\(needs\) \}\}\n {8}run: node tools\/ci-plan\.mjs check\n/)
   }
-  for (const name of ['lint', 'typecheck', 'supply-chain']) assert.doesNotMatch(jobs.get(name), /^ {4}(?:if|needs):/m, name)
+  for (const name of ['lint', 'contracts', 'supply-chain']) assert.doesNotMatch(jobs.get(name), /^ {4}(?:if|needs):/m, name)
   const unwatched = everyJob.filter((name) => !needs('desktop').includes(name) && !needs('desktop-linux').includes(name))
-  assert.deepEqual(unwatched.sort(), ['appimage-advisories', 'extension-station', 'webkit-runtime'])
+  assert.deepEqual(unwatched.sort(), ['extension-station'])
 })
 
 test('no Rust source compiles in a file that counts as prose', () => {

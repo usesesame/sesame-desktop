@@ -188,8 +188,6 @@ pub const TOO_OLD: &str = "The update information Sesame received is more than 3
 pub const NEWER_THAN_OFFERED: &str =
     "A newer version exists, so Sesame didn't install this one. Check for updates again.";
 pub const NOT_A_RELEASE: &str = "This update isn't a regular release, so Sesame didn't install it.";
-pub const CANNOT_CONFIRM: &str =
-    "This build can't verify updates. Download the new version from the website.";
 
 pub fn install_gate(
     known: Option<&Knowledge>,
@@ -272,3 +270,7 @@ struct StoredConfirmation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     latest_version: Option<String>,
 }
+
+#[cfg(test)]
+#[path = "freshness_tests.rs"]
+mod tests;

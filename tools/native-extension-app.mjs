@@ -13,7 +13,7 @@ export function nativeStationPrograms(folder) {
   const app = folder ? path.join(folder, 'sesame') : stageTestApp(path.join(nativeTestTarget, 'app'), buildTestPrograms(nativeTestTarget))
   const host = path.join(path.dirname(app), 'sesame-browser-host')
   for (const program of [app, host]) if (!existsSync(program)) throw new Error(`${program} is missing.`)
-  assertTestProgram({ app: 'native', program: app })
+  assertTestProgram(app)
   return { app, host }
 }
 

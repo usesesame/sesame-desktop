@@ -11,18 +11,10 @@ const tool = path.join(root, 'tools', 'linux-package-digests.mjs')
 const names = { appimage: 'Sesame_1.2.3_amd64.AppImage', deb: 'Sesame_1.2.3_amd64.deb', rpm: 'Sesame-1.2.3-1.x86_64.rpm' }
 
 const run = (args, environment = {}, cwd = root) => spawnSync(process.execPath, [tool, ...args], { cwd, encoding: 'utf8', env: { PATH: process.env.PATH, ...environment } })
-const bundles = { native: 'src-lattice/target/bundle/release/bundle', tauri: 'src-tauri/target/release/bundle' }
-
-async function choose(directory, linux) {
-  await mkdir(path.join(directory, 'release'), { recursive: true })
-  await writeFile(path.join(directory, 'release', 'desktop-app.json'), `${JSON.stringify({ linux, windows: 'native' }, null, 2)}\n`)
-}
-
-async function recorded(t, app = 'native') {
+async function recorded(t) {
   const directory = await mkdtemp(path.join(tmpdir(), 'sesame-package-digests-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
-  await choose(directory, app)
-  const bundle = path.join(directory, bundles[app])
+  const bundle = path.join(directory, 'src-lattice/target/bundle/release/bundle')
   const packages = path.join(directory, 'packages')
   for (const [format, name] of Object.entries(names)) {
     await mkdir(path.join(bundle, format), { recursive: true })
@@ -38,37 +30,17 @@ async function recorded(t, app = 'native') {
   return { directory, bundle, packages, environment, verify: (extra = {}) => run(['verify', packages], { ...environment, ...extra }) }
 }
 
-test('the recorded digests describe the packages of the chosen app and verify an untouched copy', async (t) => {
-  for (const app of Object.keys(bundles)) {
-    const { environment, verify } = await recorded(t, app)
-    assert.deepEqual(JSON.parse(environment.SESAME_DEB_RPM_DIGESTS), ['deb', 'rpm'].map((format) => ({
-      format,
-      filename: names[format],
-      sha256: createHash('sha256').update(`fictional ${format} package`).digest('hex'),
-      bytes: `fictional ${format} package`.length,
-    })))
-    const result = verify()
-    assert.equal(result.status, 0, result.stderr)
-    assert.equal(result.stdout.match(/^Verified /gm).length, 3)
-  }
-})
-
-test('packages of the app this release does not ship are never recorded', async (t) => {
-  for (const [app, other] of [['native', 'tauri'], ['tauri', 'native']]) {
-    const { directory, packages } = await recorded(t, app)
-    await rm(packages, { recursive: true })
-    const record = () => run(['record', packages, 'deb'], { GITHUB_OUTPUT: path.join(directory, 'later-output') }, directory)
-    await choose(directory, other)
-    const wrongApp = record()
-    assert.equal(wrongApp.status, 1, `a deb of the ${app} app was recorded for a release of the ${other} app`)
-    assert.match(wrongApp.stderr, new RegExp(`ships the ${other} app for linux, but .* holds packages of the ${app} app`))
-    await choose(directory, app)
-    await mkdir(path.join(directory, bundles[other], 'rpm'), { recursive: true })
-    assert.equal(record().status, 0, 'an empty folder of the other app was refused')
-    await rm(packages, { recursive: true })
-    await writeFile(path.join(directory, bundles[other], 'rpm', names.rpm), 'fictional')
-    assert.equal(record().status, 1, 'a build that made both apps was recorded')
-  }
+test('the recorded digests describe the built packages and verify an untouched copy', async (t) => {
+  const { environment, verify } = await recorded(t)
+  assert.deepEqual(JSON.parse(environment.SESAME_DEB_RPM_DIGESTS), ['deb', 'rpm'].map((format) => ({
+    format,
+    filename: names[format],
+    sha256: createHash('sha256').update(`fictional ${format} package`).digest('hex'),
+    bytes: `fictional ${format} package`.length,
+  })))
+  const result = verify()
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.stdout.match(/^Verified /gm).length, 3)
 })
 
 test('a package swapped after it was recorded is refused', async (t) => {
@@ -151,18 +123,11 @@ const at = (list, pattern) => {
 
 test('the build job records each package in the step after it is finished', () => {
   const build = steps('build-and-test')
-  const debRpm = at(build, /npx tauri build --bundles deb,rpm/)
-  assert.match(build[debRpm + 1], /id: deb-rpm\n\s+run: node tools\/linux-package-digests\.mjs record release-packages deb rpm\s*$/)
-  const native = at(build, /desktop:lattice:bundle/)
-  assert.match(build[native], /\n {8}if: needs\.gate\.outputs\.linux == 'native'\n/)
-  assert.match(build[native + 1], /^ {6}- name: [^\n]+\n {8}run: node tools\/refuse-insecure-update-build\.mjs\s*$/)
-  assert.match(build[debRpm], /\n {8}if: needs\.gate\.outputs\.linux == 'tauri'\n/)
-  assert.equal(debRpm, native + 2, 'something else runs between the native build and its digests')
-  const appimage = at(build, /npx tauri build --verbose --bundles appimage/)
-  assert.match(build[appimage + 1], /run: node tools\/strip-appimage-host-libs\.mjs "[^\n]*"\s*$/)
-  assert.match(build[appimage + 2], /id: appimage\n\s+run: node tools\/linux-package-digests\.mjs record release-packages appimage\s*$/)
-  assert.match(build[appimage + 3], /uses: actions\/upload-artifact@/)
-  assert.equal(build.length, appimage + 4, 'the build job runs something else after the packages are finished')
+  const bundle = at(build, /desktop:lattice:bundle/)
+  assert.match(build[bundle + 1], /id: deb-rpm\n\s+run: node tools\/linux-package-digests\.mjs record release-packages deb rpm\s*$/)
+  assert.match(build[bundle + 2], /id: appimage\n\s+run: node tools\/linux-package-digests\.mjs record release-packages appimage\s*$/)
+  assert.match(build[bundle + 3], /uses: actions\/upload-artifact@/)
+  assert.equal(build.length, bundle + 4, 'the build job runs something else after the packages are finished')
   assert.match(job('build-and-test'), /outputs:\n\s+deb-rpm-digests: \$\{\{ steps\.deb-rpm\.outputs\.packages \}\}\n\s+appimage-digests: \$\{\{ steps\.appimage\.outputs\.packages \}\}\n/)
 })
 

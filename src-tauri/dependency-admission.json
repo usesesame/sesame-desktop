@@ -8,62 +8,9 @@
       "reason": "In use before this gate was adopted."
     },
     {
-      "name": "@sveltejs/vite-plugin-svelte",
-      "version": "7.3",
-      "source": "npm",
-      "reason": "In use before this gate was adopted."
-    },
-    {
-      "name": "@tauri-apps/api",
-      "version": "2.13",
-      "source": "npm",
-      "reason": "In use before this gate was adopted."
-    },
-    {
       "name": "@tauri-apps/cli",
       "version": "2.13",
       "source": "npm",
-      "reason": "In use before this gate was adopted."
-    },
-    {
-      "name": "@testing-library/svelte",
-      "version": "5.4",
-      "source": "npm",
-      "reason": "In use before this gate was adopted."
-    },
-    {
-      "name": "@testing-library/user-event",
-      "version": "14.6",
-      "source": "npm",
-      "reason": "In use before this gate was adopted."
-    },
-    {
-      "name": "@tsconfig/svelte",
-      "version": "5.0",
-      "source": "npm",
-      "reason": "In use before this gate was adopted."
-    },
-    {
-      "name": "@types/node",
-      "version": "26.6",
-      "source": "npm",
-      "reason": "In use before this gate was adopted."
-    },
-    {
-      "name": "@typescript/typescript6",
-      "version": "6.0",
-      "source": "npm",
-      "reason": "In use before this gate was adopted."
-    },
-    {
-      "name": "@vitest/coverage-v8",
-      "version": "5.1",
-      "source": "npm",
-      "reason": "In use before this gate was adopted."
-    },
-    {
-      "name": "arboard",
-      "version": "3",
       "reason": "In use before this gate was adopted."
     },
     {
@@ -103,18 +50,6 @@
       "reason": "In use before this gate was adopted."
     },
     {
-      "name": "eslint-plugin-svelte",
-      "version": "3.24",
-      "source": "npm",
-      "reason": "In use before this gate was adopted."
-    },
-    {
-      "name": "glib",
-      "version": "0.22.11",
-      "source": "path",
-      "reason": "Vendored under src-tauri/vendor/glib."
-    },
-    {
       "name": "globals",
       "version": "17.15",
       "source": "npm",
@@ -134,12 +69,6 @@
       "name": "idna",
       "version": "1",
       "reason": "Decodes punycode host labels for the lookalike host comparison; psl reads only ASCII and does not decode. Already in the lock through url."
-    },
-    {
-      "name": "jsdom",
-      "version": "31.3",
-      "source": "npm",
-      "reason": "In use before this gate was adopted."
     },
     {
       "name": "libc",
@@ -222,64 +151,6 @@
       "reason": "SHAKE256 seed expansion for X-Wing. It is already locked through ml-kem at 0.1.0, so naming it directly adds no crate or version."
     },
     {
-      "name": "svelte",
-      "version": "5.63",
-      "source": "npm",
-      "reason": "In use before this gate was adopted."
-    },
-    {
-      "name": "svelte-check",
-      "version": "4.8",
-      "source": "npm",
-      "reason": "In use before this gate was adopted."
-    },
-    {
-      "name": "svelte-eslint-parser",
-      "version": "1.13",
-      "source": "npm",
-      "reason": "In use before this gate was adopted."
-    },
-    {
-      "name": "tauri",
-      "version": "2",
-      "reason": "In use before this gate was adopted."
-    },
-    {
-      "name": "tauri-build",
-      "version": "2",
-      "reason": "In use before this gate was adopted."
-    },
-    {
-      "name": "tauri-plugin-autostart",
-      "version": "2",
-      "reason": "In use before this gate was adopted."
-    },
-    {
-      "name": "tauri-plugin-dialog",
-      "version": "2",
-      "reason": "In use before this gate was adopted."
-    },
-    {
-      "name": "tauri-plugin-global-shortcut",
-      "version": "2",
-      "reason": "In use before this gate was adopted."
-    },
-    {
-      "name": "tauri-plugin-opener",
-      "version": "2",
-      "reason": "In use before this gate was adopted."
-    },
-    {
-      "name": "tauri-plugin-single-instance",
-      "version": "2",
-      "reason": "In use before this gate was adopted."
-    },
-    {
-      "name": "tauri-plugin-updater",
-      "version": "2",
-      "reason": "In use before this gate was adopted."
-    },
-    {
       "name": "time",
       "version": "0.3",
       "reason": "Replaces chrono, which RustSec marks as unmaintained. Tauri already brings time into the app through the cookie crate, so no new crate is compiled. jiff was the other choice and would have been a new crate in the build."
@@ -292,23 +163,6 @@
     {
       "name": "totp-rs",
       "version": "6",
-      "reason": "In use before this gate was adopted."
-    },
-    {
-      "name": "ts-rs",
-      "version": "12.0.1",
-      "reason": "In use before this gate was adopted."
-    },
-    {
-      "name": "typescript",
-      "version": "7.1",
-      "source": "npm",
-      "reason": "In use before this gate was adopted."
-    },
-    {
-      "name": "typescript-eslint",
-      "version": "8.76",
-      "source": "npm",
       "reason": "In use before this gate was adopted."
     },
     {
@@ -327,33 +181,6 @@
       "reason": "In use before this gate was adopted."
     },
     {
-      "name": "vite",
-      "version": "8.4",
-      "source": "npm",
-      "reason": "In use before this gate was adopted."
-    },
-    {
-      "name": "vitest",
-      "version": "5.1",
-      "source": "npm",
-      "reason": "In use before this gate was adopted."
-    },
-    {
-      "name": "webkit2gtk",
-      "version": "3.1",
-      "reason": "The Linux webview hardening needs the WebKitGTK settings and process signals that Tauri does not re-export. It is already locked through Tauri at 3.1.0, so naming it directly adds no crate or version."
-    },
-    {
-      "name": "webview2-com",
-      "version": "0.39",
-      "reason": "The versioned WebView2 settings interface that turns off the browser accelerator keys is not re-exported by tauri, tauri-runtime-wry or wry. It is already locked through wry at 0.39.1, so naming it directly adds no crate or version."
-    },
-    {
-      "name": "windows-core",
-      "version": "0.62",
-      "reason": "The Interface trait casts the WebView2 settings object to the versioned settings interface. It is already locked through webview2-com at 0.62.2, so naming it directly adds no crate or version."
-    },
-    {
       "name": "windows-sys",
       "version": "0.101",
       "reason": "In use before this gate was adopted."
@@ -361,11 +188,6 @@
     {
       "name": "x25519-dalek",
       "version": "3",
-      "reason": "In use before this gate was adopted."
-    },
-    {
-      "name": "zbus",
-      "version": "5",
       "reason": "In use before this gate was adopted."
     },
     {

@@ -321,3 +321,7 @@ mod tests {
         assert!(server.requests().is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "sync_offer_tests.rs"]
+mod server_offer_tests;

@@ -2,13 +2,12 @@
 name = "sesame-platform"
 version = "0.1.0"
 license = "AGPL-3.0-or-later"
-description = "Operating system integration shared by the Sesame desktop apps, with no dependency on Tauri or a window toolkit."
+description = "Operating system integration used by the Sesame desktop app, with no dependency on a window toolkit."
 authors = ["Sesame"]
 edition = "2021"
 
 [features]
 trial = []
-wdio = []
 
 [lints.clippy]
 unwrap_used = "deny"

@@ -4,7 +4,6 @@
 *.rs text eol=lf
 *.go text eol=lf
 *.ts text eol=lf
-*.svelte text eol=lf
 *.js text eol=lf
 *.mjs text eol=lf
 *.json text eol=lf
@@ -16,6 +15,3 @@
 *.md text eol=lf
 *.sql text eol=lf
 *.ps1 text eol=crlf
-src-tauri/vendor/glib.patch text eol=lf
-src-tauri/vendor/glib/** text eol=lf
-src-tauri/vendor/glib/LICENSE whitespace=-blank-at-eof

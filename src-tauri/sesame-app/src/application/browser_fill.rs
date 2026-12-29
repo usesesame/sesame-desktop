@@ -187,8 +187,7 @@ pub fn never_saves(sites: &[String], origin: &NormalizedOrigin) -> bool {
         .any(|site| never_save_origin(site).as_deref() == Some(canonical.as_str()))
 }
 
-#[derive(Clone, Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserFillCandidate {
     pub id: String,
@@ -197,7 +196,6 @@ pub struct BrowserFillCandidate {
     /// Never crosses the pipe to the extension; only the desktop's own approval modal.
     pub email: String,
     pub saved_origin: String,
-    #[ts(type = "'exact' | 'wwwAlias' | 'site'")]
     pub match_kind: &'static str,
 }
 
@@ -963,8 +961,7 @@ pub fn verify_update_target(
         .any(|entry| entry.id == target_id && login_match(entry, &origin, true).is_some())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
-#[ts(export)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ApprovalAnswer {
     Sent,
@@ -972,8 +969,7 @@ pub enum ApprovalAnswer {
     Waiting,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserSaveAnswer {
     pub answer: ApprovalAnswer,

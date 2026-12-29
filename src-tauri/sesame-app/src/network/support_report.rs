@@ -179,8 +179,7 @@ pub fn destination_for(
     })
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
-#[ts(export)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SentReport {
     pub report_code: String,
@@ -314,8 +313,7 @@ pub struct ReportSources {
     pub official_base_url: Option<String>,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiagnosticsReportView {
     pub report_id: String,
@@ -402,3 +400,11 @@ pub async fn send(
     sent.support_url = support_link_for(&sent.report_code, site_origin);
     Ok(sent)
 }
+
+#[cfg(test)]
+#[path = "support_report_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "support_report_flow_tests.rs"]
+mod flow_tests;

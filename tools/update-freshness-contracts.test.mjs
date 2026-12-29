@@ -65,40 +65,29 @@ test('the scheduled job holds the key only in its environment, pins its actions 
 
 test('the Windows build forwards the freshness settings and refuses to build without them', () => {
   const release = read('.github', 'workflows', 'release-early-access.yml')
-  assert.match(release, /SESAME_UPDATE_FRESHNESS_URL: https:\/\/github\.com\/\$\{\{ github\.repository \}\}\/releases\/download\/freshness\/freshness\.json/)
+  assert.match(release, /SESAME_NATIVE_UPDATE_FRESHNESS_URL: https:\/\/github\.com\/\$\{\{ github\.repository \}\}\/releases\/download\/freshness\/freshness\.json/)
   assert.match(release, /SESAME_UPDATE_FRESHNESS_PUBLIC_KEY: \$\{\{ vars\.SESAME_UPDATE_FRESHNESS_PUBLIC_KEY \}\}/)
   assert.match(release, /SESAME_UPDATE_FRESHNESS_KEY_ID: \$\{\{ vars\.SESAME_UPDATE_FRESHNESS_KEY_ID \}\}/)
   const required = release.match(/\$required = ([^\n]*)/)?.[1] ?? ''
-  for (const name of ['SESAME_UPDATE_FRESHNESS_URL', 'SESAME_UPDATE_FRESHNESS_PUBLIC_KEY', 'SESAME_UPDATE_FRESHNESS_KEY_ID']) {
+  for (const name of ['SESAME_NATIVE_UPDATE_FRESHNESS_URL', 'SESAME_UPDATE_FRESHNESS_PUBLIC_KEY', 'SESAME_UPDATE_FRESHNESS_KEY_ID']) {
     assert.match(required, new RegExp(`'${name}'`), `a Windows build without ${name} does not ship`)
   }
   assert.ok(release.includes("$env:SESAME_UPDATE_FRESHNESS_PUBLIC_KEY -cnotmatch '^[A-Za-z0-9_-]{43}$'"), 'a malformed Windows freshness key does not ship')
   assert.ok(release.includes("$env:SESAME_UPDATE_FRESHNESS_KEY_ID -cnotmatch '^[A-Za-z0-9._-]{1,64}$'"), 'a malformed Windows freshness key id does not ship')
   const linux = read('.github', 'workflows', 'release-linux-early-access.yml')
   assert.ok(linux.includes('=~ ^[A-Za-z0-9_-]{43}$ ]]'), 'the Linux build checks the same key shape')
-  const build = read('src-tauri', 'build.rs')
-  for (const name of ['SESAME_UPDATE_FRESHNESS_URL', 'SESAME_UPDATE_FRESHNESS_PUBLIC_KEY', 'SESAME_UPDATE_FRESHNESS_KEY_ID']) {
-    assert.match(build, new RegExp(`rerun-if-env-changed=${name}`))
-  }
-  const updates = read('src-tauri', 'src', 'adapters', 'network', 'public_updates.rs')
-  assert.ok(updates.includes('include!("../../../sesame-app/src/network/update_transport.rs")'))
-  const transport = read('src-tauri', 'sesame-app', 'src', 'network', 'update_transport.rs')
-  assert.ok(transport.includes('include!("update_config.rs")'))
-  const config = read('src-tauri', 'sesame-app', 'src', 'network', 'update_config.rs')
-  assert.match(config, /pub\(crate\) fn freshness_trust\(\) -> Option</)
+  const updates = read('src-tauri', 'sesame-app', 'src', 'network', 'native_updates.rs')
+  assert.match(updates, /endpoint\(option_env!\("SESAME_NATIVE_UPDATE_FRESHNESS_URL"\)\)\?/)
 })
 
-test('neither app reads the unsigned notes of the update manifest', () => {
+test('the app never reads the unsigned notes of the update manifest', () => {
   const shipped = (source) => source.split(/\n#\[cfg\(test\)\]\n(?:mod |#\[test\])/)[0]
   const readers = {
-    'src-tauri/src/commands/updater.rs': /"notes"|\.body\b|\bbody:/,
     'src-tauri/sesame-app/src/application/updater.rs': /notes|\bbody\b/i,
     'src-tauri/sesame-app/src/network/native_updates.rs': /notes/i,
     'src-lattice/src/updater_bridge.rs': /notes/i,
     'src-lattice/ui/src/updater.rs': /notes/i,
     'src-lattice/ui/src/integrations_view/connection.rs': /notes/i,
-    'src/lib/update-freshness-text.ts': /notes|\bbody\b/i,
-    'src/lib/generated/DesktopUpdateStatus.ts': /notes|\bbody\b/i,
   }
   for (const [file, pattern] of Object.entries(readers)) {
     const source = shipped(read(...file.split('/')))

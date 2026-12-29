@@ -373,7 +373,7 @@ fn a_saved_small_icon_is_shown_for_thirty_days_without_asking_the_site() {
 }
 
 #[test]
-fn both_apps_look_for_a_sharp_icon_and_remember_the_lookup() {
+fn every_lookup_asks_for_a_sharp_icon_and_is_remembered() {
     let lookup = include_str!("icon_io.rs");
     let start = lookup.find("async fn fetch_site_icon(").expect("lookup");
     let body = lookup[start..].split("\n}").next().expect("its body");
@@ -381,14 +381,9 @@ fn both_apps_look_for_a_sharp_icon_and_remember_the_lookup() {
     assert_eq!(lookup.matches("asked.note(").count(), 2);
     assert_eq!(lookup.matches("asked.leave_out(").count(), 1);
     assert_eq!(lookup.matches("Asked::default()").count(), 1);
-    for app in [
-        include_str!("website_icons.rs"),
-        include_str!("../../../src/adapters/network/website_icons.rs"),
-    ] {
-        let app = app.split("mod tests {").next().expect("the app code");
-        assert_eq!(app.matches("save_icon(").count(), 1);
-        assert_eq!(app.matches("cache_is_fresh(").count(), 1);
-        assert_eq!(app.matches("write_metadata(").count(), 1);
-        assert!(!app.contains("write_atomic(") && !app.contains("fetched_at"));
-    }
+    let app = include_str!("website_icons.rs");
+    assert_eq!(app.matches("save_icon(").count(), 1);
+    assert_eq!(app.matches("cache_is_fresh(").count(), 1);
+    assert_eq!(app.matches("write_metadata(").count(), 1);
+    assert!(!app.contains("write_atomic(") && !app.contains("fetched_at"));
 }

@@ -1,0 +1,21 @@
+[package]
+name = "updater-verifier"
+version = "0.1.0"
+license = "AGPL-3.0-or-later"
+description = "Checks a detached update signature on a built installer before it is published."
+authors = ["Sesame"]
+edition = "2021"
+publish = false
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "warn"
+panic = "warn"
+
+[[bin]]
+name = "verify-updater-artifact"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.23"
+minisign-verify = "0.3.0"

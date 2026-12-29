@@ -1,17 +1,14 @@
-import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 
-import { executableSuffix } from './browser-host.mjs'
+import { launchApp, openBridge, stopApp } from './desktop-e2e-bridge.mjs'
+import { nativeStationPrograms } from './native-extension-app.mjs'
 
-const root = resolve('.')
-const manifest = join(root, 'src-tauri', 'Cargo.toml')
-const suffix = executableSuffix()
-const desktopExe = join(root, 'src-tauri', 'target', 'debug', `sesame${suffix}`)
-const hostExe = join(root, 'src-tauri', 'target', 'debug', `sesame-browser-host${suffix}`)
 const pinnedOrigin = 'chrome-extension://idbkfhhjnniibleeanchljhakfhecnlg'
 const trustedOrigins = [`${pinnedOrigin}/`, 'chrome-extension://aodkkjabifjcbppgccgjidcmaiamddla/']
 const hostName = 'app.usesesame.browser'
@@ -25,28 +22,11 @@ function frame(value) {
 }
 
 function run(command, args, environment) {
-  const result = spawnSync(command, args, {
-    cwd: root,
-    stdio: 'inherit',
-    env: environment,
-    shell: process.platform === 'win32',
-  })
+  const result = spawnSync(command, args, { stdio: 'inherit', env: environment })
   if (result.status !== 0) throw new Error(`${command} ${args.join(' ')} failed`)
 }
 
-function buildBinaries() {
-  const environment = { ...process.env, TAURI_CONFIG: '{"bundle":{"externalBin":[],"resources":[]}}' }
-  console.log('Building sesame and sesame-browser-host as true directory siblings...')
-  run('cargo', ['build', '--manifest-path', manifest, '--bin', 'sesame'], environment)
-  run('cargo', ['build', '--manifest-path', manifest, '--features', 'browser-helper-dev', '--bin', 'sesame-browser-host'], environment)
-  if (!existsSync(desktopExe)) throw new Error(`Desktop binary not found at ${desktopExe}`)
-  if (!existsSync(hostExe)) throw new Error(`Browser host binary not found at ${hostExe}`)
-}
-
 function scratchEnvironment(testRoot) {
-  if (process.platform === 'win32') {
-    return { ...process.env, LOCALAPPDATA: testRoot }
-  }
   const directories = {
     HOME: join(testRoot, 'home'),
     XDG_CONFIG_HOME: join(testRoot, 'config'),
@@ -82,7 +62,7 @@ function readManifest(location) {
   return JSON.parse(readFileSync(location, 'utf8'))
 }
 
-function verifyChromiumManifest(location) {
+function verifyChromiumManifest(location, hostExe) {
   const manifest = readManifest(location)
   if (manifest.name !== hostName || manifest.type !== 'stdio') {
     throw new Error(`${location} has the wrong identity: ${JSON.stringify(manifest)}`)
@@ -99,7 +79,7 @@ function verifyChromiumManifest(location) {
   }
 }
 
-function verifyFirefoxManifest(location) {
+function verifyFirefoxManifest(location, hostExe) {
   const manifest = readManifest(location)
   if (manifest.name !== hostName || manifest.type !== 'stdio') {
     throw new Error(`${location} has the wrong identity: ${JSON.stringify(manifest)}`)
@@ -119,15 +99,15 @@ function verifyFirefoxManifest(location) {
   }
 }
 
-function verifyRegistrationLifecycle(environment) {
+function verifyRegistrationLifecycle(environment, hostExe) {
   const paths = manifestPaths(environment)
   const all = [...paths.chromium, ...paths.edge, ...paths.firefox]
   run(hostExe, ['register'], environment)
   for (const location of all) {
     if (!existsSync(location)) throw new Error(`The browser host did not write ${location}`)
   }
-  for (const location of [...paths.chromium, ...paths.edge]) verifyChromiumManifest(location)
-  for (const location of paths.firefox) verifyFirefoxManifest(location)
+  for (const location of [...paths.chromium, ...paths.edge]) verifyChromiumManifest(location, hostExe)
+  for (const location of paths.firefox) verifyFirefoxManifest(location, hostExe)
   run(hostExe, ['unregister'], environment)
   for (const location of all) {
     if (existsSync(location)) throw new Error(`The browser host left ${location} behind`)
@@ -136,18 +116,6 @@ function verifyRegistrationLifecycle(environment) {
 }
 
 const delay = (milliseconds) => new Promise((resolveWait) => setTimeout(resolveWait, milliseconds))
-
-async function waitForExit(child, timeoutMs) {
-  if (child.exitCode !== null) return
-  let timer
-  await Promise.race([
-    new Promise((resolveExit) => child.once('exit', resolveExit)),
-    new Promise((resolveTimeout) => {
-      timer = setTimeout(resolveTimeout, timeoutMs)
-    }),
-  ])
-  clearTimeout(timer)
-}
 
 async function waitForBrokerSocket(environment) {
   const directory = join(environment.XDG_RUNTIME_DIR, 'sesame')
@@ -177,15 +145,18 @@ export function directLaunchRejected(result, events) {
     && typeof started.session === 'string' && started.session.length > 0 && started.session === rejected.session
 }
 
-function refuseDirectLaunch(environment, testRoot) {
+function refuseDirectLaunch(environment, testRoot, hostExe) {
   for (const args of [[pinnedOrigin], [`${pinnedOrigin}/`], ['host.json', firefoxExtensionId]]) {
     const data = mkdtempSync(join(testRoot, 'launch-'))
+    const installed = join(data, 'app.usesesame.desktop')
+    mkdirSync(installed)
+    writeFileSync(join(installed, 'vault.sesame'), 'fictional vault')
     const result = spawnSync(hostExe, args, {
-      env: { ...environment, LOCALAPPDATA: data },
+      env: { ...environment, XDG_DATA_HOME: data },
       input: frame({ version: 6, type: 'capabilities', requestId: 'pipe-check-1' }),
       timeout: 10_000,
     })
-    const log = join(data, 'app.usesesame.desktop', 'logs', 'sesame-diagnostics.jsonl')
+    const log = join(installed, 'logs', 'sesame-diagnostics.jsonl')
     const events = existsSync(log) ? readFileSync(log, 'utf8').trim().split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line)) : []
     if (!directLaunchRejected(result, events)) {
       throw new Error(`Direct launch refusal failed. Exit ${result.status}, signal ${result.signal}, error ${result.error?.code ?? 'none'}, output bytes ${result.stdout?.length}, events ${events.length}.`)
@@ -194,28 +165,29 @@ function refuseDirectLaunch(environment, testRoot) {
 }
 
 async function main() {
-  if (!['win32', 'linux'].includes(process.platform)) {
-    console.log(`The browser native-host pipe test does not support ${process.platform}.`)
-    return
-  }
-
-  buildBinaries()
-
+  if (process.platform !== 'linux') throw new Error('The browser helper check runs on Linux only.')
+  const { app: desktopExe, host: hostExe } = nativeStationPrograms(resolve(process.argv[2] ?? 'src-lattice/target/test-bridge/app'))
   const testRoot = mkdtempSync(join(tmpdir(), 'sesame-pipe-check-'))
   const environment = scratchEnvironment(testRoot)
-  if (process.platform === 'linux') verifyRegistrationLifecycle(environment)
-  const desktop = spawn(desktopExe, [], { env: environment, stdio: ['ignore', 'ignore', 'pipe'] })
-  desktop.stderr.resume()
+  verifyRegistrationLifecycle(environment, hostExe)
+  const profile = join(testRoot, 'profile')
+  mkdirSync(profile, { mode: 0o700 })
+  const bridge = await openBridge(randomBytes(24).toString('hex'))
+  const log = []
+  const desktop = launchApp({ binary: desktopExe, root: profile, bridge, log, env: environment })
   try {
-    if (process.platform === 'linux') await waitForBrokerSocket(environment)
-    refuseDirectLaunch(environment, testRoot)
-    if (process.platform === 'linux' && !existsSync(manifestPaths(environment).chromium[0])) {
+    await waitForBrokerSocket(environment)
+    refuseDirectLaunch(environment, testRoot, hostExe)
+    if (!existsSync(manifestPaths(environment).chromium[0])) {
       throw new Error('The desktop did not restore its browser registration at startup.')
     }
     console.log('The registered host refused direct Chromium and Firefox requests while the desktop was running.')
+  } catch (error) {
+    console.error(log.join(''))
+    throw error
   } finally {
-    try { process.kill(desktop.pid) } catch { void 0 }
-    await waitForExit(desktop, 5_000)
+    await stopApp(desktop)
+    bridge.close()
     rmSync(testRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 }

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 import { architectureName, launchApp, openBridge, platformName, recordStep, sha256, stopApp, summarize } from './desktop-e2e-bridge.mjs'
 import { assertTestProgram } from './desktop-program.mjs'
-import { buildCompatibilityMatrix, describeTestBuildIdentity, loadFixtureManifest, repositoryRoot, RUN_SCHEMA, TEST_BUILD_KINDS } from './vault-compatibility-gate.mjs'
+import { buildCompatibilityMatrix, describeTestBuildIdentity, loadFixtureManifest, repositoryRoot, RUN_SCHEMA, TEST_BUILD_KIND } from './vault-compatibility-gate.mjs'
 
 const binaryPattern = /^[0-9a-f]{64}$/
 
@@ -20,11 +20,10 @@ function parseArguments(argv) {
     else if (argument === '--fixtures') options.fixtures = argv[++index].split(',').map((value) => value.trim()).filter(Boolean)
     else if (argument === '--repo') options.repo = argv[++index]
     else if (argument === '--keep') options.keep = true
-    else if (argument === '--native') options.native = true
     else throw new Error(`Unknown argument: ${argument}`)
   }
   if (!options.binary || !options.out) {
-    throw new Error('Usage: node tools/run-vault-restore-gate.mjs --binary <app> --out <report-directory> [--native] [--fixtures v0.1.0,v0.2.2] [--work-root <directory>] [--repo <directory>] [--keep]')
+    throw new Error('Usage: node tools/run-vault-restore-gate.mjs --binary <app> --out <report-directory> [--fixtures v0.1.0,v0.2.2] [--work-root <directory>] [--repo <directory>] [--keep]')
   }
   return options
 }
@@ -213,7 +212,7 @@ export async function runVaultRestoreGate(options) {
   const binary = path.resolve(options.binary)
   const binaryInfo = await stat(binary).catch(() => null)
   if (!binaryInfo?.isFile()) throw new Error(`The installed-app binary is missing: ${binary}`)
-  const { app } = assertTestProgram({ app: options.native ? 'native' : 'tauri', program: binary })
+  assertTestProgram(binary)
   const binarySha256 = sha256(await readFile(binary))
   if (!binaryPattern.test(binarySha256)) throw new Error('The installed-app binary digest is invalid.')
 
@@ -263,7 +262,7 @@ export async function runVaultRestoreGate(options) {
       platform,
       architecture,
       ...identity,
-      buildKind: TEST_BUILD_KINDS[app],
+      buildKind: TEST_BUILD_KIND,
       matrixDigest,
       fixtureManifestSha256: matrix.fixtureManifestSha256,
       fixtureId,

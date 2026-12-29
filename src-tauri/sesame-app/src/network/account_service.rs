@@ -43,7 +43,7 @@ pub fn service_api_base_url() -> VaultResult<String> {
     let configured = option_env!("SESAME_API_BASE_URL")
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| "Desktop account service is not configured for this build. For local development, create src-tauri/.env.local from src-tauri/.env.example. Release builds require SESAME_API_BASE_URL.".to_string())?;
+        .ok_or_else(|| "Desktop account service is not configured for this build. Set SESAME_API_BASE_URL when you build it.".to_string())?;
     let parsed = url::Url::parse(configured)
         .map_err(|_| "Sesame account service URL is invalid.".to_string())?;
     let loopback_development = parsed.scheme() == "http"

@@ -1,7 +1,7 @@
 import { copyFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
-import { assertSbomOfApp, chosenApp } from './release-app.mjs'
+import { assertSbomOfApp } from './release-app.mjs'
 import { RELEASE_REPOSITORY, RELEASE_WORKFLOW, SIGSTORE_ISSUER, fileSha256, releaseIdentity } from './release-evidence-lib.mjs'
 import { assertRepositoryCompatibility, loadReleaseCandidate, validateCompatibilityEvidence } from './vault-compatibility-gate.mjs'
 
@@ -40,7 +40,7 @@ const artifact = await describe('artifact')
 const updaterSignature = await describe('updaterSignature')
 const sbom = await describe('sbom')
 
-assertSbomOfApp(JSON.parse(await readFile(inputs.sbom, 'utf8')), chosenApp('windows'), version)
+assertSbomOfApp(JSON.parse(await readFile(inputs.sbom, 'utf8')), version)
 
 const { matrix, policy, matrixDigest } = await assertRepositoryCompatibility()
 const compatibilityEvidence = JSON.parse(await readFile(path.resolve(required('SESAME_VAULT_COMPATIBILITY_FILE')), 'utf8'))

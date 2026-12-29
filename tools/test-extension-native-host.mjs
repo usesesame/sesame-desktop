@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import process from 'node:process'
 
-import { UNSTAGED_TAURI_CONFIG, executableSuffix } from './browser-host.mjs'
 import { judgeAppStop, launchApp, openBridge, recordStep, stopApp } from './desktop-e2e-bridge.mjs'
 import {
   fictionalLogin,
@@ -21,13 +20,10 @@ import {
   startFixtureServer,
   stationOriginPolicy,
 } from './extension-journey.mjs'
-import { brokerSocketFits, createApprover, createCallQueue, isLoopbackOrigin, judgeStation, nativeDialogTitles, requiredStationSteps, stationTargetDirectory, stationTauriConfig } from './extension-station.mjs'
+import { brokerSocketFits, createCallQueue, isLoopbackOrigin, judgeStation, requiredStationSteps } from './extension-station.mjs'
 import { nativeStationPrograms, nativeStationSteps, openNativeDriver } from './native-extension-app.mjs'
 
 const root = resolve('.')
-const manifest = join(root, 'src-tauri', 'Cargo.toml')
-const suffix = executableSuffix()
-const targetDirectory = stationTargetDirectory(root, process.env)
 const masterPassword = 'fictional extension station vault'
 
 function parseArguments(argv) {
@@ -44,43 +40,12 @@ function parseArguments(argv) {
       const path = argv[++index]
       if (!path || path.startsWith('--')) throw new Error(`Missing unpacked directory for ${argument}`)
       options[argument === '--upgrade-from' ? 'from' : 'to'] = resolve(path)
-    } else if (argument === '--native') options.native = true
-    else if (argument === '--app-directory') options.appDirectory = resolve(argv[++index] ?? '')
+    } else if (argument === '--app-directory') options.appDirectory = resolve(argv[++index] ?? '')
     else if (argument === '--keep') options.keep = true
     else throw new Error(`Unknown argument: ${argument}`)
   }
   if (Boolean(options.from) !== Boolean(options.to)) throw new Error('Supply both unpacked versions for the upgrade check.')
-  if (options.appDirectory && !options.native) throw new Error('--app-directory names a native test build, so it needs --native.')
   return options
-}
-
-function run(command, args, environment) {
-  const result = spawnSync(command, args, {
-    cwd: root,
-    stdio: 'inherit',
-    env: environment,
-    shell: process.platform === 'win32',
-  })
-  if (result.status !== 0) throw new Error(`${command} ${args.join(' ')} failed`)
-}
-
-function buildTauriPrograms(testRoot, browser) {
-  const app = join(targetDirectory, 'debug', `sesame${suffix}`)
-  const host = join(targetDirectory, 'debug', `sesame-browser-host${suffix}`)
-  const frontendDist = join(testRoot, 'dist')
-  const wdioConfig = JSON.parse(readFileSync(join(root, 'src-tauri', 'tauri.wdio.conf.json'), 'utf8'))
-  const config = stationTauriConfig({ wdioConfig, unstagedConfig: UNSTAGED_TAURI_CONFIG, frontendDist })
-  const environment = { ...process.env, SESAME_BROWSER_TEST_EXECUTABLE: browser, TAURI_CONFIG: JSON.stringify(config), VITE_SESAME_WDIO: 'true' }
-  console.log('Building the test-featured desktop, its web interface and the browser host as directory siblings...')
-  run('npm', ['run', 'desktop:build:wdio', '--', '--outDir', frontendDist, '--emptyOutDir'], environment)
-  run('cargo', [
-    'build', '--locked', '--manifest-path', manifest,
-    '--features', 'wdio,browser-helper-dev,tauri/custom-protocol',
-    '--bin', 'sesame', '--bin', 'sesame-browser-host',
-  ], environment)
-  if (!existsSync(app)) throw new Error(`Desktop binary not found at ${app}`)
-  if (!existsSync(host)) throw new Error(`Browser host binary not found at ${host}`)
-  return { app, host }
 }
 
 function readHostContract(extensionDirectory) {
@@ -189,14 +154,6 @@ async function pairBrowser(station, call, driver) {
   const start = await call('manage_browser_pairing', { action: 'start' })
   if (!start.ok) throw new Error('The desktop did not open enrollment.')
   await station.pair(driver.confirmPairing)
-}
-
-function focusDesktop(pid) {
-  const focus = spawnSync('xdotool', [
-    'search', '--sync', '--onlyvisible', '--all', '--pid', String(pid), '--name', '^Sesame$',
-    'windowfocus', '--sync',
-  ], { timeout: 5000, stdio: 'ignore' })
-  if (focus.status !== 0) throw new Error('Could not focus the test desktop for approval.')
 }
 
 async function checkPackages({ options, steps, call, driver, testRoot }, connectionOptions, origin) {
@@ -322,27 +279,6 @@ async function journey(settings) {
   }
 }
 
-function openTauriDriver({ call, pid }) {
-  const answerNativeDialog = (kind) => {
-    const titles = kind === 'pair' ? '^Pair this browser$' : `^(${nativeDialogTitles.join('|')})$`
-    const answer = spawn('xdotool', ['search', '--sync', '--all', '--pid', String(pid), '--name', titles, 'windowfocus', '--sync', 'sleep', '1.6', 'key', 'Tab', 'Return'], { stdio: 'ignore' })
-    const timer = setTimeout(() => answer.kill(), 20000)
-    const answered = new Promise((resolveAnswer) => {
-      answer.on('exit', () => { clearTimeout(timer); resolveAnswer() })
-      answer.on('error', () => { clearTimeout(timer); resolveAnswer() })
-    })
-    answered.cancel = () => answer.kill()
-    return answered
-  }
-  return {
-    focus: () => focusDesktop(pid),
-    confirmPairing: () => answerNativeDialog('pair'),
-    approver: createApprover({ call, answerNativeDialog }),
-    unlock: () => call('unlock_vault', { request: { masterPassword } }),
-    lock: () => call('lock_vault'),
-  }
-}
-
 async function reopenLocked({ steps, call, stop, launch, driver }) {
   const stopped = recordStep(steps, 'app.stop', judgeAppStop(await stop()))
   if (!stopped.ok) throw new Error(stopped.error)
@@ -357,18 +293,18 @@ async function reopenLocked({ steps, call, stop, launch, driver }) {
 
 async function main() {
   if (process.platform !== 'linux') {
-    console.log('The Linux extension native-host harness runs only on Linux; use npm run desktop:host:test on Windows.')
+    console.log('The Linux extension native-host harness runs only on Linux.')
     return
   }
 
   if (spawnSync('xdotool', ['version'], { stdio: 'ignore' }).status !== 0) {
-    throw new Error('The extension station needs xdotool to answer the native approval dialog. Install xdotool and run it again.')
+    throw new Error('The extension station needs xdotool to answer the approval in the window. Install xdotool and run it again.')
   }
 
   const options = parseArguments(process.argv.slice(2))
   const required = [
     ...requiredStationSteps,
-    ...(options.native ? nativeStationSteps : []),
+    ...nativeStationSteps,
     ...(options.from ? ['extension.fresh-fill', 'extension.upgrade', 'extension.upgrade-fill'] : []),
   ]
   if (!existsSync(options.extensionDirectory)) throw new Error(`The extension checkout is missing: ${options.extensionDirectory}`)
@@ -381,7 +317,7 @@ async function main() {
   mkdirSync(evidenceDirectory, { recursive: true })
   const extensionRequire = createRequire(join(options.extensionDirectory, 'package.json'))
   const browser = realpathSync(process.env.SESAME_BROWSER_TEST_EXECUTABLE || extensionRequire('playwright-core').chromium.executablePath())
-  const programs = options.native ? nativeStationPrograms(options.appDirectory) : buildTauriPrograms(testRoot, browser)
+  const programs = nativeStationPrograms(options.appDirectory)
 
   const desktopEnvironment = scratchEnvironment(testRoot)
   const hostManifest = writeHostManifest(testRoot, contract, programs.host)
@@ -400,14 +336,12 @@ async function main() {
   const bridge = await openBridge(`extension-station-${Math.random().toString(16).slice(2)}${Date.now().toString(16)}`)
   const call = createCallQueue((command, args) => bridge.call(command, args))
   const fixtures = [await startFixtureServer(), await startFixtureServer()]
-  const profile = options.native ? join(testRoot, 'profile') : testRoot
+  const profile = join(testRoot, 'profile')
   mkdirSync(profile, { recursive: true, mode: 0o700 })
   let desktop = null
   const launch = () => { desktop = launchApp({ binary: programs.app, root: profile, bridge, log, env: desktopEnvironment }) }
   launch()
-  const driver = options.native
-    ? openNativeDriver({ call, environment: { ...process.env, ...desktopEnvironment }, masterPassword })
-    : openTauriDriver({ call, pid: desktop.pid })
+  const driver = openNativeDriver({ call, environment: { ...process.env, ...desktopEnvironment }, masterPassword })
   const { approver } = driver
   let failure = null
 
@@ -430,7 +364,7 @@ async function main() {
     })
     recordStep(steps, 'vault.seed', { ok: seeded.ok, error: seeded.error })
 
-    if (options.native) await reopenLocked({ steps, call, stop: () => stopApp(desktop), launch, driver })
+    await reopenLocked({ steps, call, stop: () => stopApp(desktop), launch, driver })
 
     approver.allow((origin) => isLoopbackOrigin(origin))
     approver.start()

@@ -13,8 +13,6 @@ const workspace = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const files = {
   package: path.join(workspace, 'package.json'),
   lock: path.join(workspace, 'package-lock.json'),
-  cargo: path.join(workspace, 'src-tauri', 'Cargo.toml'),
-  tauri: path.join(workspace, 'src-tauri', 'tauri.conf.json'),
   native: path.join(workspace, 'src-lattice', 'Cargo.toml'),
   nativeUi: path.join(workspace, 'src-lattice', 'ui', 'Cargo.toml'),
   nativeLock: path.join(workspace, 'src-lattice', 'Cargo.lock'),
@@ -64,14 +62,13 @@ function cargoTarget(label, file, cargo, version) {
 }
 
 async function desktopTargets(version) {
-  const [cargo, tauri, native, nativeUi, nativeLock] = await Promise.all(
-    [files.cargo, files.tauri, files.native, files.nativeUi, files.nativeLock].map((file) =>
+  const [native, nativeUi, nativeLock] = await Promise.all(
+    [files.native, files.nativeUi, files.nativeLock].map((file) =>
       readFile(file, 'utf8'),
     ),
   )
 
   return [
-    cargoTarget('src-tauri/Cargo.toml', files.cargo, cargo, version),
     cargoTarget('src-lattice/Cargo.toml', files.native, native, version),
     cargoTarget('src-lattice/ui/Cargo.toml', files.nativeUi, nativeUi, version),
     {
@@ -87,17 +84,6 @@ async function desktopTargets(version) {
             `native lockfile ${name}`,
           ),
         nativeLock,
-      ),
-    },
-    {
-      label: 'src-tauri/tauri.conf.json',
-      file: files.tauri,
-      current: tauri,
-      expected: replaceExactlyOnce(
-        tauri,
-        /^ {2}"version": "[^"]+",$/gm,
-        `  "version": "${version}",`,
-        'Tauri',
       ),
     },
   ]

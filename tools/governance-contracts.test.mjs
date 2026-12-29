@@ -235,7 +235,7 @@ test('every dependency ecosystem this repository uses is updated', () => {
     const directory = cargoLockFile.slice(0, cargoLockFile.lastIndexOf('/'))
     assert.ok(body.includes(`package-ecosystem: cargo\n    directory: /${directory}\n`), `dependabot does not update ${directory}`)
   }
-  assert.match(jobBlock(read('.github', 'workflows', 'ci.yml'), 'supply-chain'), /supply-chain:sbom:native[\s\S]*sbom:audit -- --sbom "release-evidence\/sesame-native-/)
+  assert.match(jobBlock(read('.github', 'workflows', 'ci.yml'), 'supply-chain'), /npm run supply-chain:sbom\n[\s\S]*sbom:audit -- --sbom "release-evidence\/sesame-/)
 })
 
 test('the security policy tells a reporter where to send a vulnerability', () => {
@@ -290,49 +290,31 @@ test('private signing jobs cannot compile application code or stage sidecars', (
   }
 })
 
-test('the Rust checks need no staged helper, and every package still builds and stages the real ones', async () => {
-  const { UNSTAGED_TAURI_CONFIG } = await import('./browser-host.mjs')
+test('the Rust checks build only what they test and the installer job checks the source it packages', () => {
   const { scripts } = JSON.parse(read('package.json'))
   const ci = read('.github', 'workflows', 'ci.yml')
-  const cargo = 'node tools/cargo-unstaged.mjs'
-  assert.equal(scripts['desktop:lint:rust'], `cargo fmt --manifest-path src-tauri/Cargo.toml --all --check && ${cargo} clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked`)
-  assert.equal(scripts['desktop:test:rust'], `${cargo} test --manifest-path src-tauri/Cargo.toml --locked`)
-  assert.match(read('tools', 'cargo-unstaged.mjs'), /TAURI_CONFIG: UNSTAGED_TAURI_CONFIG/)
-  assert.deepEqual(runScriptBlocks(jobBlock(ci, 'windows-rust-lint')), ['npm ci', 'npm run desktop:build', 'npm run desktop:lint:rust'])
-  assert.deepEqual(runScriptBlocks(jobBlock(ci, 'windows-rust-test')), ['npm ci', 'npm run desktop:build', 'npm run desktop:test:rust'])
-  const linux = jobBlock(ci, 'linux-rust')
-  const config = linux.match(/^ {6}TAURI_CONFIG: '(.+)'$/m)
-  assert.deepEqual(JSON.parse(config?.[1] ?? 'null'), JSON.parse(UNSTAGED_TAURI_CONFIG))
-  assert.doesNotMatch(ci.replace(linux, ''), /TAURI_CONFIG:/)
+  assert.equal(scripts['desktop:lint:rust'], 'cargo fmt --manifest-path src-tauri/Cargo.toml --all --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked')
+  assert.equal(scripts['desktop:test:rust'], 'cargo test --manifest-path src-tauri/Cargo.toml --locked')
+  assert.deepEqual(runScriptBlocks(jobBlock(ci, 'windows-rust-lint')), ['npm run desktop:lint:rust'])
+  assert.deepEqual(runScriptBlocks(jobBlock(ci, 'windows-rust-test')), ['npm run desktop:test:rust'])
   for (const name of ['windows-rust-lint', 'windows-rust-test', 'linux-rust']) {
-    assert.doesNotMatch(jobBlock(ci, name), /continue-on-error:|desktop:host:stage|stage-browser-host|--release|--profile[= ]release/, name)
+    assert.doesNotMatch(jobBlock(ci, name), /continue-on-error:|--release|--profile[= ]release/, name)
   }
-  assert.match(jobBlock(ci, 'windows-installer'), /npx tauri build --bundles nsis/)
-  for (const command of ['desktop:contracts', 'desktop:check']) {
-    assert.ok(runScriptBlocks(jobBlock(ci, 'windows-installer')).includes(`npm run ${command}`), command)
-  }
-  const configFile = JSON.parse(read('src-tauri', 'tauri.conf.json'))
-  const windows = JSON.parse(read('src-tauri', 'tauri.windows.conf.json'))
-  assert.equal(configFile.build.beforeBuildCommand, 'npm run desktop:bundle:prepare')
-  assert.equal(windows.build?.beforeBuildCommand, undefined)
-  assert.equal(scripts['desktop:bundle:prepare'], 'npm run desktop:build && npm run desktop:host:stage')
-  assert.equal(scripts['desktop:host:stage'], 'node tools/stage-browser-host.mjs')
-  assert.match(read('tools', 'stage-browser-host.mjs'), /buildBrowserHost\(\{[^}]*release: true/)
+  const installer = runScriptBlocks(jobBlock(ci, 'windows-installer'))
+  assert.ok(installer.includes('npm run desktop:contracts'))
+  assert.ok(installer.some((script) => script.includes('npm run desktop:lattice:bundle')))
 })
 
 test('Linux runs every Rust check and the Sync service checks', () => {
   const ci = read('.github', 'workflows', 'ci.yml')
   const linux = jobBlock(ci, 'linux-rust')
   const commands = runScriptBlocks(linux).map(block => block.trim())
-  const build = commands.indexOf('npm run desktop:build')
-  assert.ok(build >= 0)
-  assert.deepEqual(commands.slice(build + 1, build + 3), ['npm run desktop:lint:rust', 'npm run desktop:test:rust'])
+  const lint = commands.indexOf('npm run desktop:lint:rust')
+  assert.ok(lint >= 0)
+  assert.deepEqual(commands.slice(lint, lint + 3), ['npm run desktop:lint:rust', 'npm run desktop:test:rust', 'npm run desktop:lattice:ci'])
   assert.doesNotMatch(linux, /^ {6,}(?:- )?if:/m)
-  assert.match(linux, /^ +npm run types:generate$/m)
   assert.equal(linux.match(/ -- --ignored 2>&1 \| tee "\$RUNNER_TEMP\/sync-e2e/g)?.length, 4)
   assert.equal(linux.match(/grep -q 'test result: ok\. 1 passed' "\$RUNNER_TEMP\/sync-e2e/g)?.length, 4)
-  assert.match(linux, /native_confirm -- --ignored --test-threads=1/)
-  assert.match(linux, /node tools\/test-browser-host-pipe\.mjs/)
   assert.match(linux, /node tools\/run-sync-joins\.mjs/)
   assert.match(linux, /node tools\/run-real-sync-station\.mjs/)
 })
@@ -340,7 +322,7 @@ test('Linux runs every Rust check and the Sync service checks', () => {
 test('only checks and unshipped packages change the build profile', () => {
   const ci = read('.github', 'workflows', 'ci.yml')
   const tests = ['windows-rust-lint', 'windows-rust-test', 'windows-native', 'linux-rust']
-  const packages = ['windows-installer', 'windows-app-switch', 'linux-bundles', 'linux-installed', 'linux-app-switch', 'extension-station']
+  const packages = ['windows-installer', 'windows-update', 'linux-packages', 'linux-installed', 'extension-station']
   for (const name of jobNames(ci)) {
     const settings = [...jobBlock(ci, name).matchAll(/^ +(CARGO_PROFILE_\w+): '(\w+)'$/gm)].map(([, key, value]) => `${key}=${value}`)
     if (tests.includes(name)) assert.deepEqual(settings, ['CARGO_PROFILE_DEV_DEBUG=0', 'CARGO_PROFILE_TEST_DEBUG=0'], name)

@@ -97,3 +97,35 @@ async fn refresh(data_dir: &Path) {
     mark_reached();
     let _ = record_manifest_floor(&floor_path(data_dir), &manifest, key, key_id, unix_now());
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn attempt(at: Instant, reached: bool) -> Option<Attempt> {
+        Some(Attempt { at, reached })
+    }
+
+    #[test]
+    fn the_first_check_is_always_due() {
+        assert!(due(None, Instant::now()));
+    }
+
+    #[test]
+    fn a_confirmed_floor_is_checked_again_after_an_hour_and_not_before() {
+        let start = Instant::now();
+        assert!(!due(
+            attempt(start, true),
+            start + Duration::from_secs(59 * 60)
+        ));
+        assert!(due(attempt(start, true), start + REFRESH_INTERVAL));
+    }
+
+    #[test]
+    fn a_failed_fetch_is_retried_in_minutes_and_not_blocked_for_an_hour() {
+        let start = Instant::now();
+        assert!(!due(attempt(start, false), start + Duration::from_secs(60)));
+        assert!(due(attempt(start, false), start + RETRY_INTERVAL));
+        assert!(RETRY_INTERVAL < REFRESH_INTERVAL);
+    }
+}

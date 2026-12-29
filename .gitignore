@@ -20,8 +20,6 @@ coverage
 backend/.cache
 .gocache
 .cache
-src-tauri/binaries/*
-!src-tauri/binaries/.gitkeep
 isolated-target
 target/
 .phase4-target/
