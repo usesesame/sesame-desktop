@@ -5,7 +5,7 @@ import path from 'node:path'
 import test from 'node:test'
 
 import { approvalMessage, askTerminal, judgeAddedItem, judgeEveryItem, judgeSameItems, lockedMessage, parseItems, proveUpdate, requiredUpdateSteps, updateFixture, updateRecord } from './app-update-journey.mjs'
-import { windowsScreen } from './app-screen.mjs'
+import { windowsScreen, x11Screen } from './app-screen.mjs'
 import { assertCleanWindowsMachine, helperStampMarker, leftoverFiles, linuxSystem, stampedHelper, updaterArguments, windowsSystem } from './app-update-systems.mjs'
 import { chromeHostManifestPath } from './desktop-e2e-bridge.mjs'
 import { parseArguments, versionOf } from './test-app-update.mjs'
@@ -308,4 +308,17 @@ test('the Windows keyboard helper is asked one thing at a time and its refusals 
   const script = await readFile(path.join(root, 'tools', 'windows-screen.ps1'), 'utf8')
   assert.match(script, /\$process\.Path -eq \$Program/)
   assert.match(script, /function Send-Chord \{\r?\n {2}param\(\[int\[\]\]\$Chord\)\r?\n {2}if \(\[Sesame\.Screen\]::GetForegroundWindow\(\) -ne \$script:window\) \{ throw /)
+})
+
+test('the Linux screen keeps looking when another window closes during the search, and reports any other problem', { skip: process.platform === 'win32' }, async (t) => {
+  const folder = await mkdtemp(path.join(tmpdir(), 'sesame-window-search-'))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  const screen = async (script) => {
+    await writeFile(path.join(folder, 'xdotool'), `#!/bin/sh\n${script}\n`, { mode: 0o755 })
+    return x11Screen({ PATH: `${folder}${path.delimiter}${process.env.PATH}` })
+  }
+  const closing = await screen(`test -e '${folder}/closed' && exit 0; touch '${folder}/closed'; echo 'X Error of failed request:  BadWindow' >&2; exit 1`)
+  assert.equal(await closing.opened(), true)
+  const broken = await screen("echo 'Error: Can not open display' >&2; exit 1")
+  await assert.rejects(broken.opened(), /Can not open display/)
 })
