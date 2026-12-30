@@ -14,8 +14,6 @@ use crate::application::DesktopEffects;
 use crate::release::ReleasePresence;
 use crate::vault::{UnlockedVault, VaultResult, VaultState};
 
-pub const BREACH_SCAN_PROGRESS_EVENT: &str = "breach-scan-progress";
-pub const BREACH_SCAN_FINISHED_EVENT: &str = "breach-scan-finished";
 pub const SHA1_PREFIX_CHARS: usize = 5;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -105,13 +103,6 @@ impl BreachScanReport {
             results: Vec::new(),
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BreachScanProgress {
-    pub checked: usize,
-    pub total: usize,
 }
 
 #[derive(Debug, Default)]

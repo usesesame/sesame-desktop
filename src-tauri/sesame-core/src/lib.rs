@@ -41,48 +41,27 @@ pub mod util;
 pub mod vault_key;
 pub mod windows_hello;
 
-#[allow(unused_imports)]
 pub use backup::*;
-#[allow(unused_imports)]
 pub use card_expiry::*;
-#[allow(unused_imports)]
 pub use crypto::*;
 // `capabilities` stays in the desktop crate: it reaches out over HTTP, which a mobile build would not need.
-#[allow(unused_imports)]
 pub use email_aliases::*;
-#[allow(unused_imports)]
 pub use history::*;
-#[allow(unused_imports)]
 pub use imports::*;
-#[allow(unused_imports)]
 pub use migration::*;
-#[allow(unused_imports)]
 pub use password_analysis::*;
-#[allow(unused_imports)]
 pub use pending_import::*;
-#[allow(unused_imports)]
 pub use platform::*;
-#[allow(unused_imports)]
 pub use record_store::*;
-#[allow(unused_imports)]
 pub use secret_fields::*;
-#[allow(unused_imports)]
 pub use snapshot::*;
-#[allow(unused_imports)]
 pub use storage::*;
-#[allow(unused_imports)]
 pub use throttle::*;
-#[allow(unused_imports)]
 pub use trash::*;
-#[allow(unused_imports)]
 pub use two_factor::*;
-#[allow(unused_imports)]
 pub use two_factor_sites::*;
-#[allow(unused_imports)]
 pub use types::*;
-#[allow(unused_imports)]
 pub use util::*;
-#[allow(unused_imports)]
 pub use vault_key::*;
 
 use std::path::PathBuf;
@@ -158,7 +137,6 @@ pub struct VaultState {
     pin_unlock_available: AtomicBool,
     hello_status_loaded: AtomicBool,
     hello_unlock_available: AtomicBool,
-    auto_lock_minutes: AtomicU64,
     session_epoch: AtomicU64,
     lock_generation: AtomicU64,
     closed: Mutex<Option<ClosedVault>>,
@@ -192,7 +170,6 @@ impl Default for VaultState {
             pin_unlock_available: AtomicBool::new(false),
             hello_status_loaded: AtomicBool::new(false),
             hello_unlock_available: AtomicBool::new(false),
-            auto_lock_minutes: AtomicU64::new(5),
             session_epoch: AtomicU64::new(1),
             lock_generation: AtomicU64::new(0),
             closed: Mutex::new(None),
@@ -335,14 +312,6 @@ impl VaultState {
         if let Ok(mut pending) = self.pending_import.lock() {
             *pending = None;
         }
-    }
-
-    pub fn auto_lock_minutes(&self) -> u64 {
-        self.auto_lock_minutes.load(Ordering::Acquire)
-    }
-
-    pub fn set_auto_lock_minutes(&self, minutes: u64) {
-        self.auto_lock_minutes.store(minutes, Ordering::Release);
     }
 
     /// Held across file replacement, serializes against every other mutation command.

@@ -50,12 +50,6 @@ pub struct VaultStatus {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct UnlockPinRequest {
-    pub pin: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct SetUnlockPinRequest {
     pub pin: String,
     pub master_password: String,
@@ -65,12 +59,6 @@ pub struct SetUnlockPinRequest {
 #[serde(rename_all = "camelCase")]
 pub struct RemoveUnlockPinRequest {
     pub master_password: String,
-    pub recovery_kit: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RecoveryKitRequest {
     pub recovery_kit: String,
 }
 
@@ -1201,20 +1189,6 @@ pub struct IdentityInput {
     pub tags: Vec<String>,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SaveIdentityResult {
-    pub id: String,
-    pub snapshot: VaultSnapshot,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeleteIdentityResult {
-    pub deleted_id: String,
-    pub snapshot: VaultSnapshot,
-}
-
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -1260,20 +1234,6 @@ pub struct SecureNoteInput {
     pub tags: Vec<String>,
     #[serde(default)]
     pub kept_secrets: Vec<String>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SaveSecureNoteResult {
-    pub id: String,
-    pub snapshot: VaultSnapshot,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeleteSecureNoteResult {
-    pub deleted_id: String,
-    pub snapshot: VaultSnapshot,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -1339,20 +1299,6 @@ pub struct CardInput {
     pub kept_secrets: Vec<String>,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SaveCardResult {
-    pub id: String,
-    pub snapshot: VaultSnapshot,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeleteCardResult {
-    pub deleted_id: String,
-    pub snapshot: VaultSnapshot,
-}
-
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WifiNetwork {
@@ -1400,20 +1346,6 @@ pub struct WifiNetworkInput {
     pub tags: Vec<String>,
     #[serde(default)]
     pub kept_secrets: Vec<String>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SaveWifiNetworkResult {
-    pub id: String,
-    pub snapshot: VaultSnapshot,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeleteWifiNetworkResult {
-    pub deleted_id: String,
-    pub snapshot: VaultSnapshot,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -1469,20 +1401,6 @@ pub struct SshKeyInput {
     pub kept_secrets: Vec<String>,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SaveSshKeyResult {
-    pub id: String,
-    pub snapshot: VaultSnapshot,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeleteSshKeyResult {
-    pub deleted_id: String,
-    pub snapshot: VaultSnapshot,
-}
-
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SoftwareLicense {
@@ -1534,20 +1452,6 @@ pub struct SoftwareLicenseInput {
     pub tags: Vec<String>,
     #[serde(default)]
     pub kept_secrets: Vec<String>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SaveSoftwareLicenseResult {
-    pub id: String,
-    pub snapshot: VaultSnapshot,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeleteSoftwareLicenseResult {
-    pub deleted_id: String,
-    pub snapshot: VaultSnapshot,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -1636,20 +1540,6 @@ pub struct DocumentMetadataInput {
     pub kept_secrets: Vec<String>,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SaveDocumentMetadataResult {
-    pub id: String,
-    pub snapshot: VaultSnapshot,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeleteDocumentMetadataResult {
-    pub deleted_id: String,
-    pub snapshot: VaultSnapshot,
-}
-
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CustomFieldEntry {
@@ -1698,20 +1588,6 @@ pub struct CustomRecordInput {
     pub tags: Vec<String>,
     #[serde(default)]
     pub kept_secrets: Vec<String>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SaveCustomRecordResult {
-    pub id: String,
-    pub snapshot: VaultSnapshot,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeleteCustomRecordResult {
-    pub deleted_id: String,
-    pub snapshot: VaultSnapshot,
 }
 
 // The full secret-bearing login record (password, totp, backup codes, recovery

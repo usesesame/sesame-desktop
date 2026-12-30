@@ -828,14 +828,6 @@ pub fn status(state: &str) -> SyncStatusView {
     }
 }
 
-pub fn never_enrolled_status() -> SyncStatusView {
-    status("not_enrolled")
-}
-
-pub fn sync_status_needs_service(local_present: bool, identity_present: bool) -> bool {
-    !never_turned_on(local_present, identity_present)
-}
-
 pub async fn initial_status(
     client: &SyncClient,
     identity_present: bool,

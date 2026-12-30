@@ -6,9 +6,7 @@ use crate::engine::{verify_join, JoinCheck};
 use crate::identity::DeviceIdentity;
 use crate::pairing::ApproverIdentity;
 use crate::request::KeyPackageV3;
-use crate::state::{
-    decide_upload, pending_outcome, PendingOutcome, PendingUpload, SyncState, UploadDecision,
-};
+use crate::state::{pending_outcome, PendingOutcome, PendingUpload, SyncState};
 use crate::wire::{PairingStatus, StateView, SyncError};
 
 pub const NOT_ACTIVATED: &str =
@@ -35,10 +33,6 @@ pub fn plan_transfer(
         };
     }
     TransferChoice::AlreadyCurrent
-}
-
-pub fn plan_upload(local: &SyncState, server: &StateView) -> UploadDecision {
-    decide_upload(local.head_revision(), server.current_revision)
 }
 
 pub fn require_activated(server: &StateView) -> Result<(), String> {

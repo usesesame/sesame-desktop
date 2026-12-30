@@ -50,14 +50,6 @@ pub fn browser_draft(kind: ApprovalKind, outcome: Outcome, host: &str) -> Releas
     ReleaseDraft::new(entry_kind(kind), outcome).host(host)
 }
 
-pub fn wait_outcome(reason: &str) -> Outcome {
-    match reason {
-        "approvalTimeout" => Outcome::TimedOut,
-        "staleRequest" => Outcome::ConnectionClosed,
-        _ => Outcome::Withdrawn,
-    }
-}
-
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ReleaseRecordQuery {
@@ -192,12 +184,6 @@ pub fn release_record_page_in_state(
 
 pub fn open_release_record(vault: &VaultState, session: &UnlockedVault) {
     let _ = vault.release_record.open(session);
-}
-
-pub fn field_kinds<'a>(keys: impl IntoIterator<Item = &'a String>) -> Vec<FieldKind> {
-    keys.into_iter()
-        .map(|key| FieldKind::from_key(key))
-        .collect()
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]

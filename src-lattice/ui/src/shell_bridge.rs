@@ -81,12 +81,6 @@ impl NativeShellHost {
             launch_args: Vec::new(),
         }
     }
-
-    pub fn current_process() -> Result<Self, String> {
-        let executable = std::env::current_exe()
-            .map_err(|err| format!("Could not resolve Sesame executable path: {err}"))?;
-        Ok(Self::new(SESAME_APP_ID, "Sesame", executable))
-    }
 }
 
 impl ShellHost for NativeShellHost {

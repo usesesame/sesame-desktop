@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -29,7 +29,7 @@ use crate::sync::rekey_journal::{self, Journal, Outcome, Purpose};
 use crate::sync::request::KeyPackageV3;
 use crate::sync::state::{change_digest, payload_digest, StateNames, SyncState};
 use crate::vault::key_bytes::KeyBytes;
-use crate::vault::{UnlockedVault, VaultPayload, VaultResult, VaultState};
+use crate::vault::{VaultPayload, VaultResult, VaultState};
 use sesame_core::loader::AuthenticatedPayload;
 
 fn decode_bytes(value: &str) -> Result<Vec<u8>, String> {

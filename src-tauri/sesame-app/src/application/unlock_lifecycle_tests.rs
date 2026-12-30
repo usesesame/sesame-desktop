@@ -27,8 +27,8 @@ use super::tests::{grant, Effect, FakeEffects};
 use super::unlock::{
     accept_rollback_in_state, change_master_password_in_state, complete_recovery_setup_in_state,
     create_vault_in_state, get_vault_status_in_state, remove_unlock_pin_in_state,
-    resume_recovery_setup_in_state, set_auto_lock_minutes_in_state, set_unlock_pin_in_state,
-    unlock_pin_vault_in_state, unlock_recovery_vault_in_state,
+    resume_recovery_setup_in_state, set_unlock_pin_in_state, unlock_pin_vault_in_state,
+    unlock_recovery_vault_in_state,
 };
 use super::DesktopEffects;
 
@@ -450,23 +450,6 @@ fn vault_status_for_a_missing_file_clears_the_unlock_method_caches() {
     assert_eq!(status.revision, 0);
     assert_eq!(state.cached_pin_unlock(), Some(false));
     assert_eq!(state.cached_hello_unlock(), Some(false));
-}
-
-#[test]
-fn auto_lock_minutes_are_range_checked() {
-    let state = VaultState::default();
-
-    assert_eq!(
-        set_auto_lock_minutes_in_state(&state, 0),
-        Err("Choose an automatic lock delay between 1 and 60 minutes.".to_string())
-    );
-    assert_eq!(state.auto_lock_minutes(), 5);
-    assert_eq!(
-        set_auto_lock_minutes_in_state(&state, 61),
-        Err("Choose an automatic lock delay between 1 and 60 minutes.".to_string())
-    );
-    assert_eq!(set_auto_lock_minutes_in_state(&state, 60), Ok(()));
-    assert_eq!(state.auto_lock_minutes(), 60);
 }
 
 struct Fixture {

@@ -261,18 +261,6 @@ pub enum FolderOp {
     Delete(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AttachmentOp {
-    Add {
-        file_name: String,
-        size_bytes: u64,
-        mime: String,
-    },
-    Remove {
-        attachment_id: String,
-    },
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnlockMethod {
     Password,
