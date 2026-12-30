@@ -35,6 +35,7 @@ fn field_name(field: FieldKind) -> &'static str {
         LicenseKey => "licence key",
         DocumentNumber => "document number",
         NoteContent => "note",
+        Passkey => "passkey",
         Other => "field",
     }
 }
@@ -73,6 +74,8 @@ fn request_noun(kind: EntryKind) -> Option<(&'static str, &'static str)> {
         BrowserIdentity => ("an", "identity fill"),
         BrowserChange => ("a", "password change"),
         BrowserCreate => ("a", "new login"),
+        BrowserPasskeyCreate => ("a", "new passkey"),
+        BrowserPasskeyUse => ("a", "passkey sign-in"),
         _ => return None,
     })
 }
@@ -85,7 +88,13 @@ fn browser_sentence(entry: &ReleaseEntryView, article: &str, noun: &str) -> Stri
         Released if entry.kind == EntryKind::BrowserTotp => {
             format!("Filled the one-time code for {TITLE} on {host}")
         }
+        Released if entry.kind == EntryKind::BrowserPasskeyUse => {
+            format!("Signed in to {host} with the passkey in {TITLE}")
+        }
         Released => format!("Filled {TITLE} on {host}"),
+        Saved if entry.kind == EntryKind::BrowserPasskeyCreate => {
+            format!("Saved a passkey for {host} in {TITLE}")
+        }
         Saved => format!("Saved {TITLE} from {host}"),
         Updated => format!("Updated the password for {TITLE} from {host}"),
         Denied => format!("You denied {article} {noun} request from {host}"),

@@ -195,6 +195,7 @@ mod tests {
             handle: (message_type == "pending")
                 .then(|| "fictional-handle-for-examples-only-AAAAAAAA".to_string()),
             action: (message_type == "pending").then(|| "filled".to_string()),
+            passkey: None,
         }
     }
 
@@ -247,6 +248,7 @@ mod tests {
             size: None,
             handle: None,
             action: None,
+            passkey: None,
         }
     }
 
@@ -299,6 +301,7 @@ mod tests {
             size: None,
             handle: None,
             action: None,
+            passkey: None,
         }
     }
 
@@ -352,6 +355,7 @@ mod tests {
             size: None,
             handle: None,
             action: None,
+            passkey: None,
         }
     }
 
@@ -417,6 +421,7 @@ mod tests {
             size: None,
             handle: None,
             action: None,
+            passkey: None,
         }
     }
 

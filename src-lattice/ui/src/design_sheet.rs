@@ -442,6 +442,14 @@ fn visit<M: TextMeasure>(rt: &mut Runtime<Desktop, M>, place: &str) {
                     announce(rt, approval::Event::Focus(true));
                     announce(rt, approval::Event::Show(fill_request()));
                 }
+                "new-passkey" => {
+                    announce(rt, approval::Event::Focus(true));
+                    announce(rt, approval::Event::Show(passkey_request(true)));
+                }
+                "passkey-sign-in" => {
+                    announce(rt, approval::Event::Focus(true));
+                    announce(rt, approval::Event::Show(passkey_request(false)));
+                }
                 "passkey" => {
                     let logins = Rc::make_mut(&mut rt.program.logins);
                     let login = Rc::make_mut(&mut logins[1]);
@@ -567,6 +575,52 @@ fn fill_request() -> std::sync::Arc<approval::Offer> {
     })
 }
 
+fn passkey_request(creating: bool) -> std::sync::Arc<approval::Offer> {
+    let login = |label: &str, account: &str| approval::Choice {
+        kind: backend::RecordKind::Login,
+        label: label.into(),
+        detail: account.into(),
+        note: String::new(),
+        action: if creating {
+            "Create passkey"
+        } else {
+            "Sign in"
+        },
+    };
+    let mut choices = vec![login("GitHub", "alex@home.test")];
+    if creating {
+        choices.push(login("New login", "alex@home.test"));
+    }
+    std::sync::Arc::new(approval::Offer {
+        id: 1,
+        title: if creating {
+            "Create a passkey for github.com?"
+        } else {
+            "Sign in to github.com?"
+        }
+        .into(),
+        detail: if creating {
+            "Sesame saves the passkey in the login you choose."
+        } else {
+            "Sesame signs in with your passkey."
+        }
+        .into(),
+        origin: "https://github.com".into(),
+        caution: String::new(),
+        choices,
+        entry: None,
+        extra: None,
+        ends: Some(std::time::Instant::now() + Duration::from_secs(29)),
+        proof: creating,
+        sync: false,
+        decline: "Not now",
+        display: None,
+        remember: None,
+        active: true.into(),
+        reply: std::sync::mpsc::sync_channel(1).0,
+    })
+}
+
 fn settle<M: TextMeasure>(rt: &mut Runtime<Desktop, M>) {
     for _ in 0..10 {
         std::thread::sleep(Duration::from_millis(3));
@@ -575,7 +629,7 @@ fn settle<M: TextMeasure>(rt: &mut Runtime<Desktop, M>) {
     }
 }
 
-const SCENES: &str = "locked blocked setup list detail search empty sort-open authenticator tools tools-passphrase tools-strength activity history trash backups security settings-general settings-security settings-account settings-sync settings-browser settings-extras settings-data settings-about browser-approval demo-select+check-0+check-2 demo-select+check-0+move demo-add-item+add-card demo-add-item+add-secure-note demo-filter real-list real-detail real-account-1+edit-login real-account-1+check-breach real-nav-authenticator real-nav-security busy-nav-security busy-nav-security+show-duplicates real-nav-history real-nav-history+nav-activity real-nav-backups real-nav-trash real-approval real-quick real-synced real-sync-trouble real-nav-settings+settings-tab-sync+sync-create demo-account-1+copy-password+back demo-add-item+add-login+login-matching real-passkey+account-1 real-passkey+nav-settings+settings-tab-data+export-file-1";
+const SCENES: &str = "locked blocked setup list detail search empty sort-open authenticator tools tools-passphrase tools-strength activity history trash backups security settings-general settings-security settings-account settings-sync settings-browser settings-extras settings-data settings-about browser-approval demo-select+check-0+check-2 demo-select+check-0+move demo-add-item+add-card demo-add-item+add-secure-note demo-filter real-list real-detail real-account-1+edit-login real-account-1+check-breach real-nav-authenticator real-nav-security busy-nav-security busy-nav-security+show-duplicates real-nav-history real-nav-history+nav-activity real-nav-backups real-nav-trash real-approval real-new-passkey real-passkey-sign-in real-quick real-synced real-sync-trouble real-nav-settings+settings-tab-sync+sync-create demo-account-1+copy-password+back demo-add-item+add-login+login-matching real-passkey+account-1 real-passkey+nav-settings+settings-tab-data+export-file-1";
 const SETTINGS: &str = " real-settings-general real-settings-security real-settings-browser real-settings-data real-settings-extras";
 
 fn draw(

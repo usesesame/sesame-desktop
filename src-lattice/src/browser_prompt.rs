@@ -17,6 +17,7 @@ pub(crate) struct Prompt {
     pub ids: Vec<Option<String>>,
     pub entry: Option<Entry>,
     pub extra: Option<&'static str>,
+    pub verify: bool,
 }
 
 fn date(at: u64) -> String {
@@ -181,6 +182,7 @@ fn describe(event: &ApprovalEvent, hint: Option<&ReleaseRecordHint>) -> Prompt {
         ids: Vec::new(),
         entry: None,
         extra: None,
+        verify: false,
     };
     match event {
         ApprovalEvent::Fill(e) => {
@@ -226,6 +228,46 @@ fn describe(event: &ApprovalEvent, hint: Option<&ReleaseRecordHint>) -> Prompt {
                     suggestions,
                 });
             }
+        }
+        ApprovalEvent::Passkey(e) => {
+            prompt.title = if e.creating {
+                format!("Create a passkey for {}?", e.hostname)
+            } else {
+                format!("Sign in to {}?", e.hostname)
+            };
+            prompt.detail = if e.creating {
+                "Sesame saves the passkey in the login you choose."
+            } else {
+                "Sesame signs in with your passkey."
+            }
+            .into();
+            prompt.origin = e.origin.clone();
+            prompt.caution = caution(hint);
+            prompt.verify = e.verify;
+            (prompt.choices, prompt.ids) = e
+                .candidates
+                .iter()
+                .map(|candidate| {
+                    (
+                        Choice {
+                            kind: RecordKind::Login,
+                            label: candidate.title.clone(),
+                            detail: if candidate.username.is_empty() {
+                                "No username saved".into()
+                            } else {
+                                candidate.username.clone()
+                            },
+                            note: String::new(),
+                            action: if e.creating {
+                                "Create passkey"
+                            } else {
+                                "Sign in"
+                            },
+                        },
+                        Some(candidate.id.clone()),
+                    )
+                })
+                .unzip();
         }
         ApprovalEvent::Save(e) => {
             let update = e.kind == "update";

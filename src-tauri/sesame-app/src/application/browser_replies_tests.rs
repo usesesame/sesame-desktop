@@ -45,6 +45,7 @@ fn fill_request(origin: &str) -> BrowserRequest {
         size: None,
         handle: None,
         action: None,
+        passkey: None,
     }
 }
 
@@ -63,6 +64,7 @@ fn save_request(origin: &str) -> BrowserRequest {
         size: None,
         handle: None,
         action: None,
+        passkey: None,
     }
 }
 
@@ -81,6 +83,7 @@ fn card_request(origin: &str, fields: &str) -> BrowserRequest {
         size: None,
         handle: None,
         action: None,
+        passkey: None,
     }
 }
 
@@ -104,6 +107,7 @@ fn capabilities_answer_desktop_availability_for_its_own_version() {
         size: None,
         handle: None,
         action: None,
+        passkey: None,
     };
     assert!(request.validate());
 
@@ -135,6 +139,7 @@ fn version_nine_capabilities_report_locked_and_unlocked_states() {
         size: None,
         handle: None,
         action: None,
+        passkey: None,
     };
     assert!(request.validate());
 
@@ -245,6 +250,7 @@ fn activation_asks_for_the_window_once_within_the_activation_interval() {
         size: None,
         handle: None,
         action: None,
+        passkey: None,
     };
     assert!(request.validate());
     let now = Instant::now();
@@ -501,6 +507,7 @@ fn an_identity_approval_releases_only_the_requested_fields() {
         size: None,
         handle: None,
         action: None,
+        passkey: None,
     };
     assert!(request.validate());
     let offer = match identity_response_in_state(&vault.state, &state, &effects, &request) {
@@ -560,6 +567,7 @@ fn a_totp_approval_releases_a_code_only_for_the_approved_origin() {
         size: None,
         handle: None,
         action: None,
+        passkey: None,
     };
     assert!(request.validate());
     let offer = match totp_response_in_state(&vault.state, &state, &effects, &request) {
@@ -778,6 +786,7 @@ mod origin_attacks {
                 size: None,
                 handle: None,
                 action: None,
+                passkey: None,
             };
             assert!(fill.validate());
 
@@ -959,6 +968,7 @@ mod lookalike_tests {
             size: None,
             handle: None,
             action: None,
+            passkey: None,
         }
     }
 
@@ -1220,6 +1230,7 @@ mod totp_flow_tests {
             size: None,
             handle: None,
             action: None,
+            passkey: None,
         }
     }
 

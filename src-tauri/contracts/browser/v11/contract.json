@@ -1,0 +1,92 @@
+{
+  "contractSchemaVersion": 1,
+  "name": "Sesame browser native messaging protocol",
+  "tag": "browser-protocol-v11",
+  "protocolVersion": 11,
+  "compatibility": {
+    "minimumHostProtocolVersion": 11,
+    "currentHostProtocolVersion": 11,
+    "minimumExtensionProtocolVersion": 11,
+    "currentExtensionProtocolVersion": 11
+  },
+  "limits": {
+    "nativeMessageBytes": 16384,
+    "requestIdBytes": 64,
+    "originBytes": 2048,
+    "credentialFieldBytes": 4096,
+    "rpIdBytes": 253,
+    "challengeBytes": {
+      "minimum": 16,
+      "maximum": 1024
+    },
+    "userHandleBytes": {
+      "minimum": 1,
+      "maximum": 64
+    },
+    "credentialIdBytes": {
+      "minimum": 1,
+      "maximum": 1023
+    },
+    "credentials": 64,
+    "approvalSeconds": 30,
+    "unlockWaitSeconds": 60
+  },
+  "requestTypes": [
+    "passkey-create",
+    "passkey-use"
+  ],
+  "responseTypes": [
+    "passkey-created",
+    "passkey-used",
+    "passkey-unavailable",
+    "error"
+  ],
+  "unavailableReasons": [
+    "desktopUnavailable",
+    "locked",
+    "noMatch",
+    "approvalUnavailable",
+    "approvalDeclined",
+    "approvalTimeout",
+    "staleRequest",
+    "invalidSelection",
+    "multipleMatches"
+  ],
+  "errorMessages": [
+    "Unsupported protocol version.",
+    "Invalid browser request.",
+    "Unsupported browser request.",
+    "Browser response unavailable."
+  ],
+  "bindings": {
+    "requestId": "Every response carries the initiating requestId; both peers reject a mismatch.",
+    "origin": "The extension takes the origin from the browser's own record of the sending page, never from the page's message. The desktop refuses an rpId that is neither the host of that origin nor a registrable parent of it.",
+    "clientData": "The desktop writes clientData itself from the operation, the challenge and the origin it showed for approval, and signs that text.",
+    "verify": "True unless the website discourages user verification. The desktop then needs a current master password check, and refuses without one. The answer claims user verification only when that check is current.",
+    "credentials": "For passkey-create the credential ids the website already knows, for passkey-use the ones it accepts. An empty passkey-use list accepts any passkey for the rpId.",
+    "create": "The desktop saves the vault before it answers. A site on the never save list, and a website that already knows a saved passkey, get passkey-unavailable.",
+    "privateKey": "No message carries a private key.",
+    "algorithm": "Every passkey signs with ECDSA on P-256 with SHA-256, COSE algorithm -7.",
+    "expiry": "The desktop owns the 60-second unlock wait and the 30-second approval deadline."
+  },
+  "encoding": "Binary fields are unpadded base64url.",
+  "schemas": {
+    "request": "request.schema.json",
+    "response": "response.schema.json"
+  },
+  "vectors": "vectors.json",
+  "messageVersions": {
+    "capabilities": 9,
+    "activate": 1,
+    "identity": 1,
+    "save": 1,
+    "card": 2,
+    "totp": 4,
+    "fill": 7,
+    "change": 8,
+    "create": 9,
+    "pending": 8,
+    "passkey-create": 11,
+    "passkey-use": 11
+  }
+}

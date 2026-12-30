@@ -83,6 +83,7 @@ fn fill_request(version: u8, origin: &str) -> BrowserRequest {
         size: None,
         handle: None,
         action: None,
+        passkey: None,
     }
 }
 
@@ -101,6 +102,7 @@ fn totp_request(origin: &str) -> BrowserRequest {
         size: None,
         handle: None,
         action: None,
+        passkey: None,
     }
 }
 
@@ -119,6 +121,7 @@ fn save_request(origin: &str, kind: &str) -> BrowserRequest {
         size: None,
         handle: None,
         action: None,
+        passkey: None,
     }
 }
 

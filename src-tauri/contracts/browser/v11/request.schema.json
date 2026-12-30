@@ -1,0 +1,152 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://usesesame.app/contracts/browser/v11/request.schema.json",
+  "title": "Sesame browser request v11",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "type",
+        "requestId",
+        "origin",
+        "passkey"
+      ],
+      "properties": {
+        "version": {
+          "const": 11
+        },
+        "type": {
+          "const": "passkey-create"
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$"
+        },
+        "origin": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "passkey": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "rpId",
+            "challenge",
+            "verify",
+            "credentials",
+            "userHandle",
+            "username",
+            "displayName"
+          ],
+          "properties": {
+            "rpId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 253
+            },
+            "challenge": {
+              "type": "string",
+              "minLength": 22,
+              "maxLength": 1366,
+              "pattern": "^[A-Za-z0-9_-]+$"
+            },
+            "verify": {
+              "type": "boolean"
+            },
+            "credentials": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "type": "string",
+                "minLength": 2,
+                "maxLength": 1364,
+                "pattern": "^[A-Za-z0-9_-]+$"
+              }
+            },
+            "userHandle": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 86,
+              "pattern": "^[A-Za-z0-9_-]+$"
+            },
+            "username": {
+              "type": "string",
+              "maxLength": 4096
+            },
+            "displayName": {
+              "type": "string",
+              "maxLength": 4096
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "type",
+        "requestId",
+        "origin",
+        "passkey"
+      ],
+      "properties": {
+        "version": {
+          "const": 11
+        },
+        "type": {
+          "const": "passkey-use"
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$"
+        },
+        "origin": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "passkey": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "rpId",
+            "challenge",
+            "verify",
+            "credentials"
+          ],
+          "properties": {
+            "rpId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 253
+            },
+            "challenge": {
+              "type": "string",
+              "minLength": 22,
+              "maxLength": 1366,
+              "pattern": "^[A-Za-z0-9_-]+$"
+            },
+            "verify": {
+              "type": "boolean"
+            },
+            "credentials": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "type": "string",
+                "minLength": 2,
+                "maxLength": 1364,
+                "pattern": "^[A-Za-z0-9_-]+$"
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

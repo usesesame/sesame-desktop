@@ -1,0 +1,202 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://usesesame.app/contracts/browser/v11/response.schema.json",
+  "title": "Sesame browser response v11",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "type",
+        "requestId",
+        "passkey"
+      ],
+      "properties": {
+        "version": {
+          "const": 11
+        },
+        "type": {
+          "const": "passkey-created"
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$"
+        },
+        "passkey": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "credentialId",
+            "clientData",
+            "authenticatorData",
+            "attestation",
+            "publicKey"
+          ],
+          "properties": {
+            "credentialId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192,
+              "pattern": "^[A-Za-z0-9_-]+$"
+            },
+            "clientData": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192,
+              "pattern": "^[A-Za-z0-9_-]+$"
+            },
+            "authenticatorData": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192,
+              "pattern": "^[A-Za-z0-9_-]+$"
+            },
+            "attestation": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192,
+              "pattern": "^[A-Za-z0-9_-]+$"
+            },
+            "publicKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192,
+              "pattern": "^[A-Za-z0-9_-]+$"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "type",
+        "requestId",
+        "passkey"
+      ],
+      "properties": {
+        "version": {
+          "const": 11
+        },
+        "type": {
+          "const": "passkey-used"
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$"
+        },
+        "passkey": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "credentialId",
+            "clientData",
+            "authenticatorData",
+            "signature",
+            "userHandle"
+          ],
+          "properties": {
+            "credentialId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192,
+              "pattern": "^[A-Za-z0-9_-]+$"
+            },
+            "clientData": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192,
+              "pattern": "^[A-Za-z0-9_-]+$"
+            },
+            "authenticatorData": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192,
+              "pattern": "^[A-Za-z0-9_-]+$"
+            },
+            "signature": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192,
+              "pattern": "^[A-Za-z0-9_-]+$"
+            },
+            "userHandle": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192,
+              "pattern": "^[A-Za-z0-9_-]+$"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "type",
+        "requestId",
+        "reason"
+      ],
+      "properties": {
+        "version": {
+          "const": 11
+        },
+        "type": {
+          "const": "passkey-unavailable"
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$"
+        },
+        "reason": {
+          "enum": [
+            "desktopUnavailable",
+            "locked",
+            "noMatch",
+            "approvalUnavailable",
+            "approvalDeclined",
+            "approvalTimeout",
+            "staleRequest",
+            "invalidSelection",
+            "multipleMatches"
+          ]
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "type",
+        "requestId",
+        "message"
+      ],
+      "properties": {
+        "version": {
+          "const": 11
+        },
+        "type": {
+          "const": "error"
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$"
+        },
+        "message": {
+          "enum": [
+            "Unsupported protocol version.",
+            "Invalid browser request.",
+            "Unsupported browser request.",
+            "Browser response unavailable."
+          ]
+        }
+      }
+    }
+  ]
+}

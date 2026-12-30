@@ -55,6 +55,7 @@ fn request(message_type: &str, version: u8, origin: &str, id: &str) -> BrowserRe
         size: None,
         handle: None,
         action: None,
+        passkey: None,
     }
 }
 

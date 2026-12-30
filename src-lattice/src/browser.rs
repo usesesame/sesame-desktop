@@ -5,7 +5,7 @@ use sesame_app::application::{
     browser_fill_broker::ApprovalEvent,
     browser_pairing,
     browser_replies::{self as replies, BrowserApproval, BrowserApprovalOffer, BrowserReply},
-    pending_changes as pending, release_record,
+    passkeys, pending_changes as pending, release_record,
 };
 use sesame_app::browser_protocol::{BrowserRequest, BrowserResponse};
 use sesame_native_ui::approval::{Event, Reply};
@@ -37,7 +37,7 @@ impl HostCore {
                 if self.state.session_epoch() != epoch
                     || matches!(
                         request.message_type.as_str(),
-                        "change" | "create" | "pending" | "save"
+                        "change" | "create" | "pending" | "save" | "passkey-create"
                     )
                 {
                     self.bridge.send(Event::Refresh);
@@ -106,6 +106,9 @@ impl HostCore {
             "identity" => replies::identity_response_at_epoch(vault, broker, self, request, epoch),
             "change" => pending::change_response_at_epoch(vault, broker, self, request, epoch),
             "create" => pending::create_response_at_epoch(vault, broker, self, request, epoch),
+            "passkey-create" | "passkey-use" => {
+                passkeys::passkey_response_at_epoch(vault, broker, self, request, epoch)
+            }
             "pending" => return pending::pending_response_at_epoch(vault, request, epoch),
             _ => return BrowserResponse::error_for(request, "Unsupported browser request."),
         };
@@ -144,7 +147,9 @@ impl HostCore {
         let wanted =
             || current() && broker.is_bound(id, &request.request_id, approval.origin(), epoch);
         let mut prompt = self.browser_prompt(id, approval.event());
+        let mut verified = false;
         loop {
+            let needs_password = prompt.verify && self.presence.require(epoch).is_err();
             let reply = self.bridge.show(
                 Request {
                     title: &prompt.title,
@@ -154,6 +159,7 @@ impl HostCore {
                     choices: prompt.choices.clone(),
                     entry: prompt.entry.clone(),
                     extra: prompt.extra,
+                    proof: needs_password,
                     ends: Some(offer.deadline),
                     decline: Some(if kind == ApprovalKind::Save {
                         "Discard"
@@ -166,6 +172,20 @@ impl HostCore {
             );
             if !wanted() {
                 break;
+            }
+            if let Reply::Answer(answer) = &reply {
+                if needs_password
+                    && let Err(reason) = self
+                        .presence
+                        .grant_with_password_in(vault, answer.proof.expose())
+                {
+                    prompt.caution = reason;
+                    continue;
+                }
+                verified = self.presence.require(epoch).is_ok();
+                if prompt.verify && !verified {
+                    continue;
+                }
             }
             let (approved, selected, never) = match reply {
                 Reply::Unavailable => break,
@@ -224,7 +244,10 @@ impl HostCore {
                 ApprovalKind::Totp => {
                     BrowserResponse::totp_unavailable(&request.request_id, reason)
                 }
-                ApprovalKind::Change | ApprovalKind::Create => {
+                ApprovalKind::Change
+                | ApprovalKind::Create
+                | ApprovalKind::PasskeyCreate
+                | ApprovalKind::PasskeyUse => {
                     BrowserResponse::operation_unavailable(request, reason)
                 }
             };
@@ -250,6 +273,11 @@ impl HostCore {
             ApprovalKind::Create => pending::complete_create_in_state(
                 vault, self, request, approval, decision, connected,
             ),
+            ApprovalKind::PasskeyCreate | ApprovalKind::PasskeyUse => {
+                passkeys::complete_passkey_in_state(
+                    vault, self, request, approval, decision, verified, connected,
+                )
+            }
         }
     }
     fn resolve_browser(
@@ -275,6 +303,13 @@ impl HostCore {
                 ApprovalEvent::Create(_) => {
                     fill::resolve_browser_create_in_state(broker, self, id, approved, selected)
                 }
+                ApprovalEvent::Passkey(_) => fill::resolve_browser_passkey_in_state(
+                    broker,
+                    self,
+                    approval.kind(),
+                    id,
+                    selected,
+                ),
                 ApprovalEvent::Save(_) => fill::resolve_browser_save_in_state(
                     broker,
                     &self.state,

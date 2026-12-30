@@ -95,6 +95,7 @@ pub fn severity(code: &str) -> &'static str {
         | "create_timeout"
         | "create_connection_closed"
         | "create_vault_changed"
+        | "passkey_denied"
         | "pipe_served_elsewhere" => "warn",
         "started"
         | "registration_ok"
@@ -117,7 +118,9 @@ pub fn severity(code: &str) -> &'static str {
         | "change_requested"
         | "change_approved"
         | "create_requested"
-        | "create_approved" => "info",
+        | "create_approved"
+        | "passkey_requested"
+        | "passkey_approved" => "info",
         // Unknown or retired codes are routine, never misclassified failures.
         _ => "info",
     }
@@ -291,6 +294,9 @@ pub fn allowed_browser_host_code(value: &str) -> bool {
             | "create_timeout"
             | "create_connection_closed"
             | "create_vault_changed"
+            | "passkey_requested"
+            | "passkey_approved"
+            | "passkey_denied"
     )
 }
 

@@ -36,6 +36,7 @@ fn request(message_type: &str, origin: &str) -> BrowserRequest {
         size: Some(20),
         handle: None,
         action: None,
+        passkey: None,
     }
 }
 
