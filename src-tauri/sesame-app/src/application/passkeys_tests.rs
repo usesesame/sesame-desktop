@@ -435,6 +435,8 @@ fn a_website_that_already_knows_the_passkey_is_not_offered_another() {
         passkey["credentials"] = json!([known]);
     });
     assert_eq!(refused(&vault, &request), "noMatch");
+    vault.seed(|payload| payload.entries[0].match_rule = MatchRule::Never);
+    assert_eq!(refused(&vault, &request), "noMatch");
 }
 
 #[test]

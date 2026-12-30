@@ -147,7 +147,6 @@ impl HostCore {
         let wanted =
             || current() && broker.is_bound(id, &request.request_id, approval.origin(), epoch);
         let mut prompt = self.browser_prompt(id, approval.event());
-        let mut verified = false;
         loop {
             let needs_password = prompt.verify && self.presence.require(epoch).is_err();
             let reply = self.bridge.show(
@@ -182,8 +181,7 @@ impl HostCore {
                     prompt.caution = reason;
                     continue;
                 }
-                verified = self.presence.require(epoch).is_ok();
-                if prompt.verify && !verified {
+                if prompt.verify && self.presence.require(epoch).is_err() {
                     continue;
                 }
             }
@@ -274,6 +272,7 @@ impl HostCore {
                 vault, self, request, approval, decision, connected,
             ),
             ApprovalKind::PasskeyCreate | ApprovalKind::PasskeyUse => {
+                let verified = self.presence.require(epoch).is_ok();
                 passkeys::complete_passkey_in_state(
                     vault, self, request, approval, decision, verified, connected,
                 )

@@ -354,6 +354,25 @@ fn a_passkey_is_created_and_used_only_after_the_window_allows_it() {
         click(&mut window, "live-decline");
         assert!(reply.join().unwrap().passkey.is_none());
 
+        core.presence
+            .grant_with_password_in(&core.state, &password)
+            .unwrap();
+        let reply = send(
+            scope,
+            core,
+            &connected,
+            passkey_request("passkey-use", true),
+        );
+        shown(&mut window);
+        let first = text_of(&window, "live-heading");
+        allow(&mut window);
+        wait_for(&mut window, |w| {
+            node(w, "live-heading").is_some() && text_of(w, "live-heading") != first
+        });
+        core.presence.revoke();
+        allow(&mut window);
+        assert!(reply.join().unwrap().passkey.is_none());
+
         let reply = send(
             scope,
             core,

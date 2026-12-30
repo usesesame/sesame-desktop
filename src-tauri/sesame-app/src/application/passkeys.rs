@@ -188,8 +188,14 @@ pub fn passkey_response_at_epoch(
                 );
                 return unavailable(request, "approvalDeclined").into();
             }
-            if usable_passkeys(&payload, &asked.rp_id)
-                .any(|(_, passkey)| asked.credentials.contains(&passkey.credential_id))
+            if payload
+                .entries
+                .iter()
+                .flat_map(|entry| &entry.passkeys)
+                .any(|passkey| {
+                    passkey.rp_id == asked.rp_id
+                        && asked.credentials.contains(&passkey.credential_id)
+                })
             {
                 return unavailable(request, "noMatch").into();
             }
