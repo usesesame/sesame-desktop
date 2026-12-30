@@ -4,6 +4,35 @@ Every released version has a section here. The release workflow reads the
 section matching the tag and puts it at the top of the GitHub release, so a
 release cannot be published without saying what changed in it.
 
+## 0.10.0
+
+**Sesame can keep your passkeys.**
+
+### Before you update
+
+Update Sesame on every device you sync before you save your first passkey. Sesame
+0.9.1 and older can't open a vault with a passkey in it, so those devices stop
+getting your changes until you update them.
+
+### What's new
+
+- **Create passkeys and sign in with them in your browser.** Sesame asks you
+  each time and saves the passkey with the login you choose. This needs version
+  0.7.0 of the browser extension, with **Use Sesame for passkeys** turned on in
+  its settings.
+- **See your passkeys on the login they belong to.** Backups and Sync carry them
+  too.
+- **Your browser still handles the rest.** When you choose **Not now** or Sesame
+  is closed, your browser takes over, so its own passkeys and your security keys
+  keep working.
+
+### Good to know
+
+- Sesame can't import passkeys from another password manager yet, so keep the
+  old one until you have made new passkeys.
+- To remove a passkey, you have to delete the login that holds it.
+- A CSV export leaves passkeys out.
+
 ## 0.9.1
 
 **Your tray is back, copying works on Windows again, and quick access looks
