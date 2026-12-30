@@ -2,7 +2,9 @@ use super::*;
 use latticeui::platform::{App, ClipboardRequest};
 use sesame_app::application::release_record::{ReleaseRecordQuery, release_record_page_in_state};
 use sesame_core::release_record::EntryKind;
-use sesame_core::{CustomFieldEntry, Folder, LegacyField, SecureNote, TaggedItem, VaultEntry};
+use sesame_core::{
+    CustomFieldEntry, Folder, LegacyField, Passkey, SecureNote, TaggedItem, VaultEntry,
+};
 
 const CODE_SEED: &str = "JBSWY3DPEHPK3PXP";
 
@@ -365,6 +367,40 @@ fn renaming_a_login_keeps_the_details_the_editor_cannot_show() {
     assert_eq!(before.custom_fields.len(), 3);
     assert_eq!(after.custom_fields.len(), 3);
     assert_eq!(after.custom_fields[1].value, "fictional-old-pin");
+}
+
+#[test]
+fn a_passkey_shows_on_its_login_and_survives_an_edit() {
+    #[cfg(target_os = "linux")]
+    if run_in_test_wallet() {
+        return;
+    }
+    let dir = TempDataDir::new("item-passkey");
+    let mut entry = harbor();
+    let mut passkey = Passkey::default();
+    passkey.credential_id = "fictional-credential".into();
+    passkey.rp_id = "harbor.example".into();
+    passkey.username = "alex.passkey".into();
+    passkey.private_key = "fictional-private-key".into();
+    passkey.created_at = 1_779_969_600;
+    let mut second = passkey.clone();
+    second.rp_id = "id.harbor.example".into();
+    entry.passkeys = vec![passkey, second];
+    let (mut w, _session, core) = opened(&dir, entry);
+    click(&mut w, "account-0");
+    assert!(shown(&w, "alex.passkey"));
+    assert!(shown(&w, "Created 28 May 2026"));
+    assert!(shown(&w, "id.harbor.example, created 28 May 2026"));
+    assert!(!shown(&w, "fictional-private-key"));
+
+    click(&mut w, "edit-login");
+    enter(&mut w, "login-title", "Harbor office");
+    click(&mut w, "save-login");
+    wait_for(&mut w, |w| !w.runtime.program.editing());
+    let after = saved(&core);
+    assert_eq!(after.title, "Harbor office");
+    assert_eq!(after.passkeys.len(), 2);
+    assert_eq!(after.passkeys[0].private_key, "fictional-private-key");
 }
 
 #[test]

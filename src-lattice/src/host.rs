@@ -503,6 +503,15 @@ impl LatticeVaultHost {
                                 }
                             })
                             .collect(),
+                        passkeys: card
+                            .passkeys
+                            .into_iter()
+                            .map(|passkey| sesame_native_ui::backend::LoginPasskey {
+                                site: passkey.rp_id,
+                                username: passkey.username,
+                                created: crate::account::day(passkey.created_at),
+                            })
+                            .collect(),
                         has_totp: card.has_totp,
                         backup_code_count: card.backup_code_count,
                         recovery_not_applicable: card.recovery_not_applicable

@@ -93,6 +93,12 @@ impl SecretSlots for VaultEntry {
         visit_legacy(&mut self.legacy_fields, visit);
         visit_custom_fields(&mut self.custom_fields, visit);
     }
+
+    fn clear_bulk_data(&mut self) {
+        for passkey in &mut self.passkeys {
+            zeroize::Zeroize::zeroize(&mut passkey.private_key);
+        }
+    }
 }
 
 impl SecretSlots for Identity {
@@ -175,8 +181,10 @@ impl SecretSlots for TaggedItem {
     }
 
     fn clear_bulk_data(&mut self) {
-        if let TaggedItem::Document(item) = self {
-            item.clear_bulk_data();
+        match self {
+            TaggedItem::Login(item) => item.clear_bulk_data(),
+            TaggedItem::Document(item) => item.clear_bulk_data(),
+            _ => {}
         }
     }
 }

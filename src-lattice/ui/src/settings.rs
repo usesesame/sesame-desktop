@@ -877,6 +877,12 @@ impl Desktop {
         use ServiceAction::{Cancel, ConfirmExport};
         use backend::ExportFormat::*;
         let s = &self.store.connected;
+        let has_passkeys = self.logins.iter().any(|login| {
+            login
+                .options
+                .as_ref()
+                .is_some_and(|o| !o.passkeys.is_empty())
+        });
         let (title, warning) = match format {
             Backup => (
                 if self.page == Some(Page::Backups) {
@@ -886,9 +892,17 @@ impl Desktop {
                 },
                 "It opens with your master password or recovery kit.",
             ),
+            Csv if has_passkeys => (
+                "Export to CSV",
+                "Anyone with this file can read your passwords. It holds only logins, without their passkeys, and identities go in a second file. Don't open it in a spreadsheet, which can run a saved value as a formula.",
+            ),
             Csv => (
                 "Export to CSV",
                 "Anyone with this file can read your passwords. It holds only logins, and identities go in a second file. Don't open it in a spreadsheet, which can run a saved value as a formula.",
+            ),
+            Json if has_passkeys => (
+                "Export to JSON",
+                "Anyone with this file can read every item, including attachments and Trash, and sign in with your passkeys. It leaves out previous versions.",
             ),
             Json => (
                 "Export to JSON",

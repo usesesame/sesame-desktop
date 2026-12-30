@@ -41,7 +41,7 @@ field that was never set, such as `folderId` or `lastUsedAt`, is left out.
 
 | List | Fields beyond the common ones |
 | --- | --- |
-| `logins` | `url`, `urls`, `username`, `email`, `password`, `totp`, `backupCodes`, `recoveryEmail`, `recoveryPhone`, `recoveryNotApplicable`, `notes`, `passwordUpdatedAt`, `importSource`, `legacyFields`, `customFields`, `matchRule` |
+| `logins` | `url`, `urls`, `username`, `email`, `password`, `totp`, `backupCodes`, `recoveryEmail`, `recoveryPhone`, `recoveryNotApplicable`, `notes`, `passwordUpdatedAt`, `importSource`, `legacyFields`, `customFields`, `matchRule`, `passkeys` |
 | `identities` | `fullName`, `email`, `phone`, `addressLine1`, `addressLine2`, `city`, `region`, `postalCode`, `country`, `legacyFields` |
 | `secureNotes` | `content`, `locked`, `legacyFields` |
 | `cards` | `brand`, `cardholderName`, `number`, `expiryMonth`, `expiryYear`, `securityCode`, `notes`, `legacyFields` |
@@ -61,6 +61,13 @@ still holds the text of a locked note. `fields` in a custom record is a list of
 hides on screen. `customFields` on a login has the same shape.
 `matchRule` is `site` or `never` when a login has one, and it is left out for
 the default `exact`.
+
+`passkeys` is present only for a login that has one. Each passkey has
+`credentialId`, `rpId`, `userHandle`, `username`, `userDisplayName`,
+`privateKey` and `createdAt`. `rpId` is the website the passkey belongs to.
+`credentialId`, `userHandle` and `privateKey` are URL-safe base64 without
+padding, and `privateKey` holds the key in PKCS #8 form. Anyone with the private
+key can sign in to that website as you.
 
 ## Attachments
 
@@ -84,8 +91,8 @@ file and, when the vault has identities, a second file named after it with
 `recovery_email`, `recovery_phone`, `recovery_not_applicable`, `notes` and
 `custom_fields`. The identities file has `label`, `full_name`, `email`, `phone`,
 `address_line1`, `address_line2`, `city`, `region`, `postal_code` and `country`.
-Cards, secure notes, documents, SSH keys, Wi-Fi networks, licences, custom
-records and Trash are left out, so use the complete export to take them.
+Passkeys, cards, secure notes, documents, SSH keys, Wi-Fi networks, licences,
+custom records and Trash are left out, so use the complete export to take them.
 
 A spreadsheet can run a cell that starts with `=`, `+`, `-`, `@`, a tab or a line
 break as a formula. Sesame puts a `'` in front of every such value except

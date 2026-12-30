@@ -5,8 +5,8 @@ use std::sync::{Mutex, MutexGuard};
 use sesame_core::snapshot::password_counts;
 use sesame_core::types::{
     Attachment, Card, CustomFieldEntry, CustomRecord, DocumentMetadata, Folder, HistoryEntry,
-    HistoryOperation, Identity, LegacyField, SecureNote, SoftwareLicense, SshKey, TaggedItem,
-    TrashedItem, VaultEntry, VaultPayload, WifiNetwork,
+    HistoryOperation, Identity, LegacyField, Passkey, SecureNote, SoftwareLicense, SshKey,
+    TaggedItem, TrashedItem, VaultEntry, VaultPayload, WifiNetwork,
 };
 
 struct ZeroedBeforeFree;
@@ -126,6 +126,18 @@ fn a_dropped_payload_zeroes_the_login_password() {
     let length = payload.entries[0].password.len();
 
     drop_and_require_zeroed(payload, pointer, length);
+}
+
+#[test]
+fn a_dropped_login_zeroes_its_passkey_private_key() {
+    let mut entry = login("fictional-passkey-password");
+    let mut passkey = Passkey::default();
+    passkey.private_key = "fictional-passkey-private-key".to_string();
+    entry.passkeys.push(passkey);
+    let pointer = entry.passkeys[0].private_key.as_ptr();
+    let length = entry.passkeys[0].private_key.len();
+
+    drop_and_require_zeroed(entry, pointer, length);
 }
 
 #[test]

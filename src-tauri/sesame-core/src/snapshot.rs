@@ -252,6 +252,15 @@ pub fn login_card_for(folders: &[Folder], entry: &VaultEntry) -> LoginCard {
         match_rule: entry.match_rule,
         custom_fields,
         secret_fields,
+        passkeys: entry
+            .passkeys
+            .iter()
+            .map(|passkey| PasskeySummary {
+                rp_id: passkey.rp_id.clone(),
+                username: passkey.username.clone(),
+                created_at: passkey.created_at,
+            })
+            .collect(),
     }
 }
 

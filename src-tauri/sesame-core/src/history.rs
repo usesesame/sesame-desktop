@@ -46,6 +46,12 @@ fn visit_history_secrets(item: &mut TaggedItem, mut visit: impl FnMut(&str, &str
         for (index, code) in login.backup_codes.iter().enumerate() {
             visit(&format!("backup:{index}"), code);
         }
+        for passkey in &login.passkeys {
+            visit(
+                &format!("passkey:{}", passkey.credential_id),
+                &passkey.private_key,
+            );
+        }
     }
 }
 
