@@ -365,56 +365,6 @@ pub enum ApprovalKind {
     Create,
 }
 
-impl ApprovalKind {
-    pub fn cancelled_event(self) -> &'static str {
-        match self {
-            Self::Fill => "browser-fill-cancelled",
-            Self::Save => "browser-save-cancelled",
-            Self::Identity => "browser-identity-cancelled",
-            Self::Card => "browser-card-cancelled",
-            Self::Totp => "browser-totp-cancelled",
-            Self::Change => "browser-change-cancelled",
-            Self::Create => "browser-create-cancelled",
-        }
-    }
-
-    pub fn timeout_code(self) -> &'static str {
-        match self {
-            Self::Fill => "fill_timeout",
-            Self::Save => "save_timeout",
-            Self::Identity => "identity_timeout",
-            Self::Card => "card_timeout",
-            Self::Totp => "totp_timeout",
-            Self::Change => "change_timeout",
-            Self::Create => "create_timeout",
-        }
-    }
-
-    pub fn connection_closed_code(self) -> &'static str {
-        match self {
-            Self::Fill => "fill_connection_closed",
-            Self::Save => "save_connection_closed",
-            Self::Identity => "identity_connection_closed",
-            Self::Card => "card_connection_closed",
-            Self::Totp => "totp_connection_closed",
-            Self::Change => "change_connection_closed",
-            Self::Create => "create_connection_closed",
-        }
-    }
-
-    pub fn vault_changed_code(self) -> &'static str {
-        match self {
-            Self::Fill => "fill_vault_changed",
-            Self::Save => "save_vault_changed",
-            Self::Identity => "identity_vault_changed",
-            Self::Card => "card_vault_changed",
-            Self::Totp => "totp_vault_changed",
-            Self::Change => "change_vault_changed",
-            Self::Create => "create_vault_changed",
-        }
-    }
-}
-
 /// Held credential, returned only while the approval is still bound.
 pub struct SavePayload {
     pub request_id: String,

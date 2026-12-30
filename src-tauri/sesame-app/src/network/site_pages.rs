@@ -71,22 +71,3 @@ pub fn sesame_page_url(page: &str, configured_origin: Option<&str>) -> Option<ur
         && link.fragment().is_none())
     .then_some(link)
 }
-
-const PROJECT_PAGES: [(&str, &str); 3] = [
-    (
-        "changelog",
-        "https://github.com/usesesame/sesame-desktop/blob/main/CHANGELOG.md",
-    ),
-    (
-        "releases",
-        "https://github.com/usesesame/sesame-desktop/releases",
-    ),
-    ("source", "https://github.com/usesesame/sesame-desktop"),
-];
-
-pub fn project_page_url(page: &str) -> Option<url::Url> {
-    PROJECT_PAGES
-        .iter()
-        .find(|(name, _)| *name == page)
-        .and_then(|(_, link)| url::Url::parse(link).ok())
-}

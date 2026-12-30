@@ -704,18 +704,6 @@ fn change_master_password_with(
     })
 }
 
-pub fn record_activity() {
-    crate::session_activity::record_activity();
-}
-
-pub fn set_auto_lock_minutes_in_state(state: &VaultState, minutes: u64) -> VaultResult<()> {
-    if !(1..=60).contains(&minutes) {
-        return Err("Choose an automatic lock delay between 1 and 60 minutes.".into());
-    }
-    state.set_auto_lock_minutes(minutes);
-    Ok(())
-}
-
 pub fn accept_rollback_in_state(
     state: &VaultState,
     effects: &dyn DesktopEffects,

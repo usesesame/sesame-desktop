@@ -773,13 +773,6 @@ impl BrowserFillState {
         })
     }
 
-    pub fn pending_identity_request(&self) -> Option<BrowserIdentityRequestEvent> {
-        self.pending_event(|event| match event {
-            ApprovalEvent::Identity(event) => Some(event.clone()),
-            _ => None,
-        })
-    }
-
     pub fn pending_card_request(&self) -> Option<BrowserCardRequestEvent> {
         self.pending_event(|event| match event {
             ApprovalEvent::Card(event) => Some(event.clone()),

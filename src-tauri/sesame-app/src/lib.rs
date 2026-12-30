@@ -13,7 +13,6 @@ pub mod desktop_settings;
 pub mod diagnostics;
 pub mod network;
 pub mod release;
-pub mod session_activity;
 pub mod sync;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

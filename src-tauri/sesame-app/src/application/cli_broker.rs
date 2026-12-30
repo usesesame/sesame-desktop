@@ -76,13 +76,6 @@ pub struct CliApprovalRequestEvent {
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct CliApprovalCancelledEvent {
-    pub approval_id: String,
-    pub reason: String,
-}
-
-#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
 pub struct CliUnlockRequestEvent {
     pub command: CliCommandKind,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -93,12 +86,6 @@ pub struct CliUnlockRequestEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub program: Option<UnverifiedProgram>,
     pub remote: bool,
-}
-
-#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct CliUnlockEndedEvent {
-    pub reason: String,
 }
 
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
