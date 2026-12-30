@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { createPrivateKey, createPublicKey, randomBytes, verify } from 'node:crypto'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -8,7 +7,7 @@ import test from 'node:test'
 import { RELEASE_REPOSITORY, fileSha256, releaseIdentity } from './release-evidence-lib.mjs'
 import { assertCandidateArtifactsBindAssets, LINUX_RELEASE_KIND, LINUX_RELEASE_WORKFLOW, validateLinuxEvidenceDirectory, validateLinuxHandoffPackageBytes, validateLinuxReleaseManifest, validateLinuxSigstoreEvidence } from './linux-release-evidence.mjs'
 import { buildLinuxCandidate } from './create-linux-release-candidate.mjs'
-import { releaseSetSigningPayload, verifyReleaseSet } from './release-set.mjs'
+import { verifyReleaseSet } from './release-set.mjs'
 
 const version = '1.2.3'
 const architecture = 'x86_64'
@@ -141,17 +140,12 @@ test('the Linux sigstore record must verify every package', async () => {
   } finally { await rm(value.root, { recursive: true, force: true }) }
 })
 
-test('the Linux candidate is a signed release set with no updater artifact', async () => {
+test('the Linux candidate is a release set with no updater artifact', async () => {
   const value = await evidenceFixture()
   try {
-    const seed = randomBytes(32)
-    const pkcs8 = Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), seed])
-    const privateKey = createPrivateKey({ key: pkcs8, format: 'der', type: 'pkcs8' })
     const candidate = buildLinuxCandidate({
       manifest: value.manifest,
       evidence: value.evidence,
-      signingKey: seed.toString('base64url'),
-      signingKeyId: 'candidate-1',
       assetBase: `https://github.com/${RELEASE_REPOSITORY}/releases/download/v${version}`,
       objectKeyPrefix: `linux/v${version}`,
     })
@@ -163,19 +157,15 @@ test('the Linux candidate is a signed release set with no updater artifact', asy
     const debFilename = value.artifacts.find((artifact) => artifact.format === 'deb').filename
     assert.equal(deb.sha256, value.artifacts.find((artifact) => artifact.format === 'deb').sha256)
     assert.equal(deb.url, `https://github.com/${RELEASE_REPOSITORY}/releases/download/v${version}/${debFilename}`)
-    assert.equal(verify(null, Buffer.from(releaseSetSigningPayload(candidate)), createPublicKey(privateKey), Buffer.from(candidate.candidateSignature, 'base64url')), true)
   } finally { await rm(value.root, { recursive: true, force: true }) }
 })
 
 test('the candidate binds the verified package bytes by its asset URLs', async () => {
   const value = await evidenceFixture()
   try {
-    const seed = randomBytes(32)
     const candidate = buildLinuxCandidate({
       manifest: value.manifest,
       evidence: value.evidence,
-      signingKey: seed.toString('base64url'),
-      signingKeyId: 'candidate-1',
       assetBase: `https://github.com/${RELEASE_REPOSITORY}/releases/download/v${version}`,
       objectKeyPrefix: `linux/v${version}`,
     })

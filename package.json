@@ -33,6 +33,7 @@
     "installer:evidence:collect": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/collect-installer-lifecycle-evidence.ps1",
     "installer:evidence:compare": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/compare-installer-lifecycle-evidence.ps1",
     "release:update-manifest": "node tools/create-static-update-manifest.mjs",
+    "release:sign": "node tools/sign-release.mjs",
     "release:publish": "node tools/publish-release-candidate.mjs",
     "supply-chain:sbom": "node tools/create-sbom.mjs",
     "supply-chain:sbom:audit": "node tools/audit-sbom.mjs",

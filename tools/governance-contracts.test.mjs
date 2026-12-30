@@ -144,13 +144,12 @@ test('release build outputs reach the signing jobs as data, never as script text
   assert.doesNotMatch(sign, /SESAME_RELEASE_CANDIDATE_SIGNING_KEY/, 'the candidate signing key must stay out of the updater signing job')
   const receipt = jobBlock(body, 'candidate-receipt')
   assert.match(receipt, /^\s+needs:\s*\[sign-and-attest, verify-fresh\]\s*$/m, 'the candidate receipt must run after independent verification and must be able to read the manifest from the signing job')
-  assert.match(receipt, /^\s+environment:\s*release-build\s*$/m, 'the candidate receipt runs behind the protected release environment')
+  assert.match(receipt, /^\s+environment:\s*release-publish\s*$/m, 'the candidate receipt waits behind the publish environment until the release is signed')
   assert.match(receipt, /^\s+permissions:\s*\n\s+contents:\s*read\s*$/m, 'the candidate receipt only reads repository contents')
   assert.doesNotMatch(receipt, /id-token/, 'the candidate receipt must not mint an OIDC token')
-  assert.match(receipt, /SESAME_RELEASE_CANDIDATE_SIGNING_KEY/, 'the candidate receipt holds the candidate signing key')
   assert.doesNotMatch(receipt, /cargo|desktop:host:stage|rust-toolchain/, 'the candidate receipt must not compile or stage build tools')
   assert.match(receipt, /needs\.verify-fresh\.outputs\.candidate-sha256/, 'the receipt must compare the prepared candidate against the independent job digest')
-  assert.match(receipt, /create-updater-artifacts\.mjs --sign/, 'the receipt must sign prepared data only')
+  assert.match(receipt, /-ne \$env:SESAME_VERIFIED_CANDIDATE_SHA256\) \{ throw[^\n]*\n\s+node tools\/release-signature\.mjs[^\n]*\n\s+if \(\$LASTEXITCODE -ne 0\) \{ throw/, 'the receipt must stop on changed data and on a missing signature')
   assert.doesNotMatch(receipt, /SESAME_UPDATER_VERIFY_BIN|verify-updater-artifact/, 'the receipt must not execute a compiled verifier')
   const verify = jobBlock(body, 'verify-fresh')
   assert.match(verify, /name: sesame-candidate-input-/, 'independent verification must publish prepared candidate data')
@@ -166,7 +165,7 @@ test('the Windows release signs a Sync floor from the committed minimum version'
   assert.match(minimum, /^\d+\.\d+\.\d+\r?\n$/, 'the minimum Sync version must be one major.minor.patch line')
   const body = readFileSync(join(root, '.github', 'workflows', 'release-early-access.yml'), 'utf8')
   const receipt = jobBlock(body, 'candidate-receipt')
-  assert.match(receipt, /SESAME_SYNC_MINIMUM_VERSION = \(Get-Content -Raw -LiteralPath release\/sync-minimum-version\.txt\)\.Trim\(\)\s+node tools\/create-updater-artifacts\.mjs --sign/, 'the floor is signed with the committed minimum version')
+  assert.match(receipt, /SESAME_SYNC_MINIMUM_VERSION = \(Get-Content -Raw -LiteralPath release\/sync-minimum-version\.txt\)\.Trim\(\)\n[^\n]*\n\s+node tools\/release-signature\.mjs/, 'the floor is signed with the committed minimum version')
   assert.match(receipt, /Test-Path -LiteralPath \$env:SESAME_SYNC_FLOOR_FILE\)\) \{ throw[^\n]*\n\s+node tools\/create-static-update-manifest\.mjs/, 'a release without a signed floor must fail before the manifest is written')
   assert.doesNotMatch(body.replace(receipt, ''), /SESAME_SYNC_MINIMUM_VERSION|SESAME_SYNC_FLOOR_FILE/, 'only the receipt job may handle the floor')
 })
@@ -250,6 +249,17 @@ test('the security policy tells a reporter where to send a vulnerability', () =>
 
 const releaseWorkflows = ['release-early-access.yml', 'release-linux-early-access.yml']
 const privateSigningSecret = /secrets\.(?:SESAME_RELEASE_CANDIDATE_SIGNING_KEY|TAURI_SIGNING_PRIVATE_KEY|TAURI_SIGNING_PRIVATE_KEY_PASSWORD)\s*\}\}/
+
+test('no workflow can sign a release, because its signing key stays outside GitHub', () => {
+  for (const workflow of workflows) assert.doesNotMatch(read(workflow), /SESAME_RELEASE_CANDIDATE_SIGNING_KEY/, `${workflow} reads the release signing key`)
+  const signedBy = { 'release-early-access.yml': ['candidate-receipt', 'WINDOWS'], 'release-linux-early-access.yml': ['publish', 'LINUX'] }
+  for (const [workflow, [name, platform]] of Object.entries(signedBy)) {
+    const job = jobBlock(read('.github', 'workflows', workflow), name)
+    assert.match(job, new RegExp(`SESAME_RELEASE_SIGNATURE: \\$\\{\\{ vars\\.SESAME_${platform}_RELEASE_SIGNATURE \\}\\}`), `${workflow} does not take the signature made outside GitHub`)
+    assert.match(job, /node tools\/release-signature\.mjs candidate-input\/unsigned-candidate\.json release-artifacts/, `${workflow} does not check the signature before it publishes`)
+  }
+})
+
 const jobNames = (body) => [...body.matchAll(/^ {2}([a-z0-9_-]+):$/gm)].map(([, name]) => name)
 
 test('release jobs restore no cache that another run could have written', () => {
@@ -266,7 +276,7 @@ test('release workflows read public keys from variables and open release-build o
     assert.doesNotMatch(body, /secrets\.[A-Z_]*PUBLIC_KEY/, `${workflow} reads a public key from a secret, which puts the job in a secret environment for no reason`)
     for (const name of jobNames(body)) {
       const job = jobBlock(body, name)
-      const signs = privateSigningSecret.test(job)
+      const signs = privateSigningSecret.test(job) || /^\s+id-token:\s*write\s*$/m.test(job)
       const opensSigning = /^\s+environment:\s*release-build\s*$/m.test(job)
       const problem = signs ? 'reads a signing key outside release-build' : 'opens release-build without signing anything'
       assert.equal(opensSigning, signs, `${workflow} ${name} ${problem}`)

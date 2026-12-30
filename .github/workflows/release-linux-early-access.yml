@@ -364,10 +364,8 @@ jobs:
           cosign sign-blob --yes "$manifest" --bundle "$manifest.sigstore.json"
           node tools/create-linux-sigstore-evidence.mjs release-handoff "$(basename "$manifest")"
 
-      - name: Create the signed Linux candidate
+      - name: Prepare the Linux candidate without signing authority
         env:
-          SESAME_RELEASE_CANDIDATE_SIGNING_KEY: ${{ secrets.SESAME_RELEASE_CANDIDATE_SIGNING_KEY }}
-          SESAME_RELEASE_CANDIDATE_SIGNING_KEY_ID: ${{ vars.SESAME_RELEASE_CANDIDATE_KEY_ID }}
           SESAME_PUBLIC_RELEASE_ASSET_BASE: https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}
           SESAME_RELEASE_ARTIFACT_OBJECT_KEY_PREFIX: linux/${{ github.ref_name }}
         run: |
@@ -379,7 +377,7 @@ jobs:
           name: sesame-linux-release-${{ github.ref_name }}
           path: |
             release-handoff
-            release-artifacts
+            candidate-input
           if-no-files-found: error
           retention-days: 14
 
@@ -445,9 +443,14 @@ jobs:
           SESAME_APPIMAGE_DIGESTS: ${{ needs.build-and-test.outputs.appimage-digests }}
         run: node tools/linux-package-digests.mjs verify release-handoff
 
-      - name: Publish the release those candidate URLs already point at
+      - name: Attach the signature made outside GitHub and publish the release
         shell: bash
+        env:
+          SESAME_RELEASE_CANDIDATE_PUBLIC_KEY: ${{ vars.SESAME_RELEASE_CANDIDATE_PUBLIC_KEY }}
+          SESAME_RELEASE_CANDIDATE_KEY_ID: ${{ vars.SESAME_RELEASE_CANDIDATE_KEY_ID }}
+          SESAME_RELEASE_SIGNATURE: ${{ vars.SESAME_LINUX_RELEASE_SIGNATURE }}
         run: |
+          node tools/release-signature.mjs candidate-input/unsigned-candidate.json release-artifacts
           manifest=$(ls release-handoff/*.release.json)
           setdigest=$(node -p "JSON.parse(require('fs').readFileSync('$(ls release-artifacts/*.candidate.json)','utf8')).setDigest")
           version=$(node -p "require('./package.json').version")

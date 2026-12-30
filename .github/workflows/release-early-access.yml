@@ -479,7 +479,7 @@ jobs:
   candidate-receipt:
     needs: [sign-and-attest, verify-fresh]
     runs-on: windows-latest
-    environment: release-build
+    environment: release-publish
     permissions:
       contents: read
     steps:
@@ -500,27 +500,23 @@ jobs:
           name: sesame-candidate-input-${{ github.ref_name }}
           path: candidate-input
 
-      - name: Create the signed candidate receipt
+      - name: Attach the signature made outside GitHub
         shell: pwsh
         env:
           SESAME_UPDATER_PUBLIC_KEY: ${{ vars.SESAME_UPDATER_PUBLIC_KEY }}
-          SESAME_VERIFIED_CANDIDATE_SHA256: ${{ needs.verify-fresh.outputs.candidate-sha256 }}
           SESAME_RELEASE_CANDIDATE_PUBLIC_KEY: ${{ vars.SESAME_RELEASE_CANDIDATE_PUBLIC_KEY }}
-          SESAME_RELEASE_CANDIDATE_SIGNING_KEY_ID: ${{ vars.SESAME_RELEASE_CANDIDATE_KEY_ID }}
-          SESAME_RELEASE_CANDIDATE_SIGNING_KEY: ${{ secrets.SESAME_RELEASE_CANDIDATE_SIGNING_KEY }}
+          SESAME_RELEASE_CANDIDATE_KEY_ID: ${{ vars.SESAME_RELEASE_CANDIDATE_KEY_ID }}
+          SESAME_RELEASE_SIGNATURE: ${{ vars.SESAME_WINDOWS_RELEASE_SIGNATURE }}
+          SESAME_VERIFIED_CANDIDATE_SHA256: ${{ needs.verify-fresh.outputs.candidate-sha256 }}
           RELEASE_MANIFEST: ${{ needs.sign-and-attest.outputs.manifest }}
         run: |
           $manifest = $env:RELEASE_MANIFEST
           $record = Get-Content -Raw -LiteralPath "release-handoff/$manifest" | ConvertFrom-Json
-          $artifact = "release-handoff/$($record.artifact.filename)"
-          $signature = "release-handoff/$($record.updaterSignature.filename)"
-          $env:SESAME_RELEASE_ARTIFACT_OBJECT_KEY = "windows/$($record.version)/$($record.artifact.filename)"
-          # The candidate signs this URL, so it has to be set before the
-          # candidate is built rather than only for the update manifest.
           $env:SESAME_PUBLIC_UPDATE_ARTIFACT_URL = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:GITHUB_REF_NAME/$($record.artifact.filename)"
           $env:SESAME_SYNC_MINIMUM_VERSION = (Get-Content -Raw -LiteralPath release/sync-minimum-version.txt).Trim()
-          node tools/create-updater-artifacts.mjs --sign candidate-input/unsigned-candidate.json
-          if ($LASTEXITCODE -ne 0) { throw "Candidate signing failed." }
+          if ((Get-FileHash -LiteralPath candidate-input/unsigned-candidate.json -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:SESAME_VERIFIED_CANDIDATE_SHA256) { throw "The candidate input changed during handoff." }
+          node tools/release-signature.mjs candidate-input/unsigned-candidate.json release-artifacts
+          if ($LASTEXITCODE -ne 0) { throw "The release is not signed." }
           $candidate = "release-artifacts/sesame-$($record.version)-windows-$($record.architecture).candidate.json"
           node tools/release-set-cli.mjs verify $candidate
           New-Item -ItemType Directory -Force -Path candidate-receipt | Out-Null
