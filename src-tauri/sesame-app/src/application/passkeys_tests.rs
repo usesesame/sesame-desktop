@@ -418,13 +418,41 @@ fn a_website_is_offered_only_the_passkeys_it_accepts() {
         });
         offered(&vault, &request)
     };
-    assert_eq!(ids(json!([])).len(), 2);
+    assert_eq!(ids(json!([first, second])).len(), 2);
     let only = ids(json!([second, encoded(1, 32)]));
     assert_eq!(only, [(second, "casey@example.test".to_string())]);
     assert!(ids(json!([encoded(1, 32)])).is_empty());
 
     vault.seed(|payload| payload.entries[0].match_rule = MatchRule::Never);
     assert!(ids(json!([first])).is_empty());
+}
+
+#[test]
+fn only_the_newest_passkey_of_each_account_is_offered() {
+    let vault = TestVault::with_login("login-a", SITE);
+    let old = create(&vault, "login-a").credential_id;
+    let new = create(&vault, NEW_LOGIN).credential_id;
+    let someone_else = request("passkey-create", SITE, |passkey| {
+        passkey["userHandle"] = encoded(8, 16).into();
+        passkey["username"] = "robin@example.test".into();
+    });
+    let other = approved(&vault, &someone_else, NEW_LOGIN, false, true)
+        .response
+        .passkey
+        .clone()
+        .expect("a passkey")
+        .credential_id;
+    let any = request("passkey-use", SITE, |_| {});
+    let ids = || -> Vec<String> {
+        offered(&vault, &any)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
+    };
+    assert_eq!(ids(), [new, other.clone()]);
+
+    vault.seed(|payload| payload.entries[0].passkeys[0].created_at += 60);
+    assert_eq!(ids(), [old, other]);
 }
 
 #[test]

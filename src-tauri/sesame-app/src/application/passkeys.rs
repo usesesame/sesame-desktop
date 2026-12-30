@@ -69,11 +69,34 @@ fn shown_name(value: &str, limit: usize) -> String {
     bounded_display(visible.trim(), limit)
 }
 
+fn newest_for_each_account<'a>(
+    passkeys: impl Iterator<Item = (&'a VaultEntry, &'a Passkey)>,
+) -> Vec<(&'a VaultEntry, &'a Passkey)> {
+    let mut newest: Vec<(&VaultEntry, &Passkey)> = Vec::new();
+    for (entry, passkey) in passkeys {
+        match newest
+            .iter_mut()
+            .find(|(_, kept)| kept.user_handle == passkey.user_handle)
+        {
+            Some(kept) if passkey.created_at >= kept.1.created_at => *kept = (entry, passkey),
+            Some(_) => {}
+            None => newest.push((entry, passkey)),
+        }
+    }
+    newest
+}
+
 fn candidates_for_use(payload: &VaultPayload, asked: &PasskeyRequest) -> Vec<PasskeyCandidate> {
-    usable_passkeys(payload, &asked.rp_id)
-        .filter(|(_, passkey)| {
-            asked.credentials.is_empty() || asked.credentials.contains(&passkey.credential_id)
-        })
+    let stored = usable_passkeys(payload, &asked.rp_id);
+    let accepted: Vec<_> = if asked.credentials.is_empty() {
+        newest_for_each_account(stored)
+    } else {
+        stored
+            .filter(|(_, passkey)| asked.credentials.contains(&passkey.credential_id))
+            .collect()
+    };
+    accepted
+        .into_iter()
         .map(|(entry, passkey)| PasskeyCandidate {
             id: passkey.credential_id.clone(),
             title: bounded_display(&entry.title, 128),
