@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 export const codeJobs = ['windows-rust-lint', 'windows-rust-test', 'windows-native', 'linux-rust', 'extension-station']
 export const packageJobs = ['windows-installer', 'windows-update', 'linux-packages', 'linux-installed']
 const plannedJobs = [...codeJobs, ...packageJobs]
-const requiredChecks = ['lint', 'contracts', 'desktop', 'desktop-linux', 'supply-chain']
+const requiredChecks = ['lint', 'typecheck', 'desktop', 'desktop-linux', 'supply-chain']
 
 const prose = /^(?:(?:CHANGELOG|CONTRIBUTING|README|TRADEMARKS)|\.github\/[\w-]+)\.md$/
 const appCode = /^(?:src-tauri\/sesame-(?:app|core|sync)\/(?:src|tests)|src-lattice\/(?:src|tests)|src-lattice\/ui\/(?:src|design))\//

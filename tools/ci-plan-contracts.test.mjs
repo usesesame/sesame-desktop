@@ -12,7 +12,7 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const repository = 'usesesame/sesame-desktop'
 const commit = 'a'.repeat(40)
 const everyJob = [...codeJobs, ...packageJobs]
-const required = ['lint', 'contracts', 'desktop', 'desktop-linux', 'supply-chain']
+const required = ['lint', 'typecheck', 'desktop', 'desktop-linux', 'supply-chain']
 
 test('a pull request runs the package jobs unless it only touches app code', () => {
   assert.deepEqual(skipForPullRequest(['CHANGELOG.md', '.github/SECURITY.md']), everyJob)
@@ -144,7 +144,7 @@ test('the workflow plans exactly the jobs it can skip and both required checks r
     assert.match(jobs.get(name), /^ {4}if: always\(\)$/m)
     assert.match(jobs.get(name), /NEEDS: \$\{\{ toJSON\(needs\) \}\}\n {8}run: node tools\/ci-plan\.mjs check\n/)
   }
-  for (const name of ['lint', 'contracts', 'supply-chain']) assert.doesNotMatch(jobs.get(name), /^ {4}(?:if|needs):/m, name)
+  for (const name of ['lint', 'typecheck', 'supply-chain']) assert.doesNotMatch(jobs.get(name), /^ {4}(?:if|needs):/m, name)
   const unwatched = everyJob.filter((name) => !needs('desktop').includes(name) && !needs('desktop-linux').includes(name))
   assert.deepEqual(unwatched.sort(), ['extension-station'])
 })

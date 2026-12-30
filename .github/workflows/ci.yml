@@ -86,7 +86,7 @@ jobs:
       - name: Lint the tools
         run: npm run desktop:lint:js
 
-  contracts:
+  typecheck:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -116,7 +116,7 @@ jobs:
   # job when one appears.
   # ---------------------------------------------------------------------
   windows-rust-lint:
-    needs: [plan, lint, contracts]
+    needs: [plan, lint, typecheck]
     if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'windows-rust-lint') }}
     runs-on: windows-latest
     env:
@@ -143,7 +143,7 @@ jobs:
         run: npm run desktop:lint:rust
 
   windows-rust-test:
-    needs: [plan, lint, contracts]
+    needs: [plan, lint, typecheck]
     if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'windows-rust-test') }}
     runs-on: windows-latest
     env:
@@ -170,7 +170,7 @@ jobs:
         run: npm run desktop:test:rust
 
   windows-native:
-    needs: [plan, lint, contracts]
+    needs: [plan, lint, typecheck]
     if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'windows-native') }}
     runs-on: windows-latest
     env:
@@ -199,7 +199,7 @@ jobs:
         run: npm run desktop:lattice:ci
 
   windows-installer:
-    needs: [plan, lint, contracts]
+    needs: [plan, lint, typecheck]
     if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'windows-installer') }}
     runs-on: windows-latest
     env:
@@ -353,7 +353,7 @@ jobs:
         run: node tools/ci-plan.mjs check
 
   linux-rust:
-    needs: [plan, lint, contracts]
+    needs: [plan, lint, typecheck]
     if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'linux-rust') }}
     runs-on: ubuntu-latest
     env:
@@ -481,7 +481,7 @@ jobs:
         run: node tools/run-native-sync-station.mjs --server sesame-server
 
   linux-packages:
-    needs: [plan, lint, contracts]
+    needs: [plan, lint, typecheck]
     if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'linux-packages') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -580,7 +580,7 @@ jobs:
           retention-days: 30
 
   linux-installed:
-    needs: [plan, lint, contracts]
+    needs: [plan, lint, typecheck]
     if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'linux-installed') }}
     runs-on: ubuntu-24.04
     env:
@@ -639,7 +639,7 @@ jobs:
           retention-days: 30
 
   extension-station:
-    needs: [plan, lint, contracts]
+    needs: [plan, lint, typecheck]
     if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'extension-station') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
