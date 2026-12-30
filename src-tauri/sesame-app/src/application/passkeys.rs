@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::HashSet;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -69,32 +70,14 @@ fn shown_name(value: &str, limit: usize) -> String {
     bounded_display(visible.trim(), limit)
 }
 
-fn newest_for_each_account<'a>(
-    passkeys: impl Iterator<Item = (&'a VaultEntry, &'a Passkey)>,
-) -> Vec<(&'a VaultEntry, &'a Passkey)> {
-    let mut newest: Vec<(&VaultEntry, &Passkey)> = Vec::new();
-    for (entry, passkey) in passkeys {
-        match newest
-            .iter_mut()
-            .find(|(_, kept)| kept.user_handle == passkey.user_handle)
-        {
-            Some(kept) if passkey.created_at >= kept.1.created_at => *kept = (entry, passkey),
-            Some(_) => {}
-            None => newest.push((entry, passkey)),
-        }
-    }
-    newest
-}
-
 fn candidates_for_use(payload: &VaultPayload, asked: &PasskeyRequest) -> Vec<PasskeyCandidate> {
-    let stored = usable_passkeys(payload, &asked.rp_id);
-    let accepted: Vec<_> = if asked.credentials.is_empty() {
-        newest_for_each_account(stored)
-    } else {
-        stored
-            .filter(|(_, passkey)| asked.credentials.contains(&passkey.credential_id))
-            .collect()
-    };
+    let mut accepted: Vec<_> = usable_passkeys(payload, &asked.rp_id)
+        .filter(|(_, passkey)| {
+            asked.credentials.is_empty() || asked.credentials.contains(&passkey.credential_id)
+        })
+        .collect();
+    accepted.reverse();
+    accepted.sort_by_key(|(_, passkey)| Reverse(passkey.created_at));
     accepted
         .into_iter()
         .map(|(entry, passkey)| PasskeyCandidate {
@@ -108,6 +91,7 @@ fn candidates_for_use(payload: &VaultPayload, asked: &PasskeyRequest) -> Vec<Pas
                 },
                 256,
             ),
+            created_at: Some(passkey.created_at),
         })
         .collect()
 }
@@ -132,6 +116,7 @@ fn candidates_for_creation(
         id: NEW_LOGIN.into(),
         title: "New login".into(),
         username: username.to_string(),
+        created_at: None,
     };
     let new_first = !logins.first().is_some_and(|entry| same_account(entry));
     let mut candidates: Vec<PasskeyCandidate> = logins
@@ -141,6 +126,7 @@ fn candidates_for_creation(
             id: entry.id.clone(),
             title: bounded_display(&entry.title, 128),
             username: shown_name(&entry.username, 256),
+            created_at: None,
         })
         .collect();
     let place = if new_first { 0 } else { candidates.len() };

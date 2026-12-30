@@ -328,6 +328,7 @@ pub struct PasskeyCandidate {
     pub id: String,
     pub title: String,
     pub username: String,
+    pub created_at: Option<u64>,
 }
 
 #[derive(Clone, Serialize)]

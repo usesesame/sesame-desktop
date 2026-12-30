@@ -428,7 +428,7 @@ fn a_website_is_offered_only_the_passkeys_it_accepts() {
 }
 
 #[test]
-fn only_the_newest_passkey_of_each_account_is_offered() {
+fn an_older_passkey_stays_available_below_the_newest() {
     let vault = TestVault::with_login("login-a", SITE);
     let old = create(&vault, "login-a").credential_id;
     let new = create(&vault, NEW_LOGIN).credential_id;
@@ -449,10 +449,17 @@ fn only_the_newest_passkey_of_each_account_is_offered() {
             .map(|(id, _)| id)
             .collect()
     };
-    assert_eq!(ids(), [new, other.clone()]);
-
+    vault.seed(|payload| {
+        for entry in &mut payload.entries {
+            entry.passkeys[0].created_at = 1_779_969_600;
+        }
+    });
+    assert_eq!(ids(), [other.clone(), new.clone(), old.clone()]);
     vault.seed(|payload| payload.entries[0].passkeys[0].created_at += 60);
-    assert_eq!(ids(), [old, other]);
+    assert_eq!(ids(), [old.clone(), other, new]);
+
+    let signed = approved(&vault, &any, &old, false, true);
+    assert_eq!(signed.response.message_type, "passkey-used");
 }
 
 #[test]
