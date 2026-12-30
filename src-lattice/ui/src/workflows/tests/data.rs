@@ -39,7 +39,7 @@ fn each_export_shows_its_own_warning_before_the_password() {
             "export-file-1",
             "a spreadsheet, which can run a saved value",
         ),
-        ("export-file-2", "including attachments and Trash"),
+        ("export-file-2", "including attachments, passkeys and Trash"),
     ] {
         click(&mut rt, id);
         assert!(page(&rt).contains(warning), "{id}");
@@ -49,13 +49,9 @@ fn each_export_shows_its_own_warning_before_the_password() {
 }
 
 #[test]
-fn a_readable_export_says_what_happens_to_passkeys() {
+fn a_csv_export_says_when_passkeys_stay_behind() {
     let (mut rt, _, _) = opened(Default::default());
     open(&mut rt, "settings-tab-data");
-    let warnings = [
-        ("export-file-1", "without their passkeys"),
-        ("export-file-2", "sign in with your passkeys"),
-    ];
     for has_passkey in [false, true] {
         if has_passkey {
             let logins = Rc::make_mut(&mut rt.program.logins);
@@ -63,11 +59,9 @@ fn a_readable_export_says_what_happens_to_passkeys() {
             let login = Rc::make_mut(&mut logins[0]);
             login.options.get_or_insert_default().passkeys = vec![Default::default()];
         }
-        for (id, warning) in warnings {
-            click(&mut rt, id);
-            assert_eq!(page(&rt).contains(warning), has_passkey, "{id}");
-            click(&mut rt, "export-cancel");
-        }
+        click(&mut rt, "export-file-1");
+        assert_eq!(page(&rt).contains("without their passkeys"), has_passkey);
+        click(&mut rt, "export-cancel");
     }
 }
 

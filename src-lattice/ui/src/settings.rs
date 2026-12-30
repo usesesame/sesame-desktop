@@ -900,13 +900,9 @@ impl Desktop {
                 "Export to CSV",
                 "Anyone with this file can read your passwords. It holds only logins, and identities go in a second file. Don't open it in a spreadsheet, which can run a saved value as a formula.",
             ),
-            Json if has_passkeys => (
-                "Export to JSON",
-                "Anyone with this file can read every item, including attachments and Trash, and sign in with your passkeys. It leaves out previous versions.",
-            ),
             Json => (
                 "Export to JSON",
-                "Anyone with this file can read every item, including attachments and Trash. It leaves out previous versions.",
+                "Anyone with this file can read every item, including attachments, passkeys and Trash. It leaves out previous versions.",
             ),
         };
         el("article")
