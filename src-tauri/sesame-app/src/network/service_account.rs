@@ -7,8 +7,7 @@ pub const MAX_EMAIL_LENGTH: usize = 254;
 pub const MIN_USERNAME_LENGTH: usize = 2;
 pub const MAX_USERNAME_LENGTH: usize = 64;
 
-#[derive(Serialize, ts_rs::TS, Debug, Clone, PartialEq, Eq)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceAccount {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -19,15 +18,10 @@ pub struct ServiceAccount {
     pub plan: SyncPlanSummary,
 }
 
-#[derive(Serialize, ts_rs::TS, Debug, Clone, PartialEq, Eq)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncPlanSummary {
-    #[ts(
-        type = "'included' | 'active' | 'payment_due' | 'email_unverified' | 'ended' | 'none' | 'unavailable'"
-    )]
     pub state: String,
-    #[ts(optional, type = "'monthly' | 'yearly'")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interval: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -172,3 +166,7 @@ pub async fn fetch_account(target: &ServiceTarget, token: &str) -> Option<Servic
         _ => unavailable(),
     })
 }
+
+#[cfg(test)]
+#[path = "service_account_tests.rs"]
+mod tests;

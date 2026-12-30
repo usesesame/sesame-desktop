@@ -26,7 +26,6 @@
 # The vault core. Unlock, key derivation, encryption, backups, secure deletion.
 # ---------------------------------------------------------------------------
 /src-tauri/                     @d0mkaaa
-/src-tauri/src/vault/           @d0mkaaa
 /src-tauri/sesame-app/src/vault/ @d0mkaaa
 /src-tauri/Cargo.toml           @d0mkaaa
 
@@ -34,9 +33,7 @@
 # The native messaging boundary. This is where a credential crosses out of the
 # desktop process toward a page the user does not control.
 # ---------------------------------------------------------------------------
-/src-tauri/src/browser_fill.rs            @d0mkaaa
 /src-tauri/sesame-app/src/browser_protocol.rs @d0mkaaa
-/src-tauri/src/adapters/platform/browser_host.rs  @d0mkaaa
 /src-tauri/sesame-platform/               @d0mkaaa
 # The desktop owns the wire because it owns the host. Changing it needs a new
 # tagged contract and a decided compatibility range, not an edited type.

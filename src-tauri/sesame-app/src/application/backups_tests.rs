@@ -843,7 +843,6 @@ fn restoring_while_locked_and_a_vault_exists_is_refused() {
 }
 
 #[test]
-#[cfg(not(feature = "wdio"))]
 fn a_restore_without_a_choice_cannot_use_a_raw_path() {
     let vault = TestVault::with_login("fictional-login", "https://northwind.example");
     let backup = backup_of(&vault);

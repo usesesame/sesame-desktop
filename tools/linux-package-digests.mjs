@@ -3,7 +3,7 @@ import { appendFile, lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import { builtPackagesOf } from './release-app.mjs'
+import { builtPackages } from './release-app.mjs'
 import { assertSafeReleaseFilename, sha256 } from './release-evidence-lib.mjs'
 import { discoverLinuxPackages, linuxFormats, linuxPackageSuffix } from './release-platforms/linux.mjs'
 
@@ -71,7 +71,7 @@ async function main([command, ...args]) {
   if (command === 'record' && args.length >= 2) {
     const [destination, ...formats] = args
     if (!process.env.GITHUB_OUTPUT) throw new Error('GITHUB_OUTPUT is required to record digests.')
-    const records = await recordPackages(builtPackagesOf('linux', process.cwd()), destination, formats)
+    const records = await recordPackages(builtPackages(process.cwd()), destination, formats)
     await appendFile(process.env.GITHUB_OUTPUT, `packages=${JSON.stringify(records)}\n`)
     for (const record of records) process.stdout.write(`Recorded ${record.sha256}  ${record.filename}\n`)
     return

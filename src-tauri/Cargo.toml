@@ -1,24 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["sesame-core", "sesame-sync", "sesame-app", "sesame-platform"]
-# Every existing `cargo test`/`clippy`/`check` invocation in this repo's npm
-# scripts and CI passes `--manifest-path src-tauri/Cargo.toml` without
-# `--workspace`, because that predates this workspace existing. Cargo's
-# default scope for that invocation is `default-members`, not `members`, so
-# without this, `sesame-core` would silently stop being tested/linted by
-# every one of those existing commands the moment it was extracted.
-default-members = [".", "sesame-core", "sesame-sync", "sesame-app", "sesame-platform"]
-
-[patch.crates-io]
-glib = { path = "vendor/glib" }
+members = ["sesame-core", "sesame-sync", "sesame-app", "sesame-platform", "updater-verifier"]
 
 [profile.test.package.argon2]
 opt-level = 3
 
 [profile.test.package.blake2]
-opt-level = 3
-
-[profile.test.package.glib]
 opt-level = 3
 
 [profile.test.package.chacha20]
@@ -52,102 +39,3 @@ opt-level = 3
 lto = true
 strip = "symbols"
 overflow-checks = true
-
-[package]
-name = "sesame"
-version = "0.9.1"
-license = "AGPL-3.0-or-later"
-default-run = "sesame"
-description = "A calm, local-first password and recovery vault"
-authors = ["Sesame"]
-edition = "2021"
-
-[features]
-browser-helper-dev = []
-terminal-client = []
-wdio = ["sesame-app/wdio", "sesame-platform/wdio"]
-
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
-
-# A panic in the vault core is a usability failure at the worst possible moment:
-# the user is trying to reach a credential they cannot get any other way. Error
-# paths must return a VaultResult, not unwind. Test modules opt out with
-# `#![cfg_attr(test, allow(clippy::unwrap_used))]`, since a panicking assertion
-# is exactly what a test should do.
-[lints.clippy]
-unwrap_used = "deny"
-expect_used = "warn"
-panic = "warn"
-
-[[bin]]
-name = "sesame"
-path = "src/main.rs"
-
-[[bin]]
-name = "sesame-cli"
-path = "src/bin/sesame-cli.rs"
-required-features = ["terminal-client"]
-
-[[bin]]
-name = "sesame-browser-host"
-path = "src/bin/sesame-browser-host.rs"
-required-features = ["browser-helper-dev"]
-
-[lib]
-name = "sesame_lib"
-crate-type = ["lib", "cdylib", "staticlib"]
-
-[build-dependencies]
-tauri-build = { version = "2", features = [] }
-
-[dependencies]
-sesame-core = { path = "sesame-core" }
-sesame-app = { path = "sesame-app" }
-sesame-platform = { path = "sesame-platform" }
-base64 = "0.23"
-ed25519-dalek = "3"
-time = "0.3"
-csv = "1.3"
-rand = "0.10"
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-sha2 = "0.11"
-tauri = { version = "2", features = ["tray-icon"] }
-tauri-plugin-autostart = "2"
-tauri-plugin-dialog = "2"
-tauri-plugin-global-shortcut = "2"
-tauri-plugin-opener = "2"
-tauri-plugin-single-instance = "2"
-tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls", "system-proxy"] }
-minisign-verify = "0.3.0"
-url = "2.5"
-zeroize = { version = "1.8", features = ["derive"] }
-ico = "0.6"
-png = "0.18"
-ts-rs = "12.0.1"
-
-[dev-dependencies]
-tauri = { version = "2", features = ["test"] }
-sesame-app = { path = "sesame-app", features = ["test-support"] }
-sesame-core = { path = "sesame-core", features = ["low-cost-test-kdf"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-# Already in the dependency graph through tauri-plugin-opener; naming it here
-# pins the same locked version rather than adding a second D-Bus stack.
-zbus = "5"
-libc = "0.2"
-# Copies go through arboard directly so a secret can be marked as one. Image
-# support stays off because Sesame only ever puts text on the clipboard.
-arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
-webkit2gtk = { version = "=3.1.0", features = ["v2_20"] }
-
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-glib = "=0.22.11"
-
-[target.'cfg(windows)'.dependencies]
-arboard = { version = "3", default-features = false }
-webview2-com = "0.39"
-windows-core = "0.62"
-windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_DataExchange", "Win32_System_Diagnostics", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ErrorReporting", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

@@ -31,8 +31,7 @@ const APPROVAL_EXPIRED: &str = "approvalExpired";
 const SELECTION_NOT_OFFERED: &str = "selectionNotOffered";
 pub const PRESENCE_NEEDED: &str = "presenceNeeded";
 
-#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq, ts_rs::TS)]
-#[ts(export)]
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum CliCommandKind {
     List,
@@ -40,8 +39,7 @@ pub enum CliCommandKind {
     Totp,
 }
 
-#[derive(Serialize, Clone, Debug, Default, PartialEq, Eq, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CliCandidate {
     pub id: String,
@@ -52,8 +50,7 @@ pub struct CliCandidate {
     pub field_hidden: bool,
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CliApprovalRequestEvent {
     pub approval_id: String,
@@ -77,16 +74,14 @@ pub struct CliApprovalRequestEvent {
     pub expires_in_ms: u64,
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq, ts_rs::TS)]
-#[ts(export)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CliApprovalCancelledEvent {
     pub approval_id: String,
     pub reason: String,
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CliUnlockRequestEvent {
     pub command: CliCommandKind,
@@ -100,15 +95,13 @@ pub struct CliUnlockRequestEvent {
     pub remote: bool,
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq, ts_rs::TS)]
-#[ts(export)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CliUnlockEndedEvent {
     pub reason: String,
 }
 
-#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq, ts_rs::TS)]
-#[ts(export)]
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum CliDecisionKind {
     Allow,
@@ -207,8 +200,7 @@ fn terminal_prompt(
     }
 }
 
-#[derive(Deserialize, Clone, Debug, PartialEq, Eq, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CliDecisionInput {
     pub approval_id: String,

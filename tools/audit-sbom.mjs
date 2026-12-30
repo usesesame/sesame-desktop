@@ -18,8 +18,6 @@ export const allowlistPath = path.join(root, 'tools', 'sbom-advisory-allowlist.j
 
 const MAX_ALLOWLIST_DAYS = 90
 const isoDate = /^\d{4}-\d{2}-\d{2}$/
-const ubuntuRelease = /^Ubuntu:\d{2}\.\d{2}(:LTS)?$/
-const waitingPriorities = new Set(['negligible', 'low', 'medium'])
 const dayNumber = (value) => Date.parse(`${value}T00:00:00Z`) / 86_400_000
 const isCalendarDate = (value) => {
   if (!isoDate.test(value ?? '')) return false
@@ -53,41 +51,6 @@ export const loadAllowlist = (file = allowlistPath) => {
     requireReviewWindow(entry, 'allowlist entry')
   }
   return entries
-}
-
-export const loadUnfixedLibraryRules = (file = allowlistPath) => {
-  const section = JSON.parse(readFileSync(file, 'utf8')).awaitingUbuntuFix
-  if (section === undefined) return { release: null, libraries: [] }
-  const libraries = Array.isArray(section.libraries) ? section.libraries : []
-  if (!ubuntuRelease.test(section.release ?? '')) {
-    throw new Error('The libraries that wait on an Ubuntu fix need the Ubuntu release the AppImage is built on.')
-  }
-  for (const library of libraries) {
-    requireText(library, ['package', 'reason', 'reviewed'], 'library rule')
-    requireReviewWindow(library, 'library rule')
-    if (
-      library.ids !== undefined &&
-      (!Array.isArray(library.ids) ||
-        library.ids.length === 0 ||
-        library.ids.some((id) => typeof id !== 'string' || id.length === 0))
-    ) {
-      throw new Error(`A library rule's ids must list the reviewed advisories: ${JSON.stringify(library)}`)
-    }
-  }
-  return { release: section.release, libraries }
-}
-
-const hasFix = (affected) =>
-  (affected.ranges ?? []).some((range) => (range.events ?? []).some((event) => 'fixed' in event))
-
-export const awaitsUbuntuFix = (vulnerability, component, release) => {
-  if (!component.purl.startsWith('pkg:deb/ubuntu/')) return false
-  const priority = (vulnerability.severity ?? []).find((severity) => severity.type === 'Ubuntu')?.score
-  if (!waitingPriorities.has(priority)) return false
-  const affected = (vulnerability.affected ?? []).filter(
-    (entry) => entry.package?.ecosystem === release && entry.package?.name === component.name,
-  )
-  return affected.length > 0 && !affected.some(hasFix)
 }
 
 export const osvRetryDelaysMs = [2000, 5000, 15000]
@@ -148,9 +111,7 @@ const neverCompiled = (component) =>
   (component.properties ?? []).some(
     (property) => property.name === 'sesame:cargo-build' && property.value === 'never-compiled',
   )
-export const checkedUpstream = (component) =>
-  typeof component.purl === 'string' && component.purl.startsWith('pkg:generic/webkitgtk@')
-const audited = (component) => hasPurl(component) && !neverCompiled(component) && !checkedUpstream(component)
+const audited = (component) => hasPurl(component) && !neverCompiled(component)
 const propertyValues = (component, name) =>
   (component.properties ?? []).filter((property) => property.name === name).map((property) => property.value)
 
@@ -161,9 +122,6 @@ export const arrivesTransitively = (component) => {
 }
 
 export const resourceExhaustionWeaknesses = new Set(['CWE-1333', 'CWE-400', 'CWE-405', 'CWE-407', 'CWE-770', 'CWE-834'])
-
-export const neverShips = (component) =>
-  typeof component.purl === 'string' && component.purl.startsWith('pkg:npm/') && component.scope === 'excluded'
 
 const cvssVector = /^CVSS:(3\.[01]|4\.0)((?:\/[A-Za-z]+:[A-Za-z])+)$/
 const confidentialityAndIntegrity = { 3: ['C', 'I'], 4: ['VC', 'VI', 'SC', 'SI'] }
@@ -187,11 +145,6 @@ export const onlyResourceExhaustion = (weaknesses, vectors) =>
   Array.isArray(vectors) &&
   vectors.length > 0 &&
   vectors.every(availabilityOnlyVector)
-
-const osvVectors = (vulnerability) =>
-  Array.isArray(vulnerability.severity)
-    ? vulnerability.severity.filter((entry) => /^CVSS_/.test(entry?.type ?? '')).map((entry) => entry.score)
-    : []
 
 const rustsecId = /^RUSTSEC-\d{4}-\d{4,}$/
 const isEmptyList = (value) => value === undefined || value === null || (Array.isArray(value) && value.length === 0)
@@ -309,7 +262,6 @@ export const collectSbomAdvisories = async (
     query = queryOsv,
     concurrency = 8,
     allowlist: configured = [],
-    unfixed = { release: null, libraries: [] },
     today = new Date().toISOString().slice(0, 10),
     now,
   } = {},
@@ -317,8 +269,6 @@ export const collectSbomAdvisories = async (
   const lapsed = (rule) => typeof rule.expires === 'string' && rule.expires < today
   const expired = configured.filter(lapsed)
   const allowlist = configured.filter((rule) => !lapsed(rule))
-  const expiredLibraries = unfixed.libraries.filter(lapsed)
-  const libraries = unfixed.libraries.filter((rule) => !lapsed(rule))
   const entries = []
   const summaries = []
   for (const [index, source] of sources.entries()) {
@@ -336,22 +286,13 @@ export const collectSbomAdvisories = async (
   }
   const results = await queryComponents(entries, { query, concurrency, now })
   const usedRules = new Set()
-  const usedLibraries = new Set()
   const coverage = (component, vulnerability) => {
     const rule = allowlist.find((entry) => entry.id === vulnerability.id && entry.package === component.name)
     if (rule) {
       usedRules.add(rule)
       return 'reviewed'
     }
-    const library = libraries.find(
-      (entry) => entry.package === component.name && (entry.ids === undefined || entry.ids.includes(vulnerability.id)),
-    )
-    if (library && awaitsUbuntuFix(vulnerability, component, unfixed.release)) {
-      usedLibraries.add(library)
-      return 'waiting'
-    }
     if (arrivesTransitively(component) && onlyUnmaintained(vulnerability, component)) return 'unmaintained'
-    if (neverShips(component) && onlyResourceExhaustion(vulnerability.database_specific?.cwe_ids, osvVectors(vulnerability))) return 'build-tool'
     return null
   }
   const vulnerable = results
@@ -367,7 +308,6 @@ export const collectSbomAdvisories = async (
         purl: entry.component.purl,
         ids: identified.map((vulnerability) => vulnerability.id),
         pulledInBy: propertyValues(entry.component, 'sesame:cargo-pulled-in-by').join(', '),
-        weaknesses: Object.fromEntries(identified.map((vulnerability) => [vulnerability.id, vulnerability.database_specific?.cwe_ids])),
         idsCoveredBy: (kind) => identified.filter((_, index) => covered[index] === kind).map((vulnerability) => vulnerability.id),
         cleared: covered.length > 0 && covered.every(Boolean),
       }
@@ -381,19 +321,11 @@ export const collectSbomAdvisories = async (
   const allowed = vulnerable.filter((entry) => entry.cleared)
   const fatal = vulnerable.filter((entry) => !entry.cleared)
   const unused = allowlist.filter((rule) => !usedRules.has(rule))
-  const unusedLibraries = libraries.filter((rule) => !usedLibraries.has(rule))
   const withIds = (entries, pick) =>
     entries.map((entry) => ({ ...publicAdvisory(entry), ids: pick(entry) })).filter((entry) => entry.ids.length > 0)
-  const waiting = withIds(vulnerable, (entry) => entry.idsCoveredBy('waiting'))
   const reviewed = withIds(allowed, (entry) => entry.idsCoveredBy('reviewed'))
   const unmaintained = vulnerable
     .map((entry) => ({ ...publicAdvisory(entry), ids: entry.idsCoveredBy('unmaintained'), pulledInBy: entry.pulledInBy }))
-    .filter((entry) => entry.ids.length > 0)
-  const buildTools = vulnerable
-    .map((entry) => {
-      const ids = entry.idsCoveredBy('build-tool')
-      return { ...publicAdvisory(entry), ids, weaknesses: [...new Set(ids.flatMap((id) => entry.weaknesses[id]))].sort() }
-    })
     .filter((entry) => entry.ids.length > 0)
   return {
     sources: summaries.map((summary, index) => ({
@@ -411,13 +343,9 @@ export const collectSbomAdvisories = async (
     withdrawn: withdrawnList(results),
     allowed: allowed.map(publicAdvisory),
     reviewed,
-    waiting,
     unmaintained,
-    buildTools,
     unused,
-    unusedLibraries,
     expired,
-    expiredLibraries,
   }
 }
 
@@ -437,7 +365,6 @@ export const auditSbom = async (bom, options) => {
 export const auditSboms = async (sources, options = {}) => {
   const report = await collectSbomAdvisories(sources, {
     allowlist: loadAllowlist(),
-    unfixed: loadUnfixedLibraryRules(),
     ...options,
   })
   if (report.vulnerable.length > 0) {
@@ -476,7 +403,6 @@ const main = async () => {
   }
   const report = await collectSbomAdvisories(sources, {
     allowlist: loadAllowlist(),
-    unfixed: loadUnfixedLibraryRules(),
   })
   for (const source of report.sources) {
     process.stdout.write(`Audited ${source.label}\n`)
@@ -505,28 +431,10 @@ const main = async () => {
       `Allowed by review: ${describe(component)}\n`,
     )
   }
-  for (const component of report.waiting) {
-    process.stdout.write(
-      `Waiting on an Ubuntu fix: ${describe(component)}\n`,
-    )
-  }
   for (const component of report.unmaintained) {
     process.stdout.write(
       `Unmaintained crate that only arrives through ${component.pulledInBy}: ${describe(component)}\n`,
     )
-  }
-  for (const component of report.buildTools) {
-    process.stdout.write(
-      `Resource exhaustion in a build tool that never ships: ${describe(component)} with ${component.weaknesses.join(', ')}\n`,
-    )
-  }
-  for (const rule of report.expiredLibraries) {
-    process.stdout.write(
-      `Expired library rule: ${rule.package} expired on ${rule.expires}, review it again.\n`,
-    )
-  }
-  for (const rule of report.unusedLibraries) {
-    process.stdout.write(`Unused library rule: ${rule.package}, remove it or say why it stays.\n`)
   }
   for (const rule of report.expired) {
     process.stdout.write(

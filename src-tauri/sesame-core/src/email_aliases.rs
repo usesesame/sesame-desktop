@@ -6,8 +6,7 @@ pub const MAX_ALIAS_TOKEN_CHARS: usize = 512;
 pub const MAX_ALIAS_DOMAIN_CHARS: usize = 253;
 pub const DEFAULT_ADDY_DOMAIN: &str = "anonaddy.me";
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, ts_rs::TS)]
-#[ts(export)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum EmailAliasService {
     Addy,

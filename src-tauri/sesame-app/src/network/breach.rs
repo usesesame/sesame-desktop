@@ -21,8 +21,7 @@ const HIBP_TIMEOUT_SECS: u64 = 10;
 const HIBP_CONNECT_TIMEOUT_SECS: u64 = 4;
 const HIBP_MAX_BODY_BYTES: usize = 512 * 1024;
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BreachCheckResult {
     pub breached: bool,

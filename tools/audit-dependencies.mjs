@@ -6,13 +6,10 @@ import { promisify } from 'node:util'
 
 import { dependencyGraphs } from './dependency-admission.mjs'
 import { onlyResourceExhaustion } from './audit-sbom.mjs'
-import { readShippedPackages } from './shipped-packages.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
 
 export const exceptionsPath = path.join(root, 'tools', 'advisory-exceptions.json')
-export const shippedPackagesPath = path.join(root, 'dist', 'shipped-npm-packages.json')
-const npmLockPath = path.join(root, 'package-lock.json')
 
 const MAX_EXCEPTION_DAYS = 30
 const FAILING_NPM_SEVERITIES = new Set(['high', 'critical'])
@@ -91,31 +88,6 @@ export const npmFindings = (report) => {
   return [...findings.values()]
 }
 
-const installedPackageName = (location) => location.slice(location.lastIndexOf('node_modules/') + 'node_modules/'.length)
-const lockPackageName = (location, entry) =>
-  typeof entry?.name === 'string' && entry.name ? entry.name : installedPackageName(location)
-
-export const npmShippedState = (lock, shippedPackages) => {
-  if (!(shippedPackages instanceof Set)) return () => true
-  const copies = new Map()
-  for (const [location, entry] of Object.entries(lock?.packages ?? {})) {
-    if (!location.includes('node_modules/')) continue
-    const installedName = installedPackageName(location)
-    for (const name of new Set([lockPackageName(location, entry), installedName])) {
-      if (!copies.has(name)) copies.set(name, [])
-      copies.get(name).push({ entry, installedName })
-    }
-  }
-  return (name) => {
-    const installed = copies.get(name) ?? []
-    return (
-      shippedPackages.has(name) ||
-      installed.length === 0 ||
-      installed.some(({ entry, installedName }) => entry?.dev !== true || shippedPackages.has(installedName))
-    )
-  }
-}
-
 export const cargoFindings = (report) => {
   const list = report?.vulnerabilities?.list
   if (!Array.isArray(list)) throw new Error('cargo audit did not return a report.')
@@ -142,7 +114,7 @@ export const cargoLockFindings = async (report) => {
   return [...findings.values()]
 }
 
-export const evaluateFindings = (findings, exceptions, { ships = () => true } = {}) => {
+export const evaluateFindings = (findings, exceptions) => {
   const matches = (finding, entry) => entry.id === finding.id && entry.package === finding.package
   const accepted = []
   const blocking = []
@@ -150,21 +122,11 @@ export const evaluateFindings = (findings, exceptions, { ships = () => true } = 
   for (const finding of findings) {
     const entry = exceptions.find((candidate) => matches(finding, candidate))
     if (entry) accepted.push({ ...finding, expires: entry.expires })
-    else if (finding.ecosystem === 'npm' && !ships(finding.package) && onlyResourceExhaustion(finding.cwe, finding.cvss)) buildTools.push(finding)
+    else if (finding.ecosystem === 'npm' && onlyResourceExhaustion(finding.cwe, finding.cvss)) buildTools.push(finding)
     else blocking.push(finding)
   }
   const unused = exceptions.filter((entry) => !findings.some((finding) => matches(finding, entry)))
   return { accepted, blocking, buildTools, unused }
-}
-
-const loadShippedState = async () => {
-  let shippedPackages = null
-  try {
-    shippedPackages = await readShippedPackages(shippedPackagesPath)
-  } catch (error) {
-    console.log(`Every npm package counts as shipped because ${path.relative(root, shippedPackagesPath)} cannot be used. ${error.message}`)
-  }
-  return npmShippedState(JSON.parse(readFileSync(npmLockPath, 'utf8')), shippedPackages)
 }
 
 const run = promisify(execFile)
@@ -224,7 +186,7 @@ const main = async () => {
     ...npmFindings(await auditReport('npm', ['audit', '--json'], root)),
     ...(await cargoLockFindings((lockfile) => auditReport('cargo', ['audit', '--json', '--file', lockfile], root))),
   ]
-  const { accepted, blocking, buildTools, unused } = evaluateFindings(findings, exceptions, { ships: await loadShippedState() })
+  const { accepted, blocking, buildTools, unused } = evaluateFindings(findings, exceptions)
   for (const finding of accepted) {
     console.log(`Accepted until ${finding.expires}: ${finding.id} in ${finding.ecosystem} package ${finding.package}.`)
   }

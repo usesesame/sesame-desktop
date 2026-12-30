@@ -3,8 +3,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::util::domain_from_url;
 
-#[derive(Deserialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MasterPasswordRequest {
     pub master_password: String,
@@ -20,16 +19,14 @@ pub struct ChangeMasterPasswordRequest {
     pub new_password: String,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
-#[ts(export)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoveUnlockPinResult {
     pub key_changed: bool,
     pub backups_remaining: Option<usize>,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChangeMasterPasswordResult {
     pub recovery_kit: String,
@@ -37,8 +34,7 @@ pub struct ChangeMasterPasswordResult {
     pub key_changed: bool,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultStatus {
     pub exists: bool,
@@ -116,15 +112,9 @@ pub struct DesktopServiceStatusResponse {
     pub browser_helper_available: bool,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceConnectionStatus {
-    // Rust leaves this a plain `String`; override to keep the frontend's
-    // closed literal union instead of widening to `string`.
-    #[ts(
-        type = "'disconnected' | 'connected' | 'suspended' | 'revoked' | 'offline' | 'rateLimited' | 'serviceUnavailable' | 'needsAttention' | 'serverKeyChanged' | 'serverIncompatible' | 'serverClockDiffers' | 'expired'"
-    )]
     pub state: String,
     pub connected: bool,
     pub online: bool,
@@ -160,16 +150,14 @@ pub struct CustomServerPin {
     pub fingerprint: String,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultSetup {
     pub snapshot: VaultSnapshot,
     pub recovery_kit: String,
 }
 
-#[derive(Serialize, Clone, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultSnapshot {
     pub vault_name: String,
@@ -184,21 +172,14 @@ pub struct VaultSnapshot {
     pub security: SecuritySummary,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Folder {
     pub id: String,
     pub name: String,
 }
 
-// Exported to the frontend as `VaultEntry` (see src/lib/types.ts), not under
-// this Rust name: the frontend's `VaultEntry` name is already taken by the
-// full secret-bearing login record (this file's other `VaultEntry` struct,
-// never exposed to the frontend under that shape). Do not derive TS on that
-// other struct.
-#[derive(Serialize, Clone, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultEntrySummary {
     pub id: String,
@@ -213,30 +194,17 @@ pub struct VaultEntrySummary {
     pub last_used_at: Option<u64>,
     pub password_score: u8,
     pub password_issues: Vec<PasswordIssue>,
-    // Rust leaves this a plain `&'static str`; override to keep the frontend's
-    // closed literal union instead of widening to `string`.
-    #[ts(type = "'good' | 'needs-work'")]
     pub security_level: &'static str,
-    #[ts(
-        type = "Array<'duplicate' | 'weak-password' | 'common-password' | 'reused-password' | 'compromised-pattern' | 'old-password' | 'url' | 'totp' | 'recovery'>"
-    )]
     pub issue_kinds: Vec<&'static str>,
     pub tags: Vec<String>,
     pub updated_at: u64,
 }
 
 /// Non-secret metadata only; a login is summarised by VaultEntrySummary instead.
-#[derive(Serialize, Clone, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultItemSummary {
     pub id: String,
-    // Rust leaves this a plain `&'static str`; override to keep the frontend's
-    // closed `ItemKind` union (kept in sync by hand, ts-rs cannot import a
-    // type from the hand-written barrel file into a generated one).
-    #[ts(
-        type = "'login' | 'identity' | 'secure_note' | 'card' | 'wifi_network' | 'ssh_key' | 'software_license' | 'document' | 'custom_record'"
-    )]
     pub kind: &'static str,
     pub title: String,
     /// Never a stored secret: a domain, an SSID, a card brand, a product name.
@@ -252,20 +220,14 @@ pub struct VaultItemSummary {
     pub tags: Vec<String>,
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PasswordIssue {
-    // Rust leaves this a plain `&'static str` (not an enum), but the frontend
-    // relies on the closed literal union for exhaustiveness checks. Override
-    // rather than widen to `string` and silently drop that guard.
-    #[ts(type = "'weak-password' | 'common-password' | 'reused-password' | 'compromised-pattern'")]
     pub kind: &'static str,
     pub explanation: &'static str,
 }
 
-#[derive(Serialize, Clone, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct TwoFactorSiteLogin {
     pub id: String,
@@ -273,8 +235,7 @@ pub struct TwoFactorSiteLogin {
     pub site: String,
 }
 
-#[derive(Serialize, Clone, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct SecuritySummary {
     pub good: usize,
@@ -299,8 +260,7 @@ fn is_zero(value: &usize) -> bool {
     *value == 0
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoginCard {
     pub id: String,
@@ -343,8 +303,7 @@ pub struct LoginCard {
     pub secret_fields: Vec<String>,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoginSummary {
     pub id: String,
@@ -355,8 +314,7 @@ pub struct LoginSummary {
     pub duplicate_key: String,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CleanupEntry {
     pub id: String,
@@ -367,8 +325,7 @@ pub struct CleanupEntry {
     pub reason: &'static str,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DuplicateGroup {
     pub id: String,
@@ -378,8 +335,7 @@ pub struct DuplicateGroup {
 }
 
 /// Codes for the authenticator view. Derived values only: the seed stays in Rust.
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TotpCodeEntry {
     pub id: String,
@@ -395,16 +351,14 @@ pub struct TotpCodeEntry {
 // No `optional_fields`: these two fields carry no `skip_serializing_if`, so
 // Rust always serializes the key and sends `null` for None. That is a real
 // `T | null`, not an omittable `T | undefined`; keep it that way.
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TotpRefresh {
     pub totp_code: Option<String>,
     pub totp_remaining: Option<u64>,
 }
 
-#[derive(Deserialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoginInput {
     #[serde(default)]
@@ -447,25 +401,20 @@ pub struct LoginInput {
     pub kept_secrets: Option<Vec<String>>,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveLoginResult {
     pub id: String,
     pub snapshot: VaultSnapshot,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteLoginResult {
     pub deleted_id: String,
     pub snapshot: VaultSnapshot,
 }
 
-// Not ts-rs derived: the frontend needs a string index signature here (an
-// arbitrary field name chosen at render time), not this struct's fixed
-// field names. See src/lib/types.ts's hand-written `MergeChoices`.
 #[derive(Deserialize, Default, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct MergeChoices {
@@ -503,8 +452,7 @@ pub struct MergeDuplicateLoginsRequest {
     pub choices: MergeChoices,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MergeCandidate {
     pub id: String,
@@ -515,8 +463,7 @@ pub struct MergeCandidate {
     pub revision: u32,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MergeFieldOption {
     pub entry_id: String,
@@ -525,8 +472,7 @@ pub struct MergeFieldOption {
     pub present: bool,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MergeField {
     pub field: String,
@@ -536,16 +482,14 @@ pub struct MergeField {
     pub options: Vec<MergeFieldOption>,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MergeComparison {
     pub entries: Vec<MergeCandidate>,
     pub fields: Vec<MergeField>,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MergeDuplicateLoginsResult {
     pub id: String,
@@ -553,8 +497,7 @@ pub struct MergeDuplicateLoginsResult {
     pub revision_backup_name: Option<String>,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportPreview {
     pub total_entries: usize,
@@ -576,8 +519,7 @@ pub struct ImportPreview {
     pub fidelity: ImportFidelity,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
-#[ts(export)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ImportItemReason {
     CounterBasedCode,
@@ -615,16 +557,14 @@ impl ImportItemReason {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportReasonCount {
     pub reason: ImportItemReason,
     pub count: usize,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportAccounting {
     pub supplied: usize,
@@ -674,8 +614,7 @@ pub enum FieldDisposition {
     IntentionallyOmitted,
 }
 
-#[derive(Default, Clone, Copy, Debug, Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Default, Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FidelityCounts {
     pub imported: usize,
@@ -697,8 +636,7 @@ impl FidelityCounts {
     }
 }
 
-#[derive(Default, Clone, Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Default, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportFidelity {
     pub logins: FidelityCounts,
@@ -711,16 +649,14 @@ pub struct ImportFidelity {
 }
 
 /// Only counts and an opaque id cross to the interface; entries stay in Rust until commit.
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportPreviewResult {
     pub import_id: String,
     pub preview: ImportPreview,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportResult {
     pub snapshot: VaultSnapshot,
@@ -741,7 +677,7 @@ pub enum ExistingImportRelation {
 }
 
 /// What the interface can safely say about a backup before it is opened.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum BackupCompatibility {
     Current,
@@ -750,8 +686,7 @@ pub enum BackupCompatibility {
     Unsupported,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupInspection {
     pub file_name: String,
@@ -760,8 +695,7 @@ pub struct BackupInspection {
     pub setup_complete: bool,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RestoreBackupResult {
     pub safety_backup_name: Option<String>,
@@ -773,8 +707,7 @@ pub struct RestoreBackupResult {
 }
 
 /// Proves the encrypted payload opens; never replaces the active vault.
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupVerification {
     pub file_name: String,
@@ -1132,8 +1065,7 @@ fn card_preview_detail(card: &Card) -> Option<String> {
     }
 }
 
-#[derive(Serialize, Clone, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemPreview {
     pub kind: String,
@@ -1148,8 +1080,7 @@ pub struct TrashedItem {
     pub deleted_at: u64,
 }
 
-#[derive(Serialize, Clone, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct TrashSummary {
     pub id: String,
@@ -1157,8 +1088,7 @@ pub struct TrashSummary {
     pub deleted_at: u64,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RestoreTrashedItemResult {
     pub restored_id: String,
@@ -1175,8 +1105,7 @@ pub struct HistoryEntry {
     pub operation: HistoryOperation,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Default, ts_rs::TS)]
-#[ts(export)]
+#[derive(Serialize, Deserialize, Clone, Copy, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum HistoryOperation {
     #[default]
@@ -1184,8 +1113,7 @@ pub enum HistoryOperation {
     Restore,
 }
 
-#[derive(Serialize, Clone, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct HistorySummary {
     pub id: String,
@@ -1197,17 +1125,15 @@ pub struct HistorySummary {
     pub changed: Vec<String>,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RestoreHistoryVersionResult {
     pub restored_id: String,
     pub snapshot: VaultSnapshot,
 }
 
-#[derive(Serialize, Deserialize, Clone, Default, ts_rs::TS)]
+#[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[ts(export, optional_fields)]
 pub struct Identity {
     pub id: String,
     pub label: String,
@@ -1247,8 +1173,7 @@ pub struct Identity {
     pub revision: u32,
 }
 
-#[derive(Deserialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IdentityInput {
     #[serde(default)]
@@ -1276,16 +1201,14 @@ pub struct IdentityInput {
     pub tags: Vec<String>,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveIdentityResult {
     pub id: String,
     pub snapshot: VaultSnapshot,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteIdentityResult {
     pub deleted_id: String,
@@ -1296,8 +1219,7 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
-#[derive(Serialize, Deserialize, Clone, Default, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SecureNote {
     pub id: String,
@@ -1324,8 +1246,7 @@ pub struct SecureNote {
     pub revision: u32,
 }
 
-#[derive(Deserialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SecureNoteInput {
     #[serde(default)]
@@ -1341,24 +1262,21 @@ pub struct SecureNoteInput {
     pub kept_secrets: Vec<String>,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveSecureNoteResult {
     pub id: String,
     pub snapshot: VaultSnapshot,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteSecureNoteResult {
     pub deleted_id: String,
     pub snapshot: VaultSnapshot,
 }
 
-#[derive(Serialize, Deserialize, Clone, Default, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Card {
     pub id: String,
@@ -1395,8 +1313,7 @@ pub struct Card {
     pub revision: u32,
 }
 
-#[derive(Deserialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CardInput {
     #[serde(default)]
@@ -1422,24 +1339,21 @@ pub struct CardInput {
     pub kept_secrets: Vec<String>,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveCardResult {
     pub id: String,
     pub snapshot: VaultSnapshot,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteCardResult {
     pub deleted_id: String,
     pub snapshot: VaultSnapshot,
 }
 
-#[derive(Serialize, Deserialize, Clone, Default, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WifiNetwork {
     pub id: String,
@@ -1468,8 +1382,7 @@ pub struct WifiNetwork {
     pub revision: u32,
 }
 
-#[derive(Deserialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WifiNetworkInput {
     #[serde(default)]
@@ -1489,24 +1402,21 @@ pub struct WifiNetworkInput {
     pub kept_secrets: Vec<String>,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveWifiNetworkResult {
     pub id: String,
     pub snapshot: VaultSnapshot,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteWifiNetworkResult {
     pub deleted_id: String,
     pub snapshot: VaultSnapshot,
 }
 
-#[derive(Serialize, Deserialize, Clone, Default, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SshKey {
     pub id: String,
@@ -1537,8 +1447,7 @@ pub struct SshKey {
     pub revision: u32,
 }
 
-#[derive(Deserialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SshKeyInput {
     #[serde(default)]
@@ -1560,24 +1469,21 @@ pub struct SshKeyInput {
     pub kept_secrets: Vec<String>,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveSshKeyResult {
     pub id: String,
     pub snapshot: VaultSnapshot,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteSshKeyResult {
     pub deleted_id: String,
     pub snapshot: VaultSnapshot,
 }
 
-#[derive(Serialize, Deserialize, Clone, Default, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SoftwareLicense {
     pub id: String,
@@ -1608,8 +1514,7 @@ pub struct SoftwareLicense {
     pub revision: u32,
 }
 
-#[derive(Deserialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SoftwareLicenseInput {
     #[serde(default)]
@@ -1631,24 +1536,21 @@ pub struct SoftwareLicenseInput {
     pub kept_secrets: Vec<String>,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveSoftwareLicenseResult {
     pub id: String,
     pub snapshot: VaultSnapshot,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteSoftwareLicenseResult {
     pub deleted_id: String,
     pub snapshot: VaultSnapshot,
 }
 
-#[derive(Serialize, Deserialize, Clone, Default, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DocumentMetadata {
     pub id: String,
@@ -1683,8 +1585,7 @@ pub struct DocumentMetadata {
     pub attachments: Vec<Attachment>,
 }
 
-#[derive(Serialize, Deserialize, Clone, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Attachment {
     pub id: String,
@@ -1692,7 +1593,6 @@ pub struct Attachment {
     pub content_type: String,
     pub size: u64,
     #[serde(with = "attachment_data_base64")]
-    #[ts(type = "string")]
     pub data: Vec<u8>,
 }
 
@@ -1712,8 +1612,7 @@ mod attachment_data_base64 {
     }
 }
 
-#[derive(Deserialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentMetadataInput {
     #[serde(default)]
@@ -1737,24 +1636,21 @@ pub struct DocumentMetadataInput {
     pub kept_secrets: Vec<String>,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveDocumentMetadataResult {
     pub id: String,
     pub snapshot: VaultSnapshot,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteDocumentMetadataResult {
     pub deleted_id: String,
     pub snapshot: VaultSnapshot,
 }
 
-#[derive(Serialize, Deserialize, Clone, Default, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CustomFieldEntry {
     pub label: String,
@@ -1763,8 +1659,7 @@ pub struct CustomFieldEntry {
     pub kind: String,
 }
 
-#[derive(Serialize, Deserialize, Clone, Default, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CustomRecord {
     pub id: String,
@@ -1789,8 +1684,7 @@ pub struct CustomRecord {
     pub revision: u32,
 }
 
-#[derive(Deserialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomRecordInput {
     #[serde(default)]
@@ -1806,25 +1700,22 @@ pub struct CustomRecordInput {
     pub kept_secrets: Vec<String>,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveCustomRecordResult {
     pub id: String,
     pub snapshot: VaultSnapshot,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteCustomRecordResult {
     pub deleted_id: String,
     pub snapshot: VaultSnapshot,
 }
 
-// Deliberately not ts-rs derived: this is the full secret-bearing login
-// record (password, totp, backup codes, recovery contacts). The frontend
-// name `VaultEntry` refers to `VaultEntrySummary` instead, see there.
+// The full secret-bearing login record (password, totp, backup codes, recovery
+// contacts). Screens are given `VaultEntrySummary` instead.
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VaultEntry {
@@ -1877,8 +1768,7 @@ pub struct VaultEntry {
     pub match_rule: MatchRule,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, ts_rs::TS)]
-#[ts(export)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum MatchRule {
     #[default]
@@ -1894,9 +1784,8 @@ impl MatchRule {
 }
 
 /// Unknown import values default to `secret`, so the UI never reveals them unprompted.
-#[derive(Serialize, Deserialize, Clone, Default, ts_rs::TS)]
+#[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[ts(export)]
 pub struct LegacyField {
     pub label: String,
     pub value: String,

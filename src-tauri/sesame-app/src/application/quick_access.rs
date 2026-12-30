@@ -18,16 +18,14 @@ use crate::vault::{Identity, TaggedItem, VaultResult, VaultState};
 pub(super) const QUICK_ACCESS_WINDOW: &str = "quick-access";
 pub(super) const QUICK_ACCESS_RESULT_LIMIT: usize = 8;
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuickAccessStatus {
     pub(super) exists: bool,
     pub(super) unlocked: bool,
 }
 
-#[derive(Serialize, Debug, PartialEq, Eq, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct QuickAccessAction {
     pub field: &'static str,
@@ -35,14 +33,10 @@ pub struct QuickAccessAction {
     pub guarded: bool,
 }
 
-#[derive(Serialize, Debug, PartialEq, Eq, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct QuickAccessItem {
     pub id: String,
-    #[ts(
-        type = "'login' | 'identity' | 'secure_note' | 'card' | 'wifi_network' | 'ssh_key' | 'software_license' | 'document' | 'custom_record'"
-    )]
     pub kind: &'static str,
     pub title: String,
     /// Never a stored secret: a domain, an SSID, a card brand, a product name.

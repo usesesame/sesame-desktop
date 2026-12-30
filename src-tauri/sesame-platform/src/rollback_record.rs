@@ -87,3 +87,7 @@ pub fn reset(data_dir: &Path, vault_id: &str, revision: u64) -> VaultResult<()> 
         },
     )
 }
+
+#[cfg(test)]
+#[path = "rollback_record_tests.rs"]
+mod tests;

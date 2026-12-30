@@ -35,7 +35,7 @@ test('a borrowed source file is recognised in every form Rust accepts', () => {
   assert.deepEqual(borrowedPaths('#[path = "../../src-tauri/src/b.rs"]\nmod b;'), ['../../src-tauri/src/b.rs'])
 })
 
-test('the crates both desktop apps share do not depend on Tauri or a window toolkit', () => {
+test('the shared crates do not depend on Tauri or a window toolkit', () => {
   for (const name of ['sesame-core', 'sesame-app', 'sesame-sync', 'sesame-platform']) {
     const manifest = read('src-tauri', name, 'Cargo.toml')
     assert.doesNotMatch(manifest, /^(?:tauri|webkit2gtk|webview2-com|wry|tao|latticeui)[\w-]*\s*=/m, name)
@@ -47,9 +47,7 @@ test('the crates both desktop apps share do not depend on Tauri or a window tool
 
 test('only the native trial asks for the separate trial connection names', () => {
   assert.match(read('src-lattice', 'Cargo.toml'), /^sesame-platform = \{ path = "\.\.\/src-tauri\/sesame-platform" \}$/m)
-  const tauri = read('src-tauri', 'Cargo.toml')
-  assert.match(tauri, /^sesame-platform = \{ path = "sesame-platform" \}$/m)
-  assert.doesNotMatch(tauri, /sesame-platform\/trial/)
+  for (const name of ['sesame-app', 'updater-verifier']) assert.doesNotMatch(read('src-tauri', name, 'Cargo.toml'), /sesame-platform\/trial/, name)
 })
 
 test('the native app starts without an assets folder', () => {
@@ -58,24 +56,8 @@ test('the native app starts without an assets folder', () => {
   assert.doesNotMatch(read('tools', 'package-native-desktop.mjs'), /'design\/|'src\/app\.css'/)
 })
 
-function typefaces(css) {
-  return {
-    faces: css.match(/@font-face\s*\{[^}]*\}/g).map((face) => face.replace(/\s+/g, ' ')),
-    leads: ['ui', 'display', 'code'].map((use) => css.match(new RegExp(`--font-${use}:\\s*("[^"]+")`))[1]),
-  }
-}
-
-test('both desktop apps use the same typefaces', () => {
-  const native = typefaces(read('src-lattice', 'ui', 'design', 'tokens.css'))
-  assert.equal(native.faces.length, 3)
-  assert.deepEqual(native, typefaces(read('design', 'tokens.css')))
-  for (const font of readdirSync(join(root, 'design', 'fonts'))) {
-    assert.deepEqual(readFileSync(join(root, 'src-lattice', 'ui', 'design', 'fonts', font)), readFileSync(join(root, 'design', 'fonts', font)), font)
-  }
-})
-
-test('both desktop apps trust the same update key', () => {
+test('the app trusts the update key that installed versions already trust', () => {
   const pinned = read('src-lattice', 'src', 'updater_bridge.rs').match(/PINNED_MINISIGN_PUBKEY: &str = "([^"]+)"/)
-  assert.ok(pinned, 'the native update key moved')
-  assert.equal(pinned[1], JSON.parse(read('src-tauri', 'tauri.conf.json')).plugins.updater.pubkey)
+  assert.ok(pinned, 'the update key moved')
+  assert.equal(pinned[1], 'dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEM0MTgyNTgwRUM5RDMwQTUKUldTbE1KM3NnQ1VZeEdPYTE0SENEMlFYZnFIN3ZvRzVndGVEWUpCY2ZYSTZvVlNDNkRLdmtSWGsK')
 })

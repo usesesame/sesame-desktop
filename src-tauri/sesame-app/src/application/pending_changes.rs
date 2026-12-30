@@ -39,8 +39,7 @@ const DAY_SECS: u64 = 86_400;
 const NO_LONGER_WAITING: &str = "This password is no longer waiting.";
 const UNLOCK_FIRST: &str = "Unlock Sesame first.";
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingChangeView {
     pub id: String,
@@ -58,8 +57,7 @@ pub struct PendingChangeView {
     pub urgent: bool,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingChangeList {
     pub changes: Vec<PendingChangeView>,

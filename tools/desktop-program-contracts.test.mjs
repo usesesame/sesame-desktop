@@ -40,11 +40,9 @@ function fakeCargo(folder, markersByProgram) {
   return { target, environment: { ...process.env, ...services, PATH: `${path.join(folder, 'bin')}${path.delimiter}${process.env.PATH}` } }
 }
 
-test('the marker of a test build is the variable both test bridges read, and only test builds compile them', () => {
-  assert.match(read('src-tauri', 'src', 'desktop_e2e.rs'), new RegExp(`^const PORT_ENV: &str = "${testBridgeMarker}";$`, 'm'))
+test('the marker of a test build is the variable its test bridge reads, and only test builds compile it', () => {
   assert.match(read('src-lattice', 'src', 'test_bridge.rs'), new RegExp(`^const PORT: &str = "${testBridgeMarker}";$`, 'm'))
   assert.match(read('src-lattice', 'src', 'main.rs'), /^#\[cfg\(feature = "test-bridge"\)\]\nmod test_bridge;$/m)
-  assert.match(read('src-tauri', 'src', 'lib.rs'), /#\[cfg\((?:all\()?feature = "wdio"[^\n]*\)\]\nmod desktop_e2e;/)
   const manifest = read('src-lattice', 'Cargo.toml')
   assert.match(manifest, /^test-bridge = \[\]$/m)
   assert.equal(manifest.match(/test-bridge/g).length, 1, 'another feature turns the test bridge on')
@@ -53,48 +51,48 @@ test('the marker of a test build is the variable both test bridges read, and onl
 test('a program that a test can drive is refused wherever it sits in what is shipped', () => withFolder((folder) => {
   const app = file(folder, 'usr/bin/sesame', program())
   file(folder, 'usr/bin/sesame-browser-host', program())
-  assert.deepEqual(assertShippedProgram({ app: 'native', program: app, beside: [folder] }), { app: 'native', files: 2 })
+  assert.deepEqual(assertShippedProgram({ program: app, beside: [folder] }), { files: 2 })
   file(folder, 'usr/lib/helper', program(testBridgeMarker))
-  assert.throws(() => assertShippedProgram({ app: 'native', program: app, beside: [folder] }), /helper can be driven by a test/)
-  assert.throws(() => assertShippedProgram({ app: 'native', program: file(folder, 'sesame', program(testBridgeMarker)) }), /can be driven by a test/)
-  assert.throws(() => assertShippedProgram({ app: 'native', program: file(folder, 'empty', '') }), /is not a program/)
-  assert.throws(() => assertShippedProgram({ app: 'native', program: path.join(folder, 'missing') }), /ENOENT/)
+  assert.throws(() => assertShippedProgram({ program: app, beside: [folder] }), /helper can be driven by a test/)
+  assert.throws(() => assertShippedProgram({ program: file(folder, 'sesame', program(testBridgeMarker)) }), /can be driven by a test/)
+  assert.throws(() => assertShippedProgram({ program: file(folder, 'empty', '') }), /is not a program/)
+  assert.throws(() => assertShippedProgram({ program: path.join(folder, 'missing') }), /ENOENT/)
 }))
 
 test('a folder that links to itself is read once and hides no test program', { skip: process.platform === 'win32' }, () => withFolder((folder) => {
-  const app = file(folder, 'usr/bin/sesame', program(tauriMarker))
+  const app = file(folder, 'usr/bin/sesame', program())
   file(folder, 'usr/lib/deep/loader.so', program())
   symlinkSync('.', path.join(folder, 'usr', '_s'))
-  assert.deepEqual(assertShippedProgram({ app: 'tauri', program: app, beside: [folder] }), { app: 'tauri', files: 2 })
+  assert.deepEqual(assertShippedProgram({ program: app, beside: [folder] }), { files: 2 })
   file(folder, 'usr/lib/deep/helper', program(testBridgeMarker))
-  assert.throws(() => assertShippedProgram({ app: 'tauri', program: app, beside: [folder] }), /helper can be driven by a test/)
+  assert.throws(() => assertShippedProgram({ program: app, beside: [folder] }), /helper can be driven by a test/)
 }))
 
-test('the program of one app is refused where the other is expected', () => withFolder((folder) => {
+test('the old app is refused unless it is the version people update from', () => withFolder((folder) => {
   const native = file(folder, 'native', program())
   const tauri = file(folder, 'tauri', program(tauriMarker))
   assert.equal(appOfProgram(program(tauriMarker)), 'tauri')
   assert.throws(() => assertShippedProgram({ app: 'tauri', program: native }), /is the native app/)
-  assert.throws(() => assertShippedProgram({ app: 'native', program: tauri }), /is the tauri app/)
-  assert.throws(() => assertShippedProgram({ app: '', program: native }), /Name the app/)
-  assert.throws(() => assertTestProgram({ app: 'native', program: file(folder, 'test', program(tauriMarker, testBridgeMarker)) }), /is the tauri app/)
+  assert.throws(() => assertShippedProgram({ program: tauri }), /is the tauri app/)
+  assert.deepEqual(assertShippedProgram({ app: 'tauri', program: tauri }), { files: 1 })
+  assert.throws(() => assertTestProgram(file(folder, 'test', program(tauriMarker, testBridgeMarker))), /is the tauri app/)
 }))
 
 test('a test build has to hold the bridge it is used for', () => withFolder((folder) => {
-  assert.throws(() => assertTestProgram({ app: 'native', program: file(folder, 'sesame', program()) }), /has no test bridge/)
-  assert.deepEqual(assertTestProgram({ app: 'native', program: file(folder, 'sesame', program(testBridgeMarker)) }), { app: 'native' })
+  assert.throws(() => assertTestProgram(file(folder, 'sesame', program())), /has no test bridge/)
+  assert.doesNotThrow(() => assertTestProgram(file(folder, 'sesame', program(testBridgeMarker))))
 }))
 
 test('the command line gives the same answer as the check', () => withFolder((folder) => {
   const check = (...args) => spawnSync(process.execPath, [path.join(root, 'tools', 'desktop-program.mjs'), ...args], { encoding: 'utf8' })
   const shipped = file(folder, 'sesame', program())
-  assert.equal(check('shipped', 'native', shipped, folder).status, 0)
-  assert.equal(check('test', 'native', shipped).status, 1)
-  assert.equal(check('shipped', 'tauri', shipped).status, 1)
-  assert.equal(check('shipped', 'native').status, 1)
+  assert.equal(check('shipped', shipped, folder).status, 0)
+  assert.equal(check('test', shipped).status, 1)
+  assert.equal(check('shipped', file(folder, 'old/sesame', program(tauriMarker))).status, 1)
+  assert.equal(check('shipped').status, 1)
   const driven = file(folder, 'driven', program(testBridgeMarker))
-  assert.equal(check('shipped', 'native', shipped, folder).status, 1)
-  assert.equal(check('test', 'native', driven).status, 0)
+  assert.equal(check('shipped', shipped, folder).status, 1)
+  assert.equal(check('test', driven).status, 0)
 }))
 
 test('packaging stops when the build it made can be driven by a test', { skip: process.platform !== 'linux' }, () => {

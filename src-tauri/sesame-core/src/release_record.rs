@@ -49,8 +49,7 @@ const DAY_SECS: u64 = 86_400;
 const FILE_CHANGED: &str = "fileChanged";
 const HOUR_SECS: u64 = 3_600;
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, ts_rs::TS)]
-#[ts(export)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
 pub enum EntryKind {
     BrowserFill,
@@ -125,8 +124,7 @@ impl EntryKind {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, ts_rs::TS)]
-#[ts(export)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
 pub enum Outcome {
     Released,
@@ -156,8 +154,7 @@ impl Outcome {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, ts_rs::TS)]
-#[ts(export)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
 pub enum FieldKind {
     Password,
@@ -238,8 +235,7 @@ fn is_hidden_custom_field(item: &TaggedItem, key: &str) -> bool {
         .is_some_and(|field| field.kind == "secret")
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, ts_rs::TS)]
-#[ts(export)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
 pub enum MatchKind {
     Exact,

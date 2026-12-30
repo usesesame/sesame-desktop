@@ -6,25 +6,18 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { parseCargoLock } from './dependency-admission.mjs'
-import { PACKAGE_RUN_SCHEMA, PACKAGE_BUILD_KINDS, disabledWebviewFeatures, judgeWebviewAbsent, judgeWebviewFeatures, readProtectedFile, requiredPackageSteps, validateLinuxPackageEvidence } from './linux-installed-package-gate.mjs'
-import { APPIMAGE_RUN_SCHEMA, RPM_RUN_SCHEMA, SHIPPED_RUN_SCHEMA, apprunHooksForceX11, evidenceFilenameByFormat, formatForPackage, judgeScreenLock, judgeTerminalHelp, judgeTerminalNotRunning, requiredAppImageSteps, requiredNativeSteps, requiredRpmSteps, requiredShippedSteps, runTerminalVerb, shippedPackageRuntimeRootBase, shippedPackageWorkRootBase, terminalVerbEnvironment, validateLinuxAppImageShippedEvidence, validateLinuxRpmShippedEvidence, validateLinuxShippedEvidence } from './linux-shipped-package-gate.mjs'
-import { digest, fetchTool, installPinnedTool, pinnedBundleTools, verifiedCliVersion } from './prepare-linux-bundle-tools.mjs'
-import { assertSbomOfApp, desktopApps } from './release-app.mjs'
+import { PACKAGE_RUN_SCHEMA, PACKAGE_BUILD_KIND, judgeWebviewAbsent, readProtectedFile, requiredPackageSteps, validateLinuxPackageEvidence } from './linux-installed-package-gate.mjs'
+import { APPIMAGE_RUN_SCHEMA, RPM_RUN_SCHEMA, SHIPPED_RUN_SCHEMA, evidenceFilenameByFormat, formatForPackage, judgeScreenLock, judgeTerminalHelp, judgeTerminalNotRunning, requiredAppImageSteps, requiredRpmSteps, requiredShippedSteps, runTerminalVerb, shippedPackageRuntimeRootBase, shippedPackageWorkRootBase, terminalVerbEnvironment, validateLinuxAppImageShippedEvidence, validateLinuxRpmShippedEvidence, validateLinuxShippedEvidence } from './linux-shipped-package-gate.mjs'
+import { digest, fetchTool, installPinnedTool, pinnedBundleTools } from './prepare-linux-bundle-tools.mjs'
+import { assertSbomOfApp } from './release-app.mjs'
 import { appProcessAlive, chromeHostManifestMatches, linuxBrowserEnvironment, pinnedChromeOrigin, storeChromeOrigin, trustedChromeOrigins } from './desktop-e2e-bridge.mjs'
 
 const repository = process.cwd()
 
-const bundlerFetchedToolNames = [
-  'AppRun-x86_64',
-  'linuxdeploy-07333c6-x86_64.AppImage',
-  'linuxdeploy-plugin-appimage.AppImage',
-]
-
 function shippedRecord(overrides = {}) {
   return {
     schema: SHIPPED_RUN_SCHEMA,
-    app: 'tauri',
+    app: 'native',
     format: 'deb',
     platform: 'linux',
     architecture: 'x86_64',
@@ -45,7 +38,7 @@ function shippedRecord(overrides = {}) {
 function rpmRecord(overrides = {}) {
   return {
     schema: RPM_RUN_SCHEMA,
-    app: 'tauri',
+    app: 'native',
     format: 'rpm',
     platform: 'linux',
     architecture: 'x86_64',
@@ -66,7 +59,7 @@ function rpmRecord(overrides = {}) {
 function appimageRecord(overrides = {}) {
   return {
     schema: APPIMAGE_RUN_SCHEMA,
-    app: 'tauri',
+    app: 'native',
     format: 'appimage',
     platform: 'linux',
     architecture: 'x86_64',
@@ -90,11 +83,11 @@ function packageRecord(overrides = {}) {
     platform: 'linux',
     architecture: 'x86_64',
     version: '1.2.3',
-    buildKind: 'tauri-wdio-test-package',
+    buildKind: PACKAGE_BUILD_KIND,
     installKind: 'dpkg',
     package: { filename: 'Sesame_1.2.3_amd64.deb', sha256: 'a'.repeat(64), bytes: 1024, name: 'sesame', version: '1.2.3', architecture: 'amd64' },
     binarySha256: 'b'.repeat(64),
-    steps: requiredPackageSteps('tauri').map((name) => ({ name, ok: true })),
+    steps: requiredPackageSteps.map((name) => ({ name, ok: true })),
     restore: {
       failed: 0,
       runs: ['v0.1.0', 'v0.1.1', 'v0.2.0', 'v0.2.1', 'v0.2.2'].map((fixtureId) => ({ fixtureId, result: 'passed', reportSha256: 'c'.repeat(64) })),
@@ -109,19 +102,7 @@ function packageRecord(overrides = {}) {
 
 test('a real install with the full restore corpus satisfies the release lane', () => {
   const evidence = packageRecord()
-  assert.equal(validateLinuxPackageEvidence(evidence, { app: 'tauri' }), evidence)
-})
-
-test('the installed app must show every disabled webview feature as absent', () => {
-  const absent = Object.fromEntries(disabledWebviewFeatures.map((feature) => [feature, false]))
-  assert.deepEqual(judgeWebviewFeatures({ ok: true, value: absent }), { ok: true, value: absent })
-  assert.match(judgeWebviewFeatures({ ok: true, value: { ...absent, webgl: true, audioContext: true } }).error, /still offers webgl, audioContext\./)
-  const incomplete = { ...absent }
-  delete incomplete.mediaElements
-  assert.match(judgeWebviewFeatures({ ok: true, value: incomplete }).error, /mediaElements/)
-  assert.equal(judgeWebviewFeatures({ ok: false, error: 'desktop_e2e_webview_features timed out' }).error, 'desktop_e2e_webview_features timed out')
-  assert.equal(judgeWebviewFeatures(undefined).ok, false)
-  assert.ok(requiredPackageSteps('tauri').includes('webview.features'))
+  assert.equal(validateLinuxPackageEvidence(evidence), evidence)
 })
 
 test('the gate asks as the administrator for the memory map that the app keeps from others', async () => {
@@ -138,86 +119,62 @@ test('the native app is only accepted without a web engine in its memory', () =>
   assert.match(judgeWebviewAbsent(`${maps}7f2 r-xp /usr/lib/libwebkit2gtk-4.1.so.0\n`, '/usr/bin/sesame').error, /loaded a web engine/)
   assert.match(judgeWebviewAbsent(`${maps}7f2 r-xp /usr/lib/libjavascriptcoregtk-4.1.so.0\n`, '/usr/bin/sesame').error, /loaded a web engine/)
   assert.match(judgeWebviewAbsent('', '/usr/bin/sesame').error, /could not be read/)
-  assert.deepEqual(requiredPackageSteps('native').filter((step) => !requiredPackageSteps('tauri').includes(step)), ['webview.absent'])
-  assert.deepEqual(requiredPackageSteps('tauri').filter((step) => !requiredPackageSteps('native').includes(step)), ['webview.features'])
-})
-
-test('a record of one app never counts for the other', () => {
-  const records = [
-    [validateLinuxShippedEvidence, shippedRecord, requiredShippedSteps],
-    [validateLinuxRpmShippedEvidence, rpmRecord, requiredRpmSteps],
-    [validateLinuxAppImageShippedEvidence, appimageRecord, requiredAppImageSteps],
-  ]
-  for (const [validate, record, steps] of records) {
-    const passed = [...steps, ...requiredNativeSteps].map((name) => ({ name, ok: true }))
-    const native = record({ app: 'native', steps: passed })
-    assert.equal(validate(native, { app: 'native' }), native)
-    assert.throws(() => validate(native, { app: 'tauri' }), /not about the app this release ships/)
-    assert.throws(() => validate(record(), { app: 'native' }), /not about the app this release ships/)
-    assert.throws(() => validate(record()), /not about the app this release ships/)
-    assert.throws(() => validate(record({ app: undefined }), {}), /not about the app this release ships/)
-    for (const step of ['package.app', ...requiredNativeSteps]) {
-      const missing = record({ app: 'native', steps: passed.filter((entry) => entry.name !== step) })
-      assert.throws(() => validate(missing, { app: 'native' }), new RegExp(`did not pass ${step.replace('.', '\\.')}`))
-    }
-  }
-  const native = packageRecord({ buildKind: PACKAGE_BUILD_KINDS.native, steps: requiredPackageSteps('native').map((name) => ({ name, ok: true })) })
-  assert.equal(validateLinuxPackageEvidence(native, { app: 'native' }), native)
-  assert.throws(() => validateLinuxPackageEvidence(native, { app: 'tauri' }), /test-featured package/)
-  assert.throws(() => validateLinuxPackageEvidence(packageRecord(), { app: 'native' }), /test-featured package/)
-  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ buildKind: undefined }), {}), /test-featured package/)
-  assert.throws(() => validateLinuxPackageEvidence({ ...native, steps: packageRecord().steps }, { app: 'native' }), /did not pass webview\.absent/)
+  assert.ok(requiredPackageSteps.includes('webview.absent'))
 })
 
 test('the bill of materials has to describe the app and version that are shipped', () => {
-  const bills = {
-    native: { metadata: { component: { name: 'sesame-native', version: '1.2.3' } }, components: [{ name: 'sesame-lattice', version: '1.2.3' }] },
-    tauri: { metadata: { component: { name: 'sesame', version: '1.2.3' } }, components: [{ name: 'sesame', version: '1.2.3' }] },
+  const bill = { metadata: { component: { name: 'sesame-native', version: '1.2.3' } }, components: [{ name: 'sesame-lattice', version: '1.2.3' }] }
+  assert.equal(assertSbomOfApp(bill, '1.2.3'), bill)
+  assert.throws(() => assertSbomOfApp(bill, '1.2.4'), /does not describe version 1\.2\.4/)
+  assert.throws(() => assertSbomOfApp({ ...bill, components: [] }, '1.2.3'), /does not describe/)
+  assert.throws(() => assertSbomOfApp({ ...bill, metadata: { component: { name: 'another-app', version: '1.2.3' } } }, '1.2.3'), /does not describe/)
+  assert.throws(() => assertSbomOfApp({}, '1.2.3'), /does not describe/)
+  for (const file of ['prepare-release-evidence.mjs', 'prepare-linux-release-evidence.mjs']) {
+    assert.match(readFileSync(path.join(repository, 'tools', file), 'utf8'), /^assertSbomOfApp\(/m, file)
   }
-  for (const app of desktopApps) {
-    assert.equal(assertSbomOfApp(bills[app], app, '1.2.3'), bills[app])
-    const other = desktopApps.find((entry) => entry !== app)
-    assert.throws(() => assertSbomOfApp(bills[other], app, '1.2.3'), /does not describe version 1\.2\.3/)
-    assert.throws(() => assertSbomOfApp(bills[app], app, '1.2.4'), /does not describe version 1\.2\.4/)
-    assert.throws(() => assertSbomOfApp({ ...bills[app], components: [] }, app, '1.2.3'), /does not describe/)
+})
+
+test('a record of another app is not evidence', () => {
+  for (const [validate, record] of [[validateLinuxShippedEvidence, shippedRecord], [validateLinuxRpmShippedEvidence, rpmRecord], [validateLinuxAppImageShippedEvidence, appimageRecord]]) {
+    for (const app of ['tauri', undefined]) assert.throws(() => validate(record({ app })), /not about the app this release ships/)
+    for (const step of ['package.app', 'package.licences', 'app.screen_lock']) {
+      const missing = record()
+      missing.steps = missing.steps.filter((entry) => entry.name !== step)
+      assert.throws(() => validate(missing), new RegExp(`did not pass ${step.replace('.', '\\.')}`))
+    }
   }
-  assert.throws(() => assertSbomOfApp({}, 'native', '1.2.3'), /does not describe/)
-  for (const [file, platform] of [['prepare-release-evidence.mjs', 'windows'], ['prepare-linux-release-evidence.mjs', 'linux']]) {
-    const source = readFileSync(path.join(repository, 'tools', file), 'utf8')
-    assert.match(source, /^assertSbomOfApp\(/m, file)
-    assert.match(source, new RegExp(`chosenApp\\('${platform}'\\)`), file)
-  }
+  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ buildKind: 'tauri-wdio-test-package' })), /test-featured package/)
 })
 
 test('an extracted tree cannot stand in for an installed package', () => {
-  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ installKind: 'extracted' }), { app: 'tauri' }), /real package installation/)
-  assert.equal(validateLinuxPackageEvidence(packageRecord({ installKind: 'extracted' }), { app: 'tauri', requireInstall: false }).installKind, 'extracted')
+  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ installKind: 'extracted' })), /real package installation/)
+  assert.equal(validateLinuxPackageEvidence(packageRecord({ installKind: 'extracted' }), { requireInstall: false }).installKind, 'extracted')
 })
 
 test('a skipped, failed, or incomplete package run is not evidence', () => {
-  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ skipped: true }), { app: 'tauri' }), /did not pass/)
-  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ result: 'failed' }), { app: 'tauri' }), /did not pass/)
+  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ skipped: true })), /did not pass/)
+  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ result: 'failed' })), /did not pass/)
   const missingStep = packageRecord()
   missingStep.steps = missingStep.steps.filter((step) => step.name !== 'package.uninstall')
-  assert.throws(() => validateLinuxPackageEvidence(missingStep, { app: 'tauri' }), /did not pass package.uninstall/)
+  assert.throws(() => validateLinuxPackageEvidence(missingStep), /did not pass package.uninstall/)
   const failedStep = packageRecord()
   failedStep.steps = failedStep.steps.map((step) => step.name === 'restart.unlock' ? { ...step, ok: false } : step)
-  assert.throws(() => validateLinuxPackageEvidence(failedStep, { app: 'tauri' }), /did not pass restart.unlock/)
+  assert.throws(() => validateLinuxPackageEvidence(failedStep), /did not pass restart.unlock/)
 })
 
 test('a package run without the historical fixtures is not evidence', () => {
-  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ restore: null }), { app: 'tauri' }), /historical restore corpus/)
-  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ restore: { failed: 1, runs: [] } }), { app: 'tauri' }), /historical restore corpus/)
+  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ restore: null })), /historical restore corpus/)
+  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ restore: { failed: 1, runs: [] } })), /historical restore corpus/)
   const failedFixture = packageRecord()
   failedFixture.restore = structuredClone(failedFixture.restore)
   failedFixture.restore.runs[2].result = 'failed'
-  assert.throws(() => validateLinuxPackageEvidence(failedFixture, { app: 'tauri' }), /failed fixture v0.2.0/)
+  assert.throws(() => validateLinuxPackageEvidence(failedFixture), /failed fixture v0.2.0/)
 })
 
 test('a package run must bind both digests and carry the test-package identity', () => {
-  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ package: { filename: 'Sesame.deb', sha256: 'nope', bytes: 1 } }), { app: 'tauri' }), /package and binary digests/)
-  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ binarySha256: undefined }), { app: 'tauri' }), /package and binary digests/)
-  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ buildKind: 'release' }), { app: 'tauri' }), /test-featured package/)
+  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ package: { filename: 'Sesame.deb', sha256: 'nope', bytes: 1 } })), /package and binary digests/)
+  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ binarySha256: undefined })), /package and binary digests/)
+  assert.throws(() => validateLinuxPackageEvidence(packageRecord({ buildKind: 'release' })), /test-featured package/)
 })
 
 test('the gate refuses non-Linux and non-deb inputs', async () => {
@@ -248,8 +205,8 @@ test('the shipped manifest check pins the host path, type, and the two trusted o
 })
 
 test('both package gates require the shipped host and its startup registration', () => {
-  assert.ok(requiredPackageSteps('tauri').includes('package.browser_host'))
-  assert.ok(requiredPackageSteps('tauri').includes('browser.registration'))
+  assert.ok(requiredPackageSteps.includes('package.browser_host'))
+  assert.ok(requiredPackageSteps.includes('browser.registration'))
   assert.ok(requiredShippedSteps.includes('package.browser_host'))
   assert.ok(requiredShippedSteps.includes('browser.registration'))
 })
@@ -263,60 +220,46 @@ test('both package gates require an executable browser host', async () => {
 
 test('the shipped deb record still satisfies the release lane', () => {
   const evidence = shippedRecord()
-  assert.equal(validateLinuxShippedEvidence(evidence, { app: 'tauri' }), evidence)
-  assert.throws(() => validateLinuxShippedEvidence(shippedRecord({ installKind: 'extracted' }), { app: 'tauri' }), /real package installation/)
-  assert.equal(validateLinuxShippedEvidence(shippedRecord({ installKind: 'extracted' }), { app: 'tauri', requireInstall: false }).installKind, 'extracted')
+  assert.equal(validateLinuxShippedEvidence(evidence), evidence)
+  assert.throws(() => validateLinuxShippedEvidence(shippedRecord({ installKind: 'extracted' })), /real package installation/)
+  assert.equal(validateLinuxShippedEvidence(shippedRecord({ installKind: 'extracted' }), { requireInstall: false }).installKind, 'extracted')
 })
 
 test('a shipped deb run without native-host cleanup is not evidence', () => {
   const missing = shippedRecord()
   missing.steps = missing.steps.filter((step) => step.name !== 'browser.registration_removed')
-  assert.throws(() => validateLinuxShippedEvidence(missing, { app: 'tauri' }), /did not pass browser\.registration_removed/)
+  assert.throws(() => validateLinuxShippedEvidence(missing), /did not pass browser\.registration_removed/)
 })
 
 test('the rpm shipped record requires a real install and native-host cleanup', () => {
   const evidence = rpmRecord()
-  assert.equal(validateLinuxRpmShippedEvidence(evidence, { app: 'tauri' }), evidence)
+  assert.equal(validateLinuxRpmShippedEvidence(evidence), evidence)
   const missing = rpmRecord()
   missing.steps = missing.steps.filter((step) => step.name !== 'browser.registration_removed')
-  assert.throws(() => validateLinuxRpmShippedEvidence(missing, { app: 'tauri' }), /did not pass browser\.registration_removed/)
-  assert.throws(() => validateLinuxRpmShippedEvidence(rpmRecord({ installKind: 'extracted' }), { app: 'tauri' }), /real rpm installation/)
-  assert.throws(() => validateLinuxRpmShippedEvidence(rpmRecord({ skipped: true }), { app: 'tauri' }), /did not pass/)
-  assert.throws(() => validateLinuxRpmShippedEvidence({ ...rpmRecord(), schema: SHIPPED_RUN_SCHEMA }, { app: 'tauri' }), /wrong schema/)
+  assert.throws(() => validateLinuxRpmShippedEvidence(missing), /did not pass browser\.registration_removed/)
+  assert.throws(() => validateLinuxRpmShippedEvidence(rpmRecord({ installKind: 'extracted' })), /real rpm installation/)
+  assert.throws(() => validateLinuxRpmShippedEvidence(rpmRecord({ skipped: true })), /did not pass/)
+  assert.throws(() => validateLinuxRpmShippedEvidence({ ...rpmRecord(), schema: SHIPPED_RUN_SCHEMA }), /wrong schema/)
 })
 
 test('the AppImage shipped record requires an extracted payload and a staged registration', () => {
   const evidence = appimageRecord()
-  assert.equal(validateLinuxAppImageShippedEvidence(evidence, { app: 'tauri' }), evidence)
+  assert.equal(validateLinuxAppImageShippedEvidence(evidence), evidence)
   const missing = appimageRecord()
   missing.steps = missing.steps.filter((step) => step.name !== 'browser.registration_staged')
-  assert.throws(() => validateLinuxAppImageShippedEvidence(missing, { app: 'tauri' }), /did not pass browser\.registration_staged/)
-  assert.throws(() => validateLinuxAppImageShippedEvidence(appimageRecord({ schema: RPM_RUN_SCHEMA }), { app: 'tauri' }), /wrong schema/)
-  assert.throws(() => validateLinuxAppImageShippedEvidence(appimageRecord({ binarySha256: 'nope' }), { app: 'tauri' }), /package and binary digests/)
+  assert.throws(() => validateLinuxAppImageShippedEvidence(missing), /did not pass browser\.registration_staged/)
+  assert.throws(() => validateLinuxAppImageShippedEvidence(appimageRecord({ schema: RPM_RUN_SCHEMA })), /wrong schema/)
+  assert.throws(() => validateLinuxAppImageShippedEvidence(appimageRecord({ binarySha256: 'nope' })), /package and binary digests/)
   assert.ok(!requiredAppImageSteps.includes('package.uninstall'), 'the AppImage gate must not require an uninstall step that only deletes its own staging directory')
 })
 
-test('the AppImage gate keeps the documented display backend trade', async () => {
-  assert.equal(apprunHooksForceX11(['export GDK_BACKEND=x11\n']), true)
-  assert.equal(apprunHooksForceX11(['export GTK_THEME=dark\n', 'export GDK_BACKEND=x11\n']), true)
-  assert.equal(apprunHooksForceX11(['export GDK_BACKEND=wayland\n']), false)
-  assert.equal(apprunHooksForceX11([]), false)
-  assert.ok(requiredAppImageSteps.includes('package.display_backend'))
-  const missing = appimageRecord()
-  missing.steps = missing.steps.filter((step) => step.name !== 'package.display_backend')
-  assert.throws(() => validateLinuxAppImageShippedEvidence(missing, { app: 'tauri' }), /did not pass package\.display_backend/)
-  const source = await readFile(path.join(repository, 'tools', 'linux-shipped-package-gate.mjs'), 'utf8')
-  assert.match(source, /apprun-hooks/, 'the AppImage gate does not read the apprun hooks')
-  assert.match(source, /apprunHooksForceX11/, 'the AppImage gate does not assert the x11 hook')
-})
-
-test('the native package gate fails when the app warns about the screen lock', async () => {
+test('the package gate fails when the app warns about the screen lock', async () => {
   const [gate, launcher] = await Promise.all([
     'tools/linux-shipped-package-gate.mjs',
     'src-lattice/src/launcher.rs',
   ].map((file) => readFile(path.join(repository, file), 'utf8')))
   const code = launcher.match(/core\.record_unwatched_screen\(\);\s+let _ = writeln!\(std::io::stderr\(\), "([^"]+)"\);/)?.[1]
-  assert.ok(code, 'the native app no longer prints its warning code')
+  assert.ok(code, 'the app no longer prints its warning code')
   assert.deepEqual(judgeScreenLock('Fictional driver notice.\n'), { ok: true })
   assert.equal(judgeScreenLock(`Fictional driver notice.\n${code}\n`).ok, false)
   assert.equal(gate.match(/recordStop\(steps, 'app\.stop', stop\)\n {2}recordScreenLock\(context, output\)/g)?.length, 3)
@@ -362,7 +305,7 @@ test('the shipped package work root stays outside the RPM scriptlet private moun
   assert.match(source, /mkdtemp\(path\.join\(shippedPackageWorkRootBase\(\), 'sesame-shipped-package-'\)\)/)
 })
 
-test('the shipped package runtime stays outside the WebKit symlink target', async () => {
+test('the shipped package runtime stays outside the package work root', async () => {
   assert.equal(shippedPackageRuntimeRootBase('/tmp'), '/tmp')
   assert.equal(shippedPackageRuntimeRootBase('/home/runner'), '/home/runner')
   assert.equal(shippedPackageRuntimeRootBase('/var/tmp'), '/tmp')
@@ -422,11 +365,9 @@ test('a signal-terminated app is not counted as alive', async () => {
 test('the release lane gates every shipped format before freezing evidence', async () => {
   const workflow = await readFile(path.join(repository, '.github', 'workflows', 'release-linux-early-access.yml'), 'utf8')
   const everyGate = workflow.match(/linux-shipped-package-gate\.mjs/g) ?? []
-  const current = workflow.match(/^ +xvfb-run -a node tools\/linux-shipped-package-gate\.mjs \\$/gm) ?? []
-  const native = workflow.match(/^ +bash tools\/run-in-login-session\.sh xvfb-run -a node tools\/linux-shipped-package-gate\.mjs --native \\$/gm) ?? []
-  assert.equal(current.length, 4, 'the lane does not gate each shipped format and the upgrade from the previous release under a display server')
-  assert.equal(native.length, 4, 'the lane does not gate each native format and the upgrade from the previous release in a login session')
-  assert.equal(everyGate.length, current.length + native.length, 'the lane runs a package gate in a form this contract does not know')
+  const inSession = workflow.match(/^ +bash tools\/run-in-login-session\.sh xvfb-run -a node tools\/linux-shipped-package-gate\.mjs \\$/gm) ?? []
+  assert.equal(inSession.length, 4, 'the lane does not gate each format and the upgrade from the previous release in a login session')
+  assert.equal(everyGate.length, inSession.length, 'the lane runs a package gate in a form this contract does not know')
   for (const format of ['deb', 'rpm', 'appimage']) {
     assert.match(workflow, new RegExp(`--format ${format}\\b`), `the lane does not gate the shipped ${format}`)
   }
@@ -435,67 +376,23 @@ test('the release lane gates every shipped format before freezing evidence', asy
   assert.ok(workflow.indexOf('linux-shipped-package-gate.mjs') < workflow.indexOf('prepare-linux-release-evidence.mjs'), 'the gates must run before the evidence freeze')
 })
 
-test('every tool the Tauri bundler can fetch is pinned by version and hash', async () => {
-  const pins = pinnedBundleTools.x86_64
-  assert.deepEqual(pins.map((pin) => pin.name).sort(), [...bundlerFetchedToolNames].sort(), 'the pin table does not cover exactly the tools the bundler fetches')
-  for (const pin of pins) {
-    assert.match(pin.name, /^[A-Za-z0-9._-]+$/)
-    assert.match(pin.url, /^https:\/\/(github\.com|raw\.githubusercontent\.com)\//)
-    assert.match(pin.sha256, /^[0-9a-f]{64}$/)
-  }
-  const apprun = pins.find((pin) => pin.name === 'AppRun-x86_64')
-  assert.equal(apprun.url, 'https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64')
-  const linuxdeploy = pins.find((pin) => pin.name.startsWith('linuxdeploy-') && pin.name.endsWith('.AppImage'))
-  assert.equal(linuxdeploy.name, 'linuxdeploy-07333c6-x86_64.AppImage')
-  assert.equal(linuxdeploy.url, 'https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy-07333c6/linuxdeploy-x86_64.AppImage')
-  const plugin = pins.find((pin) => pin.name === 'linuxdeploy-plugin-appimage.AppImage')
-  assert.equal(plugin.url, 'https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-appimage-x86_64.AppImage')
-  for (const pin of pins) {
-    assert.doesNotMatch(pin.url, /\/releases\/download\/continuous\//, `${pin.name} comes from a rolling release whose bytes change under the pin`)
-  }
-  assert.match(linuxdeploy.url, /\/releases\/download\/linuxdeploy-[0-9a-f]{7}\//, 'linuxdeploy is not pinned to a commit release')
-  const lock = JSON.parse(await readFile(path.join(repository, 'package-lock.json'), 'utf8'))
-  assert.equal(lock.packages['node_modules/@tauri-apps/cli'].version, verifiedCliVersion, 'the pinned Linux bundling tools target a different Tauri CLI; re-verify every bundler tool name and hash')
-})
-
-test('Tauri declarations and resolved packages stay on the reviewed minor', async () => {
-  const reviewedVersion = /^2\.13\.\d+$/
-  const manifest = JSON.parse(await readFile(path.join(repository, 'package.json'), 'utf8'))
-  const { packages } = JSON.parse(await readFile(path.join(repository, 'package-lock.json'), 'utf8'))
-  for (const [section, name] of [['dependencies', '@tauri-apps/api'], ['devDependencies', '@tauri-apps/cli']]) {
-    const declared = manifest[section][name]
-    assert.match(declared.replace(/^\^/, ''), reviewedVersion, `package.json declares an unreviewed ${name} version`)
-    assert.equal(packages[''][section][name], declared, `the lockfile declaration for ${name} differs from package.json`)
-    assert.match(packages[`node_modules/${name}`].version, reviewedVersion, `the lockfile resolves an unreviewed ${name} version`)
-  }
-  const crates = parseCargoLock(await readFile(path.join(repository, 'src-tauri', 'Cargo.lock'), 'utf8'))
-  for (const name of ['tauri', 'tauri-runtime']) {
-    const versions = crates.filter((crate) => crate.name === name)
-    assert.ok(versions.length, `Cargo.lock is missing ${name}`)
-    for (const crate of versions) assert.match(crate.version, reviewedVersion, `Cargo.lock resolves an unreviewed ${name} version`)
-  }
-})
-
-test('the verified tools occupy the cache paths read by the Linux bundler', async () => {
-  const paths = {
-    'AppRun-x86_64': 'AppRun-x86_64',
-    'linuxdeploy-07333c6-x86_64.AppImage': 'linuxdeploy-07333c6-x86_64/linuxdeploy-07333c6-x86_64.AppImage',
-    'linuxdeploy-plugin-appimage.AppImage': 'linuxdeploy-plugin-appimage-x86_64/linuxdeploy-plugin-appimage.AppImage',
-  }
+test('the tool that packs the AppImage is pinned by version and hash and downloaded once', async () => {
+  const [pin, ...others] = pinnedBundleTools.x86_64
+  assert.deepEqual(others, [])
+  assert.match(pin.sha256, /^[0-9a-f]{64}$/)
+  assert.match(pin.url, /^https:\/\/github\.com\//)
+  assert.doesNotMatch(pin.url, /\/releases\/download\/continuous\//, 'a rolling release changes its bytes under the pin')
   const toolsDir = await mkdtemp(path.join(tmpdir(), 'sesame-bundle-tools-'))
   const originalFetch = globalThis.fetch
   try {
-    for (const pin of pinnedBundleTools.x86_64) {
-      const expected = path.join(toolsDir, paths[pin.name])
-      const bytes = Buffer.from('fixture for ' + pin.name)
-      const tool = { ...pin, sha256: digest(bytes) }
-      if (pin.directory) await writeFile(path.join(toolsDir, pin.name), bytes)
-      globalThis.fetch = async () => new Response(bytes)
-      assert.equal((await installPinnedTool(tool, toolsDir)).downloaded, true)
-      assert.deepEqual(await readFile(expected), bytes)
-      globalThis.fetch = async () => assert.fail('cached tool downloaded again')
-      assert.equal((await installPinnedTool(tool, toolsDir)).downloaded, false)
-    }
+    const bytes = Buffer.from('fictional packing tool')
+    const tool = { ...pin, sha256: digest(bytes) }
+    globalThis.fetch = async () => new Response(bytes)
+    const installed = await installPinnedTool(tool, toolsDir)
+    assert.equal(installed.downloaded, true)
+    assert.deepEqual(await readFile(installed.path), bytes)
+    globalThis.fetch = async () => assert.fail('the tool was downloaded again')
+    assert.equal((await installPinnedTool(tool, toolsDir)).downloaded, false)
   } finally {
     globalThis.fetch = originalFetch
     await rm(toolsDir, { recursive: true, force: true })
@@ -520,21 +417,6 @@ test('a download that does not match its pinned hash is refused before it is wri
   } finally {
     globalThis.fetch = originalFetch
     await rm(toolsDir, { recursive: true, force: true })
-  }
-})
-
-test('the bundling tools are verified before the bundler can download its own', async () => {
-  const source = await readFile(path.join(repository, 'tools', 'prepare-linux-bundle-tools.mjs'), 'utf8')
-  assert.match(source, /createHash\('sha256'\)/)
-  assert.match(source, /does not match its pinned SHA-256/)
-  assert.match(source, /cargo metadata/)
-  for (const workflow of ['ci.yml', 'release-linux-early-access.yml']) {
-    const body = await readFile(path.join(repository, '.github', 'workflows', workflow), 'utf8')
-    const prepare = body.indexOf('prepare-linux-bundle-tools.mjs')
-    const build = body.indexOf('--bundles deb,rpm')
-    assert.ok(prepare >= 0, `${workflow} does not run the pinned tool preparation`)
-    assert.ok(prepare < build, `${workflow} must verify the bundling tools before the bundle build`)
-    assert.match(body, /useLocalToolsDir":true/, `${workflow} does not keep bundling tools in the project target directory`)
   }
 })
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import test from 'node:test'
 
 import { directLaunchRejected } from './test-browser-host-pipe.mjs'
@@ -26,8 +26,6 @@ import {
   judgeStation,
   parseExtensionPin,
   requiredStationSteps,
-  stationTargetDirectory,
-  stationTauriConfig,
 } from './extension-station.mjs'
 import { screenActions } from './app-screen.mjs'
 import { answerInWindow, nativeDriver, nativeStationPrograms, nativeStationSteps } from './native-extension-app.mjs'
@@ -35,6 +33,7 @@ import { answerInWindow, nativeDriver, nativeStationPrograms, nativeStationSteps
 const read = (...parts) => readFileSync(join(process.cwd(), ...parts), 'utf8')
 const ci = read('.github', 'workflows', 'ci.yml')
 const nightly = read('.github', 'workflows', 'extension-nightly.yml')
+const packageBrowser = read('.github', 'actions', 'package-browser', 'action.yml')
 const stationJob = ci.match(/\n {2}extension-station:\n[\s\S]*?(?=\n {2}[a-z-]+:\n)/)?.[0] ?? ''
 const origin = 'http://127.0.0.1:41000'
 const otherOrigin = 'http://127.0.0.1:41001'
@@ -48,28 +47,6 @@ function fillEvent(overrides = {}) {
     ...overrides,
   }
 }
-
-test('the cargo target folder follows CARGO_TARGET_DIR and falls back to the repository target', () => {
-  assert.equal(stationTargetDirectory('/work/desktop', {}), join('/work/desktop', 'src-tauri', 'target'))
-  assert.equal(stationTargetDirectory('/work/desktop', { CARGO_TARGET_DIR: '/scratch/target' }), resolve('/scratch/target'))
-  assert.equal(stationTargetDirectory('/work/desktop', { CARGO_TARGET_DIR: 'relative' }), resolve('/work/desktop', 'relative'))
-})
-
-test('the station config is the test-featured config without sidecars and with its own web interface', () => {
-  const wdioConfig = JSON.parse(read('src-tauri', 'tauri.wdio.conf.json'))
-  const config = stationTauriConfig({
-    wdioConfig,
-    unstagedConfig: '{"bundle":{"externalBin":[],"resources":[]}}',
-    frontendDist: '/scratch/dist',
-  })
-  assert.deepEqual(config.build, { frontendDist: '/scratch/dist' })
-  assert.deepEqual(config.bundle.externalBin, [])
-  assert.deepEqual(config.bundle.resources, [])
-  assert.equal(config.bundle.createUpdaterArtifacts, false)
-  assert.deepEqual(config.app.security.capabilities, ['main-capability', 'desktop-e2e-capability'])
-  assert.equal(config.identifier, wdioConfig.identifier)
-  assert.ok(wdioConfig.build.beforeBuildCommand, 'the input must not be changed')
-})
 
 test('the extension pin names the extension repository, a release tag and a full commit', () => {
   const pin = parseExtensionPin(read('src-tauri', 'contracts', 'browser', 'extension-pin.json'))
@@ -369,9 +346,7 @@ test('the desktop broker socket must fit the Unix path limit', () => {
 
 test('the harness drives the test-featured build and never the shipped one', () => {
   const harness = read('tools', 'test-extension-native-host.mjs')
-  assert.match(harness, /--features', 'wdio,browser-helper-dev,tauri\/custom-protocol'/)
-  assert.match(harness, /tauri\.wdio\.conf\.json/)
-  assert.match(harness, /VITE_SESAME_WDIO: 'true'/)
+  assert.match(harness, /nativeStationPrograms\(options\.appDirectory\)/)
   assert.match(harness, /launchApp\(/)
   assert.doesNotMatch(harness, /--release/)
 })
@@ -389,19 +364,20 @@ for (const [name, text] of [['ci.yml extension-station', stationJob], ['extensio
     const own = './.github/actions/package-browser'
     assert.equal(uses.filter((reference) => reference === own).length, 1)
     for (const reference of uses.filter((entry) => entry !== own)) assert.match(reference, /^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/, `${reference} is not pinned by commit`)
-    const checkouts = text.split('actions/checkout@').slice(1)
-    assert.ok(checkouts.length >= 2, 'both repositories must be checked out')
-    for (const checkout of checkouts) assert.match(checkout.split('\n\n')[0], /persist-credentials: false/)
+    for (const source of [text, packageBrowser]) {
+      const checkouts = source.split('actions/checkout@').slice(1)
+      assert.equal(checkouts.length, 1, 'both repositories must be checked out once')
+      assert.match(checkouts[0], /^[0-9a-f]{40}/)
+      assert.match(checkouts[0].split(/\n\n|\n {4}- /)[0], /persist-credentials: false/)
+    }
   })
 
   test(`${name} has a timeout, builds under a virtual display and uploads evidence only on failure`, () => {
     assert.match(text, /timeout-minutes: \d+/)
-    assert.match(text, /xvfb-run -a dbus-run-session -- node tools\/test-extension-native-host\.mjs/)
+    assert.match(text, /bash tools\/run-in-login-session\.sh xvfb-run -a node tools\/test-extension-native-host\.mjs/)
     assert.match(text, /--extension-directory sesame-browser-extension/)
     assert.match(text, /--evidence-directory extension-station-evidence/)
-    assert.match(text, /npx playwright-core install --with-deps chromium/)
     assert.match(text, /if: failure\(\)\n\s+with:\n\s+name: extension-station-evidence/)
-    assert.match(text, /path: sesame-browser-extension/)
     assert.doesNotMatch(text, /--release|tauri build/)
   })
 }
@@ -410,27 +386,24 @@ function stepsOf(job) {
   return job.split(/\n(?= {6}- )/).slice(1).filter((step) => !step.startsWith('  #'))
 }
 
-const forApp = (step) => step.match(/^ {8}if: (.+)$/m)?.[1] ?? ''
-const onNative = "steps.app.outputs.linux == 'native'"
-const onTauri = "steps.app.outputs.linux == 'tauri'"
-
 test('both stations fill from the real extension through the app that Linux ships', () => {
   for (const job of [stationJob, nightly]) {
     const list = stepsOf(job)
-    const chosen = list.findIndex((step) => /^ {6}- name: [^\n]+\n {8}id: app\n {8}run: node tools\/release-app\.mjs\s*$/.test(step))
-    const native = list.findIndex((step) => /test-extension-native-host\.mjs --native/.test(step))
-    const older = list.findIndex((step) => /dbus-run-session -- node tools\/test-extension-native-host\.mjs/.test(step))
+    const station = list.findIndex((step) => /test-extension-native-host\.mjs/.test(step))
     const browser = list.findIndex((step) => step.includes('uses: ./.github/actions/package-browser'))
-    assert.ok(chosen > 0 && browser > chosen && native > browser && older > chosen)
-    assert.equal(forApp(list[native]), onNative)
-    assert.equal(forApp(list[browser]), onNative)
-    assert.equal(forApp(list[older]), onTauri)
-    assert.match(list[native], /\n {10}node tools\/build-native-test-app\.mjs\n {10}bash tools\/run-in-login-session\.sh xvfb-run -a node tools\/test-extension-native-host\.mjs --native \\\n +--app-directory src-lattice\/target\/test-bridge\/app \\\n +--extension-directory sesame-browser-extension \\\n +--evidence-directory extension-station-evidence\s*$/)
+    assert.ok(browser > 0 && station > browser)
+    assert.match(list[station], /\n {10}node tools\/build-native-test-app\.mjs\n {10}bash tools\/run-in-login-session\.sh xvfb-run -a node tools\/test-extension-native-host\.mjs \\\n +--app-directory src-lattice\/target\/test-bridge\/app \\\n +--extension-directory sesame-browser-extension \\\n +--evidence-directory extension-station-evidence\s*$/)
     for (const step of list) {
-      assert.ok(['', onNative, onTauri, 'failure()'].includes(forApp(step)), forApp(step))
+      assert.ok(['', 'failure()'].includes(step.match(/^ {8}if: (.+)$/m)?.[1] ?? ''))
       assert.doesNotMatch(step, /continue-on-error/)
     }
   }
+})
+
+test('a merge needs the browser registration to be right and a direct launch of the helper to be refused', () => {
+  const list = stepsOf(ci.match(/\n {2}linux-installed:\n[\s\S]*?(?=\n {2}[a-z-]+:\n)/)[0])
+  const direct = list.findIndex((step) => /\n {10}bash tools\/run-in-login-session\.sh xvfb-run -a node tools\/test-browser-host-pipe\.mjs\s*$/.test(step))
+  assert.ok(direct > list.findIndex((step) => /build-native-test-app\.mjs --deb/.test(step)))
 })
 
 test('the pull request station ends within twenty minutes', () => {
@@ -438,36 +411,33 @@ test('the pull request station ends within twenty minutes', () => {
 })
 
 test('only the nightly station may leave the pinned extension', () => {
-  const action = read('.github', 'actions', 'package-browser', 'action.yml')
-  assert.match(action, /default: ''\n/)
-  assert.match(action, /ref: \$\{\{ inputs\.extension-ref \|\| steps\.extension\.outputs\.commit \}\}/)
-  for (const file of ['ci.yml', 'release-early-access.yml', 'release-linux-early-access.yml', 'native-beta.yml', 'extension-nightly.yml']) {
+  assert.match(packageBrowser, /default: ''\n/)
+  assert.match(packageBrowser, /ref: \$\{\{ inputs\.extension-ref \|\| steps\.extension\.outputs\.commit \}\}/)
+  for (const file of ['ci.yml', 'release-early-access.yml', 'release-linux-early-access.yml', 'extension-nightly.yml']) {
     assert.equal(/extension-ref/.test(read('.github', 'workflows', file)), file === 'extension-nightly.yml', file)
   }
-  assert.match(nightly, /package-browser\n +if: [^\n]+\n +with:\n +extension-ref: main\n/)
+  assert.match(nightly, /package-browser\n +with:\n +extension-ref: main\n/)
 })
 
-test('the native station starts its browser from a path the shipped helper accepts', () => {
-  const action = read('.github', 'actions', 'package-browser', 'action.yml')
-  const browser = action.match(/SESAME_BROWSER_TEST_EXECUTABLE=(\S+?)'/)[1]
+test('the station starts its browser from a path the shipped helper accepts', () => {
+  const browser = packageBrowser.match(/SESAME_BROWSER_TEST_EXECUTABLE=(\S+?)'/)[1]
   const launcher = read('src-tauri', 'sesame-platform', 'src', 'browser_host', 'linux_launcher.rs')
   assert.ok(launcher.slice(launcher.indexOf('fn installed_browser'), launcher.indexOf('fn launching_browser')).includes(`"${browser}"`))
-  assert.doesNotMatch(read('tools', 'build-native-test-app.mjs'), /SESAME_BROWSER_TEST_EXECUTABLE|wdio/)
+  assert.doesNotMatch(read('tools', 'build-native-test-app.mjs'), /SESAME_BROWSER_TEST_EXECUTABLE/)
 })
 
 test('the nightly workflow runs every night and on demand against the extension main branch with read-only access', () => {
   assert.match(nightly, /^on:\n {2}schedule:\n {4}- cron: '\d+ \d+ \* \* \*'\n {2}workflow_dispatch:/m)
   assert.match(nightly, /^permissions:\n {2}contents: read$/m)
   assert.doesNotMatch(nightly, /contents: write|pull-requests: write|secrets\./)
-  assert.match(nightly, /repository: usesesame\/sesame-browser-extension\n\s+ref: main\n\s+path: sesame-browser-extension/)
+  assert.match(nightly, /extension-ref: main\n/)
   assert.match(nightly, /group: extension-nightly\n\s+cancel-in-progress: false/)
 })
 
 test('the pull request job runs the extension commit that the pin file names', () => {
   assert.ok(stationJob.length > 0, 'ci.yml has no extension-station job')
-  assert.ok(stationJob.includes('src-tauri/contracts/browser/extension-pin.json'))
-  assert.match(stationJob, /repository: \$\{\{ steps\.extension-pin\.outputs\.repository \}\}/)
-  assert.match(stationJob, /ref: \$\{\{ steps\.extension-pin\.outputs\.commit \}\}/)
+  assert.ok(packageBrowser.includes('jq -er .commit src-tauri/contracts/browser/extension-pin.json'))
+  assert.match(packageBrowser, /repository: usesesame\/sesame-browser-extension\n/)
   assert.match(ci, /^permissions:\n {2}contents: read$/m)
   assert.match(ci, /^on:\n {2}pull_request:/m)
 })
@@ -479,42 +449,9 @@ test('the workflows and the harness share one command and one evidence folder', 
   assert.equal(scripts['desktop:host:test:linux'], 'node tools/test-extension-native-host.mjs')
 })
 
-test('the approver answers the native dialog for an approval and never for a refusal', async () => {
-  const approved = scriptedDesktop({ pending: { value: fillEvent() } })
-  const answered = []
-  const approver = createApprover({ call: approved.call, answerNativeDialog: async (kind) => { answered.push(kind) }, intervalMs: 1, pause: noPause })
-  approver.allow((candidate) => candidate === origin)
-  await settleApprover(approver)
-  assert.deepEqual(approver.approvals, [{ kind: 'fill', origin }])
-  assert.ok(answered.length >= 1 && answered.every((kind) => kind === 'fill'))
-
-  const refused = scriptedDesktop({ pending: { value: fillEvent({ origin: otherOrigin, candidates: [{ id: 'login-2', savedOrigin: otherOrigin }] }) } })
-  const untouched = []
-  const declining = createApprover({ call: refused.call, answerNativeDialog: async (kind) => { untouched.push(kind) }, intervalMs: 1, pause: noPause })
-  declining.allow((candidate) => candidate === origin)
-  await settleApprover(declining)
-  assert.deepEqual(untouched, [])
-})
-
-test('both stations can answer the native dialog', () => {
+test('both stations can press keys in the window', () => {
   assert.match(stationJob, /\bxdotool\b/)
   assert.match(nightly, /\bxdotool\b/)
-  assert.match(read('tools', 'test-extension-native-host.mjs'), /spawnSync\('xdotool', \['version'\]/)
-  assert.match(read('tools', 'test-extension-native-host.mjs'), /answerNativeDialog/)
-})
-
-test('an approval that fails early stops looking for the native dialog', async () => {
-  const desktop = scriptedDesktop({ pending: { value: fillEvent() }, rejectFirst: 1 })
-  let cancelled = 0
-  const approver = createApprover({
-    call: desktop.call,
-    answerNativeDialog: () => Object.assign(Promise.resolve(), { cancel: () => { cancelled += 1 } }),
-    intervalMs: 1,
-    pause: noPause,
-  })
-  approver.allow((candidate) => candidate === origin)
-  await settleApprover(approver)
-  assert.ok(cancelled >= 1)
 })
 
 test('a direct launch can close stdin before the probe writes only if the host explicitly rejected it', () => {
@@ -569,14 +506,14 @@ test('an upgrade requires a newer release with the same shipping key', () => {
   assert.throws(() => checkUpgrade(from, { ...to, key: undefined }, from.key))
 })
 
-test('the native station also requires a restart and an unlock in the window', () => {
+test('the station also requires a restart and an unlock in the window', () => {
   assert.deepEqual(nativeStationSteps, ['app.stop', 'app.reopen', 'vault.unlock'])
   const harness = read('tools', 'test-extension-native-host.mjs')
-  assert.match(harness, /\.\.\.\(options\.native \? nativeStationSteps : \[\]\)/)
-  assert.match(harness, /if \(options\.native\) await reopenLocked\(/)
+  assert.match(harness, /\.\.\.nativeStationSteps/)
+  assert.match(harness, /^ +await reopenLocked\(/m)
 })
 
-test('the native station refuses a folder without a native test build', () => {
+test('the station refuses a folder without a test build', () => {
   const folder = mkdtempSync(join(tmpdir(), 'sesame-station-app-'))
   try {
     assert.throws(() => nativeStationPrograms(folder), /sesame is missing/)
@@ -609,7 +546,7 @@ function scriptedWindow({ event, answers = true }) {
   return { actions, call, screen: { approve: act('approve'), decline: act('decline') } }
 }
 
-test('the native station answers in the window and checks that the request is gone', async () => {
+test('the station answers in the window and checks that the request is gone', async () => {
   for (const [event, allowed, expected] of [
     [fillEvent(), origin, 'approve'],
     [fillEvent(), otherOrigin, 'decline'],
@@ -625,7 +562,7 @@ test('the native station answers in the window and checks that the request is go
   }
 })
 
-test('a request that stays in the window fails the native station', async () => {
+test('a request that stays in the window fails the station', async () => {
   for (const allowed of [origin, otherOrigin]) {
     const window = scriptedWindow({ event: fillEvent(), answers: false })
     const approver = createApprover({ call: window.call, send: answerInWindow({ ...window, wait: noPause }), intervalMs: 1, pause: noPause })
@@ -639,7 +576,7 @@ test('a request that stays in the window fails the native station', async () => 
   }
 })
 
-test('the native station never guesses between two logins', async () => {
+test('the station never guesses between two logins', async () => {
   const second = { id: 'login-2', savedOrigin: origin }
   const window = scriptedWindow({ event: fillEvent({ candidates: [...fillEvent().candidates, second] }) })
   const approver = createApprover({ call: window.call, send: answerInWindow({ ...window, wait: noPause }), intervalMs: 1, pause: noPause })
@@ -649,7 +586,7 @@ test('the native station never guesses between two logins', async () => {
   assert.match(approver.failures[0], /more than one login/)
 })
 
-test('the native station believes the app about the lock and not its own key presses', async () => {
+test('the station believes the app about the lock and not its own key presses', async () => {
   const pressed = []
   let unlocked = false
   let deaf = false

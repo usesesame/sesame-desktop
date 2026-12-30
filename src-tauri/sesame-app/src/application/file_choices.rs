@@ -151,11 +151,6 @@ pub fn resolve_path(
             state.peek(token, purpose)
         };
     }
-    #[cfg(feature = "wdio")]
-    if let Some(path) = path.filter(|path| !path.is_empty()) {
-        return Ok(PathBuf::from(path));
-    }
-    #[cfg(not(feature = "wdio"))]
     let _ = path;
     Err(STALE_CHOICE.into())
 }
@@ -351,7 +346,6 @@ mod tests {
         state.release(claim);
     }
 
-    #[cfg(not(feature = "wdio"))]
     #[test]
     fn a_raw_path_without_a_token_is_refused() {
         let state = FileSelectionState::default();
@@ -364,22 +358,6 @@ mod tests {
                 false
             ),
             Err(STALE_CHOICE.to_string())
-        );
-    }
-
-    #[cfg(feature = "wdio")]
-    #[test]
-    fn the_wdio_bridge_may_pass_a_raw_path() {
-        let state = FileSelectionState::default();
-        assert_eq!(
-            resolve_path(
-                &state,
-                None,
-                Some("/fictional/place/backup.sesame"),
-                FilePurpose::BackupRead,
-                false
-            ),
-            Ok(PathBuf::from("/fictional/place/backup.sesame"))
         );
     }
 }

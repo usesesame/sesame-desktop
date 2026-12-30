@@ -6,7 +6,6 @@ import { promisify } from 'node:util'
 import { validateLinuxEvidenceDirectory } from './linux-release-evidence.mjs'
 import { validateLinuxPackageEvidence } from './linux-installed-package-gate.mjs'
 import { validateLinuxAppImageShippedEvidence, validateLinuxRpmShippedEvidence, validateLinuxShippedEvidence } from './linux-shipped-package-gate.mjs'
-import { chosenApp } from './release-app.mjs'
 
 const [directoryInput, manifestFilename] = process.argv.slice(2)
 if (!directoryInput || !manifestFilename) {
@@ -18,11 +17,10 @@ const shipped = JSON.parse(await readFile(path.join(root, manifest.linuxLifecycl
 const rpm = JSON.parse(await readFile(path.join(root, manifest.linuxLifecycle.rpm.filename), 'utf8'))
 const appimage = JSON.parse(await readFile(path.join(root, manifest.linuxLifecycle.appimage.filename), 'utf8'))
 const vault = JSON.parse(await readFile(path.join(root, manifest.linuxLifecycle.vault.filename), 'utf8'))
-const app = chosenApp('linux')
-validateLinuxShippedEvidence(shipped, { app })
-validateLinuxRpmShippedEvidence(rpm, { app })
-validateLinuxAppImageShippedEvidence(appimage, { app })
-validateLinuxPackageEvidence(vault, { app })
+validateLinuxShippedEvidence(shipped)
+validateLinuxRpmShippedEvidence(rpm)
+validateLinuxAppImageShippedEvidence(appimage)
+validateLinuxPackageEvidence(vault)
 
 const cosign = process.env.SESAME_COSIGN_BIN?.trim() || 'cosign'
 const run = promisify(execFile)

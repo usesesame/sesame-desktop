@@ -204,3 +204,7 @@ pub fn bounded_log(path: &Path) -> std::io::Result<String> {
     let bytes = sesame_core::read_file_with_limit(path, MAX_DIAGNOSTIC_BYTES * 2)?;
     String::from_utf8(bytes).map_err(std::io::Error::other)
 }
+
+#[cfg(test)]
+#[path = "log_tests.rs"]
+mod tests;

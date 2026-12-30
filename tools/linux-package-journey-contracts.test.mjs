@@ -8,6 +8,7 @@ import test from 'node:test'
 
 import { evidenceStep, judgeAppStop, recordStep, sha256, stopApp } from './desktop-e2e-bridge.mjs'
 import {
+  PACKAGE_BUILD_KIND,
   PACKAGE_RUN_SCHEMA,
   driveFirstSession,
   driveRestartSession,
@@ -139,10 +140,10 @@ test('the journey saves a login, reads it back after unlock and restart, edits i
 
 test('every journey step is required by the installed-package record', () => {
   for (const name of journeyStepNames.filter((entry) => !entry.startsWith('vault.lock') && entry !== 'vault.unlock')) {
-    assert.ok(requiredPackageSteps('tauri').includes(name), `${name} is not required`)
+    assert.ok(requiredPackageSteps.includes(name), `${name} is not required`)
   }
-  assert.ok(requiredPackageSteps('tauri').includes('app.stop'))
-  assert.ok(requiredPackageSteps('tauri').includes('restart.stop'))
+  assert.ok(requiredPackageSteps.includes('app.stop'))
+  assert.ok(requiredPackageSteps.includes('restart.stop'))
 })
 
 test('the login payload carries every field the Rust command expects', () => {
@@ -151,24 +152,14 @@ test('the login payload carries every field the Rust command expects', () => {
   assert.equal(loginInput(journeyLogin).id, undefined)
 })
 
-test('the journey uses only commands the desktop registers and permits', async () => {
-  const handler = await readFile(path.join(repository, 'src-tauri', 'src', 'lib.rs'), 'utf8')
-  const permissions = await readFile(path.join(repository, 'src-tauri', 'permissions', 'desktop.toml'), 'utf8')
-  const { app } = await runJourney()
-  for (const command of new Set(app.state.calls)) {
-    assert.match(handler, new RegExp(`commands::${command},`), `${command} is not registered`)
-    assert.match(permissions, new RegExp(`"${command}"`), `${command} is not permitted`)
-  }
-})
-
-test('both proofs ask the native app for nothing its test bridge does not know', async () => {
+test('both proofs ask the app for nothing its test bridge does not know', async () => {
   const bridge = await readFile(path.join(repository, 'src-lattice', 'src', 'test_bridge.rs'), 'utf8')
   const { app } = await runJourney()
   const asked = new Set(app.state.calls)
   const restore = await readFile(path.join(repository, 'tools', 'run-vault-restore-gate.mjs'), 'utf8')
   for (const [, command] of restore.matchAll(/bridge\.call\('([a-z_]+)'/g)) asked.add(command)
   assert.ok(asked.has('restore_backup') && asked.has('save_login') && asked.has('delete_local_vault'))
-  for (const command of asked) assert.match(bridge, new RegExp(`^ {12}"${command}" => `, 'm'), `the native test bridge does not know ${command}`)
+  for (const command of asked) assert.match(bridge, new RegExp(`^ {12}"${command}" => `, 'm'), `the test bridge does not know ${command}`)
 })
 
 test('a saved login that reads back with a different password fails the journey', async () => {
@@ -247,11 +238,11 @@ function installedRecord(overrides = {}) {
     platform: 'linux',
     architecture: 'x86_64',
     version: '1.2.3',
-    buildKind: 'tauri-wdio-test-package',
+    buildKind: PACKAGE_BUILD_KIND,
     installKind: 'dpkg',
     package: { filename: 'Sesame_1.2.3_amd64.deb', sha256: 'a'.repeat(64), bytes: 1024, name: 'sesame', version: '1.2.3', architecture: 'amd64' },
     binarySha256: 'b'.repeat(64),
-    steps: requiredPackageSteps('tauri').map((name) => ({ name, ok: true })),
+    steps: requiredPackageSteps.map((name) => ({ name, ok: true })),
     restore: { failed: 0, runs: ['v0.1.0', 'v0.1.1', 'v0.2.0', 'v0.2.1', 'v0.2.2'].map((fixtureId) => ({ fixtureId, result: 'passed', reportSha256: 'c'.repeat(64) })) },
     result: 'passed',
     skipped: false,
@@ -262,12 +253,12 @@ function installedRecord(overrides = {}) {
 }
 
 test('an installed-package record without a passing journey step is not evidence', () => {
-  assert.equal(validateLinuxPackageEvidence(installedRecord(), { app: 'tauri' }).result, 'passed')
+  assert.equal(validateLinuxPackageEvidence(installedRecord()).result, 'passed')
   for (const name of ['login.save', 'login.read_after_unlock', 'restart.login.read', 'login.read_after_edit', 'login.gone', 'app.stop', 'restart.stop']) {
-    const failed = installedRecord({ steps: requiredPackageSteps('tauri').map((entry) => ({ name: entry, ok: entry !== name })) })
-    assert.throws(() => validateLinuxPackageEvidence(failed, { app: 'tauri' }), new RegExp(`did not pass ${name.replace('.', '\\.')}`))
-    const missing = installedRecord({ steps: requiredPackageSteps('tauri').filter((entry) => entry !== name).map((entry) => ({ name: entry, ok: true })) })
-    assert.throws(() => validateLinuxPackageEvidence(missing, { app: 'tauri' }), new RegExp(`did not pass ${name.replace('.', '\\.')}`))
+    const failed = installedRecord({ steps: requiredPackageSteps.map((entry) => ({ name: entry, ok: entry !== name })) })
+    assert.throws(() => validateLinuxPackageEvidence(failed), new RegExp(`did not pass ${name.replace('.', '\\.')}`))
+    const missing = installedRecord({ steps: requiredPackageSteps.filter((entry) => entry !== name).map((entry) => ({ name: entry, ok: true })) })
+    assert.throws(() => validateLinuxPackageEvidence(missing), new RegExp(`did not pass ${name.replace('.', '\\.')}`))
   }
 })
 
@@ -427,7 +418,7 @@ test('the upgrade must leave the candidate version installed', () => {
 function shippedRecord(overrides = {}) {
   return {
     schema: SHIPPED_RUN_SCHEMA,
-    app: 'tauri',
+    app: 'native',
     format: 'deb',
     platform: 'linux',
     architecture: 'x86_64',
@@ -448,13 +439,13 @@ function shippedRecord(overrides = {}) {
 test('a record that names a previous package needs every upgrade step to pass', () => {
   const previousPackage = { filename: fictionalName, sha256: 'c'.repeat(64), bytes: 10, name: 'sesame', version: '0.0.1', architecture: 'amd64' }
   const steps = [...requiredShippedSteps, ...requiredUpgradeSteps]
-  assert.equal(validateLinuxShippedEvidence(shippedRecord({ previousPackage, steps: steps.map((name) => ({ name, ok: true })) }), { app: 'tauri' }).result, 'passed')
+  assert.equal(validateLinuxShippedEvidence(shippedRecord({ previousPackage, steps: steps.map((name) => ({ name, ok: true })) })).result, 'passed')
   for (const name of ['upgrade.previous_digest', 'upgrade.version_order', 'upgrade.previous_stop', 'upgrade.candidate_installed', 'upgrade.candidate_launch', 'upgrade.candidate_stop']) {
     assert.ok(requiredUpgradeSteps.includes(name), `${name} is not required`)
     const failed = shippedRecord({ previousPackage, steps: steps.map((entry) => ({ name: entry, ok: entry !== name })) })
-    assert.throws(() => validateLinuxShippedEvidence(failed, { app: 'tauri' }), new RegExp(`did not pass ${name.replace('.', '\\.')}`))
+    assert.throws(() => validateLinuxShippedEvidence(failed), new RegExp(`did not pass ${name.replace('.', '\\.')}`))
   }
-  assert.throws(() => validateLinuxShippedEvidence(shippedRecord({ previousPackage, steps: requiredShippedSteps.map((name) => ({ name, ok: true })) }), { app: 'tauri' }), /did not pass upgrade\.previous_digest/)
+  assert.throws(() => validateLinuxShippedEvidence(shippedRecord({ previousPackage, steps: requiredShippedSteps.map((name) => ({ name, ok: true })) })), /did not pass upgrade\.previous_digest/)
 })
 
 test('the shipped gate needs the previous release checksums whenever it is given a previous package', async () => {
@@ -473,49 +464,39 @@ test('the shipped gate needs the previous release checksums whenever it is given
   assert.match(sumsAlone.stderr, /only applies together with --previous/)
   const rpmUpgrade = await run('--package', 'Sesame-1.2.3-1.x86_64.rpm', '--out', 'unused', '--previous', 'Sesame-1.2.2-1.x86_64.rpm', '--previous-sums', 'SHA256SUMS-linux')
   assert.equal(rpmUpgrade.code, 2)
-  assert.match(rpmUpgrade.stderr, /--switch against deb or rpm/)
-  const mixed = await run('--package', 'Sesame-1.2.3-1.x86_64.rpm', '--out', 'unused', '--switch', '--previous', fictionalName, '--previous-sums', 'SHA256SUMS-linux')
-  assert.equal(mixed.code, 2)
-  assert.match(mixed.stderr, /same format/)
+  assert.match(rpmUpgrade.stderr, /only runs against deb/)
 })
 
-test('switching rpm apps reinstalls over the same version and proves which package stayed', { skip: process.platform === 'win32' }, async () => {
-  const directory = await mkdtemp(path.join(tmpdir(), 'sesame-rpm-switch-'))
+test('an rpm install or update proves that exactly the requested package is on the machine', { skip: process.platform === 'win32' }, async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'sesame-rpm-install-'))
   const previousPath = process.env.PATH
-  const headers = { 'current.rpm': 'a'.repeat(64), 'native.rpm': 'b'.repeat(64) }
   try {
-    const log = path.join(directory, 'log')
     const installed = path.join(directory, 'installed')
     await writeFile(path.join(directory, 'sudo'), '#!/bin/sh\nshift\nexec "$@"\n')
     await writeFile(path.join(directory, 'rpm'), `#!/bin/sh
-echo "$*" >> '${log}'
 for last; do :; done
 case " $* " in
   *" -qp "*NAME*) printf 'sesame\\n1.2.3\\n1\\nx86_64' ;;
-  *" -qp "*current*) printf '${headers['current.rpm']}' ;;
-  *" -qp "*) printf '${headers['native.rpm']}' ;;
-  *" -q "*HEADER*) if grep -q current '${installed}'; then printf '${headers['current.rpm']}'; else printf '${headers['native.rpm']}'; fi ;;
+  *" -qp "*) printf '${'a'.repeat(64)}' ;;
+  *" -q "*HEADER*) test -e '${installed}' && printf '${'a'.repeat(64)}' ;;
   *" -ql "*) printf '/usr/bin/sesame\\n/usr/bin/sesame-browser-host' ;;
-  *" -i "*|*" --replacepkgs "*) echo "$last" > '${installed}' ;;
-  *" -U "*) echo 'package sesame-1.2.3-1.x86_64 is already installed' >&2; exit 2 ;;
+  *" -q "*VERSION*) test -e '${installed}' && printf '1.2.3' ;;
+  *" -i "*|*" -U --nodeps "*) echo "$last" > '${installed}' ;;
 esac
 `)
     for (const name of ['sudo', 'rpm']) await chmod(path.join(directory, name), 0o755)
     process.env.PATH = `${directory}${path.delimiter}${previousPath}`
     const packages = rpmPackages('/fictional/rpmdb', 'x86_64')
-    assert.deepEqual(await packages.metadata('native.rpm'), { name: 'sesame', version: '1.2.3', release: '1', architecture: 'x86_64' })
-    const paths = { binary: '/usr/bin/sesame', host: '/usr/bin/sesame-browser-host', listing: ['/usr/bin/sesame', '/usr/bin/sesame-browser-host'] }
-    assert.deepEqual(await packages.install('current.rpm'), paths)
-    assert.deepEqual(await packages.switchTo('native.rpm'), paths)
-    assert.deepEqual(await packages.switchTo('current.rpm'), paths)
-    const changes = (await readFile(log, 'utf8')).split('\n').filter((line) => / -[iU] /.test(line))
-    assert.deepEqual(changes, [
-      '--dbpath /fictional/rpmdb -i --nodeps --force current.rpm',
-      '--dbpath /fictional/rpmdb -U --nodeps --replacepkgs native.rpm',
-      '--dbpath /fictional/rpmdb -U --nodeps --replacepkgs current.rpm',
-    ])
+    assert.deepEqual(await packages.metadata('app.rpm'), { name: 'sesame', version: '1.2.3', release: '1', architecture: 'x86_64' })
+    assert.deepEqual(await packages.install('app.rpm'), { binary: '/usr/bin/sesame', host: '/usr/bin/sesame-browser-host', listing: ['/usr/bin/sesame', '/usr/bin/sesame-browser-host'] })
+    await rm(installed)
+    assert.equal(await packages.installedVersion(), '')
+    assert.equal((await packages.upgradeTo('app.rpm')).binary, '/usr/bin/sesame')
+    assert.equal(await packages.installedVersion(), '1.2.3')
+    await rm(installed)
     await writeFile(path.join(directory, 'sudo'), '#!/bin/sh\nexit 0\n')
-    await assert.rejects(packages.switchTo('native.rpm'), /exactly the requested package/)
+    await assert.rejects(packages.install('app.rpm'))
+    await assert.rejects(packages.upgradeTo('app.rpm'))
   } finally {
     process.env.PATH = previousPath
     await rm(directory, { recursive: true, force: true })
@@ -530,21 +511,21 @@ function workflowStep(workflow, jobStart, jobEnd, marker) {
 }
 
 test('both Linux workflows prove the upgrade from the newest older published release with a read-only token', async () => {
-  for (const [file, jobStart, jobEnd] of [['ci.yml', '  linux-bundles:', '  linux-installed:'], ['release-linux-early-access.yml', '\n  build-and-test:\n', '\n  sign-and-attest:\n']]) {
+  for (const [file, jobStart, jobEnd] of [['ci.yml', '\n  linux-packages:\n', '\n  linux-installed:\n'], ['release-linux-early-access.yml', '\n  test-packages:\n', '\n  sign-and-attest:\n']]) {
     const workflow = await readFile(path.join(repository, '.github', 'workflows', file), 'utf8')
     const step = workflowStep(workflow, jobStart, jobEnd, 'gh release download "$tag"')
     const gates = workflow.slice(workflow.indexOf(jobStart), workflow.indexOf(jobEnd)).split('\n      - ').filter((entry) => entry.includes('linux-shipped-package-gate.mjs') && entry.includes('--previous '))
-    assert.equal(gates.length, file === 'ci.yml' ? 1 : 2, `${file} does not run the upgrade gate for each app it can ship`)
+    assert.equal(gates.length, 1, `${file} does not run the upgrade gate`)
     assert.match(step, /GH_TOKEN: \$\{\{ github\.token \}\}/, `${file} does not use the job token`)
     assert.match(step, /version=\$\(node -p "require\('\.\/package\.json'\)\.version"\)/, `${file} does not take the candidate version from package.json`)
     assert.match(step, /gh api --paginate --slurp "repos\/\$GITHUB_REPOSITORY\/releases" > previous-releases\.json/, `${file} does not list every release`)
-    assert.match(step, /tag=\$\(node tools\/previous-linux-release\.mjs --candidate "\$version" --releases previous-releases\.json\)/, `${file} does not select the previous release by version and assets`)
-    assert.match(step, /gh release download "\$tag" --repo "\$GITHUB_REPOSITORY" --pattern "Sesame_\$\{tag#v\}_amd64\.deb" --pattern 'SHA256SUMS-linux' --dir previous-release/, `${file} does not download the selected release deb and its checksums`)
+    assert.match(step, /(?:tag|newest)=\$\(node tools\/previous-linux-release\.mjs --candidate "\$version" --releases previous-releases\.json\)/, `${file} does not select the previous release by version and assets`)
+    assert.match(step, /gh release download "\$tag" --repo "\$GITHUB_REPOSITORY" --pattern "Sesame_\$\{tag#v\}_amd64\.deb" --pattern 'SHA256SUMS-linux' --dir (?:previous-release|"previous-release\/\$tag")(?: \\)?\n/, `${file} does not download the selected release deb and its checksums`)
     assert.doesNotMatch(step, /gh release download --repo|--clobber|<\(/, `${file} must download the selected tag and fail when the selection fails`)
     for (const gate of gates) {
-      assert.match(gate, /--format deb\b/)
-      assert.match(gate, /--previous "(?:previous-release\/Sesame_\$\{tag#v\}_amd64\.deb|\$\(ls previous-release\/\*\.deb\))"/, `${file} does not pass the selected deb to the gate`)
-      assert.match(gate, /--previous-sums previous-release\/SHA256SUMS-linux/, `${file} does not pass the release checksums to the gate`)
+      assert.match(gate, /--package "\$\(ls \S+\/\*\.deb\)"/)
+      assert.match(gate, /--previous "\$\(ls (?:previous-release|"\$release")\/\*\.deb\)"/, `${file} does not pass the selected deb to the gate`)
+      assert.match(gate, /--previous-sums (?:previous-release\/SHA256SUMS-linux|"\$release\/SHA256SUMS-linux")/, `${file} does not pass the release checksums to the gate`)
       assert.ok(workflow.indexOf(gate) + gate.indexOf('linux-shipped-package-gate.mjs') > workflow.indexOf('gh release download "$tag"'), `${file} must download before it runs the gate`)
     }
     assert.ok(step.indexOf('previous-linux-release.mjs') < step.indexOf('gh release download'), `${file} must select the release before it downloads`)

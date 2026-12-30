@@ -3,10 +3,11 @@ import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
 
-import { pause } from './app-update-journey.mjs'
+import { pause, until } from './app-update-journey.mjs'
 
 const run = promisify(execFile)
 const settled = 2_500
+const windowClosedDuringSearch = /BadWindow/
 
 export function screenActions({ focus, press, type }) {
   const pressAll = async (...keys) => {
@@ -58,7 +59,11 @@ export function x11Screen(environment) {
   const xdotool = async (...args) => (await run('xdotool', args, { env: environment, timeout: 60_000 })).stdout.trim()
   return {
     ...screenActions({
-      focus: () => xdotool('search', '--sync', '--onlyvisible', '--name', '^Sesame$', 'windowfocus', '--sync'),
+      focus: () => until(() => xdotool('search', '--sync', '--onlyvisible', '--name', '^Sesame$', 'windowfocus', '--sync')
+        .then(() => true, (error) => {
+          if (windowClosedDuringSearch.test(error.stderr)) return false
+          throw error
+        }), 'the Sesame window'),
       press: (key) => xdotool('key', '--clearmodifiers', key),
       type: (text) => xdotool('type', '--clearmodifiers', '--delay', '30', text),
     }),

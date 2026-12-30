@@ -7,9 +7,8 @@ use serde_json::Value;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-mod freshness {
-    include!("freshness.rs");
-}
+#[path = "freshness.rs"]
+mod freshness;
 include!("update_transport.rs");
 
 const LIMIT: u64 = 512 * 1024 * 1024;

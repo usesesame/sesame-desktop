@@ -6,8 +6,7 @@ use super::{storage, VaultResult};
 
 const MAX_RECOVERY_HEALTH_BYTES: u64 = 64 * 1024;
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryHealth {
     pub vault_id: String,
@@ -18,7 +17,6 @@ pub struct RecoveryHealth {
         skip_serializing_if = "Option::is_none",
         with = "time::serde::rfc3339::option"
     )]
-    #[ts(optional, type = "string")]
     pub last_exported_at: Option<OffsetDateTime>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_verified_revision: Option<u64>,
@@ -27,7 +25,6 @@ pub struct RecoveryHealth {
         skip_serializing_if = "Option::is_none",
         with = "time::serde::rfc3339::option"
     )]
-    #[ts(optional, type = "string")]
     pub last_verified_at: Option<OffsetDateTime>,
 }
 

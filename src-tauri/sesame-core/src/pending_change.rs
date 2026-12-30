@@ -28,16 +28,14 @@ const FORMAT_VERSION: u8 = 1;
 const KEY_INFO: &[u8] = b"sesame:pending-changes:v1:key";
 const AAD_LABEL: &[u8] = b"sesame:pending-changes:v1:list";
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, ts_rs::TS)]
-#[ts(export)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum PendingKind {
     Change,
     New,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, ts_rs::TS)]
-#[ts(export)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum FillState {
     Unknown,

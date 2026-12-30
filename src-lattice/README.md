@@ -90,15 +90,15 @@ On Windows, Security also offers Windows Hello on supported devices. For Auto-ty
 
 In Sync, refresh the device list before removing a device or changing keys. Save the new recovery kit when prompted. Use the saved conflict copies to inspect the available restore points before replacing the local vault.
 
-## Package the replacement for the desktop app
+## Package the desktop app
 
-The default build is the preview. A build without the `trial` feature is the replacement for the desktop app. It uses the desktop app's profile, name, browser helper and startup entry, so never run it next to a vault you care about while testing.
+The default build is the preview. A build without the `trial` feature is the app that Sesame releases. It uses the real profile, name, browser helper and startup entry, so never run it next to a vault you care about while testing.
 
 ```sh
 npm run desktop:lattice:bundle
 ```
 
-The packages land in `src-lattice/target/bundle`. Linux gets a deb, an rpm and an AppImage. Windows gets an installer that replaces the desktop app at the same version. Local packages are unsigned.
+The packages land in `src-lattice/target/bundle`. Linux gets a deb, an rpm and an AppImage. Windows gets an installer that replaces an installed Sesame. Local packages are unsigned.
 
 ## Package the trial
 

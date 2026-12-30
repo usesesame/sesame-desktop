@@ -184,14 +184,9 @@ mod tests {
     }
 
     #[test]
-    fn the_word_list_matches_the_one_the_interface_uses() {
-        let interface = include_str!("../../../src/lib/data/eff-wordlist.ts");
-        let expected: Vec<&str> = interface
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix('\'')?.strip_suffix("',"))
-            .collect();
-        let vendored: Vec<&str> = word_list().collect();
-        assert_eq!(vendored.len(), 7776);
-        assert_eq!(vendored, expected);
+    fn the_word_list_holds_7776_different_words() {
+        let words: std::collections::HashSet<&str> = word_list().collect();
+        assert_eq!(word_list().count(), 7776);
+        assert_eq!(words.len(), 7776);
     }
 }

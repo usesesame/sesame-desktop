@@ -1,22 +1,5 @@
 use std::path::PathBuf;
 
-fn launcher_candidate(
-    path: &std::path::Path,
-    browser: Option<super::Browser>,
-) -> Option<super::Browser> {
-    #[cfg(not(all(feature = "wdio", debug_assertions)))]
-    let _ = path;
-    #[cfg(all(feature = "wdio", debug_assertions))]
-    let browser = if option_env!("SESAME_BROWSER_TEST_EXECUTABLE")
-        .is_some_and(|p| path == std::path::Path::new(p))
-    {
-        Some(super::Browser::Chromium)
-    } else {
-        browser
-    };
-    browser
-}
-
 fn installed_browser(path: &std::path::Path) -> Option<super::Browser> {
     use super::Browser;
     match path.to_str()? {
@@ -52,9 +35,7 @@ pub(super) fn launching_browser() -> Option<super::Browser> {
     let path = fs::read_link(&exe).ok()?;
     let identity = fs::metadata(&exe).ok()?;
     let browser =
-        installed_browser(&path).filter(|_| identity.uid() == 0 && identity.mode() & 0o022 == 0);
-    let browser = launcher_candidate(&path, browser);
-    let browser = browser?;
+        installed_browser(&path).filter(|_| identity.uid() == 0 && identity.mode() & 0o022 == 0)?;
     let input = fs::read_link("/proc/self/fd/0").ok()?;
     let output = fs::read_link("/proc/self/fd/1").ok()?;
     let descriptors = fs::read_dir(format!("/proc/{parent}/fd"))

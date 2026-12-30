@@ -1,12 +1,11 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { desktopGraph, nativeGraph } from './dependency-admission.mjs'
-import { billOfMaterials, chosenApp } from './release-app.mjs'
-import { packageNameFromModuleId, readShippedPackages } from './shipped-packages.mjs'
+import { nativeGraph } from './dependency-admission.mjs'
+import { billOfMaterials } from './release-app.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
 const destination = process.env.SESAME_SBOM_OUTPUT_DIR
@@ -16,53 +15,12 @@ const read = (file) => readFile(path.join(root, file), 'utf8')
 const digest = (value) => createHash('sha256').update(value).digest('hex')
 const invoked = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 
-export function describedApp(argv) {
-  const [option, platform, ...rest] = argv
-  if (option === undefined) return { app: 'tauri', filename: billOfMaterials.tauri.artifact }
-  if (option === '--native' && platform === undefined) return { app: 'native', filename: billOfMaterials.native.artifact }
-  if (option === '--release' && platform !== undefined && rest.length === 0) return { app: chosenApp(platform), filename: 'sesame' }
-  throw new Error('Usage: node tools/create-sbom.mjs [--native | --release <linux|windows>]')
-}
-
-const { app, filename } = describedApp(invoked ? process.argv.slice(2) : [])
-const native = app === 'native'
-const graph = native ? nativeGraph : desktopGraph
-const { artifact } = billOfMaterials[app]
-const npmLock = graph.coversNpm ? await read('package-lock.json') : ''
-const cargoLock = await read(graph.cargoLockFile)
+const cargoLock = await read(nativeGraph.cargoLockFile)
 // The Go module lives in the server repository. When this runs there the Go
 // components belong in the bill of materials; in the desktop repository there
-// is no go.sum to read and the npm and cargo locks are the whole graph.
+// is no go.sum to read and the cargo lock is the whole graph.
 const goSum = await read('backend/go.sum').catch(() => '')
 const manifest = JSON.parse(await read('package.json'))
-
-const npmHash = (integrity) => {
-  const match = typeof integrity === 'string' ? integrity.match(/^sha512-([A-Za-z0-9+/=]+)$/) : null
-  return match ? { alg: 'SHA-512', content: Buffer.from(match[1], 'base64').toString('hex') } : null
-}
-
-const shippedPackagesFile = process.env.SESAME_SHIPPED_PACKAGES
-  ? path.resolve(process.env.SESAME_SHIPPED_PACKAGES)
-  : path.join(root, 'dist', 'shipped-npm-packages.json')
-
-export const npmComponents = (lock, shippedPackages) =>
-  Object.entries(lock.packages ?? {})
-    .filter(([name]) => name.includes('node_modules/'))
-    .map(([name, entry]) => {
-      const installedName = packageNameFromModuleId(name)
-      const packageName = entry.name ?? installedName
-      const shipped = shippedPackages.has(packageName) || shippedPackages.has(installedName)
-      const component = {
-        type: 'library',
-        name: packageName,
-        version: entry.version,
-        purl: `pkg:npm/${packageName}@${entry.version}`,
-        scope: entry.dev && !shipped ? 'excluded' : 'required',
-      }
-      const hash = npmHash(entry.integrity)
-      if (hash) component.hashes = [hash]
-      return component
-    })
 
 const cargoComponents = cargoLock
   .split('[[package]]')
@@ -97,7 +55,7 @@ const cargoTree = () =>
     [
       'tree',
       '--manifest-path',
-      path.join(root, graph.cargoManifest),
+      path.join(root, nativeGraph.cargoManifest),
       '--locked',
       '--workspace',
       '--all-features',
@@ -198,7 +156,7 @@ const cargoMetadata = () =>
       [
         'metadata',
         '--manifest-path',
-        path.join(root, graph.cargoManifest),
+        path.join(root, nativeGraph.cargoManifest),
         '--locked',
         '--all-features',
         '--format-version',
@@ -208,50 +166,12 @@ const cargoMetadata = () =>
     ),
   )
 
-export const vendorTreeDigest = async (directory, base = root) => {
-  const files = []
-  const walk = async (current) => {
-    for (const entry of await readdir(current, { withFileTypes: true })) {
-      const full = path.join(current, entry.name)
-      if (entry.isDirectory()) await walk(full)
-      else files.push(full)
-    }
-  }
-  await walk(directory)
-  const relativeFiles = files
-    .map((file) => path.relative(base, file).split(path.sep).join('/'))
-    .sort()
-  const hash = createHash('sha256')
-  for (const relative of relativeFiles) {
-    hash.update(relative)
-    hash.update('\0')
-    hash.update(await readFile(path.join(base, relative)))
-    hash.update('\0')
-  }
-  return hash.digest('hex')
-}
-
-const vendoredSource = (component) =>
-  (component.properties ?? []).some((property) => property.name === 'sesame:source' && property.value === 'path')
-
-export const markVendoredGlib = (components, vendorTree) => {
-  for (const component of components) {
-    if (component.name === 'glib' && vendoredSource(component)) {
-      component.properties.push({ name: 'sesame:vendor-tree-sha256', value: vendorTree })
-    }
-  }
-}
-
 const main = async () => {
-  const shippedPackages = graph.coversNpm ? await readShippedPackages(shippedPackagesFile) : new Set()
-  const vendorTree = native ? null : await vendorTreeDigest(path.join(root, 'src-tauri', 'vendor', 'glib'))
   markNeverCompiled(cargoComponents, compiledCrates(cargoTree()))
   markDependencyRoles(cargoComponents, cargoDependencyRoles(cargoMetadata()))
-  if (vendorTree) markVendoredGlib(cargoComponents, vendorTree)
 
   await mkdir(destination, { recursive: true })
   const components = [
-    ...(npmLock ? npmComponents(JSON.parse(npmLock), shippedPackages) : []),
     ...cargoComponents,
     ...(goSum
       ? [
@@ -267,25 +187,23 @@ const main = async () => {
   const bom = {
     bomFormat: 'CycloneDX',
     specVersion: '1.5',
-    serialNumber: `urn:uuid:${digest(`${npmLock}${cargoLock}${goSum}`).slice(0, 32)}`,
+    serialNumber: `urn:uuid:${digest(`${cargoLock}${goSum}`).slice(0, 32)}`,
     version: 1,
-    metadata: { component: { type: 'application', name: artifact, version: manifest.version } },
+    metadata: { component: { type: 'application', name: billOfMaterials.artifact, version: manifest.version } },
     components,
   }
   const provenance = {
     version: 1,
     source: {
       commit: process.env.GITHUB_SHA ?? 'local-uncommitted',
-      ...(npmLock ? { npmLockSha256: digest(npmLock) } : {}),
       cargoLockSha256: digest(cargoLock),
-      ...(vendorTree ? { vendorTreeSha256: vendorTree } : {}),
       ...(goSum ? { goSumSha256: digest(goSum) } : {}),
     },
     sbomSha256: digest(JSON.stringify(bom)),
     protectedValuesIncluded: false,
   }
-  await writeFile(path.join(destination, `${filename}-${manifest.version}.cdx.json`), `${JSON.stringify(bom, null, 2)}\n`)
-  await writeFile(path.join(destination, `${filename}-${manifest.version}.provenance.json`), `${JSON.stringify(provenance, null, 2)}\n`)
+  await writeFile(path.join(destination, `sesame-${manifest.version}.cdx.json`), `${JSON.stringify(bom, null, 2)}\n`)
+  await writeFile(path.join(destination, `sesame-${manifest.version}.provenance.json`), `${JSON.stringify(provenance, null, 2)}\n`)
   console.log(`Wrote ${components.length} locked components to release-evidence/`)
 }
 

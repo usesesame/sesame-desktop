@@ -32,8 +32,7 @@ impl TerminalKey {
     }
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq, ts_rs::TS)]
-#[ts(export)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct UnverifiedProgram {
     pub reported_name: String,
@@ -61,8 +60,7 @@ impl TerminalOrigin {
     }
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalAllowanceView {
     pub terminal: String,
@@ -72,8 +70,7 @@ pub struct TerminalAllowanceView {
     pub expires_in_ms: u64,
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AllowedTerminalRequest {
     pub at: u64,
@@ -87,8 +84,7 @@ pub struct AllowedTerminalRequest {
     pub field: Option<String>,
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq, ts_rs::TS)]
-#[ts(export)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalAllowanceList {
     pub allowances: Vec<TerminalAllowanceView>,

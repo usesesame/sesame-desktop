@@ -504,7 +504,7 @@ test('protocol v9 reports lock state when running and returns chosen signup user
   const responseSchema = json(join(lockedAndSignupCanonical, 'response.schema.json'))
   const vectors = json(join(lockedAndSignupCanonical, 'vectors.json'))
   const rust = readFileSync(join(root, 'src-tauri', 'sesame-app', 'src', 'browser_protocol.rs'), 'utf8')
-  const fill = readFileSync(join(root, 'src-tauri', 'src', 'browser_fill.rs'), 'utf8')
+  const fill = readFileSync(join(root, 'src-lattice', 'src', 'browser.rs'), 'utf8')
 
   assert.equal(contract.tag, 'browser-protocol-v9')
   assert.equal(contract.protocolVersion, 9)
@@ -526,5 +526,5 @@ test('protocol v9 reports lock state when running and returns chosen signup user
   assert.ok(vectors.responseCases.some((entry) => entry.hostValid === false && entry.request.version === 8 && entry.message.type === 'created' && entry.message.username))
   assert.match(rust, /pub const LOCKED_AND_SIGNUP_PROTOCOL_VERSION: u8 = 9;/)
   assert.match(rust, /include_str!\(\s*"\.\.\/\.\.\/contracts\/browser\/v9\/vectors\.json"\s*\)/)
-  assert.match(fill, /wait_for_browser_unlock\(/)
+  assert.match(fill, /replies::wait_for_unlock\(/)
 })
