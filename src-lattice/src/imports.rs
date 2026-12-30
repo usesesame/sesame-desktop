@@ -89,7 +89,7 @@ fn notes(preview: &ImportPreview, codes: bool) -> Vec<String> {
     }
     if preview.passkeys_not_imported > 0 {
         notes.push(format!(
-            "{} in your old manager until Sesame supports passkeys.",
+            "{} in your old manager until Sesame can import passkeys.",
             counted(
                 preview.passkeys_not_imported,
                 "passkey stays",
