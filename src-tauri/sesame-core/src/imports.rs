@@ -129,7 +129,7 @@ pub struct ParsedImport {
     pub cards: Vec<Card>,
     pub identities: Vec<Identity>,
     pub ssh_keys: Vec<SshKey>,
-    /// Readable in the export, but Sesame has no passkey item: reported, never dropped in silence.
+    /// Readable in the export, but Sesame cannot import passkeys: reported, never dropped in silence.
     pub passkeys_not_imported: usize,
     /// Aggregate-only: disclosure must not release import content to the webview.
     pub intentionally_omitted_items: usize,
@@ -1909,6 +1909,7 @@ pub fn imported_entry(
         legacy_fields: Vec::new(),
         custom_fields: Vec::new(),
         match_rule: MatchRule::Exact,
+        passkeys: Vec::new(),
     })
 }
 
@@ -2080,5 +2081,6 @@ pub fn entry_from_input(input: LoginInput) -> VaultResult<VaultEntry> {
         legacy_fields: Vec::new(),
         custom_fields,
         match_rule: input.match_rule.unwrap_or_default(),
+        passkeys: Vec::new(),
     })
 }

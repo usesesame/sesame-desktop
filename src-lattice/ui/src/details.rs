@@ -508,6 +508,32 @@ impl Desktop {
                         && login.options.as_ref().is_some_and(|o| o.has_totp))
                     .then(|| self.code_row(i)),
                 )
+                .children(
+                    login
+                        .options
+                        .iter()
+                        .flat_map(|o| &o.passkeys)
+                        .enumerate()
+                        .map(|(index, passkey)| {
+                            let name = if passkey.username.is_empty() {
+                                &login.username
+                            } else {
+                                &passkey.username
+                            };
+                            let same_site =
+                                sesame_core::util::domain_from_url(&login.site) == passkey.site;
+                            let about = if same_site {
+                                format!("Created {}", passkey.created)
+                            } else {
+                                format!("{}, created {}", passkey.site, passkey.created)
+                            };
+                            plain_row(&format!("login-passkey-{index}"), "Passkey", name).child(
+                                el("div")
+                                    .class("credential-foot passkey-about")
+                                    .child(el("bdi").text(vault_text(&about))),
+                            )
+                        }),
+                )
                 .child({
                     let saved = !login.site.is_empty();
                     let row = el("div").key("website").class("credential-row");

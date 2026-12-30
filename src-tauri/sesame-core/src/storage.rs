@@ -1206,6 +1206,7 @@ pub fn merged_duplicate_payload(
         if chosen_custom_fields.is_none() {
             add_missing_custom_fields(&mut merged.custom_fields, &source.custom_fields);
         }
+        merged.add_missing_passkeys(&source.passkeys);
     }
     if merged.recovery_not_applicable {
         merged.backup_codes.clear();

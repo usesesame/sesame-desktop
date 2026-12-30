@@ -23,7 +23,7 @@ pub(crate) fn disconnected(own_server: bool, revoked: bool) -> Option<&'static s
     })
 }
 
-fn day(seconds: u64) -> String {
+pub(crate) fn day(seconds: u64) -> String {
     crate::services::local_time(seconds).map_or_else(
         || "an unknown date".into(),
         |at| format!("{} {} {}", at.day(), at.month(), at.year()),

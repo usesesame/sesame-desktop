@@ -77,6 +77,7 @@ pub fn save_login_in_state(
         };
         updated.import_source = previous.import_source.clone();
         updated.legacy_fields = previous.legacy_fields.clone();
+        updated.passkeys = previous.passkeys.clone();
         if replaces_custom_fields {
             if !login_field_count_allowed(updated.custom_fields.len(), previous.custom_fields.len())
             {

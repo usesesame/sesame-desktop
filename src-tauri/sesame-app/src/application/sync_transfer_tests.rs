@@ -4418,6 +4418,41 @@ mod adoption_and_publish_tests {
     }
 
     #[test]
+    fn a_passkey_from_the_vault_not_kept_stays_in_a_recovery_copy() {
+        let devices = two_synced_devices();
+        laptop_empties_the_vault(&devices);
+        devices.desktop.seed(|payload| {
+            let mut passkey = crate::vault::Passkey::default();
+            passkey.rp_id = "northwind.example".into();
+            passkey.private_key = "fictional-private-key".into();
+            payload.entries[0].passkeys.push(passkey);
+        });
+        let before = recovery_copies(&devices.desktop_store);
+        let presence = crate::test_support::granted_presence(&devices.desktop);
+
+        resolve_on_desktop(&devices, &presence, "other").expect("resolved");
+
+        assert!(entry_ids(&devices.desktop).is_empty());
+        let session = devices.desktop.state.session.lock().expect("session lock");
+        let unlocked = session.as_ref().expect("unlocked");
+        let kept = copies_added(&devices.desktop_store, &before)
+            .iter()
+            .filter(|path| {
+                let copy = unlocked
+                    .expose_vault_key(|key| crate::sync::conflict_backup::read_verified(path, key))
+                    .expect("recovery copy");
+                copy.payload.payload().entries.iter().any(|entry| {
+                    entry
+                        .passkeys
+                        .iter()
+                        .any(|passkey| passkey.private_key == "fictional-private-key")
+                })
+            })
+            .count();
+        assert_eq!(kept, 1);
+    }
+
+    #[test]
     fn a_resolved_conflict_cannot_be_resolved_again_to_push_out_recovery_copies() {
         for keep in ["this", "other"] {
             let devices = in_conflict();

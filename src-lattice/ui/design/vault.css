@@ -106,6 +106,7 @@
 .password-strength { display: inline-flex; align-items: center; gap: .375rem; margin-left: .125rem; color: var(--text-muted); }
 .credential-row > .credential-foot { display: flex; grid-area: 3 / 1 / 4 / 3; align-items: center; justify-content: space-between; gap: var(--space-3); margin-top: .5rem; color: var(--text-2); font-size: var(--type-2); }
 .credential-foot { min-height: 1.75rem; }
+.credential-row > .passkey-about { min-height: 0; margin-top: .125rem; }
 .credential-foot .text-button { min-height: 1.75rem; margin-right: -.125rem; padding: 0 .5rem; font-size: var(--type-2); }
 .password-strength .pins { gap: .125rem; }
 .password-strength .pin { width: .25rem; height: .75rem; }

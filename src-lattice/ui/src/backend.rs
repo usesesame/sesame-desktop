@@ -36,6 +36,13 @@ impl LoginField {
 }
 
 #[derive(Clone, Default, PartialEq)]
+pub struct LoginPasskey {
+    pub site: String,
+    pub username: String,
+    pub created: String,
+}
+
+#[derive(Clone, Default, PartialEq)]
 pub struct LoginOptions {
     pub record_id: String,
     pub typed_addresses: Vec<String>,
@@ -47,6 +54,7 @@ pub struct LoginOptions {
     pub recovery_phone: String,
     pub matching: WebsiteMatch,
     pub custom: Vec<LoginField>,
+    pub passkeys: Vec<LoginPasskey>,
     pub has_totp: bool,
     pub backup_code_count: usize,
     pub recovery_not_applicable: bool,

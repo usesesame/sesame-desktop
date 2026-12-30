@@ -289,6 +289,7 @@ pub struct LoginCard {
     pub match_rule: MatchRule,
     pub custom_fields: Vec<CustomFieldEntry>,
     pub secret_fields: Vec<String>,
+    pub passkeys: Vec<PasskeySummary>,
 }
 
 #[derive(Serialize)]
@@ -500,7 +501,7 @@ pub struct ImportPreview {
     pub cards: usize,
     pub identities: usize,
     pub ssh_keys: usize,
-    /// Passkeys are readable in the export but Sesame cannot store them yet.
+    /// Passkeys are readable in the export but Sesame cannot import them yet.
     pub passkeys_not_imported: usize,
     pub intentionally_omitted_items: usize,
     pub accounting: ImportAccounting,
@@ -1642,6 +1643,42 @@ pub struct VaultEntry {
     pub custom_fields: Vec<CustomFieldEntry>,
     #[serde(default, skip_serializing_if = "MatchRule::is_exact")]
     pub match_rule: MatchRule,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub passkeys: Vec<Passkey>,
+}
+
+impl VaultEntry {
+    pub(crate) fn add_missing_passkeys(&mut self, source: &[Passkey]) {
+        for passkey in source {
+            let present = self.passkeys.iter().any(|kept| {
+                kept.rp_id == passkey.rp_id && kept.credential_id == passkey.credential_id
+            });
+            if !present {
+                self.passkeys.push(passkey.clone());
+            }
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Passkey {
+    pub credential_id: String,
+    pub rp_id: String,
+    pub user_handle: String,
+    pub username: String,
+    #[serde(default)]
+    pub user_display_name: String,
+    pub private_key: String,
+    pub created_at: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PasskeySummary {
+    pub rp_id: String,
+    pub username: String,
+    pub created_at: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -2063,6 +2100,7 @@ impl TaggedItem {
         }
         match (self, current) {
             (TaggedItem::Login(restored), TaggedItem::Login(current)) => {
+                restored.add_missing_passkeys(&current.passkeys);
                 restore!(restored, current, Login)
             }
             (TaggedItem::Identity(restored), TaggedItem::Identity(current)) => {
@@ -2289,7 +2327,7 @@ pub struct BitwardenJsonSshKey {
     pub key_fingerprint: String,
 }
 
-/// Counted, never stored: Sesame has no passkey item yet, and silent loss is worse than a number.
+/// Counted, never stored: Sesame cannot import passkeys yet, and silent loss is worse than a number.
 #[derive(Deserialize)]
 pub struct BitwardenJsonPasskey {}
 
@@ -2615,6 +2653,25 @@ impl Drop for Attachment {
 
 impl ZeroizeOnDrop for Attachment {}
 
+impl Zeroize for Passkey {
+    fn zeroize(&mut self) {
+        self.credential_id.zeroize();
+        self.rp_id.zeroize();
+        self.user_handle.zeroize();
+        self.username.zeroize();
+        self.user_display_name.zeroize();
+        self.private_key.zeroize();
+    }
+}
+
+impl Drop for Passkey {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for Passkey {}
+
 impl Zeroize for CustomFieldEntry {
     fn zeroize(&mut self) {
         self.label.zeroize();
@@ -2708,6 +2765,7 @@ impl Zeroize for VaultEntry {
         self.notes.zeroize();
         self.legacy_fields.zeroize();
         self.custom_fields.zeroize();
+        self.passkeys.zeroize();
     }
 }
 

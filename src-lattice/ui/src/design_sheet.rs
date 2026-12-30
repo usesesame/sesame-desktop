@@ -442,6 +442,18 @@ fn visit<M: TextMeasure>(rt: &mut Runtime<Desktop, M>, place: &str) {
                     announce(rt, approval::Event::Focus(true));
                     announce(rt, approval::Event::Show(fill_request()));
                 }
+                "passkey" => {
+                    let logins = Rc::make_mut(&mut rt.program.logins);
+                    let login = Rc::make_mut(&mut logins[1]);
+                    login.options.get_or_insert_default().passkeys =
+                        ["github.com", "id.github.com"]
+                            .map(|site| backend::LoginPasskey {
+                                site: site.into(),
+                                username: "alex".into(),
+                                created: "28 May 2026".into(),
+                            })
+                            .into();
+                }
                 "synced" => announce(rt, sync_headline("Up to date", SyncTone::Fine)),
                 "sync-trouble" => announce(
                     rt,
@@ -563,7 +575,7 @@ fn settle<M: TextMeasure>(rt: &mut Runtime<Desktop, M>) {
     }
 }
 
-const SCENES: &str = "locked blocked setup list detail search empty sort-open authenticator tools tools-passphrase tools-strength activity history trash backups security settings-general settings-security settings-account settings-sync settings-browser settings-extras settings-data settings-about browser-approval demo-select+check-0+check-2 demo-select+check-0+move demo-add-item+add-card demo-add-item+add-secure-note demo-filter real-list real-detail real-account-1+edit-login real-account-1+check-breach real-nav-authenticator real-nav-security busy-nav-security busy-nav-security+show-duplicates real-nav-history real-nav-history+nav-activity real-nav-backups real-nav-trash real-approval real-quick real-synced real-sync-trouble real-nav-settings+settings-tab-sync+sync-create demo-account-1+copy-password+back demo-add-item+add-login+login-matching";
+const SCENES: &str = "locked blocked setup list detail search empty sort-open authenticator tools tools-passphrase tools-strength activity history trash backups security settings-general settings-security settings-account settings-sync settings-browser settings-extras settings-data settings-about browser-approval demo-select+check-0+check-2 demo-select+check-0+move demo-add-item+add-card demo-add-item+add-secure-note demo-filter real-list real-detail real-account-1+edit-login real-account-1+check-breach real-nav-authenticator real-nav-security busy-nav-security busy-nav-security+show-duplicates real-nav-history real-nav-history+nav-activity real-nav-backups real-nav-trash real-approval real-quick real-synced real-sync-trouble real-nav-settings+settings-tab-sync+sync-create demo-account-1+copy-password+back demo-add-item+add-login+login-matching real-passkey+account-1 real-passkey+nav-settings+settings-tab-data+export-file-1";
 const SETTINGS: &str = " real-settings-general real-settings-security real-settings-browser real-settings-data real-settings-extras";
 
 fn draw(
