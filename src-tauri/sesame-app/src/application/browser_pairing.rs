@@ -467,7 +467,7 @@ impl Pairings {
                     .ok()?;
                 let request = parse_pipe_request(clear).ok()?;
                 let receipt = match request.message_type.as_str() {
-                    "save" | "change" | "create" | "pending" => {
+                    "save" | "change" | "create" | "pending" | "passkey-create" => {
                         let mut guard = vault.session.lock().ok()?;
                         if vault.session_epoch() != epoch {
                             return None;

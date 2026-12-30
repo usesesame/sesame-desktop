@@ -192,7 +192,15 @@ pub fn vault_is_unlocked(vault: &VaultState) -> bool {
 pub fn request_needs_unlocked_vault(request: &BrowserRequest) -> bool {
     matches!(
         request.message_type.as_str(),
-        "fill" | "save" | "identity" | "card" | "totp" | "change" | "create"
+        "fill"
+            | "save"
+            | "identity"
+            | "card"
+            | "totp"
+            | "change"
+            | "create"
+            | "passkey-create"
+            | "passkey-use"
     ) || (request.message_type == "pending" && request.action.as_deref() == Some("accepted"))
 }
 
@@ -248,7 +256,9 @@ pub(super) fn unavailable_for_request(
         "identity" => BrowserResponse::identity_unavailable(&request.request_id, reason),
         "card" => BrowserResponse::card_unavailable(&request.request_id, reason),
         "totp" => BrowserResponse::totp_unavailable(&request.request_id, reason),
-        "change" | "create" | "pending" => BrowserResponse::operation_unavailable(request, reason),
+        "change" | "create" | "pending" | "passkey-create" | "passkey-use" => {
+            BrowserResponse::operation_unavailable(request, reason)
+        }
         _ => BrowserResponse::unavailable(request, reason),
     }
 }
@@ -262,6 +272,8 @@ fn unlock_wait_kind(request: &BrowserRequest) -> Option<ApprovalKind> {
         "totp" => Some(ApprovalKind::Totp),
         "change" => Some(ApprovalKind::Change),
         "create" => Some(ApprovalKind::Create),
+        "passkey-create" => Some(ApprovalKind::PasskeyCreate),
+        "passkey-use" => Some(ApprovalKind::PasskeyUse),
         _ => None,
     }
 }

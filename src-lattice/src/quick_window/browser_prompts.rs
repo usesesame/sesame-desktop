@@ -255,6 +255,170 @@ fn saving_creating_and_changing_logins_from_the_browser_can_be_undone() {
     });
 }
 
+fn passkey_request(kind: &str, verify: bool) -> BrowserRequest {
+    let mut asked = request(kind);
+    asked.version = 11;
+    let mut passkey = serde_json::json!({
+        "rpId": "orchard.example.com",
+        "challenge": "A".repeat(43),
+        "verify": verify,
+        "credentials": [],
+    });
+    if kind == "passkey-create" {
+        passkey["userHandle"] = "ZmljdGlvbmFs".into();
+        passkey["username"] = "reader@example.invalid".into();
+        passkey["displayName"] = "Fictional Reader".into();
+    }
+    asked.passkey = Some(serde_json::from_value(passkey).unwrap());
+    asked
+}
+
+#[test]
+fn a_passkey_is_created_and_used_only_after_the_window_allows_it() {
+    #[cfg(target_os = "linux")]
+    if run_in_test_wallet() {
+        return;
+    }
+    let dir = TempDataDir::new("browser-passkeys");
+    let Opened {
+        core,
+        mut window,
+        session: _session,
+        password,
+        ..
+    } = unlocked_window(&dir);
+    let connected = AtomicBool::new(true);
+    let core = &*core;
+    let passkeys = || {
+        let session = core.state.session.lock().unwrap();
+        let payload = session.as_ref().unwrap().open_payload().unwrap();
+        payload
+            .entries
+            .iter()
+            .map(|entry| entry.passkeys.len())
+            .sum::<usize>()
+    };
+    std::thread::scope(|scope| {
+        let reply = send(
+            scope,
+            core,
+            &connected,
+            passkey_request("passkey-use", false),
+        );
+        assert_eq!(reply.join().unwrap().reason.as_deref(), Some("noMatch"));
+
+        core.presence.revoke();
+        let reply = send(
+            scope,
+            core,
+            &connected,
+            passkey_request("passkey-create", true),
+        );
+        wait_for(&mut window, |w| node(w, "live-proof").is_some());
+        let text = prompt_text(&window);
+        for part in [
+            "Create a passkey for orchard.example.com?",
+            SITE,
+            "Orchard",
+            "New login",
+            "Master password",
+            "Create passkey",
+            "Not now",
+        ] {
+            assert!(text.contains(part), "{part} is missing from {text}");
+        }
+        enter(&mut window, "live-proof", "fictional wrong password");
+        allow(&mut window);
+        wait_for(&mut window, |w| node(w, "live-caution").is_some());
+        assert_eq!(passkeys(), 0);
+        enter(&mut window, "live-proof", password.as_str());
+        approve(&mut window);
+        let reply = reply.join().unwrap();
+        assert_eq!(reply.message_type, "passkey-created");
+        assert_eq!(passkeys(), 1);
+
+        core.presence
+            .grant_with_password_in(&core.state, &password)
+            .unwrap();
+        let reply = send(
+            scope,
+            core,
+            &connected,
+            passkey_request("passkey-use", true),
+        );
+        shown(&mut window);
+        assert!(node(&window, "live-proof").is_none());
+        core.presence.revoke();
+        allow(&mut window);
+        wait_for(&mut window, |w| node(w, "live-proof").is_some());
+        click(&mut window, "live-decline");
+        assert!(reply.join().unwrap().passkey.is_none());
+
+        core.presence
+            .grant_with_password_in(&core.state, &password)
+            .unwrap();
+        let reply = send(
+            scope,
+            core,
+            &connected,
+            passkey_request("passkey-use", true),
+        );
+        shown(&mut window);
+        let first = text_of(&window, "live-heading");
+        allow(&mut window);
+        wait_for(&mut window, |w| {
+            node(w, "live-heading").is_some() && text_of(w, "live-heading") != first
+        });
+        core.presence.revoke();
+        allow(&mut window);
+        assert!(reply.join().unwrap().passkey.is_none());
+
+        let reply = send(
+            scope,
+            core,
+            &connected,
+            passkey_request("passkey-use", false),
+        );
+        shown(&mut window);
+        assert!(node(&window, "live-proof").is_none());
+        let text = prompt_text(&window);
+        for part in [
+            "Sign in to orchard.example.com?",
+            "reader@example.invalid",
+            "Sign in",
+        ] {
+            assert!(text.contains(part), "{part} is missing from {text}");
+        }
+        approve(&mut window);
+        assert_eq!(reply.join().unwrap().message_type, "passkey-used");
+
+        let reply = send(
+            scope,
+            core,
+            &connected,
+            passkey_request("passkey-use", false),
+        );
+        shown(&mut window);
+        click(&mut window, "live-decline");
+        assert_eq!(
+            reply.join().unwrap().reason.as_deref(),
+            Some("approvalDeclined")
+        );
+
+        let reply = send(
+            scope,
+            core,
+            &connected,
+            passkey_request("passkey-create", false),
+        );
+        shown(&mut window);
+        connected.store(false, Ordering::Release);
+        assert!(reply.join().unwrap().passkey.is_none());
+        wait_for(&mut window, |w| node(w, "live-decline").is_none());
+        assert_eq!(passkeys(), 1);
+    });
+}
+
 #[test]
 fn a_locked_window_names_the_waiting_website() {
     #[cfg(target_os = "linux")]

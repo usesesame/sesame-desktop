@@ -322,6 +322,27 @@ pub struct BrowserTotpRequestEvent {
     pub expires_at_unix_ms: u64,
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PasskeyCandidate {
+    pub id: String,
+    pub title: String,
+    pub username: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserPasskeyRequestEvent {
+    pub approval_id: String,
+    pub origin: String,
+    pub hostname: String,
+    pub creating: bool,
+    pub verify: bool,
+    pub candidates: Vec<PasskeyCandidate>,
+    pub expires_in_seconds: u64,
+    pub expires_at_unix_ms: u64,
+}
+
 /// `new` versus `update`, decided by the extension from the page's own form structure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SaveKind {
@@ -363,6 +384,8 @@ pub enum ApprovalKind {
     Totp,
     Change,
     Create,
+    PasskeyCreate,
+    PasskeyUse,
 }
 
 /// Held credential, returned only while the approval is still bound.
@@ -416,6 +439,44 @@ pub fn resolve_browser_fill_in_state(
             approval_id,
             error,
         )),
+    }
+}
+
+pub fn resolve_browser_passkey_in_state(
+    state: &BrowserFillState,
+    effects: &dyn DesktopEffects,
+    kind: ApprovalKind,
+    approval_id: &str,
+    chosen: Option<String>,
+) -> VaultResult<ApprovalAnswer> {
+    if approval_id.is_empty() || approval_id.len() > 64 {
+        return Err(APPROVAL_GONE.into());
+    }
+    let decision = match chosen {
+        Some(id) => match native_selection(state, effects, kind, approval_id, id)? {
+            Some(decision) => decision,
+            None => return Ok(ApprovalAnswer::Waiting),
+        },
+        None => ApprovalDecision::Denied,
+    };
+    let denied = matches!(decision, ApprovalDecision::Denied);
+    match state.decide(approval_id, decision) {
+        Ok(()) => {
+            effects.record_browser_host_registration(if denied {
+                "passkey_denied"
+            } else {
+                "passkey_approved"
+            });
+            if denied {
+                effects.emit_browser_approval_cancelled(kind, approval_id, "denied");
+            }
+            Ok(if denied {
+                ApprovalAnswer::Declined
+            } else {
+                ApprovalAnswer::Sent
+            })
+        }
+        Err(error) => Err(rejected_decision(effects, kind, approval_id, error)),
     }
 }
 

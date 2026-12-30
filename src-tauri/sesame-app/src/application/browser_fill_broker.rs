@@ -16,8 +16,8 @@ use crate::vault::release_record::Outcome;
 use super::browser_fill::{
     ApprovalDecision, ApprovalKind, BrowserCardRequestEvent, BrowserChangeRequestEvent,
     BrowserCreateRequestEvent, BrowserFillCandidate, BrowserFillRequestEvent,
-    BrowserIdentityRequestEvent, BrowserSaveRequestEvent, BrowserTotpRequestEvent,
-    NormalizedOrigin, SaveKind, SavePayload, APPROVAL_TOO_SOON,
+    BrowserIdentityRequestEvent, BrowserPasskeyRequestEvent, BrowserSaveRequestEvent,
+    BrowserTotpRequestEvent, NormalizedOrigin, SaveKind, SavePayload, APPROVAL_TOO_SOON,
 };
 
 pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -393,6 +393,38 @@ impl NativePrompt {
                     ))
                 }
             }
+            ApprovalEvent::Passkey(event) => {
+                let chosen = event
+                    .candidates
+                    .iter()
+                    .find(|candidate| Some(candidate.id.as_str()) == selected)?;
+                let host = prompt_host(&event.hostname);
+                Some(if !event.creating {
+                    Self::new(
+                        "Use a passkey",
+                        format!(
+                            "Sign in to {host} with the passkey in {}?",
+                            named(&chosen.title, &chosen.username)
+                        ),
+                        "Sign in",
+                    )
+                } else if chosen.id == super::passkeys::NEW_LOGIN {
+                    Self::new(
+                        "Create a passkey",
+                        format!("Create a passkey for {host} and save it in a new login?"),
+                        "Create",
+                    )
+                } else {
+                    Self::new(
+                        "Create a passkey",
+                        format!(
+                            "Create a passkey for {host} and save it in {}?",
+                            named(&chosen.title, &chosen.username)
+                        ),
+                        "Create",
+                    )
+                })
+            }
             ApprovalEvent::Save(event) => {
                 let host = prompt_host(&event.hostname);
                 match selected {
@@ -453,6 +485,10 @@ pub enum ApprovalRequest {
         candidate_ids: HashSet<String>,
     },
     Create,
+    Passkey {
+        creating: bool,
+        candidate_ids: HashSet<String>,
+    },
 }
 
 impl ApprovalRequest {
@@ -462,7 +498,8 @@ impl ApprovalRequest {
             | Self::Identity { candidate_ids }
             | Self::Card { candidate_ids }
             | Self::Totp { candidate_ids }
-            | Self::Change { candidate_ids } => candidate_ids.contains(id),
+            | Self::Change { candidate_ids }
+            | Self::Passkey { candidate_ids, .. } => candidate_ids.contains(id),
             Self::Save { .. } | Self::Create => false,
         }
     }
@@ -477,6 +514,7 @@ pub enum ApprovalEvent {
     Totp(BrowserTotpRequestEvent),
     Change(BrowserChangeRequestEvent),
     Create(BrowserCreateRequestEvent),
+    Passkey(BrowserPasskeyRequestEvent),
 }
 
 struct PendingApproval {
@@ -619,6 +657,17 @@ impl BrowserFillState {
                 candidate_ids.iter().cloned().collect(),
             ),
             ApprovalRequest::Create => (ApprovalKind::Create, Vec::new()),
+            ApprovalRequest::Passkey {
+                creating,
+                candidate_ids,
+            } => (
+                if *creating {
+                    ApprovalKind::PasskeyCreate
+                } else {
+                    ApprovalKind::PasskeyUse
+                },
+                candidate_ids.iter().cloned().collect(),
+            ),
             ApprovalRequest::Save { candidates, .. } => (
                 ApprovalKind::Save,
                 candidates

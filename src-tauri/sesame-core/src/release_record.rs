@@ -59,6 +59,8 @@ pub enum EntryKind {
     BrowserIdentity,
     BrowserChange,
     BrowserCreate,
+    BrowserPasskeyCreate,
+    BrowserPasskeyUse,
     Reveal,
     Copy,
     AutoType,
@@ -98,6 +100,8 @@ impl EntryKind {
                 | Self::BrowserIdentity
                 | Self::BrowserChange
                 | Self::BrowserCreate
+                | Self::BrowserPasskeyCreate
+                | Self::BrowserPasskeyUse
         )
     }
 
@@ -178,6 +182,7 @@ pub enum FieldKind {
     LicenseKey,
     DocumentNumber,
     NoteContent,
+    Passkey,
     Other,
 }
 
@@ -203,6 +208,7 @@ impl FieldKind {
             "licenseKey" => Self::LicenseKey,
             "documentNumber" => Self::DocumentNumber,
             "content" => Self::NoteContent,
+            "passkey" => Self::Passkey,
             key if key.starts_with("field:") => Self::CustomField,
             key if key.starts_with("legacy") => Self::LegacyField,
             _ => Self::Other,
@@ -2020,7 +2026,7 @@ mod tests {
         let shapes = [
             r#"{"seq":1,"at":AT,"kind":"browserFill","outcome":"partlyReleased","itemId":"item-0","itemKind":"login","host":"example.com","count":1}"#,
             r#"{"seq":1,"at":AT,"kind":"browserFill","outcome":"released","itemId":"item-0","itemKind":"login","host":"example.com","count":1,"device":"fictional-laptop"}"#,
-            r#"{"seq":1,"at":AT,"kind":"browserFill","outcome":"released","itemId":"item-0","fields":["passkey"],"host":"example.com","count":1}"#,
+            r#"{"seq":1,"at":AT,"kind":"browserFill","outcome":"released","itemId":"item-0","fields":["fictionalLaterField"],"host":"example.com","count":1}"#,
             r#"{"seq":1,"at":AT,"kind":"browserFill","outcome":"released","itemId":"item-0","host":"example.com","matchKind":"subdomain","count":1}"#,
             r#"{"seq":1,"at":AT,"kind":"browserFill","outcome":"released","itemId":"item-0","host":"example.com"}"#,
             r#"{"seq":1,"at":AT,"kind":"newer","outcome":"noted","count":1}"#,

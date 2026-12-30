@@ -1,3 +1,4 @@
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -10,6 +11,8 @@ pub const LOOKALIKE_PROTOCOL_VERSION: u8 = 5;
 pub const SITE_MATCH_PROTOCOL_VERSION: u8 = 7;
 pub const PENDING_PASSWORD_PROTOCOL_VERSION: u8 = 8;
 pub const LOCKED_AND_SIGNUP_PROTOCOL_VERSION: u8 = 9;
+pub const PASSKEY_PROTOCOL_VERSION: u8 = 11;
+pub const MAX_PASSKEY_CREDENTIALS: usize = 64;
 pub const MAX_NATIVE_MESSAGE_BYTES: usize = 16 * 1024;
 pub const MAX_CREDENTIAL_FIELD_BYTES: usize = 4096;
 pub const MAX_LOOKALIKE_HOST_CHARS: usize = 128;
@@ -60,6 +63,10 @@ pub fn parse_card_fields(value: &str) -> Option<Vec<String>> {
     Some(fields)
 }
 
+pub fn is_passkey_operation(message_type: &str) -> bool {
+    matches!(message_type, "passkey-create" | "passkey-use")
+}
+
 pub fn supported_protocol_version(message_type: &str, version: u8) -> bool {
     match message_type {
         "fill" => matches!(
@@ -78,6 +85,7 @@ pub fn supported_protocol_version(message_type: &str, version: u8) -> bool {
             PENDING_PASSWORD_PROTOCOL_VERSION | LOCKED_AND_SIGNUP_PROTOCOL_VERSION
         ),
         "change" | "pending" => version == PENDING_PASSWORD_PROTOCOL_VERSION,
+        "passkey-create" | "passkey-use" => version == PASSKEY_PROTOCOL_VERSION,
         _ => false,
     }
 }
@@ -110,6 +118,69 @@ pub fn create_carries_username(version: u8) -> bool {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PasskeyRequest {
+    pub rp_id: String,
+    pub challenge: String,
+    pub verify: bool,
+    pub credentials: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_handle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+}
+
+fn decoded_len(value: &str) -> Option<usize> {
+    URL_SAFE_NO_PAD.decode(value).ok().map(|bytes| bytes.len())
+}
+
+impl PasskeyRequest {
+    fn validate(&self, creating: bool) -> bool {
+        let bounded = |value: &Option<String>| {
+            value
+                .as_deref()
+                .is_some_and(|value| value.len() <= MAX_CREDENTIAL_FIELD_BYTES)
+        };
+        let user_valid = if creating {
+            self.user_handle
+                .as_deref()
+                .and_then(decoded_len)
+                .is_some_and(|length| (1..=64).contains(&length))
+                && bounded(&self.username)
+                && bounded(&self.display_name)
+        } else {
+            self.user_handle.is_none() && self.username.is_none() && self.display_name.is_none()
+        };
+        user_valid
+            && (1..=253).contains(&self.rp_id.len())
+            && decoded_len(&self.challenge).is_some_and(|length| (16..=1024).contains(&length))
+            && self.credentials.len() <= MAX_PASSKEY_CREDENTIALS
+            && self
+                .credentials
+                .iter()
+                .all(|id| decoded_len(id).is_some_and(|length| (1..=1023).contains(&length)))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PasskeyAnswer {
+    pub credential_id: String,
+    pub client_data: String,
+    pub authenticator_data: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attestation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_handle: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BrowserRequest {
     pub version: u8,
     #[serde(rename = "type")]
@@ -137,6 +208,8 @@ pub struct BrowserRequest {
     pub handle: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passkey: Option<PasskeyRequest>,
 }
 
 impl Drop for BrowserRequest {
@@ -170,6 +243,7 @@ impl BrowserRequest {
     pub fn validate(&self) -> bool {
         if !valid_identifier(&self.request_id)
             || !supported_protocol_version(&self.message_type, self.version)
+            || self.passkey.is_some() != is_passkey_operation(&self.message_type)
         {
             return false;
         }
@@ -288,6 +362,14 @@ impl BrowserRequest {
                     && self.kind.is_none()
                     && self.style.is_none()
                     && self.size.is_none()
+            }
+            "passkey-create" | "passkey-use" => {
+                valid_request_origin(self.origin.as_deref())
+                    && self.passkey.as_ref().is_some_and(|passkey| {
+                        passkey.validate(self.message_type == "passkey-create")
+                    })
+                    && self.fields.is_none()
+                    && no_save_payload
             }
             _ => false,
         }
@@ -453,6 +535,8 @@ pub struct BrowserResponse {
     pub handle: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passkey: Option<PasskeyAnswer>,
 }
 
 impl BrowserResponse {
@@ -513,6 +597,7 @@ impl BrowserResponse {
             new_password: None,
             handle: None,
             state: None,
+            passkey: None,
         }
     }
 
@@ -541,6 +626,7 @@ impl BrowserResponse {
             new_password: None,
             handle: None,
             state: None,
+            passkey: None,
         }
     }
 
@@ -570,6 +656,7 @@ impl BrowserResponse {
             new_password: None,
             handle: None,
             state: None,
+            passkey: None,
         }
     }
 
@@ -604,6 +691,7 @@ impl BrowserResponse {
             new_password: None,
             handle: None,
             state: None,
+            passkey: None,
         }
     }
 
@@ -632,6 +720,7 @@ impl BrowserResponse {
             new_password: None,
             handle: None,
             state: None,
+            passkey: None,
         }
     }
 
@@ -660,6 +749,7 @@ impl BrowserResponse {
             new_password: None,
             handle: None,
             state: None,
+            passkey: None,
         }
     }
 
@@ -692,6 +782,7 @@ impl BrowserResponse {
             new_password: None,
             handle: None,
             state: None,
+            passkey: None,
         }
     }
 
@@ -724,6 +815,7 @@ impl BrowserResponse {
             new_password: None,
             handle: None,
             state: None,
+            passkey: None,
         }
     }
 
@@ -752,6 +844,7 @@ impl BrowserResponse {
             new_password: None,
             handle: None,
             state: None,
+            passkey: None,
         }
     }
 
@@ -781,6 +874,7 @@ impl BrowserResponse {
             new_password: None,
             handle: None,
             state: None,
+            passkey: None,
         }
     }
 
@@ -809,6 +903,7 @@ impl BrowserResponse {
             new_password: None,
             handle: None,
             state: None,
+            passkey: None,
         }
     }
 
@@ -837,6 +932,7 @@ impl BrowserResponse {
             new_password: None,
             handle: None,
             state: None,
+            passkey: None,
         }
     }
 
@@ -865,6 +961,7 @@ impl BrowserResponse {
             new_password: None,
             handle: None,
             state: None,
+            passkey: None,
         }
     }
 
@@ -893,6 +990,7 @@ impl BrowserResponse {
             new_password: None,
             handle: None,
             state: None,
+            passkey: None,
         }
     }
 
@@ -921,6 +1019,7 @@ impl BrowserResponse {
             new_password: None,
             handle: None,
             state: None,
+            passkey: None,
         }
     }
 
@@ -971,11 +1070,23 @@ impl BrowserResponse {
         response
     }
 
+    pub fn passkey_answer(request: &BrowserRequest, answer: PasskeyAnswer) -> Self {
+        let message_type = if request.message_type == "passkey-create" {
+            "passkey-created"
+        } else {
+            "passkey-used"
+        };
+        let mut response = Self::bare(request.version, message_type, &request.request_id);
+        response.passkey = Some(answer);
+        response
+    }
+
     pub fn operation_unavailable(request: &BrowserRequest, reason: &'static str) -> Self {
         let message_type = match request.message_type.as_str() {
             "change" => "change-unavailable",
             "create" => "create-unavailable",
             "pending" => "pending-unavailable",
+            "passkey-create" | "passkey-use" => "passkey-unavailable",
             _ => "fill-unavailable",
         };
         let mut response = Self::bare(request.version, message_type, &request.request_id);
@@ -1006,6 +1117,12 @@ impl BrowserResponse {
         let no_identity = self.identity.is_none();
         let no_card = self.card.is_none();
         let no_code = self.code.is_none() && self.remaining_seconds.is_none();
+        if is_passkey_operation(&request.message_type) {
+            return self.validate_passkey_for(request) && self.within_message_budget();
+        }
+        if self.passkey.is_some() {
+            return false;
+        }
         if request.message_type != "card" && !no_card {
             return false;
         }
@@ -1329,6 +1446,58 @@ impl BrowserResponse {
         }
     }
 
+    fn validate_passkey_for(&self, request: &BrowserRequest) -> bool {
+        let quiet = self.installed.is_none()
+            && self.desktop_available.is_none()
+            && self.locked.is_none()
+            && self.fill_available.is_none()
+            && self.opened.is_none()
+            && self.saved.is_none()
+            && self.identity.is_none()
+            && self.card.is_none()
+            && self.code.is_none()
+            && self.remaining_seconds.is_none()
+            && self.username.is_none()
+            && self.password.is_none()
+            && self.current_password.is_none()
+            && self.new_password.is_none()
+            && self.handle.is_none()
+            && self.state.is_none()
+            && self.match_kind.is_none()
+            && self.lookalike.is_none();
+        let answered = match self.message_type.as_str() {
+            "passkey-created" => {
+                request.message_type == "passkey-create"
+                    && self.passkey.as_ref().is_some_and(|answer| {
+                        answer.attestation.is_some()
+                            && answer.public_key.is_some()
+                            && answer.signature.is_none()
+                            && answer.user_handle.is_none()
+                    })
+            }
+            "passkey-used" => {
+                request.message_type == "passkey-use"
+                    && self.passkey.as_ref().is_some_and(|answer| {
+                        answer.attestation.is_none()
+                            && answer.public_key.is_none()
+                            && answer.signature.is_some()
+                            && answer.user_handle.is_some()
+                    })
+            }
+            "passkey-unavailable" => {
+                self.passkey.is_none() && self.reason.as_deref().is_some_and(valid_reason)
+            }
+            "error" => {
+                self.passkey.is_none() && self.message.as_deref().is_some_and(valid_error_message)
+            }
+            _ => false,
+        };
+        quiet
+            && answered
+            && self.reason.is_some() == (self.message_type == "passkey-unavailable")
+            && self.message.is_some() == (self.message_type == "error")
+    }
+
     /// Every accepted response must fit the frame the host can write.
     fn within_message_budget(&self) -> bool {
         self.to_zeroizing_bytes()
@@ -1448,6 +1617,7 @@ mod tests {
             size: None,
             handle: None,
             action: None,
+            passkey: None,
         }
     }
 
@@ -1466,6 +1636,7 @@ mod tests {
             size: None,
             handle: None,
             action: None,
+            passkey: None,
         }
     }
 
@@ -1493,6 +1664,7 @@ mod tests {
             size: None,
             handle: None,
             action: None,
+            passkey: None,
         };
         assert!(capability.validate());
         let mut legacy_capability = capability.clone();
@@ -1624,6 +1796,7 @@ mod tests {
             size: None,
             handle: None,
             action: None,
+            passkey: None,
         }
     }
 
@@ -1879,6 +2052,7 @@ mod tests {
             size: None,
             handle: None,
             action: None,
+            passkey: None,
         };
         assert!(card.validate());
         assert!(
@@ -2050,6 +2224,7 @@ mod tests {
             size: Some(20),
             handle: None,
             action: None,
+            passkey: None,
         }
     }
 
@@ -2087,6 +2262,26 @@ mod tests {
             vectors["protocolVersion"],
             LOCKED_AND_SIGNUP_PROTOCOL_VERSION
         );
+        for case in vectors["requestCases"].as_array().expect("request cases") {
+            let valid = serde_json::from_value::<BrowserRequest>(case["message"].clone())
+                .is_ok_and(|request| request.validate());
+            assert_eq!(valid, case["valid"] == true, "{}", case["name"]);
+        }
+        for case in vectors["responseCases"].as_array().expect("response cases") {
+            let request: BrowserRequest =
+                serde_json::from_value(case["request"].clone()).expect("request");
+            let accepted = serde_json::from_value::<BrowserResponse>(case["message"].clone())
+                .is_ok_and(|response| response.validate_for(&request));
+            assert_eq!(accepted, case["hostValid"] == true, "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn the_version_eleven_vectors_replay_against_the_host_rules() {
+        let vectors: serde_json::Value =
+            serde_json::from_str(include_str!("../../contracts/browser/v11/vectors.json"))
+                .expect("vectors");
+        assert_eq!(vectors["protocolVersion"], PASSKEY_PROTOCOL_VERSION);
         for case in vectors["requestCases"].as_array().expect("request cases") {
             let valid = serde_json::from_value::<BrowserRequest>(case["message"].clone())
                 .is_ok_and(|request| request.validate());
@@ -2210,6 +2405,7 @@ mod tests {
             size: None,
             handle: None,
             action: None,
+            passkey: None,
         };
         assert!(save.validate());
         let bytes = save.to_zeroizing_bytes().expect("the request encodes");
@@ -2231,6 +2427,7 @@ mod tests {
             size: None,
             handle: None,
             action: None,
+            passkey: None,
         }
     }
 

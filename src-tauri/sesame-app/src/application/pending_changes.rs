@@ -211,7 +211,7 @@ pub fn change_response_at_epoch(
     }
 }
 
-fn stale(
+pub(super) fn stale(
     vault: &VaultState,
     effects: &dyn DesktopEffects,
     approval: &BrowserApproval,
@@ -526,7 +526,11 @@ pub fn create_response_at_epoch(
     }
 }
 
-fn new_login(origin: &NormalizedOrigin, password: String, username: Option<&str>) -> LoginInput {
+pub(super) fn new_login(
+    origin: &NormalizedOrigin,
+    password: String,
+    username: Option<&str>,
+) -> LoginInput {
     LoginInput {
         urls: Vec::new(),
         tags: Vec::new(),

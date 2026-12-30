@@ -43,6 +43,8 @@ pub fn entry_kind(kind: ApprovalKind) -> EntryKind {
         ApprovalKind::Totp => EntryKind::BrowserTotp,
         ApprovalKind::Change => EntryKind::BrowserChange,
         ApprovalKind::Create => EntryKind::BrowserCreate,
+        ApprovalKind::PasskeyCreate => EntryKind::BrowserPasskeyCreate,
+        ApprovalKind::PasskeyUse => EntryKind::BrowserPasskeyUse,
     }
 }
 
