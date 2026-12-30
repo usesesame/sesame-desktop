@@ -590,6 +590,11 @@ fn passkey_request(creating: bool) -> std::sync::Arc<approval::Offer> {
     let mut choices = vec![login("GitHub", "alex@home.test")];
     if creating {
         choices.push(login("New login", "alex@home.test"));
+    } else {
+        choices[0].note = "Created 30 Dec 2026, 14:32".into();
+        let mut older = login("GitHub", "alex@home.test");
+        older.note = "Created 28 May 2026, 09:05".into();
+        choices.push(older);
     }
     std::sync::Arc::new(approval::Offer {
         id: 1,

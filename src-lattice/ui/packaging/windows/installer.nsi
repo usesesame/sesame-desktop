@@ -9,7 +9,7 @@ ManifestDPIAwareness PerMonitorV2
 !include "WordFunc.nsh"
 
 !ifndef VERSION
-  !define VERSION "0.9.1"
+  !define VERSION "0.10.0"
 !endif
 !ifndef OUTFILE
   !define OUTFILE "Sesame_${VERSION}_x64-setup.exe"

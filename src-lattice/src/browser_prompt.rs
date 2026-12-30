@@ -1,6 +1,10 @@
-use crate::{activity::short_date, host::HostCore, services::local_time};
+use crate::{
+    activity::short_date,
+    host::HostCore,
+    services::{local_time, when},
+};
 use sesame_app::application::{
-    browser_fill::{BrowserFillCandidate, is_control_or_format},
+    browser_fill::{BrowserFillCandidate, PasskeyCandidate, is_control_or_format},
     browser_fill_broker::ApprovalEvent,
     release_record::{ReleaseRecordHint, release_record_hint_in_state},
 };
@@ -104,6 +108,17 @@ fn account(row: &BrowserFillCandidate) -> String {
         .find(|name| !name.is_empty())
         .cloned()
         .unwrap_or_else(|| "No username saved".into())
+}
+
+fn passkey_age(candidate: &PasskeyCandidate, all: &[PasskeyCandidate]) -> String {
+    let same_account = all
+        .iter()
+        .filter(|other| other.username == candidate.username)
+        .count();
+    match candidate.created_at.filter(|_| same_account > 1) {
+        Some(at) => format!("Created {}", when(at)),
+        None => String::new(),
+    }
 }
 
 fn logins(
@@ -257,7 +272,7 @@ fn describe(event: &ApprovalEvent, hint: Option<&ReleaseRecordHint>) -> Prompt {
                             } else {
                                 candidate.username.clone()
                             },
-                            note: String::new(),
+                            note: passkey_age(candidate, &e.candidates),
                             action: if e.creating {
                                 "Create passkey"
                             } else {

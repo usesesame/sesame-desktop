@@ -389,6 +389,7 @@ fn a_passkey_is_created_and_used_only_after_the_window_allows_it() {
         ] {
             assert!(text.contains(part), "{part} is missing from {text}");
         }
+        assert!(!text.contains("Created "), "{text}");
         approve(&mut window);
         assert_eq!(reply.join().unwrap().message_type, "passkey-used");
 
@@ -404,6 +405,7 @@ fn a_passkey_is_created_and_used_only_after_the_window_allows_it() {
             reply.join().unwrap().reason.as_deref(),
             Some("approvalDeclined")
         );
+        wait_for(&mut window, |w| node(w, "live-decline").is_none());
 
         let reply = send(
             scope,
@@ -412,10 +414,24 @@ fn a_passkey_is_created_and_used_only_after_the_window_allows_it() {
             passkey_request("passkey-create", false),
         );
         shown(&mut window);
+        approve(&mut window);
+        assert_eq!(reply.join().unwrap().message_type, "passkey-created");
+        assert_eq!(passkeys(), 2);
+        wait_for(&mut window, |w| node(w, "live-decline").is_none());
+
+        let reply = send(
+            scope,
+            core,
+            &connected,
+            passkey_request("passkey-use", false),
+        );
+        shown(&mut window);
+        let text = prompt_text(&window);
+        assert_eq!(text.matches("Created ").count(), 2, "{text}");
         connected.store(false, Ordering::Release);
         assert!(reply.join().unwrap().passkey.is_none());
         wait_for(&mut window, |w| node(w, "live-decline").is_none());
-        assert_eq!(passkeys(), 1);
+        assert_eq!(passkeys(), 2);
     });
 }
 
