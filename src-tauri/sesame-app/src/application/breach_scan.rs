@@ -18,8 +18,7 @@ pub const BREACH_SCAN_PROGRESS_EVENT: &str = "breach-scan-progress";
 pub const BREACH_SCAN_FINISHED_EVENT: &str = "breach-scan-finished";
 pub const SHA1_PREFIX_CHARS: usize = 5;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, ts_rs::TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum BreachScanPhase {
     #[default]
@@ -29,8 +28,7 @@ pub enum BreachScanPhase {
     Cancelled,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum BreachVerdict {
     Breached,
@@ -38,8 +36,7 @@ pub enum BreachVerdict {
     Unknown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoginBreachCheck {
     pub id: String,
@@ -90,8 +87,7 @@ impl std::fmt::Debug for LoginRange {
     }
 }
 
-#[derive(Debug, Clone, Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BreachScanReport {
     pub phase: BreachScanPhase,
@@ -111,8 +107,7 @@ impl BreachScanReport {
     }
 }
 
-#[derive(Debug, Clone, Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BreachScanProgress {
     pub checked: usize,

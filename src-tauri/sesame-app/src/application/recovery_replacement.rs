@@ -28,8 +28,7 @@ struct StoredRequest {
     sealed: CipherBlob,
 }
 
-#[derive(Serialize, Clone, Debug, Default, PartialEq, Eq, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryReplacementStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -40,8 +39,7 @@ pub struct RecoveryReplacementStatus {
     pub time_confirmed: bool,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryReplacementResult {
     pub recovery_kit: String,

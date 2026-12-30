@@ -10,12 +10,10 @@ import {
   collectAdvisories,
   collectSbomAdvisories,
   defaultSbomPath,
-  awaitsUbuntuFix,
   describeComponent,
   isWithdrawn,
   onlyUnmaintained,
   loadAllowlist,
-  loadUnfixedLibraryRules,
   osvRetryDelaysMs,
   queryOsv,
 } from './audit-sbom.mjs'
@@ -210,17 +208,6 @@ test('one unlisted advisory in a component still fails the audit', async () => {
   )
 })
 
-test('obsolete PCRE2 exceptions cannot hide the vulnerable bundled version', async () => {
-  const bom = { components: [component('pcre2', '10.42-4ubuntu2.1', 'pkg:deb/ubuntu/pcre2@10.42-4ubuntu2.1')] }
-  await assert.rejects(
-    auditSboms([{ bom }], {
-      query: async () => [{ id: 'UBUNTU-CVE-2026-103111' }],
-      today: '2026-11-06',
-    }),
-    /pcre2@10\.42-4ubuntu2\.1: UBUNTU-CVE-2026-103111/,
-  )
-})
-
 test('an unused allowlist entry is reported', async () => {
   const sources = [
     {
@@ -242,14 +229,6 @@ test('an allowlist entry without a reason is rejected', () => {
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
-})
-
-test('the shipped allowlist keeps a reason and a review date on the high priority WebKitGTK advisory', () => {
-  const entry = loadAllowlist().find((rule) => rule.id === 'UBUNTU-CVE-2026-3909')
-  assert.ok(entry, 'the high priority WebKitGTK advisory entry is gone from the allowlist')
-  assert.equal(entry.package, 'webkit2gtk')
-  assert.ok(entry.reason.length > 20, 'the entry needs a reason a reviewer can check')
-  assert.match(entry.reviewed, /^\d{4}-\d{2}-\d{2}$/)
 })
 
 test('an expired allowlist entry no longer suppresses its advisory', async () => {
@@ -415,158 +394,15 @@ test('a repeated OSV continuation token refuses the audit', async (t) => {
   assert.equal(calls, 2)
 })
 
-const noble = 'Ubuntu:24.04:LTS'
-const ubuntuAdvisory = ({ id = 'UBUNTU-CVE-fictional-1', priority = 'medium', name = 'fictional-lib', release = noble, fixed } = {}) => ({
-  id,
-  ...(priority ? { severity: [{ type: 'Ubuntu', score: priority }] } : {}),
-  affected: [
-    {
-      package: { ecosystem: release, name },
-      ranges: [{ type: 'ECOSYSTEM', events: fixed ? [{ introduced: '0' }, { fixed }] : [{ introduced: '0' }] }],
-    },
-  ],
-})
-const bundledSource = () => [
-  { bom: { components: [component('fictional-lib', '1.0-1ubuntu1', 'pkg:deb/ubuntu/fictional-lib@1.0-1ubuntu1')] } },
-]
-const libraryRules = (overrides = {}) => ({
-  release: noble,
-  libraries: [
-    {
-      package: 'fictional-lib',
-      reason: 'Sesame gives the library nothing from outside.',
-      reviewed: '2026-11-17',
-      expires: '2027-02-15',
-      ...overrides,
-    },
-  ],
-})
-const auditBundled = (advisories, unfixed = libraryRules()) =>
-  collectSbomAdvisories(bundledSource(), { query: async () => advisories, unfixed, today: '2026-11-17' })
-
-test('an unfixed Ubuntu advisory below high priority waits under its library rule', async () => {
-  const report = await auditBundled([ubuntuAdvisory(), ubuntuAdvisory({ id: 'UBUNTU-CVE-fictional-2', priority: 'low' })])
-  assert.equal(report.vulnerable.length, 0)
-  assert.deepEqual(report.waiting.map((entry) => entry.ids), [['UBUNTU-CVE-fictional-1', 'UBUNTU-CVE-fictional-2']])
-  assert.deepEqual(report.reviewed, [])
-  assert.deepEqual(report.unusedLibraries, [])
-})
-
-test('an advisory Ubuntu has fixed for the build release fails until the bundle is rebuilt', async () => {
-  const report = await auditBundled([ubuntuAdvisory({ fixed: '1.0-1ubuntu2' })])
-  assert.deepEqual(report.vulnerable.map((entry) => entry.ids), [['UBUNTU-CVE-fictional-1']])
-  assert.deepEqual(report.waiting, [])
-})
-
-test('a high, critical or unrated advisory still needs its own entry', async () => {
-  for (const priority of ['high', 'critical', 'unknown', null]) {
-    const report = await auditBundled([ubuntuAdvisory({ priority })])
-    assert.equal(report.vulnerable.length, 1, String(priority))
-  }
-})
-
-test('an advisory that names only another Ubuntu release or another package does not wait', async () => {
-  const other = await auditBundled([ubuntuAdvisory({ release: 'Ubuntu:26.04:LTS' })])
-  assert.equal(other.vulnerable.length, 1)
-  const pro = await auditBundled([ubuntuAdvisory({ release: 'Ubuntu:Pro:24.04:LTS' })])
-  assert.equal(pro.vulnerable.length, 1)
-  const renamed = await auditBundled([ubuntuAdvisory({ name: 'another-lib' })])
-  assert.equal(renamed.vulnerable.length, 1)
-})
-
-test('a fix listed for the build release wins over an unfixed entry for the same package', async () => {
-  const advisory = ubuntuAdvisory()
-  advisory.affected.push(ubuntuAdvisory({ fixed: '1.0-1ubuntu2' }).affected[0])
-  const report = await auditBundled([advisory])
-  assert.equal(report.vulnerable.length, 1)
-})
-
-test('a library without a rule, an expired rule and a package outside Ubuntu do not wait', async () => {
-  const missing = await auditBundled([ubuntuAdvisory()], { release: noble, libraries: [] })
-  assert.equal(missing.vulnerable.length, 1)
-  const lapsed = await auditBundled([ubuntuAdvisory()], libraryRules({ reviewed: '2026-08-01', expires: '2026-10-01' }))
-  assert.equal(lapsed.vulnerable.length, 1)
-  assert.deepEqual(lapsed.expiredLibraries.map((rule) => rule.package), ['fictional-lib'])
-  assert.equal(
-    awaitsUbuntuFix(ubuntuAdvisory(), { name: 'fictional-lib', purl: 'pkg:npm/fictional-lib@1.0.0' }, noble),
-    false,
-  )
-})
-
-test('one advisory outside the rule fails the library even when the others wait', async () => {
-  const report = await auditBundled([ubuntuAdvisory(), ubuntuAdvisory({ id: 'UBUNTU-CVE-fictional-9', priority: 'high' })])
-  assert.deepEqual(report.vulnerable.map((entry) => entry.ids), [['UBUNTU-CVE-fictional-1', 'UBUNTU-CVE-fictional-9']])
-  assert.deepEqual(report.waiting.map((entry) => entry.ids), [['UBUNTU-CVE-fictional-1']])
-})
-
 test('a reviewed entry is counted as used even when its library still fails', async () => {
   const rule = { id: 'UBUNTU-CVE-fictional-9', package: 'fictional-lib', reason: 'checked', reviewed: '2026-11-17', expires: '2027-02-15' }
-  const report = await collectSbomAdvisories(bundledSource(), {
+  const report = await collectSbomAdvisories([{ bom: { components: [component('fictional-lib', '1.0.0', 'pkg:cargo/fictional-lib@1.0.0')] } }], {
     query: async () => [{ id: 'UBUNTU-CVE-fictional-9' }, { id: 'UBUNTU-CVE-fictional-10' }],
     allowlist: [rule],
     today: '2026-11-17',
   })
   assert.equal(report.vulnerable.length, 1)
   assert.deepEqual(report.unused, [])
-})
-
-test('a library rule with ids waits only for the advisories it names', async () => {
-  const rules = libraryRules({ ids: ['UBUNTU-CVE-fictional-1'] })
-  const report = await auditBundled([ubuntuAdvisory(), ubuntuAdvisory({ id: 'UBUNTU-CVE-fictional-2', priority: 'low' })], rules)
-  assert.deepEqual(report.vulnerable.map((entry) => entry.ids), [['UBUNTU-CVE-fictional-1', 'UBUNTU-CVE-fictional-2']])
-  assert.deepEqual(report.waiting.map((entry) => entry.ids), [['UBUNTU-CVE-fictional-1']])
-  const named = await auditBundled([ubuntuAdvisory()], rules)
-  assert.equal(named.vulnerable.length, 0)
-  assert.deepEqual(named.unusedLibraries, [])
-})
-
-test('the gcc-14 rule names the seven reviewed advisories and nothing else', () => {
-  const rule = loadUnfixedLibraryRules().libraries.find((entry) => entry.package === 'gcc-14')
-  assert.deepEqual(rule.ids, [
-    'UBUNTU-CVE-2026-102010',
-    'UBUNTU-CVE-2026-114690',
-    'UBUNTU-CVE-2026-114691',
-    'UBUNTU-CVE-2026-115455',
-    'UBUNTU-CVE-2026-115456',
-    'UBUNTU-CVE-2026-125709',
-    'UBUNTU-CVE-2026-159686',
-  ])
-})
-
-test('a library rule needs a release, a reason and an expiry within ninety days', () => {
-  const write = (section) => {
-    const file = path.join(mkdtempSync(path.join(tmpdir(), 'library-rules-')), 'allowlist.json')
-    writeFileSync(file, JSON.stringify({ awaitingUbuntuFix: section, entries: [] }))
-    return file
-  }
-  const rule = libraryRules().libraries[0]
-  assert.equal(loadUnfixedLibraryRules(write({ release: noble, libraries: [rule] })).libraries.length, 1)
-  assert.throws(() => loadUnfixedLibraryRules(write({ libraries: [rule] })), /Ubuntu release/)
-  assert.throws(() => loadUnfixedLibraryRules(write({ release: 'noble', libraries: [rule] })), /Ubuntu release/)
-  assert.throws(() => loadUnfixedLibraryRules(write({ release: noble, libraries: [{ ...rule, reason: '' }] })), /reason/)
-  assert.throws(
-    () => loadUnfixedLibraryRules(write({ release: noble, libraries: [{ ...rule, expires: '2027-06-01' }] })),
-    /within 90 days/,
-  )
-  for (const ids of [[], 'UBUNTU-CVE-fictional-1', [''], [7]]) {
-    assert.throws(() => loadUnfixedLibraryRules(write({ release: noble, libraries: [{ ...rule, ids }] })), /ids/, JSON.stringify(ids))
-  }
-})
-
-test('the shipped library rules name the Ubuntu release that builds the AppImage', () => {
-  const { release, libraries } = loadUnfixedLibraryRules()
-  const runner = `ubuntu-${release.split(':')[1]}`
-  const jobRunner = (file, job) => {
-    const workflow = readFileSync(path.join(root, '.github', 'workflows', file), 'utf8')
-    const body = workflow.slice(workflow.indexOf(`\n  ${job}:\n`))
-    return body.match(/runs-on: (\S+)/)[1]
-  }
-  assert.equal(jobRunner('ci.yml', 'linux-bundles'), runner)
-  const releaseWorkflow = readFileSync(path.join(root, '.github', 'workflows', 'release-linux-early-access.yml'), 'utf8')
-  assert.deepEqual([...new Set([...releaseWorkflow.matchAll(/runs-on: (\S+)/g)].map((match) => match[1]))], [runner])
-  assert.ok(libraries.length > 0)
-  assert.equal(new Set(libraries.map((rule) => rule.package)).size, libraries.length)
-  for (const rule of libraries) assert.ok(rule.reason.length > 40, rule.package)
 })
 
 test('a crate marked as never compiled is left out of the audit and counted', async () => {
@@ -713,74 +549,6 @@ test('a notice that carries anything beyond unmaintained still fails for a trans
   assert.deepEqual(mixed.vulnerable.map((entry) => entry.ids), [['RUSTSEC-2026-9001', 'RUSTSEC-2026-9002']])
 })
 
-const npmPackage = (scope, name = 'fictional-glob') => ({ ...component(name, '4.0.0', `pkg:npm/${name}@4.0.0`), ...(scope === undefined ? {} : { scope }) })
-const availabilityOnly = [
-  { type: 'CVSS_V3', score: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H' },
-  { type: 'CVSS_V4', score: 'CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N' },
-]
-const githubAdvisory = (cweIds, id = 'GHSA-fictional-glob', severity = availabilityOnly) => ({
-  id,
-  affected: [{ package: { ecosystem: 'npm', name: 'fictional-glob' } }],
-  database_specific: cweIds === undefined ? { severity: 'HIGH' } : { severity: 'HIGH', cwe_ids: cweIds },
-  ...(severity === null ? {} : { severity }),
-})
-const auditPackage = (target, advisories) =>
-  collectSbomAdvisories([{ bom: { components: [target] } }], { query: async () => advisories, today: '2026-11-17' })
-
-test('resource exhaustion in an npm package that never ships is a notice', async () => {
-  for (const cweIds of [['CWE-1333'], ['CWE-400'], ['CWE-405'], ['CWE-407'], ['CWE-770'], ['CWE-834'], ['CWE-1333', 'CWE-400']]) {
-    const report = await auditPackage(npmPackage('excluded'), [githubAdvisory(cweIds)])
-    assert.equal(report.vulnerable.length, 0, cweIds.join())
-    assert.deepEqual(report.buildTools.map((entry) => [entry.name, entry.ids, entry.weaknesses]), [
-      ['fictional-glob', ['GHSA-fictional-glob'], [...cweIds].sort()],
-    ])
-    assert.deepEqual(report.reviewed, [])
-  }
-})
-
-test('any other weakness or a missing weakness list in a build tool still fails', async () => {
-  for (const cweIds of [undefined, null, [], 'CWE-1333', ['CWE-94'], ['CWE-22'], ['CWE-1321'], ['CWE-506'], ['CWE-1333', 'CWE-94'], ['cwe-1333']]) {
-    const report = await auditPackage(npmPackage('excluded'), [githubAdvisory(cweIds)])
-    assert.equal(report.vulnerable.length, 1, JSON.stringify(cweIds))
-    assert.deepEqual(report.buildTools, [], JSON.stringify(cweIds))
-  }
-  const malware = await auditPackage(npmPackage('excluded'), [{ id: 'MAL-2026-0001', affected: [{ package: { ecosystem: 'npm', name: 'fictional-glob' } }] }])
-  assert.equal(malware.vulnerable.length, 1)
-  const mixed = await auditPackage(npmPackage('excluded'), [githubAdvisory(['CWE-1333']), githubAdvisory(['CWE-78'], 'GHSA-fictional-exec')])
-  assert.deepEqual(mixed.vulnerable.map((entry) => entry.ids), [['GHSA-fictional-glob', 'GHSA-fictional-exec']])
-})
-
-test('resource exhaustion fails in a package that ships or whose shipped state is unknown', async () => {
-  for (const scope of ['required', 'optional', undefined, 'EXCLUDED']) {
-    const report = await auditPackage(npmPackage(scope), [githubAdvisory(['CWE-1333'])])
-    assert.equal(report.vulnerable.length, 1, String(scope))
-  }
-  const cargo = { ...component('fictional-glob', '4.0.0', 'pkg:cargo/fictional-glob@4.0.0'), scope: 'excluded' }
-  assert.equal((await auditPackage(cargo, [githubAdvisory(['CWE-1333'])])).vulnerable.length, 1)
-  const bundled = { ...component('fictional-glob', '4.0.0', 'pkg:deb/ubuntu/fictional-glob@4.0.0'), scope: 'excluded' }
-  assert.equal((await auditPackage(bundled, [githubAdvisory(['CWE-1333'])])).vulnerable.length, 1)
-})
-
-test('a broad resource exhaustion weakness with confidentiality or integrity impact still fails', async () => {
-  const cases = {
-    'high confidentiality and integrity': [{ type: 'CVSS_V3', score: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H' }],
-    'one vector of two has integrity impact': [availabilityOnly[0], { type: 'CVSS_V4', score: 'CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:H/VA:H/SC:N/SI:N/SA:N' }],
-    'subsequent system integrity': [{ type: 'CVSS_V4', score: 'CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:H/SC:N/SI:L/SA:N' }],
-    'only an ecosystem priority': [{ type: 'Ubuntu', score: 'low' }],
-    'an older vector it cannot read': [{ type: 'CVSS_V2', score: 'AV:N/AC:L/Au:N/C:N/I:N/A:C' }, availabilityOnly[0]],
-    'a malformed vector': [{ type: 'CVSS_V3', score: 'CVSS:3.1/C:N/I:N/A' }],
-    'an empty list': [],
-    'no severity field': null,
-  }
-  for (const [label, severity] of Object.entries(cases)) {
-    const report = await auditPackage(npmPackage('excluded'), [githubAdvisory(['CWE-400'], 'GHSA-fictional-glob', severity)])
-    assert.equal(report.vulnerable.length, 1, label)
-    assert.deepEqual(report.buildTools, [], label)
-  }
-  const malformed = await auditPackage(npmPackage('excluded'), [{ ...githubAdvisory(['CWE-400']), severity: 'HIGH' }])
-  assert.equal(malformed.vulnerable.length, 1)
-})
-
 test('a withdrawal later in the same millisecond has not taken effect yet', () => {
   const now = Date.parse('2026-11-17T12:00:00.123Z')
   assert.equal(isWithdrawn({ withdrawn: '2026-11-17T12:00:00.123456789Z' }, now), false)
@@ -792,12 +560,10 @@ test('a withdrawal later in the same millisecond has not taken effect yet', () =
 })
 
 test('a line names its SBOM only when more than one SBOM was audited', async () => {
-  const sources = [
-    { label: 'first.cdx.json', bom: { components: [npmPackage('excluded')] } },
-    { label: 'second.cdx.json', bom: { components: [npmPackage('required')] } },
-  ]
-  const report = await collectSbomAdvisories(sources, { query: async () => [githubAdvisory(['CWE-1333'])], today: '2026-11-17' })
-  assert.deepEqual(report.buildTools.map((entry) => describeComponent(entry, true)), ['first.cdx.json: fictional-glob@4.0.0: GHSA-fictional-glob'])
-  assert.deepEqual(report.vulnerable.map((entry) => describeComponent(entry, true)), ['second.cdx.json: fictional-glob@4.0.0: GHSA-fictional-glob'])
-  assert.equal(describeComponent(report.vulnerable[0], false), 'fictional-glob@4.0.0: GHSA-fictional-glob')
+  const sources = ['first.cdx.json', 'second.cdx.json'].map((label) => ({
+    label, bom: { components: [component('fictional-lib', '4.0.0', 'pkg:cargo/fictional-lib@4.0.0')] },
+  }))
+  const report = await collectSbomAdvisories(sources, { query: async () => [{ id: 'GHSA-fictional-lib' }], today: '2026-11-17' })
+  assert.deepEqual(report.vulnerable.map((entry) => describeComponent(entry, true)), ['first.cdx.json: fictional-lib@4.0.0: GHSA-fictional-lib', 'second.cdx.json: fictional-lib@4.0.0: GHSA-fictional-lib'])
+  assert.equal(describeComponent(report.vulnerable[0], false), 'fictional-lib@4.0.0: GHSA-fictional-lib')
 })

@@ -58,8 +58,8 @@ In scope:
   PIN handling, throttling, backups, restore, import, secure deletion,
   inactivity locking, clipboard handling.
 - The desktop app and its interface (`src-lattice/`) where it can expose or
-  mishandle vault data. The previous app (`src/` and `src-tauri/src/`) is in
-  scope while 0.8.2 is still in use.
+  mishandle vault data. The previous app, last released as 0.8.2, is in scope
+  while people still use it.
 - The native-messaging host, local transport, and fill approval path under
   `src-tauri/sesame-platform/src/browser_host/`,
   `src-tauri/sesame-platform/src/browser_pipe/`, `src-lattice/src/browser.rs`

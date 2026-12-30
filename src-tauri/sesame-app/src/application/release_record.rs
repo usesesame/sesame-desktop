@@ -58,8 +58,7 @@ pub fn wait_outcome(reason: &str) -> Outcome {
     }
 }
 
-#[derive(Deserialize, Default, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ReleaseRecordQuery {
     pub item_id: Option<String>,
@@ -68,8 +67,7 @@ pub struct ReleaseRecordQuery {
     pub limit: Option<u32>,
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ReleaseEntryView {
     pub seq: u64,
@@ -105,8 +103,7 @@ impl From<RecordEntry> for ReleaseEntryView {
     }
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ReleaseRecordStatus {
     pub available: bool,
@@ -118,8 +115,7 @@ pub struct ReleaseRecordStatus {
     pub notice: Option<ReleaseRecordNotice>,
 }
 
-#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq, ts_rs::TS)]
-#[ts(export)]
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ReleaseRecordNotice {
     Unreadable,
@@ -145,8 +141,7 @@ impl From<RecordStatus> for ReleaseRecordStatus {
     }
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ReleaseRecordPage {
     pub entries: Vec<ReleaseEntryView>,
@@ -205,8 +200,7 @@ pub fn field_kinds<'a>(keys: impl IntoIterator<Item = &'a String>) -> Vec<FieldK
         .collect()
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ReleaseItemHint {
     pub item_id: String,
@@ -214,8 +208,7 @@ pub struct ReleaseItemHint {
     pub last_released_at: Option<u64>,
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ReleaseRecordHint {
     pub approval_id: String,

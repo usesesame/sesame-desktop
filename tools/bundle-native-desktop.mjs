@@ -35,32 +35,31 @@ function run(command, args, options = {}) {
 const forward = (file) => file.split(path.sep).join('/')
 
 export function nativeWindowsConfig(stage) {
-  const tauri = JSON.parse(readFileSync(path.join(root, 'src-tauri', 'tauri.conf.json'), 'utf8'))
-  const { nsis, allowDowngrades } = tauri.bundle.windows
+  const { version } = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
   const source = (file) => forward(path.join(root, 'src-tauri', file))
   return {
-    productName: tauri.productName,
-    version: tauri.version,
-    identifier: tauri.identifier,
+    productName: 'Sesame',
+    version,
+    identifier: 'app.usesesame.desktop',
     build: {},
     app: { windows: [], security: { csp: "default-src 'none'" } },
     bundle: {
       active: true,
       targets: ['nsis'],
-      category: tauri.bundle.category,
-      shortDescription: tauri.bundle.shortDescription,
+      category: 'Utility',
+      shortDescription: 'A calm, local-first password and recovery vault',
       externalBin: [forward(path.join(stage, 'sesame-browser-host'))],
       resources: {
         [forward(path.join(stage, 'sesame-cli.exe'))]: 'cli/sesame.exe',
         ...Object.fromEntries(nativeLicences.map((file) => [forward(path.join(root, file)), `licenses/${path.basename(file)}`])),
       },
-      icon: tauri.bundle.icon.map(source),
+      icon: ['icon.ico', '32x32.png', '64x64.png', '128x128.png', '128x128@2x.png', 'icon.png'].map((file) => source(`icons/${file}`)),
       windows: {
-        allowDowngrades,
+        allowDowngrades: false,
         webviewInstallMode: { type: 'skip' },
         nsis: {
-          installMode: nsis.installMode,
-          template: source(nsis.template),
+          installMode: 'perMachine',
+          template: source('nsis/installer.nsi'),
           installerHooks: forward(path.join(root, 'src-lattice', 'packaging', 'windows', 'hooks.nsh')),
         },
       },
@@ -94,7 +93,7 @@ export function buildShippedPrograms(target, environment = process.env) {
   const missing = missingServiceSettings(environment)
   if (missing.length > 0) throw new Error(`Set ${missing.join(' and ')} before packaging. Without them the app cannot link an account or send a report.`)
   const programs = buildNativePrograms(target, nativeBuildArguments, environment)
-  assertShippedProgram({ app: 'native', program: programs.app, beside: [programs.host, programs.cli] })
+  assertShippedProgram({ program: programs.app, beside: [programs.host, programs.cli] })
   return programs
 }
 

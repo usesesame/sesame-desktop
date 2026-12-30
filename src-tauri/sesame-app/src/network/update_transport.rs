@@ -56,3 +56,65 @@ pub(crate) fn bounded_client(builder: ClientBuilder, limits: TransferLimits) -> 
         .read_timeout(limits.read)
         .redirect(redirect_policy())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::redirect_allowed;
+
+    fn parse(value: &str) -> url::Url {
+        url::Url::parse(value).expect("url")
+    }
+
+    #[test]
+    fn follows_a_redirect_inside_one_origin() {
+        let origin = parse("https://releases.example.test/a/latest.json");
+        assert!(redirect_allowed(
+            &origin,
+            &parse("https://releases.example.test/b/latest.json")
+        ));
+    }
+
+    #[test]
+    fn refuses_a_redirect_to_another_host_port_or_scheme() {
+        let origin = parse("https://releases.example.test/latest.json");
+        for target in [
+            "https://other.example.test/latest.json",
+            "https://releases.example.test.other.example/latest.json",
+            "https://releases.example.test:8443/latest.json",
+            "http://releases.example.test/latest.json",
+            "https://user:secret@releases.example.test/latest.json",
+            "https://127.0.0.1/latest.json",
+        ] {
+            assert!(!redirect_allowed(&origin, &parse(target)), "{target}");
+        }
+    }
+
+    #[test]
+    fn follows_the_release_host_to_its_asset_hosts_only() {
+        let origin = parse("https://github.com/fictional/app/releases/download/v1.2.3/Setup.exe");
+        for target in [
+            "https://release-assets.githubusercontent.com/github-production-release-asset/1/2",
+            "https://objects.githubusercontent.com/github-production-release-asset/1/2",
+        ] {
+            assert!(redirect_allowed(&origin, &parse(target)), "{target}");
+        }
+        for target in [
+            "https://githubusercontent.com/x",
+            "https://evil.githubusercontent.com/x",
+            "https://release-assets.githubusercontent.com.evil.example/x",
+            "http://release-assets.githubusercontent.com/x",
+            "https://gist.github.com/x",
+        ] {
+            assert!(!redirect_allowed(&origin, &parse(target)), "{target}");
+        }
+    }
+
+    #[test]
+    fn grants_no_asset_host_exception_to_other_origins() {
+        let origin = parse("https://releases.example.test/Setup.exe");
+        assert!(!redirect_allowed(
+            &origin,
+            &parse("https://release-assets.githubusercontent.com/x")
+        ));
+    }
+}

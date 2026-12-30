@@ -4,12 +4,12 @@ import { appendFileSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 export const codeJobs = ['windows-rust-lint', 'windows-rust-test', 'windows-native', 'linux-rust', 'extension-station']
-export const packageJobs = ['windows-installer', 'windows-app-switch', 'webkit-runtime', 'linux-bundles', 'appimage-advisories', 'linux-installed', 'linux-app-switch']
+export const packageJobs = ['windows-installer', 'windows-update', 'linux-packages', 'linux-installed']
 const plannedJobs = [...codeJobs, ...packageJobs]
 const requiredChecks = ['lint', 'typecheck', 'desktop', 'desktop-linux', 'supply-chain']
 
 const prose = /^(?:(?:CHANGELOG|CONTRIBUTING|README|TRADEMARKS)|\.github\/[\w-]+)\.md$/
-const appCode = /^(?:src|src-tauri\/(?:src|tests)|src-tauri\/sesame-(?:app|core|sync)\/(?:src|tests)|src-lattice\/(?:src|tests)|src-lattice\/ui\/(?:src|design))\//
+const appCode = /^(?:src-tauri\/sesame-(?:app|core|sync)\/(?:src|tests)|src-lattice\/(?:src|tests)|src-lattice\/ui\/(?:src|design))\//
 const cacheInput = /(?:^|\/)(?:Cargo\.(?:lock|toml)|package(?:-lock)?\.json|rust-toolchain\.toml|\.node-version)$|^\.cargo\/|^\.github\/workflows\/ci\.yml$/
 
 export const isProse = (file) => prose.test(file)

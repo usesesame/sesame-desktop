@@ -11,7 +11,7 @@ export const nativeTestBuildArguments = ['--no-default-features', '--features', 
 
 export function buildTestPrograms(target, environment = process.env) {
   const programs = buildNativePrograms(target, nativeTestBuildArguments, environment)
-  assertTestProgram({ app: 'native', program: programs.app })
+  assertTestProgram(programs.app)
   return programs
 }
 

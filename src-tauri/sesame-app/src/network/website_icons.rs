@@ -20,6 +20,10 @@ include!("icon_io.rs");
 #[path = "website_icons_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "icon_io_tests.rs"]
+mod icon_io_tests;
+
 pub struct SiteIcon {
     pub width: u32,
     pub height: u32,

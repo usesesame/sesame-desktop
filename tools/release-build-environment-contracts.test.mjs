@@ -35,7 +35,7 @@ function steps(workflow) {
 function shippedBuilds(workflow) {
   return steps(workflow)
     .map((step, index) => ({ step, index }))
-    .filter(({ step }) => /desktop:lattice:bundle/.test(step) || (/npx tauri build/.test(step) && !/--features wdio/.test(step)))
+    .filter(({ step }) => /desktop:lattice:bundle/.test(step))
 }
 
 test('every shipped release build checks its environment in the step right before it', () => {
@@ -43,9 +43,7 @@ test('every shipped release build checks its environment in the step right befor
     const workflow = readFileSync(join(workflowDirectory, name), 'utf8')
     const all = steps(workflow)
     const builds = shippedBuilds(workflow)
-    for (const build of [/desktop:lattice:bundle/, /npx tauri build/]) {
-      assert.ok(builds.some(({ step }) => build.test(step)), `${name} has no shipped build that matches ${build}`)
-    }
+    assert.ok(builds.length > 0, `${name} has no shipped build`)
     for (const { step, index } of builds) {
       const previous = all[index - 1] ?? ''
       assert.match(previous, /run: node tools\/refuse-insecure-update-build\.mjs\s*$/, `${name}: the step before\n${step.split('\n')[0]}\ndoes not check the build environment`)

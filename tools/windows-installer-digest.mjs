@@ -3,13 +3,13 @@ import { appendFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promise
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import { builtPackagesOf } from './release-app.mjs'
+import { builtPackages } from './release-app.mjs'
 import { sha256 } from './release-evidence-lib.mjs'
 
 export async function recordInstaller(root, destination) {
   const { version } = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'))
   const expected = `Sesame_${version}_x64-setup.exe`
-  const folder = path.join(builtPackagesOf('windows', root), 'nsis')
+  const folder = path.join(builtPackages(root), 'nsis')
   const found = (await readdir(folder)).filter((name) => name.toLowerCase().endsWith('.exe'))
   if (found.length !== 1 || found[0] !== expected) {
     throw new Error(`Expected exactly ${expected} but found ${found.join(', ') || 'no installer'}.`)

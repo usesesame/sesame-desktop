@@ -9,7 +9,6 @@ import { appProcessAlive, architectureName, browserHostName, chromeHostManifestP
 import { nativeLicences } from './bundle-native-desktop.mjs'
 import { assertShippedProgram } from './desktop-program.mjs'
 import { openJourney } from './extension-journey.mjs'
-import { desktopApps } from './release-app.mjs'
 import { repositoryRoot } from './vault-compatibility-gate.mjs'
 
 const run = promisify(execFile)
@@ -20,10 +19,10 @@ export const SHIPPED_RUN_SCHEMA = 'sesame.linux-shipped-package-run/1'
 export const RPM_RUN_SCHEMA = 'sesame.linux-rpm-shipped-package-run/1'
 export const APPIMAGE_RUN_SCHEMA = 'sesame.linux-appimage-shipped-package-run/1'
 
-export const requiredNativeSteps = ['package.licences', 'app.screen_lock']
 export const requiredShippedSteps = [
   'package.metadata',
   'package.app',
+  'package.licences',
   'package.desktop_entry',
   'package.browser_host',
   'package.install',
@@ -31,6 +30,7 @@ export const requiredShippedSteps = [
   'terminal.not_running',
   'app.launch',
   'app.stop',
+  'app.screen_lock',
   'browser.registration',
   'browser.host_reaches_app',
   'package.uninstall',
@@ -40,6 +40,7 @@ export const requiredUpgradeSteps = ['upgrade.previous_digest', 'upgrade.version
 export const requiredRpmSteps = [
   'package.metadata',
   'package.app',
+  'package.licences',
   'package.install',
   'package.desktop_entry',
   'package.browser_host',
@@ -47,6 +48,7 @@ export const requiredRpmSteps = [
   'terminal.not_running',
   'app.launch',
   'app.stop',
+  'app.screen_lock',
   'browser.registration',
   'browser.host_reaches_app',
   'package.uninstall',
@@ -55,6 +57,7 @@ export const requiredRpmSteps = [
 export const requiredAppImageSteps = [
   'package.metadata',
   'package.app',
+  'package.licences',
   'package.install',
   'package.desktop_entry',
   'package.browser_host',
@@ -63,6 +66,7 @@ export const requiredAppImageSteps = [
   'terminal.not_running',
   'app.launch',
   'app.stop',
+  'app.screen_lock',
   'browser.registration_staged',
   'browser.host_reaches_app',
 ]
@@ -129,10 +133,6 @@ async function checkTerminalVerbs(steps, executable, environment, extraEnv = {})
   record(steps, 'terminal.not_running', listOk, { code: list.code }, listOk ? undefined : 'sesame list did not exit with code 3 while the app was closed.')
 }
 
-export function apprunHooksForceX11(hookContents) {
-  return hookContents.some((content) => /^export GDK_BACKEND=x11\b/m.test(content))
-}
-
 function parseArguments(argv) {
   const options = { installKind: 'dpkg', launchSeconds: 8 }
   for (let index = 0; index < argv.length; index += 1) {
@@ -146,23 +146,20 @@ function parseArguments(argv) {
     else if (argument === '--launch-seconds') options.launchSeconds = Number(argv[++index])
     else if (argument === '--repo') options.repo = argv[++index]
     else if (argument === '--keep') options.keep = true
-    else if (argument === '--switch') options.switch = true
-    else if (argument === '--native') options.native = true
     else throw new Error(`Unknown argument: ${argument}`)
   }
   if (!options.package || !options.out) {
-    throw new Error('Usage: node tools/linux-shipped-package-gate.mjs --package <deb|rpm|AppImage> --out <report-directory> [--format deb|rpm|appimage] [--previous <deb|rpm> --previous-sums <SHA256SUMS file> [--switch]] [--native] [--install dpkg|extracted] [--launch-seconds 8] [--repo <directory>] [--keep]')
+    throw new Error('Usage: node tools/linux-shipped-package-gate.mjs --package <deb|rpm|AppImage> --out <report-directory> [--format deb|rpm|appimage] [--previous <deb> --previous-sums <SHA256SUMS file>] [--install dpkg|extracted] [--launch-seconds 8] [--repo <directory>] [--keep]')
   }
   options.format = options.format ?? formatForPackage(options.package)
   if (!Object.hasOwn(evidenceFilenameByFormat, options.format)) throw new Error(`Unknown Linux package format: ${options.format}`)
   if (!['dpkg', 'extracted'].includes(options.installKind)) throw new Error('The install kind must be dpkg or extracted.')
   if (options.format !== 'deb' && options.installKind !== 'dpkg') throw new Error('Only deb packages support the extracted install kind.')
-  if (options.previous && options.format !== 'deb' && !(options.format === 'rpm' && options.switch)) throw new Error('The upgrade check only runs against deb packages, and --switch against deb or rpm.')
+  if (options.previous && options.format !== 'deb') throw new Error('The upgrade check only runs against deb packages.')
   if (options.previous && formatForPackage(options.previous) !== options.format) throw new Error('Both packages must have the same format.')
   if (options.previous && options.installKind !== 'dpkg') throw new Error('The upgrade check only runs against a real install.')
   if (options.previous && !options.previousSums) throw new Error('The upgrade check needs --previous-sums, the SHA256SUMS file published with the previous release.')
   if (options.previousSums && !options.previous) throw new Error('--previous-sums only applies together with --previous.')
-  if (options.switch && !options.previous) throw new Error('--switch only applies together with --previous.')
   if (!Number.isFinite(options.launchSeconds) || options.launchSeconds < 3) throw new Error('The launch window must be at least 3 seconds.')
   return options
 }
@@ -180,15 +177,12 @@ function record(steps, name, ok, value, error) {
   return step
 }
 
-const appName = (options) => (options.native ? 'native' : 'tauri')
-
-async function recordContents({ options, steps }, { program, beside, shared }) {
+async function recordContents({ steps }, { program, beside, shared }) {
   try {
-    record(steps, 'package.app', true, assertShippedProgram({ app: appName(options), program, beside }))
+    record(steps, 'package.app', true, assertShippedProgram({ program, beside }))
   } catch (error) {
     record(steps, 'package.app', false, undefined, error.message)
   }
-  if (!options.native) return
   const folder = path.join(shared, 'licenses/sesame')
   const missing = []
   for (const licence of nativeLicences.map((file) => path.basename(file))) {
@@ -206,12 +200,11 @@ function recordStop(steps, name, stop) {
 
 export function judgeScreenLock(output) {
   return output.includes(unwatchedScreenCode)
-    ? { ok: false, error: 'The native app warned that it cannot follow the screen lock. Run this gate in a login session.' }
+    ? { ok: false, error: 'The app warned that it cannot follow the screen lock. Run this gate in a login session.' }
     : { ok: true }
 }
 
-function recordScreenLock({ options, steps }, output) {
-  if (!options.native) return
+function recordScreenLock({ steps }, output) {
   const judged = judgeScreenLock(output)
   record(steps, 'app.screen_lock', judged.ok, undefined, judged.error)
 }
@@ -234,12 +227,7 @@ export function judgePreviousDigest({ filename, bytes, checksums }) {
     : { ok: false, error: `The previous package ${filename} has digest ${actual}, but the previous release checksums list ${listed}.` }
 }
 
-export function judgeVersionOrder({ previous, candidate, older, switching = false }) {
-  if (switching) {
-    return previous === candidate
-      ? { ok: true, value: { previous, candidate, switching } }
-      : { ok: false, error: `The two apps carry different versions, ${previous} and ${candidate}, so nobody could switch back.` }
-  }
+export function judgeVersionOrder({ previous, candidate, older }) {
   return older === true
     ? { ok: true, value: { previous, candidate } }
     : { ok: false, error: `The previous package ${previous} is not older than the candidate ${candidate}, so installing the candidate would not be an upgrade.` }
@@ -452,10 +440,6 @@ export function rpmPackages(rpmDatabase, expectedArchitecture) {
       await command('sudo', ['-n', 'rpm', '--dbpath', rpmDatabase, '-i', '--nodeps', '--force', packagePath])
       return installed(packagePath)
     },
-    switchTo: async (packagePath) => {
-      await command('sudo', ['-n', 'rpm', '--dbpath', rpmDatabase, '-U', '--nodeps', '--replacepkgs', packagePath])
-      return installed(packagePath)
-    },
     upgradeTo: async (packagePath) => {
       await command('sudo', ['-n', 'rpm', '--dbpath', rpmDatabase, '-U', '--nodeps', packagePath])
       return installed(packagePath)
@@ -473,8 +457,7 @@ async function installPreviousRelease(context, metadata, packages) {
   const order = judgeVersionOrder({
     previous: previousMetadata.version,
     candidate: metadata.version,
-    switching: options.switch === true,
-    older: options.switch ? false : await packages.isOlder(previousMetadata.version, metadata.version),
+    older: await packages.isOlder(previousMetadata.version, metadata.version),
   })
   record(steps, 'upgrade.version_order', order.ok, order.value, order.error)
   if (!order.ok) throw new Error(order.error)
@@ -572,7 +555,7 @@ async function runDebGate(context) {
 
   return buildRecord({
     schema: SHIPPED_RUN_SCHEMA,
-    app: appName(options),
+    app: 'native',
     format: 'deb',
     installKind: options.installKind,
     platform,
@@ -587,7 +570,7 @@ async function runDebGate(context) {
 }
 
 async function runRpmGate(context) {
-  const { options, out, environment, platform, architecture, version, expectedRpmArchitecture, rpmDatabase, packagePath, packageBytes, packageSha256, steps, startedAt } = context
+  const { out, environment, platform, architecture, version, expectedRpmArchitecture, rpmDatabase, packagePath, packageBytes, packageSha256, steps, startedAt } = context
   const packages = rpmPackages(rpmDatabase, expectedRpmArchitecture)
   const { rpm } = packages
   const metadata = await packages.metadata(packagePath)
@@ -595,10 +578,8 @@ async function runRpmGate(context) {
   if (metadata.version !== version) throw new Error(`The package version ${metadata.version} does not match package.json ${version}.`)
   record(steps, 'package.metadata', true, metadata)
 
-  const previousPackage = options.previous ? await installPreviousRelease(context, metadata, packages) : null
-  const { binary, host, listing } = await (previousPackage ? packages.switchTo : packages.install)(packagePath)
+  const { binary, host, listing } = await packages.install(packagePath)
   record(steps, 'package.install', true, { installKind: 'rpm', binary })
-  if (previousPackage) await launchUpgradedCandidate(context, binary, metadata, packages)
 
   const desktopPath = '/usr/share/applications/Sesame.desktop'
   const desktopEntry = await readFile(desktopPath, 'utf8').catch(() => '')
@@ -634,25 +615,18 @@ async function runRpmGate(context) {
 
   return buildRecord({
     schema: RPM_RUN_SCHEMA,
-    app: appName(options),
+    app: 'native',
     format: 'rpm',
     installKind: 'rpm',
     platform,
     architecture,
     version,
     package: { filename: path.basename(packagePath), sha256: packageSha256, bytes: packageBytes.length, ...metadata },
-    previousPackage,
+    previousPackage: null,
     binarySha256,
     steps,
     startedAt,
   })
-}
-
-export const nativeBetaPrefix = 'native-beta-'
-
-export function appImageNames({ version, architecture, native = false }) {
-  const name = `Sesame_${version}_${architecture}.AppImage`
-  return native ? [name, `${nativeBetaPrefix}${name}`] : [name]
 }
 
 async function runAppImageGate(context) {
@@ -664,9 +638,9 @@ async function runAppImageGate(context) {
   const host = path.join(appDir, 'usr/bin/sesame-browser-host')
   const binaryBytes = await readFile(binary).catch(() => null)
   if (!binaryBytes) throw new Error('The AppImage extraction did not produce usr/bin/sesame.')
-  const expectedNames = appImageNames({ version, architecture: expectedAppImageArchitecture, native: context.options.native })
-  const metadataOk = expectedNames.includes(filename) && elfMachine(binaryBytes) === expectedElfMachine
-  record(steps, 'package.metadata', metadataOk, { filename, version, architecture }, metadataOk ? undefined : `The AppImage identity is not ${expectedNames.join(' or ')} on ${architecture}.`)
+  const expectedName = `Sesame_${version}_${expectedAppImageArchitecture}.AppImage`
+  const metadataOk = filename === expectedName && elfMachine(binaryBytes) === expectedElfMachine
+  record(steps, 'package.metadata', metadataOk, { filename, version, architecture }, metadataOk ? undefined : `The AppImage identity is not ${expectedName} on ${architecture}.`)
   const installOk = await executableFile(path.join(appDir, 'AppRun')) && await executableFile(binary)
   record(steps, 'package.install', installOk, { installKind: 'appimage-extract', binary }, installOk ? undefined : 'The AppImage extraction did not produce an executable AppRun and application binary.')
 
@@ -676,11 +650,9 @@ async function runAppImageGate(context) {
   record(steps, 'package.desktop_entry', /^Exec=.*\bsesame\b/m.test(desktopEntry) && desktopEntry.includes('Icon=sesame') && icon?.isFile() === true)
   record(steps, 'package.browser_host', await executableFile(host))
   await recordContents(context, { program: binary, beside: [appDir], shared: path.join(appDir, 'usr/share') })
-  const hooksDirectory = path.join(appDir, 'apprun-hooks')
-  const hookNames = await readdir(hooksDirectory).catch(() => [])
-  const hookContents = await Promise.all(hookNames.map((name) => readFile(path.join(hooksDirectory, name), 'utf8').catch(() => '')))
-  const displayBackendPinned = context.options.native ? hookNames.length === 0 : apprunHooksForceX11(hookContents)
-  record(steps, 'package.display_backend', displayBackendPinned, { hooks: hookNames }, displayBackendPinned ? undefined : context.options.native ? 'The native AppImage carries launch hooks it does not need.' : 'The AppImage apprun-hooks no longer export GDK_BACKEND=x11; update README.md and .github/SECURITY.md or drop the documented trade.')
+  const hookNames = await readdir(path.join(appDir, 'apprun-hooks')).catch(() => [])
+  const noLaunchHooks = hookNames.length === 0
+  record(steps, 'package.display_backend', noLaunchHooks, { hooks: hookNames }, noLaunchHooks ? undefined : 'The AppImage carries launch hooks it does not need.')
   const binarySha256 = sha256(binaryBytes)
   await checkTerminalVerbs(steps, packagePath, environment, { APPIMAGE_EXTRACT_AND_RUN: '1' })
 
@@ -696,7 +668,7 @@ async function runAppImageGate(context) {
 
   return buildRecord({
     schema: APPIMAGE_RUN_SCHEMA,
-    app: appName(context.options),
+    app: 'native',
     format: 'appimage',
     installKind: 'appimage-extract',
     platform,
@@ -710,16 +682,16 @@ async function runAppImageGate(context) {
   })
 }
 
-function validateGateRecord(evidence, { app, schema, format, installKind, steps: requiredSteps, label, installError }) {
+function validateGateRecord(evidence, { schema, format, installKind, steps: requiredSteps, label, installError }) {
   if (evidence?.schema !== schema) throw new Error(`The ${label} record has the wrong schema.`)
   if (evidence.format !== format) throw new Error(`The ${label} record has the wrong format.`)
-  if (!desktopApps.includes(app) || evidence.app !== app) throw new Error(`The ${label} record is not about the app this release ships.`)
+  if (evidence.app !== 'native') throw new Error(`The ${label} record is not about the app this release ships.`)
   if (evidence.result !== 'passed' || evidence.skipped === true) throw new Error(`The ${label} run did not pass.`)
   if (installKind && evidence.installKind !== installKind) throw new Error(installError)
   if (!sha256Pattern.test(evidence.package?.sha256 ?? '') || !sha256Pattern.test(evidence.binarySha256 ?? '')) {
     throw new Error(`The ${label} record does not bind the package and binary digests.`)
   }
-  const required = [...requiredSteps, ...(app === 'native' ? requiredNativeSteps : []), ...(evidence.previousPackage ? requiredUpgradeSteps : [])]
+  const required = [...requiredSteps, ...(evidence.previousPackage ? requiredUpgradeSteps : [])]
   for (const name of required) {
     const step = (evidence.steps ?? []).find((entry) => entry.name === name)
     if (!step || step.ok !== true) throw new Error(`The ${label} run did not pass ${name}.`)
@@ -727,9 +699,8 @@ function validateGateRecord(evidence, { app, schema, format, installKind, steps:
   return evidence
 }
 
-export function validateLinuxShippedEvidence(evidence, { app, requireInstall = true } = {}) {
+export function validateLinuxShippedEvidence(evidence, { requireInstall = true } = {}) {
   return validateGateRecord(evidence, {
-    app,
     schema: SHIPPED_RUN_SCHEMA,
     format: 'deb',
     installKind: requireInstall ? 'dpkg' : null,
@@ -739,9 +710,8 @@ export function validateLinuxShippedEvidence(evidence, { app, requireInstall = t
   })
 }
 
-export function validateLinuxRpmShippedEvidence(evidence, { app, requireInstall = true } = {}) {
+export function validateLinuxRpmShippedEvidence(evidence, { requireInstall = true } = {}) {
   return validateGateRecord(evidence, {
-    app,
     schema: RPM_RUN_SCHEMA,
     format: 'rpm',
     installKind: requireInstall ? 'rpm' : null,
@@ -751,9 +721,8 @@ export function validateLinuxRpmShippedEvidence(evidence, { app, requireInstall 
   })
 }
 
-export function validateLinuxAppImageShippedEvidence(evidence, { app, requireInstall = true } = {}) {
+export function validateLinuxAppImageShippedEvidence(evidence, { requireInstall = true } = {}) {
   return validateGateRecord(evidence, {
-    app,
     schema: APPIMAGE_RUN_SCHEMA,
     format: 'appimage',
     installKind: requireInstall ? 'appimage-extract' : null,

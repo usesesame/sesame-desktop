@@ -1,11 +1,3 @@
 {
-  "entries": [
-    {
-      "id": "RUSTSEC-2026-0724",
-      "package": "zbus",
-      "reason": "The fix is only in zbus 6.9.0, and no zbus 5 release has it. The newest accesskit_unix and the newest Tauri opener and single instance plugins all need zbus 5. Another program on the same Linux computer can send a message that ends Sesame's connection to the message bus. The flaw exposes no data. When the native app loses the connection that watches the login session, it locks the vault, which stays locked until Sesame is restarted. The Tauri app connects again by itself.",
-      "reviewed": "2026-12-27",
-      "expires": "2027-01-26"
-    }
-  ]
+  "entries": []
 }

@@ -169,3 +169,21 @@ pub trait DesktopEffects: Sync {
     fn emit_breach_scan_progress(&self, checked: usize, total: usize);
     fn emit_breach_scan_finished(&self);
 }
+
+#[cfg(test)]
+mod record_saves;
+
+#[cfg(test)]
+mod record_writes_tests;
+
+#[cfg(test)]
+mod record_secret_save_tests;
+
+#[cfg(test)]
+mod secure_note_tests;
+
+#[cfg(test)]
+mod secret_release_tests;
+
+#[cfg(test)]
+mod sync_status_tests;

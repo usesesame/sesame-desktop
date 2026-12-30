@@ -8,7 +8,6 @@ import { linuxSystem, windowsSystem } from './app-update-systems.mjs'
 import { sha256 } from './desktop-e2e-bridge.mjs'
 import { appOfProgram, assertShippedProgram } from './desktop-program.mjs'
 import { formatForPackage, judgePreviousDigest, shippedPackageRuntimeRootBase, shippedPackageWorkRootBase } from './linux-shipped-package-gate.mjs'
-import { chosenApp } from './release-app.mjs'
 import { compareVersions } from './release-set.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
@@ -83,7 +82,7 @@ async function main() {
     const contents = {}
     for (const name of ['previous', 'candidate']) {
       contents[name] = await system.unpack(packages[name].file, path.join(workRoot, name))
-      packages[name].app = name === 'candidate' ? chosenApp(platform) : appOfProgram(await readFile(contents[name].program))
+      packages[name].app = name === 'candidate' ? 'native' : appOfProgram(await readFile(contents[name].program))
       record(`${name}.app`, assertShippedProgram({ app: packages[name].app, program: contents[name].program, beside: [contents[name].folder] }))
     }
     if (compareVersions(packages.previous.version, packages.candidate.version) >= 0) {

@@ -239,3 +239,7 @@ impl TypingTarget for WindowsKeyboard {
 #[cfg(test)]
 #[path = "autotype_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "autotype_focus_tests.rs"]
+mod focus_tests;

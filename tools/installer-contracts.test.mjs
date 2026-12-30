@@ -13,10 +13,7 @@ import { unexpectedRegistryOperations } from './installer-registry-allowlist.mjs
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const read = (...parts) => readFileSync(join(root, ...parts), 'utf8')
 
-test('the version gate supports a Cargo workspace before the desktop package', () => {
-  const cargo = read('src-tauri', 'Cargo.toml')
-  assert.match(cargo, /^\[workspace\]$/m)
-  assert.match(cargo, /^\[package\]$/m)
+test('every file that states the app version states the same one', () => {
   assert.doesNotThrow(() => {
     execFileSync(process.execPath, [join(root, 'tools', 'version-contract.mjs'), 'check'], {
       cwd: root,
@@ -27,12 +24,6 @@ test('the version gate supports a Cargo workspace before the desktop package', (
 
 test('the installer owns its own template and never offers to delete app data', () => {
   // Stock Tauri 2.11.4 NSIS "Delete app data" checkbox recursively deletes %LOCALAPPDATA%, which holds the live vault and every backup.
-  const config = JSON.parse(read('src-tauri', 'tauri.conf.json'))
-  assert.equal(config.bundle.windows.nsis.template, 'nsis/installer.nsi')
-  assert.equal(config.bundle.windows.allowDowngrades, false)
-  assert.equal(config.bundle.windows.webviewInstallMode.type, 'embedBootstrapper')
-  assert.equal(config.bundle.windows.webviewInstallMode.silent, true)
-
   const installer = read('src-tauri', 'nsis', 'installer.nsi')
 
   assert.match(installer, /Derived from the Tauri 2\.11\.4 stock template/)
@@ -179,28 +170,21 @@ test('the installer only runs a pre-existing uninstaller from an administrator-o
 })
 
 test('Windows executables use a safe DLL search order and install per-machine', () => {
-  const cargo = read('src-tauri', 'Cargo.toml')
-  const desktop = read('src-tauri', 'src', 'lib.rs')
+  const cargo = read('src-tauri', 'sesame-platform', 'Cargo.toml')
   const policy = read('src-tauri', 'sesame-platform', 'src', 'dll_search.rs')
-  const config = JSON.parse(read('src-tauri', 'tauri.conf.json'))
   const template = read('src-tauri', 'nsis', 'installer.nsi')
 
   assert.match(cargo, /Win32_System_LibraryLoader/)
   assert.match(policy, /SetDefaultDllDirectories\(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS\)/)
   assert.match(policy, /std::io::Error::last_os_error\(\)/)
-  assert.match(desktop, /pub fn run\(\) \{[\s\S]*?dll_search::harden_process\(\)[\s\S]*?prepare_release_webview_environment\(\)/)
-  assert.match(desktop, /pub fn run_browser_host\(\) \{[\s\S]*?dll_search::harden_process\(\)[\s\S]*?browser_host::run\(\)/)
   for (const program of ['main.rs', 'bin/sesame-lattice-cli.rs', 'bin/sesame-lattice-browser-host.rs']) {
     assert.match(read('src-lattice', 'src', program), /^#\[global_allocator\]\s+static ALLOCATOR: WipingAllocator = /m, program)
   }
   assert.match(read('src-lattice', 'src', 'main.rs'), /fn main\(\)[^{]*\{\s+if sesame_lattice::dll_search::harden_process\(\)[\s\S]*?remove_certificate_overrides\(\);[\s\S]*?crash_protection::harden_process\(\)[\s\S]*?launcher::run\(\)/)
-  assert.equal(config.bundle.windows.nsis.installMode, 'perMachine')
   assert.match(template, /!if "\$\{INSTALLMODE\}" == "perMachine"\s*\n {2}RequestExecutionLevel admin/)
 })
 
 test('the Windows uninstaller removes only Sesame native-host registration', () => {
-  const config = JSON.parse(read('src-tauri', 'tauri.conf.json'))
-  assert.equal(config.bundle.windows.nsis.installerHooks, 'nsis/native-host-uninstall.nsh')
   const hook = read('src-tauri', 'nsis', 'native-host-uninstall.nsh')
   assert.match(hook, /NSIS_HOOK_PREUNINSTALL/)
   assert.match(hook, /\$UpdateMode <> 1/)
@@ -358,7 +342,7 @@ test('the elevated installer and uninstaller load plugins only from a folder und
 
   const standalone = read('src-lattice', 'ui', 'packaging', 'windows', 'installer.nsi')
   for (const name of ['.onInit', 'un.onInit']) {
-    assert.deepEqual(functionBody(standalone, name).slice(0, 2), ['UnsafeStrCpy $TEMP "$PROGRAMFILES64"', 'InitPluginsDir'], `${name} of the native installer`)
+    assert.deepEqual(functionBody(standalone, name).slice(0, 2), ['UnsafeStrCpy $TEMP "$PROGRAMFILES64"', 'InitPluginsDir'], `${name} of the trial installer`)
   }
 
   for (const [script, hooks] of [[template, read('src-tauri', 'nsis', 'native-host-uninstall.nsh')], [standalone, '']]) {

@@ -1,4 +1,4 @@
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 
 export const extensionRepository = 'usesesame/sesame-browser-extension'
 
@@ -17,20 +17,6 @@ export const requiredStationSteps = [
   'fill.resumed',
   'approvals.expected',
 ]
-
-export function stationTargetDirectory(root, environment) {
-  const configured = environment.CARGO_TARGET_DIR
-  return configured ? resolve(root, configured) : join(root, 'src-tauri', 'target')
-}
-
-export function stationTauriConfig({ wdioConfig, unstagedConfig, frontendDist }) {
-  const unstaged = JSON.parse(unstagedConfig)
-  const config = structuredClone(wdioConfig)
-  delete config.build
-  config.bundle = { ...config.bundle, ...unstaged.bundle }
-  config.build = { frontendDist }
-  return config
-}
 
 export function parseExtensionPin(text) {
   const pin = JSON.parse(text)
@@ -87,9 +73,7 @@ function declineArguments(kind, event) {
 const tooSoon = /wait a moment/i
 const maximumEarlyAttempts = 80
 
-export const nativeDialogTitles = ['Fill a login', 'Save a login', 'Replace a saved password', 'Create a password']
-
-export function createApprover({ call, send = ({ command, args }) => call(command, args), answerNativeDialog = async () => {}, intervalMs = 150, pause = (milliseconds) => new Promise((resolveWait) => setTimeout(resolveWait, milliseconds)) }) {
+export function createApprover({ call, send = ({ command, args }) => call(command, args), intervalMs = 150, pause = (milliseconds) => new Promise((resolveWait) => setTimeout(resolveWait, milliseconds)) }) {
   let allowsOrigin = () => false
   let beforeApproval
   let stopped = false
@@ -113,10 +97,7 @@ export function createApprover({ call, send = ({ command, args }) => call(comman
     const wait = await call('get_browser_approval_wait')
     if (wait.ok && wait.value > 0) await pause(Math.min(wait.value, 1000) + 25)
     await beforeApproval?.()
-    const answering = answerNativeDialog(kind)
     const outcome = await send(decision, { kind, event, approved: true })
-    if (!outcome.ok) answering?.cancel?.()
-    await answering
     if (outcome.ok) {
       finished.add(event.approvalId)
       approvals.push({ kind, origin: event.origin })

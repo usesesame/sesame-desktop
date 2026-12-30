@@ -29,8 +29,7 @@ const PRIVATE_NAME_ENDINGS: &[&str] = &[
 ];
 const NON_WEB_SCHEMES: &[&str] = &["mailto", "sip", "sips", "xmpp", "im", "tel", "sms"];
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct EmailAliasStatus {
     pub service: Option<EmailAliasService>,
@@ -55,8 +54,7 @@ impl EmailAliasStatus {
     }
 }
 
-#[derive(Deserialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EmailAliasSettingsInput {
     pub service: EmailAliasService,

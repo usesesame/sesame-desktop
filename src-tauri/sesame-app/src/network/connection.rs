@@ -19,8 +19,7 @@ pub const LINK_CODE_MAX_LENGTH: usize = 128;
 pub const MAX_SERVICE_RESPONSE_BYTES: usize = 64 * 1024;
 pub const MAX_RETRY_AFTER_SECONDS: u64 = 24 * 60 * 60;
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export, optional_fields)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerInspection {
     pub address: String,
@@ -382,3 +381,7 @@ pub async fn revoke_on_server(version: &str, target: &ServiceTarget, token: &str
         Err(_) => false,
     }
 }
+
+#[cfg(test)]
+#[path = "connection_tests.rs"]
+mod tests;
