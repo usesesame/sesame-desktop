@@ -782,7 +782,12 @@ fn a_favourite_change_in_the_window_ends_an_allowance() {
     let origin = terminal(100);
     allow_terminal_for_five_minutes(&harness, &origin);
 
-    super::logins::set_item_favourite_in_state(&harness.vault.state, "fictional-login", true)
+    harness
+        .vault
+        .change_items(
+            &["fictional-login"],
+            super::logins::BulkItemChange::Favourite(true),
+        )
         .expect("favourite set");
 
     assert_needs_a_new_approval(&harness, &origin, 141);

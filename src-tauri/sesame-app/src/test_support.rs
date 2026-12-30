@@ -3,9 +3,13 @@ use std::sync::{Mutex, MutexGuard};
 
 use sesame_core::api::{create_vault, open_vault_with_password};
 
+use crate::application::logins::{
+    change_folder_in_state, change_items_in_state, BulkItemChange, FolderChange,
+};
 use crate::vault::storage::commit_payload_change;
 use crate::vault::{
-    random_id, LoginInput, UnlockedVault, VaultEntry, VaultFile, VaultPayload, VaultState,
+    random_id, LoginInput, UnlockedVault, VaultEntry, VaultFile, VaultPayload, VaultResult,
+    VaultSnapshot, VaultState,
 };
 
 const TEST_PASSWORD: &str = "fictional master password";
@@ -62,6 +66,23 @@ impl TestVault {
         let mut payload = session.open_payload().expect("opened payload").clone();
         change(&mut payload);
         commit_payload_change(session, payload).expect("seeded payload");
+    }
+
+    pub fn change_items(
+        &self,
+        ids: &[&str],
+        change: BulkItemChange<'_>,
+    ) -> VaultResult<VaultSnapshot> {
+        let ids = ids.iter().map(|id| id.to_string()).collect();
+        change_items_in_state(&self.state, ids, change, &|| true)
+    }
+
+    pub fn change_folder(&self, change: FolderChange<'_>) -> VaultResult<VaultSnapshot> {
+        change_folder_in_state(&self.state, change, &|| true)
+    }
+
+    pub fn move_to_trash(&self, id: &str) -> VaultResult<VaultSnapshot> {
+        self.change_items(&[id], BulkItemChange::Trash)
     }
 
     pub fn path(&self) -> &std::path::Path {

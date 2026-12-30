@@ -20,8 +20,7 @@ use super::browser_replies::{
 };
 use super::history::{restore_history_version_in_state, restore_trashed_item_in_state};
 use super::logins::{
-    delete_login_in_state, merge_comparison_in_state, merge_duplicate_logins_in_state,
-    save_login_in_state,
+    merge_comparison_in_state, merge_duplicate_logins_in_state, save_login_in_state,
 };
 
 const STORED_PASSWORD: &str = "fictional-stored-secret";
@@ -966,7 +965,7 @@ fn history_restore_and_trash_keep_the_rule() {
     restore_history_version_in_state(&vault.state, &history_id).expect("restored");
     assert_eq!(vault.stored_login("login-a").match_rule, MatchRule::Site);
 
-    delete_login_in_state(&vault.state, "login-a").expect("deleted");
+    vault.move_to_trash("login-a").expect("deleted");
     restore_trashed_item_in_state(&vault.state, "login-a").expect("restored from trash");
     assert_eq!(vault.stored_login("login-a").match_rule, MatchRule::Site);
 }

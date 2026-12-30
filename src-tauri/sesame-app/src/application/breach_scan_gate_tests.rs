@@ -128,7 +128,8 @@ fn a_refused_start_leaves_a_running_scan_alone() {
     let run = first.run.expect("run");
     presence.revoke();
 
-    super::logins::delete_login_in_state(&vault.state, "fictional-login-0")
+    vault
+        .move_to_trash("fictional-login-0")
         .expect("a write moves the epoch");
     assert_eq!(
         start_breach_scan_in_state(&vault.state, &presence, &scan).err(),

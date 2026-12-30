@@ -397,13 +397,6 @@ pub struct SaveLoginResult {
     pub snapshot: VaultSnapshot,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeleteLoginResult {
-    pub deleted_id: String,
-    pub snapshot: VaultSnapshot,
-}
-
 #[derive(Deserialize, Default, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct MergeChoices {

@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 
-use super::logins::{delete_login_in_state, merge_duplicate_logins_in_state};
+use super::logins::merge_duplicate_logins_in_state;
 use super::record_writes::{add_document_attachment_in_state, remove_document_attachment_in_state};
 use crate::release::{ReleasePresence, PRESENCE_REQUIRED};
 use crate::test_support::{grant, TestVault};
@@ -163,7 +163,9 @@ fn a_grant_followed_by_another_vault_write_is_refused() {
     let vault = vault();
     let presence = ReleasePresence::default();
     grant(&vault, &presence);
-    delete_login_in_state(&vault.state, "fictional-other").expect("another write");
+    vault
+        .move_to_trash("fictional-other")
+        .expect("another write");
     assert_both_refused(&vault, &presence);
 }
 
@@ -257,7 +259,9 @@ fn adding_an_attachment_and_moving_a_login_to_the_trash_need_no_grant() {
         &URL_SAFE_NO_PAD.encode(b"fictional attachment"),
     )
     .expect("attachment added");
-    delete_login_in_state(&vault.state, "fictional-other").expect("moved to trash");
+    vault
+        .move_to_trash("fictional-other")
+        .expect("moved to trash");
     assert_eq!(kept(&vault).attachments.len(), 2);
 }
 

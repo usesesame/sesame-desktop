@@ -3,12 +3,9 @@ use std::time::{Duration, Instant};
 use sesame_core::api::open_vault_with_password;
 
 use super::logins::{
-    add_items_tag_in_state, bulk_assign_folder_in_state, create_folder_in_state,
-    delete_folder_in_state, delete_login_in_state, duplicate_groups_in_state,
-    merge_comparison_in_state, merge_duplicate_logins_in_state, record_item_use_in_state,
-    refresh_totp_in_state, rename_folder_in_state, reveal_login_secret_in_state,
-    save_login_in_state, set_item_favourite_in_state, set_login_folders_in_state,
-    totp_codes_in_state, MAX_COMPARED_LOGINS,
+    duplicate_groups_in_state, merge_comparison_in_state, merge_duplicate_logins_in_state,
+    record_item_use_in_state, refresh_totp_in_state, reveal_login_secret_in_state,
+    save_login_in_state, totp_codes_in_state, BulkItemChange, FolderChange, MAX_COMPARED_LOGINS,
 };
 use crate::release::{ReleasePresence, PRESENCE_REQUIRED};
 use crate::test_support::{granted_presence, login_input, TestVault};
@@ -23,15 +20,12 @@ const HIDDEN_VALUE: &str = "fictional-hidden-canary";
 const VISIBLE_VALUE: &str = "fictional member 42";
 const TOTP_SEED: &str = "JBSWY3DPEHPK3PXP";
 const LOCKED_SAVE: &str = "Unlock your vault before saving a login.";
-const LOCKED_DELETE: &str = "Unlock your vault before deleting a login.";
 const LOCKED_FOLDERS: &str = "Unlock your vault before organizing folders.";
 const LOCKED_ORGANIZE: &str = "Unlock your vault before organizing items.";
-const LOCKED_FAVOURITE: &str = "Unlock your vault before changing a favourite.";
 const LOCKED_USE: &str = "Unlock your vault before recording item use.";
 const LOCKED_MERGE: &str = "Unlock your vault before merging logins.";
 const LOCKED_READ: &str = "Unlock your vault first.";
 const MISSING_ITEM: &str = "That saved item no longer exists.";
-const MISSING_LOGIN: &str = "That saved login no longer exists.";
 
 fn bytes(vault: &TestVault) -> Vec<u8> {
     std::fs::read(vault.path()).expect("vault bytes")
@@ -387,11 +381,10 @@ fn deleting_a_login_on_a_locked_vault_fails_and_writes_nothing() {
     let epoch = vault.state.session_epoch();
     lock(&vault);
 
-    let error = delete_login_in_state(&vault.state, "login-a")
-        .err()
-        .expect("locked vault");
-
-    assert_eq!(error, LOCKED_DELETE);
+    assert_eq!(
+        vault.move_to_trash("login-a").err(),
+        Some(LOCKED_ORGANIZE.to_string())
+    );
     assert_eq!(bytes(&vault), before);
     assert_eq!(vault.state.session_epoch(), epoch);
 }
@@ -402,8 +395,8 @@ fn a_blank_login_id_is_rejected_before_the_lock() {
     lock(&vault);
 
     assert_eq!(
-        delete_login_in_state(&vault.state, "   ").err(),
-        Some("Choose a saved login to delete.".to_string())
+        vault.move_to_trash("   ").err(),
+        Some("One of the selected items is invalid.".to_string())
     );
 }
 
@@ -413,8 +406,8 @@ fn deleting_a_missing_login_fails_without_writing() {
     let before = bytes(&vault);
 
     assert_eq!(
-        delete_login_in_state(&vault.state, "login-missing").err(),
-        Some(MISSING_LOGIN.to_string())
+        vault.move_to_trash("login-missing").err(),
+        Some(MISSING_ITEM.to_string())
     );
     assert_eq!(bytes(&vault), before);
 }
@@ -424,11 +417,10 @@ fn deleting_a_login_moves_it_to_the_trash_and_advances_the_epoch() {
     let vault = TestVault::with_login("login-a", "https://northwind.example");
     let epoch = vault.state.session_epoch();
 
-    let result = delete_login_in_state(&vault.state, " login-a ").expect("deleted");
+    let snapshot = vault.move_to_trash(" login-a ").expect("deleted");
 
-    assert_eq!(result.deleted_id, "login-a");
-    assert!(result.snapshot.entries.is_empty());
-    assert_eq!(result.snapshot.trash.len(), 1);
+    assert!(snapshot.entries.is_empty());
+    assert_eq!(snapshot.trash.len(), 1);
     let payload = stored_payload(&vault);
     assert!(payload.entries.is_empty());
     assert_eq!(payload.trash.len(), 1);
@@ -548,15 +540,19 @@ fn creating_renaming_or_deleting_a_folder_needs_an_unlocked_vault() {
     lock(&vault);
 
     assert_eq!(
-        create_folder_in_state(&vault.state, "Travel").err(),
+        vault.change_folder(FolderChange::Create("Travel")).err(),
         Some(LOCKED_FOLDERS.to_string())
     );
     assert_eq!(
-        rename_folder_in_state(&vault.state, "fictional-folder", "Trips").err(),
+        vault
+            .change_folder(FolderChange::Rename("fictional-folder", "Trips"))
+            .err(),
         Some(LOCKED_FOLDERS.to_string())
     );
     assert_eq!(
-        delete_folder_in_state(&vault.state, "fictional-folder").err(),
+        vault
+            .change_folder(FolderChange::Delete("fictional-folder"))
+            .err(),
         Some(LOCKED_FOLDERS.to_string())
     );
     assert_eq!(bytes(&vault), before);
@@ -567,7 +563,9 @@ fn creating_a_folder_commits_it_and_advances_the_epoch() {
     let vault = TestVault::with_login("login-a", "https://northwind.example");
     let epoch = vault.state.session_epoch();
 
-    let snapshot = create_folder_in_state(&vault.state, " Travel ").expect("created folder");
+    let snapshot = vault
+        .change_folder(FolderChange::Create(" Travel "))
+        .expect("created folder");
 
     assert_eq!(snapshot.folders.len(), 1);
     assert_eq!(snapshot.folders[0].name, "Travel");
@@ -580,10 +578,13 @@ fn creating_a_folder_commits_it_and_advances_the_epoch() {
 #[test]
 fn renaming_a_folder_keeps_its_id_and_updates_the_name() {
     let vault = TestVault::with_login("login-a", "https://northwind.example");
-    let created = create_folder_in_state(&vault.state, "Travel").expect("created folder");
+    let created = vault
+        .change_folder(FolderChange::Create("Travel"))
+        .expect("created folder");
     let folder_id = created.folders[0].id.clone();
 
-    let snapshot = rename_folder_in_state(&vault.state, &format!(" {folder_id} "), "Trips")
+    let snapshot = vault
+        .change_folder(FolderChange::Rename(&format!(" {folder_id} "), "Trips"))
         .expect("renamed folder");
 
     assert_eq!(snapshot.folders[0].id, folder_id);
@@ -598,8 +599,12 @@ fn renaming_or_deleting_a_missing_folder_fails_without_writing() {
     let epoch = vault.state.session_epoch();
 
     for error in [
-        rename_folder_in_state(&vault.state, "folder-missing", "Trips").err(),
-        delete_folder_in_state(&vault.state, "folder-missing").err(),
+        vault
+            .change_folder(FolderChange::Rename("folder-missing", "Trips"))
+            .err(),
+        vault
+            .change_folder(FolderChange::Delete("folder-missing"))
+            .err(),
     ] {
         assert_eq!(error, Some("That folder no longer exists.".to_string()));
     }
@@ -610,16 +615,22 @@ fn renaming_or_deleting_a_missing_folder_fails_without_writing() {
 #[test]
 fn deleting_a_folder_that_still_holds_logins_keeps_the_logins_and_clears_their_folder() {
     let vault = TestVault::with_login("login-a", "https://northwind.example");
-    let assigned = set_login_folders_in_state(&vault.state, vec!["login-a".to_string()], "Travel")
+    let created = vault
+        .change_folder(FolderChange::Create("Travel"))
+        .expect("created folder");
+    let folder_id = created.folders[0].id.clone();
+    let assigned = vault
+        .change_items(&["login-a"], BulkItemChange::MoveFolder(Some(&folder_id)))
         .expect("filed login");
-    let folder_id = assigned.folders[0].id.clone();
     assert_eq!(
         assigned.entries[0].folder_id.as_deref(),
         Some(folder_id.as_str())
     );
     let epoch = vault.state.session_epoch();
 
-    let snapshot = delete_folder_in_state(&vault.state, &folder_id).expect("deleted folder");
+    let snapshot = vault
+        .change_folder(FolderChange::Delete(&folder_id))
+        .expect("deleted folder");
 
     assert!(snapshot.folders.is_empty());
     assert_eq!(snapshot.entries.len(), 1);
@@ -634,45 +645,24 @@ fn deleting_a_folder_that_still_holds_logins_keeps_the_logins_and_clears_their_f
 }
 
 #[test]
-fn filing_logins_resolves_the_folder_name_and_commits_it() {
+fn moving_a_missing_item_moves_none_of_the_selected_items() {
     let vault = TestVault::with_login("login-a", "https://northwind.example");
-    let epoch = vault.state.session_epoch();
-
-    let snapshot =
-        set_login_folders_in_state(&vault.state, vec![" login-a ".to_string()], " Travel ")
-            .expect("filed login");
-
-    assert_eq!(snapshot.folders.len(), 1);
-    assert_eq!(snapshot.folders[0].name, "Travel");
-    assert_eq!(
-        snapshot.entries[0].folder_id.as_deref(),
-        Some(snapshot.folders[0].id.as_str())
-    );
-    assert_eq!(snapshot.entries[0].folder, "Travel");
-    let payload = stored_payload(&vault);
-    assert_eq!(
-        payload.entries[0].folder_id.as_deref(),
-        Some(payload.folders[0].id.as_str())
-    );
-    assert_eq!(vault.state.session_epoch(), epoch + 1);
-}
-
-#[test]
-fn filing_logins_creates_no_folder_when_one_selected_item_is_missing() {
-    let vault = TestVault::with_login("login-a", "https://northwind.example");
+    let created = vault
+        .change_folder(FolderChange::Create("Travel"))
+        .expect("created folder");
+    let folder_id = created.folders[0].id.clone();
     let before = bytes(&vault);
     let epoch = vault.state.session_epoch();
 
-    let error = set_login_folders_in_state(
-        &vault.state,
-        vec!["login-a".to_string(), "login-missing".to_string()],
-        "Travel",
-    )
-    .err()
-    .expect("missing item");
+    let error = vault
+        .change_items(
+            &["login-a", "login-missing"],
+            BulkItemChange::MoveFolder(Some(&folder_id)),
+        )
+        .err()
+        .expect("missing item");
 
     assert_eq!(error, "One of the selected items no longer exists.");
-    assert!(stored_payload(&vault).folders.is_empty());
     assert_eq!(bytes(&vault), before);
     assert_eq!(vault.state.session_epoch(), epoch);
 }
@@ -680,18 +670,28 @@ fn filing_logins_creates_no_folder_when_one_selected_item_is_missing() {
 #[test]
 fn bulk_assignment_uses_an_existing_folder_and_can_clear_it() {
     let vault = TestVault::with_login("login-a", "https://northwind.example");
-    let created = create_folder_in_state(&vault.state, "Travel").expect("created folder");
+    let created = vault
+        .change_folder(FolderChange::Create("Travel"))
+        .expect("created folder");
     let folder_id = created.folders[0].id.clone();
+    let epoch = vault.state.session_epoch();
 
-    let assigned =
-        bulk_assign_folder_in_state(&vault.state, vec!["login-a".to_string()], Some(&folder_id))
-            .expect("assigned folder");
+    let assigned = vault
+        .change_items(&["login-a"], BulkItemChange::MoveFolder(Some(&folder_id)))
+        .expect("assigned folder");
     assert_eq!(
         assigned.entries[0].folder_id.as_deref(),
         Some(folder_id.as_str())
     );
+    assert_eq!(assigned.entries[0].folder, "Travel");
+    assert_eq!(
+        vault.stored_login("login-a").folder_id.as_deref(),
+        Some(folder_id.as_str())
+    );
+    assert_eq!(vault.state.session_epoch(), epoch + 1);
 
-    let cleared = bulk_assign_folder_in_state(&vault.state, vec!["login-a".to_string()], None)
+    let cleared = vault
+        .change_items(&["login-a"], BulkItemChange::MoveFolder(None))
         .expect("cleared folder");
     assert!(cleared.entries[0].folder_id.is_none());
 }
@@ -702,12 +702,12 @@ fn bulk_assignment_refuses_a_missing_folder_without_writing() {
     let before = bytes(&vault);
 
     assert_eq!(
-        bulk_assign_folder_in_state(
-            &vault.state,
-            vec!["login-a".to_string()],
-            Some("folder-missing")
-        )
-        .err(),
+        vault
+            .change_items(
+                &["login-a"],
+                BulkItemChange::MoveFolder(Some("folder-missing"))
+            )
+            .err(),
         Some("That folder no longer exists.".to_string())
     );
     assert_eq!(bytes(&vault), before);
@@ -717,7 +717,8 @@ fn bulk_assignment_refuses_a_missing_folder_without_writing() {
 fn adding_a_tag_commits_it_to_the_selected_records() {
     let vault = TestVault::with_login("login-a", "https://northwind.example");
 
-    let snapshot = add_items_tag_in_state(&vault.state, vec!["login-a".to_string()], "  Travel  ")
+    let snapshot = vault
+        .change_items(&["login-a"], BulkItemChange::AddTag("  Travel  "))
         .expect("tag added");
 
     assert_eq!(snapshot.entries[0].tags, vec!["Travel"]);
@@ -729,17 +730,21 @@ fn an_empty_selection_or_tag_is_rejected_without_touching_the_record() {
     let vault = TestVault::with_login("login-a", "https://northwind.example");
     let before = bytes(&vault);
 
-    assert!(add_items_tag_in_state(&vault.state, Vec::new(), "travel").is_err());
-    assert!(add_items_tag_in_state(&vault.state, vec!["login-a".to_string()], "   ").is_err());
-    assert!(
-        add_items_tag_in_state(&vault.state, vec!["login-a".to_string()], &"x".repeat(51)).is_err()
-    );
-    assert!(add_items_tag_in_state(
-        &vault.state,
-        vec!["login-a".to_string(), "login-missing".to_string()],
-        "travel"
-    )
-    .is_err());
+    assert!(vault
+        .change_items(&[], BulkItemChange::AddTag("travel"))
+        .is_err());
+    assert!(vault
+        .change_items(&["login-a"], BulkItemChange::AddTag("   "))
+        .is_err());
+    assert!(vault
+        .change_items(&["login-a"], BulkItemChange::AddTag(&"x".repeat(51)))
+        .is_err());
+    assert!(vault
+        .change_items(
+            &["login-a", "login-missing"],
+            BulkItemChange::AddTag("travel")
+        )
+        .is_err());
 
     let stored = vault.stored_login("login-a");
     assert!(stored.tags.is_empty());
@@ -752,8 +757,9 @@ fn setting_a_favourite_commits_the_flag_and_advances_the_epoch() {
     let vault = TestVault::with_login("login-a", "https://northwind.example");
     let epoch = vault.state.session_epoch();
 
-    let snapshot =
-        set_item_favourite_in_state(&vault.state, " login-a ", true).expect("favourite set");
+    let snapshot = vault
+        .change_items(&[" login-a "], BulkItemChange::Favourite(true))
+        .expect("favourite set");
 
     assert!(snapshot.entries[0].favourite);
     assert!(vault.stored_login("login-a").favourite);
@@ -766,7 +772,9 @@ fn a_missing_item_is_refused_without_writing() {
     let before = bytes(&vault);
 
     assert_eq!(
-        set_item_favourite_in_state(&vault.state, "login-missing", true).err(),
+        vault
+            .change_items(&["login-missing"], BulkItemChange::Favourite(true))
+            .err(),
         Some(MISSING_ITEM.to_string())
     );
     assert_eq!(
@@ -795,20 +803,22 @@ fn item_and_folder_operations_need_an_unlocked_vault() {
     lock(&vault);
 
     assert_eq!(
-        set_login_folders_in_state(&vault.state, vec!["login-a".to_string()], "Travel").err(),
-        Some("Unlock your vault before organizing logins.".to_string())
-    );
-    assert_eq!(
-        bulk_assign_folder_in_state(&vault.state, vec!["login-a".to_string()], None).err(),
+        vault
+            .change_items(&["login-a"], BulkItemChange::MoveFolder(None))
+            .err(),
         Some(LOCKED_ORGANIZE.to_string())
     );
     assert_eq!(
-        add_items_tag_in_state(&vault.state, vec!["login-a".to_string()], "travel").err(),
+        vault
+            .change_items(&["login-a"], BulkItemChange::AddTag("travel"))
+            .err(),
         Some(LOCKED_ORGANIZE.to_string())
     );
     assert_eq!(
-        set_item_favourite_in_state(&vault.state, "login-a", true).err(),
-        Some(LOCKED_FAVOURITE.to_string())
+        vault
+            .change_items(&["login-a"], BulkItemChange::Favourite(true))
+            .err(),
+        Some(LOCKED_ORGANIZE.to_string())
     );
     assert_eq!(
         record_item_use_in_state(&vault.state, "login-a").err(),
@@ -1418,7 +1428,7 @@ fn history_and_trash_previews_never_carry_a_hidden_value() {
     .expect("saved login");
     let history_id = stored_payload(&vault).history[0].id.clone();
     vault.seed(|payload| payload.entries[0].custom_fields = custom_fields());
-    delete_login_in_state(&vault.state, "login-a").expect("deleted login");
+    vault.move_to_trash("login-a").expect("deleted login");
 
     let history =
         crate::application::history::preview_history_version_in_state(&vault.state, &history_id)
@@ -1460,7 +1470,7 @@ fn restoring_from_history_and_trash_brings_the_fields_back() {
         })
     );
 
-    delete_login_in_state(&vault.state, "login-a").expect("deleted login");
+    vault.move_to_trash("login-a").expect("deleted login");
     crate::application::history::restore_trashed_item_in_state(&vault.state, "login-a")
         .expect("restored item");
     assert_eq!(
