@@ -99,6 +99,7 @@ impl Desktop {
                 .class_if(
                     "calm",
                     self.home.editing
+                        || self.empty_vault() && self.can_import()
                         || self.wide && (self.list.detail || self.searched())
                         || self.searched() && self.list.order.keys().is_empty(),
                 )

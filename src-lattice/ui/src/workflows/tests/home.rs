@@ -555,7 +555,6 @@ impl RecordVault for Remembering {
         Ok(Some(Services {
             desktop: DesktopServices {
                 extras: self.used.iter().map(extra).collect(),
-                good_logins: self.used.len(),
                 two_factor: named(Needs::SecondStep),
                 breach: BreachSummary {
                     findings: named(Needs::NewPassword)

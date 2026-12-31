@@ -77,6 +77,21 @@ fn reason(failure: Failure) -> String {
 }
 
 #[test]
+fn a_skipped_browser_step_stays_skipped() {
+    let mut profile = Profile::new("browser-step");
+    let unseen = |host: &LatticeVaultHost| {
+        let desktop = host.services().unwrap().unwrap().desktop;
+        assert!(!desktop.browser_paired);
+        desktop.browser_unseen
+    };
+    assert!(unseen(&profile.host));
+    profile.change(Change::BrowserStepSeen).unwrap();
+    assert!(!unseen(&profile.host));
+    let reopened = HostCore::new(AppPaths::from_data_dir(profile.dir.0.clone()));
+    assert!(reopened.preferences().onboarding_dismissed);
+}
+
+#[test]
 fn an_import_says_what_it_leaves_out_and_how_to_undo_it() {
     let mut profile = Profile::new("import-report");
     let export = profile.file("bitwarden.json");
@@ -110,15 +125,11 @@ fn an_import_says_what_it_leaves_out_and_how_to_undo_it() {
     let proof = profile.proof();
     let said = profile.change(import(plan, proof, false)).unwrap().unwrap();
     assert!(
-        said.starts_with("Sesame imported 1 login and 1 secure note. To undo this, restore "),
+        said == "Sesame imported 1 login and 1 secure note. To undo this, restore the newest backup.",
         "{said}"
     );
-    let copy = said
-        .split_once("restore ")
-        .unwrap()
-        .1
-        .trim_end_matches(" in Backups.");
-    assert!(profile.dir.0.join("backups").join(copy).is_file(), "{copy}");
+    let newest = &profile.host.services().unwrap().unwrap().backups.unwrap()[0].name;
+    assert!(newest.starts_with("sesame-before-import-"), "{newest}");
 
     let csv = profile.file("chrome.csv");
     let marina = "name,url,username,password\nMarina,https://marina.example,alex,fictional-two\n";

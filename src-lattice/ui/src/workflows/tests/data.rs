@@ -30,6 +30,25 @@ fn an_import_starts_from_the_chosen_format() {
 }
 
 #[test]
+fn a_finished_import_shows_the_vault_it_filled() {
+    let (mut rt, held, _) = opened(Default::default());
+    open(&mut rt, "settings-tab-data");
+    click(&mut rt, "import-source");
+    click(&mut rt, "import-source-option-5");
+    click(&mut rt, "import-choose");
+    pump_worker(&mut rt);
+    type_into(&mut rt, "import-proof", "fictional");
+    click(&mut rt, "import-commit");
+    pump_worker(&mut rt);
+    assert_eq!(sent(&held), ["firefox-csv", "import"]);
+    assert_eq!(rt.program.page(), Some(Page::Vault));
+    assert_eq!(
+        alert(&rt).as_deref(),
+        Some("Sesame imported the selected items")
+    );
+}
+
+#[test]
 fn each_export_shows_its_own_warning_before_the_password() {
     let (mut rt, _, _) = opened(Default::default());
     open(&mut rt, "settings-tab-data");

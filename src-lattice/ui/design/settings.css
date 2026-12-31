@@ -112,7 +112,7 @@
 .settings-list article.import-reason { padding-left: var(--space-4); color: var(--text-muted); font-size: var(--type-2); }
 .settings-group > .settings-list + .settings-list { margin-top: .125rem; }
 .import-choice { display: flex; flex: none; align-items: center; gap: var(--space-2); }
-.import-choice .sort-control { width: 11.5rem; }
+.import-choice .sort-control { width: 13.5rem; }
 .import-choice .sort-select-trigger { height: 2.25rem; border-radius: .625rem; padding: 0 .625rem 0 .875rem; font-size: var(--type-2); }
 .picker-placeholder { flex: 1; color: var(--text-muted); text-align: left; }
 .settings-list .theme-toggle button, .settings-list :is(.auto-lock-options, .clipboard-clear-options) button { min-height: 1.75rem; padding-inline: .75rem; }

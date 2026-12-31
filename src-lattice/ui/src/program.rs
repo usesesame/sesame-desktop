@@ -701,6 +701,11 @@ impl Desktop {
             Msg::OpenImport => {
                 self.handle(Msg::Navigate(Page::Settings), cx);
                 self.handle_workflow(WorkflowMsg::SelectSettingsTab(SettingsTab::Data), cx);
+                cx.focus("import-source");
+            }
+            Msg::OpenBrowser => {
+                self.handle(Msg::Navigate(Page::Settings), cx);
+                self.handle_workflow(WorkflowMsg::SelectSettingsTab(SettingsTab::Browser), cx);
             }
             Msg::OpenSecurity => {
                 self.handle(Msg::Navigate(Page::Settings), cx);

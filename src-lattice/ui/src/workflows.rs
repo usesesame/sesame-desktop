@@ -3829,7 +3829,7 @@ impl Desktop {
                 let Some(options) = login.options.as_ref() else {
                     continue;
                 };
-                let flag = !options.issue_kinds.is_empty() || breached.contains(&key);
+                let flag = findings::needs_a_look(&options.issue_kinds) || breached.contains(&key);
                 let score = options.password_score;
                 self.findings_count += usize::from(flag);
                 if login.needs_work != flag || login.score != score {
@@ -3848,7 +3848,7 @@ impl Desktop {
             .filter(|(_, row)| !row.deleted && row.kind == RecordKind::Login)
         {
             let issues = found.issues(key);
-            let flag = !issues.is_empty();
+            let flag = findings::needs_a_look(&issues);
             self.findings_count += usize::from(flag);
             let known = login.options.as_ref().map(|options| &options.issue_kinds);
             if login.needs_work != flag || known.is_some_and(|known| *known != issues) {

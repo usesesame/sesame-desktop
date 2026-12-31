@@ -243,12 +243,58 @@ fn a_report_from_a_build_without_a_support_address_can_only_be_saved() {
 }
 
 #[test]
+fn first_steps_lead_to_the_browser_once_there_is_something_to_fill() {
+    let services = |paired, ready| DesktopServices {
+        browser_unseen: true,
+        browser_paired: paired,
+        browser_ready: ready,
+        ..unlinked()
+    };
+    let (mut rt, held, _) = opened(services(false, true));
+    assert!(input::node(&rt, "first-browser").is_none());
+    keep_a_login(&mut rt);
+    assert!(input::node(&rt, "first-browser").is_some());
+    click(&mut rt, "first-browser");
+    assert_eq!(rt.program.workflows.settings_tab, SettingsTab::Browser);
+    assert!(input::node(&rt, "get-extension").is_some());
+    assert!(input::node(&rt, "browser-forget").is_none());
+    click(&mut rt, "nav-vault");
+    click(&mut rt, "skip-browser");
+    pump_worker(&mut rt);
+    assert_eq!(sent(&held), ["browser-step"]);
+    keep_a_login(&mut rt);
+    assert!(input::node(&rt, "first-browser").is_none());
+
+    for (paired, ready) in [(true, true), (false, false)] {
+        let (mut rt, _, _) = opened(services(paired, ready));
+        keep_a_login(&mut rt);
+        assert!(input::node(&rt, "first-browser").is_none());
+    }
+    let (mut rt, _, _) = opened(services(true, true));
+    open(&mut rt, "settings-tab-browser");
+    assert!(input::node(&rt, "get-extension").is_none());
+    assert!(input::node(&rt, "browser-forget").is_some());
+}
+
+fn keep_a_login(rt: &mut TestRt) {
+    rt.program.logins = Rc::new(vec![Rc::new(Login {
+        title: "Harbor".into(),
+        ..Default::default()
+    })]);
+    rt.program.refresh_shown();
+    refresh(rt);
+}
+
+#[test]
 fn first_steps_offer_a_pin_and_then_explain_sync_once() {
     let (mut rt, held, _) = opened(DesktopServices {
         sync_unseen: true,
         ..unlinked()
     });
     rt.program.store.new_vault = true;
+    refresh(&mut rt);
+    assert!(input::node(&rt, "first-pin").is_none());
+    keep_a_login(&mut rt);
     refresh(&mut rt);
     assert!(input::node(&rt, "first-pin").is_some());
     assert!(input::node(&rt, "keep-sync-off").is_none());
