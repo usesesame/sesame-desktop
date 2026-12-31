@@ -4,7 +4,6 @@ use std::time::{Duration, Instant};
 use super::history::{
     delete_trashed_item_in_state, empty_trash_in_state, restore_trashed_item_in_state,
 };
-use super::logins::delete_login_in_state;
 use crate::release::{ReleasePresence, PRESENCE_REQUIRED};
 use crate::test_support::{grant, TestVault};
 use crate::vault::storage::payload_with_saved_login;
@@ -44,7 +43,9 @@ fn vault_with_trash() -> TestVault {
         payload.entries.push(other);
         payload.entries.push(later);
     });
-    delete_login_in_state(&vault.state, "fictional-login").expect("moved to trash");
+    vault
+        .move_to_trash("fictional-login")
+        .expect("moved to trash");
     vault
 }
 
@@ -154,7 +155,9 @@ fn a_grant_followed_by_another_vault_write_is_refused() {
     let vault = vault_with_trash();
     let presence = ReleasePresence::default();
     grant(&vault, &presence);
-    delete_login_in_state(&vault.state, "fictional-other").expect("another write");
+    vault
+        .move_to_trash("fictional-other")
+        .expect("another write");
     assert_both_refused(&vault, &presence);
 }
 
@@ -163,7 +166,9 @@ fn a_current_grant_purges_the_shown_entries_and_keeps_later_ones() {
     let vault = vault_with_trash();
     let listed = shown(&vault);
     let later = "fictional-later".to_string();
-    delete_login_in_state(&vault.state, &later).expect("trashed after the list was shown");
+    vault
+        .move_to_trash(&later)
+        .expect("trashed after the list was shown");
     let presence = ReleasePresence::default();
     presence.set_strict_secret_presence(true);
     grant(&vault, &presence);
@@ -366,7 +371,9 @@ fn the_thirty_day_purge_still_runs_without_a_grant() {
     let presence = ReleasePresence::default();
     presence.set_strict_secret_presence(true);
 
-    delete_login_in_state(&vault.state, "fictional-login").expect("moved to trash with no grant");
+    vault
+        .move_to_trash("fictional-login")
+        .expect("moved to trash with no grant");
 
     let left: Vec<String> = shown(&vault).into_iter().map(|(id, _)| id).collect();
     assert_eq!(left, vec!["fictional-login".to_string()]);
@@ -378,7 +385,7 @@ fn moving_items_to_the_trash_needs_no_grant_in_strict_mode() {
     let presence = ReleasePresence::default();
     presence.set_strict_secret_presence(true);
     assert!(presence.require(vault.state.session_epoch()).is_err());
-    delete_login_in_state(&vault.state, "fictional-login").expect("trashed");
+    vault.move_to_trash("fictional-login").expect("trashed");
     assert_eq!(shown(&vault).len(), 1);
 }
 

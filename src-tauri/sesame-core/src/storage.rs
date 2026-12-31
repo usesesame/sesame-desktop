@@ -778,15 +778,6 @@ pub fn commit_payload_change_without_previous(
     persist_payload(session, next_payload, false)
 }
 
-pub fn payload_without_login(payload: &VaultPayload, id: &str) -> VaultResult<VaultPayload> {
-    if !payload.entries.iter().any(|entry| entry.id == id) {
-        return Err("That saved login no longer exists.".into());
-    }
-    let mut next_payload = payload.clone();
-    next_payload.entries.retain(|entry| entry.id != id);
-    Ok(next_payload)
-}
-
 pub fn payload_with_saved_login(
     payload: &VaultPayload,
     mut updated: VaultEntry,
@@ -819,24 +810,6 @@ pub fn payload_with_saved_login(
     updated.revision = previous.revision.saturating_add(1);
     *existing = updated;
     crate::history::capture_history(&mut next_payload, TaggedItem::Login(previous));
-    Ok(next_payload)
-}
-
-pub fn payload_with_login_folders(
-    payload: &VaultPayload,
-    ids: &HashSet<String>,
-    folder: &str,
-) -> VaultResult<VaultPayload> {
-    let mut next_payload = payload.clone();
-    let folder_id = ensure_folder_named(&mut next_payload, folder)?;
-    let now = unix_timestamp();
-    for id in ids {
-        let item = next_payload
-            .item_metadata_mut(id)
-            .ok_or("One of the selected items no longer exists.")?;
-        item.set_item_folder_id(folder_id.clone());
-        item.mark_item_changed(now);
-    }
     Ok(next_payload)
 }
 

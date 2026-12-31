@@ -444,14 +444,9 @@ fn payload(vault: &TestVault) -> VaultPayload {
 }
 
 fn trash_note(vault: &TestVault) {
-    crate::application::record_writes::delete_record_in_state::<SecureNote>(
-        &vault.state,
-        "fictional-note",
-        "note",
-        "Unlock your vault before deleting a note.",
-        "Choose a note to delete.",
-    )
-    .expect("moved to trash");
+    vault
+        .move_to_trash("fictional-note")
+        .expect("moved to trash");
 }
 
 #[test]

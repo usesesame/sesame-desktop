@@ -439,7 +439,12 @@ fn lattice_vault_host_persists_full_lifecycle_on_disk() {
             Err(Failure::Conflict)
         ));
     }
-    let old = application::logins::create_folder_in_state(&core.state, "Favourites").unwrap();
+    let old = application::logins::change_folder_in_state(
+        &core.state,
+        application::logins::FolderChange::Create("Favourites"),
+        &|| true,
+    )
+    .unwrap();
     let stored = old.folders.iter().find(|f| f.name == "Favourites").unwrap();
     let refreshed = host.refresh().unwrap();
     assert!(

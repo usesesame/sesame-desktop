@@ -518,7 +518,10 @@ fn an_approved_write_returns_its_sealed_answer_only_to_the_live_session() {
                     )
                 };
                 if edit_after_commit {
-                    crate::application::logins::create_folder_in_state(&vault.state, "Fictional")
+                    vault
+                        .change_folder(crate::application::logins::FolderChange::Create(
+                            "Fictional",
+                        ))
                         .unwrap();
                     if kind == "save" {
                         assert!(decision_session_is_current(

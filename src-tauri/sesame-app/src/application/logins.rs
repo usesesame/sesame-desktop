@@ -14,14 +14,13 @@ use crate::vault::snapshot::{
 use crate::vault::storage::{
     commit_payload_change, create_folder_in_payload, delete_folder_from_payload,
     materialize_entry_folder, merged_duplicate_payload, payload_with_added_item_tag,
-    payload_with_item_favourite, payload_with_item_folder_id, payload_with_login_folders,
-    payload_with_recorded_item_use, payload_with_saved_login, payload_without_login,
+    payload_with_item_folder_id, payload_with_recorded_item_use, payload_with_saved_login,
     rename_folder_in_payload,
 };
 use crate::vault::trash::trash_item;
 use crate::vault::util::unix_timestamp;
 use crate::vault::{
-    DeleteLoginResult, DuplicateGroup, LoginInput, MergeComparison, MergeDuplicateLoginsRequest,
+    DuplicateGroup, LoginInput, MergeComparison, MergeDuplicateLoginsRequest,
     MergeDuplicateLoginsResult, SaveLoginResult, TaggedItem, TotpCodeEntry, TotpRefresh,
     UnlockedVault, VaultResult, VaultSnapshot, VaultState,
 };
@@ -146,35 +145,6 @@ pub fn mark_login_recovery_not_applicable_in_state(
     Ok(session.snapshot())
 }
 
-pub fn delete_login_in_state(state: &VaultState, id: &str) -> VaultResult<DeleteLoginResult> {
-    let id = id.trim();
-    if id.is_empty() {
-        return Err("Choose a saved login to delete.".into());
-    }
-    let mut session = state
-        .session
-        .lock()
-        .map_err(|_| "Sesame could not read the vault session.".to_string())?;
-    let session = session
-        .as_mut()
-        .ok_or("Unlock your vault before deleting a login.")?;
-    let payload = session.open_payload()?;
-    let entry = payload
-        .entries
-        .iter()
-        .find(|entry| entry.id == id)
-        .cloned()
-        .ok_or("That saved login no longer exists.")?;
-    let mut next_payload = payload_without_login(&payload, id)?;
-    trash_item(&mut next_payload, TaggedItem::Login(entry));
-    commit_payload_change(session, next_payload)?;
-    state.advance_session_epoch();
-    Ok(DeleteLoginResult {
-        deleted_id: id.to_string(),
-        snapshot: session.snapshot(),
-    })
-}
-
 pub fn reveal_login_secret_in_state(
     state: &VaultState,
     presence: &ReleasePresence,
@@ -198,27 +168,6 @@ pub fn reveal_login_secret_in_state(
             .field("password"),
     );
     Ok(secret)
-}
-
-/// Folder names resolve to a stable ID before the payload is committed.
-pub fn set_login_folders_in_state(
-    state: &VaultState,
-    ids: Vec<String>,
-    folder: &str,
-) -> VaultResult<VaultSnapshot> {
-    let ids = checked_item_ids(ids)?;
-    let mut session = state
-        .session
-        .lock()
-        .map_err(|_| "Sesame could not read the vault session.".to_string())?;
-    let session = session
-        .as_mut()
-        .ok_or("Unlock your vault before organizing logins.")?;
-    let payload = session.open_payload()?;
-    let next_payload = payload_with_login_folders(&payload, &ids, folder)?;
-    commit_payload_change(session, next_payload)?;
-    state.advance_session_epoch();
-    Ok(session.snapshot())
 }
 
 pub enum BulkItemChange<'a> {
@@ -289,38 +238,6 @@ pub fn change_items_in_state(
     Ok(session.snapshot())
 }
 
-pub fn bulk_assign_folder_in_state(
-    state: &VaultState,
-    ids: Vec<String>,
-    folder_id: Option<&str>,
-) -> VaultResult<VaultSnapshot> {
-    change_items_in_state(state, ids, BulkItemChange::MoveFolder(folder_id), &|| true)
-}
-
-pub fn add_items_tag_in_state(
-    state: &VaultState,
-    ids: Vec<String>,
-    tag: &str,
-) -> VaultResult<VaultSnapshot> {
-    change_items_in_state(state, ids, BulkItemChange::AddTag(tag), &|| true)
-}
-
-pub fn create_folder_in_state(state: &VaultState, name: &str) -> VaultResult<VaultSnapshot> {
-    change_folder_in_state(state, FolderChange::Create(name), &|| true)
-}
-
-pub fn rename_folder_in_state(
-    state: &VaultState,
-    folder_id: &str,
-    name: &str,
-) -> VaultResult<VaultSnapshot> {
-    change_folder_in_state(state, FolderChange::Rename(folder_id, name), &|| true)
-}
-
-pub fn delete_folder_in_state(state: &VaultState, folder_id: &str) -> VaultResult<VaultSnapshot> {
-    change_folder_in_state(state, FolderChange::Delete(folder_id), &|| true)
-}
-
 pub enum FolderChange<'a> {
     Create(&'a str),
     Rename(&'a str, &'a str),
@@ -368,25 +285,6 @@ fn checked_item_ids(ids: Vec<String>) -> VaultResult<HashSet<String>> {
         return Err("One of the selected items is invalid.".into());
     }
     Ok(ids)
-}
-
-pub fn set_item_favourite_in_state(
-    state: &VaultState,
-    id: &str,
-    favourite: bool,
-) -> VaultResult<VaultSnapshot> {
-    let mut session = state
-        .session
-        .lock()
-        .map_err(|_| "Sesame could not read the vault session.".to_string())?;
-    let session = session
-        .as_mut()
-        .ok_or("Unlock your vault before changing a favourite.")?;
-    let payload = session.open_payload()?;
-    let next_payload = payload_with_item_favourite(&payload, id.trim(), favourite)?;
-    commit_payload_change(session, next_payload)?;
-    state.advance_session_epoch();
-    Ok(session.snapshot())
 }
 
 pub fn record_item_use_in_state(state: &VaultState, id: &str) -> VaultResult<VaultSnapshot> {

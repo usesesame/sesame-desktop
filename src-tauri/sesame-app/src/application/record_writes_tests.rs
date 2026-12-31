@@ -8,7 +8,7 @@ use crate::application::reveal::item_field_in_state;
 use crate::release::{ReleasePresence, PRESENCE_REQUIRED};
 use crate::test_support::TestVault;
 use crate::vault::{
-    Card, CardInput, DocumentMetadataInput, SecureNote, SecureNoteInput, TaggedItem, VaultPayload,
+    CardInput, DocumentMetadataInput, SecureNote, SecureNoteInput, TaggedItem, VaultPayload,
 };
 
 use crate::application::history::{
@@ -16,7 +16,7 @@ use crate::application::history::{
     preview_trashed_item_in_state, restore_history_version_in_state, restore_trashed_item_in_state,
 };
 use crate::application::record_writes::{
-    add_document_attachment_in_state, delete_record_in_state, remove_document_attachment_in_state,
+    add_document_attachment_in_state, remove_document_attachment_in_state,
     set_secure_note_lock_in_state, MAX_ATTACHMENTS_PER_DOCUMENT, MAX_ATTACHMENT_BYTES,
 };
 use crate::test_support::{grant, granted_presence};
@@ -127,15 +127,8 @@ fn saving_and_deleting_on_a_locked_vault_write_nothing() {
         Some("Unlock your vault before saving a card.".to_string())
     );
     assert_eq!(
-        delete_record_in_state::<Card>(
-            &vault.state,
-            "fictional-login",
-            "card",
-            "Unlock your vault before deleting a card.",
-            "Choose a saved card to delete.",
-        )
-        .err(),
-        Some("Unlock your vault before deleting a card.".to_string())
+        vault.move_to_trash("fictional-login").err(),
+        Some("Unlock your vault before organizing items.".to_string())
     );
 
     assert_eq!(bytes(&vault), before);
@@ -456,16 +449,10 @@ fn deleting_a_record_moves_it_to_trash_and_advances_the_epoch() {
     .id;
     let epoch = vault.state.session_epoch();
 
-    let deleted = delete_record_in_state::<Card>(
-        &vault.state,
-        &format!("  {card_id}  "),
-        "card",
-        "Unlock your vault before deleting a card.",
-        "Choose a saved card to delete.",
-    )
-    .expect("deleted card");
+    vault
+        .move_to_trash(&format!("  {card_id}  "))
+        .expect("deleted card");
 
-    assert_eq!(deleted.id, card_id);
     assert_eq!(vault.state.session_epoch(), epoch + 1);
     let stored = payload(&vault);
     assert!(stored.cards.is_empty());
@@ -474,7 +461,7 @@ fn deleting_a_record_moves_it_to_trash_and_advances_the_epoch() {
 }
 
 #[test]
-fn deleting_a_missing_or_different_record_writes_nothing() {
+fn deleting_a_missing_record_writes_nothing() {
     let vault = vault();
     let card_id = save_card_in_state(
         card_input(None, "Fictional card", "", &[]),
@@ -487,37 +474,12 @@ fn deleting_a_missing_or_different_record_writes_nothing() {
     let epoch = vault.state.session_epoch();
 
     assert_eq!(
-        delete_record_in_state::<Card>(
-            &vault.state,
-            "",
-            "card",
-            "Unlock your vault before deleting a card.",
-            "Choose a saved card to delete.",
-        )
-        .err(),
-        Some("Choose a saved card to delete.".to_string())
+        vault.move_to_trash("").err(),
+        Some("One of the selected items is invalid.".to_string())
     );
     assert_eq!(
-        delete_record_in_state::<Card>(
-            &vault.state,
-            "fictional-missing",
-            "card",
-            "Unlock your vault before deleting a card.",
-            "Choose a saved card to delete.",
-        )
-        .err(),
-        Some("That saved card no longer exists.".to_string())
-    );
-    assert_eq!(
-        delete_record_in_state::<Card>(
-            &vault.state,
-            "fictional-login",
-            "card",
-            "Unlock your vault before deleting a card.",
-            "Choose a saved card to delete.",
-        )
-        .err(),
-        Some("That item id belongs to a different kind of saved item.".to_string())
+        vault.move_to_trash("fictional-missing").err(),
+        Some("That saved item no longer exists.".to_string())
     );
 
     assert_eq!(bytes(&vault), before);
@@ -613,14 +575,7 @@ fn previewing_or_restoring_a_missing_trashed_item_writes_nothing() {
     )
     .expect("saved card")
     .id;
-    delete_record_in_state::<Card>(
-        &vault.state,
-        &card_id,
-        "card",
-        "Unlock your vault before deleting a card.",
-        "Choose a saved card to delete.",
-    )
-    .expect("deleted card");
+    vault.move_to_trash(&card_id).expect("deleted card");
     let before = bytes(&vault);
     let epoch = vault.state.session_epoch();
 
@@ -778,14 +733,7 @@ fn trashed_card(vault: &TestVault, title: &str) -> (String, u64) {
         &crate::release::ReleasePresence::default(),
     )
     .expect("edited card");
-    delete_record_in_state::<Card>(
-        &vault.state,
-        &card_id,
-        "card",
-        "Unlock your vault before deleting a card.",
-        "Choose a saved card to delete.",
-    )
-    .expect("deleted card");
+    vault.move_to_trash(&card_id).expect("deleted card");
     let deleted_at = payload(vault)
         .trash
         .iter()

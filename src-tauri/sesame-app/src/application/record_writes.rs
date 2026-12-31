@@ -7,7 +7,6 @@ use crate::application::release::{
 use crate::release::ReleasePresence;
 use crate::vault::history::capture_history;
 use crate::vault::storage::commit_payload_change;
-use crate::vault::trash::trash_item;
 use crate::vault::util::{random_id, unix_timestamp};
 use crate::vault::{
     Attachment, Card, CustomRecord, DocumentMetadata, Identity, SecureNote, SoftwareLicense,
@@ -21,11 +20,6 @@ pub const MAX_ATTACHMENT_BYTES: usize = 5 * 1024 * 1024;
 pub const MAX_ATTACHMENTS_PER_DOCUMENT: usize = 5;
 
 pub struct SavedRecord {
-    pub id: String,
-    pub snapshot: VaultSnapshot,
-}
-
-pub struct DeletedRecord {
     pub id: String,
     pub snapshot: VaultSnapshot,
 }
@@ -44,7 +38,6 @@ pub trait RecordWriteItem: Clone + Default + SecretSlots {
     fn set_last_used_at(&mut self, last_used_at: Option<u64>);
     fn into_tagged(self) -> TaggedItem;
     fn from_tagged(item: &mut TaggedItem) -> Option<&mut Self>;
-    fn is_tagged(item: &TaggedItem) -> bool;
 }
 
 macro_rules! impl_record_write_item {
@@ -104,10 +97,6 @@ macro_rules! impl_record_write_item {
                         TaggedItem::$Variant(record) => Some(record),
                         _ => None,
                     }
-                }
-
-                fn is_tagged(item: &TaggedItem) -> bool {
-                    matches!(item, TaggedItem::$Variant(_))
                 }
             }
         )+
@@ -259,42 +248,6 @@ where
     state.advance_session_epoch();
     Ok(SavedRecord {
         id: item_id,
-        snapshot: session.snapshot(),
-    })
-}
-
-pub fn delete_record_in_state<T>(
-    state: &VaultState,
-    id: &str,
-    missing_noun: &str,
-    delete_unlock_msg: &str,
-    delete_empty_msg: &str,
-) -> VaultResult<DeletedRecord>
-where
-    T: RecordWriteItem,
-{
-    let id = id.trim();
-    if id.is_empty() {
-        return Err(delete_empty_msg.into());
-    }
-    let mut session = state
-        .session
-        .lock()
-        .map_err(|_| "Sesame could not read the vault session.".to_string())?;
-    let session = session.as_mut().ok_or(delete_unlock_msg)?;
-    let payload = session.open_payload()?;
-    let mut next_payload = payload.clone();
-    let tagged = next_payload
-        .take_active_item(id)
-        .ok_or_else(|| format!("That saved {missing_noun} no longer exists."))?;
-    if !T::is_tagged(&tagged) {
-        return Err("That item id belongs to a different kind of saved item.".into());
-    }
-    trash_item(&mut next_payload, tagged);
-    commit_payload_change(session, next_payload)?;
-    state.advance_session_epoch();
-    Ok(DeletedRecord {
-        id: id.to_string(),
         snapshot: session.snapshot(),
     })
 }
