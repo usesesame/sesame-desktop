@@ -1,4 +1,5 @@
 use latticeui::secret::Secret;
+use sesame_core::generator::word_list;
 
 const MAX_IMPORT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_IMPORT_ROWS: usize = 10_000;
@@ -11,64 +12,6 @@ const DIGITS: &[u8] = b"0123456789";
 const DIGITS_NO_AMBIG: &[u8] = b"23456789";
 const SYMBOLS: &[u8] = b"!@#$%^&*()-_=+[]{}:;,.?";
 
-const WORDLIST: [&str; 128] = [
-    "acorn", "alder", "amber", "anchor", "apple", "apron", "arbor", "aspen", "atlas", "badge",
-    "baker", "basil", "beacon", "berry", "birch", "blade", "bloom", "board", "bough", "brook",
-    "brush", "cabin", "cairn", "canal", "canoe", "caper", "cedar", "chalk", "charm", "cider",
-    "cliff", "cloak", "cloud", "clover", "coast", "comet", "coral", "crane", "creek", "crest",
-    "crown", "daisy", "delta", "drift", "dune", "eagle", "earth", "elder", "elm", "ember", "fable",
-    "fern", "field", "finch", "fjord", "flame", "flint", "flora", "flute", "forge", "frost",
-    "garden", "glade", "gleam", "globe", "grain", "grape", "grove", "harbor", "haven", "hazel",
-    "hearth", "heron", "hill", "hollow", "honey", "inlet", "iris", "island", "ivory", "jasper",
-    "juniper", "kayak", "kelp", "kestrel", "kettle", "lantern", "larch", "laurel", "ledge",
-    "lemon", "lichen", "lilac", "linden", "linen", "lotus", "maple", "marsh", "meadow", "melon",
-    "mesa", "mint", "mist", "moss", "nectar", "needle", "nettle", "oak", "oasis", "ochre", "olive",
-    "opal", "orchard", "osprey", "otter", "pebble", "pepper", "petal", "pine", "plover", "poplar",
-    "quartz", "quill", "raven", "reed", "ridge", "river", "willow",
-];
-
-#[cfg(unix)]
-pub fn fill_os_random(buf: &mut [u8]) -> Result<(), &'static str> {
-    use std::io::Read;
-    let mut file =
-        std::fs::File::open("/dev/urandom").map_err(|_| "OS randomness source unavailable")?;
-    file.read_exact(buf)
-        .map_err(|_| "failed to read OS random bytes")
-}
-
-#[cfg(target_os = "windows")]
-pub fn fill_os_random(buf: &mut [u8]) -> Result<(), &'static str> {
-    const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
-    #[link(name = "bcrypt")]
-    unsafe extern "system" {
-        fn BCryptGenRandom(
-            h_algorithm: *mut std::ffi::c_void,
-            pb_buffer: *mut u8,
-            cb_buffer: u32,
-            dw_flags: u32,
-        ) -> i32;
-    }
-    let len = u32::try_from(buf.len()).map_err(|_| "random request too large")?;
-    let status = unsafe {
-        BCryptGenRandom(
-            std::ptr::null_mut(),
-            buf.as_mut_ptr(),
-            len,
-            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-        )
-    };
-    if status >= 0 {
-        Ok(())
-    } else {
-        Err("Windows CSPRNG failed")
-    }
-}
-
-#[cfg(not(any(unix, target_os = "windows")))]
-pub fn fill_os_random(_buf: &mut [u8]) -> Result<(), &'static str> {
-    Err("OS randomness unsupported on this platform")
-}
-
 fn random_index(bound: usize) -> Result<usize, &'static str> {
     if bound == 0 {
         return Err("random bound must be positive");
@@ -79,7 +22,7 @@ fn random_index(bound: usize) -> Result<usize, &'static str> {
     let limit = (u64::MAX / bound as u64) * bound as u64;
     let mut bytes = [0u8; 8];
     loop {
-        fill_os_random(&mut bytes)?;
+        sesame_core::fill_secret(&mut bytes).map_err(|_| "OS randomness source unavailable")?;
         let val = u64::from_le_bytes(bytes);
         if val < limit {
             return Ok((val % bound as u64) as usize);
@@ -209,12 +152,13 @@ pub fn generate_passphrase(opts: PassphraseOptions) -> Result<Secret, &'static s
     } else {
         None
     };
+    let words: Vec<&str> = word_list().collect();
     let mut out = Secret::with_capacity(opts.words * 10);
     for i in 0..opts.words {
         if i > 0 {
             out.push(opts.separator);
         }
-        let word = WORDLIST[random_index(WORDLIST.len())?];
+        let word = words[random_index(words.len())?];
         let mut chars = word.chars();
         if let Some(first) = chars.next() {
             if opts.capitalize {
@@ -1088,6 +1032,26 @@ mod tests {
         );
         assert_eq!(evaluate_strength("abc").0, StrengthLevel::Weak);
         assert!(evaluate_strength(pwd.expose()).0 >= StrengthLevel::Strong);
+    }
+
+    #[test]
+    fn passphrases_use_the_whole_word_list_the_browser_change_uses() {
+        let listed: std::collections::HashSet<&str> = word_list().collect();
+        let mut used = std::collections::HashSet::new();
+        for _ in 0..200 {
+            let phrase = generate_passphrase(PassphraseOptions {
+                words: MAX_WORDS,
+                separator: '.',
+                capitalize: false,
+                include_number: false,
+            })
+            .unwrap();
+            for word in phrase.expose().split('.') {
+                assert!(listed.contains(word), "{word}");
+                used.insert(word.to_owned());
+            }
+        }
+        assert!(used.len() > 1_500, "{} different words", used.len());
     }
 
     #[test]
