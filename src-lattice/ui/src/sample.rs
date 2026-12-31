@@ -277,12 +277,6 @@ pub(super) fn long_list() -> Vec<Rc<Login>> {
 }
 
 impl Desktop {
-    pub fn with_site_images(mut self, images: SiteImages) -> Self {
-        self.sample_icons = images;
-        self.apply_icons();
-        self
-    }
-
     pub fn new(dark: bool) -> Desktop {
         Desktop::with_logins(dark, false)
     }

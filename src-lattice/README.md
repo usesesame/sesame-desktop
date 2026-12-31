@@ -4,7 +4,7 @@ This is Sesame's desktop app for Windows and Linux. It opens a Lattice window on
 
 ## Try the window
 
-From the repository root, run the demo without creating a vault.
+From the repository root, run the demo. It opens a temporary vault filled with made-up logins and removes it when you close the window. The unlock screen shows its password.
 
 ```sh
 npm run desktop:lattice -- --demo

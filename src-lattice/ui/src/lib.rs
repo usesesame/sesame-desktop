@@ -71,7 +71,7 @@ pub use vault::home::{HomeMsg, Layout as HomeLayout, Section as HomeSection};
 pub use vault_key::{KeyForm, KeyMsg};
 mod views;
 mod widgets;
-pub use widgets::{SiteImage, drawn_icon, glyph, record_avatar, site_graphic};
+pub use widgets::{SiteImage, glyph, record_avatar, site_graphic};
 mod window;
 mod worker;
 pub mod workflows;
@@ -251,7 +251,6 @@ pub struct Desktop {
     home_drag: home_drag::HomeDrag,
     hops: hop::Hops,
     idle: notices::Idle,
-    sample_icons: SiteImages,
     told_editing: bool,
     system_dark: bool,
     follow_system: bool,
@@ -325,7 +324,6 @@ impl Desktop {
             list_drag: Default::default(),
             home_drag: Default::default(),
             hops: Default::default(),
-            sample_icons: Default::default(),
             idle: Default::default(),
             told_editing: false,
             system_dark: dark,
