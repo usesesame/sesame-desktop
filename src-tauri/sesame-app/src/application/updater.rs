@@ -1,4 +1,4 @@
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
 use ed25519_dalek::{Signature, VerifyingKey};
 
@@ -68,6 +68,53 @@ pub fn verify_update_manifest(
         trust.platform,
         updater_architecture()?,
     )
+}
+
+pub(super) const PINNED_MINISIGN_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEM0MTgyNTgwRUM5RDMwQTUKUldTbE1KM3NnQ1VZeEdPYTE0SENEMlFYZnFIN3ZvRzVndGVEWUpCY2ZYSTZvVlNDNkRLdmtSWGsK";
+const INSTALLER_REFUSED: &str = "Sesame could not verify the native installer.";
+
+pub struct InstallerSignature {
+    key: minisign_verify::PublicKey,
+    signature: minisign_verify::Signature,
+}
+
+impl InstallerSignature {
+    pub fn read(encoded: &str) -> VaultResult<Self> {
+        let built_in = option_env!("SESAME_UPDATER_PUBLIC_KEY").ok_or(INSTALLER_REFUSED)?;
+        Self::made_with(PINNED_MINISIGN_PUBKEY, built_in, encoded)
+    }
+
+    pub(super) fn made_with(pinned: &str, built_in: &str, encoded: &str) -> VaultResult<Self> {
+        let key = installer_key(pinned)?;
+        if installer_key(built_in)? != key {
+            return Err(INSTALLER_REFUSED.into());
+        }
+        let signature = minisign_verify::Signature::decode(&minisign_text(encoded)?)
+            .map_err(|_| INSTALLER_REFUSED)?;
+        key.verify_stream(&signature)
+            .map_err(|_| INSTALLER_REFUSED)?;
+        Ok(Self { key, signature })
+    }
+
+    pub fn verify(&self, installer: &[u8]) -> VaultResult<()> {
+        self.key
+            .verify(installer, &self.signature, false)
+            .map_err(|_| INSTALLER_REFUSED.into())
+    }
+}
+
+fn minisign_text(encoded: &str) -> VaultResult<String> {
+    STANDARD
+        .decode(encoded.trim())
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .ok_or_else(|| INSTALLER_REFUSED.into())
+}
+
+fn installer_key(encoded: &str) -> VaultResult<minisign_verify::PublicKey> {
+    let text = minisign_text(encoded)?;
+    let line = text.lines().nth(1).ok_or(INSTALLER_REFUSED)?;
+    minisign_verify::PublicKey::from_base64(line.trim()).map_err(|_| INSTALLER_REFUSED.into())
 }
 
 fn updater_architecture() -> VaultResult<&'static str> {

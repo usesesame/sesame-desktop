@@ -1,27 +1,7 @@
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
-use sesame_native_ui::updater::{self, Ed25519Verifier, MinisignPublicKey, UpdateError};
-
-pub const PINNED_MINISIGN_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEM0MTgyNTgwRUM5RDMwQTUKUldTbE1KM3NnQ1VZeEdPYTE0SENEMlFYZnFIN3ZvRzVndGVEWUpCY2ZYSTZvVlNDNkRLdmtSWGsK";
-
-pub struct DalekEd25519Verifier;
-
-impl Ed25519Verifier for DalekEd25519Verifier {
-    fn verify(&self, public_key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool {
-        let Ok(verifying_key) = VerifyingKey::from_bytes(public_key) else {
-            return false;
-        };
-        let sig = Signature::from_bytes(signature);
-        verifying_key.verify(message, &sig).is_ok()
-    }
-}
-
-pub fn pinned_release_pubkey() -> Result<MinisignPublicKey, UpdateError> {
-    updater::parse_minisign_pubkey(PINNED_MINISIGN_PUBKEY)
-}
-
 use crate::host::HostCore;
 use sesame_app::network::native_updates;
 use sesame_native_ui::approval::{Event, UpdateProgress};
+use sesame_native_ui::updater;
 use std::sync::{Arc, Weak, atomic::Ordering};
 
 #[cfg(windows)]
@@ -184,19 +164,13 @@ async fn install(
     report: &dyn Fn(UpdateProgress),
 ) -> Result<String, String> {
     use installer::{matches_receipt, refusal_message, stage_installer};
+    use sesame_app::application::updater::InstallerSignature;
     let rejected = "Sesame could not verify the native installer.";
     let cancelled = "Update cancelled.";
     let offer = native_updates::offer(version, &crate::edition::installer_name(version)).await?;
-    let key = pinned_release_pubkey().map_err(|_| rejected)?;
-    let configured =
-        updater::parse_minisign_pubkey(option_env!("SESAME_UPDATER_PUBLIC_KEY").ok_or(rejected)?)
-            .map_err(|_| rejected)?;
-    if configured != key || !live() {
-        return Err(rejected.into());
-    }
     updater::validate_release_download_url(offer.url()).map_err(|_| rejected)?;
-    let signature = updater::parse_minisign_signature(&offer.signature).map_err(|_| rejected)?;
-    if signature.key_id != key.key_id {
+    let signature = InstallerSignature::read(&offer.signature)?;
+    if !live() {
         return Err(rejected.into());
     }
     core.bridge
@@ -214,8 +188,7 @@ async fn install(
     if !matches_receipt(&bytes, &offer.artifact) {
         return Err(rejected.into());
     }
-    updater::verify_minisign_signature(&key, &signature, &bytes, &DalekEd25519Verifier)
-        .map_err(|_| rejected)?;
+    signature.verify(&bytes)?;
     if !live() {
         return Err(cancelled.into());
     }

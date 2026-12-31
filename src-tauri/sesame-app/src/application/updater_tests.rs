@@ -1,4 +1,4 @@
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::json;
@@ -6,7 +6,8 @@ use serde_json::json;
 use crate::vault::VaultResult;
 
 use super::updater::{
-    updater_platform_for, valid_base64url_sha256, verify_candidate_receipt, ReceiptArtifact,
+    updater_platform_for, valid_base64url_sha256, verify_candidate_receipt, InstallerSignature,
+    ReceiptArtifact, PINNED_MINISIGN_PUBKEY,
 };
 
 fn sign_payload(payload: &str) -> (String, String) {
@@ -413,4 +414,129 @@ fn the_production_receipt_carries_the_publisher_signature_claims() {
     assert_eq!(claims[13], "production");
     assert_eq!(claims[19], "true");
     assert!(!claims[20].is_empty() && !claims[21].is_empty());
+}
+
+const INSTALLER: &[u8] = b"abc";
+const BLAKE2B_OF_ABC: &str = "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923";
+const KEY_ID: [u8; 8] = [0x11; 8];
+
+fn installer_signer() -> SigningKey {
+    SigningKey::from_bytes(&[0x37; 32])
+}
+
+fn wrapped(comment: &str, line: &[u8], rest: &str) -> String {
+    let line = STANDARD.encode(line);
+    STANDARD.encode(format!("untrusted comment: {comment}\n{line}\n{rest}"))
+}
+
+fn public_installer_key(signer: &SigningKey, key_id: [u8; 8], comment: &str) -> String {
+    let public = signer.verifying_key().to_bytes();
+    wrapped(comment, &[&b"Ed"[..], &key_id, &public].concat(), "")
+}
+
+fn sign_installer(
+    signer: &SigningKey,
+    key_id: [u8; 8],
+    kind: &[u8; 2],
+    signed_comment: &str,
+    shown_comment: &str,
+) -> String {
+    let digest: Vec<u8> = (0..64)
+        .map(|at| u8::from_str_radix(&BLAKE2B_OF_ABC[at * 2..at * 2 + 2], 16).expect("hex"))
+        .collect();
+    let content = if kind == b"ED" { &digest } else { INSTALLER };
+    let signature = signer.sign(content).to_bytes();
+    let whole = signer.sign(&[&signature[..], signed_comment.as_bytes()].concat());
+    let rest = format!(
+        "trusted comment: {shown_comment}\n{}\n",
+        STANDARD.encode(whole.to_bytes())
+    );
+    wrapped(
+        "fictional signature",
+        &[&kind[..], &key_id, &signature].concat(),
+        &rest,
+    )
+}
+
+#[test]
+fn an_installer_signed_with_the_pinned_key_is_accepted_and_a_changed_one_refused() {
+    let signer = installer_signer();
+    let key = public_installer_key(&signer, KEY_ID, "pinned");
+    let signed = sign_installer(&signer, KEY_ID, b"ED", "file:setup.exe", "file:setup.exe");
+    let signature = InstallerSignature::made_with(&key, &key, &signed).expect("signature");
+    assert!(signature.verify(INSTALLER).is_ok());
+    assert!(signature.verify(b"abd").is_err());
+    assert!(signature.verify(b"").is_err());
+
+    let renamed = sign_installer(&signer, KEY_ID, b"ED", "file:setup.exe", "file:other.exe");
+    let renamed = InstallerSignature::made_with(&key, &key, &renamed).expect("signature");
+    assert!(renamed.verify(INSTALLER).is_err());
+}
+
+#[test]
+fn a_signature_from_another_key_is_refused() {
+    let signer = installer_signer();
+    let key = public_installer_key(&signer, KEY_ID, "pinned");
+    let stranger = SigningKey::from_bytes(&[0x38; 32]);
+    let named = sign_installer(&stranger, [0x22; 8], b"ED", "file", "file");
+    assert!(InstallerSignature::made_with(&key, &key, &named).is_err());
+    let posing = sign_installer(&stranger, KEY_ID, b"ED", "file", "file");
+    let posing = InstallerSignature::made_with(&key, &key, &posing).expect("signature");
+    assert!(posing.verify(INSTALLER).is_err());
+}
+
+#[test]
+fn a_signature_over_the_whole_file_is_refused_before_the_download() {
+    let signer = installer_signer();
+    let key = public_installer_key(&signer, KEY_ID, "pinned");
+    let whole_file = sign_installer(&signer, KEY_ID, b"Ed", "file", "file");
+    assert!(InstallerSignature::made_with(&key, &key, &whole_file).is_err());
+}
+
+#[test]
+fn a_build_with_another_update_key_refuses_every_installer() {
+    let signer = installer_signer();
+    let pinned = public_installer_key(&signer, KEY_ID, "pinned");
+    let signed = sign_installer(&signer, KEY_ID, b"ED", "file", "file");
+    let stranger = SigningKey::from_bytes(&[0x38; 32]);
+    for built_in in [
+        public_installer_key(&stranger, KEY_ID, "pinned"),
+        public_installer_key(&signer, [0x22; 8], "pinned"),
+        String::new(),
+    ] {
+        assert!(InstallerSignature::made_with(&pinned, &built_in, &signed).is_err());
+    }
+    let same_key = public_installer_key(&signer, KEY_ID, "another comment");
+    assert!(InstallerSignature::made_with(&pinned, &same_key, &signed).is_ok());
+}
+
+#[test]
+fn damaged_keys_and_signatures_are_refused() {
+    let signer = installer_signer();
+    let key = public_installer_key(&signer, KEY_ID, "pinned");
+    let signed = sign_installer(&signer, KEY_ID, b"ED", "file", "file");
+    for damaged in [
+        "",
+        "not base64",
+        &STANDARD.encode("untrusted comment: nothing else"),
+        &wrapped("short", b"ED", "trusted comment: file\n"),
+        &signed[..signed.len() / 2],
+    ] {
+        assert!(InstallerSignature::made_with(&key, &key, damaged).is_err());
+        assert!(InstallerSignature::made_with(damaged, damaged, &signed).is_err());
+    }
+}
+
+#[test]
+fn the_pinned_installer_key_can_be_read() {
+    let signed = sign_installer(
+        &installer_signer(),
+        [0xA5, 0x30, 0x9D, 0xEC, 0x80, 0x25, 0x18, 0xC4],
+        b"ED",
+        "file",
+        "file",
+    );
+    let signature =
+        InstallerSignature::made_with(PINNED_MINISIGN_PUBKEY, PINNED_MINISIGN_PUBKEY, &signed);
+    assert!(signature.expect("pinned key").verify(INSTALLER).is_err());
 }

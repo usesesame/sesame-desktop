@@ -1,4 +1,3 @@
-use ed25519_dalek::{Signer, SigningKey};
 use latticeui::secret::Secret;
 use sesame_app::application;
 use sesame_app::vault::random_id;
@@ -6,15 +5,10 @@ use sesame_native_ui::backend::{
     BulkMutation, Change, Draft, Failure, Fields, FolderOp, KeyChange, Password, RecordVault,
     ReleaseKind, SecretField,
 };
-use sesame_native_ui::updater::{
-    MinisignAlgorithm, UpdateError, blake2b_512, parse_minisign_signature,
-    verify_minisign_signature,
-};
 use zeroize::Zeroizing;
 
 use crate::host::{HostCore, LatticeVaultHost};
 use crate::paths::{APP_IDENTIFIER, AppPaths, VAULT_FILE};
-use crate::updater_bridge::{DalekEd25519Verifier, pinned_release_pubkey};
 
 #[path = "test_profile.rs"]
 pub(crate) mod test_profile;
@@ -44,50 +38,6 @@ pub(crate) fn encode_base64(input: &[u8]) -> String {
         }
     }
     out
-}
-
-fn build_real_minisign_sig(
-    signing_key: &SigningKey,
-    key_id: [u8; 8],
-    prehashed: bool,
-    payload: &[u8],
-    trusted_comment: &str,
-) -> String {
-    let algo = if prehashed { b"ED" } else { b"Ed" };
-    let data_sig = if prehashed {
-        let digest = blake2b_512(payload);
-        signing_key.sign(&digest).to_bytes()
-    } else {
-        signing_key.sign(payload).to_bytes()
-    };
-    let mut sig_line = Vec::with_capacity(74);
-    sig_line.extend_from_slice(algo);
-    sig_line.extend_from_slice(&key_id);
-    sig_line.extend_from_slice(&data_sig);
-
-    let mut global_msg = Vec::with_capacity(64 + trusted_comment.len());
-    global_msg.extend_from_slice(&data_sig);
-    global_msg.extend_from_slice(trusted_comment.as_bytes());
-    let global_sig = signing_key.sign(&global_msg).to_bytes();
-
-    let raw = format!(
-        "untrusted comment: signature from sesame test key\n{}\ntrusted comment: {trusted_comment}\n{}\n",
-        encode_base64(&sig_line),
-        encode_base64(&global_sig),
-    );
-    encode_base64(raw.as_bytes())
-}
-
-fn build_real_minisign_pubkey(signing_key: &SigningKey, key_id: [u8; 8]) -> String {
-    let mut raw_key = Vec::with_capacity(42);
-    raw_key.extend_from_slice(b"Ed");
-    raw_key.extend_from_slice(&key_id);
-    raw_key.extend_from_slice(&signing_key.verifying_key().to_bytes());
-    let text = format!(
-        "untrusted comment: minisign public key: TEST\n{}\n",
-        encode_base64(&raw_key)
-    );
-    encode_base64(text.as_bytes())
 }
 
 #[test]
@@ -466,62 +416,6 @@ fn lattice_vault_host_persists_full_lifecycle_on_disk() {
         .manage_folder(FolderOp::Delete(work_id), &|| true)
         .unwrap();
     host.lock();
-}
-
-#[test]
-fn real_ed25519_updater_verifies_ed_and_prehashed_ed() {
-    let pinned = pinned_release_pubkey().unwrap();
-    assert_eq!(
-        pinned.key_id,
-        [0xA5, 0x30, 0x9D, 0xEC, 0x80, 0x25, 0x18, 0xC4]
-    );
-
-    let signing_key = SigningKey::from_bytes(&[0x37u8; 32]);
-    let key_id = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
-    let pubkey_b64 = build_real_minisign_pubkey(&signing_key, key_id);
-    let pubkey = sesame_native_ui::updater::parse_minisign_pubkey(&pubkey_b64).unwrap();
-    let payload = b"MZ-real-cryptographic-ed25519-lattice-setup-bytes";
-    let trusted = "timestamp:1766275200\tfile:Sesame_0.9.0_x64-setup.exe";
-
-    let pure_b64 = build_real_minisign_sig(&signing_key, key_id, false, payload, trusted);
-    let parsed_pure = parse_minisign_signature(&pure_b64).unwrap();
-    assert_eq!(parsed_pure.algorithm, MinisignAlgorithm::PureEd25519);
-    assert!(
-        verify_minisign_signature(&pubkey, &parsed_pure, payload, &DalekEd25519Verifier).is_ok()
-    );
-
-    let prehashed_b64 = build_real_minisign_sig(&signing_key, key_id, true, payload, trusted);
-    let parsed_prehashed = parse_minisign_signature(&prehashed_b64).unwrap();
-    assert_eq!(
-        parsed_prehashed.algorithm,
-        MinisignAlgorithm::PrehashedBlake2bEd25519
-    );
-    assert!(
-        verify_minisign_signature(&pubkey, &parsed_prehashed, payload, &DalekEd25519Verifier)
-            .is_ok()
-    );
-
-    let mut tampered = payload.to_vec();
-    tampered[0] ^= 0x80;
-    for parsed in [&parsed_pure, &parsed_prehashed] {
-        assert_eq!(
-            verify_minisign_signature(&pubkey, parsed, &tampered, &DalekEd25519Verifier),
-            Err(UpdateError::SignatureVerificationFailed)
-        );
-    }
-
-    for mut altered in [parsed_pure, parsed_prehashed] {
-        altered.trusted_comment.push('0');
-        assert_eq!(
-            verify_minisign_signature(&pubkey, &altered, payload, &DalekEd25519Verifier),
-            Err(UpdateError::SignatureVerificationFailed)
-        );
-        altered.key_id[0] ^= 1;
-        assert_eq!(
-            verify_minisign_signature(&pubkey, &altered, payload, &DalekEd25519Verifier),
-            Err(UpdateError::KeyIdMismatch)
-        );
-    }
 }
 
 #[cfg(any(target_os = "linux", windows))]
