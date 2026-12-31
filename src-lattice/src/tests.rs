@@ -7,14 +7,14 @@ use sesame_native_ui::backend::{
     ReleaseKind, SecretField,
 };
 use sesame_native_ui::updater::{
-    MinisignAlgorithm, SignedReceiptExpectation, SignedSizeGuard, UpdateError, UpdateTransport,
-    blake2b_512, parse_minisign_signature, sha256_hex, verify_minisign_signature,
+    MinisignAlgorithm, UpdateError, blake2b_512, parse_minisign_signature,
+    verify_minisign_signature,
 };
 use zeroize::Zeroizing;
 
 use crate::host::{HostCore, LatticeVaultHost};
 use crate::paths::{APP_IDENTIFIER, AppPaths, VAULT_FILE};
-use crate::updater_bridge::{DalekEd25519Verifier, pinned_release_pubkey, verify_update_for_host};
+use crate::updater_bridge::{DalekEd25519Verifier, pinned_release_pubkey};
 
 #[path = "test_profile.rs"]
 pub(crate) mod test_profile;
@@ -503,66 +503,25 @@ fn real_ed25519_updater_verifies_ed_and_prehashed_ed() {
 
     let mut tampered = payload.to_vec();
     tampered[0] ^= 0x80;
-    assert_eq!(
-        verify_minisign_signature(&pubkey, &parsed_prehashed, &tampered, &DalekEd25519Verifier),
-        Err(UpdateError::SignatureVerificationFailed)
-    );
-
-    struct StaticTransport {
-        manifest: String,
-        receipt: SignedReceiptExpectation,
-        bytes: Vec<u8>,
+    for parsed in [&parsed_pure, &parsed_prehashed] {
+        assert_eq!(
+            verify_minisign_signature(&pubkey, parsed, &tampered, &DalekEd25519Verifier),
+            Err(UpdateError::SignatureVerificationFailed)
+        );
     }
 
-    impl UpdateTransport for StaticTransport {
-        fn fetch_manifest(&mut self) -> Result<String, UpdateError> {
-            Ok(self.manifest.clone())
-        }
-
-        fn confirm_freshness(&mut self, _: &str) -> Result<SignedReceiptExpectation, UpdateError> {
-            Ok(self.receipt.clone())
-        }
-
-        fn download_artifact(
-            &mut self,
-            _: &str,
-            guard: &mut SignedSizeGuard,
-        ) -> Result<Vec<u8>, UpdateError> {
-            guard.check_announced_length(Some(self.bytes.len() as u64))?;
-            guard.push_chunk(self.bytes.len())?;
-            Ok(self.bytes.clone())
-        }
+    for mut altered in [parsed_pure, parsed_prehashed] {
+        altered.trusted_comment.push('0');
+        assert_eq!(
+            verify_minisign_signature(&pubkey, &altered, payload, &DalekEd25519Verifier),
+            Err(UpdateError::SignatureVerificationFailed)
+        );
+        altered.key_id[0] ^= 1;
+        assert_eq!(
+            verify_minisign_signature(&pubkey, &altered, payload, &DalekEd25519Verifier),
+            Err(UpdateError::KeyIdMismatch)
+        );
     }
-
-    let manifest = format!(
-        r#"{{"version":"0.9.0","notes":"Lattice desktop cutover","platforms":{{"windows-x86_64-nsis":{{"url":"https://github.com/usesesame/sesame-desktop/releases/download/v0.9.0/Sesame_0.9.0_x64-setup.exe","signature":"{prehashed_b64}"}}}}}}"#
-    );
-    let mut transport = StaticTransport {
-        manifest,
-        receipt: SignedReceiptExpectation {
-            expected_bytes: payload.len() as u64,
-            expected_sha256: sha256_hex(payload),
-        },
-        bytes: payload.to_vec(),
-    };
-    let verified = verify_update_for_host(
-        "windows",
-        "x86_64",
-        "0.8.2",
-        &pubkey,
-        &mut transport,
-        &["--minimized".into()],
-    )
-    .unwrap();
-    assert_eq!(verified.version, "0.9.0");
-    assert_eq!(
-        verified.installer_args,
-        vec!["/P", "/UPDATE", "/R", "/ARGS", "--minimized"]
-    );
-    assert!(matches!(
-        verify_update_for_host("linux", "x86_64", "0.8.2", &pubkey, &mut transport, &[]),
-        Err(UpdateError::UnsupportedPlatform(_))
-    ));
 }
 
 #[cfg(any(target_os = "linux", windows))]

@@ -2,6 +2,30 @@ use super::*;
 
 const SESAME_TAURI_MINISIGN_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEM0MTgyNTgwRUM5RDMwQTUKUldTbE1KM3NnQ1VZeEdPYTE0SENEMlFYZnFIN3ZvRzVndGVEWUpCY2ZYSTZvVlNDNkRLdmtSWGsK";
 
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
 fn build_minisign_pubkey_with_alg(alg: &[u8; 2], key_id: [u8; 8], pk: [u8; 32]) -> String {
     let mut raw = Vec::with_capacity(42);
     raw.extend_from_slice(alg);
@@ -14,64 +38,14 @@ fn build_minisign_pubkey_with_alg(alg: &[u8; 2], key_id: [u8; 8], pk: [u8; 32]) 
     encode_base64(inner.as_bytes())
 }
 
-fn build_minisign_pubkey(key_id: [u8; 8], pk: [u8; 32]) -> String {
-    build_minisign_pubkey_with_alg(b"Ed", key_id, pk)
-}
-
-fn build_minisign_sig(
-    alg: &[u8; 2],
-    key_id: [u8; 8],
-    sig: [u8; 64],
-    trusted_comment: &str,
-    global_sig: [u8; 64],
-) -> String {
-    let mut raw = Vec::with_capacity(74);
-    raw.extend_from_slice(alg);
-    raw.extend_from_slice(&key_id);
-    raw.extend_from_slice(&sig);
-    let inner = format!(
-        "untrusted comment: signature from sesame test\n{}\ntrusted comment: {trusted_comment}\n{}\n",
-        encode_base64(&raw),
-        encode_base64(&global_sig)
-    );
-    encode_base64(inner.as_bytes())
-}
-
-struct HashMockVerifier;
-
-impl Ed25519Verifier for HashMockVerifier {
-    fn verify(&self, public_key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool {
-        let mut combined = Vec::with_capacity(32 + message.len());
-        combined.extend_from_slice(public_key);
-        combined.extend_from_slice(message);
-        let hex = sha256_hex(&combined);
-        signature == hex.as_bytes()
-    }
-}
-
-fn mock_sign(public_key: &[u8; 32], message: &[u8]) -> [u8; 64] {
-    let mut combined = Vec::with_capacity(32 + message.len());
-    combined.extend_from_slice(public_key);
-    combined.extend_from_slice(message);
-    let hex = sha256_hex(&combined);
-    let mut out = [0u8; 64];
-    out.copy_from_slice(hex.as_bytes());
-    out
-}
-
 fn hex_lower(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        out.push_str(&format!("{b:02x}"));
-    }
-    out
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 #[test]
 fn minisign_pubkey_decodes_real_sesame_key_and_rejects_malformed() {
     let key = parse_minisign_pubkey(SESAME_TAURI_MINISIGN_PUBKEY).unwrap();
-    assert_eq!(key.key_id_hex(), "C4182580EC9D30A5");
-    assert_eq!(key.public_key.len(), 32);
+    assert_eq!(key.key_id, [0xA5, 0x30, 0x9D, 0xEC, 0x80, 0x25, 0x18, 0xC4]);
 
     let wrong_alg_42 = build_minisign_pubkey_with_alg(b"XX", [0x11; 8], [0x22; 32]);
     assert!(parse_minisign_pubkey(&wrong_alg_42).is_err());
@@ -94,20 +68,7 @@ fn minisign_pubkey_decodes_real_sesame_key_and_rejects_malformed() {
 }
 
 #[test]
-fn sha256_and_blake2b_512_match_standard_vectors() {
-    assert_eq!(
-        sha256_hex(b""),
-        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-    );
-    assert_eq!(
-        sha256_hex(b"abc"),
-        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-    );
-    assert_eq!(
-        sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
-        "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
-    );
-
+fn blake2b_512_matches_standard_vectors() {
     assert_eq!(
         hex_lower(&blake2b_512(b"")),
         "786a02f742015903c6c6fd852552d272912f4740e15847618a86e217f71f5419d25e1031afee585313896444934eb04b903a685b1448b755d56f701afe9be2ce"
@@ -119,286 +80,35 @@ fn sha256_and_blake2b_512_match_standard_vectors() {
 }
 
 #[test]
-fn manifest_parser_enforces_nsis_targets_json_structure_host_allowlist_and_anti_downgrade() {
-    assert_eq!(
-        updater_targets_for_os("windows", "x86_64").unwrap(),
-        &[WINDOWS_X64_NSIS_TARGET, WINDOWS_X64_TARGET]
-    );
-    assert_eq!(
-        updater_targets_for_os("windows", "aarch64").unwrap(),
-        &[WINDOWS_ARM64_NSIS_TARGET, WINDOWS_ARM64_TARGET]
-    );
-    assert!(matches!(
-        updater_target_for_os("linux", "x86_64"),
-        Err(UpdateError::UnsupportedPlatform(_))
-    ));
-    assert!(matches!(
-        updater_target_for_os("macos", "aarch64"),
-        Err(UpdateError::UnsupportedPlatform(_))
-    ));
-
-    let nsis_manifest = r#"{
-        "version": "0.9.0",
-        "notes": "Lattice native desktop release",
-        "platforms": {
-            "windows-x86_64-nsis": {
-                "url": "https://github.com/usesesame/sesame-desktop/releases/download/v0.9.0/Sesame_0.9.0_x64-setup.exe",
-                "signature": "SIGDATA"
-            }
-        }
-    }"#;
-    let entry = parse_latest_manifest_for_targets(
-        nsis_manifest,
-        "0.8.2",
-        updater_targets_for_os("windows", "x86_64").unwrap(),
-    )
-    .unwrap();
-    assert_eq!(entry.version, "0.9.0");
-    assert_eq!(entry.signature, "SIGDATA");
-
-    let fallback_manifest = r#"{
-        "version": "0.9.0",
-        "platforms": {
-            "windows-x86_64": {
-                "url": "https://github.com/usesesame/sesame-desktop/releases/download/v0.9.0/Sesame_0.9.0_x64-setup.exe",
-                "signature": "SIGDATA"
-            }
-        }
-    }"#;
-    assert_eq!(
-        parse_latest_manifest_for_targets(
-            fallback_manifest,
-            "0.8.2",
-            updater_targets_for_os("windows", "x86_64").unwrap(),
-        )
-        .unwrap()
-        .version,
-        "0.9.0"
-    );
-
-    let spoofed_downgrade = r#"{
-        "notes": "version",
-        "other": "9.9.9",
-        "nested": {"version": "9.9.9"},
-        "version": "0.8.1",
-        "platforms": {
-            "windows-x86_64-nsis": {
-                "url": "https://github.com/usesesame/sesame-desktop/releases/download/v0.8.1/Sesame_0.8.1_x64-setup.exe",
-                "signature": "SIGDATA"
-            }
-        }
-    }"#;
-    assert_eq!(
-        parse_latest_manifest_for_targets(
-            spoofed_downgrade,
-            "0.8.2",
-            updater_targets_for_os("windows", "x86_64").unwrap(),
-        ),
-        Err(UpdateError::NotNewer)
-    );
-
-    assert_eq!(
-        parse_latest_manifest(nsis_manifest, "0.9.0", WINDOWS_X64_NSIS_TARGET),
-        Err(UpdateError::NotNewer)
-    );
-    assert_eq!(
-        parse_latest_manifest(nsis_manifest, "0.9.1", WINDOWS_X64_NSIS_TARGET),
-        Err(UpdateError::NotNewer)
-    );
-
-    for bad_url in [
-        "http://github.com/usesesame/sesame-desktop/releases/download/v0.9.0/setup.exe",
-        "https://evil.example/setup.exe",
-        "https://user:pass@github.com/setup.exe",
-        "https://github.com:8443/setup.exe",
-        "https://github.com/setup.exe\n",
-    ] {
-        let bad_manifest = format!(
-            r#"{{"version":"0.9.0","platforms":{{"windows-x86_64-nsis":{{"url":"{bad_url}","signature":"SIG"}}}}}}"#
-        );
-        assert!(
-            parse_latest_manifest(&bad_manifest, "0.8.2", WINDOWS_X64_NSIS_TARGET).is_err(),
-            "expected rejection for {bad_url:?}"
-        );
+fn only_a_higher_version_counts_as_newer() {
+    assert_eq!(is_newer_version("0.9.1", "0.10.0"), Ok(true));
+    for offered in ["0.9.1", "0.9.0", "0.8.2"] {
+        assert_eq!(is_newer_version("0.9.1", offered), Ok(false), "{offered}");
+    }
+    for unreadable in ["", "0.10", "0.10.0.1", "0.10.0-beta", "latest"] {
+        assert!(is_newer_version("0.9.1", unreadable).is_err());
     }
 }
 
 #[test]
-fn signed_size_guard_prehashed_ed_and_full_update_pipeline_verify_and_reject_tampering() {
-    let mut guard = SignedSizeGuard::new(10);
-    assert!(guard.check_announced_length(Some(11)).is_err());
-    assert!(guard.check_announced_length(Some(10)).is_ok());
-    assert_eq!(guard.push_chunk(6).unwrap(), 6);
-    assert!(guard.finish().is_err());
-    assert!(guard.push_chunk(5).is_err());
-
-    let mut exact = SignedSizeGuard::new(10);
-    assert_eq!(exact.push_chunk(4).unwrap(), 4);
-    assert_eq!(exact.push_chunk(6).unwrap(), 10);
-    assert!(exact.finish().is_ok());
-
-    let key_id = [0xA5, 0x30, 0x9D, 0xEC, 0x80, 0x25, 0x18, 0xC4];
-    let pk = [0x42u8; 32];
-    let pubkey = parse_minisign_pubkey(&build_minisign_pubkey(key_id, pk)).unwrap();
-    let payload = b"MZ-fictional-lattice-nsis-installer-payload";
-    let sha = sha256_hex(payload);
-    let prehashed_digest = blake2b_512(payload);
-    let data_sig_ed = mock_sign(&pk, &prehashed_digest);
-    let trusted = "timestamp:1766275200\tfile:Sesame_0.9.0_x64-setup.exe";
-    let mut global_msg = Vec::new();
-    global_msg.extend_from_slice(&data_sig_ed);
-    global_msg.extend_from_slice(trusted.as_bytes());
-    let global_sig_ed = mock_sign(&pk, &global_msg);
-    let encoded_sig_ed = build_minisign_sig(b"ED", key_id, data_sig_ed, trusted, global_sig_ed);
-
-    let parsed_ed = parse_minisign_signature(&encoded_sig_ed).unwrap();
-    assert_eq!(
-        parsed_ed.algorithm,
-        MinisignAlgorithm::PrehashedBlake2bEd25519
-    );
-    assert!(verify_minisign_signature(&pubkey, &parsed_ed, payload, &HashMockVerifier).is_ok());
-
-    let mut tampered_payload = payload.to_vec();
-    tampered_payload[0] ^= 0xff;
-    assert_eq!(
-        verify_minisign_signature(&pubkey, &parsed_ed, &tampered_payload, &HashMockVerifier),
-        Err(UpdateError::SignatureVerificationFailed)
-    );
-
-    let pure_sig = mock_sign(&pk, payload);
-    let mut pure_global_msg = Vec::new();
-    pure_global_msg.extend_from_slice(&pure_sig);
-    pure_global_msg.extend_from_slice(trusted.as_bytes());
-    let pure_global_sig = mock_sign(&pk, &pure_global_msg);
-    let parsed_pure = parse_minisign_signature(&build_minisign_sig(
-        b"Ed",
-        key_id,
-        pure_sig,
-        trusted,
-        pure_global_sig,
-    ))
-    .unwrap();
-    assert!(verify_minisign_signature(&pubkey, &parsed_pure, payload, &HashMockVerifier).is_ok());
-    assert_eq!(
-        verify_minisign_signature(&pubkey, &parsed_pure, &tampered_payload, &HashMockVerifier),
-        Err(UpdateError::SignatureVerificationFailed)
-    );
-
-    struct MockTransport {
-        manifest: String,
-        receipt: SignedReceiptExpectation,
-        bytes: Vec<u8>,
-        downloaded: bool,
+fn an_installer_is_only_downloaded_from_a_github_release_host() {
+    for host in ALLOWED_RELEASE_HOSTS {
+        assert!(validate_release_download_url(&format!("https://{host}/setup.exe")).is_ok());
     }
-    impl UpdateTransport for MockTransport {
-        fn fetch_manifest(&mut self) -> Result<String, UpdateError> {
-            Ok(self.manifest.clone())
-        }
-        fn confirm_freshness(
-            &mut self,
-            _offered: &str,
-        ) -> Result<SignedReceiptExpectation, UpdateError> {
-            Ok(self.receipt.clone())
-        }
-        fn download_artifact(
-            &mut self,
-            _url: &str,
-            guard: &mut SignedSizeGuard,
-        ) -> Result<Vec<u8>, UpdateError> {
-            self.downloaded = true;
-            guard.check_announced_length(Some(self.bytes.len() as u64))?;
-            for chunk in self.bytes.chunks(11) {
-                guard.push_chunk(chunk.len())?;
-            }
-            Ok(self.bytes.clone())
-        }
+    for refused in [
+        "",
+        "http://github.com/usesesame/sesame-desktop/releases/download/v0.9.0/setup.exe",
+        "https://evil.example/setup.exe",
+        "https://github.com.evil.example/setup.exe",
+        "https://user:pass@github.com/setup.exe",
+        "https://github.com:8443/setup.exe",
+        "https://github.com/setup.exe\n",
+    ] {
+        assert!(
+            validate_release_download_url(refused).is_err(),
+            "{refused:?}"
+        );
     }
-
-    let manifest = format!(
-        r#"{{"version":"0.9.0","notes":"Lattice migration","platforms":{{"windows-x86_64-nsis":{{"url":"https://release-assets.githubusercontent.com/sesame/Sesame_0.9.0_x64-setup.exe","signature":"{encoded_sig_ed}"}}}}}}"#
-    );
-    let mut transport = MockTransport {
-        manifest: manifest.clone(),
-        receipt: SignedReceiptExpectation {
-            expected_bytes: payload.len() as u64,
-            expected_sha256: sha.clone(),
-        },
-        bytes: payload.to_vec(),
-        downloaded: false,
-    };
-    let verified = check_and_verify_update(
-        "windows",
-        "x86_64",
-        "0.8.2",
-        &pubkey,
-        &mut transport,
-        &HashMockVerifier,
-        &["--minimized".into()],
-    )
-    .unwrap();
-    assert_eq!(verified.version, "0.9.0");
-    assert_eq!(verified.bytes, payload);
-    assert_eq!(
-        verified.installer_args,
-        vec!["/P", "/UPDATE", "/R", "/ARGS", "--minimized"]
-    );
-
-    let wrong_key_sig = build_minisign_sig(b"ED", [0x11; 8], data_sig_ed, trusted, global_sig_ed);
-    let wrong_key_manifest = format!(
-        r#"{{"version":"0.9.0","platforms":{{"windows-x86_64-nsis":{{"url":"https://github.com/usesesame/sesame-desktop/releases/download/v0.9.0/setup.exe","signature":"{wrong_key_sig}"}}}}}}"#
-    );
-    let mut skipped_download = MockTransport {
-        manifest: wrong_key_manifest,
-        receipt: SignedReceiptExpectation {
-            expected_bytes: payload.len() as u64,
-            expected_sha256: sha.clone(),
-        },
-        bytes: payload.to_vec(),
-        downloaded: false,
-    };
-    assert_eq!(
-        check_and_verify_update(
-            "windows",
-            "x86_64",
-            "0.8.2",
-            &pubkey,
-            &mut skipped_download,
-            &HashMockVerifier,
-            &[],
-        ),
-        Err(UpdateError::KeyIdMismatch)
-    );
-    assert!(!skipped_download.downloaded);
-
-    let mut tampered = MockTransport {
-        manifest,
-        receipt: SignedReceiptExpectation {
-            expected_bytes: payload.len() as u64,
-            expected_sha256: sha,
-        },
-        bytes: tampered_payload,
-        downloaded: false,
-    };
-    assert_eq!(
-        check_and_verify_update(
-            "windows",
-            "x86_64",
-            "0.8.2",
-            &pubkey,
-            &mut tampered,
-            &HashMockVerifier,
-            &[],
-        ),
-        Err(UpdateError::DigestMismatch)
-    );
-
-    let tampered_comment_sig =
-        build_minisign_sig(b"ED", key_id, data_sig_ed, "tampered", global_sig_ed);
-    let parsed_tampered = parse_minisign_signature(&tampered_comment_sig).unwrap();
-    assert_eq!(
-        verify_minisign_signature(&pubkey, &parsed_tampered, payload, &HashMockVerifier),
-        Err(UpdateError::SignatureVerificationFailed)
-    );
 }
 
 #[test]
@@ -579,18 +289,5 @@ fn standalone_packaging_kit_preserves_security_and_upgrade_contracts() {
             assert!(setup_bytes.len() > 32_768);
         }
         let _ = std::fs::remove_dir_all(&scratch);
-    }
-}
-
-#[test]
-fn manifest_unicode_escapes_preserve_pairs_and_reject_unpaired_surrogates() {
-    assert_eq!(
-        JsonScanner::new(r#""Launch \uD83D\uDE80""#)
-            .parse_string()
-            .as_deref(),
-        Some("Launch 🚀")
-    );
-    for raw in [r#""\uD83D""#, r#""\uDE80""#, r#""\uD83D\u0041""#] {
-        assert!(JsonScanner::new(raw).parse_string().is_none());
     }
 }

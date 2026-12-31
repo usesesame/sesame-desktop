@@ -6,9 +6,7 @@ use serde_json::json;
 use crate::vault::VaultResult;
 
 use super::updater::{
-    download_failure_message, require_available_update, update_status, updater_platform_for,
-    valid_base64url_sha256, verify_artifact_digest, verify_candidate_receipt, DownloadFailureKind,
-    ReceiptArtifact, SizeRefusal, UpdateRelease,
+    updater_platform_for, valid_base64url_sha256, verify_candidate_receipt, ReceiptArtifact,
 };
 
 fn sign_payload(payload: &str) -> (String, String) {
@@ -118,30 +116,6 @@ fn rejects_a_candidate_for_another_platform_or_architecture() {
             );
         }
     }
-}
-
-#[test]
-fn rejects_a_candidate_whose_artifact_digest_does_not_match_its_receipt() {
-    let (manifest, public_key, updater_signature) = signed_manifest();
-    let artifact = verify_candidate_receipt(
-        &manifest,
-        "1.2.3",
-        &updater_signature,
-        &public_key,
-        "fictional-candidate-key",
-        "windows",
-        "x86_64",
-    )
-    .expect("verify receipt");
-    assert_eq!(
-        verify_artifact_digest(artifact.sha256.as_str(), &artifact),
-        Ok(())
-    );
-    let error = verify_artifact_digest(&"0".repeat(64), &artifact).expect_err("digest mismatch");
-    assert!(
-        error.contains("did not match its signed release receipt"),
-        "{error}"
-    );
 }
 
 #[test]
@@ -439,53 +413,4 @@ fn the_production_receipt_carries_the_publisher_signature_claims() {
     assert_eq!(claims[13], "production");
     assert_eq!(claims[19], "true");
     assert!(!claims[20].is_empty() && !claims[21].is_empty());
-}
-
-#[test]
-fn download_failures_report_the_size_and_timeout_messages() {
-    assert_eq!(
-        download_failure_message(DownloadFailureKind::Refused(SizeRefusal::AnnouncedLength)),
-        "The update server announced a download size that differs from the signed size, so Sesame stopped it."
-    );
-    assert_eq!(
-        download_failure_message(DownloadFailureKind::Refused(
-            SizeRefusal::ExceededSignedSize
-        )),
-        "The update download was larger than its signed size, so Sesame stopped it."
-    );
-    assert_eq!(
-        download_failure_message(DownloadFailureKind::Refused(SizeRefusal::ReceivedLength)),
-        "The update download was shorter than its signed size, so Sesame stopped it."
-    );
-    assert_eq!(
-        download_failure_message(DownloadFailureKind::TimedOut),
-        "The update download took too long and was stopped."
-    );
-    assert_eq!(
-        download_failure_message(DownloadFailureKind::Failed),
-        "Sesame could not download or verify the update."
-    );
-}
-
-#[test]
-fn a_verified_update_becomes_an_available_status_and_no_update_becomes_unavailable() {
-    let available = update_status(Some(UpdateRelease {
-        version: "1.2.3".to_owned(),
-    }));
-    assert!(available.available);
-    assert_eq!(available.version.as_deref(), Some("1.2.3"));
-
-    let up_to_date = update_status(None);
-    assert!(!up_to_date.available);
-    assert!(up_to_date.version.is_none());
-}
-
-#[test]
-fn installing_without_a_verified_update_is_refused() {
-    let error = require_available_update::<()>(None).expect_err("no update");
-    assert_eq!(
-        error,
-        "The update is no longer offered. Check again in a moment."
-    );
-    assert_eq!(require_available_update(Some(7)).expect("available"), 7);
 }

@@ -1,8 +1,5 @@
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
-use sesame_app::application::updater as app_updater;
-use sesame_native_ui::updater::{
-    self, Ed25519Verifier, MinisignPublicKey, UpdateError, UpdateTransport, VerifiedUpdatePackage,
-};
+use sesame_native_ui::updater::{self, Ed25519Verifier, MinisignPublicKey, UpdateError};
 
 pub const PINNED_MINISIGN_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEM0MTgyNTgwRUM5RDMwQTUKUldTbE1KM3NnQ1VZeEdPYTE0SENEMlFYZnFIN3ZvRzVndGVEWUpCY2ZYSTZvVlNDNkRLdmtSWGsK";
 
@@ -20,29 +17,6 @@ impl Ed25519Verifier for DalekEd25519Verifier {
 
 pub fn pinned_release_pubkey() -> Result<MinisignPublicKey, UpdateError> {
     updater::parse_minisign_pubkey(PINNED_MINISIGN_PUBKEY)
-}
-
-pub fn verify_update_for_host(
-    os: &str,
-    arch: &str,
-    current_version: &str,
-    pubkey: &MinisignPublicKey,
-    transport: &mut impl UpdateTransport,
-    relaunch_args: &[String],
-) -> Result<VerifiedUpdatePackage, UpdateError> {
-    app_updater::updater_platform_for(os).map_err(|_| {
-        UpdateError::UnsupportedPlatform("In-app updates are disabled on this platform.")
-    })?;
-    let verified = updater::check_and_verify_update(
-        os,
-        arch,
-        current_version,
-        pubkey,
-        transport,
-        &DalekEd25519Verifier,
-        relaunch_args,
-    )?;
-    Ok(verified)
 }
 
 use crate::host::HostCore;
@@ -209,7 +183,7 @@ async fn install(
     live: &dyn Fn() -> bool,
     report: &dyn Fn(UpdateProgress),
 ) -> Result<String, String> {
-    use installer::{refusal_message, stage_installer};
+    use installer::{matches_receipt, refusal_message, stage_installer};
     let rejected = "Sesame could not verify the native installer.";
     let cancelled = "Update cancelled.";
     let offer = native_updates::offer(version, &crate::edition::installer_name(version)).await?;
@@ -237,8 +211,9 @@ async fn install(
     let received = each_percent(version, offer.artifact.bytes, report);
     received(0);
     let bytes = offer.download(live, &received).await?;
-    updater::verify_downloaded_artifact(&bytes, offer.artifact.bytes, &offer.artifact.sha256)
-        .map_err(|_| rejected)?;
+    if !matches_receipt(&bytes, &offer.artifact) {
+        return Err(rejected.into());
+    }
     updater::verify_minisign_signature(&key, &signature, &bytes, &DalekEd25519Verifier)
         .map_err(|_| rejected)?;
     if !live() {

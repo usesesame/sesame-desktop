@@ -18,20 +18,6 @@ struct CandidateReceipt {
     signature: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SizeRefusal {
-    AnnouncedLength,
-    ExceededSignedSize,
-    ReceivedLength,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DownloadFailureKind {
-    Refused(SizeRefusal),
-    TimedOut,
-    Failed,
-}
-
 pub struct UpdaterTrust {
     platform: &'static str,
     candidate_public_key: &'static str,
@@ -47,15 +33,6 @@ impl UpdaterTrust {
             candidate_key_id: "fictional-candidate-key",
         }
     }
-}
-
-pub struct UpdateRelease {
-    pub version: String,
-}
-
-pub struct UpdateStatus {
-    pub available: bool,
-    pub version: Option<String>,
 }
 
 pub fn updater_trust() -> VaultResult<UpdaterTrust> {
@@ -91,49 +68,6 @@ pub fn verify_update_manifest(
         trust.platform,
         updater_architecture()?,
     )
-}
-
-pub fn update_status(checked: Option<UpdateRelease>) -> UpdateStatus {
-    match checked {
-        Some(release) => UpdateStatus {
-            available: true,
-            version: Some(release.version),
-        },
-        None => UpdateStatus {
-            available: false,
-            version: None,
-        },
-    }
-}
-
-pub fn require_available_update<T>(checked: Option<T>) -> VaultResult<T> {
-    checked.ok_or_else(|| "The update is no longer offered. Check again in a moment.".to_string())
-}
-
-pub fn verify_artifact_digest(digest: &str, artifact: &ReceiptArtifact) -> VaultResult<()> {
-    if digest != artifact.sha256.as_str() {
-        return Err(
-            "Sesame rejected an update that did not match its signed release receipt.".into(),
-        );
-    }
-    Ok(())
-}
-
-pub fn download_failure_message(failure: DownloadFailureKind) -> String {
-    match failure {
-        DownloadFailureKind::Refused(SizeRefusal::AnnouncedLength) => {
-            "The update server announced a download size that differs from the signed size, so Sesame stopped it."
-        }
-        DownloadFailureKind::Refused(SizeRefusal::ExceededSignedSize) => {
-            "The update download was larger than its signed size, so Sesame stopped it."
-        }
-        DownloadFailureKind::Refused(SizeRefusal::ReceivedLength) => {
-            "The update download was shorter than its signed size, so Sesame stopped it."
-        }
-        DownloadFailureKind::TimedOut => "The update download took too long and was stopped.",
-        DownloadFailureKind::Failed => "Sesame could not download or verify the update.",
-    }
-    .to_string()
 }
 
 fn updater_architecture() -> VaultResult<&'static str> {
