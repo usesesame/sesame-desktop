@@ -1,4 +1,5 @@
 use super::*;
+use crate::approval::UpdateState;
 use latticeui::{dom::NodeId, view::View};
 
 pub(super) const TITLE_BAR: latticeui::platform::TitleBar = latticeui::platform::TitleBar {
@@ -542,10 +543,11 @@ impl Desktop {
                 }))
                 .child(form)
                 .children(self.integrations.about.available.as_ref().map(|update| {
-                    el("p").class("tiny-note").text(format!(
-                        "Sesame {} is available. Unlock to see it in Settings.",
-                        update.version
-                    ))
+                    let note = match update.state {
+                        UpdateState::Installed { .. } => update.message(),
+                        _ => format!("{}. Unlock to see it in Settings.", update.title()),
+                    };
+                    el("p").class("tiny-note").text(note)
                 }))
                 .children((!self.store.requires_password).then(|| {
                     el("p")

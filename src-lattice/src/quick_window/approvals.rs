@@ -453,7 +453,7 @@ fn request_list(core: &HostCore, serial: usize, connected: &AtomicBool) -> Endin
     }
 }
 
-fn shows(window: &NativeWindow, text: &str) -> bool {
+pub(crate) fn shows(window: &NativeWindow, text: &str) -> bool {
     let doc = &window.runtime.view().doc;
     doc.descendants(doc.root())
         .into_iter()

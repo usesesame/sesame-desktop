@@ -5,7 +5,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::LazyLock;
+use std::sync::OnceLock;
 
 use crate::application::updater::{
     self, is_newer_release, matches_receipt, sha256_hex, staging_name, verify_linux_package,
@@ -58,17 +58,16 @@ impl FileIdentity {
     }
 }
 
-static STARTED_IMAGE: LazyLock<Option<StartedImage>> = LazyLock::new(|| {
-    let variable = |name| std::env::var_os(name).map(PathBuf::from);
-    started_image(
-        &std::env::current_exe().ok()?,
-        variable("APPIMAGE"),
-        variable("APPDIR"),
-    )
-});
+static STARTED_IMAGE: OnceLock<StartedImage> = OnceLock::new();
 
 pub fn remember_started_image() {
-    LazyLock::force(&STARTED_IMAGE);
+    let variable = |name| std::env::var_os(name).map(PathBuf::from);
+    let image = std::env::current_exe()
+        .ok()
+        .and_then(|program| started_image(&program, variable("APPIMAGE"), variable("APPDIR")));
+    if let Some(image) = image {
+        let _ = STARTED_IMAGE.set(image);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,8 +79,8 @@ pub enum Installed {
 
 impl Installed {
     pub fn here() -> Option<Self> {
-        if let Some(image) = STARTED_IMAGE.clone() {
-            return Some(Self::AppImage(image));
+        if let Some(image) = STARTED_IMAGE.get() {
+            return Some(Self::AppImage(image.clone()));
         }
         if std::env::current_exe().ok()? != Path::new(PROGRAM)
             || !Path::new(PKEXEC).is_file()
@@ -104,14 +103,7 @@ impl Installed {
         }
     }
 
-    pub fn program(&self) -> &Path {
-        match self {
-            Self::AppImage(image) => &image.path,
-            Self::Deb | Self::Rpm => Path::new(PROGRAM),
-        }
-    }
-
-    pub fn asks_for_a_password(&self) -> bool {
+    pub fn is_a_package(&self) -> bool {
         !matches!(self, Self::AppImage(_))
     }
 

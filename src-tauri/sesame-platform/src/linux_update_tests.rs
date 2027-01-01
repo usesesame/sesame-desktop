@@ -15,6 +15,22 @@ impl Scratch {
     }
 }
 
+fn run_alone(test: &str, variables: &[(&str, &Path)]) -> bool {
+    const ALONE: &str = "SESAME_UPDATE_TEST_ALONE";
+    if std::env::var_os(ALONE).is_some() {
+        return false;
+    }
+    let finished = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("linux_update::tests::{test}")])
+        .env(ALONE, "")
+        .envs(variables.iter().copied())
+        .output()
+        .unwrap();
+    let output = String::from_utf8_lossy(&finished.stdout);
+    assert!(output.contains("1 passed"), "{output}");
+    true
+}
+
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
@@ -199,6 +215,64 @@ fn an_update_never_touches_a_file_other_than_the_started_image() {
     started(&image).install(PACKAGE, &Value::Null).unwrap();
     assert_eq!(fs::read(&image).unwrap(), PACKAGE);
     assert_eq!(fs::read(&beside).unwrap(), b"kept");
+}
+
+#[test]
+fn the_image_is_remembered_as_it_was_when_sesame_started() {
+    let program = std::env::current_exe().unwrap();
+    let scratch = Scratch::new("started");
+    let image = scratch.0.join("Sesame.AppImage");
+    fs::write(&image, b"old").unwrap();
+    let variables = [
+        ("APPIMAGE", image.as_path()),
+        ("APPDIR", program.parent().unwrap()),
+    ];
+    if run_alone(
+        "the_image_is_remembered_as_it_was_when_sesame_started",
+        &variables,
+    ) {
+        return;
+    }
+    let image = PathBuf::from(std::env::var_os("APPIMAGE").unwrap());
+    remember_started_image();
+    let newer = image.with_extension("newer");
+    fs::write(&newer, b"put there by hand").unwrap();
+    fs::rename(&newer, &image).unwrap();
+    let place = Installed::here().unwrap();
+    assert_eq!(place.format(), "appimage");
+    assert_eq!(
+        place.install(PACKAGE, &Value::Null),
+        Err(IMAGE_CHANGED.into())
+    );
+    assert_eq!(fs::read(&image).unwrap(), b"put there by hand");
+}
+
+#[test]
+fn an_update_that_cannot_be_written_leaves_the_old_image_alone() {
+    if run_alone(
+        "an_update_that_cannot_be_written_leaves_the_old_image_alone",
+        &[],
+    ) {
+        return;
+    }
+    let scratch = Scratch::new("full");
+    let image = scratch.0.join("Sesame.AppImage");
+    fs::write(&image, b"old").unwrap();
+    let almost_full = libc::rlimit {
+        rlim_cur: PACKAGE.len() as libc::rlim_t - 1,
+        rlim_max: libc::RLIM_INFINITY,
+    };
+    // SAFETY: both calls change only this process, which runs this test alone.
+    unsafe {
+        libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+        assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &almost_full), 0);
+    }
+    assert_eq!(
+        started(&image).install(PACKAGE, &Value::Null),
+        Err(NOT_REPLACED.into())
+    );
+    assert_eq!(fs::read(&image).unwrap(), b"old");
+    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
 }
 
 #[test]

@@ -19,8 +19,6 @@ pub mod diagnostics;
 pub mod edition;
 mod preferences;
 pub mod profile;
-#[cfg(target_os = "linux")]
-pub mod restart;
 #[cfg(windows)]
 pub mod startup;
 mod website_icons;

@@ -1,14 +1,7 @@
 use super::*;
 use crate::paths::AppPaths;
-use crate::quick_window::approvals::unlocked_window;
 use crate::tests::test_profile::TempDataDir;
-#[cfg(target_os = "linux")]
-use crate::tests::test_profile::run_in_test_wallet;
-use crate::tests::test_window::{click, enter, wait_for};
-use latticeui::platform::App;
-use std::cell::{Cell, RefCell};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::cell::Cell;
 
 const NEW: &str = "9.9.9";
 
@@ -18,23 +11,25 @@ fn finish(
     live: &dyn Fn() -> bool,
     newest: Result<Option<&str>, &str>,
     install: impl FnOnce() -> Result<(), String>,
-    restart: impl FnOnce(),
 ) -> Result<(), String> {
     let newest = newest
         .map(|version| version.map(String::from))
         .map_err(String::from);
-    let update = Update {
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(update(core, token, live).finish(async { newest }, install))
+}
+
+fn update<'a>(core: &'a HostCore, token: &'a Weak<()>, live: &'a dyn Fn() -> bool) -> Update<'a> {
+    Update {
         core,
         token,
         installed: "1.0.0",
         version: NEW,
         live,
         report: &|_| (),
-    };
-    tokio::runtime::Builder::new_current_thread()
-        .build()
-        .unwrap()
-        .block_on(update.finish(async { newest }, install, restart))
+    }
 }
 
 #[test]
@@ -43,33 +38,26 @@ fn only_the_newest_release_that_is_still_wanted_is_installed() {
     let core = HostCore::new(AppPaths::from_data_dir(dir.0.clone()));
     let wanted = Arc::new(());
     let token = Arc::downgrade(&wanted);
-    let steps = RefCell::new(Vec::new());
-    let attempt = |newest, live: &dyn Fn() -> bool, installs: Result<(), String>| {
-        steps.borrow_mut().clear();
+    let installs = Cell::new(0);
+    let attempt = |newest, live: &dyn Fn() -> bool, result: Result<(), String>| {
+        installs.set(0);
         let install = || {
             assert_eq!(token.strong_count(), 2);
-            steps.borrow_mut().push("install");
-            installs
+            installs.set(installs.get() + 1);
+            result
         };
-        let restart = || steps.borrow_mut().push("restart");
-        let finished = finish(&core, &token, live, newest, install, restart);
-        (finished, steps.borrow().clone())
+        (finish(&core, &token, live, newest, install), installs.get())
     };
-    let refused = |reason: &str| (Err(reason.to_owned()), vec![]);
+    let refused = |reason: &str| (Err(reason.to_owned()), 0);
     let yes = || true;
     for newest in [None, Some("9.9.8"), Some("9.9.10")] {
         assert_eq!(attempt(Ok(newest), &yes, Ok(())), refused(REJECTED));
     }
     assert_eq!(attempt(Err("No."), &yes, Ok(())), refused("No."));
     assert_eq!(attempt(Ok(Some(NEW)), &|| false, Ok(())), refused(REJECTED));
-    assert_eq!(
-        attempt(Ok(Some(NEW)), &yes, Err("Full.".into())),
-        (Err("Full.".into()), vec!["install"])
-    );
-    assert_eq!(
-        attempt(Ok(Some(NEW)), &yes, Ok(())),
-        (Ok(()), vec!["install", "restart"])
-    );
+    let full = || Err("Full.".into());
+    assert_eq!(attempt(Ok(Some(NEW)), &yes, full()), (full(), 1));
+    assert_eq!(attempt(Ok(Some(NEW)), &yes, Ok(())), (Ok(()), 1));
 }
 
 #[test]
@@ -86,80 +74,8 @@ fn an_update_cancelled_at_the_last_moment_is_not_installed() {
         &cancelled_right_after_this,
         Ok(Some(NEW)),
         || panic!("installed a cancelled update"),
-        || panic!("restarted after a cancelled update"),
     );
     assert_eq!(finished, Err(CANCELLED.into()));
-}
-
-#[test]
-fn an_update_restarts_sesame_only_after_open_edits_are_closed() {
-    #[cfg(target_os = "linux")]
-    if run_in_test_wallet() {
-        return;
-    }
-    restarts_after(|window| {
-        click(window, "cancel-login");
-        click(window, "discard");
-    });
-}
-
-#[test]
-fn an_update_restarts_sesame_when_the_vault_locks_over_open_edits() {
-    #[cfg(target_os = "linux")]
-    if run_in_test_wallet() {
-        return;
-    }
-    restarts_after(|window| {
-        let lock = sesame_native_ui::Msg::Lock;
-        window.runtime.sender().send(lock).unwrap();
-    });
-}
-
-fn restarts_after(close_edits: impl FnOnce(&mut sesame_native_ui::Window)) {
-    let dir = TempDataDir::new("update-edits");
-    let mut opened = unlocked_window(&dir);
-    let core = opened.core.clone();
-    let steps = Arc::new(Mutex::new(Vec::new()));
-    let taken = || steps.lock().unwrap().clone();
-    let (begin, begun) = std::sync::mpsc::channel::<()>();
-    let worker = {
-        let (core, steps) = (core.clone(), steps.clone());
-        std::thread::spawn(move || {
-            let wanted = Arc::new(());
-            let install = || {
-                begun.recv().unwrap();
-                steps.lock().unwrap().push("install");
-                Ok(())
-            };
-            let restart = || steps.lock().unwrap().push("restart");
-            let token = Arc::downgrade(&wanted);
-            finish(&core, &token, &|| true, Ok(Some(NEW)), install, restart)
-        })
-    };
-    let window = &mut opened.window;
-    click(window, "account-0");
-    click(window, "edit-login");
-    enter(window, "login-title", "Fictional draft");
-    wait_for(window, |_| core.background.is_editing());
-    begin.send(()).unwrap();
-    wait_for(window, |_| taken() == ["install"]);
-    let later = Instant::now() + Duration::from_millis(500);
-    while Instant::now() < later {
-        assert!(!window.tick(Instant::now()).close);
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(window.runtime.program.editing());
-    assert_eq!(taken(), ["install"]);
-
-    close_edits(window);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !window.tick(Instant::now()).close {
-        assert!(Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert_eq!(worker.join().unwrap(), Ok(()));
-    assert_eq!(taken(), ["install", "restart"]);
-    assert!(window.runtime.program.page().is_none());
 }
 
 #[test]
@@ -173,4 +89,96 @@ fn a_download_reports_each_percent_once() {
     let steps: Vec<_> = seen.borrow().iter().map(|seen| seen.step).collect();
     assert_eq!(steps, [0, 1, 50, 100].map(UpdateStep::Downloading));
     assert_eq!(seen.borrow()[0].version, "9.9.9");
+}
+
+#[cfg(target_os = "linux")]
+mod on_linux {
+    use super::*;
+    use crate::quick_window::approvals::{shows, unlocked_window};
+    use crate::tests::test_profile::run_in_test_wallet;
+    use crate::tests::test_window::{click, enter, node};
+    use latticeui::platform::App;
+    use sesame_native_ui::{Msg, Window};
+    use std::time::{Duration, Instant};
+
+    const INSTALLED: &str = "Sesame 9.9.9 is installed. Quit and reopen Sesame to use it.";
+
+    fn run(window: &mut Window, until: impl Fn(&Window) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(!window.tick(Instant::now()).close);
+            window.runtime.view_mut().update().unwrap();
+            if until(window) {
+                return;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn start_a_draft(window: &mut Window) {
+        click(window, "account-0");
+        click(window, "edit-login");
+        enter(window, "login-title", "Fictional draft");
+    }
+
+    #[test]
+    fn a_closed_password_prompt_leaves_the_vault_and_the_draft_open() {
+        if run_in_test_wallet() {
+            return;
+        }
+        let dir = TempDataDir::new("update-declined");
+        let mut opened = unlocked_window(&dir);
+        let core = opened.core.clone();
+        let window = &mut opened.window;
+        start_a_draft(window);
+        let wanted = Arc::new(());
+        let token = Arc::downgrade(&wanted);
+        let closed = || Err(CANCELLED.into());
+        let finished = finish(&core, &token, &|| true, Ok(Some(NEW)), closed);
+        assert_eq!(finished, Err(CANCELLED.into()));
+        let later = Instant::now() + Duration::from_millis(300);
+        run(window, |_| Instant::now() > later);
+        assert!(core.opened().is_some());
+        assert!(window.runtime.program.editing());
+        assert!(!shows(window, INSTALLED));
+    }
+
+    #[test]
+    fn an_installed_update_leaves_the_draft_open_and_is_shown_after_a_lock() {
+        if run_in_test_wallet() {
+            return;
+        }
+        let dir = TempDataDir::new("update-installed");
+        let mut opened = unlocked_window(&dir);
+        let core = opened.core.clone();
+        let window = &mut opened.window;
+        start_a_draft(window);
+        let wanted = Arc::new(());
+        let token = Arc::downgrade(&wanted);
+        let update = update(&core, &token, &|| true);
+        assert_eq!(update.installed(false), INSTALLED);
+        run(window, |window| node(window, "sidebar-update").is_some());
+        assert!(window.runtime.program.editing());
+        assert!(core.opened().is_some());
+        assert!(look(&core));
+        window.runtime.sender().send(Msg::Lock).unwrap();
+        run(window, |window| shows(window, INSTALLED));
+    }
+
+    #[test]
+    fn an_update_installed_while_the_vault_locks_is_still_shown() {
+        if run_in_test_wallet() {
+            return;
+        }
+        let dir = TempDataDir::new("update-locked");
+        let mut opened = unlocked_window(&dir);
+        let core = opened.core.clone();
+        let window = &mut opened.window;
+        window.runtime.sender().send(Msg::Lock).unwrap();
+        let wanted = Arc::new(());
+        let token = Arc::downgrade(&wanted);
+        update(&core, &token, &|| true).installed(false);
+        run(window, |window| shows(window, INSTALLED));
+    }
 }

@@ -1,3 +1,5 @@
+use crate::approval::{AvailableUpdate, UpdateState};
+
 pub const ALLOWED_RELEASE_HOSTS: [&str; 3] = [
     "github.com",
     "release-assets.githubusercontent.com",
@@ -81,13 +83,29 @@ pub fn release_link(update_waiting: bool) -> (&'static str, &'static str) {
     }
 }
 
-pub fn available_message(version: &str, installs: bool) -> String {
-    if installs {
-        format!("Sesame {version} is available.")
-    } else {
-        format!(
-            "Sesame {version} is available. Get it where you downloaded Sesame, or through your package manager."
-        )
+impl AvailableUpdate {
+    pub fn title(&self) -> String {
+        let state = match self.state {
+            UpdateState::Installed { .. } => "installed",
+            _ => "available",
+        };
+        format!("Sesame {} is {state}", self.version)
+    }
+
+    pub fn message(&self) -> String {
+        let next = match self.state {
+            UpdateState::ByHand => {
+                " Get it where you downloaded Sesame, or through your package manager."
+            }
+            UpdateState::Installable => "",
+            UpdateState::Installed {
+                browser_waits: false,
+            } => " Quit and reopen Sesame to use it.",
+            UpdateState::Installed {
+                browser_waits: true,
+            } => " Quit and reopen Sesame to use it and to reconnect your browser.",
+        };
+        format!("{}.{next}", self.title())
     }
 }
 

@@ -81,10 +81,5 @@ fn main() -> std::process::ExitCode {
         eprintln!("{error}");
         return std::process::ExitCode::FAILURE;
     }
-    #[cfg(target_os = "linux")]
-    if let Some(error) = sesame_lattice::restart::into_the_update() {
-        eprintln!("Sesame is updated but could not start again. {error}");
-        return std::process::ExitCode::FAILURE;
-    }
     std::process::ExitCode::SUCCESS
 }

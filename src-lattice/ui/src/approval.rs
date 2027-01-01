@@ -118,7 +118,14 @@ pub struct Offer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AvailableUpdate {
     pub version: String,
-    pub installs: bool,
+    pub state: UpdateState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateState {
+    ByHand,
+    Installable,
+    Installed { browser_waits: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

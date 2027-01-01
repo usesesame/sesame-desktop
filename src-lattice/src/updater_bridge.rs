@@ -1,6 +1,6 @@
 use crate::host::HostCore;
 use sesame_app::network::native_updates::{self, NativeOffer};
-use sesame_native_ui::approval::{AvailableUpdate, Event, UpdateProgress, UpdateStep};
+use sesame_native_ui::approval::{AvailableUpdate, Event, UpdateProgress, UpdateState, UpdateStep};
 use sesame_native_ui::updater;
 use std::sync::{Arc, Weak, atomic::Ordering};
 
@@ -104,6 +104,9 @@ pub(crate) fn watch(core: &Arc<HostCore>) {
 }
 
 fn look(core: &HostCore) -> bool {
+    if core.bridge.installed_update.get().is_some() {
+        return true;
+    }
     let installed = env!("CARGO_PKG_VERSION");
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -119,9 +122,12 @@ fn look(core: &HostCore) -> bool {
     if let Some(version) = found
         && updater::is_newer_version(installed, &version).unwrap_or(false)
     {
-        let installs = place::find().is_some();
+        let state = match place::find() {
+            Some(_) => UpdateState::Installable,
+            None => UpdateState::ByHand,
+        };
         core.bridge
-            .send(Event::UpdateReady(AvailableUpdate { version, installs }));
+            .send(Event::UpdateReady(AvailableUpdate { version, state }));
     }
     true
 }
@@ -143,7 +149,8 @@ async fn check(
         return Err("Sesame could not confirm the update version.".into());
     }
     let Some(place) = place::find() else {
-        return Ok(updater::available_message(&version, false));
+        let state = UpdateState::ByHand;
+        return Ok(AvailableUpdate { version, state }.message());
     };
     let update = Update {
         core,
@@ -177,16 +184,18 @@ impl Update<'_> {
             .ok_or_else(|| CANCELLED.into())
     }
 
-    async fn download(&self, offer: &NativeOffer) -> Result<Vec<u8>, String> {
+    async fn download(
+        &self,
+        offer: &NativeOffer,
+        title: &str,
+        question: String,
+        action: &str,
+    ) -> Result<Vec<u8>, String> {
         updater::validate_release_download_url(offer.url()).map_err(|_| REJECTED)?;
         if !(self.live)() {
             return Err(CANCELLED.into());
         }
-        self.ask(
-            "Download update",
-            format!("Download Sesame {}?", self.version),
-            "Download",
-        )?;
+        self.ask(title, question, action)?;
         let received = each_percent(self.version, offer.artifact.bytes, self.report);
         received(0);
         offer.download(self.live, &received).await
@@ -200,7 +209,6 @@ impl Update<'_> {
         &self,
         newest: impl Future<Output = Result<Option<String>, String>>,
         install: impl FnOnce() -> Result<(), String>,
-        restart: impl FnOnce(),
     ) -> Result<(), String> {
         if newest.await?.as_deref() != Some(self.version) || !(self.live)() {
             return Err(REJECTED.into());
@@ -210,17 +218,19 @@ impl Update<'_> {
             version: self.version.into(),
             step: UpdateStep::Installing,
         });
-        install()?;
-        self.wait_for_edits();
-        restart();
-        self.core.bridge.send(Event::Quit);
-        Ok(())
+        install()
     }
 
-    fn wait_for_edits(&self) {
-        while self.core.background.is_editing() {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
+    #[cfg(target_os = "linux")]
+    fn installed(&self, browser_waits: bool) -> String {
+        let update = AvailableUpdate {
+            version: self.version.into(),
+            state: UpdateState::Installed { browser_waits },
+        };
+        let message = update.message();
+        let _ = self.core.bridge.installed_update.set(update);
+        self.core.bridge.tell_installed();
+        message
     }
 }
 
@@ -228,6 +238,7 @@ impl Update<'_> {
 mod place {
     use super::{Update, native_updates};
     use sesame_app::application::updater::InstallerSignature;
+    use sesame_native_ui::approval::Event;
     use sesame_platform::held_installer::{
         handoff_result, installer_parameters, refusal_message, stage_installer,
     };
@@ -243,7 +254,10 @@ mod place {
         let name = crate::edition::installer_name(version);
         let offer = native_updates::windows_offer(version, &name).await?;
         let signature = InstallerSignature::read(&offer.signature)?;
-        let bytes = update.download(&offer.installer).await?;
+        let question = format!("Download Sesame {version}?");
+        let bytes = update
+            .download(&offer.installer, "Download update", question, "Download")
+            .await?;
         signature.verify(&bytes)?;
         if !(update.live)() {
             return Err(super::CANCELLED.into());
@@ -259,7 +273,6 @@ mod place {
             "Lock and install",
         )?;
         let install = || {
-            update.wait_for_edits();
             update.core.lock_for_update(update.live)?;
             let started = held
                 .launch(&installer_parameters(&[]))
@@ -267,7 +280,8 @@ mod place {
             handoff_result(started.hand_off(std::time::Duration::from_secs(60)))
                 .map_err(refusal_message)
         };
-        update.finish(update.newest(), install, || ()).await?;
+        update.finish(update.newest(), install).await?;
+        update.core.bridge.send(Event::Quit);
         Ok("The installer has started.".into())
     }
 }
@@ -286,26 +300,13 @@ mod place {
     pub(super) async fn install(update: &Update<'_>, place: Installed) -> Result<String, String> {
         place.can_be_replaced()?;
         let offer = native_updates::linux_offer(update.version, place.format()).await?;
-        let bytes = update.download(&offer.package).await?;
-        update.ask(
-            "Install update",
-            restart_question(update.version, place.asks_for_a_password()),
-            "Install and restart",
-        )?;
+        let question = format!("Download and install Sesame {}?", update.version);
+        let bytes = update
+            .download(&offer.package, "Install update", question, "Install")
+            .await?;
         let install = || place.install(&bytes, &offer.manifest);
-        let restart = || crate::restart::after_closing(place.program());
-        update.finish(update.newest(), install, restart).await?;
-        Ok("Sesame is updated. Restarting now.".into())
-    }
-
-    pub(super) fn restart_question(version: &str, asks_for_a_password: bool) -> String {
-        if asks_for_a_password {
-            format!(
-                "Your system will ask for a password to install version {version}. Sesame then locks the vault and restarts."
-            )
-        } else {
-            format!("Sesame will lock the vault and restart to install version {version}.")
-        }
+        update.finish(update.newest(), install).await?;
+        Ok(update.installed(place.is_a_package()))
     }
 }
 

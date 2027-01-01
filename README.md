@@ -85,9 +85,10 @@ A few things on Linux need your attention:
   `gnome-keyring-daemon` or `ksecretd` when one is installed, so on Arch
   install `gnome-keyring` or `kwallet` if you have neither.
 - The AppImage updates itself when it sits in a folder you can change. DEB and
-  RPM installs ask for your system password through `pkexec`. On systems that
-  can't do either, such as Fedora Silverblue, Sesame tells you about a new
-  version and you install it yourself.
+  RPM installs ask for your system password through `pkexec`. Quit and reopen
+  Sesame afterwards to use the new version. On systems that can't do either,
+  such as Fedora Silverblue, Sesame tells you about a new version and you
+  install it yourself.
 - If you replace the AppImage yourself, start it once so it refreshes the
   browser helper it copies to `~/.local/share/sesame/browser-host`.
 

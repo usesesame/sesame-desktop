@@ -1,4 +1,5 @@
 use super::*;
+use crate::approval::{AvailableUpdate, UpdateState};
 use crate::{pages::setting, settings::switch};
 mod connection;
 mod preferences;
@@ -301,10 +302,9 @@ impl Desktop {
         };
         let native = self.store.backed_by_vault();
         let checking = about.checking.is_some();
-        let available = about
-            .available
-            .as_ref()
-            .map(|update| crate::updater::available_message(&update.version, update.installs));
+        let available = about.available.as_ref().map(AvailableUpdate::message);
+        let state = about.available.as_ref().map(|update| update.state);
+        let installed = matches!(state, Some(UpdateState::Installed { .. }));
         let (releases_label, releases_url) =
             crate::updater::release_link(native && available.is_some());
         let unavailable = native && self.store.connected.data.is_none();
@@ -336,7 +336,7 @@ impl Desktop {
                 )
                 .children(about.details().filter(|_| native && !unavailable)),
         );
-        if !unavailable && (native || about.updates_supported) {
+        if !unavailable && !installed && (native || about.updates_supported) {
             update_row = update_row.child(
                 el("div")
                     .class("workflow-actions")
@@ -347,17 +347,11 @@ impl Desktop {
                             .attr("type", "button")
                             .class("secondary-button settings-manage")
                             .on_click(imsg(IntegrationMsg::UpdateCheck))
-                            .text(
-                                if about
-                                    .available
-                                    .as_ref()
-                                    .is_some_and(|update| update.installs)
-                                {
-                                    "Install update"
-                                } else {
-                                    "Check for updates"
-                                },
-                            ),
+                            .text(if state == Some(UpdateState::Installable) {
+                                "Install update"
+                            } else {
+                                "Check for updates"
+                            }),
                     )
                     .children((checking && !about.installing()).then(|| {
                         el("button")

@@ -1,7 +1,7 @@
 use super::connected::focused;
 use super::vault_key::{Held, KeyVault, sent, text};
 use super::*;
-use crate::approval::{AvailableUpdate, Bridge, Event, UpdateStep};
+use crate::approval::{AvailableUpdate, Bridge, Event, UpdateState, UpdateStep};
 use crate::backend::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -270,17 +270,19 @@ fn a_device_that_cannot_sync_offers_to_turn_sync_off() {
     assert_eq!(sent(&held), ["off"]);
 }
 
-fn waiting_update(installs: bool) -> Event {
+fn waiting_update(state: UpdateState) -> Event {
     Event::UpdateReady(AvailableUpdate {
         version: "9.9.9".into(),
-        installs,
+        state,
     })
 }
 
 #[test]
 fn an_update_sesame_cannot_install_says_where_to_get_it() {
     let (mut rt, _, _) = opened(DesktopServices::default());
-    rt.sender().send(Msg::Live(waiting_update(false))).unwrap();
+    rt.sender()
+        .send(Msg::Live(waiting_update(UpdateState::ByHand)))
+        .unwrap();
     rt.advance(Duration::ZERO);
     rt.view_mut().update().unwrap();
     click(&mut rt, "sidebar-update");
@@ -292,9 +294,36 @@ fn an_update_sesame_cannot_install_says_where_to_get_it() {
 }
 
 #[test]
+fn an_installed_update_asks_to_reopen_sesame_and_is_not_offered_again() {
+    let (mut rt, _, _) = opened(DesktopServices::default());
+    let live = |rt: &mut TestRt, browser_waits| {
+        let state = UpdateState::Installed { browser_waits };
+        rt.sender().send(Msg::Live(waiting_update(state))).unwrap();
+        rt.advance(Duration::ZERO);
+        rt.view_mut().update().unwrap();
+    };
+    live(&mut rt, false);
+    assert_eq!(text(&rt, "sidebar-update"), "Sesame 9.9.9 is installed");
+    click(&mut rt, "sidebar-update");
+    let reopen = "Sesame 9.9.9 is installed. Quit and reopen Sesame to use it.";
+    assert!(screen_text(&rt, reopen));
+    assert!(input::node(&rt, "about-check-update").is_none());
+    live(&mut rt, true);
+    let reconnects = "Sesame 9.9.9 is installed. Quit and reopen Sesame to use it and to reconnect your browser.";
+    assert!(screen_text(&rt, reconnects));
+    rt.sender().send(Msg::Lock).unwrap();
+    rt.advance(Duration::ZERO);
+    pump_worker(&mut rt);
+    rt.view_mut().update().unwrap();
+    assert!(screen_text(&rt, reconnects));
+}
+
+#[test]
 fn a_waiting_terminal_and_an_update_show_on_the_unlock_screen() {
     let (mut rt, _, _) = opened(DesktopServices::default());
-    rt.sender().send(Msg::Live(waiting_update(true))).unwrap();
+    rt.sender()
+        .send(Msg::Live(waiting_update(UpdateState::Installable)))
+        .unwrap();
     rt.advance(Duration::ZERO);
     rt.view_mut().update().unwrap();
     assert_eq!(text(&rt, "sidebar-update"), "Sesame 9.9.9 is available");

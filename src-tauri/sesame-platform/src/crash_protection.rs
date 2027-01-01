@@ -114,26 +114,15 @@ fn spawn_executable_witness(
         publish_isolated_witness(pid as u32, published)
     });
     if result.is_err() {
-        end_child(pid);
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+            while libc::waitpid(pid, std::ptr::null_mut(), 0) == -1
+                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+            {
+            }
+        }
     }
     result
-}
-
-#[cfg(target_os = "linux")]
-pub fn end_executable_witness() {
-    if let Some(&witness) = EXECUTABLE_WITNESS.get() {
-        end_child(witness as i32);
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn end_child(pid: i32) {
-    unsafe {
-        libc::kill(pid, libc::SIGKILL);
-        while libc::waitpid(pid, std::ptr::null_mut(), 0) == -1
-            && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
-        {}
-    }
 }
 
 #[cfg(all(target_os = "linux", any(not(debug_assertions), test)))]

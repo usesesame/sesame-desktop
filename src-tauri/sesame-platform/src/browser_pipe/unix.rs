@@ -953,10 +953,6 @@ mod tests {
                 let mut byte = [0];
                 let _ = stream.read(&mut byte);
             }
-            let witness = crate::crash_protection::EXECUTABLE_WITNESS.get().unwrap();
-            assert!(Path::new(&format!("/proc/{witness}")).exists());
-            crate::crash_protection::end_executable_witness();
-            assert!(!Path::new(&format!("/proc/{witness}")).exists());
             return;
         }
         let socket = scratch_socket("hardened");
