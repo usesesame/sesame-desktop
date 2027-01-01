@@ -132,6 +132,7 @@ pub enum Msg {
     Window(WindowCommand),
     BeginEdit(Option<usize>),
     NewLogin,
+    OpenFirst,
     AddSearched,
     Edit(u64, editor::Action),
     Finished(ReplyMessage),

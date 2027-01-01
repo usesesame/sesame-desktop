@@ -91,8 +91,12 @@ impl RecordVault for Attached {
     ) -> Result<Record, Failure> {
         Err(Failure::Unsupported)
     }
-    fn search(&mut self, _: &str) -> Result<Vec<String>, Failure> {
-        Ok(vec![])
+    fn search(&mut self, query: &str) -> Result<Vec<String>, Failure> {
+        if query == "unreadable" {
+            return Err(Failure::Storage);
+        }
+        let found = (query == "harbor").then(|| "sample-login".to_owned());
+        Ok(found.into_iter().collect())
     }
     fn refresh(&mut self) -> Result<Snapshot, Failure> {
         if self.fail_refresh {
@@ -238,11 +242,19 @@ impl RecordVault for Attached {
 }
 
 fn attached_model(dark: bool, fail_refresh: bool) -> (Desktop, mpsc::Receiver<&'static str>) {
+    attached_to(Snapshot::default(), dark, fail_refresh)
+}
+
+fn attached_to(
+    snapshot: Snapshot,
+    dark: bool,
+    fail_refresh: bool,
+) -> (Desktop, mpsc::Receiver<&'static str>) {
     let (events, rx) = mpsc::channel();
     (
         Desktop::with_records(
             dark,
-            Snapshot::default(),
+            snapshot,
             Attached {
                 events,
                 fail_refresh,
@@ -1715,4 +1727,53 @@ fn a_saved_code_can_be_removed_from_the_codes_page() {
     assert!(rt.program.editing());
     assert_eq!(focused(&rt), Some("save-login"));
     assert!(screen_text(&rt, "Keep saved code"));
+}
+
+#[test]
+fn enter_after_a_failed_search_keeps_the_message() {
+    let (mut rt, _) = setup(false);
+    saved_logins(&mut rt, 1);
+    click(&mut rt, "nav-vault");
+    type_into(&mut rt, SEARCH_ID, "unreadable");
+    pump_worker(&mut rt);
+    let failed = Some("Search failed. Try again.");
+    assert_eq!(rt.program.store.notice, failed);
+    send_key(&mut rt, Key::Enter);
+    assert_eq!(rt.program.store.notice, failed);
+}
+
+#[test]
+fn a_login_opened_by_an_early_enter_shows_its_code() {
+    let login = Record {
+        id: "sample-login".into(),
+        row: Row {
+            has_password: true,
+            favourite: false,
+            revision: 1,
+            fields: Fields {
+                options: Some(Box::new(LoginOptions {
+                    record_id: "sample-login".into(),
+                    has_totp: true,
+                    ..Default::default()
+                })),
+                name: "Harbor".into(),
+                website: "harbor.example".into(),
+                username: "alex@example.test".into(),
+                folder: None,
+                tags: String::new(),
+                notes: String::new(),
+            },
+        },
+    };
+    let snapshot = Snapshot {
+        folders: vec![],
+        records: vec![login],
+    };
+    let mut rt = make_runtime(attached_to(snapshot, false, false).0);
+    type_into(&mut rt, SEARCH_ID, "harbor");
+    assert!(rt.program.store.searching());
+    send_key(&mut rt, Key::Enter);
+    pump_worker(&mut rt);
+    assert!(rt.program.list.detail);
+    assert!(screen_text(&rt, "123 456"));
 }
