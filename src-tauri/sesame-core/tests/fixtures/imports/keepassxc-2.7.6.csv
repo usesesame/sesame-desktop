@@ -1,0 +1,8 @@
+"Group","Title","Username","Password","URL","Notes","TOTP","Icon","Last Modified","Created"
+"Passwords","Harbor","alex","fictional one","https://harbor.example","line one
+line two","","0","2027-01-01T10:33:12Z","2019-03-04T05:06:07Z"
+"Passwords/Work","Quay","alex@quay.example","fictional-two","https://quay.example","","","0","2026-11-02T03:04:05Z","2022-01-02T03:04:05Z"
+"Passwords/Work/Servers","Lighthouse","root","fictional-three","ssh://lighthouse.example","","","0","2023-01-02T03:04:05Z","2022-01-02T03:04:05Z"
+"Passwords/Travel, 2026","Ferry","alex","fictional-four","https://ferry.example","","otpauth://totp/Ferry:alex?secret=KRSXG5CTMVRXEZLU&period=30&digits=6&issuer=Ferry","0","2026-01-02T03:04:05Z","2026-01-02T03:04:05Z"
+"Passwords/Travel, 2026","Steam","alex","fictional-five","https://steam.example","","otpauth://totp/Steam:alex?secret=KRSXG5CTMVRXEZLU&period=30&digits=5&issuer=Steam&encoder=steam","0","2026-01-02T03:04:05Z","2026-01-02T03:04:05Z"
+"Passwords/Recycle Bin","Old pier","alex","fictional-six","https://pier.example","","","0","2018-01-02T03:04:05Z","2018-01-02T03:04:05Z"

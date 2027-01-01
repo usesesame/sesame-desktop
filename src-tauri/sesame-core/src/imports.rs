@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
@@ -13,7 +14,12 @@ use crate::{
     VaultEntry, VaultResult,
 };
 
+mod kdbx;
+mod keepass;
+
 const MAX_IMPORT_BYTES: u64 = 25 * 1024 * 1024;
+pub const KEEPASS_DATABASE: &str = "keepass-kdbx";
+const MAX_KEEPASS_DATABASE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_IMPORT_ITEMS: usize = 100_000;
 const MAX_IMPORT_FIELD_BYTES: usize = 64 * 1024;
 const IMPORT_TOO_MANY_ENTRIES: &str =
@@ -123,14 +129,24 @@ fn usable_web_url(value: &str) -> bool {
 }
 
 #[derive(Default)]
+pub struct ImportedDocument {
+    pub folder: String,
+    pub document: DocumentMetadata,
+}
+
+#[derive(Default)]
 pub struct ParsedImport {
     pub entries: Vec<VaultEntry>,
     pub secure_notes: Vec<SecureNote>,
     pub cards: Vec<Card>,
     pub identities: Vec<Identity>,
     pub ssh_keys: Vec<SshKey>,
-    /// Readable in the export, but Sesame cannot import passkeys: reported, never dropped in silence.
+    pub documents: Vec<ImportedDocument>,
+    pub parts_not_imported: usize,
     pub passkeys_not_imported: usize,
+    pub references_not_followed: usize,
+    pub codes_kept_hidden: usize,
+    pub from_keepass: bool,
     /// Aggregate-only: disclosure must not release import content to the webview.
     pub intentionally_omitted_items: usize,
     pub accounting: ImportAccounting,
@@ -142,7 +158,7 @@ pub fn parse_import_entries(content: &str, source: &str) -> VaultResult<ParsedIm
     if content.len() > 25 * 1024 * 1024 {
         return Err("This import file is too large for Sesame to process safely.".into());
     }
-    let mut parsed = match source {
+    let parsed = match source {
         "bitwarden-csv" => {
             let (entries, logins, omissions) = import_bitwarden_csv_entries(content)?;
             login_only_parsed_import(entries, logins, omissions)
@@ -173,8 +189,16 @@ pub fn parse_import_entries(content: &str, source: &str) -> VaultResult<ParsedIm
             login_only_parsed_import(entries, logins, omissions)
         }
         "keepass-csv" => {
-            let (entries, logins, omissions) = import_keepass_csv_entries(content)?;
-            login_only_parsed_import(entries, logins, omissions)
+            let (mut entries, logins, omissions) = import_keepass_csv_entries(content)?;
+            let mut codes_kept_hidden = 0;
+            for entry in &mut entries {
+                codes_kept_hidden += usize::from(hide_unusable_code(entry)?);
+            }
+            ParsedImport {
+                from_keepass: true,
+                codes_kept_hidden,
+                ..login_only_parsed_import(entries, logins, omissions)
+            }
         }
         "chrome-csv" => {
             let (entries, logins, omissions) = import_browser_csv_entries(content, "Chrome")?;
@@ -214,11 +238,37 @@ pub fn parse_import_entries(content: &str, source: &str) -> VaultResult<ParsedIm
         }
         _ => return Err("Choose a supported import type before selecting a file.".into()),
     };
+    accept_import(parsed, source)
+}
+
+pub fn read_keepass_database(path: &Path) -> VaultResult<Vec<u8>> {
+    if !path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("kdbx"))
+    {
+        return Err("Choose a KeePassXC database, a file that ends in .kdbx.".into());
+    }
+    crate::util::require_file_with_limit(
+        path,
+        MAX_KEEPASS_DATABASE_BYTES,
+        "Sesame could not read that database.",
+    )
+}
+
+pub fn parse_keepass_database(database: &[u8], password: &str) -> VaultResult<ParsedImport> {
+    accept_import(
+        keepass::import_keepass_database(database, password)?,
+        KEEPASS_DATABASE,
+    )
+}
+
+fn accept_import(mut parsed: ParsedImport, source: &str) -> VaultResult<ParsedImport> {
     if parsed.entries.is_empty()
         && parsed.secure_notes.is_empty()
         && parsed.cards.is_empty()
         && parsed.identities.is_empty()
         && parsed.ssh_keys.is_empty()
+        && parsed.documents.is_empty()
     {
         return Err("No login entries were found in that import file.".into());
     }
@@ -227,7 +277,8 @@ pub fn parse_import_entries(content: &str, source: &str) -> VaultResult<ParsedIm
             + parsed.secure_notes.len()
             + parsed.cards.len()
             + parsed.identities.len()
-            + parsed.ssh_keys.len(),
+            + parsed.ssh_keys.len()
+            + parsed.documents.len(),
     )?;
     for entry in &mut parsed.entries {
         entry.import_source = Some(source.to_string());
@@ -542,6 +593,7 @@ pub fn import_bitwarden_json_entries(content: &str) -> VaultResult<ParsedImport>
         intentionally_omitted_items: 0,
         accounting: omissions,
         fidelity,
+        ..ParsedImport::default()
     })
 }
 
@@ -928,30 +980,82 @@ pub fn import_onepassword_csv_entries(
     import_flexible_csv_entries(
         content,
         "1Password",
-        &["title", "name"],
-        &["website", "url"],
-        &["username", "login"],
-        &["password"],
-        &["onetimepassword", "otp", "otpauth", "totp"],
-        &["notes", "note"],
-        &["tags"],
+        CsvColumns {
+            title: &["title", "name"],
+            url: &["website", "url"],
+            username: &["username", "login"],
+            totp: &["onetimepassword", "otp", "otpauth", "totp"],
+            notes: &["notes", "note"],
+            tags: &["tags"],
+            ..CsvColumns::default()
+        },
     )
 }
 
 pub fn import_keepass_csv_entries(
     content: &str,
 ) -> VaultResult<(Vec<VaultEntry>, FidelityCounts, ImportAccounting)> {
-    import_flexible_csv_entries(
+    let (mut entries, fidelity, omissions) = import_flexible_csv_entries(
         content,
         "KeePass",
-        &["title", "name"],
-        &["url", "website"],
-        &["username", "user name"],
-        &["password"],
-        &["otp", "totp", "onetimepassword"],
-        &["notes", "note"],
-        &["tags"],
-    )
+        CsvColumns {
+            title: &["title", "name"],
+            url: &["url", "website"],
+            username: &["username", "user name"],
+            totp: &["otp", "totp", "onetimepassword"],
+            notes: &["notes", "note"],
+            tags: &["tags"],
+            folder: &["group"],
+            created: &["created"],
+            modified: &["lastmodified"],
+            unused: &["icon"],
+        },
+    )?;
+    remove_shared_root_folder(&mut entries);
+    for entry in &mut entries {
+        entry.folder = normalise_folder(&entry.folder)?;
+    }
+    Ok((entries, fidelity, omissions))
+}
+
+fn hide_unusable_code(entry: &mut VaultEntry) -> VaultResult<bool> {
+    let Some(code) = entry.totp.as_ref().filter(|code| !is_usable_code(code)) else {
+        return Ok(false);
+    };
+    let Some(hidden) = legacy_field("TOTP", code.clone(), None)? else {
+        return Ok(false);
+    };
+    entry
+        .custom_fields
+        .extend(crate::custom_fields::from_legacy(&[hidden]));
+    entry.totp.zeroize();
+    Ok(true)
+}
+
+fn is_usable_code(value: &str) -> bool {
+    let unsupported =
+        value.starts_with("otpauth://") && unsupported_otpauth_reason(value).is_some();
+    !unsupported && totp_from_value(value).is_some()
+}
+
+fn remove_shared_root_folder(entries: &mut [VaultEntry]) {
+    let root_of = |entry: &VaultEntry| {
+        let root = entry.folder.split('/').next().unwrap_or_default();
+        root.to_string()
+    };
+    let Some(root) = entries.first().map(root_of) else {
+        return;
+    };
+    if entries.iter().any(|entry| root_of(entry) != root) {
+        return;
+    }
+    for entry in entries {
+        entry.folder = entry
+            .folder
+            .split_once('/')
+            .map(|(_, path)| path.to_string())
+            .unwrap_or_default();
+    }
 }
 
 pub fn import_apple_passwords_csv_entries(
@@ -960,13 +1064,14 @@ pub fn import_apple_passwords_csv_entries(
     import_flexible_csv_entries(
         content,
         "Apple Passwords",
-        &["title"],
-        &["url"],
-        &["username"],
-        &["password"],
-        &["otpauth"],
-        &["notes"],
-        &[],
+        CsvColumns {
+            title: &["title"],
+            url: &["url"],
+            username: &["username"],
+            totp: &["otpauth"],
+            notes: &["notes"],
+            ..CsvColumns::default()
+        },
     )
 }
 
@@ -977,13 +1082,13 @@ pub fn import_browser_csv_entries(
     import_flexible_csv_entries(
         content,
         browser,
-        &["name", "title"],
-        &["url", "website", "origin"],
-        &["username", "login"],
-        &["password"],
-        &[],
-        &["note", "notes"],
-        &[],
+        CsvColumns {
+            title: &["name", "title"],
+            url: &["url", "website", "origin"],
+            username: &["username", "login"],
+            notes: &["note", "notes"],
+            ..CsvColumns::default()
+        },
     )
 }
 
@@ -993,13 +1098,12 @@ pub fn import_firefox_csv_entries(
     import_flexible_csv_entries(
         content,
         "Firefox",
-        &["title", "name"],
-        &["url", "hostname", "origin"],
-        &["username"],
-        &["password"],
-        &[],
-        &[],
-        &[],
+        CsvColumns {
+            title: &["title", "name"],
+            url: &["url", "hostname", "origin"],
+            username: &["username"],
+            ..CsvColumns::default()
+        },
     )
 }
 
@@ -1404,16 +1508,24 @@ pub fn import_nordpass_csv_entries(
     Ok((imported, fidelity, omissions))
 }
 
-pub fn import_flexible_csv_entries(
+#[derive(Default)]
+struct CsvColumns {
+    title: &'static [&'static str],
+    url: &'static [&'static str],
+    username: &'static [&'static str],
+    totp: &'static [&'static str],
+    notes: &'static [&'static str],
+    tags: &'static [&'static str],
+    folder: &'static [&'static str],
+    created: &'static [&'static str],
+    modified: &'static [&'static str],
+    unused: &'static [&'static str],
+}
+
+fn import_flexible_csv_entries(
     content: &str,
     product: &str,
-    title_names: &[&str],
-    url_names: &[&str],
-    username_names: &[&str],
-    password_names: &[&str],
-    totp_names: &[&str],
-    note_names: &[&str],
-    tag_names: &[&str],
+    columns: CsvColumns,
 ) -> VaultResult<(Vec<VaultEntry>, FidelityCounts, ImportAccounting)> {
     let mut reader = csv::ReaderBuilder::new()
         .flexible(true)
@@ -1428,23 +1540,26 @@ pub fn import_flexible_csv_entries(
         .enumerate()
         .map(|(index, name)| (normalise_header(name), index))
         .collect::<HashMap<_, _>>();
-    if !password_names
-        .iter()
-        .any(|name| headers.contains_key(*name))
-        || !url_names.iter().any(|name| headers.contains_key(*name))
+    if !headers.contains_key("password")
+        || !columns.url.iter().any(|name| headers.contains_key(*name))
     {
         return Err(format!(
             "That file does not look like a {product} password export."
         ));
     }
-    let mapped_headers = title_names
+    let mapped_headers = columns
+        .title
         .iter()
-        .chain(url_names)
-        .chain(username_names)
-        .chain(password_names)
-        .chain(totp_names)
-        .chain(note_names)
-        .chain(tag_names)
+        .chain(columns.url)
+        .chain(columns.username)
+        .chain(columns.totp)
+        .chain(columns.notes)
+        .chain(columns.tags)
+        .chain(columns.folder)
+        .chain(columns.created)
+        .chain(columns.modified)
+        .chain(columns.unused)
+        .chain(&["password"])
         .copied()
         .collect::<HashSet<_>>();
     let mut imported = Vec::new();
@@ -1454,10 +1569,10 @@ pub fn import_flexible_csv_entries(
         let record = record.map_err(|_| {
             format!("Sesame could not read a {product} entry. Export it again and try once more.")
         })?;
-        let title = record_value(&record, &headers, title_names);
-        let url = record_value(&record, &headers, url_names);
-        let username = record_value(&record, &headers, username_names);
-        let password = record_secret(&record, &headers, password_names);
+        let title = record_value(&record, &headers, columns.title);
+        let url = record_value(&record, &headers, columns.url);
+        let username = record_value(&record, &headers, columns.username);
+        let password = record_secret(&record, &headers, &["password"]);
         if title.is_empty() && username.is_empty() && password.is_empty() {
             record_row_without_credentials(&mut omissions, &record);
             continue;
@@ -1467,17 +1582,28 @@ pub fn import_flexible_csv_entries(
             url,
             username,
             password,
-            non_empty(record_value(&record, &headers, totp_names)),
+            non_empty(record_value(&record, &headers, columns.totp)),
             Vec::new(),
             None,
             None,
-            non_empty(record_value(&record, &headers, note_names)),
+            non_empty(record_value(&record, &headers, columns.notes)),
             &mut fidelity,
         )?;
-        let raw_tags = record_value(&record, &headers, tag_names);
+        let raw_tags = record_value(&record, &headers, columns.tags);
         entry.tags = normalise_tags(vec![raw_tags.clone()])?;
         if !entry.tags.is_empty() {
             fidelity.record(FieldDisposition::Transformed);
+        }
+        entry.folder =
+            clean_import_field("folder", record_value(&record, &headers, columns.folder))?;
+        if !entry.folder.is_empty() {
+            fidelity.record(FieldDisposition::Transformed);
+        }
+        if let Some(created) = past_time(&record_value(&record, &headers, columns.created)) {
+            entry.created_at = created;
+        }
+        if let Some(modified) = past_time(&record_value(&record, &headers, columns.modified)) {
+            entry.password_updated_at = modified;
         }
         let mut legacy_columns = Vec::new();
         for (name, index) in &headers {
@@ -1506,6 +1632,12 @@ pub fn import_flexible_csv_entries(
         check_import_item_count(imported.len())?;
     }
     Ok((imported, fidelity, omissions))
+}
+
+fn past_time(value: &str) -> Option<u64> {
+    let time = OffsetDateTime::parse(value, &Rfc3339).ok()?;
+    let seconds = u64::try_from(time.unix_timestamp()).ok()?;
+    (1..=unix_timestamp()).contains(&seconds).then_some(seconds)
 }
 
 /// A 2FA code has no password, so these entries carry a title and a secret only.
@@ -1934,7 +2066,8 @@ fn legacy_field(
 
 fn normalise_folder(value: &str) -> VaultResult<String> {
     let value = clean_import_field("folder", value.to_string())?;
-    Ok(value.trim().chars().take(100).collect())
+    let shortened: String = value.trim().chars().take(100).collect();
+    Ok(shortened.trim_end().to_string())
 }
 
 fn normalise_tags(values: Vec<String>) -> VaultResult<Vec<String>> {

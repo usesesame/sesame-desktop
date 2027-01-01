@@ -72,6 +72,9 @@ pub mod cli_tests;
 pub mod imports_tests;
 
 #[cfg(test)]
+mod keepass_import_tests;
+
+#[cfg(test)]
 pub mod logins_tests;
 #[cfg(test)]
 mod passkeys_tests;
