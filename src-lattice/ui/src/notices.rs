@@ -268,6 +268,33 @@ impl Desktop {
                         .text("I saved it"),
                 ],
             )
+        } else if self.logins.iter().all(|item| item.deleted) {
+            return None;
+        } else if desktop.browser_unseen
+            && desktop.browser_ready
+            && !desktop.browser_paired
+            && self
+                .logins
+                .iter()
+                .any(|item| !item.deleted && item.kind == backend::RecordKind::Login)
+        {
+            (
+                "The Sesame extension fills passwords in your browser.",
+                [
+                    el("button")
+                        .id("first-browser")
+                        .attr("type", "button")
+                        .class("secondary-button")
+                        .on_click(Msg::OpenBrowser)
+                        .text("Connect a browser"),
+                    s.button(
+                        "skip-browser",
+                        "Not now",
+                        "text-button",
+                        ServiceAction::SkipBrowser,
+                    ),
+                ],
+            )
         } else if self.store.new_vault && !self.workflows.security_prefs.pin_enabled {
             (
                 "Your vault is ready. You can unlock it with a PIN.",

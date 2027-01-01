@@ -896,3 +896,20 @@ fn a_late_decline_does_not_close_the_replacement_pairing() {
     assert_eq!(*response, reply("refused", String::new()));
     assert_eq!(state.manage(&vault.state, "status").unwrap(), replacement);
 }
+
+#[test]
+fn a_vault_knows_whether_any_browser_was_paired() {
+    let vault = TestVault::with_login("example", "https://example.test");
+    let state = Pairings::default();
+    assert!(!state.has_browsers(&vault.state));
+    let (_, _, pair) = prepare(&state, &vault);
+    assert!(!state.has_browsers(&vault.state));
+    state.handle(&vault.state, &pair, |_, _| true, |_| unreachable!());
+    assert!(state.has_browsers(&vault.state));
+    vault.reopen();
+    assert!(state.has_browsers(&vault.state));
+    state.manage(&vault.state, "forget").unwrap();
+    assert!(!state.has_browsers(&vault.state));
+    std::fs::write(vault.path().with_extension("browsers"), "unreadable").unwrap();
+    assert!(state.has_browsers(&vault.state));
+}

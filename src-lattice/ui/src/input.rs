@@ -41,6 +41,13 @@ pub fn dispatch<M: TextMeasure>(rt: &mut Runtime<Desktop, M>, event: &Event) -> 
     match event {
         Event::Modifiers(m) => rt.program.shift_click = m.shift,
         Event::Focus(_) => rt.program.shift_click = false,
+        Event::Key(KeyEvent {
+            key: Key::Tab,
+            pressed: true,
+            ..
+        })
+        | Event::PointerButton { pressed: true, .. }
+        | Event::TouchDown { .. } => rt.program.store.open_first = false,
         _ => {}
     }
     let focused = rt

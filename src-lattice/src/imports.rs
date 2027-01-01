@@ -136,8 +136,7 @@ fn outcome(result: &ImportResult) -> String {
     let undo = result
         .revision_backup_name
         .as_ref()
-        .map(|name| format!(" To undo this, restore {name} in Backups."))
-        .unwrap_or_default();
+        .map_or("", |_| " To undo this, restore the newest backup.");
     format!("Sesame imported {added}.{skipped}{undo}")
 }
 

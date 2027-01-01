@@ -321,7 +321,6 @@ impl HostCore {
             exported: health(h.last_exported_revision, h.last_exported_at),
             verified: health(h.last_verified_revision, h.last_verified_at),
         });
-        desktop.good_logins = snapshot.security.good;
         desktop.two_factor_total = snapshot.security.two_factor_sites;
         desktop.two_factor = snapshot
             .security
@@ -849,6 +848,9 @@ impl HostCore {
             }
             Change::SyncNoticeSeen => {
                 self.change_preferences(|next| next.sync_notice_seen = true)?;
+            }
+            Change::BrowserStepSeen => {
+                self.change_preferences(|next| next.onboarding_dismissed = true)?;
             }
             Change::ForgetTerminals => self.terminal.forget_all(),
             Change::Backup => {

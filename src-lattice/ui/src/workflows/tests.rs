@@ -2227,13 +2227,13 @@ fn the_filter_menu_lists_only_logins_that_need_a_look() {
     assert!(!shown.is_empty() && shown.len() < rt.program.logins.len());
     assert!(shown.iter().all(|&i| rt.program.logins[i].needs_work));
     assert_eq!(shown.len(), rt.program.findings());
-    let missing = shown
-        .iter()
-        .copied()
+    let live = 0..rt.program.logins.len();
+    let missing = live
+        .filter(|&i| !rt.program.logins[i].deleted)
         .find(|&i| rt.program.logins[i].site.is_empty())
         .unwrap();
-    click(&mut rt, &format!("account-{missing}"));
-    assert!(screen_text(&rt, "Website missing"));
+    assert!(!shown.contains(&missing));
+    assert!(!rt.program.logins[missing].needs_work);
 }
 
 #[test]
@@ -3144,10 +3144,7 @@ fn the_vault_opens_with_the_logins_to_fix_and_why() {
             inside.filter_map(|node| doc.text(node)).collect()
         })
         .collect();
-    assert_eq!(
-        reasons,
-        ["Weak password", "Weak password", "Website missing"]
-    );
+    assert_eq!(reasons, ["Weak password", "Weak password"]);
     click(&mut rt, "open-security");
     assert_eq!(rt.program.page, Some(Page::Security));
 
@@ -3156,8 +3153,10 @@ fn the_vault_opens_with_the_logins_to_fix_and_why() {
     assert_eq!(rt.program.list.selected, Some(due[0]));
 
     let mut model = Desktop::scene(false, true, "list");
-    for i in due {
-        Rc::make_mut(&mut Rc::make_mut(&mut model.logins)[i]).needs_work = false;
+    for login in Rc::make_mut(&mut model.logins) {
+        let login = Rc::make_mut(login);
+        login.needs_work = false;
+        login.options.as_mut().unwrap().issue_kinds.clear();
     }
     model.findings_count = 0;
     let rt = make_runtime(model);
@@ -3761,7 +3760,7 @@ fn native_pages_security_counts_only_live_logins_and_waits_for_scan() {
     let summary = input::node(&rt, "security-total").unwrap();
     assert!(doc.children(summary).iter().any(|&node| {
         doc.text(node)
-            .is_some_and(|text| text.ends_with("of 2 in good shape"))
+            .is_some_and(|text| text == "2 logins checked")
     }));
     assert!(vault_nodes(&rt, "breach-check-list").is_empty());
     click(&mut rt, "breach-start");

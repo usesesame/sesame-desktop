@@ -91,8 +91,12 @@ impl RecordVault for Attached {
     ) -> Result<Record, Failure> {
         Err(Failure::Unsupported)
     }
-    fn search(&mut self, _: &str) -> Result<Vec<String>, Failure> {
-        Ok(vec![])
+    fn search(&mut self, query: &str) -> Result<Vec<String>, Failure> {
+        if query == "unreadable" {
+            return Err(Failure::Storage);
+        }
+        let found = (query == "harbor").then(|| "sample-login".to_owned());
+        Ok(found.into_iter().collect())
     }
     fn refresh(&mut self) -> Result<Snapshot, Failure> {
         if self.fail_refresh {
@@ -238,11 +242,19 @@ impl RecordVault for Attached {
 }
 
 fn attached_model(dark: bool, fail_refresh: bool) -> (Desktop, mpsc::Receiver<&'static str>) {
+    attached_to(Snapshot::default(), dark, fail_refresh)
+}
+
+fn attached_to(
+    snapshot: Snapshot,
+    dark: bool,
+    fail_refresh: bool,
+) -> (Desktop, mpsc::Receiver<&'static str>) {
     let (events, rx) = mpsc::channel();
     (
         Desktop::with_records(
             dark,
-            Snapshot::default(),
+            snapshot,
             Attached {
                 events,
                 fail_refresh,
@@ -702,7 +714,9 @@ fn an_import_shows_what_is_left_out_before_saving() {
     let (mut rt, _) = setup(false);
     rt.program.store.connected.data.as_mut().unwrap().trash[0].deleted_at =
         Some(current_unix_secs() - 28 * 86_400 - 60);
+    assert!(screen_text(&rt, "Bring in your passwords"));
     click(&mut rt, "empty-import");
+    assert_eq!(focused(&rt), Some("import-source"));
     assert_eq!(rt.program.page(), Some(Page::Settings));
     assert_eq!(rt.program.workflows.settings_tab, SettingsTab::Data);
     rt.program.store.connected.import_plan = Some(Arc::new(ImportPlan {
@@ -996,7 +1010,6 @@ fn a_breached_password_alone_still_counts_as_needing_a_look() {
         login.options.as_mut().unwrap().issue_kinds.clear();
     }
     let data = rt.program.store.connected.data.as_mut().unwrap();
-    data.desktop.good_logins = 3;
     let (epoch, report) = (
         data.stamp.epoch,
         BreachSummary {
@@ -1016,7 +1029,44 @@ fn a_breached_password_alone_still_counts_as_needing_a_look() {
     assert_eq!(rt.program.findings(), 1);
     assert!(rt.program.logins[2].needs_work);
     assert!(screen_text(&rt, "1 login needs a look"));
-    assert!(screen_text(&rt, "2 of 3 in good shape"));
+    assert!(screen_text(&rt, "3 logins checked"));
+}
+
+#[test]
+fn details_nobody_saved_yet_wait_in_security_without_marking_every_login() {
+    let (mut rt, _) = setup(false);
+    saved_logins(&mut rt, 3);
+    let find = |rt: &mut TestRt, kinds: [&[&'static str]; 3]| {
+        let logins = std::rc::Rc::make_mut(&mut rt.program.logins);
+        for (login, kinds) in logins.iter_mut().zip(kinds) {
+            let login = std::rc::Rc::make_mut(login);
+            login.options.as_mut().unwrap().issue_kinds = kinds.to_vec();
+        }
+        rt.program.recompute_findings();
+        rt.program.refresh_shown();
+        redraw(rt);
+    };
+    let unsaved: &[&str] = &["totp", "recovery"];
+    find(&mut rt, [unsaved; 3]);
+    assert!(vault_nodes(&rt, "entry-warning").is_empty());
+    assert!(screen_text(&rt, "A few things to check"));
+    click(&mut rt, "nav-security");
+    assert!(screen_text(&rt, "A few things to check"));
+    assert!(screen_text(&rt, "When you have time"));
+    assert_eq!(vault_nodes(&rt, "checkup-login").len(), 3);
+
+    click(&mut rt, "nav-vault");
+    find(&mut rt, [unsaved, &["weak-password", "totp"], unsaved]);
+    assert!(input::node(&rt, "entry-warning-1").is_some());
+    assert_eq!(vault_nodes(&rt, "entry-warning").len(), 1);
+    assert!(screen_text(&rt, "1 login needs a look"));
+
+    let reused: &[&str] = &["reused-password"];
+    find(&mut rt, [reused, unsaved, reused]);
+    assert!(input::node(&rt, "entry-warning-0").is_some());
+    assert!(input::node(&rt, "entry-warning-2").is_some());
+    assert_eq!(vault_nodes(&rt, "entry-warning").len(), 2);
+    assert!(screen_text(&rt, "2 logins need a look"));
 }
 
 #[test]
@@ -1104,7 +1154,6 @@ fn security_opens_breached_logins_shortens_long_lists_and_merges_a_choice() {
     let (mut rt, events) = setup(false);
     saved_logins(&mut rt, 7);
     let data = rt.program.store.connected.data.as_mut().unwrap();
-    data.desktop.good_logins = 2;
     data.desktop.breach = BreachSummary {
         finished: true,
         message: "2 passwords appear in known breaches. Replace these first.".into(),
@@ -1136,8 +1185,10 @@ fn security_opens_breached_logins_shortens_long_lists_and_merges_a_choice() {
             ..Default::default()
         }));
     }
+    rt.program.recompute_findings();
     click(&mut rt, "nav-security");
-    assert!(screen_text(&rt, "2 of 7 in good shape"));
+    assert!(screen_text(&rt, "1 login needs a look"));
+    assert!(screen_text(&rt, "7 logins checked"));
     assert!(screen_text(&rt, "Fix these first"));
     assert!(screen_text(&rt, "Expired card"));
     assert_eq!(vault_nodes(&rt, "checkup-login").len(), 7);
@@ -1676,4 +1727,53 @@ fn a_saved_code_can_be_removed_from_the_codes_page() {
     assert!(rt.program.editing());
     assert_eq!(focused(&rt), Some("save-login"));
     assert!(screen_text(&rt, "Keep saved code"));
+}
+
+#[test]
+fn enter_after_a_failed_search_keeps_the_message() {
+    let (mut rt, _) = setup(false);
+    saved_logins(&mut rt, 1);
+    click(&mut rt, "nav-vault");
+    type_into(&mut rt, SEARCH_ID, "unreadable");
+    pump_worker(&mut rt);
+    let failed = Some("Search failed. Try again.");
+    assert_eq!(rt.program.store.notice, failed);
+    send_key(&mut rt, Key::Enter);
+    assert_eq!(rt.program.store.notice, failed);
+}
+
+#[test]
+fn a_login_opened_by_an_early_enter_shows_its_code() {
+    let login = Record {
+        id: "sample-login".into(),
+        row: Row {
+            has_password: true,
+            favourite: false,
+            revision: 1,
+            fields: Fields {
+                options: Some(Box::new(LoginOptions {
+                    record_id: "sample-login".into(),
+                    has_totp: true,
+                    ..Default::default()
+                })),
+                name: "Harbor".into(),
+                website: "harbor.example".into(),
+                username: "alex@example.test".into(),
+                folder: None,
+                tags: String::new(),
+                notes: String::new(),
+            },
+        },
+    };
+    let snapshot = Snapshot {
+        folders: vec![],
+        records: vec![login],
+    };
+    let mut rt = make_runtime(attached_to(snapshot, false, false).0);
+    type_into(&mut rt, SEARCH_ID, "harbor");
+    assert!(rt.program.store.searching());
+    send_key(&mut rt, Key::Enter);
+    pump_worker(&mut rt);
+    assert!(rt.program.list.detail);
+    assert!(screen_text(&rt, "123 456"));
 }
