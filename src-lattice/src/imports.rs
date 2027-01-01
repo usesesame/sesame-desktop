@@ -141,7 +141,12 @@ fn notes(preview: &ImportPreview, format: &str, codes: bool) -> Vec<String> {
         );
     }
     if preview.invalid_totp > 0 || preview.invalid_urls > 0 {
-        notes.push("Sesame skips 2FA secrets and web addresses it can't use.".into());
+        notes.push(if keepassxc || format == "keepass-csv" {
+            "Sesame skips web addresses it can't use and keeps unusable 2FA secrets as hidden fields."
+                .into()
+        } else {
+            "Sesame skips 2FA secrets and web addresses it can't use.".into()
+        });
     }
     notes
 }
@@ -314,6 +319,24 @@ impl Pending {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_keepass_import_says_unusable_2fa_secrets_stay_as_hidden_fields() {
+        let preview = ImportPreview {
+            invalid_urls: 1,
+            ..ImportPreview::default()
+        };
+        for format in [KEEPASS_DATABASE, "keepass-csv"] {
+            assert_eq!(
+                notes(&preview, format, false).last().unwrap(),
+                "Sesame skips web addresses it can't use and keeps unusable 2FA secrets as hidden fields."
+            );
+        }
+        assert_eq!(
+            notes(&preview, "bitwarden-json", false).last().unwrap(),
+            "Sesame skips 2FA secrets and web addresses it can't use."
+        );
+    }
 
     #[test]
     fn a_pointer_that_leads_nowhere_is_named_before_importing() {
