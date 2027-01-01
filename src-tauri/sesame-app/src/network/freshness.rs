@@ -6,8 +6,9 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
 use crate::sync::floor::Version;
-use crate::sync::state::{read_tagged, write_tagged};
+use crate::sync::state::{read_tagged, write_tagged_with};
 use crate::vault::VaultResult;
+use sesame_sync::DeviceProtector;
 
 pub const PAYLOAD_LABEL: &str = "sesame-update-freshness-v1";
 pub const MAX_STATEMENT_AGE_SECONDS: u64 = 30 * 24 * 60 * 60;
@@ -254,13 +255,17 @@ pub fn read_knowledge(data_dir: &Path) -> Option<Knowledge> {
         })
 }
 
-pub fn record_knowledge(data_dir: &Path, known: &Knowledge) -> VaultResult<()> {
+pub fn record_knowledge(
+    data_dir: &Path,
+    known: &Knowledge,
+    protector: &dyn DeviceProtector,
+) -> VaultResult<()> {
     let body = serde_json::to_vec(&StoredConfirmation {
         confirmed_at: known.issued_at,
         latest_version: known.latest_version.clone(),
     })
     .map_err(|_| "Sesame could not record the update check.".to_string())?;
-    write_tagged(&confirmation_path(data_dir), TAG_LABEL, &body)
+    write_tagged_with(&confirmation_path(data_dir), TAG_LABEL, &body, protector)
 }
 
 #[derive(Serialize, Deserialize)]

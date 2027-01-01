@@ -15,7 +15,7 @@ pub use sesame_sync::{
     pake, request, xwing,
 };
 
-mod protection;
+pub(crate) mod protection;
 
 pub mod client;
 

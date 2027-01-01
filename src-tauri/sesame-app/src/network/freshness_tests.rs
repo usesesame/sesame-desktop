@@ -1,4 +1,5 @@
 use super::*;
+use crate::sync::{protection::DEVICE_PROTECTOR, state::write_tagged};
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::json;
 
@@ -405,7 +406,7 @@ fn what_is_known_is_stored_an_old_file_still_reads_and_an_edited_file_is_not_tru
     std::fs::create_dir_all(&folder).unwrap();
     let dir = folder.as_path();
     assert_eq!(read_knowledge(dir), None);
-    record_knowledge(dir, &known("0.7.1", 123)).unwrap();
+    record_knowledge(dir, &known("0.7.1", 123), &DEVICE_PROTECTOR).unwrap();
     assert_eq!(read_knowledge(dir), Some(known("0.7.1", 123)));
     write_tagged(
         &confirmation_path(dir),
@@ -430,7 +431,7 @@ fn what_is_known_is_stored_an_old_file_still_reads_and_an_edited_file_is_not_tru
         read_knowledge(dir).and_then(|known| known.latest_version),
         None
     );
-    record_knowledge(dir, &known("0.7.1", 123)).unwrap();
+    record_knowledge(dir, &known("0.7.1", 123), &DEVICE_PROTECTOR).unwrap();
     let path = confirmation_path(dir);
     let body = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&path, body.replace("0.7.1", "0.6.0")).unwrap();

@@ -1,10 +1,13 @@
 use crate::{
     application::updater::{self, matches_receipt, ReceiptArtifact},
+    sync::protection::DEVICE_PROTECTOR,
     vault::VaultResult,
 };
 use reqwest::{redirect, ClientBuilder};
 use serde_json::Value;
+use sesame_sync::DeviceProtector;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[path = "freshness.rs"]
@@ -91,6 +94,7 @@ pub async fn latest(profile: &Path, installed: &str) -> VaultResult<Option<Strin
         remember(
             profile,
             known.as_ref().ok_or(REFUSED)?,
+            &DEVICE_PROTECTOR,
             crate::vault::platform::device_key_is_missing,
         )?;
     }
@@ -101,15 +105,47 @@ pub async fn latest(profile: &Path, installed: &str) -> VaultResult<Option<Strin
     }
 }
 
+struct OptionalWallet<'a> {
+    wallet: &'a dyn DeviceProtector,
+    is_missing: fn() -> bool,
+    was_missing: AtomicBool,
+}
+
+impl DeviceProtector for OptionalWallet<'_> {
+    fn ensure_available(&self) -> VaultResult<()> {
+        self.wallet.ensure_available()
+    }
+
+    fn protect(&self, plaintext: &[u8]) -> VaultResult<Vec<u8>> {
+        self.wallet.protect(plaintext).inspect_err(|_| {
+            self.was_missing
+                .store((self.is_missing)(), Ordering::Relaxed)
+        })
+    }
+
+    fn unprotect(&self, protected: &[u8]) -> VaultResult<Vec<u8>> {
+        self.wallet.unprotect(protected)
+    }
+}
+
 fn remember(
     profile: &Path,
     known: &freshness::Knowledge,
-    wallet_is_missing: impl Fn() -> bool,
+    wallet: &dyn DeviceProtector,
+    is_missing: fn() -> bool,
 ) -> VaultResult<()> {
-    match freshness::record_knowledge(profile, known) {
-        Err(_) if !wallet_is_missing() => Err(NOT_RECORDED.into()),
-        _ => Ok(()),
-    }
+    let wallet = OptionalWallet {
+        wallet,
+        is_missing,
+        was_missing: AtomicBool::new(false),
+    };
+    freshness::record_knowledge(profile, known, &wallet).or_else(|_| {
+        wallet
+            .was_missing
+            .into_inner()
+            .then_some(())
+            .ok_or_else(|| NOT_RECORDED.into())
+    })
 }
 
 pub fn confirmed(profile: &Path) -> Option<u64> {
@@ -412,7 +448,7 @@ fn the_last_confirmation_is_read_from_the_stored_statement() {
         issued_at: 1_798_000_000,
         latest_version: Some("9.9.9".into()),
     };
-    freshness::record_knowledge(&profile, &known).unwrap();
+    freshness::record_knowledge(&profile, &known, &DEVICE_PROTECTOR).unwrap();
     assert_eq!(confirmed(&profile), Some(1_798_000_000));
     std::fs::remove_dir_all(profile).unwrap();
 }
@@ -433,33 +469,52 @@ fn an_older_signed_release_is_refused_under_a_newer_announcement() {
 }
 
 #[cfg(test)]
-#[test]
-fn only_a_missing_wallet_lets_an_update_check_go_unrecorded() {
-    let not_a_folder = std::env::current_exe().unwrap();
-    let known = freshness::Knowledge {
-        issued_at: 1_798_000_000,
-        latest_version: Some("9.9.9".into()),
-    };
-    assert!(freshness::record_knowledge(&not_a_folder, &known).is_err());
-    assert_eq!(remember(&not_a_folder, &known, || true), Ok(()));
-    assert_eq!(
-        remember(&not_a_folder, &known, || false),
-        Err(NOT_RECORDED.into())
-    );
-    assert_eq!(confirmed(&not_a_folder), None);
+struct NoWallet;
+
+#[cfg(test)]
+impl DeviceProtector for NoWallet {
+    fn ensure_available(&self) -> VaultResult<()> {
+        Err("No wallet.".into())
+    }
+
+    fn protect(&self, _: &[u8]) -> VaultResult<Vec<u8>> {
+        Err("No wallet.".into())
+    }
+
+    fn unprotect(&self, _: &[u8]) -> VaultResult<Vec<u8>> {
+        Err("No wallet.".into())
+    }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[test]
-fn windows_stops_an_update_check_it_cannot_record() {
+fn only_a_missing_wallet_lets_an_update_check_go_unrecorded() {
+    let profile = std::env::temp_dir().join(format!(
+        "sesame-native-unrecorded-{}",
+        crate::vault::random_id()
+    ));
+    std::fs::create_dir(&profile).unwrap();
     let not_a_folder = std::env::current_exe().unwrap();
     let known = freshness::Knowledge {
         issued_at: 1_798_000_000,
         latest_version: Some("9.9.9".into()),
     };
+    let stopped = || Err(NOT_RECORDED.into());
+    assert_eq!(remember(&profile, &known, &NoWallet, || true), Ok(()));
+    assert_eq!(remember(&profile, &known, &NoWallet, || false), stopped());
+    let on_disk: [&dyn DeviceProtector; 2] = [&NoWallet, &DEVICE_PROTECTOR];
+    for wallet in on_disk {
+        assert_eq!(remember(&not_a_folder, &known, wallet, || true), stopped());
+    }
+    assert_eq!(confirmed(&profile), None);
     let missing = crate::vault::platform::device_key_is_missing;
+    if cfg!(windows) {
+        assert_eq!(remember(&profile, &known, &NoWallet, missing), stopped());
+    }
     assert_eq!(
-        remember(&not_a_folder, &known, missing),
-        Err(NOT_RECORDED.into())
+        remember(&profile, &known, &DEVICE_PROTECTOR, || true),
+        Ok(())
     );
+    assert_eq!(confirmed(&profile), Some(1_798_000_000));
+    std::fs::remove_dir_all(profile).unwrap();
 }

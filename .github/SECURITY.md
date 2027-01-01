@@ -410,10 +410,10 @@ good-faith report that turns out to be out of scope is not held against you.
   only while that is still the file you started, but any program that runs as
   you can replace it too. For the deb and rpm, the part that runs as
   administrator checks the signature, the version and the package again, and
-  installs only the release you agreed to. Until you turn on PIN unlock or
-  Sync, or when no system wallet answers, Sesame can't remember the newest
-  announcement it saw, so someone who controls the download could show it an
-  older one for up to 30 days. It never installs a version older than the one
-  you have.
+  installs only the release you agreed to. Sesame remembers the newest
+  announcement it saw with a key in your system wallet, which it makes when you
+  set a PIN, link an account or turn on Sync. Without that key or a wallet that
+  answers, someone who controls the download could show it an older announcement
+  for up to 30 days. It never installs a version older than the one you have.
 - Sesame has one maintainer, who is the single code owner of every path in
   this repository. No second person approves a change before it merges.
