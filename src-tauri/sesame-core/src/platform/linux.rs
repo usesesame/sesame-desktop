@@ -173,6 +173,11 @@ fn device_key_lookup_settled(output: &ToolOutput) -> bool {
     output.status.success() || silent(&output.stderr)
 }
 
+fn has_no_wallet_service(output: &ToolOutput) -> bool {
+    let said = String::from_utf8_lossy(&output.stderr);
+    NO_WALLET_SERVICE.iter().any(|reason| said.contains(reason))
+}
+
 fn lookup_linux_device_key(secret_tool: &Path) -> VaultResult<ToolOutput> {
     lookup_linux_device_key_within(secret_tool, SECRET_SERVICE_TOTAL_TIMEOUT)
 }
@@ -221,7 +226,10 @@ fn retry_device_key_lookup(
         && std::time::Instant::now() + pause + timeout <= deadline
     {
         std::thread::sleep(pause);
-        output = lookup(timeout)?;
+        let next = lookup(timeout)?;
+        if next.status.success() || has_no_wallet_service(&output) {
+            output = next;
+        }
     }
     Ok(output)
 }
@@ -253,8 +261,7 @@ fn read_linux_device_key(secret_tool: &Path) -> VaultResult<Option<KeyBytes>> {
 }
 
 fn why_no_device_key(secret_tool: &Path, lookup: &ToolOutput) -> VaultResult<()> {
-    let said = String::from_utf8_lossy(&lookup.stderr);
-    if NO_WALLET_SERVICE.iter().any(|reason| said.contains(reason)) {
+    if has_no_wallet_service(lookup) {
         return Err(NO_WALLET.into());
     }
     if lookup.status.code().is_some() && silent(&lookup.stderr) {
@@ -567,6 +574,39 @@ mod tests {
 
         assert_eq!(answer.err(), Some("The wallet took too long.".into()));
         assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn a_refusal_is_kept_when_another_wallet_answers_without_a_key() -> VaultResult<()> {
+        use std::os::unix::process::ExitStatusExt;
+
+        let missing = NO_WALLET_SERVICE[0];
+        for (answers, found, kept) in [
+            (["denied", "", ""], false, "denied"),
+            ([missing, "denied", ""], false, "denied"),
+            (["denied", "", "key"], true, ""),
+            ([missing, "", ""], false, ""),
+        ] {
+            let mut calls = 0;
+            let output = lookup_linux_device_key_within_using(
+                &AtomicBool::new(false),
+                std::time::Duration::from_millis(800),
+                |_| {
+                    let said = answers[calls.min(2)];
+                    calls += 1;
+                    let holds_key = said == "key";
+                    Ok(ToolOutput {
+                        status: std::process::ExitStatus::from_raw(if holds_key { 0 } else { 256 }),
+                        stdout: zeroize::Zeroizing::new(Vec::new()),
+                        stderr: if holds_key { Vec::new() } else { said.into() },
+                    })
+                },
+                || {},
+            )?;
+            assert_eq!(output.status.success(), found, "{answers:?}");
+            assert_eq!(output.stderr, kept.as_bytes(), "{answers:?}");
+        }
+        Ok(())
     }
 
     #[test]

@@ -187,9 +187,9 @@ pub const ROLLED_BACK: &str = "The update information Sesame received is older t
 pub const TOO_OLD: &str = "The update information Sesame received is more than 30 days old by this computer's clock, so Sesame cannot confirm that no newer version exists. Check that the date and time are right.";
 
 pub const UNREADABLE: &str = if cfg!(windows) {
-    "Sesame could not read its last update check. Restart your computer and try again. If it still fails, close Sesame and delete update-freshness.json and update-freshness.json.tag from its data folder."
+    "Sesame could not read its last update check. Restart your computer and try again. If it still fails, quit Sesame and delete update-freshness.json and update-freshness.json.tag from its data folder."
 } else {
-    "Sesame could not read its last update check. Unlock your system wallet and try again. If it still fails, close Sesame and delete update-freshness.json and update-freshness.json.tag from its data folder."
+    "Sesame could not read its last update check. Unlock your system wallet and try again. If it still fails, quit Sesame and delete update-freshness.json and update-freshness.json.tag from its data folder."
 };
 pub const NEWER_THAN_OFFERED: &str =
     "A newer version exists, so Sesame didn't install this one. Check for updates again.";

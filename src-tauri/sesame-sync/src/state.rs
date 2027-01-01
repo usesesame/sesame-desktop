@@ -441,14 +441,16 @@ pub fn find_tagged_with(
     label: &[u8],
     protector: &dyn DeviceProtector,
 ) -> VaultResult<Option<Vec<u8>>> {
-    let missing = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
-    let saved = std::fs::read(path);
-    let protected = match std::fs::read(tag_path(path)) {
-        Err(error) if missing(&error) && saved.as_ref().is_err_and(missing) => return Ok(None),
-        tag => tag.map_err(|_| UNREADABLE)?,
+    let never_saved = |path: &Path| {
+        std::fs::symlink_metadata(path)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
     };
+    if never_saved(path) && never_saved(&tag_path(path)) {
+        return Ok(None);
+    }
+    let protected = std::fs::read(tag_path(path)).map_err(|_| UNREADABLE)?;
     let expected = protector.unprotect(&protected)?;
-    if let Ok(body) = saved {
+    if let Ok(body) = std::fs::read(path) {
         if matches_tag(label, &body, &expected) {
             return Ok(Some(body));
         }

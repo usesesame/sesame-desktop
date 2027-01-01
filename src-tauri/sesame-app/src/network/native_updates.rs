@@ -7,6 +7,7 @@ use reqwest::{redirect, ClientBuilder};
 use serde_json::Value;
 use sesame_sync::DeviceProtector;
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[path = "freshness.rs"]
@@ -81,6 +82,11 @@ pub async fn latest(profile: &Path, installed: &str) -> VaultResult<Option<Strin
     newest_of(statement, profile, installed, now, &DEVICE_PROTECTOR)
 }
 
+fn one_at_a_time() -> MutexGuard<'static, ()> {
+    static CHECKING: Mutex<()> = Mutex::new(());
+    CHECKING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn newest_of(
     statement: freshness::Statement,
     profile: &Path,
@@ -90,11 +96,8 @@ fn newest_of(
 ) -> VaultResult<Option<String>> {
     use freshness::*;
     let candidate = statement.latest_version.clone();
-    let (stored, can_record) = match read_knowledge(profile, wallet) {
-        Ok(stored) => (stored, true),
-        Err(reason) if means_no_device_key(&reason) => (None, false),
-        Err(_) => return Err(UNREADABLE.into()),
-    };
+    let _turn = one_at_a_time();
+    let stored = read_knowledge(profile, wallet).map_err(|_| UNREADABLE)?;
     let (known, outcome) = learn(stored.clone(), Some(Ok(statement)), now);
     let state = standing(known.as_ref(), installed, None, now);
     if let Some(problem) = problem_for(outcome, &state, now) {
@@ -104,8 +107,11 @@ fn newest_of(
         return Err(REFUSED.into());
     }
     install_gate(known.as_ref(), outcome, &candidate, now)?;
-    if can_record && known != stored {
-        remember(profile, known.as_ref().ok_or(REFUSED)?, wallet)?;
+    if known != stored {
+        match record_knowledge(profile, known.as_ref().ok_or(REFUSED)?, wallet) {
+            Err(reason) if stored.is_none() && means_no_device_key(&reason) => {}
+            recorded => recorded.map_err(|_| NOT_RECORDED)?,
+        }
     }
     match state {
         Standing::Current { .. } => Ok(None),
@@ -114,18 +120,8 @@ fn newest_of(
     }
 }
 
-fn remember(
-    profile: &Path,
-    known: &freshness::Knowledge,
-    wallet: &dyn DeviceProtector,
-) -> VaultResult<()> {
-    match freshness::record_knowledge(profile, known, wallet) {
-        Err(reason) if means_no_device_key(&reason) => Ok(()),
-        recorded => recorded.map_err(|_| NOT_RECORDED.into()),
-    }
-}
-
 pub fn confirmed(profile: &Path) -> Option<u64> {
+    let _turn = one_at_a_time();
     freshness::read_knowledge(profile, &DEVICE_PROTECTOR)
         .ok()
         .flatten()
@@ -455,17 +451,7 @@ fn an_older_signed_release_is_refused_under_a_newer_announcement() {
 }
 
 #[cfg(test)]
-struct Wallet(std::sync::Mutex<Vec<&'static str>>);
-
-#[cfg(test)]
-impl Wallet {
-    fn answers(&self, data: &[u8]) -> VaultResult<Vec<u8>> {
-        match self.0.lock().unwrap().remove(0) {
-            "" => Ok(data.to_vec()),
-            reason => Err(reason.into()),
-        }
-    }
-}
+struct Wallet(Box<dyn Fn() -> Result<(), &'static str> + Send + Sync>);
 
 #[cfg(test)]
 impl DeviceProtector for Wallet {
@@ -474,105 +460,166 @@ impl DeviceProtector for Wallet {
     }
 
     fn protect(&self, data: &[u8]) -> VaultResult<Vec<u8>> {
-        self.answers(data)
+        (self.0)()?;
+        Ok(data.to_vec())
     }
 
     fn unprotect(&self, data: &[u8]) -> VaultResult<Vec<u8>> {
-        self.answers(data)
+        self.protect(data)
     }
 }
 
 #[cfg(test)]
-#[test]
-fn only_a_missing_wallet_key_lets_an_update_check_go_unrecorded() {
-    let profile = std::env::temp_dir().join(format!(
-        "sesame-native-unrecorded-{}",
-        crate::vault::random_id()
-    ));
-    std::fs::create_dir(&profile).unwrap();
-    let not_a_folder = std::env::current_exe().unwrap();
-    let known = freshness::Knowledge {
-        issued_at: 1_798_000_000,
-        latest_version: Some("9.9.9".into()),
+const AT: u64 = 1_798_000_000;
+#[cfg(test)]
+const LATE: &str = "The wallet took too long.";
+
+#[cfg(test)]
+fn announce(
+    profile: &Path,
+    version: &str,
+    issued_at: u64,
+    wallet: &dyn DeviceProtector,
+) -> VaultResult<Option<String>> {
+    let statement = freshness::Statement {
+        latest_version: version.into(),
+        issued_at,
     };
-    let stopped = || Err(NOT_RECORDED.into());
-    let says = |answers: &[&'static str]| Wallet(answers.to_vec().into());
-    let late = "The wallet took too long.";
-    assert_eq!(remember(&profile, &known, &says(&[late])), stopped());
+    newest_of(statement, profile, "0.4.3", AT, wallet)
+}
+
+#[cfg(test)]
+fn profile_for(name: &str) -> std::path::PathBuf {
+    let id = crate::vault::random_id();
+    let profile = std::env::temp_dir().join(format!("sesame-native-{name}-{id}"));
+    std::fs::create_dir(&profile).unwrap();
+    profile
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_missing_wallet_key_lets_a_first_update_check_go_unsaved() {
+    let profile = profile_for("unsaved");
+    let first = |folder: &Path, reason| {
+        announce(folder, "0.4.5", AT, &Wallet(Box::new(move || Err(reason))))
+    };
+    let stopped = || Err(NOT_RECORDED.to_string());
+    let offered = || Ok(Some("0.4.5".to_string()));
+    assert_eq!(first(&profile, LATE), stopped());
     #[cfg(target_os = "linux")]
     {
         use crate::vault::platform::NO_DEVICE_KEY;
-        assert_eq!(remember(&profile, &known, &says(&[NO_DEVICE_KEY])), Ok(()));
-        let empty_later = says(&[late, NO_DEVICE_KEY]);
-        assert_eq!(remember(&profile, &known, &empty_later), stopped());
-        let no_key = says(&[NO_DEVICE_KEY]);
-        assert_eq!(remember(&not_a_folder, &known, &no_key), stopped());
+        assert_eq!(first(&profile, NO_DEVICE_KEY), offered());
+        let full = profile.join("update-freshness.json.next");
+        std::fs::create_dir(&full).unwrap();
+        let saved = announce(&profile, "0.4.5", AT, &DEVICE_PROTECTOR);
+        assert_eq!(saved, stopped());
+        std::fs::remove_dir(full).unwrap();
     }
-    assert_eq!(
-        remember(&not_a_folder, &known, &DEVICE_PROTECTOR),
-        stopped()
-    );
     assert_eq!(confirmed(&profile), None);
-    assert_eq!(remember(&profile, &known, &DEVICE_PROTECTOR), Ok(()));
-    assert_eq!(confirmed(&profile), Some(1_798_000_000));
+    let saved = announce(&profile, "0.4.5", AT, &DEVICE_PROTECTOR);
+    assert_eq!(saved, offered());
+    assert_eq!(confirmed(&profile), Some(AT));
     std::fs::remove_dir_all(profile).unwrap();
 }
 
 #[cfg(test)]
 #[test]
-fn an_older_release_is_refused_while_the_saved_check_cannot_be_read() {
-    const AT: u64 = 1_798_000_000;
-    let profile = std::env::temp_dir().join(format!(
-        "sesame-native-unreadable-{}",
-        crate::vault::random_id()
-    ));
-    std::fs::create_dir(&profile).unwrap();
-    let check = |answers: &[&'static str]| {
-        let older = freshness::Statement {
-            latest_version: "0.4.4".into(),
-            issued_at: AT - 1,
-        };
-        let wallet = Wallet(answers.to_vec().into());
-        newest_of(older, &profile, "0.4.3", AT, &wallet)
-    };
-    let newer = freshness::Knowledge {
-        issued_at: AT,
-        latest_version: Some("0.4.5".into()),
-    };
-    let save = || freshness::record_knowledge(&profile, &newer, &DEVICE_PROTECTOR).unwrap();
-    let saved = || freshness::read_knowledge(&profile, &DEVICE_PROTECTOR);
-    let offered = || Ok(Some("0.4.4".to_string()));
-    let unreadable = || Err(freshness::UNREADABLE.to_string());
-    save();
-    assert_eq!(check(&[""]), Err(freshness::ROLLED_BACK.into()));
-    assert_eq!(check(&["The wallet took too long.", ""]), unreadable());
-    assert_eq!(saved(), Ok(Some(newer.clone())));
-    #[cfg(target_os = "linux")]
-    {
-        use crate::vault::platform::NO_DEVICE_KEY;
-        assert_eq!(check(&[NO_DEVICE_KEY, ""]), offered());
-        assert_eq!(saved(), Ok(Some(newer.clone())));
-    }
+fn a_saved_check_that_cannot_be_confirmed_stops_every_update_check() {
+    let profile = profile_for("unconfirmed");
     let record = profile.join("update-freshness.json");
     let tag = profile.join("update-freshness.json.tag");
-    let told = "delete update-freshness.json and update-freshness.json.tag from";
+    let told = "quit Sesame and delete update-freshness.json and update-freshness.json.tag from";
     assert!(freshness::UNREADABLE.contains(told));
-    for (damage, file) in [("edited", &record), ("removed", &record), ("removed", &tag)] {
+    let save = || announce(&profile, "0.4.5", AT, &DEVICE_PROTECTOR).unwrap();
+    let older = |wallet: &dyn DeviceProtector| announce(&profile, "0.4.4", AT - 1, wallet);
+    let files = || (std::fs::read(&record).ok(), std::fs::read(&tag).ok());
+    #[cfg(target_os = "linux")]
+    let no_key = crate::vault::platform::NO_DEVICE_KEY;
+    #[cfg(not(target_os = "linux"))]
+    let no_key = LATE;
+    let damage: [&dyn Fn(); 6] = [
+        &|| {},
+        &|| std::fs::write(&record, r#"{"confirmedAt":1}"#).unwrap(),
+        &|| std::fs::write(&tag, "").unwrap(),
+        &|| std::fs::remove_file(&record).unwrap(),
+        &|| std::fs::remove_file(&tag).unwrap(),
+        &|| {
+            std::fs::remove_file(&tag).unwrap();
+            std::fs::create_dir(&tag).unwrap();
+        },
+    ];
+    for (index, harm) in damage.iter().enumerate() {
         save();
-        std::fs::remove_file(file).unwrap();
-        if damage == "edited" {
-            std::fs::write(file, r#"{"confirmedAt":1}"#).unwrap();
+        harm();
+        let left = files();
+        for reason in [LATE, no_key] {
+            let wallet = Wallet(Box::new(move || Err(reason)));
+            assert_eq!(older(&wallet), Err(freshness::UNREADABLE.into()), "{index}");
         }
-        assert_eq!(check(&["", ""]), unreadable());
-        assert!(saved().is_err());
+        let expected = if index == 0 {
+            freshness::ROLLED_BACK
+        } else {
+            freshness::UNREADABLE
+        };
+        assert_eq!(older(&DEVICE_PROTECTOR), Err(expected.into()), "{index}");
+        assert_eq!(files(), left);
+        let _ = std::fs::remove_dir(&tag);
+        let _ = std::fs::remove_file(&tag);
+        let _ = std::fs::remove_file(&record);
     }
-    save();
-    std::fs::remove_file(&tag).unwrap();
-    std::fs::create_dir(&tag).unwrap();
-    assert_eq!(check(&["", ""]), unreadable());
-    std::fs::remove_dir(&tag).unwrap();
-    std::fs::remove_file(&record).unwrap();
-    assert_eq!(check(&[""]), offered());
-    assert_eq!(saved().unwrap().unwrap().issued_at, AT - 1);
+    assert_eq!(older(&DEVICE_PROTECTOR), Ok(Some("0.4.4".into())));
+    assert_eq!(confirmed(&profile), Some(AT - 1));
+    std::fs::remove_dir_all(profile).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn a_check_that_loses_the_key_keeps_the_newer_saved_version() {
+    let profile = profile_for("lost-key");
+    announce(&profile, "0.4.4", AT - 1, &DEVICE_PROTECTOR).unwrap();
+    let asked = std::sync::atomic::AtomicBool::new(false);
+    #[cfg(target_os = "linux")]
+    let lost = crate::vault::platform::NO_DEVICE_KEY;
+    #[cfg(not(target_os = "linux"))]
+    let lost = LATE;
+    let wallet = Wallet(Box::new(move || {
+        match asked.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            false => Ok(()),
+            true => Err(lost),
+        }
+    }));
+    let checked = announce(&profile, "0.4.5", AT, &wallet);
+    assert_eq!(checked, Err(NOT_RECORDED.into()));
+    assert_eq!(confirmed(&profile), Some(AT - 1));
+    std::fs::remove_dir_all(profile).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn a_slower_check_cannot_save_an_older_version_over_a_newer_one() {
+    let profile = profile_for("overlap");
+    let (saving, slow_is_saving) = std::sync::mpsc::channel();
+    let (finished, newer_finished) = std::sync::mpsc::channel();
+    let (saving, newer_finished) = (Mutex::new(saving), Mutex::new(newer_finished));
+    let slow = Wallet(Box::new(move || {
+        saving.lock().unwrap().send(()).unwrap();
+        let _ = newer_finished
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_millis(500));
+        Ok(())
+    }));
+    std::thread::scope(|threads| {
+        let older = threads.spawn(|| announce(&profile, "0.4.4", AT - 1, &slow));
+        slow_is_saving
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        let newer = announce(&profile, "0.4.5", AT, &DEVICE_PROTECTOR);
+        let _ = finished.send(());
+        assert_eq!(older.join().unwrap(), Ok(Some("0.4.4".into())));
+        assert_eq!(newer, Ok(Some("0.4.5".into())));
+    });
+    assert_eq!(confirmed(&profile), Some(AT));
     std::fs::remove_dir_all(profile).unwrap();
 }
