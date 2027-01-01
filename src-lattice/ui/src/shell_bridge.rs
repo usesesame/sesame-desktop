@@ -28,7 +28,11 @@ pub trait ShellHost: Send + 'static {
     fn always_starts_minimized(&self) -> bool {
         false
     }
-    fn open_external_url(&mut self, url: &str) -> Result<(), String>;
+    fn open_external_url(
+        &mut self,
+        url: &str,
+        still_wanted: Box<dyn Fn() -> bool + Send>,
+    ) -> Result<(), String>;
     fn set_autostart(&mut self, enabled: bool, start_minimized: bool) -> Result<(), String>;
     fn apply_quick_access_shortcut(&mut self, canonical: &str) -> Result<(), String>;
 }
@@ -48,8 +52,12 @@ impl ShellHost for BrowserHost {
         }
     }
 
-    fn open_external_url(&mut self, url: &str) -> Result<(), String> {
-        open_external_url(url, UrlPolicy::Web).map_err(|e| e.to_string())
+    fn open_external_url(
+        &mut self,
+        url: &str,
+        still_wanted: Box<dyn Fn() -> bool + Send>,
+    ) -> Result<(), String> {
+        open_external_url(url, UrlPolicy::Web, still_wanted).map_err(|e| e.to_string())
     }
 
     fn set_autostart(&mut self, _: bool, _: bool) -> Result<(), String> {
@@ -111,9 +119,13 @@ impl ShellHost for NativeShellHost {
         )
     }
 
-    fn open_external_url(&mut self, url: &str) -> Result<(), String> {
+    fn open_external_url(
+        &mut self,
+        url: &str,
+        still_wanted: Box<dyn Fn() -> bool + Send>,
+    ) -> Result<(), String> {
         let checked = validate_external_url(url, UrlPolicy::Web).map_err(|e| e.to_string())?;
-        open_external_url(&checked, UrlPolicy::Web).map_err(|e| e.to_string())
+        open_external_url(&checked, UrlPolicy::Web, still_wanted).map_err(|e| e.to_string())
     }
 
     fn set_autostart(&mut self, enabled: bool, start_minimized: bool) -> Result<(), String> {
@@ -150,10 +162,15 @@ fn trial_only_supports_web_links() {
     assert!(!host.capabilities().autostart);
     assert!(host.set_autostart(true, false).is_err());
     assert!(host.apply_quick_access_shortcut("Ctrl+Alt+S").is_err());
-    assert!(host.open_external_url("file:///example").is_err());
+    assert!(
+        host.open_external_url("file:///example", Box::new(|| true))
+            .is_err()
+    );
 }
 
 mod desktop;
+#[cfg(test)]
+mod link_tests;
 mod mark;
 pub use desktop::{Activator, DesktopShell, LastUse, SystemStartup};
 

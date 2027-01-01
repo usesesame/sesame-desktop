@@ -205,6 +205,13 @@ impl Store {
         self.requires_password && self.reopening.is_some()
     }
 
+    pub(super) fn same_session(&self) -> Box<dyn Fn() -> bool + Send> {
+        match &self.worker {
+            Some(worker) => Box::new(worker.same_session()),
+            None => Box::new(|| true),
+        }
+    }
+
     pub(super) fn bind_session(&mut self, monitor: &latticeui::platform::session::Monitor) {
         if let Some(worker) = &mut self.worker {
             worker.gate = Some(monitor.gate());

@@ -261,7 +261,11 @@ impl crate::shell_bridge::ShellHost for Shell {
     fn registers_in_background(&self) -> bool {
         true
     }
-    fn open_external_url(&mut self, _: &str) -> Result<(), String> {
+    fn open_external_url(
+        &mut self,
+        _: &str,
+        _: Box<dyn Fn() -> bool + Send>,
+    ) -> Result<(), String> {
         Ok(())
     }
     fn set_autostart(&mut self, _: bool, _: bool) -> Result<(), String> {
