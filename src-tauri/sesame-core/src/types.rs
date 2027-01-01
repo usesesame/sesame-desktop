@@ -499,6 +499,7 @@ pub struct ImportPreview {
     pub parts_not_imported: usize,
     pub passkeys_not_imported: usize,
     pub references_not_followed: usize,
+    pub codes_kept_hidden: usize,
     pub intentionally_omitted_items: usize,
     pub accounting: ImportAccounting,
     pub fidelity: ImportFidelity,

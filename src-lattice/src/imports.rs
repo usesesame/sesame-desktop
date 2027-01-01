@@ -140,13 +140,18 @@ fn notes(preview: &ImportPreview, format: &str, codes: bool) -> Vec<String> {
                 .into(),
         );
     }
-    if preview.invalid_totp > 0 || preview.invalid_urls > 0 {
-        notes.push(if keepassxc || format == "keepass-csv" {
-            "Sesame skips web addresses it can't use and keeps unusable 2FA secrets as hidden fields."
-                .into()
+    if preview.codes_kept_hidden > 0 {
+        let count = preview.codes_kept_hidden;
+        notes.push(if count == 1 {
+            "Sesame can't use the 2FA secret of 1 login and keeps it as a hidden field.".into()
         } else {
-            "Sesame skips 2FA secrets and web addresses it can't use.".into()
+            format!("Sesame can't use the 2FA secrets of {count} logins and keeps them as hidden fields.")
         });
+    }
+    if preview.invalid_urls > 0 && (keepassxc || format == "keepass-csv") {
+        notes.push("Sesame skips web addresses it can't use.".into());
+    } else if preview.invalid_totp > 0 || preview.invalid_urls > 0 {
+        notes.push("Sesame skips 2FA secrets and web addresses it can't use.".into());
     }
     notes
 }
@@ -321,20 +326,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_keepass_import_says_unusable_2fa_secrets_stay_as_hidden_fields() {
-        let preview = ImportPreview {
-            invalid_urls: 1,
-            ..ImportPreview::default()
+    fn a_keepass_import_tells_skipped_addresses_from_codes_it_keeps() {
+        let noted = |invalid_urls, codes_kept_hidden, format| {
+            let preview = ImportPreview {
+                invalid_urls,
+                codes_kept_hidden,
+                ..ImportPreview::default()
+            };
+            notes(&preview, format, false).split_off(if format == "keepass-csv" { 2 } else { 1 })
         };
+        let skipped = "Sesame skips web addresses it can't use.";
+        let kept = "Sesame can't use the 2FA secret of 1 login and keeps it as a hidden field.";
         for format in [KEEPASS_DATABASE, "keepass-csv"] {
-            assert_eq!(
-                notes(&preview, format, false).last().unwrap(),
-                "Sesame skips web addresses it can't use and keeps unusable 2FA secrets as hidden fields."
-            );
+            assert_eq!(noted(1, 0, format), [skipped]);
+            assert_eq!(noted(0, 1, format), [kept]);
+            assert_eq!(noted(1, 1, format), [kept, skipped]);
         }
         assert_eq!(
-            notes(&preview, "bitwarden-json", false).last().unwrap(),
-            "Sesame skips 2FA secrets and web addresses it can't use."
+            noted(0, 2, "keepass-csv"),
+            ["Sesame can't use the 2FA secrets of 2 logins and keeps them as hidden fields."]
+        );
+        assert_eq!(
+            noted(1, 0, "bitwarden-json"),
+            ["Sesame skips 2FA secrets and web addresses it can't use."]
         );
     }
 

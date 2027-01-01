@@ -145,6 +145,7 @@ pub struct ParsedImport {
     pub parts_not_imported: usize,
     pub passkeys_not_imported: usize,
     pub references_not_followed: usize,
+    pub codes_kept_hidden: usize,
     pub from_keepass: bool,
     /// Aggregate-only: disclosure must not release import content to the webview.
     pub intentionally_omitted_items: usize,
@@ -188,9 +189,14 @@ pub fn parse_import_entries(content: &str, source: &str) -> VaultResult<ParsedIm
             login_only_parsed_import(entries, logins, omissions)
         }
         "keepass-csv" => {
-            let (entries, logins, omissions) = import_keepass_csv_entries(content)?;
+            let (mut entries, logins, omissions) = import_keepass_csv_entries(content)?;
+            let mut codes_kept_hidden = 0;
+            for entry in &mut entries {
+                codes_kept_hidden += usize::from(hide_unusable_code(entry)?);
+            }
             ParsedImport {
                 from_keepass: true,
+                codes_kept_hidden,
                 ..login_only_parsed_import(entries, logins, omissions)
             }
         }
@@ -1008,22 +1014,22 @@ pub fn import_keepass_csv_entries(
     remove_shared_root_folder(&mut entries);
     for entry in &mut entries {
         entry.folder = normalise_folder(&entry.folder)?;
-        hide_unusable_code(entry)?;
     }
     Ok((entries, fidelity, omissions))
 }
 
-fn hide_unusable_code(entry: &mut VaultEntry) -> VaultResult<()> {
+fn hide_unusable_code(entry: &mut VaultEntry) -> VaultResult<bool> {
     let Some(code) = entry.totp.as_ref().filter(|code| !is_usable_code(code)) else {
-        return Ok(());
+        return Ok(false);
     };
-    if let Some(hidden) = legacy_field("TOTP", code.clone(), None)? {
-        entry
-            .custom_fields
-            .extend(crate::custom_fields::from_legacy(&[hidden]));
-        entry.totp.zeroize();
-    }
-    Ok(())
+    let Some(hidden) = legacy_field("TOTP", code.clone(), None)? else {
+        return Ok(false);
+    };
+    entry
+        .custom_fields
+        .extend(crate::custom_fields::from_legacy(&[hidden]));
+    entry.totp.zeroize();
+    Ok(true)
 }
 
 fn is_usable_code(value: &str) -> bool {

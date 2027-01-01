@@ -159,7 +159,8 @@ pub(super) fn hold_import(
         .entries
         .iter()
         .filter(|entry| entry.totp.as_deref().unwrap_or_default().is_empty())
-        .count();
+        .count()
+        - parsed.codes_kept_hidden;
     let issues = validate_import_entries(&mut parsed.entries);
     for entry in &mut parsed.entries {
         let read = entry.passkeys.len();
@@ -247,6 +248,7 @@ pub(super) fn hold_import(
         parts_not_imported: parsed.parts_not_imported,
         passkeys_not_imported: parsed.passkeys_not_imported,
         references_not_followed: parsed.references_not_followed,
+        codes_kept_hidden: parsed.codes_kept_hidden,
         intentionally_omitted_items: parsed.intentionally_omitted_items,
         accounting: parsed.accounting.clone(),
         fidelity: parsed.fidelity.clone(),

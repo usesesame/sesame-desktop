@@ -212,6 +212,7 @@ fn a_keepassxc_database_brings_everything_and_says_what_stays_behind() {
             "Sesame can't use 1 passkey from this file. Keep KeePassXC until you have made a new one.",
             "Sesame will leave out 1 attached file or field. Save it from KeePassXC separately.",
             "Older versions of your logins stay in KeePassXC.",
+            "Sesame can't use the 2FA secret of 1 login and keeps it as a hidden field.",
         ]
     );
     let proof = profile.proof();

@@ -303,6 +303,60 @@ fn documents_that_outlived_their_logins_are_announced_as_already_saved() {
     assert_eq!(second.preview.documents_already_saved, 2);
     let result = commit(&vault, &second.import_id);
     assert_eq!((result.imported_entries, result.imported_documents), (5, 0));
+
+    vault.seed(|payload| {
+        for file in payload
+            .documents
+            .iter_mut()
+            .flat_map(|document| &mut document.attachments)
+        {
+            file.data = b"fictional other contents".to_vec();
+            file.size = file.data.len() as u64;
+        }
+    });
+    let changed = preview(&vault);
+    assert_eq!(changed.preview.documents_already_saved, 2);
+    assert_eq!(commit(&vault, &changed.import_id).imported_documents, 2);
+}
+
+#[test]
+fn the_preview_names_the_codes_that_are_saved_as_hidden_fields() {
+    let csv = include_str!("../../../sesame-core/tests/fixtures/imports/keepassxc-2.7.6.csv");
+    for from_csv in [false, true] {
+        let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+        let held = if from_csv {
+            let parsed = parse_import_entries(csv, "keepass-csv").expect("KeePass CSV");
+            hold_import(&vault.state, parsed).expect("import preview")
+        } else {
+            preview(&vault)
+        };
+        commit(&vault, &held.import_id);
+
+        let guard = vault.state.session.lock().expect("session");
+        let payload = guard
+            .as_ref()
+            .expect("unlocked")
+            .open_payload()
+            .expect("payload");
+        let without_code: Vec<_> = payload
+            .entries
+            .iter()
+            .filter(|saved| saved.id != "fictional-login" && saved.totp.is_none())
+            .collect();
+        let hidden: Vec<_> = without_code
+            .iter()
+            .filter(|saved| {
+                saved
+                    .custom_fields
+                    .iter()
+                    .any(|field| field.label.starts_with("TOTP") && field.kind == "secret")
+            })
+            .map(|saved| saved.title.as_str())
+            .collect();
+        assert_eq!(hidden, ["Steam"]);
+        assert_eq!(held.preview.codes_kept_hidden, hidden.len());
+        assert_eq!(held.preview.no_totp, without_code.len() - hidden.len());
+    }
 }
 
 #[test]

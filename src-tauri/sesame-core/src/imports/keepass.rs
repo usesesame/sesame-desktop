@@ -347,6 +347,7 @@ impl KeepassDatabase<'_> {
             Some(None) => parsed.passkeys_not_imported += 1,
             None => {}
         }
+        let mut keeps_code = false;
         for mut field in std::mem::take(&mut fields.0) {
             if field.value.trim().is_empty() {
                 continue;
@@ -363,6 +364,7 @@ impl KeepassDatabase<'_> {
             };
             match kept {
                 Some(field) => {
+                    keeps_code |= field.label != "Password" && is_secret(&field.label);
                     fidelity.record(FieldDisposition::Legacy);
                     entry
                         .custom_fields
@@ -371,6 +373,7 @@ impl KeepassDatabase<'_> {
                 None => parsed.parts_not_imported += 1,
             }
         }
+        parsed.codes_kept_hidden += usize::from(keeps_code && entry.totp.is_none());
         Ok(entry)
     }
 

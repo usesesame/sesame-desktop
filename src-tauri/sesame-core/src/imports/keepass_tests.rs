@@ -340,6 +340,17 @@ fn a_second_password_field_stays_hidden() {
     let twice = login(&parsed, "Twice");
     assert_eq!(twice.password, "fictional-one");
     assert_eq!(field(twice, "Password"), Some(("fictional-two", "secret")));
+    assert_eq!(parsed.codes_kept_hidden, 1);
+}
+
+#[test]
+fn only_logins_left_without_a_usable_code_count_as_keeping_one_hidden() {
+    let second_code = [("HmacOtp-Secret-Base32", "JBSWY3DPEHPK3PXP")];
+    for (title, counted) in [("Harbor", 1), ("Old boat", 2)] {
+        let parsed = imported_after(|xml| with_fields(xml, title, &second_code), &[])
+            .expect("changed database");
+        assert_eq!(parsed.codes_kept_hidden, counted, "{title}");
+    }
 }
 
 #[test]
@@ -470,19 +481,25 @@ fn a_login_with_hundreds_of_files_keeps_them_all_without_wasting_memory() {
 
 #[test]
 fn more_documents_than_an_import_can_hold_stop_it() {
-    let files = (MAX_IMPORT_ITEMS + 1) * MAX_ATTACHMENTS_PER_DOCUMENT;
-    let copies = "<Binary><Key>a</Key><Value Ref=\"0\"/></Binary>".repeat(files);
-    let error = imported_after(
-        |xml| xml.replacen("<Binary>", &format!("{copies}<Binary>"), 1),
-        &[("0", 1)],
-    )
-    .err();
-    assert_eq!(error.as_deref(), Some(IMPORT_TOO_MANY_ENTRIES));
-
+    let files =
+        "<Binary><Key>a</Key><Value Ref=\"0\"/></Binary>".repeat(MAX_ATTACHMENTS_PER_DOCUMENT + 1);
+    let xml = format!("<Entry>{files}</Entry>");
+    let document = Document::parse(&xml).expect("entry with files");
+    let database = KeepassDatabase {
+        document: &document,
+        files: HashMap::from([("0".to_string(), Zeroizing::new(vec![7]))]),
+        revealed: HashMap::new(),
+    };
     let mut parsed = ParsedImport::default();
     parsed
         .documents
-        .resize_with(MAX_IMPORT_ITEMS + 1, Default::default);
+        .resize_with(MAX_IMPORT_ITEMS - 1, Default::default);
+    let login = VaultEntry::default();
+    let refused = database.attach_files(document.root_element(), &login, &mut parsed, &mut 0);
+    assert_eq!(refused.err().as_deref(), Some(IMPORT_TOO_MANY_ENTRIES));
+    assert_eq!(parsed.documents.len(), MAX_IMPORT_ITEMS);
+
+    parsed.documents.push(Default::default());
     let error = accept_import(parsed, KEEPASS_DATABASE).err();
     assert_eq!(error.as_deref(), Some(IMPORT_TOO_MANY_ENTRIES));
 }
