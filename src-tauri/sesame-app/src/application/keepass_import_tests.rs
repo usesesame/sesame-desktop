@@ -242,13 +242,13 @@ fn a_damaged_vault_file_stops_an_import_before_any_backup_changes() {
 }
 
 #[test]
-fn a_login_with_only_a_password_comes_in_once() {
+fn a_login_with_only_a_password_comes_in_once_and_no_guess_is_confirmed() {
     let vault = TestVault::with_login("fictional-login", "https://northwind.example");
-    let hold = || {
+    let hold = |password: &str| {
         let mut entry = VaultEntry::default();
         entry.id = random_id();
         entry.title = "Garage door".to_string();
-        entry.password = "fictional-secret".to_string();
+        entry.password = password.to_string();
         let parsed = ParsedImport {
             entries: vec![entry],
             keepass_database: true,
@@ -256,15 +256,30 @@ fn a_login_with_only_a_password_comes_in_once() {
         };
         hold_import(&vault.state, parsed).expect("import preview")
     };
-    let first = hold();
+    let first = hold("fictional-secret");
     assert_eq!(first.preview.already_saved, 0);
     assert_eq!(commit(&vault, &first.import_id).imported_entries, 1);
 
-    let second = hold();
+    let wrong_guess = hold("fictional-guess");
+    assert_eq!(wrong_guess.preview.already_saved, 1);
+    let second = hold("fictional-secret");
     assert_eq!(second.preview.already_saved, 1);
     let result = commit(&vault, &second.import_id);
     assert_eq!(result.imported_entries, 0);
     assert_eq!(result.skipped_exact_duplicates, 1);
+}
+
+#[test]
+fn a_vault_file_with_the_same_contents_in_another_layout_still_takes_an_import() {
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let saved = std::fs::read(vault.path()).expect("vault file");
+    let contents: serde_json::Value = serde_json::from_slice(&saved).expect("vault json");
+    let other_layout = serde_json::to_vec_pretty(&contents).expect("other layout");
+    std::fs::write(vault.path(), &other_layout).expect("rewritten vault file");
+
+    let id = hold_file(&vault, b"Fictional map");
+    assert_eq!(commit(&vault, &id).imported_documents, 1);
+    assert!(saved_backups(&vault)[0].1 == other_layout);
 }
 
 #[test]

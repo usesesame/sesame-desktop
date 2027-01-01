@@ -15,7 +15,9 @@ use crate::platform::{
     copy_private_file, create_private_dir, open_private_file, replace_file, same_file_identity,
     unprotect_for_device,
 };
-use crate::storage::{commit_payload_change, require_unchanged_on_disk, FileDigest};
+use crate::storage::{
+    commit_payload_change, require_unchanged_on_disk, vault_file_digest, FileDigest,
+};
 use crate::{
     types::*,
     util::{random_id, unix_timestamp},
@@ -408,11 +410,11 @@ pub fn save_import(
 }
 
 fn holds_saved_vault(copy: &Path, session: &UnlockedVault) -> bool {
-    VaultLoader::read_bytes(copy).is_ok_and(|bytes| {
-        session
-            .known_files
-            .contains(&Sha256::digest(&*bytes).into())
-    })
+    VaultLoader::read_bytes(copy)
+        .and_then(|bytes| VaultLoader::parse(&bytes))
+        .is_ok_and(|file| {
+            vault_file_digest(&file).is_ok_and(|digest| session.known_files.contains(&digest))
+        })
 }
 
 pub const KEPT_REVISIONS_PER_LABEL: usize = 5;

@@ -197,7 +197,12 @@ pub(super) fn hold_import(
         .ok_or("Unlock your vault before importing.")?;
     let payload = session.open_payload()?;
     let existing_by_key = entries_by_duplicate_key(&payload.entries);
-    let saved_logins = SavedLogins::of(&payload);
+    let saved_without_account: HashSet<_> = payload
+        .entries
+        .iter()
+        .filter(|saved| !is_duplicate_key_eligible(saved))
+        .map(|saved| saved.title.as_str())
+        .collect();
     let mut seen_import_keys = HashSet::new();
     let mut already_saved = 0;
     let mut duplicate_entries = 0;
@@ -210,7 +215,7 @@ pub(super) fn hold_import(
             if !seen_import_keys.insert(key) {
                 duplicate_entries += 1;
             }
-        } else if parsed.keepass_database && saved_logins.hold_exact_copy(entry) {
+        } else if parsed.keepass_database && saved_without_account.contains(entry.title.as_str()) {
             already_saved += 1;
         }
     }
