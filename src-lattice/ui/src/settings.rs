@@ -1064,8 +1064,8 @@ impl Desktop {
             .child(el("h3").text("Bring your data in"));
         if let Some(plan) = &s.import_plan {
             let count = plan.total;
-            let may_skip =
-                plan.already_saved + plan.documents_already_saved > 0 && !s.include_duplicates;
+            let holds_saved = plan.already_saved + plan.documents_already_saved > 0;
+            let may_skip = holds_saved && !s.include_duplicates;
             let line = |label: &'static str, n: usize| {
                 el("article")
                     .key(label)
@@ -1107,13 +1107,19 @@ impl Desktop {
                         .filter(|(_, count)| *count > 0)
                         .map(|&(label, n)| line(label, n)),
                 );
-            if plan.already_saved > 0 {
+            if holds_saved {
                 list = list.child(
                     el("article")
                         .class("data-row")
                         .child(crate::pages::setting(
                             "Already in your vault",
-                            if s.include_duplicates {
+                            if plan.already_saved == 0 {
+                                if s.include_duplicates {
+                                    "Sesame adds these documents again, even exact copies."
+                                } else {
+                                    "Sesame skips documents that are exact copies."
+                                }
+                            } else if s.include_duplicates {
                                 "Sesame adds these logins again, even exact copies."
                             } else if plan.from_keepass {
                                 "Sesame skips exact copies and adds the rest as separate logins, also when only the folder is different or a tag is new."

@@ -104,6 +104,10 @@ fn a_keepassxc_database_asks_for_its_password_before_the_file() {
     plan.documents_already_saved = 2;
     refresh(&mut rt);
     assert!(page(&rt).contains("Import up to 3 items"));
+    assert!(page(&rt).contains("Sesame skips documents that are exact copies."));
+    click(&mut rt, "include-matches");
+    assert!(page(&rt).contains("Import 3 items"));
+    assert!(page(&rt).contains("Sesame adds these documents again"));
 
     click(&mut rt, "import-cancel");
     choose(&mut rt, database + 1);
