@@ -80,10 +80,6 @@ pub fn device_protection_available() -> bool {
     true
 }
 
-pub fn device_key_is_missing() -> bool {
-    false
-}
-
 pub fn ensure_device_protection() -> VaultResult<()> {
     Ok(())
 }

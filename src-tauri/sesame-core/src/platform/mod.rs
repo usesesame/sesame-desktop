@@ -1,6 +1,6 @@
 //! Device protection ties vault material to one device, and the file helpers
 //! keep the vault private. Each operating system module owns its own
-//! mechanics, including wallet start-up, so callers only ever see the four
+//! mechanics, including wallet start-up, so callers only ever see the
 //! protection functions.
 
 #[cfg(not(any(windows, target_os = "linux")))]
@@ -10,16 +10,15 @@ use crate::VaultResult;
 mod windows;
 #[cfg(windows)]
 pub use windows::{
-    device_key_is_missing, device_protection_available, ensure_device_protection,
-    protect_for_device, unprotect_for_device,
+    device_protection_available, ensure_device_protection, protect_for_device, unprotect_for_device,
 };
 
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::{
-    device_key_is_missing, device_protection_available, ensure_device_protection,
-    protect_for_device, unprotect_for_device,
+    device_protection_available, ensure_device_protection, means_no_device_key, protect_for_device,
+    unprotect_for_device, NO_DEVICE_KEY,
 };
 
 mod fs;
@@ -33,8 +32,8 @@ pub fn device_protection_available() -> bool {
     false
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
-pub fn device_key_is_missing() -> bool {
+#[cfg(not(target_os = "linux"))]
+pub fn means_no_device_key(_reason: &str) -> bool {
     false
 }
 

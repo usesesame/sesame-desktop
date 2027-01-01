@@ -386,9 +386,7 @@ pub fn write_tagged_with(
             .map_err(|_| "Sesame could not record the Sync state.".to_string())?;
     }
     keep_staged_body(path, label, protector)?;
-    let protected = protector
-        .protect(&tag_for(label, body))
-        .map_err(|_| "Sesame could not record the Sync state.".to_string())?;
+    let protected = protector.protect(&tag_for(label, body))?;
     let next = next_path(path);
     sesame_core::storage::atomic_replace(&next, body)?;
     sesame_core::storage::atomic_replace(&tag_path(path), &protected)?;

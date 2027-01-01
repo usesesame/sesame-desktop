@@ -1,13 +1,12 @@
 use crate::{
     application::updater::{self, matches_receipt, ReceiptArtifact},
     sync::protection::DEVICE_PROTECTOR,
-    vault::VaultResult,
+    vault::{platform::means_no_device_key, VaultResult},
 };
 use reqwest::{redirect, ClientBuilder};
 use serde_json::Value;
 use sesame_sync::DeviceProtector;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[path = "freshness.rs"]
@@ -91,12 +90,7 @@ pub async fn latest(profile: &Path, installed: &str) -> VaultResult<Option<Strin
     }
     install_gate(known.as_ref(), outcome, &candidate, now)?;
     if known != stored {
-        remember(
-            profile,
-            known.as_ref().ok_or(REFUSED)?,
-            &DEVICE_PROTECTOR,
-            crate::vault::platform::device_key_is_missing,
-        )?;
+        remember(profile, known.as_ref().ok_or(REFUSED)?, &DEVICE_PROTECTOR)?;
     }
     match state {
         Standing::Current { .. } => Ok(None),
@@ -105,47 +99,15 @@ pub async fn latest(profile: &Path, installed: &str) -> VaultResult<Option<Strin
     }
 }
 
-struct OptionalWallet<'a> {
-    wallet: &'a dyn DeviceProtector,
-    is_missing: fn() -> bool,
-    was_missing: AtomicBool,
-}
-
-impl DeviceProtector for OptionalWallet<'_> {
-    fn ensure_available(&self) -> VaultResult<()> {
-        self.wallet.ensure_available()
-    }
-
-    fn protect(&self, plaintext: &[u8]) -> VaultResult<Vec<u8>> {
-        self.wallet.protect(plaintext).inspect_err(|_| {
-            self.was_missing
-                .store((self.is_missing)(), Ordering::Relaxed)
-        })
-    }
-
-    fn unprotect(&self, protected: &[u8]) -> VaultResult<Vec<u8>> {
-        self.wallet.unprotect(protected)
-    }
-}
-
 fn remember(
     profile: &Path,
     known: &freshness::Knowledge,
     wallet: &dyn DeviceProtector,
-    is_missing: fn() -> bool,
 ) -> VaultResult<()> {
-    let wallet = OptionalWallet {
-        wallet,
-        is_missing,
-        was_missing: AtomicBool::new(false),
-    };
-    freshness::record_knowledge(profile, known, &wallet).or_else(|_| {
-        wallet
-            .was_missing
-            .into_inner()
-            .then_some(())
-            .ok_or_else(|| NOT_RECORDED.into())
-    })
+    match freshness::record_knowledge(profile, known, wallet) {
+        Err(reason) if means_no_device_key(&reason) => Ok(()),
+        recorded => recorded.map_err(|_| NOT_RECORDED.into()),
+    }
 }
 
 pub fn confirmed(profile: &Path) -> Option<u64> {
@@ -469,26 +431,26 @@ fn an_older_signed_release_is_refused_under_a_newer_announcement() {
 }
 
 #[cfg(test)]
-struct NoWallet;
+struct Wallet(std::sync::Mutex<Vec<&'static str>>);
 
 #[cfg(test)]
-impl DeviceProtector for NoWallet {
+impl DeviceProtector for Wallet {
     fn ensure_available(&self) -> VaultResult<()> {
-        Err("No wallet.".into())
+        unreachable!()
     }
 
     fn protect(&self, _: &[u8]) -> VaultResult<Vec<u8>> {
-        Err("No wallet.".into())
+        Err(self.0.lock().unwrap().remove(0).into())
     }
 
     fn unprotect(&self, _: &[u8]) -> VaultResult<Vec<u8>> {
-        Err("No wallet.".into())
+        unreachable!()
     }
 }
 
 #[cfg(test)]
 #[test]
-fn only_a_missing_wallet_lets_an_update_check_go_unrecorded() {
+fn only_a_missing_wallet_key_lets_an_update_check_go_unrecorded() {
     let profile = std::env::temp_dir().join(format!(
         "sesame-native-unrecorded-{}",
         crate::vault::random_id()
@@ -500,21 +462,24 @@ fn only_a_missing_wallet_lets_an_update_check_go_unrecorded() {
         latest_version: Some("9.9.9".into()),
     };
     let stopped = || Err(NOT_RECORDED.into());
-    assert_eq!(remember(&profile, &known, &NoWallet, || true), Ok(()));
-    assert_eq!(remember(&profile, &known, &NoWallet, || false), stopped());
-    let on_disk: [&dyn DeviceProtector; 2] = [&NoWallet, &DEVICE_PROTECTOR];
-    for wallet in on_disk {
-        assert_eq!(remember(&not_a_folder, &known, wallet, || true), stopped());
-    }
-    assert_eq!(confirmed(&profile), None);
-    let missing = crate::vault::platform::device_key_is_missing;
-    if cfg!(windows) {
-        assert_eq!(remember(&profile, &known, &NoWallet, missing), stopped());
+    let says = |answers: &[&'static str]| Wallet(answers.to_vec().into());
+    let late = "The wallet took too long.";
+    assert_eq!(remember(&profile, &known, &says(&[late])), stopped());
+    #[cfg(target_os = "linux")]
+    {
+        use crate::vault::platform::NO_DEVICE_KEY;
+        assert_eq!(remember(&profile, &known, &says(&[NO_DEVICE_KEY])), Ok(()));
+        let empty_later = says(&[late, NO_DEVICE_KEY]);
+        assert_eq!(remember(&profile, &known, &empty_later), stopped());
+        let no_key = says(&[NO_DEVICE_KEY]);
+        assert_eq!(remember(&not_a_folder, &known, &no_key), stopped());
     }
     assert_eq!(
-        remember(&profile, &known, &DEVICE_PROTECTOR, || true),
-        Ok(())
+        remember(&not_a_folder, &known, &DEVICE_PROTECTOR),
+        stopped()
     );
+    assert_eq!(confirmed(&profile), None);
+    assert_eq!(remember(&profile, &known, &DEVICE_PROTECTOR), Ok(()));
     assert_eq!(confirmed(&profile), Some(1_798_000_000));
     std::fs::remove_dir_all(profile).unwrap();
 }
