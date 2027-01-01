@@ -468,6 +468,37 @@ fn an_update_that_is_being_installed_cannot_be_cancelled() {
 }
 
 #[test]
+fn keyboard_focus_returns_to_the_update_button_when_its_dialog_closes() {
+    let (mut rt, _, host) = opened(DesktopServices::default());
+    let live = |rt: &mut TestRt, event| {
+        rt.sender().send(Msg::Live(event)).unwrap();
+        rt.advance(Duration::ZERO);
+        rt.view_mut().update().unwrap();
+    };
+    click(&mut rt, "nav-settings");
+    click(&mut rt, "settings-tab-about");
+    let button = input::node(&rt, "about-check-update");
+    rt.view_mut().focus(button, true);
+    click(&mut rt, "about-check-update");
+    let token = host.update.lock().unwrap().clone();
+    let (offer, _answer) = super::shown::offer(7);
+    live(&mut rt, Event::Show(Arc::new(offer)));
+    assert_eq!(focused(&rt), Some("live-decline"));
+    click(&mut rt, "live-decline");
+    assert_eq!(focused(&rt), Some("about-check-update"));
+    click(&mut rt, "about-check-update");
+    assert!(std::sync::Weak::ptr_eq(
+        &token,
+        &host.update.lock().unwrap()
+    ));
+    live(
+        &mut rt,
+        Event::UpdateResult(token, "Update check cancelled.".into()),
+    );
+    assert_eq!(focused(&rt), Some("about-check-update"));
+}
+
+#[test]
 fn the_demo_shows_what_sync_is_doing() {
     let mut rt = make_runtime(Desktop::scene(false, true, "settings-sync"));
     assert_eq!(status(&rt), None);

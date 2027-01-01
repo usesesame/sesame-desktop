@@ -343,7 +343,7 @@ impl Desktop {
                     .child(
                         el("button")
                             .id("about-check-update")
-                            .attr_if("disabled", "", checking)
+                            .attr_if("aria-disabled", "true", checking)
                             .attr("type", "button")
                             .class("secondary-button settings-manage")
                             .on_click(imsg(IntegrationMsg::UpdateCheck))
