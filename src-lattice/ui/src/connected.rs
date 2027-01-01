@@ -857,7 +857,6 @@ impl Desktop {
                 {
                     let seconds = (code.expires_at - now)
                         .min(self.workflows.security_prefs.clipboard_seconds.into());
-                    self.workflows.release_armed = true;
                     cx.copy_secret(&code.value, Some(std::time::Duration::from_secs(seconds)));
                     self.copy.begin_totp(code.title.clone(), code.id.clone());
                     self.copy.clears_after(seconds);

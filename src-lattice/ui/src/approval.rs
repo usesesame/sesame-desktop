@@ -176,7 +176,6 @@ pub enum Event {
 pub(super) struct Panel {
     current: Option<Arc<Offer>>,
     pub(super) offered_conflict: Option<i64>,
-    pub clipboard: Option<Arc<ClipboardJob>>,
     proof: Secret,
     remember: bool,
     text: String,
@@ -194,18 +193,6 @@ impl Panel {
     pub fn stop_sync(&mut self) {
         self.pending_icons = None;
         self.offered_conflict = None;
-    }
-    fn copies_for_quick_access(&self) -> bool {
-        self.clipboard
-            .as_ref()
-            .is_some_and(|job| job.from_quick_access)
-    }
-    pub fn clipboard_result(&mut self, success: bool) -> bool {
-        if let Some(job) = self.clipboard.take() {
-            let _ = job.reply.try_send(success);
-            return true;
-        }
-        false
     }
     pub fn visible(&self) -> bool {
         self.current.is_some()
@@ -655,11 +642,8 @@ impl Desktop {
                     || !(self.approval.focused || job.from_quick_access)
                     || self.approval.visible()
                     || self.key_dialog_open()
-                    || self.approval.clipboard.is_some()
                     || self.page.is_none()
                     || self.is_setup_active()
-                    || self.copy.result(false).is_some()
-                    || self.workflows.release_armed
                     || !self.store.allows_secret_release()
                     || self.editor.active()
                     || self.workflows.typed_create.is_some()
@@ -679,8 +663,7 @@ impl Desktop {
                     return;
                 }
                 cx.copy_secret(&job.value, Some(job.lifetime));
-                self.workflows.release_armed = true;
-                self.approval.clipboard = Some(job);
+                self.copy.hold(job);
             }
             Event::Tray(enabled, ok) if !input => {
                 self.hide_into_tray &= enabled;
@@ -767,10 +750,6 @@ impl Desktop {
                     self.unlock.peek = false;
                     self.workflows.tools.peek = false;
                     self.store.connected.proof_shown = false;
-                    if !self.approval.copies_for_quick_access() {
-                        self.approval.clipboard_result(false);
-                        self.workflows.release_armed = false;
-                    }
                     self.approval.proof = Secret::new();
                 }
                 self.approval.arm(cx);

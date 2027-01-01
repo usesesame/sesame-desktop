@@ -186,7 +186,6 @@ impl Desktop {
         cx: &mut Context<Msg>,
     ) {
         let seconds = u64::from(self.workflows.security_prefs.clipboard_seconds);
-        self.workflows.release_armed = true;
         cx.copy_secret(value, Some(Duration::from_secs(seconds)));
         self.copy.begin(label);
         self.copy.clears_after(seconds);
@@ -490,7 +489,6 @@ impl Desktop {
                 if let Some((code, left)) = self.code_for(key) {
                     let seconds = left.min(self.workflows.security_prefs.clipboard_seconds.into());
                     let value = code.value.clone();
-                    self.workflows.release_armed = true;
                     cx.copy_secret(&value, Some(Duration::from_secs(seconds)));
                     self.copy
                         .begin_from("One-time code copied", CopiedFrom::Code(key));

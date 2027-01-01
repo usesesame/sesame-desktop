@@ -1,4 +1,5 @@
 use super::*;
+use crate::approval::ClipboardJob;
 use crate::backend::{ItemPayload, SecretField};
 use crate::workflows::WorkflowMsg;
 
@@ -1056,8 +1057,20 @@ impl Desktop {
 
 const CODE_COPIED: &str = "Authenticator code copied";
 
+pub(super) type Asked = (u64, usize, SecretField, backend::ReleaseKind, bool);
+
+#[derive(Default)]
+enum Waiting {
+    #[default]
+    Nothing,
+    Asked(Asked),
+    Ready(Option<Arc<ClipboardJob>>),
+    Taken(Option<Arc<ClipboardJob>>),
+}
+
 #[derive(Default)]
 pub(super) struct CopyFeedback {
+    waiting: Waiting,
     serial: u64,
     pending: Option<&'static str>,
     activity: Option<(backend::ActivityKind, String, &'static str)>,
@@ -1129,7 +1142,87 @@ impl CopyFeedback {
         matches!(&self.copied, Some(CopiedFrom::Card(copied)) if copied == id)
     }
 
+    pub(super) fn ask(&mut self, asked: Asked) {
+        self.waiting = Waiting::Asked(asked);
+    }
+
+    pub(super) fn answered(&mut self, ticket: u64) -> Option<Asked> {
+        let Waiting::Asked(asked) = self.waiting else {
+            return None;
+        };
+        (asked.0 == ticket).then(|| {
+            self.waiting = Waiting::Nothing;
+            asked
+        })
+    }
+
+    pub(super) fn hold(&mut self, job: Arc<ClipboardJob>) {
+        self.cancel();
+        self.waiting = Waiting::Ready(Some(job));
+    }
+
+    pub(super) fn job(&self) -> Option<&Arc<ClipboardJob>> {
+        match &self.waiting {
+            Waiting::Ready(job) | Waiting::Taken(job) => job.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn ready(&self) -> bool {
+        matches!(self.waiting, Waiting::Ready(_))
+    }
+
+    pub(super) fn drained(&mut self, allowed: bool) {
+        if !self.ready() {
+            return;
+        }
+        if !allowed {
+            self.cancel();
+        } else if let Waiting::Ready(job) = std::mem::take(&mut self.waiting) {
+            self.waiting = Waiting::Taken(job);
+        }
+    }
+
+    pub(super) fn written(&mut self, success: bool) -> Option<Msg> {
+        if !matches!(self.waiting, Waiting::Taken(_)) {
+            return None;
+        }
+        let Waiting::Taken(Some(job)) = std::mem::take(&mut self.waiting) else {
+            return self.result(success);
+        };
+        let _ = job.reply.try_send(success);
+        None
+    }
+
+    pub(super) fn leave_item(&mut self) {
+        if self.job().is_none() {
+            self.cancel();
+        }
+    }
+
+    pub(super) fn lose_focus(&mut self) {
+        if self.job().is_none_or(|job| !job.from_quick_access) {
+            self.cancel();
+        }
+    }
+
+    pub(super) fn cancel(&mut self) {
+        match std::mem::take(&mut self.waiting) {
+            Waiting::Ready(Some(job)) | Waiting::Taken(Some(job)) => {
+                let _ = job.reply.try_send(false);
+            }
+            Waiting::Ready(None) | Waiting::Taken(None) => {
+                self.pending = None;
+                self.activity = None;
+                self.used = None;
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn begin(&mut self, label: &'static str) {
+        self.cancel();
+        self.waiting = Waiting::Ready(None);
         self.serial = self.serial.wrapping_add(1);
         self.pending = Some(label);
         self.from = None;
@@ -1217,10 +1310,6 @@ impl CopyFeedback {
         if let Some(timer) = self.timer.take() {
             cx.cancel(timer);
         }
-        self.pending = None;
-        self.activity = None;
-        self.used = None;
-        self.from = None;
         self.copied = None;
         self.notice = None;
     }

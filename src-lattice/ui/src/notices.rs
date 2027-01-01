@@ -415,7 +415,7 @@ impl Desktop {
             || self.store.connected.writing
             || self.store.connected.reading.is_some()
             || self.store.connected.sync_form.is_some()
-            || self.approval.clipboard.is_some()
+            || self.copy.job().is_some()
         {
             return false;
         }

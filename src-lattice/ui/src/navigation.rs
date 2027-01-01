@@ -112,7 +112,7 @@ impl Desktop {
         self.quick = None;
         self.store.typing = None;
         self.approval.stop_sync();
-        self.approval.clipboard_result(false);
+        self.copy.cancel();
         cx.reset_session();
         self.list.menu = None;
         self.home.editing = false;
