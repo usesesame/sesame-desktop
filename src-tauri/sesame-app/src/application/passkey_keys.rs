@@ -124,6 +124,10 @@ pub fn new_key(rp_id: &str, verified: bool) -> Option<NewKey> {
     })
 }
 
+pub fn can_sign(passkey: &Passkey) -> bool {
+    sign(passkey, &[], false).is_some()
+}
+
 pub fn sign(passkey: &Passkey, client_data: &[u8], verified: bool) -> Option<Signed> {
     let data = authenticator_data(&passkey.rp_id, verified, 0);
     let mut message = data.clone();

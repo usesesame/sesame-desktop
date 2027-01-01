@@ -14,6 +14,11 @@
       "reason": "In use before this gate was adopted."
     },
     {
+      "name": "aes",
+      "version": "0.9",
+      "reason": "Opens KeePassXC databases, which are locked with AES. Only the import uses it."
+    },
+    {
       "name": "argon2",
       "version": "0.6",
       "reason": "In use before this gate was adopted."
@@ -22,6 +27,16 @@
       "name": "base64",
       "version": "0.23",
       "reason": "In use before this gate was adopted."
+    },
+    {
+      "name": "cbc",
+      "version": "0.2",
+      "reason": "Opens KeePassXC databases, which use AES in this mode. Only the import uses it."
+    },
+    {
+      "name": "chacha20",
+      "version": "0.10",
+      "reason": "Reads the hidden values in KeePassXC databases. Already in the shipped build through chacha20poly1305."
     },
     {
       "name": "chacha20poly1305",
@@ -50,6 +65,11 @@
       "reason": "In use before this gate was adopted."
     },
     {
+      "name": "flate2",
+      "version": "1",
+      "reason": "Unpacks KeePassXC databases. Already in the shipped build through other libraries."
+    },
+    {
       "name": "globals",
       "version": "17.15",
       "source": "npm",
@@ -59,6 +79,11 @@
       "name": "hkdf",
       "version": "0.13",
       "reason": "In use before this gate was adopted."
+    },
+    {
+      "name": "hmac",
+      "version": "0.13",
+      "reason": "Checks that a KeePassXC database is whole and the password is right. Already in the shipped build through hkdf."
     },
     {
       "name": "ico",
@@ -114,6 +139,11 @@
       "name": "ring",
       "version": "0.17",
       "reason": "Use the same locked provider as rustls for browser key agreement and AES-GCM with Web Crypto."
+    },
+    {
+      "name": "roxmltree",
+      "version": "0.21",
+      "reason": "Reads the XML inside KeePassXC databases. Only the import uses it."
     },
     {
       "name": "rustls",

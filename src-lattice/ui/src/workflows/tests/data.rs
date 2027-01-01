@@ -2,6 +2,7 @@ use super::account::{open, page, refresh};
 use super::sync::opened;
 use super::vault_key::sent;
 use super::*;
+use crate::backend::{IMPORT_SOURCES, KEEPASS_DATABASE};
 
 #[test]
 fn an_import_starts_from_the_chosen_format() {
@@ -23,6 +24,7 @@ fn an_import_starts_from_the_chosen_format() {
     assert_eq!(sent(&held), ["firefox-csv"]);
     assert!(page(&rt).contains("Import up to 3 items"));
     assert!(page(&rt).contains("Sesame skips exact copies"));
+    assert!(!page(&rt).contains("also when only the folder is different"));
     click(&mut rt, "include-matches");
     assert!(page(&rt).contains("Import 3 items"));
     click(&mut rt, "import-cancel");
@@ -100,6 +102,55 @@ fn a_csv_export_says_when_passkeys_stay_behind() {
         assert_eq!(page(&rt).contains("without their passkeys"), has_passkey);
         click(&mut rt, "export-cancel");
     }
+}
+
+#[test]
+fn a_keepassxc_database_asks_for_its_password_before_the_file() {
+    let (mut rt, held, _) = opened(Default::default());
+    open(&mut rt, "settings-tab-data");
+    let database = IMPORT_SOURCES
+        .iter()
+        .position(|(id, _)| *id == KEEPASS_DATABASE)
+        .unwrap();
+    let choose = |rt: &mut _, index: usize| {
+        click(rt, "import-source");
+        click(rt, &format!("import-source-option-{index}"));
+    };
+    choose(&mut rt, database);
+    click(&mut rt, "import-choose");
+    pump_worker(&mut rt);
+    assert!(sent(&held).is_empty());
+
+    type_into(&mut rt, "import-database-password", "fictional password");
+    choose(&mut rt, database + 1);
+    assert!(input::node(&rt, "import-database-password").is_none());
+    assert!(rt.program.store.connected.proof.is_empty());
+
+    choose(&mut rt, database);
+    type_into(&mut rt, "import-database-password", "fictional password");
+    click(&mut rt, "import-choose");
+    pump_worker(&mut rt);
+    assert_eq!(sent(&held), [KEEPASS_DATABASE]);
+    assert!(rt.program.store.connected.proof.is_empty());
+    assert!(input::node(&rt, "import-proof").is_some());
+    assert!(page(&rt).contains("also when only the folder is different or a tag is new"));
+
+    let plan = rt.program.store.connected.import_plan.as_mut().unwrap();
+    let plan = Arc::get_mut(plan).unwrap();
+    plan.already_saved = 0;
+    plan.documents_already_saved = 2;
+    refresh(&mut rt);
+    assert!(page(&rt).contains("Import up to 3 items"));
+    assert!(page(&rt).contains("Sesame skips documents that are exact copies."));
+    click(&mut rt, "include-matches");
+    assert!(page(&rt).contains("Import 3 items"));
+    assert!(page(&rt).contains("Sesame adds these documents again"));
+
+    click(&mut rt, "import-cancel");
+    choose(&mut rt, database + 1);
+    click(&mut rt, "import-choose");
+    pump_worker(&mut rt);
+    assert!(page(&rt).contains("also when only the folder is different or a tag is new"));
 }
 
 #[test]

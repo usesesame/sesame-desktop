@@ -2836,6 +2836,7 @@ impl Desktop {
             WorkflowMsg::PickImport(event) => {
                 if let Some(index) = self.workflows.import_picker.update(event, cx) {
                     self.workflows.import_source = Some(index);
+                    self.store.connected.proof = Secret::new();
                 }
             }
             WorkflowMsg::SelectSettingsTab(tab) => {

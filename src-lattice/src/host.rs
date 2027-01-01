@@ -907,9 +907,10 @@ impl RecordVault for LatticeVaultHost {
         &mut self,
         stamp: Stamp,
         source: usize,
+        password: Secret,
         live: &dyn Fn() -> bool,
     ) -> Result<Arc<sesame_native_ui::backend::ImportPlan>, Failure> {
-        let (pending, plan) = crate::imports::choose(&self.core, stamp, source, live)?;
+        let (pending, plan) = crate::imports::choose(&self.core, stamp, source, &password, live)?;
         self.import = Some(pending);
         Ok(plan)
     }

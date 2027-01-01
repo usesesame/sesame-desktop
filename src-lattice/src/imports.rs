@@ -1,4 +1,5 @@
 use crate::{attachments::choose_file, host::HostCore, services::told};
+use latticeui::secret::Secret;
 use sesame_app::application::{
     file_choices::{FilePurpose, FileSelectionState},
     imports,
@@ -6,7 +7,9 @@ use sesame_app::application::{
 use sesame_core::{
     ImportAccounting, ImportItemOutcome, ImportItemReason, ImportPreview, ImportResult,
 };
-use sesame_native_ui::backend::{Failure, IMPORT_SOURCES, ImportGroup, ImportPlan, Stamp};
+use sesame_native_ui::backend::{
+    Failure, IMPORT_SOURCES, ImportGroup, ImportPlan, KEEPASS_DATABASE, Stamp,
+};
 use std::sync::{Arc, Weak};
 
 pub(crate) struct Pending {
@@ -72,7 +75,7 @@ fn groups(accounting: &ImportAccounting) -> Vec<ImportGroup> {
     .collect()
 }
 
-fn notes(preview: &ImportPreview, codes: bool) -> Vec<String> {
+fn notes(preview: &ImportPreview, format: &str, codes: bool) -> Vec<String> {
     let mut notes = Vec::new();
     let left_out = preview.accounting.omitted();
     if left_out > 0 {
@@ -87,23 +90,67 @@ fn notes(preview: &ImportPreview, codes: bool) -> Vec<String> {
             if left_out == 1 { "it" } else { "them" },
         ));
     }
+    let keepassxc = format == KEEPASS_DATABASE;
     if preview.passkeys_not_imported > 0 {
-        notes.push(format!(
-            "{} in your old manager until Sesame can import passkeys.",
-            counted(
-                preview.passkeys_not_imported,
-                "passkey stays",
-                "passkeys stay"
+        let count = preview.passkeys_not_imported;
+        notes.push(if keepassxc {
+            format!(
+                "Sesame can't use {} from this file. Keep KeePassXC until you have made {}.",
+                counted(count, "passkey", "passkeys"),
+                if count == 1 { "a new one" } else { "new ones" },
             )
+        } else {
+            format!(
+                "{} in your old manager until Sesame can import passkeys.",
+                counted(count, "passkey stays", "passkeys stay")
+            )
+        });
+    }
+    if preview.parts_not_imported > 0 {
+        let count = preview.parts_not_imported;
+        notes.push(format!(
+            "Sesame will leave out {}. Save {} from KeePassXC separately.",
+            counted(count, "attached file or field", "attached files or fields"),
+            if count == 1 { "it" } else { "them" },
         ));
     }
-    if !codes {
+    if preview.references_not_followed > 0 {
+        let count = preview.references_not_followed;
+        notes.push(format!(
+            "Sesame can't follow {} to another login. Copy {} from KeePassXC.",
+            counted(count, "field that points", "fields that point"),
+            if count == 1 {
+                "its value"
+            } else {
+                "their values"
+            },
+        ));
+    }
+    if keepassxc {
+        notes.push("Older versions of your logins stay in KeePassXC.".into());
+    } else if format == "keepass-csv" {
+        notes.push(
+            "A KeePass CSV leaves out attachments, passkeys, tags and fields you added. Choose KeePassXC instead to bring them."
+                .into(),
+        );
+        notes.push("Either way, older versions of your logins stay behind.".into());
+    } else if !codes {
         notes.push(
             "Exports leave out file attachments. Save them from your old manager separately."
                 .into(),
         );
     }
-    if preview.invalid_totp > 0 || preview.invalid_urls > 0 {
+    if preview.codes_kept_hidden > 0 {
+        let count = preview.codes_kept_hidden;
+        notes.push(if count == 1 {
+            "Sesame can't use the 2FA secret of 1 login and keeps it as a hidden field.".into()
+        } else {
+            format!("Sesame can't use the 2FA secrets of {count} logins and keeps them as hidden fields.")
+        });
+    }
+    if preview.invalid_urls > 0 && (keepassxc || format == "keepass-csv") {
+        notes.push("Sesame skips web addresses it can't use.".into());
+    } else if preview.invalid_totp > 0 || preview.invalid_urls > 0 {
         notes.push("Sesame skips 2FA secrets and web addresses it can't use.".into());
     }
     notes
@@ -116,6 +163,7 @@ fn outcome(result: &ImportResult) -> String {
         (result.imported_cards, "card", "cards"),
         (result.imported_identities, "identity", "identities"),
         (result.imported_ssh_keys, "SSH key", "SSH keys"),
+        (result.imported_documents, "document", "documents"),
     ]
     .into_iter()
     .filter(|(n, ..)| *n > 0)
@@ -144,6 +192,7 @@ pub(crate) fn choose(
     core: &Arc<HostCore>,
     stamp: Stamp,
     source: usize,
+    password: &Secret,
     live: &dyn Fn() -> bool,
 ) -> Result<(Pending, Arc<ImportPlan>), Failure> {
     let &(format, label) = IMPORT_SOURCES.get(source).ok_or(Failure::Unsupported)?;
@@ -176,9 +225,17 @@ pub(crate) fn choose(
         if host.current()?.0 != stamp {
             return Err(Failure::Conflict);
         }
-        let result =
+        let result = if format == KEEPASS_DATABASE {
+            imports::preview_keepass_import_in_state(
+                &host.state,
+                &choices,
+                &token,
+                password.expose(),
+            )
+        } else {
             imports::preview_import_in_state(&host.state, &choices, Some(&token), None, format)
-                .map_err(told)?;
+        }
+        .map_err(told)?;
         let p = result.preview;
         let owner = Arc::downgrade(core);
         let id = result.import_id.clone();
@@ -186,18 +243,27 @@ pub(crate) fn choose(
             source: label,
             file,
             codes,
+            encrypted: format == KEEPASS_DATABASE,
+            from_keepass: format == KEEPASS_DATABASE || format == "keepass-csv",
             supplied: p.accounting.supplied,
             left_out: p.accounting.omitted(),
             groups: groups(&p.accounting),
-            notes: notes(&p, codes),
-            total: p.total_entries + p.secure_notes + p.cards + p.identities + p.ssh_keys,
+            notes: notes(&p, format, codes),
+            total: p.total_entries
+                + p.secure_notes
+                + p.cards
+                + p.identities
+                + p.ssh_keys
+                + p.documents,
             already_saved: p.already_saved,
+            documents_already_saved: p.documents_already_saved,
             counts: vec![
                 ("Logins", p.total_entries),
                 ("Secure notes", p.secure_notes),
                 ("Cards", p.cards),
                 ("Identities", p.identities),
                 ("SSH keys", p.ssh_keys),
+                ("Documents with attached files", p.documents),
                 ("Accounts already saved", p.already_saved),
                 ("Repeated logins in file", p.duplicate_entries),
                 ("Missing websites", p.missing_urls),
@@ -251,5 +317,52 @@ impl Pending {
         .map_err(told)?;
         core.say(outcome(&result));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_keepass_import_tells_skipped_addresses_from_codes_it_keeps() {
+        let noted = |invalid_urls, codes_kept_hidden, format| {
+            let preview = ImportPreview {
+                invalid_urls,
+                codes_kept_hidden,
+                ..ImportPreview::default()
+            };
+            notes(&preview, format, false).split_off(if format == "keepass-csv" { 2 } else { 1 })
+        };
+        let skipped = "Sesame skips web addresses it can't use.";
+        let kept = "Sesame can't use the 2FA secret of 1 login and keeps it as a hidden field.";
+        for format in [KEEPASS_DATABASE, "keepass-csv"] {
+            assert_eq!(noted(1, 0, format), [skipped]);
+            assert_eq!(noted(0, 1, format), [kept]);
+            assert_eq!(noted(1, 1, format), [kept, skipped]);
+        }
+        assert_eq!(
+            noted(0, 2, "keepass-csv"),
+            ["Sesame can't use the 2FA secrets of 2 logins and keeps them as hidden fields."]
+        );
+        assert_eq!(
+            noted(1, 0, "bitwarden-json"),
+            ["Sesame skips 2FA secrets and web addresses it can't use."]
+        );
+    }
+
+    #[test]
+    fn a_pointer_that_leads_nowhere_is_named_before_importing() {
+        let preview = ImportPreview {
+            references_not_followed: 2,
+            ..ImportPreview::default()
+        };
+        assert_eq!(
+            notes(&preview, KEEPASS_DATABASE, false),
+            [
+                "Sesame can't follow 2 fields that point to another login. Copy their values from KeePassXC.",
+                "Older versions of your logins stay in KeePassXC.",
+            ]
+        );
     }
 }
