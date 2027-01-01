@@ -81,6 +81,9 @@ A few things on Linux need your attention:
   command you can bind to keys yourself.
 - Sesame follows your screen lock through systemd. Without it, Sesame opens
   with a warning and only locks when you lock it or stop using it.
+- Work in other apps keeps Sesame unlocked on GNOME, on X11, on KDE Plasma 6.4
+  or later, and on other current Wayland desktops such as Sway 1.11. On older
+  Wayland desktops only activity in Sesame counts.
 - PIN unlock and account linking need a Secret Service wallet. Sesame starts
   `gnome-keyring-daemon` or `ksecretd` when one is installed, so on Arch
   install `gnome-keyring` or `kwallet` if you have neither.

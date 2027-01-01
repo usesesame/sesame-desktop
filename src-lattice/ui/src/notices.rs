@@ -9,7 +9,7 @@ const ASK_AHEAD: Duration = Duration::from_secs(2);
 pub(super) const USE_THAT_COUNTS: &str = if cfg!(windows) {
     "Any use of your computer counts."
 } else if cfg!(target_os = "linux") {
-    "Activity in Sesame counts. On GNOME, any use of your computer does too."
+    "Activity in Sesame counts. On most desktops, any use of your computer does too."
 } else {
     "Only activity in Sesame counts."
 };

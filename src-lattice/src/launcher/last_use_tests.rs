@@ -45,7 +45,34 @@ fn desktop<I: zbus::object_server::Interface>(
 
 fn asking(bus: &TestBus) -> ComputerUse {
     let address = bus.address().to_owned();
-    ComputerUse::on(move || Builder::address(address.as_str()))
+    ComputerUse::on(move || Builder::address(address.as_str()), || None)
+}
+
+#[test]
+fn another_desktop_is_asked_only_when_gnome_has_no_answer() {
+    let bus = TestBus::with_logind([]);
+    let address = bus.address().to_owned();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counted = asked.clone();
+    let mut input = ComputerUse::on(
+        move || Builder::address(address.as_str()),
+        move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Some(Duration::from_secs(40))
+        },
+    );
+    let before = Instant::now();
+    let used = input.last_use().unwrap();
+    assert!(used >= before - Duration::from_secs(40));
+    assert!(used <= Instant::now() - Duration::from_secs(40));
+    let _gnome = desktop(
+        &bus,
+        MUTTER,
+        MUTTER_PATH,
+        Mutter(Arc::new(AtomicU64::new(0))),
+    );
+    assert!(input.last_use().unwrap() >= before);
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
 }
 
 #[test]
