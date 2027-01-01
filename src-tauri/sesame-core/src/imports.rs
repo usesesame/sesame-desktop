@@ -2036,7 +2036,8 @@ fn legacy_field(
 
 fn normalise_folder(value: &str) -> VaultResult<String> {
     let value = clean_import_field("folder", value.to_string())?;
-    Ok(value.trim().chars().take(100).collect())
+    let shortened: String = value.trim().chars().take(100).collect();
+    Ok(shortened.trim_end().to_string())
 }
 
 fn normalise_tags(values: Vec<String>) -> VaultResult<Vec<String>> {

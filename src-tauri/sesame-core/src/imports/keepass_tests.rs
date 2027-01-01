@@ -215,38 +215,127 @@ fn a_password_that_points_at_another_login_is_replaced_by_the_real_one() {
     );
 }
 
+fn with_entry(xml: &str, fields: &[(&str, &str)]) -> String {
+    let (before, after) = xml.split_at(start_of(xml, "Old boat", "<Entry>"));
+    let fields: String = fields
+        .iter()
+        .map(|(key, value)| format!("<String><Key>{key}</Key><Value>{value}</Value></String>"))
+        .collect();
+    format!("{before}<Entry>{fields}</Entry>{after}")
+}
+
 #[test]
-fn a_field_that_points_at_a_pointer_gets_the_real_value_and_stays_hidden() {
+fn a_copy_that_points_at_another_login_gets_its_username_and_password() {
     let parsed = imported_after(
         |xml| {
             let lighthouse = keepass_id(id_of(xml, "Lighthouse")).expect("id");
-            let pointer = format!("{{REF:P@I:{lighthouse}}}");
-            with_fields(xml, "Old boat", &[("Shared", &pointer)])
+            let harbor = keepass_id(id_of(xml, "Harbor")).expect("id");
+            with_entry(
+                xml,
+                &[
+                    ("Title", "Copy"),
+                    ("UserName", &format!("{{REF:U@I:{harbor}}}")),
+                    ("Password", &format!("{{REF:P@I:{lighthouse}}}")),
+                ],
+            )
         },
         &[],
     )
     .expect("changed database");
-    assert_eq!(
-        field(login(&parsed, "Old boat"), "Shared"),
-        Some(("fictional-harbor", "secret"))
-    );
+    let copy = login(&parsed, "Copy");
+    assert_eq!(copy.username, "alex@example.com");
+    assert_eq!(copy.password, "fictional-harbor");
     assert_eq!(parsed.references_not_followed, 0);
 }
 
 #[test]
-fn a_password_never_ends_up_in_text_that_sesame_always_shows() {
+fn a_pointer_to_another_kind_of_field_or_a_protected_value_stays_a_pointer() {
     let parsed = imported_after(
         |xml| {
-            let lighthouse = keepass_id(id_of(xml, "Lighthouse")).expect("id");
-            let pointer = format!("<Value>{{REF:P@I:{lighthouse}}}</Value>");
-            xml.replace("<Value>Berth 12</Value>", &pointer)
+            let harbor = keepass_id(id_of(xml, "Harbor")).expect("id");
+            let password = format!("{{REF:P@I:{harbor}}}");
+            let notes = format!("{{REF:N@I:{harbor}}}");
+            let username = format!("{{REF:U@I:{harbor}}}");
+            let xml = xml.replace(
+                "<Value>Berth 12</Value>",
+                "<Value ProtectInMemory=\"True\">Berth 12</Value>",
+            );
+            with_entry(
+                &xml,
+                &[
+                    ("Title", &password),
+                    ("UserName", &notes),
+                    ("URL", &password),
+                    ("KP2A_URL", &password),
+                    ("Notes", &notes),
+                    ("Shared", &password),
+                    ("Owner", &username),
+                    ("KPEX_PASSKEY_PRIVATE_KEY_PEM", &password),
+                    ("KPEX_PASSKEY_USERNAME", &password),
+                ],
+            )
         },
         &[],
     )
     .expect("changed database");
-    let notes = login(&parsed, "Harbor").notes.as_deref().expect("notes");
-    assert!(notes.starts_with("{REF:P@I:"), "{notes}");
-    assert_eq!(parsed.references_not_followed, 1);
+    assert_eq!(parsed.references_not_followed, 9);
+    let copy = parsed
+        .entries
+        .iter()
+        .find(|entry| entry.title.starts_with("{REF:"))
+        .expect("login that only points");
+    assert!(copy.username.starts_with("{REF:N@I:"), "{}", copy.username);
+    let notes = copy.notes.as_deref().expect("notes");
+    assert!(notes.starts_with("{REF:N@I:"), "{notes}");
+    assert_eq!(copy.url, "");
+    for label in ["URL", "KP2A_URL", "Shared"] {
+        let (value, _) = field(copy, label).expect(label);
+        assert!(value.starts_with("{REF:P@I:"), "{label}: {value}");
+    }
+    let (owner, _) = field(copy, "Owner").expect("added field");
+    assert!(owner.starts_with("{REF:U@I:"), "{owner}");
+}
+
+#[test]
+fn a_protected_extra_address_stays_hidden() {
+    let parsed = imported_after(
+        |xml| {
+            with_fields(xml, "Old boat", &[("KP2A_URL_9", "https://boat.example")]).replace(
+                "<Value>https://boat.example</Value>",
+                "<Value ProtectInMemory=\"True\">https://boat.example</Value>",
+            )
+        },
+        &[],
+    )
+    .expect("changed database");
+    let boat = login(&parsed, "Old boat");
+    assert_eq!(
+        field(boat, "KP2A_URL_9"),
+        Some(("https://boat.example", "secret"))
+    );
+    assert!(!boat.url.contains("boat.example"));
+    assert!(boat.urls.iter().all(|url| !url.contains("boat.example")));
+}
+
+#[test]
+fn a_second_password_field_stays_hidden() {
+    let parsed = imported_after(
+        |xml| {
+            with_entry(
+                xml,
+                &[
+                    ("Title", "Twice"),
+                    ("Password", "fictional-one"),
+                    ("Password", "fictional-two"),
+                ],
+            )
+        },
+        &[],
+    )
+    .expect("changed database");
+    let twice = login(&parsed, "Twice");
+    assert_eq!(twice.password, "fictional-one");
+    assert_eq!(field(twice, "Password"), Some(("fictional-two", "secret")));
 }
 
 #[test]

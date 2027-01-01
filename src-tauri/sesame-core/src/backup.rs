@@ -15,12 +15,12 @@ use crate::platform::{
     copy_private_file, create_private_dir, open_private_file, replace_file, same_file_identity,
     unprotect_for_device,
 };
-use crate::storage::FileDigest;
+use crate::storage::{commit_payload_change, require_unchanged_on_disk, FileDigest};
 use crate::{
     types::*,
     util::{random_id, unix_timestamp},
 };
-use crate::{VaultFile, VaultPayload, VaultResult, VAULT_FORMAT_VERSION};
+use crate::{UnlockedVault, VaultFile, VaultPayload, VaultResult, VAULT_FORMAT_VERSION};
 
 pub fn verify_backup_file(path: &Path, secret: &str) -> VaultResult<BackupVerification> {
     let file = read_backup_file(path)?;
@@ -350,16 +350,17 @@ fn safe_csv_cell(value: &str) -> std::borrow::Cow<'_, str> {
 
 /// Pre-change encrypted copy; the change can be undone by restoring it.
 pub fn snapshot_vault_revision(vault: &Path, label: &str) -> VaultResult<Option<String>> {
-    change_after_vault_revision(vault, label, || Ok(()))
+    let Some((backup_dir, name)) = copy_vault_revision(vault, label)? else {
+        return Ok(None);
+    };
+    if PRUNED_REVISION_LABELS.contains(&label) {
+        prune_revision_backups(&backup_dir, label, &name, KEPT_REVISIONS_PER_LABEL);
+    }
+    Ok(Some(name))
 }
 
-pub fn change_after_vault_revision(
-    vault: &Path,
-    label: &str,
-    change: impl FnOnce() -> VaultResult<()>,
-) -> VaultResult<Option<String>> {
+fn copy_vault_revision(vault: &Path, label: &str) -> VaultResult<Option<(PathBuf, String)>> {
     if !vault.exists() {
-        change()?;
         return Ok(None);
     }
     let backup_dir = vault
@@ -375,14 +376,43 @@ pub fn change_after_vault_revision(
     );
     copy_private_file(vault, &backup_dir.join(&name))
         .map_err(|_| "Sesame could not create a revision before this change.".to_string())?;
-    if let Err(error) = change() {
-        let _ = fs::remove_file(backup_dir.join(&name));
+    Ok(Some((backup_dir, name)))
+}
+
+const IMPORT_LABEL: &str = "import";
+pub const VAULT_FILE_DAMAGED: &str =
+    "Your vault file is damaged, so nothing was imported. Save a change to any item to repair it, then import again.";
+
+pub fn save_import(
+    session: &mut UnlockedVault,
+    next_payload: VaultPayload,
+) -> VaultResult<Option<String>> {
+    let mut next_payload = Zeroizing::new(next_payload);
+    require_unchanged_on_disk(session)?;
+    let Some((backup_dir, name)) = copy_vault_revision(&session.path, IMPORT_LABEL)? else {
+        commit_payload_change(session, std::mem::take(&mut *next_payload))?;
+        return Ok(None);
+    };
+    let copy = backup_dir.join(&name);
+    let saved = if holds_saved_vault(&copy, session) {
+        commit_payload_change(session, std::mem::take(&mut *next_payload))
+    } else {
+        Err(VAULT_FILE_DAMAGED.into())
+    };
+    if let Err(error) = saved {
+        let _ = fs::remove_file(copy);
         return Err(error);
     }
-    if PRUNED_REVISION_LABELS.contains(&label) {
-        prune_revision_backups(&backup_dir, label, &name, KEPT_REVISIONS_PER_LABEL);
-    }
+    prune_revision_backups(&backup_dir, IMPORT_LABEL, &name, KEPT_REVISIONS_PER_LABEL);
     Ok(Some(name))
+}
+
+fn holds_saved_vault(copy: &Path, session: &UnlockedVault) -> bool {
+    VaultLoader::read_bytes(copy).is_ok_and(|bytes| {
+        session
+            .known_files
+            .contains(&Sha256::digest(&*bytes).into())
+    })
 }
 
 pub const KEPT_REVISIONS_PER_LABEL: usize = 5;

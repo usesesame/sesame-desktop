@@ -165,14 +165,10 @@ fn holds_reference(value: &str) -> bool {
         .any(|part| part.eq_ignore_ascii_case(REFERENCE_START.as_bytes()))
 }
 
-fn holds_code_secret(key: &str) -> bool {
-    matches!(key, "otp" | "TOTP Seed")
+fn is_secret(key: &str) -> bool {
+    matches!(key, "Password" | "otp" | "TOTP Seed")
         || key.starts_with("TimeOtp-Secret")
         || key.starts_with("HmacOtp-Secret")
-}
-
-fn is_always_shown(key: &str) -> bool {
-    matches!(key, "Title" | "UserName" | "URL" | "Notes") || key.starts_with("KP2A_URL")
 }
 
 fn folder_of(entry: Node) -> VaultResult<String> {
@@ -230,12 +226,11 @@ impl KeepassDatabase<'_> {
                 let Some(target) = self.referenced(&field.value, entries) else {
                     break;
                 };
-                let is_password = target.key == "Password";
-                if is_password && is_always_shown(&field.key) {
+                let shows_hidden = target.hidden && !is_secret(&field.key);
+                if field.key != target.key || shows_hidden {
                     break;
                 }
                 field.value = target.value;
-                field.hidden |= target.hidden || is_password;
             }
         }
         fields
@@ -300,7 +295,9 @@ impl KeepassDatabase<'_> {
         let mut keys: Vec<(String, bool)> = fields
             .0
             .iter()
-            .filter(|field| field.key == "URL" || field.key.starts_with("KP2A_URL"))
+            .filter(|field| {
+                field.key == "URL" || (field.key.starts_with("KP2A_URL") && !field.hidden)
+            })
             .map(|field| (field.key.clone(), field.hidden))
             .collect();
         keys.sort_by_key(|(key, _)| key != "URL");
@@ -355,7 +352,7 @@ impl KeepassDatabase<'_> {
             if field.value.trim().is_empty() {
                 continue;
             }
-            let kind = if field.hidden || holds_code_secret(&field.key) {
+            let kind = if field.hidden || is_secret(&field.key) {
                 HIDDEN_FIELD
             } else {
                 TEXT_FIELD

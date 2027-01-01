@@ -94,7 +94,7 @@ pub(crate) fn vault_file_digest(file: &VaultFile) -> VaultResult<FileDigest> {
     Ok(Sha256::digest(vault_file_bytes(file)?).into())
 }
 
-fn require_unchanged_on_disk(session: &UnlockedVault) -> VaultResult<()> {
+pub(crate) fn require_unchanged_on_disk(session: &UnlockedVault) -> VaultResult<()> {
     let bytes = match crate::util::read_file_with_limit(&session.path, MAX_VAULT_FILE_BYTES) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),

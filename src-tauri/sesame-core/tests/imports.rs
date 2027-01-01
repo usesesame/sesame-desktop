@@ -167,6 +167,12 @@ fn a_very_long_keepass_group_is_shortened_instead_of_stopping_the_import() {
     ));
     assert!(entries[0].folder.starts_with("Deep/Deep/"));
     assert!(entries[0].folder.chars().count() <= 100);
+
+    let cut_at_a_space = format!("{} boats", "D".repeat(99));
+    let entries = keepass(&format!(
+        "\"Group\",\"Title\",\"Username\",\"Password\",\"URL\"\n\"Root/{cut_at_a_space}\",\"Example\",\"person\",\"secret\",\"\"\n"
+    ));
+    assert_eq!(entries[0].folder, "D".repeat(99));
 }
 
 #[test]

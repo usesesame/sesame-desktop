@@ -1,12 +1,16 @@
 use crate::application::file_choices::{FilePurpose, FileSelectionState};
-use crate::application::imports::{commit_import_in_state, preview_keepass_import_in_state};
+use crate::application::imports::{
+    commit_import_in_state, hold_import, preview_keepass_import_in_state,
+};
 use crate::application::passkey_keys::sign;
 use crate::release::{ReleasePresence, PRESENCE_REQUIRED};
 use crate::test_support::{granted_presence, TestVault};
-use crate::vault::backup::KEPT_REVISIONS_PER_LABEL;
+use crate::vault::backup::{KEPT_REVISIONS_PER_LABEL, VAULT_FILE_DAMAGED};
 use crate::vault::imports::{ImportedDocument, ParsedImport};
 use crate::vault::pending_import::PendingImport;
-use crate::vault::{random_id, Attachment, DocumentMetadata, ImportPreviewResult, ImportResult};
+use crate::vault::{
+    random_id, Attachment, DocumentMetadata, ImportPreviewResult, ImportResult, VaultEntry,
+};
 use sesame_core::VAULT_SIZE_LIMIT_MESSAGE;
 
 const DATABASE: &[u8] =
@@ -209,6 +213,58 @@ fn a_refused_import_leaves_the_vault_and_every_backup_alone() {
     let id = hold_file(&vault, b"A small map");
     assert_eq!(commit(&vault, &id).imported_documents, 1);
     assert_eq!(saved_backups(&vault).len(), KEPT_REVISIONS_PER_LABEL);
+}
+
+#[test]
+fn a_damaged_vault_file_stops_an_import_before_any_backup_changes() {
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    for number in 0..KEPT_REVISIONS_PER_LABEL {
+        let id = hold_file(&vault, format!("Fictional map {number}").as_bytes());
+        commit(&vault, &id);
+    }
+    let backups = saved_backups(&vault);
+    for damaged in [&b""[..], b"{\"half\":"] {
+        std::fs::write(vault.path(), damaged).expect("damaged vault file");
+        let id = hold_file(&vault, b"Another map");
+        let presence = granted_presence(&vault);
+        let refusal = commit_import_in_state(&vault.state, &presence, &id, true).err();
+        assert_eq!(refusal.as_deref(), Some(VAULT_FILE_DAMAGED));
+        assert!(std::fs::read(vault.path()).expect("vault file") == damaged);
+        assert!(saved_backups(&vault) == backups);
+    }
+
+    vault.seed(|payload| payload.entries[0].title = "Changed in Sesame".to_string());
+    let saved = std::fs::read(vault.path()).expect("vault file");
+    let id = hold_file(&vault, b"Another map");
+    let result = commit(&vault, &id);
+    let name = result.revision_backup_name.expect("backup");
+    assert!(saved_backups(&vault).contains(&(name, saved)));
+}
+
+#[test]
+fn a_login_with_only_a_password_comes_in_once() {
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let hold = || {
+        let mut entry = VaultEntry::default();
+        entry.id = random_id();
+        entry.title = "Garage door".to_string();
+        entry.password = "fictional-secret".to_string();
+        let parsed = ParsedImport {
+            entries: vec![entry],
+            keepass_database: true,
+            ..ParsedImport::default()
+        };
+        hold_import(&vault.state, parsed).expect("import preview")
+    };
+    let first = hold();
+    assert_eq!(first.preview.already_saved, 0);
+    assert_eq!(commit(&vault, &first.import_id).imported_entries, 1);
+
+    let second = hold();
+    assert_eq!(second.preview.already_saved, 1);
+    let result = commit(&vault, &second.import_id);
+    assert_eq!(result.imported_entries, 0);
+    assert_eq!(result.skipped_exact_duplicates, 1);
 }
 
 #[test]

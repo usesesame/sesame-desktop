@@ -1,8 +1,8 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::application::file_choices::{resolve_path, FilePurpose, FileSelectionState};
 use crate::application::passkey_keys::can_sign;
-use crate::vault::backup::change_after_vault_revision;
+use crate::vault::backup::save_import;
 use crate::vault::imports::{
     parse_import_entries, parse_keepass_database, read_import_file, read_keepass_database,
     validate_import_entries, ImportedDocument, ParsedImport,
@@ -12,7 +12,7 @@ use crate::vault::snapshot::{
     duplicate_key, entries_by_duplicate_key, entry_contents_match, folder_name, folder_name_for,
     is_duplicate_key_eligible, should_skip_exact_duplicate,
 };
-use crate::vault::storage::{commit_payload_change, ensure_folder_named, materialize_entry_folder};
+use crate::vault::storage::{ensure_folder_named, materialize_entry_folder};
 use crate::vault::{
     Card, DocumentMetadata, Identity, ImportPreview, ImportPreviewResult, ImportResult, SecureNote,
     SshKey, TaggedItem, VaultEntry, VaultPayload, VaultResult, VaultState,
@@ -69,13 +69,35 @@ fn holds_same_files(saved: &DocumentMetadata, imported: &DocumentMetadata) -> bo
             })
 }
 
-fn holds_same_folder_and_tags(
-    payload: &VaultPayload,
-    saved: &VaultEntry,
-    imported: &VaultEntry,
-) -> bool {
-    folder_name_for(payload, saved).eq_ignore_ascii_case(&imported.folder)
-        && imported.tags.iter().all(|tag| saved.tags.contains(tag))
+struct SavedLogins<'a> {
+    payload: &'a VaultPayload,
+    by_title: HashMap<&'a str, Vec<&'a VaultEntry>>,
+}
+
+impl<'a> SavedLogins<'a> {
+    fn of(payload: &'a VaultPayload) -> Self {
+        let mut by_title: HashMap<_, Vec<_>> = HashMap::new();
+        for saved in &payload.entries {
+            by_title
+                .entry(saved.title.as_str())
+                .or_default()
+                .push(saved);
+        }
+        Self { payload, by_title }
+    }
+
+    fn hold_exact_copy(&self, imported: &VaultEntry) -> bool {
+        self.by_title
+            .get(imported.title.as_str())
+            .is_some_and(|logins| {
+                logins.iter().any(|saved| {
+                    entry_contents_match(saved, imported)
+                        && folder_name_for(self.payload, saved)
+                            .eq_ignore_ascii_case(&imported.folder)
+                        && imported.tags.iter().all(|tag| saved.tags.contains(tag))
+                })
+            })
+    }
 }
 
 pub fn preview_import_in_state(
@@ -124,7 +146,10 @@ fn require_unlocked(state: &VaultState) -> VaultResult<()> {
     Ok(())
 }
 
-fn hold_import(state: &VaultState, mut parsed: ParsedImport) -> VaultResult<ImportPreviewResult> {
+pub(super) fn hold_import(
+    state: &VaultState,
+    mut parsed: ParsedImport,
+) -> VaultResult<ImportPreviewResult> {
     let missing_urls = parsed
         .entries
         .iter()
@@ -172,6 +197,7 @@ fn hold_import(state: &VaultState, mut parsed: ParsedImport) -> VaultResult<Impo
         .ok_or("Unlock your vault before importing.")?;
     let payload = session.open_payload()?;
     let existing_by_key = entries_by_duplicate_key(&payload.entries);
+    let saved_logins = SavedLogins::of(&payload);
     let mut seen_import_keys = HashSet::new();
     let mut already_saved = 0;
     let mut duplicate_entries = 0;
@@ -184,6 +210,8 @@ fn hold_import(state: &VaultState, mut parsed: ParsedImport) -> VaultResult<Impo
             if !seen_import_keys.insert(key) {
                 duplicate_entries += 1;
             }
+        } else if parsed.keepass_database && saved_logins.hold_exact_copy(entry) {
+            already_saved += 1;
         }
     }
     let preview = ImportPreview {
@@ -252,20 +280,14 @@ pub fn commit_import_in_state(
     let (imported, secure_notes, cards, identities, ssh_keys, mut documents) = parts;
     let payload = session.open_payload()?;
     let existing_by_key = entries_by_duplicate_key(&payload.entries);
+    let saved_logins = SavedLogins::of(&payload);
     let mut skipped_exact_duplicates = 0;
     let entries = if skip_exact_duplicates {
         imported
             .into_iter()
             .filter(|entry| {
                 let skip = if keepass_database {
-                    existing_by_key
-                        .get(&duplicate_key(entry))
-                        .is_some_and(|existing| {
-                            existing.iter().any(|saved| {
-                                entry_contents_match(saved, entry)
-                                    && holds_same_folder_and_tags(&payload, saved, entry)
-                            })
-                        })
+                    saved_logins.hold_exact_copy(entry)
                 } else {
                     should_skip_exact_duplicate(entry, &existing_by_key)
                 };
@@ -306,10 +328,7 @@ pub fn commit_import_in_state(
         ssh_keys,
         documents,
     )?;
-    let path = session.path.clone();
-    let revision_backup_name = change_after_vault_revision(&path, "import", || {
-        commit_payload_change(session, next_payload)
-    })?;
+    let revision_backup_name = save_import(session, next_payload)?;
     state.advance_session_epoch();
     Ok(ImportResult {
         snapshot: session.snapshot(),

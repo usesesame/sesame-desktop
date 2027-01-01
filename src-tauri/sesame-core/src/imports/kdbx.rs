@@ -347,18 +347,19 @@ fn inflate(payload: &[u8]) -> VaultResult<Zeroizing<Vec<u8>>> {
     if length > MAX_OPENED_BYTES {
         return Err(TOO_LARGE.into());
     }
+    read_claimed(GzDecoder::new(payload), length)
+}
+
+fn read_claimed(mut reader: impl Read, length: u32) -> VaultResult<Zeroizing<Vec<u8>>> {
+    let length = length as usize;
     let mut content = Zeroizing::new(Vec::new());
-    content
-        .try_reserve_exact(length as usize + 1)
-        .map_err(|_| TOO_LARGE)?;
-    GzDecoder::new(payload)
-        .take(u64::from(length) + 1)
-        .read_to_end(&mut content)
-        .map_err(|_| UNREADABLE)?;
-    if content.len() != length as usize {
-        return Err(UNREADABLE.into());
+    content.try_reserve_exact(length).map_err(|_| TOO_LARGE)?;
+    content.resize(length, 0);
+    reader.read_exact(&mut content).map_err(|_| UNREADABLE)?;
+    match reader.read(&mut [0]) {
+        Ok(0) => Ok(content),
+        _ => Err(UNREADABLE.into()),
     }
-    Ok(content)
 }
 
 fn read_content(content: Zeroizing<Vec<u8>>) -> VaultResult<OpenedDatabase> {
@@ -430,5 +431,8 @@ mod tests {
             inflate(&packed(&content, 16)).err().as_deref(),
             Some(UNREADABLE)
         );
+        let mut endless = std::io::repeat(b' ').take(1 << 20);
+        assert!(read_claimed(&mut endless, 16).is_err());
+        assert_eq!(endless.limit(), (1 << 20) - 17);
     }
 }
