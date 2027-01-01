@@ -1,4 +1,5 @@
 use super::*;
+use crate::approval::UpdateState;
 use crate::crypto_util::generate_recovery_kit;
 
 pub const DEFAULT_QUICK_ACCESS_SHORTCUT: &str = "Ctrl+Alt+S";
@@ -681,6 +682,21 @@ impl AboutState {
         self.checking
             .as_ref()
             .is_some_and(|current| std::sync::Weak::ptr_eq(&Arc::downgrade(current), token))
+    }
+
+    fn update_state(&self) -> Option<UpdateState> {
+        self.available.as_ref().map(|update| update.state)
+    }
+
+    pub(super) fn installed(&self) -> bool {
+        matches!(self.update_state(), Some(UpdateState::Installed { .. }))
+    }
+
+    pub(super) fn browser_waits(&self) -> bool {
+        let waits = UpdateState::Installed {
+            browser_waits: true,
+        };
+        self.update_state() == Some(waits)
     }
 }
 

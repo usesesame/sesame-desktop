@@ -36,7 +36,8 @@ impl DesktopServices {
 
 impl Desktop {
     pub(super) fn browser_repair(&self, connected: &DesktopServices) -> Option<El<Msg>> {
-        connected.can_repair().then(|| {
+        let repairs = connected.can_repair() && !self.integrations.about.browser_waits();
+        repairs.then(|| {
             el("article")
                 .child(setting(
                     "Browser connection",

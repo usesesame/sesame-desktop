@@ -301,10 +301,10 @@ impl Desktop {
             UpdateStatus::Cancelled => "Update check cancelled.",
         };
         let native = self.store.backed_by_vault();
-        let checking = about.checking.is_some();
+        let installed = about.installed();
+        let checking = about.checking.is_some() && !installed;
         let available = about.available.as_ref().map(AvailableUpdate::message);
         let state = about.available.as_ref().map(|update| update.state);
-        let installed = matches!(state, Some(UpdateState::Installed { .. }));
         let (releases_label, releases_url) =
             crate::updater::release_link(native && available.is_some());
         let unavailable = native && self.store.connected.data.is_none();
@@ -318,6 +318,7 @@ impl Desktop {
                 about
                     .update_message
                     .as_deref()
+                    .filter(|_| !installed)
                     .or(available.as_deref())
                     .unwrap_or_default()
             }

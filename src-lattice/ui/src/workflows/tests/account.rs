@@ -278,7 +278,7 @@ fn first_steps_lead_to_the_browser_once_there_is_something_to_fill() {
     assert!(input::node(&rt, "browser-forget").is_some());
 }
 
-fn keep_a_login(rt: &mut TestRt) {
+pub(super) fn keep_a_login(rt: &mut TestRt) {
     keep(rt, backend::RecordKind::Login);
 }
 

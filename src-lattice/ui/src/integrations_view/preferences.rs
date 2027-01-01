@@ -1246,23 +1246,30 @@ impl Desktop {
                 .child(group("Never save on these sites", sites));
         }
         let pairing = connected.pairing.is_some();
+        let waits = self.integrations.about.browser_waits();
         let stopped = connection::advice(connected.browser_problem.as_ref());
-        let (title, detail, link) = if pairing {
+        let (title, detail, link) = if waits {
+            (
+                "Not connected",
+                "Quit and reopen Sesame to connect a browser.",
+                None,
+            )
+        } else if pairing {
             (
                 "Waiting for the extension",
                 "In its options, choose Pair with desktop. Then confirm here.",
-                s.button(
+                Some(s.button(
                     "pair-stop",
                     "Stop pairing",
                     "secondary-button settings-manage",
                     StopPairing,
-                ),
+                )),
             )
         } else if connected.browser_ready {
             (
                 "Pair a browser",
                 "It can then fill logins from this vault.",
-                s.button(
+                Some(s.button(
                     "pair-start",
                     "Pair",
                     if connected.can_repair() {
@@ -1271,23 +1278,23 @@ impl Desktop {
                         "primary-button settings-manage"
                     },
                     PairBrowser,
-                ),
+                )),
             )
         } else {
             (
                 "Not connected",
                 stopped.as_str(),
-                s.button(
+                Some(s.button(
                     "browser-check",
                     "Check again",
                     "secondary-button settings-manage",
                     Refresh,
-                ),
+                )),
             )
         };
         let extension = list()
             .children(self.browser_repair(connected))
-            .children((!connected.browser_paired).then(|| {
+            .children((!connected.browser_paired && !waits).then(|| {
                 el("article")
                     .child(setting(
                         "Get the extension",
@@ -1300,7 +1307,7 @@ impl Desktop {
                         IntegrationMsg::OpenExternalUrl(EXTENSION_PAGE.into()),
                     ))
             }))
-            .child(el("article").child(setting(title, detail)).child(link))
+            .child(el("article").child(setting(title, detail)).children(link))
             .children(connected.browser_paired.then(|| {
                 el("article")
                     .child(setting(
@@ -1502,7 +1509,9 @@ impl Desktop {
             .class("settings-list")
             .child(el("article").child(setting(
                 "Command line tool",
-                if data.desktop.cli_ready {
+                if self.integrations.about.installed() {
+                    "Quit and reopen Sesame to use it again."
+                } else if data.desktop.cli_ready {
                     "Sesame asks first unless you allow a terminal for five minutes. Hidden fields still need your approval."
                 } else {
                     "The terminal listener isn't running."

@@ -293,29 +293,78 @@ fn an_update_sesame_cannot_install_says_where_to_get_it() {
     assert_eq!(text(&rt, "about-check-update"), "Check for updates");
 }
 
-#[test]
-fn an_installed_update_asks_to_reopen_sesame_and_is_not_offered_again() {
-    let (mut rt, _, _) = opened(DesktopServices::default());
-    let live = |rt: &mut TestRt, browser_waits| {
-        let state = UpdateState::Installed { browser_waits };
-        rt.sender().send(Msg::Live(waiting_update(state))).unwrap();
-        rt.advance(Duration::ZERO);
-        rt.view_mut().update().unwrap();
-    };
-    live(&mut rt, false);
-    assert_eq!(text(&rt, "sidebar-update"), "Sesame 9.9.9 is installed");
-    click(&mut rt, "sidebar-update");
-    let reopen = "Sesame 9.9.9 is installed. Quit and reopen Sesame to use it.";
-    assert!(screen_text(&rt, reopen));
-    assert!(input::node(&rt, "about-check-update").is_none());
-    live(&mut rt, true);
-    let reconnects = "Sesame 9.9.9 is installed. Quit and reopen Sesame to use it and to reconnect your browser.";
-    assert!(screen_text(&rt, reconnects));
-    rt.sender().send(Msg::Lock).unwrap();
+fn tell_update(rt: &mut TestRt, state: UpdateState) {
+    rt.sender().send(Msg::Live(waiting_update(state))).unwrap();
     rt.advance(Duration::ZERO);
-    pump_worker(&mut rt);
     rt.view_mut().update().unwrap();
-    assert!(screen_text(&rt, reconnects));
+}
+
+#[test]
+fn an_installed_update_asks_to_reopen_sesame_until_it_is_quit() {
+    for (browser_waits, reopen) in [
+        (
+            false,
+            "Sesame 9.9.9 is installed. Quit and reopen Sesame to use it.",
+        ),
+        (
+            true,
+            "Sesame 9.9.9 is installed. Quit and reopen Sesame to use it and to reconnect your browser.",
+        ),
+    ] {
+        let (mut rt, _, host) = opened(DesktopServices::default());
+        tell_update(&mut rt, UpdateState::Installable);
+        click(&mut rt, "sidebar-update");
+        click(&mut rt, "about-check-update");
+        let token = host.update.lock().unwrap().clone();
+        tell_update(&mut rt, UpdateState::Installed { browser_waits });
+        assert!(screen_text(&rt, reopen));
+        for late in [
+            Event::UpdateResult(token, "Update cancelled.".into()),
+            waiting_update(UpdateState::Installable),
+        ] {
+            rt.sender().send(Msg::Live(late)).unwrap();
+            rt.advance(Duration::ZERO);
+            rt.view_mut().update().unwrap();
+            assert!(screen_text(&rt, reopen));
+            assert!(input::node(&rt, "about-check-update").is_none());
+            assert_eq!(text(&rt, "sidebar-update"), "Sesame 9.9.9 is installed");
+        }
+        rt.sender().send(Msg::Lock).unwrap();
+        rt.advance(Duration::ZERO);
+        pump_worker(&mut rt);
+        rt.view_mut().update().unwrap();
+        assert!(screen_text(&rt, reopen));
+    }
+}
+
+#[test]
+fn what_cannot_reach_sesame_after_an_update_says_to_reopen_it() {
+    use backend::BrowserProblem::Files;
+    for (browser_waits, pairing) in [(false, None), (true, None), (true, Some("fictional"))] {
+        let (mut rt, _, _) = opened(DesktopServices {
+            browser_unseen: true,
+            browser_ready: true,
+            browser_problem: Some(Files),
+            pairing: pairing.map(Into::into),
+            cli_ready: true,
+            ..Default::default()
+        });
+        super::account::keep_a_login(&mut rt);
+        assert!(input::node(&rt, "first-browser").is_some());
+        tell_update(&mut rt, UpdateState::Installed { browser_waits });
+        let offered = |rt: &TestRt, id| input::node(rt, id).is_some();
+        assert_eq!(offered(&rt, "first-browser"), !browser_waits);
+        click(&mut rt, "nav-settings");
+        click(&mut rt, "settings-tab-browser");
+        for id in ["browser-repair", "get-extension", "pair-start"] {
+            assert_eq!(offered(&rt, id), !browser_waits, "{id}");
+        }
+        assert!(!offered(&rt, "pair-stop"));
+        let reconnect = "Quit and reopen Sesame to connect a browser.";
+        assert_eq!(screen_text(&rt, reconnect), browser_waits);
+        click(&mut rt, "settings-tab-extras");
+        assert!(screen_text(&rt, "Quit and reopen Sesame to use it again."));
+    }
 }
 
 #[test]

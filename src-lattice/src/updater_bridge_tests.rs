@@ -156,6 +156,8 @@ mod on_linux {
         start_a_draft(window);
         let wanted = Arc::new(());
         let token = Arc::downgrade(&wanted);
+        let finished = finish(&core, &token, &|| true, Ok(Some(NEW)), || Ok(()));
+        assert_eq!(finished, Ok(()));
         let update = update(&core, &token, &|| true);
         assert_eq!(update.installed(false), INSTALLED);
         run(window, |window| node(window, "sidebar-update").is_some());

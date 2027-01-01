@@ -617,7 +617,7 @@ impl Desktop {
                 }
             }
             Event::Sync(epoch, details) if !input => self.sync_changed(epoch, *details, cx),
-            Event::UpdateReady(update) if !input => {
+            Event::UpdateReady(update) if !input && !self.integrations.about.installed() => {
                 self.integrations.about.available = Some(update);
             }
             Event::IdleCheck(serial) if !input => self.check_idle(serial, cx),

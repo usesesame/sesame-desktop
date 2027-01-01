@@ -272,6 +272,7 @@ impl Desktop {
             return None;
         } else if desktop.browser_unseen
             && desktop.browser_ready
+            && !self.integrations.about.browser_waits()
             && !desktop.browser_paired
             && self
                 .logins
