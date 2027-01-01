@@ -342,8 +342,8 @@ impl Desktop {
         };
         if !background {
             self.copy.clear(cx);
+            self.workflows.release_armed = false;
         }
-        self.workflows.release_armed = false;
         if let Msg::Finished(reply) = msg {
             self.finish_request(reply, cx);
             self.arm_idle_warning(cx);
