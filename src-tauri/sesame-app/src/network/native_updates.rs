@@ -538,8 +538,17 @@ fn a_saved_check_that_cannot_be_confirmed_stops_every_update_check() {
     let no_key = crate::vault::platform::NO_DEVICE_KEY;
     #[cfg(not(target_os = "linux"))]
     let no_key = LATE;
-    let damage: [&dyn Fn(); 6] = [
+    let replace_with_broken_link = || {
+        std::fs::remove_file(&tag).unwrap();
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(&record).unwrap();
+            std::os::unix::fs::symlink("nowhere", &record).unwrap();
+        }
+    };
+    let damage: [&dyn Fn(); 7] = [
         &|| {},
+        &replace_with_broken_link,
         &|| std::fs::write(&record, r#"{"confirmedAt":1}"#).unwrap(),
         &|| std::fs::write(&tag, "").unwrap(),
         &|| std::fs::remove_file(&record).unwrap(),
@@ -598,28 +607,33 @@ fn a_check_that_loses_the_key_keeps_the_newer_saved_version() {
 #[cfg(test)]
 #[test]
 fn a_slower_check_cannot_save_an_older_version_over_a_newer_one() {
-    let profile = profile_for("overlap");
-    let (saving, slow_is_saving) = std::sync::mpsc::channel();
-    let (finished, newer_finished) = std::sync::mpsc::channel();
-    let (saving, newer_finished) = (Mutex::new(saving), Mutex::new(newer_finished));
-    let slow = Wallet(Box::new(move || {
-        saving.lock().unwrap().send(()).unwrap();
-        let _ = newer_finished
-            .lock()
-            .unwrap()
-            .recv_timeout(Duration::from_millis(500));
-        Ok(())
-    }));
-    std::thread::scope(|threads| {
-        let older = threads.spawn(|| announce(&profile, "0.4.4", AT - 1, &slow));
-        slow_is_saving
-            .recv_timeout(Duration::from_secs(10))
-            .unwrap();
-        let newer = announce(&profile, "0.4.5", AT, &DEVICE_PROTECTOR);
-        let _ = finished.send(());
-        assert_eq!(older.join().unwrap(), Ok(Some("0.4.4".into())));
-        assert_eq!(newer, Ok(Some("0.4.5".into())));
-    });
-    assert_eq!(confirmed(&profile), Some(AT));
-    std::fs::remove_dir_all(profile).unwrap();
+    for paused_while in ["saving", "reading"] {
+        let profile = profile_for("overlap");
+        if paused_while == "reading" {
+            announce(&profile, "0.4.3", AT - 2, &DEVICE_PROTECTOR).unwrap();
+        }
+        let (paused, slow_is_paused) = std::sync::mpsc::channel();
+        let (finished, newer_finished) = std::sync::mpsc::channel();
+        let (paused, newer_finished) = (Mutex::new(paused), Mutex::new(newer_finished));
+        let slow = Wallet(Box::new(move || {
+            paused.lock().unwrap().send(()).unwrap();
+            let _ = newer_finished
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_millis(500));
+            Ok(())
+        }));
+        std::thread::scope(|threads| {
+            let older = threads.spawn(|| announce(&profile, "0.4.4", AT - 1, &slow));
+            slow_is_paused
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+            let newer = announce(&profile, "0.4.5", AT, &DEVICE_PROTECTOR);
+            let _ = finished.send(());
+            assert_eq!(older.join().unwrap(), Ok(Some("0.4.4".into())));
+            assert_eq!(newer, Ok(Some("0.4.5".into())));
+        });
+        assert_eq!(confirmed(&profile), Some(AT), "{paused_while}");
+        std::fs::remove_dir_all(profile).unwrap();
+    }
 }

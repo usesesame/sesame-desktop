@@ -169,10 +169,6 @@ fn silent(output: &[u8]) -> bool {
     output.iter().all(u8::is_ascii_whitespace)
 }
 
-fn device_key_lookup_settled(output: &ToolOutput) -> bool {
-    output.status.success() || silent(&output.stderr)
-}
-
 fn has_no_wallet_service(output: &ToolOutput) -> bool {
     let said = String::from_utf8_lossy(&output.stderr);
     NO_WALLET_SERVICE.iter().any(|reason| said.contains(reason))
@@ -207,11 +203,11 @@ where
     let deadline = std::time::Instant::now() + budget;
     let timeout = budget / 4;
     let mut output = lookup(timeout)?;
-    if !device_key_lookup_settled(&output) && !no_wallet_answered.load(Ordering::Acquire) {
+    if has_no_wallet_service(&output) && !no_wallet_answered.load(Ordering::Acquire) {
         remediate();
         output = retry_device_key_lookup(output, deadline, timeout, lookup)?;
     }
-    no_wallet_answered.store(!device_key_lookup_settled(&output), Ordering::Release);
+    no_wallet_answered.store(has_no_wallet_service(&output), Ordering::Release);
     Ok(output)
 }
 
@@ -222,14 +218,10 @@ fn retry_device_key_lookup(
     mut lookup: impl FnMut(std::time::Duration) -> VaultResult<ToolOutput>,
 ) -> VaultResult<ToolOutput> {
     let pause = std::time::Duration::from_millis(100).min(timeout);
-    while !device_key_lookup_settled(&output)
-        && std::time::Instant::now() + pause + timeout <= deadline
+    while has_no_wallet_service(&output) && std::time::Instant::now() + pause + timeout <= deadline
     {
         std::thread::sleep(pause);
-        let next = lookup(timeout)?;
-        if next.status.success() || has_no_wallet_service(&output) {
-            output = next;
-        }
+        output = lookup(timeout)?;
     }
     Ok(output)
 }
@@ -532,25 +524,6 @@ mod tests {
     }
 
     #[test]
-    fn a_settled_lookup_is_one_that_succeeded_or_failed_quietly() {
-        use std::os::unix::process::ExitStatusExt;
-
-        let settled = ToolOutput {
-            status: std::process::ExitStatus::from_raw(256),
-            stdout: zeroize::Zeroizing::new(Vec::new()),
-            stderr: b"  \n".to_vec(),
-        };
-        assert!(device_key_lookup_settled(&settled));
-
-        let unsettled = ToolOutput {
-            status: std::process::ExitStatus::from_raw(256),
-            stdout: zeroize::Zeroizing::new(Vec::new()),
-            stderr: b"The name is not activatable".to_vec(),
-        };
-        assert!(!device_key_lookup_settled(&unsettled));
-    }
-
-    #[test]
     fn a_retry_that_fails_after_the_wallet_was_started_is_reported() {
         use std::os::unix::process::ExitStatusExt;
 
@@ -577,33 +550,35 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_is_kept_when_another_wallet_answers_without_a_key() -> VaultResult<()> {
+    fn a_wallet_is_asked_again_only_while_no_wallet_runs() -> VaultResult<()> {
         use std::os::unix::process::ExitStatusExt;
 
         let missing = NO_WALLET_SERVICE[0];
-        for (answers, found, kept) in [
-            (["denied", "", ""], false, "denied"),
-            ([missing, "denied", ""], false, "denied"),
-            (["denied", "", "key"], true, ""),
-            ([missing, "", ""], false, ""),
+        for (answers, calls, kept) in [
+            (["denied", "key"], 1, "denied"),
+            (["", "key"], 1, ""),
+            ([missing, "denied"], 2, "denied"),
+            ([missing, ""], 2, ""),
+            ([missing, "key"], 2, "key"),
         ] {
-            let mut calls = 0;
+            let mut asked = 0;
+            let mut started = 0;
             let output = lookup_linux_device_key_within_using(
                 &AtomicBool::new(false),
                 std::time::Duration::from_millis(800),
                 |_| {
-                    let said = answers[calls.min(2)];
-                    calls += 1;
-                    let holds_key = said == "key";
+                    let said = answers[asked];
+                    asked += 1;
+                    let status = if said == "key" { 0 } else { 256 };
                     Ok(ToolOutput {
-                        status: std::process::ExitStatus::from_raw(if holds_key { 0 } else { 256 }),
+                        status: std::process::ExitStatus::from_raw(status),
                         stdout: zeroize::Zeroizing::new(Vec::new()),
-                        stderr: if holds_key { Vec::new() } else { said.into() },
+                        stderr: said.into(),
                     })
                 },
-                || {},
+                || started += 1,
             )?;
-            assert_eq!(output.status.success(), found, "{answers:?}");
+            assert_eq!((asked, started), (calls, calls - 1), "{answers:?}");
             assert_eq!(output.stderr, kept.as_bytes(), "{answers:?}");
         }
         Ok(())
@@ -658,7 +633,7 @@ mod tests {
                         stderr: if wallet_runs {
                             Vec::new()
                         } else {
-                            b"not activatable".to_vec()
+                            NO_WALLET_SERVICE[1].into()
                         },
                     })
                 },
