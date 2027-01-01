@@ -24,9 +24,12 @@ impl RecordVault for KeyVault {
         &mut self,
         _: Stamp,
         source: usize,
-        _: Secret,
+        password: Secret,
         _: &dyn Fn() -> bool,
     ) -> Result<Arc<ImportPlan>, Failure> {
+        if IMPORT_SOURCES[source].0 == KEEPASS_DATABASE {
+            assert_eq!(password.expose(), "fictional password");
+        }
         self.0.lock().unwrap().sent.push(IMPORT_SOURCES[source].0);
         Ok(Arc::new(ImportPlan {
             source: IMPORT_SOURCES[source].1,

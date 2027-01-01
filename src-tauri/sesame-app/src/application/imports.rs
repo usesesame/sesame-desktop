@@ -69,16 +69,12 @@ fn holds_same_files(saved: &DocumentMetadata, imported: &DocumentMetadata) -> bo
             })
 }
 
-fn is_same_folder(saved: &str, imported: &str) -> bool {
-    imported.is_empty() || saved.eq_ignore_ascii_case(imported)
-}
-
 fn holds_same_folder_and_tags(
     payload: &VaultPayload,
     saved: &VaultEntry,
     imported: &VaultEntry,
 ) -> bool {
-    is_same_folder(&folder_name_for(payload, saved), &imported.folder)
+    folder_name_for(payload, saved).eq_ignore_ascii_case(&imported.folder)
         && imported.tags.iter().all(|tag| saved.tags.contains(tag))
 }
 
@@ -286,10 +282,8 @@ pub fn commit_import_in_state(
         documents.retain(|imported| {
             let saved = payload.documents.iter().any(|saved| {
                 holds_same_files(saved, &imported.document)
-                    && is_same_folder(
-                        &folder_name(&payload, saved.folder_id.as_deref()),
-                        &imported.folder,
-                    )
+                    && folder_name(&payload, saved.folder_id.as_deref())
+                        .eq_ignore_ascii_case(&imported.folder)
             });
             skipped_exact_duplicates += usize::from(saved);
             !saved

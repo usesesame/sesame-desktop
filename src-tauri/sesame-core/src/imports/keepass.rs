@@ -171,6 +171,10 @@ fn holds_code_secret(key: &str) -> bool {
         || key.starts_with("HmacOtp-Secret")
 }
 
+fn is_always_shown(key: &str) -> bool {
+    matches!(key, "Title" | "UserName" | "URL" | "Notes") || key.starts_with("KP2A_URL")
+}
+
 fn folder_of(entry: Node) -> VaultResult<String> {
     let mut groups: Vec<&str> = entry
         .ancestors()
@@ -226,8 +230,12 @@ impl KeepassDatabase<'_> {
                 let Some(target) = self.referenced(&field.value, entries) else {
                     break;
                 };
+                let is_password = target.key == "Password";
+                if is_password && is_always_shown(&field.key) {
+                    break;
+                }
                 field.value = target.value;
-                field.hidden |= target.hidden;
+                field.hidden |= target.hidden || is_password;
             }
         }
         fields
@@ -377,7 +385,8 @@ impl KeepassDatabase<'_> {
         parsed: &mut ParsedImport,
         file_bytes: &mut usize,
     ) -> VaultResult<()> {
-        let mut attachments = Vec::new();
+        let owner: String = entry.title.chars().take(MAX_OWNER_TITLE_CHARS).collect();
+        let mut attached = 0;
         for file in node.children().filter(|node| node.has_tag_name("Binary")) {
             let data = child(file, "Value")
                 .and_then(|value| value.attribute("Ref"))
@@ -398,35 +407,33 @@ impl KeepassDatabase<'_> {
                 );
             }
             let name = clean_import_field("file name", child_text(file, "Key").to_string())?;
-            attachments.push(Attachment {
-                id: random_id(),
-                filename: non_empty(name.trim().chars().take(200).collect())
-                    .unwrap_or_else(|| "file".to_string()),
-                content_type: "application/octet-stream".to_string(),
-                size: data.len() as u64,
-                data: data.to_vec(),
-            });
-        }
-        let owner: String = entry.title.chars().take(MAX_OWNER_TITLE_CHARS).collect();
-        let mut number = 1;
-        while !attachments.is_empty() {
-            let rest = attachments.split_off(attachments.len().min(MAX_ATTACHMENTS_PER_DOCUMENT));
-            let mut document = DocumentMetadata::default();
-            document.id = random_id();
-            document.title = if number == 1 {
-                format!("{owner} files")
-            } else {
-                format!("{owner} files {number}")
-            };
-            document.created_at = entry.created_at;
-            document.updated_at = entry.updated_at;
-            document.revision = 1;
-            document.attachments = std::mem::replace(&mut attachments, rest);
-            parsed.documents.push(ImportedDocument {
-                folder: entry.folder.clone(),
-                document,
-            });
-            number += 1;
+            if attached % MAX_ATTACHMENTS_PER_DOCUMENT == 0 {
+                check_import_item_count(parsed.documents.len() + 1)?;
+                let mut document = DocumentMetadata::default();
+                document.id = random_id();
+                document.title = match attached / MAX_ATTACHMENTS_PER_DOCUMENT {
+                    0 => format!("{owner} files"),
+                    earlier => format!("{owner} files {}", earlier + 1),
+                };
+                document.created_at = entry.created_at;
+                document.updated_at = entry.updated_at;
+                document.revision = 1;
+                parsed.documents.push(ImportedDocument {
+                    folder: entry.folder.clone(),
+                    document,
+                });
+            }
+            attached += 1;
+            if let Some(imported) = parsed.documents.last_mut() {
+                imported.document.attachments.push(Attachment {
+                    id: random_id(),
+                    filename: non_empty(name.trim().chars().take(200).collect())
+                        .unwrap_or_else(|| "file".to_string()),
+                    content_type: "application/octet-stream".to_string(),
+                    size: data.len() as u64,
+                    data: data.to_vec(),
+                });
+            }
         }
         Ok(())
     }

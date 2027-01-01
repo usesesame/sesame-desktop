@@ -152,6 +152,11 @@ fn a_database_login_with_a_new_tag_or_another_folder_is_added_separately() {
     assert_eq!(result.imported_entries, 2);
     assert_eq!(result.imported_documents, 0);
 
+    let third = preview(&vault);
+    let result = commit(&vault, &third.import_id);
+    assert_eq!(result.imported_entries, 0);
+    assert_eq!(result.imported_documents, 0);
+
     vault.seed(|payload| {
         let folder = payload.folders[0].id.clone();
         for entry in &mut payload.entries {
@@ -159,9 +164,14 @@ fn a_database_login_with_a_new_tag_or_another_folder_is_added_separately() {
                 entry.folder_id = Some(folder.clone());
             }
         }
+        for document in &mut payload.documents {
+            document.folder_id = Some(folder.clone());
+        }
     });
-    let third = preview(&vault);
-    assert_eq!(commit(&vault, &third.import_id).imported_entries, 0);
+    let fourth = preview(&vault);
+    let result = commit(&vault, &fourth.import_id);
+    assert_eq!(result.imported_entries, 1);
+    assert_eq!(result.imported_documents, 2);
 }
 
 fn saved_backups(vault: &TestVault) -> Vec<(String, Vec<u8>)> {

@@ -234,6 +234,22 @@ fn a_field_that_points_at_a_pointer_gets_the_real_value_and_stays_hidden() {
 }
 
 #[test]
+fn a_password_never_ends_up_in_text_that_sesame_always_shows() {
+    let parsed = imported_after(
+        |xml| {
+            let lighthouse = keepass_id(id_of(xml, "Lighthouse")).expect("id");
+            let pointer = format!("<Value>{{REF:P@I:{lighthouse}}}</Value>");
+            xml.replace("<Value>Berth 12</Value>", &pointer)
+        },
+        &[],
+    )
+    .expect("changed database");
+    let notes = login(&parsed, "Harbor").notes.as_deref().expect("notes");
+    assert!(notes.starts_with("{REF:P@I:"), "{notes}");
+    assert_eq!(parsed.references_not_followed, 1);
+}
+
+#[test]
 fn a_pointer_that_leads_nowhere_is_counted() {
     let parsed = imported_after(
         |xml| {
@@ -338,6 +354,25 @@ fn more_files_than_a_vault_can_hold_stop_the_import() {
     assert!(with_copies(5).is_ok());
     let error = with_copies(7).err().expect("refused");
     assert!(error.contains("don't fit"), "{error}");
+}
+
+#[test]
+fn a_login_with_hundreds_of_files_keeps_them_all_without_wasting_memory() {
+    let copies = "<Binary><Key>copy</Key><Value Ref=\"0\"/></Binary>".repeat(500);
+    let parsed = imported_after(
+        |xml| xml.replacen("<Binary>", &format!("{copies}<Binary>"), 1),
+        &[("0", 1)],
+    )
+    .expect("changed database");
+    let files: Vec<_> = parsed
+        .documents
+        .iter()
+        .map(|imported| &imported.document.attachments)
+        .collect();
+    assert_eq!(files.iter().map(|files| files.len()).sum::<usize>(), 506);
+    assert!(files
+        .iter()
+        .all(|files| files.capacity() <= 2 * MAX_ATTACHMENTS_PER_DOCUMENT));
 }
 
 #[test]
