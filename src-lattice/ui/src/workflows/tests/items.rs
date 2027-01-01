@@ -76,6 +76,65 @@ fn a_list_copy_stays_in_the_list_until_the_password_is_needed() {
     }
 }
 
+fn hold_next_release(state: &Mutex<CapableVaultState>) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+    let (started_tx, started) = mpsc::channel();
+    let (resume, resume_rx) = mpsc::channel();
+    state.lock().unwrap().pause_release = Some((started_tx, resume_rx));
+    (started, resume)
+}
+
+#[test]
+fn a_password_still_on_its_way_never_replaces_a_newer_copy() {
+    for (open, row, notes_arrive_first) in [
+        ("account-0", "account-0", false),
+        ("account-0", "account-0", true),
+        ("account-0", "account-1", false),
+        ("account-0", "account-1", true),
+        ("account-1", "account-1", false),
+        ("account-1", "account-1", true),
+    ] {
+        let (mut rt, state) = vault(false);
+        let (started, resume) = hold_next_release(&state);
+        click(&mut rt, open);
+        let row = input::node(&rt, row).unwrap();
+        rt.view_mut().focus(Some(row), true);
+        vault_chord(&mut rt, 'c');
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        click(&mut rt, "account-0");
+        click(&mut rt, "copy-notes");
+        if notes_arrive_first {
+            assert_eq!(copied(&mut rt).as_deref(), Some("Primary console"));
+            finish_copy(&mut rt);
+            resume.send(()).unwrap();
+            assert_eq!(copied(&mut rt), None);
+        } else {
+            resume.send(()).unwrap();
+            assert_eq!(copied(&mut rt).as_deref(), Some("Primary console"));
+            finish_copy(&mut rt);
+        }
+        assert_eq!(confirming(&rt), ["Copy notes"]);
+
+        click(&mut rt, "copy-password");
+        assert_eq!(
+            copied(&mut rt).as_deref(),
+            Some("fictional-harbor-secret-99")
+        );
+    }
+}
+
+#[test]
+fn copying_something_else_still_shows_a_password_on_its_way() {
+    let (mut rt, state) = vault(false);
+    let (started, resume) = hold_next_release(&state);
+    click(&mut rt, "account-0");
+    click(&mut rt, "reveal-password");
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    click(&mut rt, "copy-notes");
+    resume.send(()).unwrap();
+    pump_worker(&mut rt);
+    assert!(rt.program.has_revealed_secret());
+}
+
 #[test]
 fn the_delete_question_blocks_other_actions_and_goes_away_on_lock() {
     let (mut rt, state) = vault(false);

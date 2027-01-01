@@ -247,6 +247,7 @@ impl Program for Desktop {
         self.flow.asked = true;
         self.hops.asked = true;
         self.handle(msg, cx);
+        self.drop_overtaken_copy();
         self.unlock.peek &= self.can_peek();
         self.show_held(cx);
         self.tend_home(cx);

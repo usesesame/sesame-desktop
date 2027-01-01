@@ -54,6 +54,7 @@ pub(super) struct Store {
     pub(super) supports_notes: bool,
     pub(super) typing: Option<(u64, usize, std::time::Instant, Arc<()>)>,
     releasing: Option<(u64, usize, SecretField, ReleaseKind, bool)>,
+    overtaken: Option<u64>,
     mutating: Option<(u64, MutationKind)>,
 }
 
@@ -169,6 +170,13 @@ impl Store {
             || self.peeking == Some(ticket)
             || self.account.asking == Some(ticket)
             || self.noting_use() == Some(ticket)
+            || self.overtaken == Some(ticket)
+    }
+
+    fn forget_release(&mut self) {
+        if let Some((ticket, ..)) = self.releasing.take() {
+            self.overtaken = Some(ticket);
+        }
     }
 
     pub(super) fn noting_use(&self) -> Option<u64> {
@@ -596,9 +604,17 @@ impl Desktop {
 
     pub(super) fn retire_release(&mut self, cx: &mut Context<Msg>) {
         self.store.typing = None;
-        self.store.releasing = None;
+        self.store.forget_release();
         self.workflows.revealed.clear(Some(cx));
         self.workflows.presence.clear();
+    }
+
+    pub(super) fn drop_overtaken_copy(&mut self) {
+        let waiting = matches!(self.store.releasing, Some((.., ReleaseKind::Copy, _)));
+        if waiting && self.workflows.release_armed {
+            self.store.forget_release();
+            self.items.from_list = None;
+        }
     }
 
     pub(super) fn apply_snapshot(&mut self, loaded: Loaded, cx: &mut Context<Msg>) {
