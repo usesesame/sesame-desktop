@@ -80,8 +80,9 @@ pub fn search_quick_access_items_in_state(
         .as_ref()
         .ok_or("Unlock your vault in Sesame first.")?;
     let index = session.snapshot();
-    let needle = query.trim().to_lowercase();
-    let mut items = Vec::new();
+    let query = query.to_lowercase();
+    let words: Vec<&str> = query.split_whitespace().collect();
+    let mut found = Vec::new();
     for id in index
         .entries
         .iter()
@@ -89,13 +90,15 @@ pub fn search_quick_access_items_in_state(
         .chain(index.items.iter().map(|item| item.id.as_str()))
     {
         let item = session.open_item(id)?;
-        if quick_access_matches(&item, &needle) {
-            items.push(quick_access_item(&item));
+        if words.iter().all(|word| quick_access_matches(&item, word)) {
+            let title = item.metadata().item_title().to_lowercase();
+            let outside_title = words.iter().filter(|word| !title.contains(**word)).count();
+            found.push(((outside_title, title), quick_access_item(&item)));
         }
     }
-    items.sort_by_key(|item| item.title.to_lowercase());
-    items.truncate(QUICK_ACCESS_RESULT_LIMIT);
-    Ok(items)
+    found.sort_by(|(left, _), (right, _)| left.cmp(right));
+    found.truncate(QUICK_ACCESS_RESULT_LIMIT);
+    Ok(found.into_iter().map(|(_, item)| item).collect())
 }
 
 pub fn copy_quick_access_field_in_state(
