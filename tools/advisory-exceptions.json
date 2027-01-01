@@ -1,3 +1,11 @@
 {
-  "entries": []
+  "entries": [
+    {
+      "id": "RUSTSEC-2026-0752",
+      "package": "zbus",
+      "reason": "A D-Bus service can stop answering when one of its methods adds, removes or looks up objects. On Linux, Sesame serves its tray icon and, through AccessKit, its screen reader support. None of their methods do that. AccessKit adds and removes objects from its own loop, which no method waits for. The fix is in zbus 5.19.3, published on 2026-12-31, and Sesame takes it once the seven day wait for new versions is over.",
+      "reviewed": "2027-01-01",
+      "expires": "2027-01-15"
+    }
+  ]
 }
