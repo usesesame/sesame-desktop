@@ -1,6 +1,8 @@
 use super::*;
 use crate::attachments::CHOSEN;
-use sesame_native_ui::backend::{ExportFormat, FileChange, IMPORT_SOURCES, ImportPlan, Stamp};
+use sesame_native_ui::backend::{
+    ExportFormat, FileChange, IMPORT_SOURCES, ImportPlan, KEEPASS_DATABASE, Stamp,
+};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -62,7 +64,8 @@ impl Profile {
             .unwrap();
         CHOSEN.set(Some(file.to_owned()));
         let stamp = self.stamp();
-        self.host.import_file(stamp, source, &|| true)
+        self.host
+            .import_file(stamp, source, "open sesame demo".into(), &|| true)
     }
     fn logins(&self) -> usize {
         self.host.core().current().unwrap().1.entries.len()
@@ -74,6 +77,21 @@ fn reason(failure: Failure) -> String {
         Failure::Said(reason) => reason.to_string(),
         other => panic!("no reason given: {other:?}"),
     }
+}
+
+#[test]
+fn a_skipped_browser_step_stays_skipped() {
+    let mut profile = Profile::new("browser-step");
+    let unseen = |host: &LatticeVaultHost| {
+        let desktop = host.services().unwrap().unwrap().desktop;
+        assert!(!desktop.browser_paired);
+        desktop.browser_unseen
+    };
+    assert!(unseen(&profile.host));
+    profile.change(Change::BrowserStepSeen).unwrap();
+    assert!(!unseen(&profile.host));
+    let reopened = HostCore::new(AppPaths::from_data_dir(profile.dir.0.clone()));
+    assert!(reopened.preferences().onboarding_dismissed);
 }
 
 #[test]
@@ -110,15 +128,9 @@ fn an_import_says_what_it_leaves_out_and_how_to_undo_it() {
     let proof = profile.proof();
     let said = profile.change(import(plan, proof, false)).unwrap().unwrap();
     assert!(
-        said.starts_with("Sesame imported 1 login and 1 secure note. To undo this, restore "),
+        said == "Sesame imported 1 login and 1 secure note. To undo this, restore the newest backup.",
         "{said}"
     );
-    let copy = said
-        .split_once("restore ")
-        .unwrap()
-        .1
-        .trim_end_matches(" in Backups.");
-    assert!(profile.dir.0.join("backups").join(copy).is_file(), "{copy}");
 
     let csv = profile.file("chrome.csv");
     let marina = "name,url,username,password\nMarina,https://marina.example,alex,fictional-two\n";
@@ -133,6 +145,7 @@ fn an_import_says_what_it_leaves_out_and_how_to_undo_it() {
     .unwrap();
     let plan = profile.preview("chrome-csv", &csv).unwrap();
     assert_eq!((plan.already_saved, plan.left_out), (1, 0));
+    let before = (profile.stamp().revision, 2);
     let proof = profile.proof();
     let said = profile.change(import(plan, proof, false)).unwrap().unwrap();
     assert!(
@@ -140,10 +153,96 @@ fn an_import_says_what_it_leaves_out_and_how_to_undo_it() {
         "{said}"
     );
     assert_eq!(profile.logins(), 3);
+    let backups = profile.host.services().unwrap().unwrap().backups.unwrap();
+    assert_eq!(backups.len(), 3);
+    let proof = profile.proof();
+    profile
+        .change(Change::VerifyBackup(backups[0].clone(), proof))
+        .unwrap();
+    let newest = profile.host.services().unwrap().unwrap().verified.unwrap();
+    assert_eq!((newest.revision, newest.logins), before);
 
     std::fs::write(&csv, "this is not an export").unwrap();
     let refused = profile.preview("bitwarden-json", &csv).err().unwrap();
     assert!(!reason(refused).is_empty());
+}
+
+#[test]
+fn a_keepass_import_files_logins_in_their_groups_and_says_what_the_csv_lacks() {
+    let mut profile = Profile::new("keepass-import");
+    profile
+        .host
+        .manage_folder(FolderOp::Create("Work".into()), &|| true)
+        .unwrap();
+    let csv = profile.file("passwords.csv");
+    std::fs::write(
+        &csv,
+        concat!(
+            "\"Group\",\"Title\",\"Username\",\"Password\",\"URL\",\"Notes\",\"TOTP\",\"Icon\",\"Last Modified\",\"Created\"\n",
+            "\"Passwords\",\"Harbor\",\"alex\",\"fictional one\",\"https://harbor.example\",\"\",\"\",\"0\",\"2026-01-02T03:04:05Z\",\"2019-03-04T05:06:07Z\"\n",
+            "\"Passwords/Work\",\"Quay\",\"alex\",\"fictional two\",\"https://quay.example\",\"\",\"\",\"0\",\"2026-01-02T03:04:05Z\",\"2022-01-02T03:04:05Z\"\n",
+            "\"Passwords/Travel, 2026\",\"Ferry\",\"alex\",\"fictional three\",\"https://ferry.example\",\"\",\"\",\"0\",\"2026-01-02T03:04:05Z\",\"2026-01-02T03:04:05Z\"\n",
+        ),
+    )
+    .unwrap();
+    let plan = profile.preview("keepass-csv", &csv).unwrap();
+    assert!(plan.from_keepass && !plan.encrypted);
+    assert_eq!((plan.supplied, plan.left_out), (3, 0));
+    assert_eq!(
+        plan.notes,
+        [
+            "A KeePass CSV leaves out attachments, passkeys, tags and fields you added. Choose KeePassXC instead to bring them.",
+            "Either way, older versions of your logins stay behind.",
+        ]
+    );
+    let proof = profile.proof();
+    profile
+        .change(Change::Import {
+            plan,
+            proof,
+            include_duplicates: false,
+        })
+        .unwrap();
+    let guard = profile.host.core().state.session.lock().unwrap();
+    let payload = guard.as_ref().unwrap().open_payload().unwrap();
+    let mut folders: Vec<_> = payload.folders.iter().map(|f| f.name.as_str()).collect();
+    folders.sort_unstable();
+    assert_eq!(folders, ["Travel, 2026", "Work"]);
+    let quay = payload.entries.iter().find(|e| e.title == "Quay").unwrap();
+    assert_eq!(
+        sesame_core::snapshot::folder_name_for(&payload, quay),
+        "Work"
+    );
+}
+
+#[test]
+fn a_keepassxc_database_brings_everything_and_says_what_stays_behind() {
+    let mut profile = Profile::new("keepassxc-import");
+    let database = profile.file("Passwords.kdbx");
+    std::fs::write(&database, include_bytes!("fixtures/keepassxc-2.7.6.kdbx")).unwrap();
+    let plan = profile.preview(KEEPASS_DATABASE, &database).unwrap();
+    assert_eq!((plan.supplied, plan.left_out, plan.total), (6, 1, 7));
+    assert!(plan.encrypted);
+    let notes: Vec<_> = plan.notes.iter().skip(1).collect();
+    assert_eq!(
+        notes,
+        [
+            "Sesame can't use 1 passkey from this file. Keep KeePassXC until you have made a new one.",
+            "Sesame will leave out 1 attached file or field. Save it from KeePassXC separately.",
+            "Older versions of your logins stay in KeePassXC.",
+            "Sesame can't use the 2FA secret of 1 login and keeps it as a hidden field.",
+        ]
+    );
+    let proof = profile.proof();
+    let said = profile
+        .change(Change::Import {
+            plan,
+            proof,
+            include_duplicates: false,
+        })
+        .unwrap()
+        .unwrap();
+    assert!(said.contains("5 logins and 2 documents"), "{said}");
 }
 
 #[test]

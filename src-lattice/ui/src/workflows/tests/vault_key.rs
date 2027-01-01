@@ -24,19 +24,26 @@ impl RecordVault for KeyVault {
         &mut self,
         _: Stamp,
         source: usize,
+        password: Secret,
         _: &dyn Fn() -> bool,
     ) -> Result<Arc<ImportPlan>, Failure> {
+        if IMPORT_SOURCES[source].0 == KEEPASS_DATABASE {
+            assert_eq!(password.expose(), "fictional password");
+        }
         self.0.lock().unwrap().sent.push(IMPORT_SOURCES[source].0);
         Ok(Arc::new(ImportPlan {
             source: IMPORT_SOURCES[source].1,
             file: "fictional.csv".into(),
             codes: false,
+            encrypted: IMPORT_SOURCES[source].0 == KEEPASS_DATABASE,
+            from_keepass: IMPORT_SOURCES[source].0.starts_with("keepass"),
             supplied: 3,
             groups: vec![],
             left_out: 0,
             notes: vec![],
             counts: vec![("Logins", 3)],
             already_saved: 1,
+            documents_already_saved: 0,
             total: 3,
             cancel: Box::new(|| {}),
         }))
@@ -146,6 +153,14 @@ impl RecordVault for KeyVault {
             Change::SyncNoticeSeen => {
                 held.desktop.sync_unseen = false;
                 "notice"
+            }
+            Change::BrowserStepSeen => {
+                held.desktop.browser_unseen = false;
+                "browser-step"
+            }
+            Change::Import { proof, .. } => {
+                assert!(proof.expose() == "fictional");
+                "import"
             }
             Change::Sync {
                 action: SyncAction::Pair,

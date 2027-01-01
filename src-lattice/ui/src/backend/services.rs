@@ -412,11 +412,12 @@ pub struct DesktopServices {
     pub duplicates: Vec<Vec<DuplicateLogin>>,
     pub two_factor: Vec<String>,
     pub two_factor_total: usize,
-    pub good_logins: usize,
     pub row_keys: std::collections::HashMap<std::sync::Arc<str>, usize>,
     pub icons: SiteIcons,
     pub sync: Option<SyncDetails>,
     pub browser_ready: bool,
+    pub browser_paired: bool,
+    pub browser_unseen: bool,
     pub browser_problem: Option<BrowserProblem>,
     pub breach: BreachSummary,
     pub hello_enabled: Option<bool>,
@@ -472,6 +473,8 @@ pub enum FileChange {
     Remove(String),
 }
 
+pub use sesame_core::imports::KEEPASS_DATABASE;
+
 pub const IMPORT_SOURCES: &[(&str, &str)] = &[
     ("bitwarden-json", "Bitwarden JSON"),
     ("bitwarden-csv", "Bitwarden CSV"),
@@ -482,6 +485,7 @@ pub const IMPORT_SOURCES: &[(&str, &str)] = &[
     ("edge-csv", "Edge CSV"),
     ("brave-csv", "Brave CSV"),
     ("google-csv", "Google CSV"),
+    (KEEPASS_DATABASE, "KeePassXC"),
     ("keepass-csv", "KeePass CSV"),
     ("proton-pass-csv", "Proton Pass CSV"),
     ("lastpass-csv", "LastPass CSV"),
@@ -503,12 +507,15 @@ pub struct ImportPlan {
     pub source: &'static str,
     pub file: String,
     pub codes: bool,
+    pub encrypted: bool,
+    pub from_keepass: bool,
     pub supplied: usize,
     pub groups: Vec<ImportGroup>,
     pub left_out: usize,
     pub notes: Vec<String>,
     pub counts: Vec<(&'static str, usize)>,
     pub already_saved: usize,
+    pub documents_already_saved: usize,
     pub total: usize,
     pub cancel: Box<dyn Fn() + Send + Sync>,
 }
@@ -635,6 +642,7 @@ pub enum Change {
     ClearDiagnostics,
     CheckAccount,
     SyncNoticeSeen,
+    BrowserStepSeen,
     PickBackup,
     VerifyBackup(LocalBackup, Secret),
     RestoreBackup {

@@ -25,8 +25,8 @@ pub(super) fn without_second_step(data: &backend::Services) -> Vec<usize> {
         .collect()
 }
 
-pub(super) fn in_good_shape(affected: usize, count: usize) -> String {
-    format!("{} of {count} in good shape", count - affected)
+pub(super) fn logins_checked(count: usize) -> String {
+    format!("{} checked", crate::pages::quantity(count, "login"))
 }
 
 impl Desktop {
@@ -272,19 +272,8 @@ impl Desktop {
             .filter(|(_, l)| !l.deleted && l.kind == backend::RecordKind::Login);
         let count = live.clone().count();
         let found = self.found();
-        let affected = if self.store.backed_by_vault() {
-            connected.data.as_ref().map(|data| {
-                let only_breached = self
-                    .breached_logins()
-                    .into_iter()
-                    .filter_map(|key| self.logins[key].options.as_ref())
-                    .filter(|options| options.issue_kinds.is_empty())
-                    .count();
-                (count.saturating_sub(data.desktop.good_logins) + only_breached).min(count)
-            })
-        } else {
-            Some(found.affected())
-        };
+        let checked = !self.store.backed_by_vault() || connected.data.is_some();
+        let affected = checked.then(|| self.findings());
         let first = found.first();
         let issues = found.any();
         let heading = match affected {
@@ -296,7 +285,7 @@ impl Desktop {
             _ => OTHER_CHECKS.into(),
         };
         let total = match (affected, count) {
-            (Some(affected), 1..) => in_good_shape(affected, count),
+            (Some(_), 1..) => logins_checked(count),
             (_, 1) => "1 login".into(),
             _ => format!("{count} logins"),
         };

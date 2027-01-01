@@ -564,6 +564,10 @@ pub fn entry_contents_match(left: &VaultEntry, right: &VaultEntry) -> bool {
         && left.notes == right.notes
         && left.urls == right.urls
         && left.email == right.email
+        && right
+            .passkeys
+            .iter()
+            .all(|passkey| left.has_passkey(passkey))
         && left.custom_fields.len() == right.custom_fields.len()
         && left
             .custom_fields

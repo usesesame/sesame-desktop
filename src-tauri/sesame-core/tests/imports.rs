@@ -3,6 +3,8 @@ use sesame_core::imports::{
     parse_import_entries,
 };
 
+const KEEPASSXC: &str = include_str!("fixtures/imports/keepassxc-2.7.6.csv");
+
 fn chrome(csv: &str) -> Vec<sesame_core::types::VaultEntry> {
     import_browser_csv_entries(csv, "Chrome")
         .expect("Chrome import")
@@ -78,6 +80,110 @@ fn firefox_and_keepass_exports_are_read_by_their_own_column_names() {
     .expect("KeePass import")
     .0;
     assert_eq!(keepass[0].password, "  secret  ");
+}
+
+fn keepass(csv: &str) -> Vec<sesame_core::types::VaultEntry> {
+    parse_import_entries(csv, "keepass-csv")
+        .expect("KeePass import")
+        .entries
+}
+
+#[test]
+fn a_keepassxc_export_keeps_its_groups_as_folders() {
+    let entries = keepass(KEEPASSXC);
+    let folders: Vec<_> = entries
+        .iter()
+        .map(|entry| (entry.title.as_str(), entry.folder.as_str()))
+        .collect();
+    assert_eq!(
+        folders,
+        [
+            ("Harbor", ""),
+            ("Quay", "Work"),
+            ("Lighthouse", "Work/Servers"),
+            ("Ferry", "Travel, 2026"),
+            ("Steam", "Travel, 2026"),
+            ("Old pier", "Recycle Bin"),
+        ]
+    );
+}
+
+#[test]
+fn a_keepassxc_export_adds_only_a_hidden_field_for_a_code_sesame_cannot_use() {
+    for entry in keepass(KEEPASSXC) {
+        let fields: Vec<_> = entry
+            .custom_fields
+            .iter()
+            .map(|field| (field.label.as_str(), field.kind.as_str()))
+            .collect();
+        if entry.title == "Steam" {
+            assert_eq!(fields, [("TOTP", "secret")]);
+            assert!(entry.custom_fields[0].value.contains("encoder=steam"));
+            assert_eq!(entry.totp, None);
+        } else {
+            assert!(fields.is_empty(), "{}: {fields:?}", entry.title);
+            assert_eq!(entry.totp.is_some(), entry.title == "Ferry");
+        }
+    }
+    let unreadable =
+        &keepass("Title,Username,Password,URL,TOTP\nBoat,alex,fictional-one,,not a code\n")[0];
+    assert_eq!(unreadable.totp, None);
+    assert_eq!(unreadable.custom_fields[0].value, "not a code");
+}
+
+#[test]
+fn a_keepassxc_export_keeps_when_a_login_was_made_and_last_changed() {
+    let entries = keepass(KEEPASSXC);
+    let quay = entries
+        .iter()
+        .find(|entry| entry.title == "Quay")
+        .expect("login");
+    assert_eq!(quay.created_at, 1_641_092_645);
+    assert_eq!(quay.password_updated_at, 1_793_588_645);
+}
+
+#[test]
+fn a_keepass_date_that_is_unreadable_or_in_the_future_counts_as_today() {
+    let entries = keepass(
+        "\"Group\",\"Title\",\"Username\",\"Password\",\"URL\",\"Last Modified\",\"Created\"\n\"Root\",\"Example\",\"person\",\"secret\",\"\",\"9999-01-01T00:00:00Z\",\"yesterday\"\n",
+    );
+    assert_eq!(entries[0].created_at, entries[0].updated_at);
+    assert_eq!(entries[0].password_updated_at, entries[0].updated_at);
+}
+
+#[test]
+fn keepass_groups_without_a_shared_top_group_keep_their_whole_path() {
+    let entries = keepass(
+        "\"Group\",\"Title\",\"Username\",\"Password\",\"URL\",\"Account number\"\n\"Home/Bills\",\"Water\",\"person\",\"secret\",\"\",\"fictional-7\"\n\"Work\",\"Mail\",\"person\",\"secret\",\"\",\"\"\n",
+    );
+    assert_eq!(entries[0].folder, "Home/Bills");
+    assert_eq!(entries[1].folder, "Work");
+    assert_eq!(entries[0].custom_fields[0].value, "fictional-7");
+}
+
+#[test]
+fn a_long_database_name_does_not_swallow_the_group_below_it() {
+    let name = "D".repeat(120);
+    let entries = keepass(&format!(
+        "\"Group\",\"Title\",\"Username\",\"Password\",\"URL\"\n\"{name}/Work\",\"Example\",\"person\",\"secret\",\"\"\n"
+    ));
+    assert_eq!(entries[0].folder, "Work");
+}
+
+#[test]
+fn a_very_long_keepass_group_is_shortened_instead_of_stopping_the_import() {
+    let group = "Deep/".repeat(60);
+    let entries = keepass(&format!(
+        "\"Group\",\"Title\",\"Username\",\"Password\",\"URL\"\n\"{group}\",\"Example\",\"person\",\"secret\",\"\"\n"
+    ));
+    assert!(entries[0].folder.starts_with("Deep/Deep/"));
+    assert!(entries[0].folder.chars().count() <= 100);
+
+    let cut_at_a_space = format!("{} boats", "D".repeat(99));
+    let entries = keepass(&format!(
+        "\"Group\",\"Title\",\"Username\",\"Password\",\"URL\"\n\"Root/{cut_at_a_space}\",\"Example\",\"person\",\"secret\",\"\"\n"
+    ));
+    assert_eq!(entries[0].folder, "D".repeat(99));
 }
 
 #[test]

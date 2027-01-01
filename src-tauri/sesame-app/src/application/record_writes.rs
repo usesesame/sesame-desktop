@@ -16,8 +16,7 @@ use crate::vault::{
 mod inputs;
 pub use inputs::*;
 
-pub const MAX_ATTACHMENT_BYTES: usize = 5 * 1024 * 1024;
-pub const MAX_ATTACHMENTS_PER_DOCUMENT: usize = 5;
+pub use crate::vault::{MAX_ATTACHMENTS_PER_DOCUMENT, MAX_ATTACHMENT_BYTES};
 
 pub struct SavedRecord {
     pub id: String,

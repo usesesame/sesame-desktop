@@ -1,7 +1,12 @@
 use super::*;
+use crate::setup_tests::open_window;
 use crate::test_profile::{TempDataDir, fictional_password};
+use crate::test_window::{click, enter, wait_for};
+use latticeui::platform::session::HostState;
 use sesame_app::application::browser_replies::{self, BrowserReply};
+use sesame_app::application::lifecycle;
 use sesame_app::browser_protocol::BrowserRequest;
+use sesame_native_ui::Window;
 use std::collections::HashMap;
 use std::net::TcpListener;
 
@@ -153,6 +158,74 @@ fn the_bridge_saves_reads_changes_and_deletes_a_login() {
             .unwrap_err()
             .contains("no longer exists")
     );
+}
+
+#[test]
+fn a_lock_through_the_bridge_does_not_make_the_window_lock_again() {
+    let folder = TempDataDir::new("bridge-lock");
+    let (mut window, _session, core) = open_window(&folder, true);
+    let mut app = App::new(core);
+    let unlock = json!({ "request": { "masterPassword": fictional_password() } });
+    call(&mut app, "create_vault", unlock.clone()).unwrap();
+    for _ in 0..2 {
+        call(&mut app, "lock_vault", json!({})).unwrap();
+        assert!(!window.runtime.advance(Duration::ZERO).session_reset);
+        call(&mut app, "unlock_vault", unlock.clone()).unwrap();
+    }
+}
+
+#[test]
+fn every_other_lock_still_reaches_the_window_next_to_the_bridge() {
+    let folder = TempDataDir::new("bridge-window-lock");
+    let password = fictional_password();
+    let unlock = json!({ "request": { "masterPassword": password } });
+    call(&mut app(&folder), "create_vault", unlock.clone()).unwrap();
+
+    let (mut window, mut session, core) = open_window(&folder, false);
+    let mut app = App::new(core.clone());
+    let sign_in = |window: &mut Window| {
+        core.bind_reset_sender(window.runtime.reset_sender());
+        window.runtime.view_mut().update().unwrap();
+        enter(window, "master-password", &password);
+        click(window, "unlock-vault");
+        wait_for(window, |w| w.runtime.program.page().is_some());
+    };
+    let cleared = |window: &mut Window, after: &str| {
+        assert!(
+            window.runtime.advance(Duration::ZERO).session_reset,
+            "{after}"
+        );
+        assert!(window.runtime.program.page().is_none());
+    };
+
+    call(&mut app, "unlock_vault", unlock.clone()).unwrap();
+    session.notify(HostState::Blocked);
+    cleared(&mut window, "the computer locked");
+    wait_for(&mut window, |_| {
+        core.state.session.lock().unwrap().is_none() && !core.state.has_closed()
+    });
+    session.notify(HostState::Active);
+    window.runtime.advance(Duration::ZERO);
+
+    call(&mut app, "unlock_vault", unlock.clone()).unwrap();
+    sign_in(&mut window);
+    call(&mut app, "lock_vault", json!({})).unwrap();
+    cleared(
+        &mut window,
+        "the bridge locked after the window signed in to its session",
+    );
+
+    sign_in(&mut window);
+    call(&mut app, "unlock_vault", unlock).unwrap();
+    call(&mut app, "lock_vault", json!({})).unwrap();
+    cleared(
+        &mut window,
+        "the bridge locked after it unlocked an open session",
+    );
+
+    sign_in(&mut window);
+    lifecycle::lock_and_notify(&core.state, core.as_ref()).unwrap();
+    cleared(&mut window, "the app locked");
 }
 
 #[test]

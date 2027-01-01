@@ -326,6 +326,10 @@ impl Desktop {
         )
     }
 
+    fn can_import(&self) -> bool {
+        self.store.backed_by_vault()
+    }
+
     fn empty_vault(&self) -> bool {
         self.shown_count() == 0
             && !self.list.pinned_list
@@ -340,8 +344,8 @@ impl Desktop {
     pub(super) fn vault_focus_target(&self) -> &'static str {
         if !self.empty_vault() {
             SEARCH_ID
-        } else if self.store.login_only() {
-            "add-login"
+        } else if self.can_import() {
+            "empty-import"
         } else {
             "add-item"
         }
@@ -478,18 +482,21 @@ impl Desktop {
                 .text(s)
         });
         if self.empty_vault() {
-            let (heading, action) = if self.store.login_only() {
-                (
-                    "Add your first login",
-                    el("button")
-                        .id("add-login")
-                        .class("primary-button")
-                        .on_click(Msg::BeginEdit(None))
-                        .child(icon("plus", 15, 2.2))
-                        .text("Add login"),
-                )
+            let can_import = self.can_import();
+            let heading = if can_import {
+                "Bring in your passwords"
             } else {
-                ("Add your first item", self.choices(VaultMenu::Add))
+                "Add your first item"
+            };
+            let action = if self.store.login_only() {
+                el("button")
+                    .id("add-login")
+                    .class("secondary-button")
+                    .on_click(Msg::BeginEdit(None))
+                    .child(icon("plus", 15, 2.2))
+                    .text("Add login")
+            } else {
+                self.choices(VaultMenu::Add)
             };
             return workspace
                 .child(
@@ -504,19 +511,20 @@ impl Desktop {
                             .class("empty-workspace state-panel")
                             .child(brand_mark("empty-brand"))
                             .child(el("h2").text(heading))
-                            .child(action)
-                            .children(self.store.connected.data.as_ref().map(|_| {
+                            .children(can_import.then(|| {
                                 el("button")
                                     .id("empty-import")
                                     .attr("type", "button")
-                                    .class("text-button")
+                                    .class("primary-button")
                                     .on_click(Msg::OpenImport)
                                     .text("Import from another app")
-                            })),
+                            }))
+                            .child(action),
                     ),
                 );
         }
-        let first = self.list.order.keys().first().copied();
+        let first = self.top_result();
+        let searching = self.store.searching();
         let editing_bulk = self
             .bulk
             .as_ref()
@@ -539,6 +547,7 @@ impl Desktop {
                         }
                         Key::Escape => Some(Msg::ClearSearch),
                         Key::Down if plain(e) => Some(Msg::Move(None, Key::Home)),
+                        Key::Enter if plain(e) && searching => Some(Msg::OpenFirst),
                         Key::Enter if plain(e) => first.map(Msg::Select),
                         _ => None,
                     })

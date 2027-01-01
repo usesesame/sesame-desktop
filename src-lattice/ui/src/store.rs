@@ -50,6 +50,7 @@ pub(super) struct Store {
     pub(super) refresh_required: bool,
     searching: Option<u64>,
     search_again: bool,
+    pub(super) open_first: bool,
     pub(super) matches: Option<Vec<usize>>,
     pub(super) supports_notes: bool,
     pub(super) typing: Option<(u64, usize, std::time::Instant, Arc<()>)>,
@@ -450,6 +451,7 @@ impl Store {
         self.folders = None;
         self.searching = None;
         self.search_again = false;
+        self.open_first = false;
         self.matches = None;
         self.reopening = None;
         self.refreshing = None;
@@ -1427,9 +1429,19 @@ impl Desktop {
             self.store.searching = None;
             if std::mem::take(&mut self.store.search_again) {
                 self.search_vault(cx);
-            } else if let Ok(ResultData::Matches(keys)) = result {
+                return;
+            }
+            let open_first = std::mem::take(&mut self.store.open_first);
+            if let Ok(ResultData::Matches(keys)) = result {
                 self.store.matches = Some(keys);
                 self.refresh_shown();
+                if open_first
+                    && self.can_focus_search()
+                    && let Some(first) = self.top_result()
+                {
+                    self.open_result(first, true, cx);
+                    self.sync_totp_timer(cx);
+                }
             } else {
                 self.store.notice = Some("Search failed. Try again.");
             }

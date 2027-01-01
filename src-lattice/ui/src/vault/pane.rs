@@ -7,7 +7,7 @@ impl Desktop {
         !self.list.query.trim().is_empty()
     }
 
-    pub(super) fn top_result(&self) -> Option<usize> {
+    pub(crate) fn top_result(&self) -> Option<usize> {
         self.list.order.keys().first().copied()
     }
 

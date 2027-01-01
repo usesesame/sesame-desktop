@@ -5,6 +5,7 @@ use worker::{Outcome, Request, ResultData};
 
 pub(super) const RESOLVED: &str =
     "Sesame kept the version you chose. Copies of both are in Sync settings.";
+const IMPORTED: &str = "Sesame imported the selected items.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocumentAction {
@@ -26,6 +27,7 @@ pub enum ServiceAction {
     CheckAccount,
     SkipPin,
     KeepSyncOff,
+    SkipBrowser,
     KeepOlderVault,
     UpdateChecks(bool),
     RepairBrowser,
@@ -422,6 +424,9 @@ impl Desktop {
             }
             KeepSyncOff if data.desktop.sync_unseen => {
                 (Request::Change(stamp, Change::SyncNoticeSeen), "")
+            }
+            SkipBrowser if data.desktop.browser_unseen => {
+                (Request::Change(stamp, Change::BrowserStepSeen), "")
             }
             CheckAccount if sync => {
                 self.store.account.stale();
@@ -1160,8 +1165,19 @@ impl Desktop {
                     && s.import_plan.is_none()
                     && index < backend::IMPORT_SOURCES.len() =>
             {
+                if backend::IMPORT_SOURCES[index].0 == backend::KEEPASS_DATABASE
+                    && s.proof.is_empty()
+                {
+                    cx.focus("import-database-password");
+                    return;
+                }
                 (
-                    Request::ImportFile(stamp, index, Arc::downgrade(&s.page_lifetime)),
+                    Request::ImportFile(
+                        stamp,
+                        index,
+                        std::mem::take(&mut s.proof),
+                        Arc::downgrade(&s.page_lifetime),
+                    ),
                     "",
                 )
             }
@@ -1189,7 +1205,7 @@ impl Desktop {
                             include_duplicates: s.include_duplicates,
                         },
                     ),
-                    "Sesame imported the selected items.",
+                    IMPORTED,
                 )
             }
             ResolveBrowser(i, undo) if browser || self.page == Some(Page::Vault) => {
@@ -1467,7 +1483,10 @@ impl Desktop {
                         return;
                     }
                 }
-                if current {
+                if current && message == IMPORTED {
+                    self.update(Msg::Navigate(Page::Vault), cx);
+                    self.tell(said.unwrap_or_else(|| message.into()));
+                } else if current {
                     self.store.connected.success = said
                         .map(Into::into)
                         .or((!message.is_empty()).then_some(message.into()));
@@ -1588,7 +1607,7 @@ impl Desktop {
                         "Choose a new file name outside your vault folder and keep the suggested extension."
                     }
                     Err(backend::Failure::InvalidFile) if self.page == Some(Page::Settings) => {
-                        "Choose a matching export file outside the vault folder, up to 25 MB."
+                        "Choose a matching export file outside the vault folder."
                     }
                     Err(backend::Failure::InvalidFile) => {
                         "Choose a regular file outside your vault folder, up to 5 MB."

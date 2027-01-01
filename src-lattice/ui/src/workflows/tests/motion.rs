@@ -3,7 +3,7 @@ use latticeui::dom::NodeRef;
 use latticeui::style::cascade::Styled;
 
 fn styled(scene: &str, still: bool) -> TestRt {
-    let mut style = stylist(crate::assets::load().sheet, 1120., 760., false);
+    let mut style = stylist(crate::assets::load().sheet, 1120., 690., false);
     style.env.reduced_motion = still;
     let mut rt = Application::new(Desktop::scene(false, true, scene))
         .into_runtime(style, latticeui::layout::FixedAdvance);
@@ -364,7 +364,7 @@ fn a_moved_section_hops_past_the_others_and_settles() {
     assert!(hopping(&rt).is_empty());
     assert!(attr(&rt, lead, "data-lead").is_none());
 
-    press(&mut rt, "home-show-health");
+    press(&mut rt, "home-show-favourites");
     assert!(!hopping(&rt).is_empty());
     wait(&mut rt);
     press(&mut rt, "home-reset");
