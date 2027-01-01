@@ -29,23 +29,41 @@ fn an_import_starts_from_the_chosen_format() {
     assert!(input::node(&rt, "import-commit").is_none());
 }
 
+fn import(rt: &mut TestRt) {
+    open(rt, "settings-tab-data");
+    click(rt, "import-source");
+    click(rt, "import-source-option-5");
+    click(rt, "import-choose");
+    pump_worker(rt);
+    type_into(rt, "import-proof", "fictional");
+    click(rt, "import-commit");
+    pump_worker(rt);
+}
+
 #[test]
 fn a_finished_import_shows_the_vault_it_filled() {
     let (mut rt, held, _) = opened(Default::default());
-    open(&mut rt, "settings-tab-data");
-    click(&mut rt, "import-source");
-    click(&mut rt, "import-source-option-5");
-    click(&mut rt, "import-choose");
-    pump_worker(&mut rt);
-    type_into(&mut rt, "import-proof", "fictional");
-    click(&mut rt, "import-commit");
-    pump_worker(&mut rt);
+    import(&mut rt);
     assert_eq!(sent(&held), ["firefox-csv", "import"]);
     assert_eq!(rt.program.page(), Some(Page::Vault));
     assert_eq!(
         alert(&rt).as_deref(),
         Some("Sesame imported the selected items")
     );
+}
+
+#[test]
+fn a_refused_import_stays_where_the_password_was_asked() {
+    let (mut rt, held, _) = opened(Default::default());
+    held.lock().unwrap().refuse = Some(Failure::Denied);
+    import(&mut rt);
+    assert_eq!(rt.program.page(), Some(Page::Settings));
+    assert_eq!(rt.program.workflows.settings_tab, SettingsTab::Data);
+    assert_eq!(
+        alert(&rt).as_deref(),
+        Some("Check your master password and try again")
+    );
+    assert!(!page(&rt).contains("Sesame imported"));
 }
 
 #[test]

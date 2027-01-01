@@ -128,8 +128,6 @@ fn an_import_says_what_it_leaves_out_and_how_to_undo_it() {
         said == "Sesame imported 1 login and 1 secure note. To undo this, restore the newest backup.",
         "{said}"
     );
-    let newest = &profile.host.services().unwrap().unwrap().backups.unwrap()[0].name;
-    assert!(newest.starts_with("sesame-before-import-"), "{newest}");
 
     let csv = profile.file("chrome.csv");
     let marina = "name,url,username,password\nMarina,https://marina.example,alex,fictional-two\n";
@@ -144,6 +142,7 @@ fn an_import_says_what_it_leaves_out_and_how_to_undo_it() {
     .unwrap();
     let plan = profile.preview("chrome-csv", &csv).unwrap();
     assert_eq!((plan.already_saved, plan.left_out), (1, 0));
+    let before = (profile.stamp().revision, 2);
     let proof = profile.proof();
     let said = profile.change(import(plan, proof, false)).unwrap().unwrap();
     assert!(
@@ -151,6 +150,14 @@ fn an_import_says_what_it_leaves_out_and_how_to_undo_it() {
         "{said}"
     );
     assert_eq!(profile.logins(), 3);
+    let backups = profile.host.services().unwrap().unwrap().backups.unwrap();
+    assert_eq!(backups.len(), 3);
+    let proof = profile.proof();
+    profile
+        .change(Change::VerifyBackup(backups[0].clone(), proof))
+        .unwrap();
+    let newest = profile.host.services().unwrap().unwrap().verified.unwrap();
+    assert_eq!((newest.revision, newest.logins), before);
 
     std::fs::write(&csv, "this is not an export").unwrap();
     let refused = profile.preview("bitwarden-json", &csv).err().unwrap();

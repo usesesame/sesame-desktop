@@ -270,7 +270,14 @@ impl Desktop {
             )
         } else if self.logins.iter().all(|item| item.deleted) {
             return None;
-        } else if desktop.browser_unseen && desktop.browser_ready && !desktop.browser_paired {
+        } else if desktop.browser_unseen
+            && desktop.browser_ready
+            && !desktop.browser_paired
+            && self
+                .logins
+                .iter()
+                .any(|item| !item.deleted && item.kind == backend::RecordKind::Login)
+        {
             (
                 "Fill these logins in your browser with the Sesame extension.",
                 [

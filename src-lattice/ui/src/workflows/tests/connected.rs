@@ -1048,6 +1048,13 @@ fn details_nobody_saved_yet_wait_in_security_without_marking_every_login() {
     assert!(input::node(&rt, "entry-warning-1").is_some());
     assert_eq!(vault_nodes(&rt, "entry-warning").len(), 1);
     assert!(screen_text(&rt, "1 login needs a look"));
+
+    let reused: &[&str] = &["reused-password"];
+    find(&mut rt, [reused, unsaved, reused]);
+    assert!(input::node(&rt, "entry-warning-0").is_some());
+    assert!(input::node(&rt, "entry-warning-2").is_some());
+    assert_eq!(vault_nodes(&rt, "entry-warning").len(), 2);
+    assert!(screen_text(&rt, "2 logins need a look"));
 }
 
 #[test]

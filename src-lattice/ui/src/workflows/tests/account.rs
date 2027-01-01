@@ -252,6 +252,8 @@ fn first_steps_lead_to_the_browser_once_there_is_something_to_fill() {
     };
     let (mut rt, held, _) = opened(services(false, true));
     assert!(input::node(&rt, "first-browser").is_none());
+    keep(&mut rt, backend::RecordKind::SecureNote);
+    assert!(input::node(&rt, "first-browser").is_none());
     keep_a_login(&mut rt);
     assert!(input::node(&rt, "first-browser").is_some());
     click(&mut rt, "first-browser");
@@ -277,7 +279,12 @@ fn first_steps_lead_to_the_browser_once_there_is_something_to_fill() {
 }
 
 fn keep_a_login(rt: &mut TestRt) {
+    keep(rt, backend::RecordKind::Login);
+}
+
+fn keep(rt: &mut TestRt, kind: backend::RecordKind) {
     rt.program.logins = Rc::new(vec![Rc::new(Login {
+        kind,
         title: "Harbor".into(),
         ..Default::default()
     })]);
