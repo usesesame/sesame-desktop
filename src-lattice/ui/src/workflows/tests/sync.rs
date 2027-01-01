@@ -468,6 +468,23 @@ fn an_update_that_is_being_installed_cannot_be_cancelled() {
 }
 
 #[test]
+fn an_update_is_either_cancelled_or_installed() {
+    let (mut rt, _, host) = opened(DesktopServices::default());
+    click(&mut rt, "nav-settings");
+    click(&mut rt, "settings-tab-about");
+    click(&mut rt, "about-check-update");
+    let token = host.update.lock().unwrap().clone();
+    let installing = token.upgrade().unwrap();
+    click(&mut rt, "about-cancel-update");
+    assert!(!screen_text(&rt, "Update check cancelled."));
+    assert!(rt.program.integrations.about.waits_for(&token));
+    drop(installing);
+    click(&mut rt, "about-cancel-update");
+    assert!(screen_text(&rt, "Update check cancelled."));
+    assert!(token.upgrade().is_none());
+}
+
+#[test]
 fn keyboard_focus_returns_to_the_update_button_when_its_dialog_closes() {
     let (mut rt, _, host) = opened(DesktopServices::default());
     let live = |rt: &mut TestRt, event| {

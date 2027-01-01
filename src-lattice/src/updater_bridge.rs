@@ -29,7 +29,7 @@ pub(crate) fn start(core: Arc<HostCore>, epoch: u64, token: Weak<()>) -> bool {
                         let update = Event::UpdateProgress(token.clone(), progress);
                         worker.bridge.send(update);
                     };
-                    runtime.block_on(check(&worker, &live, &report))
+                    runtime.block_on(check(&worker, &token, &live, &report))
                 });
             tell_confirmed(&worker);
             worker.bridge.update_active.store(false, Ordering::Release);
@@ -128,6 +128,7 @@ fn look(core: &HostCore) -> bool {
 
 async fn check(
     core: &HostCore,
+    token: &Weak<()>,
     live: &dyn Fn() -> bool,
     report: &dyn Fn(UpdateProgress),
 ) -> Result<String, String> {
@@ -146,6 +147,7 @@ async fn check(
     };
     let update = Update {
         core,
+        token,
         installed,
         version: &version,
         live,
@@ -159,6 +161,7 @@ const REJECTED: &str = "Sesame could not verify the native installer.";
 
 struct Update<'a> {
     core: &'a HostCore,
+    token: &'a Weak<()>,
     installed: &'a str,
     version: &'a str,
     live: &'a dyn Fn() -> bool,
@@ -196,6 +199,10 @@ impl Update<'_> {
             return Err(REJECTED.into());
         }
         Ok(())
+    }
+
+    fn past_cancelling(&self) -> Result<Arc<()>, String> {
+        self.token.upgrade().ok_or_else(|| CANCELLED.into())
     }
 
     fn installing(&self) {
@@ -242,6 +249,7 @@ mod place {
             "Lock and install",
         )?;
         update.still_the_newest().await?;
+        let _past_cancelling = update.past_cancelling()?;
         update.core.lock_for_update(update.live)?;
         update.installing();
         let started = held
@@ -276,6 +284,7 @@ mod place {
             "Install and restart",
         )?;
         update.still_the_newest().await?;
+        let _past_cancelling = update.past_cancelling()?;
         update.installing();
         place.install(&bytes, &offer.manifest)?;
         crate::restart::after_closing(place.program());

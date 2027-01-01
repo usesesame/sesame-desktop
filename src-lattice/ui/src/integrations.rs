@@ -880,9 +880,15 @@ impl Desktop {
                     return;
                 }
                 IntegrationMsg::UpdateCancel => {
-                    self.integrations.about.checking = None;
-                    self.integrations.about.progress = None;
-                    self.integrations.about.update_message = Some("Update check cancelled.".into());
+                    let about = &mut self.integrations.about;
+                    if let Some(token) = about.checking.take()
+                        && let Err(installing) = Arc::try_unwrap(token)
+                    {
+                        about.checking = Some(installing);
+                        return;
+                    }
+                    about.progress = None;
+                    about.update_message = Some("Update check cancelled.".into());
                     return;
                 }
                 _ => {}
