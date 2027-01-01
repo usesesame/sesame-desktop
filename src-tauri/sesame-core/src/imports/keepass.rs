@@ -10,12 +10,11 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::{
-    check_import_item_count, clean_import_field, imported_entry, kdbx, legacy_field,
-    normalise_folder, normalise_tags, otpauth_url, unsupported_otpauth_reason, usable_unique_urls,
+    check_import_item_count, clean_import_field, imported_entry, is_usable_code, kdbx,
+    legacy_field, normalise_folder, normalise_tags, otpauth_url, usable_unique_urls,
     usable_web_url, ImportedDocument, ParsedImport,
 };
 use crate::{
-    snapshot::totp_from_value,
     types::*,
     util::{non_empty, normalise_url, random_id, unix_timestamp},
     VaultEntry, VaultResult,
@@ -257,7 +256,7 @@ impl KeepassDatabase<'_> {
             .filter_map(|node| Some((keepass_id(child_text(*node, "UUID"))?, *node)))
             .collect();
         let mut parsed = ParsedImport {
-            keepass_database: true,
+            from_keepass: true,
             ..ParsedImport::default()
         };
         let mut file_bytes = 0;
@@ -453,7 +452,7 @@ fn take_totp(fields: &mut Fields) -> Option<String> {
         );
         ("TOTP Seed", link)
     };
-    if unsupported_otpauth_reason(&link).is_some() || totp_from_value(&link).is_none() {
+    if !is_usable_code(&link) {
         return None;
     }
     fields.take(key).zeroize();

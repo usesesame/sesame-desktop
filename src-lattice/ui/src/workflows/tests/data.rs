@@ -24,6 +24,7 @@ fn an_import_starts_from_the_chosen_format() {
     assert_eq!(sent(&held), ["firefox-csv"]);
     assert!(page(&rt).contains("Import up to 3 items"));
     assert!(page(&rt).contains("Sesame skips exact copies"));
+    assert!(!page(&rt).contains("also when only the folder is different"));
     click(&mut rt, "include-matches");
     assert!(page(&rt).contains("Import 3 items"));
     click(&mut rt, "import-cancel");
@@ -95,6 +96,19 @@ fn a_keepassxc_database_asks_for_its_password_before_the_file() {
     assert_eq!(sent(&held), [KEEPASS_DATABASE]);
     assert!(rt.program.store.connected.proof.is_empty());
     assert!(input::node(&rt, "import-proof").is_some());
+    assert!(page(&rt).contains("also when only the folder is different or a tag is new"));
+
+    let plan = rt.program.store.connected.import_plan.as_mut().unwrap();
+    let plan = Arc::get_mut(plan).unwrap();
+    plan.already_saved = 0;
+    plan.documents_already_saved = 2;
+    refresh(&mut rt);
+    assert!(page(&rt).contains("Import up to 3 items"));
+
+    click(&mut rt, "import-cancel");
+    choose(&mut rt, database + 1);
+    click(&mut rt, "import-choose");
+    pump_worker(&mut rt);
     assert!(page(&rt).contains("also when only the folder is different or a tag is new"));
 }
 

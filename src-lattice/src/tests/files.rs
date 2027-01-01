@@ -168,6 +168,7 @@ fn a_keepass_import_files_logins_in_their_groups_and_says_what_the_csv_lacks() {
     )
     .unwrap();
     let plan = profile.preview("keepass-csv", &csv).unwrap();
+    assert!(plan.from_keepass && !plan.encrypted);
     assert_eq!((plan.supplied, plan.left_out), (3, 0));
     assert_eq!(
         plan.notes,

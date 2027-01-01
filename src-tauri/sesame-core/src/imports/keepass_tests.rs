@@ -1,5 +1,9 @@
 use super::*;
-use crate::imports::parse_keepass_database;
+use crate::imports::{
+    accept_import, parse_keepass_database, IMPORT_TOO_MANY_ENTRIES, KEEPASS_DATABASE,
+    MAX_IMPORT_ITEMS,
+};
+use crate::snapshot::totp_from_value;
 
 const PASSWORD: &str = "open sesame demo";
 const EVERYTHING: &[u8] =
@@ -462,6 +466,25 @@ fn a_login_with_hundreds_of_files_keeps_them_all_without_wasting_memory() {
     assert!(files
         .iter()
         .all(|files| files.capacity() <= 2 * MAX_ATTACHMENTS_PER_DOCUMENT));
+}
+
+#[test]
+fn more_documents_than_an_import_can_hold_stop_it() {
+    let files = (MAX_IMPORT_ITEMS + 1) * MAX_ATTACHMENTS_PER_DOCUMENT;
+    let copies = "<Binary><Key>a</Key><Value Ref=\"0\"/></Binary>".repeat(files);
+    let error = imported_after(
+        |xml| xml.replacen("<Binary>", &format!("{copies}<Binary>"), 1),
+        &[("0", 1)],
+    )
+    .err();
+    assert_eq!(error.as_deref(), Some(IMPORT_TOO_MANY_ENTRIES));
+
+    let mut parsed = ParsedImport::default();
+    parsed
+        .documents
+        .resize_with(MAX_IMPORT_ITEMS + 1, Default::default);
+    let error = accept_import(parsed, KEEPASS_DATABASE).err();
+    assert_eq!(error.as_deref(), Some(IMPORT_TOO_MANY_ENTRIES));
 }
 
 #[test]

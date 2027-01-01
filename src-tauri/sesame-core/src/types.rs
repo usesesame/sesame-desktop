@@ -495,6 +495,7 @@ pub struct ImportPreview {
     pub identities: usize,
     pub ssh_keys: usize,
     pub documents: usize,
+    pub documents_already_saved: usize,
     pub parts_not_imported: usize,
     pub passkeys_not_imported: usize,
     pub references_not_followed: usize,

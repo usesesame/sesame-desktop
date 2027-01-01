@@ -128,6 +128,7 @@ fn usable_web_url(value: &str) -> bool {
     value.chars().count() <= 2_048 && crate::util::saved_web_url(value).is_some()
 }
 
+#[derive(Default)]
 pub struct ImportedDocument {
     pub folder: String,
     pub document: DocumentMetadata,
@@ -144,7 +145,7 @@ pub struct ParsedImport {
     pub parts_not_imported: usize,
     pub passkeys_not_imported: usize,
     pub references_not_followed: usize,
-    pub keepass_database: bool,
+    pub from_keepass: bool,
     /// Aggregate-only: disclosure must not release import content to the webview.
     pub intentionally_omitted_items: usize,
     pub accounting: ImportAccounting,
@@ -188,7 +189,10 @@ pub fn parse_import_entries(content: &str, source: &str) -> VaultResult<ParsedIm
         }
         "keepass-csv" => {
             let (entries, logins, omissions) = import_keepass_csv_entries(content)?;
-            login_only_parsed_import(entries, logins, omissions)
+            ParsedImport {
+                from_keepass: true,
+                ..login_only_parsed_import(entries, logins, omissions)
+            }
         }
         "chrome-csv" => {
             let (entries, logins, omissions) = import_browser_csv_entries(content, "Chrome")?;
@@ -1004,8 +1008,28 @@ pub fn import_keepass_csv_entries(
     remove_shared_root_folder(&mut entries);
     for entry in &mut entries {
         entry.folder = normalise_folder(&entry.folder)?;
+        hide_unusable_code(entry)?;
     }
     Ok((entries, fidelity, omissions))
+}
+
+fn hide_unusable_code(entry: &mut VaultEntry) -> VaultResult<()> {
+    let Some(code) = entry.totp.as_ref().filter(|code| !is_usable_code(code)) else {
+        return Ok(());
+    };
+    if let Some(hidden) = legacy_field("TOTP", code.clone(), None)? {
+        entry
+            .custom_fields
+            .extend(crate::custom_fields::from_legacy(&[hidden]));
+        entry.totp.zeroize();
+    }
+    Ok(())
+}
+
+fn is_usable_code(value: &str) -> bool {
+    let unsupported =
+        value.starts_with("otpauth://") && unsupported_otpauth_reason(value).is_some();
+    !unsupported && totp_from_value(value).is_some()
 }
 
 fn remove_shared_root_folder(entries: &mut [VaultEntry]) {

@@ -235,6 +235,7 @@ pub(crate) fn choose(
             file,
             codes,
             encrypted: format == KEEPASS_DATABASE,
+            from_keepass: format == KEEPASS_DATABASE || format == "keepass-csv",
             supplied: p.accounting.supplied,
             left_out: p.accounting.omitted(),
             groups: groups(&p.accounting),
@@ -246,6 +247,7 @@ pub(crate) fn choose(
                 + p.ssh_keys
                 + p.documents,
             already_saved: p.already_saved,
+            documents_already_saved: p.documents_already_saved,
             counts: vec![
                 ("Logins", p.total_entries),
                 ("Secure notes", p.secure_notes),

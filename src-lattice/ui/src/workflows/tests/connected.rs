@@ -709,6 +709,7 @@ fn an_import_shows_what_is_left_out_before_saving() {
         source: "Aegis JSON",
         file: "codes.json".into(),
         encrypted: false,
+        from_keepass: false,
         codes: true,
         supplied: 3,
         left_out: 1,
@@ -720,6 +721,7 @@ fn an_import_shows_what_is_left_out_before_saving() {
         notes: vec!["Sesame will leave out 1 code.".into()],
         counts: vec![("Logins", 2), ("Cards", 0)],
         already_saved: 0,
+        documents_already_saved: 0,
         total: 2,
         cancel: Box::new(|| {}),
     }));

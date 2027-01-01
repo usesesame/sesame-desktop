@@ -109,15 +109,26 @@ fn a_keepassxc_export_keeps_its_groups_as_folders() {
 }
 
 #[test]
-fn a_keepassxc_export_adds_no_extra_fields_of_its_own() {
+fn a_keepassxc_export_adds_only_a_hidden_field_for_a_code_sesame_cannot_use() {
     for entry in keepass(KEEPASSXC) {
-        let labels: Vec<_> = entry
+        let fields: Vec<_> = entry
             .custom_fields
             .iter()
-            .map(|field| field.label.as_str())
+            .map(|field| (field.label.as_str(), field.kind.as_str()))
             .collect();
-        assert!(labels.is_empty(), "{}: {labels:?}", entry.title);
+        if entry.title == "Steam" {
+            assert_eq!(fields, [("TOTP", "secret")]);
+            assert!(entry.custom_fields[0].value.contains("encoder=steam"));
+            assert_eq!(entry.totp, None);
+        } else {
+            assert!(fields.is_empty(), "{}: {fields:?}", entry.title);
+            assert_eq!(entry.totp.is_some(), entry.title == "Ferry");
+        }
     }
+    let unreadable =
+        &keepass("Title,Username,Password,URL,TOTP\nBoat,alex,fictional-one,,not a code\n")[0];
+    assert_eq!(unreadable.totp, None);
+    assert_eq!(unreadable.custom_fields[0].value, "not a code");
 }
 
 #[test]

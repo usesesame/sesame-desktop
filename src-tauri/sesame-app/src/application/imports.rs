@@ -215,10 +215,20 @@ pub(super) fn hold_import(
             if !seen_import_keys.insert(key) {
                 duplicate_entries += 1;
             }
-        } else if parsed.keepass_database && saved_without_account.contains(entry.title.as_str()) {
+        } else if parsed.from_keepass && saved_without_account.contains(entry.title.as_str()) {
             already_saved += 1;
         }
     }
+    let saved_documents: HashSet<_> = payload
+        .documents
+        .iter()
+        .map(|saved| saved.title.as_str())
+        .collect();
+    let documents_already_saved = parsed
+        .documents
+        .iter()
+        .filter(|imported| saved_documents.contains(imported.document.title.as_str()))
+        .count();
     let preview = ImportPreview {
         total_entries: parsed.entries.len(),
         already_saved,
@@ -233,6 +243,7 @@ pub(super) fn hold_import(
         identities: parsed.identities.len(),
         ssh_keys: parsed.ssh_keys.len(),
         documents: parsed.documents.len(),
+        documents_already_saved,
         parts_not_imported: parsed.parts_not_imported,
         passkeys_not_imported: parsed.passkeys_not_imported,
         references_not_followed: parsed.references_not_followed,
@@ -268,7 +279,7 @@ pub fn commit_import_in_state(
     let session = session
         .as_mut()
         .ok_or("Unlock your vault before importing.")?;
-    let (keepass_database, parts) = {
+    let (from_keepass, parts) = {
         let mut slot = state
             .pending_import
             .lock()
@@ -280,7 +291,7 @@ pub fn commit_import_in_state(
             presence.require(state.session_epoch())?;
         }
         let pending = take_matching(&mut slot, import_id.trim())?;
-        (pending.keepass_database, pending.into_parts())
+        (pending.from_keepass, pending.into_parts())
     };
     let (imported, secure_notes, cards, identities, ssh_keys, mut documents) = parts;
     let payload = session.open_payload()?;
@@ -291,7 +302,7 @@ pub fn commit_import_in_state(
         imported
             .into_iter()
             .filter(|entry| {
-                let skip = if keepass_database {
+                let skip = if from_keepass {
                     saved_logins.hold_exact_copy(entry)
                 } else {
                     should_skip_exact_duplicate(entry, &existing_by_key)

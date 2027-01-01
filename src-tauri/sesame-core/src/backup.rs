@@ -1508,6 +1508,24 @@ mod tests {
     }
 
     #[test]
+    fn only_a_copy_of_the_last_saved_vault_counts_as_a_backup() {
+        let directory = TestDirectory::new("older-copy");
+        let vault = directory.0.join("vault.sesame");
+        let older = directory.0.join("older.sesame");
+        fs::write(&vault, SOURCE).expect("vault");
+        fs::write(&older, SOURCE).expect("older copy");
+        let opened =
+            VaultLoader::load(SOURCE, Credential::MasterPassword(PASSWORD)).expect("opened");
+        let mut session = UnlockedVault::from_opened(vault.clone(), &opened).expect("session");
+        assert!(holds_saved_vault(&older, &session));
+
+        let payload = session.open_payload().expect("payload").clone();
+        commit_payload_change(&mut session, payload).expect("newer vault");
+        assert!(holds_saved_vault(&vault, &session));
+        assert!(!holds_saved_vault(&older, &session));
+    }
+
+    #[test]
     fn pruning_removes_local_backup_files_and_reports_the_count() {
         let directory = TestDirectory::new("prune-backups");
         let vault = directory.0.join("vault.sesame");

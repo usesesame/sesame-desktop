@@ -1064,7 +1064,8 @@ impl Desktop {
             .child(el("h3").text("Bring your data in"));
         if let Some(plan) = &s.import_plan {
             let count = plan.total;
-            let may_skip = plan.already_saved > 0 && !s.include_duplicates;
+            let may_skip =
+                plan.already_saved + plan.documents_already_saved > 0 && !s.include_duplicates;
             let line = |label: &'static str, n: usize| {
                 el("article")
                     .key(label)
@@ -1114,7 +1115,7 @@ impl Desktop {
                             "Already in your vault",
                             if s.include_duplicates {
                                 "Sesame adds these logins again, even exact copies."
-                            } else if plan.encrypted {
+                            } else if plan.from_keepass {
                                 "Sesame skips exact copies and adds the rest as separate logins, also when only the folder is different or a tag is new."
                             } else {
                                 "Sesame skips exact copies and adds the rest as separate logins."

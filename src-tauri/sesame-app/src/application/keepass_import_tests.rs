@@ -6,7 +6,7 @@ use crate::application::passkey_keys::sign;
 use crate::release::{ReleasePresence, PRESENCE_REQUIRED};
 use crate::test_support::{granted_presence, TestVault};
 use crate::vault::backup::{KEPT_REVISIONS_PER_LABEL, VAULT_FILE_DAMAGED};
-use crate::vault::imports::{ImportedDocument, ParsedImport};
+use crate::vault::imports::{parse_import_entries, ImportedDocument, ParsedImport};
 use crate::vault::pending_import::PendingImport;
 use crate::vault::{
     random_id, Attachment, DocumentMetadata, ImportPreviewResult, ImportResult, VaultEntry,
@@ -251,7 +251,7 @@ fn a_login_with_only_a_password_comes_in_once_and_no_guess_is_confirmed() {
         entry.password = password.to_string();
         let parsed = ParsedImport {
             entries: vec![entry],
-            keepass_database: true,
+            from_keepass: true,
             ..ParsedImport::default()
         };
         hold_import(&vault.state, parsed).expect("import preview")
@@ -267,6 +267,42 @@ fn a_login_with_only_a_password_comes_in_once_and_no_guess_is_confirmed() {
     let result = commit(&vault, &second.import_id);
     assert_eq!(result.imported_entries, 0);
     assert_eq!(result.skipped_exact_duplicates, 1);
+}
+
+#[test]
+fn a_keepass_csv_is_compared_like_the_database() {
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let hold = |harbor_group: &str| {
+        let csv = format!(
+            "Group,Title,Username,Password,URL\n{harbor_group},Harbor,alex,fictional-one,https://harbor.example\nRoot,Garage door,,fictional-two,\n"
+        );
+        let parsed = parse_import_entries(&csv, "keepass-csv").expect("KeePass CSV");
+        hold_import(&vault.state, parsed).expect("import preview")
+    };
+    let first = hold("Root/Boats");
+    assert_eq!(commit(&vault, &first.import_id).imported_entries, 2);
+
+    let same = hold("Root/Boats");
+    assert_eq!(same.preview.already_saved, 2);
+    assert_eq!(commit(&vault, &same.import_id).imported_entries, 0);
+
+    let moved = hold("Root/Harbour");
+    assert_eq!(commit(&vault, &moved.import_id).imported_entries, 1);
+}
+
+#[test]
+fn documents_that_outlived_their_logins_are_announced_as_already_saved() {
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let first = preview(&vault);
+    assert_eq!(first.preview.documents_already_saved, 0);
+    commit(&vault, &first.import_id);
+    vault.seed(|payload| payload.entries.clear());
+
+    let second = preview(&vault);
+    assert_eq!(second.preview.already_saved, 0);
+    assert_eq!(second.preview.documents_already_saved, 2);
+    let result = commit(&vault, &second.import_id);
+    assert_eq!((result.imported_entries, result.imported_documents), (5, 0));
 }
 
 #[test]
