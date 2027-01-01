@@ -161,7 +161,11 @@ fn settings_say_what_closing_does_when_the_desktop_shows_no_tray() {
         fn always_starts_minimized(&self) -> bool {
             true
         }
-        fn open_external_url(&mut self, _: &str) -> Result<(), String> {
+        fn open_external_url(
+            &mut self,
+            _: &str,
+            _: Box<dyn Fn() -> bool + Send>,
+        ) -> Result<(), String> {
             Ok(())
         }
         fn set_autostart(&mut self, _: bool, _: bool) -> Result<(), String> {
@@ -1049,7 +1053,11 @@ fn shell_events_and_shell_host_bridge_enforce_lock_and_round2_followups() {
                 minimized_startup: true,
             }
         }
-        fn open_external_url(&mut self, url: &str) -> Result<(), String> {
+        fn open_external_url(
+            &mut self,
+            url: &str,
+            _: Box<dyn Fn() -> bool + Send>,
+        ) -> Result<(), String> {
             let mut log = self.0.lock().unwrap();
             if log.fail_next {
                 log.fail_next = false;

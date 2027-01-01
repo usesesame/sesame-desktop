@@ -1582,7 +1582,9 @@ impl Desktop {
                         return;
                     }
                     if let Some(host) = self.shell_host.as_mut()
-                        && host.open_external_url(&url).is_err()
+                        && host
+                            .open_external_url(&url, self.store.same_session())
+                            .is_err()
                     {
                         self.integrations.about.link_error =
                             Some("Desktop browser could not open the link.");

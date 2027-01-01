@@ -415,6 +415,17 @@ impl Worker {
             }))
             .map_err(|_| Failure::Busy)
     }
+    pub(super) fn same_session(&self) -> impl Fn() -> bool + Send + use<> {
+        let permit = self.gate.clone().map(|gate| (gate.generation(), gate));
+        let current = self.epoch.clone();
+        let epoch = current.load(Ordering::SeqCst);
+        move || {
+            permit
+                .as_ref()
+                .is_none_or(|(id, gate)| id.is_some() && gate.generation() == *id)
+                && current.load(Ordering::SeqCst) == epoch
+        }
+    }
     pub(super) fn lock(&mut self) {
         self.epoch.fetch_add(1, Ordering::SeqCst);
         if let Some(revoke) = &self.revoke {

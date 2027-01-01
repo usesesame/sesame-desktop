@@ -304,8 +304,12 @@ impl ShellHost for DesktopShell {
             .map_or(enabled, |system| system.enabled(enabled));
         (enabled, self.installed || enabled && self.minimized)
     }
-    fn open_external_url(&mut self, url: &str) -> Result<(), String> {
-        self.native.open_external_url(url)
+    fn open_external_url(
+        &mut self,
+        url: &str,
+        still_wanted: Box<dyn Fn() -> bool + Send>,
+    ) -> Result<(), String> {
+        self.native.open_external_url(url, still_wanted)
     }
     fn set_autostart(&mut self, enabled: bool, minimized: bool) -> Result<(), String> {
         self.native.set_autostart(enabled, minimized)?;
