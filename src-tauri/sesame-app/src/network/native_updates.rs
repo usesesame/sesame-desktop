@@ -204,11 +204,20 @@ impl NativeOffer {
         live: &dyn Fn() -> bool,
         received: &dyn Fn(u64),
     ) -> VaultResult<Vec<u8>> {
-        let expected = usize::try_from(self.artifact.bytes).map_err(|_| INVALID)?;
-        if !live() || self.artifact.bytes > LIMIT || expected == 0 {
+        if !live() || self.artifact.bytes > LIMIT || self.artifact.bytes == 0 {
             return Err(INVALID.into());
         }
-        let mut response = get(endpoint(Some(&self.url))?, TRANSFER_LIMITS.download_total).await?;
+        let response = get(endpoint(Some(&self.url))?, TRANSFER_LIMITS.download_total).await?;
+        self.receive(response, live, received).await
+    }
+
+    async fn receive(
+        &self,
+        mut response: reqwest::Response,
+        live: &dyn Fn() -> bool,
+        received: &dyn Fn(u64),
+    ) -> VaultResult<Vec<u8>> {
+        let expected = usize::try_from(self.artifact.bytes).map_err(|_| INVALID)?;
         if response
             .content_length()
             .is_some_and(|len| len != self.artifact.bytes)
@@ -297,6 +306,65 @@ fn native_offers_require_the_named_installer_and_a_matching_signed_receipt() {
     native["platforms"][&target]["url"] = native["url"].clone();
     native["candidateReceipt"] = other["candidateReceipt"].clone();
     assert!(verified_offer("1.2.3", &name, &native, &trust).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn a_download_that_is_too_long_or_too_short_is_refused() {
+    use super::test_server::{Reply, TestServer};
+    use std::cell::Cell;
+    let receive = |expected: &[u8], reply: Reply| {
+        let server = TestServer::start(move |_| reply.clone());
+        let offer = NativeOffer {
+            artifact: ReceiptArtifact {
+                sha256: updater::sha256_hex(expected),
+                bytes: expected.len() as u64,
+            },
+            url: server.base(),
+        };
+        let most = Cell::new(0);
+        super::ensure_crypto_provider();
+        let outcome = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let response = reqwest::get(offer.url()).await.unwrap();
+                offer
+                    .receive(response, &|| true, &|bytes| most.set(bytes))
+                    .await
+            });
+        (outcome, most.get())
+    };
+    let without_a_length = |body: &str| {
+        let chunk = format!("{:x}\r\n{body}\r\n0\r\n\r\n", body.len());
+        Reply::bytes(200, chunk.into_bytes()).with_header("Transfer-Encoding", "chunked")
+    };
+    let refused = || Err(INVALID.into());
+    let package = b"fictional package";
+
+    let whole = (Ok(package.to_vec()), 17);
+    assert_eq!(receive(package, Reply::bytes(200, package.to_vec())), whole);
+    assert_eq!(
+        receive(package, without_a_length("fictional package")),
+        whole
+    );
+
+    for body in ["fictional", "fictional package and more"] {
+        let announced = Reply::bytes(200, body.into());
+        assert_eq!(receive(package, announced), (refused(), 0));
+    }
+    assert_eq!(
+        receive(package, without_a_length("fictional")),
+        (refused(), 9)
+    );
+    let longer = without_a_length("fictional package and more");
+    assert_eq!(receive(package, longer), (refused(), 0));
+
+    let mut cut_off = package.to_vec();
+    cut_off.resize(package.len() + 4096, 0);
+    let (outcome, most) = receive(&cut_off, Reply::truncated(200, package.to_vec()));
+    assert_eq!((outcome, most), (Err(INTERRUPTED.into()), 17));
 }
 
 #[cfg(test)]

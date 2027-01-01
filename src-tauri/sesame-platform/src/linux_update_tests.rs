@@ -148,3 +148,9 @@ fn a_program_outside_the_packages_is_not_updated() {
         assert!(package.installer(Path::new("/tmp/sesame")).is_some());
     }
 }
+
+#[test]
+fn apt_is_told_to_stop_instead_of_removing_other_programs() {
+    let apt = Installed::Deb.installer(Path::new("/tmp/sesame")).unwrap();
+    assert!(apt.get_args().any(|argument| argument == "--no-remove"));
+}
