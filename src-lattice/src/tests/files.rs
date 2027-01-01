@@ -147,6 +147,49 @@ fn an_import_says_what_it_leaves_out_and_how_to_undo_it() {
 }
 
 #[test]
+fn a_keepass_import_files_logins_in_their_groups_and_says_what_the_csv_lacks() {
+    let mut profile = Profile::new("keepass-import");
+    profile
+        .host
+        .manage_folder(FolderOp::Create("Work".into()), &|| true)
+        .unwrap();
+    let csv = profile.file("passwords.csv");
+    std::fs::write(
+        &csv,
+        include_str!("../../../src-tauri/sesame-core/tests/fixtures/imports/keepassxc-2.7.6.csv"),
+    )
+    .unwrap();
+    let plan = profile.preview("keepass-csv", &csv).unwrap();
+    assert_eq!((plan.supplied, plan.left_out), (6, 0));
+    assert!(
+        plan.notes
+            .iter()
+            .any(|note| note.starts_with("A KeePass CSV leaves out attachments"))
+    );
+    let proof = profile.proof();
+    profile
+        .change(Change::Import {
+            plan,
+            proof,
+            include_duplicates: false,
+        })
+        .unwrap();
+    let guard = profile.host.core().state.session.lock().unwrap();
+    let payload = guard.as_ref().unwrap().open_payload().unwrap();
+    let mut folders: Vec<_> = payload.folders.iter().map(|f| f.name.as_str()).collect();
+    folders.sort_unstable();
+    assert_eq!(
+        folders,
+        ["Recycle Bin", "Travel, 2026", "Work", "Work/Servers"]
+    );
+    let quay = payload.entries.iter().find(|e| e.title == "Quay").unwrap();
+    assert_eq!(
+        sesame_core::snapshot::folder_name_for(&payload, quay),
+        "Work"
+    );
+}
+
+#[test]
 fn a_backup_restores_with_a_named_safety_copy_and_clear_refusals() {
     #[cfg(target_os = "linux")]
     if run_in_test_wallet() {

@@ -3,6 +3,8 @@ use sesame_core::imports::{
     parse_import_entries,
 };
 
+const KEEPASSXC: &str = include_str!("fixtures/imports/keepassxc-2.7.6.csv");
+
 fn chrome(csv: &str) -> Vec<sesame_core::types::VaultEntry> {
     import_browser_csv_entries(csv, "Chrome")
         .expect("Chrome import")
@@ -78,6 +80,81 @@ fn firefox_and_keepass_exports_are_read_by_their_own_column_names() {
     .expect("KeePass import")
     .0;
     assert_eq!(keepass[0].password, "  secret  ");
+}
+
+fn keepass(csv: &str) -> Vec<sesame_core::types::VaultEntry> {
+    parse_import_entries(csv, "keepass-csv")
+        .expect("KeePass import")
+        .entries
+}
+
+#[test]
+fn a_keepassxc_export_keeps_its_groups_as_folders() {
+    let entries = keepass(KEEPASSXC);
+    let folders: Vec<_> = entries
+        .iter()
+        .map(|entry| (entry.title.as_str(), entry.folder.as_str()))
+        .collect();
+    assert_eq!(
+        folders,
+        [
+            ("Harbor", ""),
+            ("Quay", "Work"),
+            ("Lighthouse", "Work/Servers"),
+            ("Ferry", "Travel, 2026"),
+            ("Steam", "Travel, 2026"),
+            ("Old pier", "Recycle Bin"),
+        ]
+    );
+}
+
+#[test]
+fn a_keepassxc_export_adds_no_extra_fields_of_its_own() {
+    for entry in keepass(KEEPASSXC) {
+        let labels: Vec<_> = entry
+            .custom_fields
+            .iter()
+            .map(|field| field.label.as_str())
+            .collect();
+        assert!(labels.is_empty(), "{}: {labels:?}", entry.title);
+    }
+}
+
+#[test]
+fn a_keepassxc_export_keeps_when_a_login_was_made_and_last_changed() {
+    let entries = keepass(KEEPASSXC);
+    let quay = entries.iter().find(|entry| entry.title == "Quay").unwrap();
+    assert_eq!(quay.created_at, 1_641_092_645);
+    assert_eq!(quay.password_updated_at, 1_793_588_645);
+}
+
+#[test]
+fn a_keepass_date_that_is_unreadable_or_in_the_future_counts_as_today() {
+    let entries = keepass(
+        "\"Group\",\"Title\",\"Username\",\"Password\",\"URL\",\"Last Modified\",\"Created\"\n\"Root\",\"Example\",\"person\",\"secret\",\"\",\"9999-01-01T00:00:00Z\",\"yesterday\"\n",
+    );
+    assert_eq!(entries[0].created_at, entries[0].updated_at);
+    assert_eq!(entries[0].password_updated_at, entries[0].updated_at);
+}
+
+#[test]
+fn keepass_groups_without_a_shared_top_group_keep_their_whole_path() {
+    let entries = keepass(
+        "\"Group\",\"Title\",\"Username\",\"Password\",\"URL\",\"Account number\"\n\"Home/Bills\",\"Water\",\"person\",\"secret\",\"\",\"fictional-7\"\n\"Work\",\"Mail\",\"person\",\"secret\",\"\",\"\"\n",
+    );
+    assert_eq!(entries[0].folder, "Home/Bills");
+    assert_eq!(entries[1].folder, "Work");
+    assert_eq!(entries[0].custom_fields[0].value, "fictional-7");
+}
+
+#[test]
+fn a_very_long_keepass_group_is_shortened_instead_of_stopping_the_import() {
+    let group = "Deep/".repeat(60);
+    let entries = keepass(&format!(
+        "\"Group\",\"Title\",\"Username\",\"Password\",\"URL\"\n\"{group}\",\"Example\",\"person\",\"secret\",\"\"\n"
+    ));
+    assert!(entries[0].folder.starts_with("Deep/Deep/"));
+    assert!(entries[0].folder.chars().count() <= 100);
 }
 
 #[test]

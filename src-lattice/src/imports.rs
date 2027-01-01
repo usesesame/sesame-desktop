@@ -72,7 +72,7 @@ fn groups(accounting: &ImportAccounting) -> Vec<ImportGroup> {
     .collect()
 }
 
-fn notes(preview: &ImportPreview, codes: bool) -> Vec<String> {
+fn notes(preview: &ImportPreview, format: &str, codes: bool) -> Vec<String> {
     let mut notes = Vec::new();
     let left_out = preview.accounting.omitted();
     if left_out > 0 {
@@ -97,7 +97,12 @@ fn notes(preview: &ImportPreview, codes: bool) -> Vec<String> {
             )
         ));
     }
-    if !codes {
+    if format == "keepass-csv" {
+        notes.push(
+            "A KeePass CSV leaves out attachments, passkeys, tags, history and fields you added. Keep your old database until you have moved them."
+                .into(),
+        );
+    } else if !codes {
         notes.push(
             "Exports leave out file attachments. Save them from your old manager separately."
                 .into(),
@@ -190,7 +195,7 @@ pub(crate) fn choose(
             supplied: p.accounting.supplied,
             left_out: p.accounting.omitted(),
             groups: groups(&p.accounting),
-            notes: notes(&p, codes),
+            notes: notes(&p, format, codes),
             total: p.total_entries + p.secure_notes + p.cards + p.identities + p.ssh_keys,
             already_saved: p.already_saved,
             counts: vec![
