@@ -325,7 +325,7 @@ fn native_offers_require_the_named_installer_and_a_matching_signed_receipt() {
 
 #[cfg(test)]
 #[test]
-fn a_download_that_is_too_long_or_too_short_is_refused() {
+fn a_download_of_the_wrong_size_or_contents_is_refused() {
     use super::test_server::{Reply, TestServer};
     use std::cell::Cell;
     let receive = |expected: &[u8], reply: Reply| {
@@ -365,6 +365,12 @@ fn a_download_that_is_too_long_or_too_short_is_refused() {
         whole
     );
 
+    for changed in [
+        Reply::bytes(200, b"fictional pockage".to_vec()),
+        without_a_length("fictional pockage"),
+    ] {
+        assert_eq!(receive(package, changed), (refused(), 17));
+    }
     for body in ["fictional", "fictional package and more"] {
         let announced = Reply::bytes(200, body.into());
         assert_eq!(receive(package, announced), (refused(), 0));
