@@ -95,6 +95,7 @@ fn a_keepassxc_database_asks_for_its_password_before_the_file() {
     assert_eq!(sent(&held), [KEEPASS_DATABASE]);
     assert!(rt.program.store.connected.proof.is_empty());
     assert!(input::node(&rt, "import-proof").is_some());
+    assert!(page(&rt).contains("even a tag or folder, is added as a separate login"));
 }
 
 #[test]

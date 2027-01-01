@@ -9,8 +9,8 @@ use crate::vault::imports::{
 };
 use crate::vault::pending_import::{take_matching, PendingImport};
 use crate::vault::snapshot::{
-    duplicate_key, entries_by_duplicate_key, is_duplicate_key_eligible, is_filed_under,
-    should_skip_exact_duplicate,
+    duplicate_key, entries_by_duplicate_key, entry_contents_match, folder_name, folder_name_for,
+    is_duplicate_key_eligible, should_skip_exact_duplicate,
 };
 use crate::vault::storage::{commit_payload_change, ensure_folder_named, materialize_entry_folder};
 use crate::vault::{
@@ -67,6 +67,19 @@ fn holds_same_files(saved: &DocumentMetadata, imported: &DocumentMetadata) -> bo
             .all(|(saved, imported)| {
                 saved.filename == imported.filename && saved.data == imported.data
             })
+}
+
+fn is_same_folder(saved: &str, imported: &str) -> bool {
+    imported.is_empty() || saved.eq_ignore_ascii_case(imported)
+}
+
+fn holds_same_folder_and_tags(
+    payload: &VaultPayload,
+    saved: &VaultEntry,
+    imported: &VaultEntry,
+) -> bool {
+    is_same_folder(&folder_name_for(payload, saved), &imported.folder)
+        && imported.tags.iter().all(|tag| saved.tags.contains(tag))
 }
 
 pub fn preview_import_in_state(
@@ -226,7 +239,7 @@ pub fn commit_import_in_state(
     let session = session
         .as_mut()
         .ok_or("Unlock your vault before importing.")?;
-    let (imported, secure_notes, cards, identities, ssh_keys, mut documents) = {
+    let (keepass_database, parts) = {
         let mut slot = state
             .pending_import
             .lock()
@@ -237,8 +250,10 @@ pub fn commit_import_in_state(
         if holds_secrets {
             presence.require(state.session_epoch())?;
         }
-        take_matching(&mut slot, import_id.trim())?.into_parts()
+        let pending = take_matching(&mut slot, import_id.trim())?;
+        (pending.keepass_database, pending.into_parts())
     };
+    let (imported, secure_notes, cards, identities, ssh_keys, mut documents) = parts;
     let payload = session.open_payload()?;
     let existing_by_key = entries_by_duplicate_key(&payload.entries);
     let mut skipped_exact_duplicates = 0;
@@ -246,7 +261,18 @@ pub fn commit_import_in_state(
         imported
             .into_iter()
             .filter(|entry| {
-                let skip = should_skip_exact_duplicate(entry, &existing_by_key, &payload.folders);
+                let skip = if keepass_database {
+                    existing_by_key
+                        .get(&duplicate_key(entry))
+                        .is_some_and(|existing| {
+                            existing.iter().any(|saved| {
+                                entry_contents_match(saved, entry)
+                                    && holds_same_folder_and_tags(&payload, saved, entry)
+                            })
+                        })
+                } else {
+                    should_skip_exact_duplicate(entry, &existing_by_key)
+                };
                 if skip {
                     skipped_exact_duplicates += 1;
                 }
@@ -260,10 +286,8 @@ pub fn commit_import_in_state(
         documents.retain(|imported| {
             let saved = payload.documents.iter().any(|saved| {
                 holds_same_files(saved, &imported.document)
-                    && is_filed_under(
-                        &payload.folders,
-                        saved.folder_id.as_deref(),
-                        "",
+                    && is_same_folder(
+                        &folder_name(&payload, saved.folder_id.as_deref()),
                         &imported.folder,
                     )
             });

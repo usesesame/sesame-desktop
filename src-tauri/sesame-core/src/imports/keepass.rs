@@ -253,7 +253,10 @@ impl KeepassDatabase<'_> {
             .iter()
             .filter_map(|node| Some((keepass_id(child_text(*node, "UUID"))?, *node)))
             .collect();
-        let mut parsed = ParsedImport::default();
+        let mut parsed = ParsedImport {
+            keepass_database: true,
+            ..ParsedImport::default()
+        };
         let mut file_bytes = 0;
         for node in nodes {
             let mut fields = self.fields(node);

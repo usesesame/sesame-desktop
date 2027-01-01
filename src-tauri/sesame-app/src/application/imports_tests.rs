@@ -764,7 +764,7 @@ fn a_preview_never_says_whether_a_guessed_password_is_right() {
             .iter()
             .map(|password| {
                 format!(
-                    ",login,{},,{},{},{password},\n",
+                    "Fictional,login,{},,{},{},{password},\n",
                     saved.title, saved.url, saved.username
                 )
             })

@@ -131,6 +131,39 @@ fn imported_files_share_the_folder_of_their_login_and_come_in_once() {
     assert_eq!(commit(&vault, &id).imported_documents, 1);
 }
 
+#[test]
+fn a_database_login_with_a_new_tag_or_another_folder_is_added_separately() {
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    let first = preview(&vault);
+    assert_eq!(commit(&vault, &first.import_id).imported_entries, 5);
+    vault.seed(|payload| {
+        for entry in &mut payload.entries {
+            match entry.title.as_str() {
+                "Harbor" => entry.tags.clear(),
+                "Steam" => entry.folder_id = None,
+                "Quay" => entry.tags.push("added in Sesame".to_string()),
+                _ => {}
+            }
+        }
+    });
+
+    let second = preview(&vault);
+    let result = commit(&vault, &second.import_id);
+    assert_eq!(result.imported_entries, 2);
+    assert_eq!(result.imported_documents, 0);
+
+    vault.seed(|payload| {
+        let folder = payload.folders[0].id.clone();
+        for entry in &mut payload.entries {
+            if entry.title == "Harbor" {
+                entry.folder_id = Some(folder.clone());
+            }
+        }
+    });
+    let third = preview(&vault);
+    assert_eq!(commit(&vault, &third.import_id).imported_entries, 0);
+}
+
 fn saved_backups(vault: &TestVault) -> Vec<(String, Vec<u8>)> {
     let folder = vault.path().with_file_name("backups");
     let mut backups: Vec<_> = std::fs::read_dir(folder)

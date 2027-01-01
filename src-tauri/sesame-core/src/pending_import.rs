@@ -21,6 +21,7 @@ pub struct PendingImport {
     pub identities: Vec<Identity>,
     pub ssh_keys: Vec<SshKey>,
     pub documents: Vec<ImportedDocument>,
+    pub keepass_database: bool,
     created: Instant,
 }
 
@@ -38,6 +39,7 @@ impl PendingImport {
             identities: parsed.identities,
             ssh_keys: parsed.ssh_keys,
             documents: parsed.documents,
+            keepass_database: parsed.keepass_database,
             created,
         }
     }

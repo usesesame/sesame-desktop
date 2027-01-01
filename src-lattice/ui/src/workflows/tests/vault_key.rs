@@ -32,7 +32,7 @@ impl RecordVault for KeyVault {
             source: IMPORT_SOURCES[source].1,
             file: "fictional.csv".into(),
             codes: false,
-            encrypted: false,
+            encrypted: IMPORT_SOURCES[source].0 == KEEPASS_DATABASE,
             supplied: 3,
             groups: vec![],
             left_out: 0,

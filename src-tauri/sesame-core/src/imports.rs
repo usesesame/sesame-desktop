@@ -144,6 +144,7 @@ pub struct ParsedImport {
     pub parts_not_imported: usize,
     pub passkeys_not_imported: usize,
     pub references_not_followed: usize,
+    pub keepass_database: bool,
     /// Aggregate-only: disclosure must not release import content to the webview.
     pub intentionally_omitted_items: usize,
     pub accounting: ImportAccounting,

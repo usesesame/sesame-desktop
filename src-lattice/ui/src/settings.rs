@@ -1114,6 +1114,8 @@ impl Desktop {
                             "Already in your vault",
                             if s.include_duplicates {
                                 "Sesame adds these logins again, even exact copies."
+                            } else if plan.encrypted {
+                                "Sesame skips exact copies. Anything changed, even a tag or folder, is added as a separate login."
                             } else {
                                 "Sesame skips exact copies and adds the rest as separate logins."
                             },
