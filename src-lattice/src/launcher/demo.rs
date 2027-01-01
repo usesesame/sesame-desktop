@@ -89,7 +89,7 @@ impl Demo {
     }
 }
 
-fn login(sample: &Sample, now: u64) -> VaultResult<VaultEntry> {
+fn login(sample: &Sample, length: u16, now: u64) -> VaultResult<VaultEntry> {
     let &(title, site, username, folder, minutes_ago) = sample;
     let mut entry = VaultEntry::default();
     entry.id = random_id();
@@ -100,7 +100,7 @@ fn login(sample: &Sample, now: u64) -> VaultResult<VaultEntry> {
         format!("https://{site}")
     };
     entry.username = username.into();
-    entry.password = generate_password(PasswordStyle::Characters(20))?.to_string();
+    entry.password = generate_password(PasswordStyle::Characters(length))?.to_string();
     entry.folder_id = Some(folder.into());
     entry.last_used_at = Some(now - minutes_ago * 60);
     entry.recovery_not_applicable = true;
@@ -128,11 +128,9 @@ fn add_samples(items: &mut VaultPayload, now: u64) -> VaultResult<()> {
         })
         .into();
     for (index, sample) in LOGINS.iter().enumerate() {
-        let mut entry = login(sample, now)?;
+        let length = if WEAK.contains(&index) { 6 } else { 20 };
+        let mut entry = login(sample, length, now)?;
         entry.favourite = FAVOURITES.contains(&index);
-        if WEAK.contains(&index) {
-            entry.password = generate_password(PasswordStyle::Characters(6))?.to_string();
-        }
         if !WITHOUT_CODES.contains(&index) {
             entry.totp = Some(code_secret()?);
         }

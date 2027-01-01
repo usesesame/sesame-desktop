@@ -137,6 +137,7 @@ struct Opening {
     create: bool,
     theme: Option<Theme>,
     integrations: bool,
+    unlock_hint: Option<&'static str>,
     shell: Option<DesktopShell>,
     #[cfg(feature = "test-bridge")]
     test: Option<crate::test_bridge::Test>,
@@ -196,6 +197,9 @@ fn open(
         core.record_unwatched_screen();
         let _ = writeln!(std::io::stderr(), "screen_lock_unwatched");
         app = app.without_screen_lock(session);
+    }
+    if let Some(hint) = opening.unlock_hint {
+        app = app.with_unlock_hint(hint);
     }
     if let Some(shell) = opening.shell {
         app = app.with_shell_host(shell);
@@ -329,6 +333,7 @@ fn installed(args: impl Iterator<Item = std::ffi::OsString>) -> Result<(), Strin
                 paths,
                 theme: None,
                 integrations: true,
+                unlock_hint: None,
                 shell: Some(shell),
                 #[cfg(feature = "test-bridge")]
                 test: Some(test),
@@ -359,19 +364,19 @@ fn open_demo(
     theme: Option<Theme>,
     monitor: Monitor,
 ) -> Result<(Window, Theme, OpenProfile), String> {
-    let (window, theme, profile) = open(
+    open(
         Opening {
             paths: demo.paths.clone(),
             create: false,
             theme,
             integrations: false,
+            unlock_hint: Some(demo::HINT),
             shell: None,
             #[cfg(feature = "test-bridge")]
             test: None,
         },
         || Ok((monitor, None)),
-    )?;
-    Ok((window.with_unlock_hint(demo::HINT), theme, profile))
+    )
 }
 
 #[cfg(any(target_os = "linux", windows))]
@@ -427,6 +432,7 @@ fn preview(config: LaunchConfig) -> Result<(), String> {
             create,
             theme: config.theme,
             integrations: config.integrations,
+            unlock_hint: None,
             shell,
             #[cfg(feature = "test-bridge")]
             test: None,

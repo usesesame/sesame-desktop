@@ -230,8 +230,8 @@ fn unlocked_demo(demo: &demo::Demo) -> (Window, HostSession, OpenProfile) {
     let (monitor, session) = Monitor::from_host(HostState::Active);
     let (mut window, _, profile) = open_demo(demo, None, monitor).unwrap();
     window.runtime.view_mut().update().unwrap();
-    enter(&mut window, "master-password", demo::PASSWORD);
     assert!(shows(&window, demo::HINT));
+    enter(&mut window, "master-password", demo::PASSWORD);
     click(&mut window, "unlock-vault");
     wait_for(&mut window, |window| {
         window.runtime.program.page() == Some(Page::Vault)
@@ -240,7 +240,7 @@ fn unlocked_demo(demo: &demo::Demo) -> (Window, HostSession, OpenProfile) {
 }
 
 #[test]
-fn the_demo_connects_to_no_browser_terminal_or_desktop() {
+fn the_demo_starts_with_no_outside_connection_and_website_icons_off() {
     if run_in_test_wallet() {
         return;
     }
@@ -254,6 +254,10 @@ fn the_demo_connects_to_no_browser_terminal_or_desktop() {
     settings_tab(&mut window, "settings-tab-general");
     assert!(shows(&window, "The system tray is unavailable."));
     assert!(shows(&window, "Unavailable for this vault."));
+    let icons = node(&window, "toggle-website-icons").unwrap();
+    let doc = &window.runtime.view().doc;
+    let switch = doc.element(icons).unwrap();
+    assert_eq!(switch.get_attr("aria-checked"), Some("false"));
 }
 
 #[test]
@@ -275,7 +279,6 @@ fn a_new_vault_in_the_demo_does_not_show_the_demo_password() {
     wait_for(&mut window, |window| node(window, "setup-saved").is_some());
     click(&mut window, "setup-interrupt-recovery");
     reach(&mut window, "master-password");
-    enter(&mut window, "master-password", &password);
     assert!(!shows(&window, demo::HINT));
 }
 
@@ -351,6 +354,7 @@ fn nothing_opens_the_profile_before_its_lock_and_copy() {
         create: false,
         theme: None,
         integrations: false,
+        unlock_hint: None,
         shell: None,
         #[cfg(feature = "test-bridge")]
         test: None,
@@ -386,6 +390,7 @@ fn a_computer_without_a_login_session_opens_and_keeps_its_gate_open() {
             create: false,
             theme: None,
             integrations: false,
+            unlock_hint: None,
             shell: None,
             #[cfg(feature = "test-bridge")]
             test: None,
@@ -447,6 +452,7 @@ fn a_second_graphical_login_keeps_the_vault_closed() {
             create: false,
             theme: None,
             integrations: false,
+            unlock_hint: None,
             shell: None,
             #[cfg(feature = "test-bridge")]
             test: None,

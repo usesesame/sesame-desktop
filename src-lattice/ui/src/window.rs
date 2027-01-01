@@ -66,6 +66,11 @@ impl Application {
         self
     }
 
+    pub fn with_unlock_hint(mut self, hint: &'static str) -> Self {
+        self.model.unlock.hint = Some(hint);
+        self
+    }
+
     pub fn into_runtime<M: TextMeasure>(self, stylist: Stylist, text: M) -> Runtime<Desktop, M> {
         let mut runtime = Runtime::new(self.model, stylist, text);
         if let Some(monitor) = self.monitor {
@@ -101,10 +106,6 @@ pub struct Window {
 }
 
 impl Window {
-    pub fn with_unlock_hint(mut self, hint: &'static str) -> Self {
-        self.runtime.program.unlock.hint = Some(hint);
-        self
-    }
     pub fn bind_broker(&mut self, broker: std::sync::Arc<dyn crate::approval::Bridge>) {
         self.runtime.program.quick_host = Some(std::sync::Arc::downgrade(&broker));
         self.broker = Some(broker);
