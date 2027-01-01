@@ -5367,14 +5367,12 @@ fn screens_system_theme_preserves_only_an_authorized_pending_copy() {
 }
 
 #[test]
-fn a_background_answer_leaves_a_pending_copy_alone_and_a_lock_still_stops_it() {
+fn another_answer_leaves_a_pending_copy_alone_and_a_lock_still_stops_it() {
     for lock in [false, true] {
         let (mut rt, mut host) = pending_password_copy();
-        rt.program.store.peeking = Some(u64::MAX);
         let answer = worker::ReplyMessage(u64::MAX, Err(Failure::Conflict));
         rt.sender().send(Msg::Finished(answer)).unwrap();
         rt.advance(Duration::ZERO);
-        assert!(rt.program.store.peeking.is_none());
         if lock {
             host.notify(HostState::Blocked);
             rt.advance(Duration::ZERO);
@@ -5392,16 +5390,6 @@ fn a_background_answer_leaves_a_pending_copy_alone_and_a_lock_still_stops_it() {
         assert!(!rt.program.workflows.release_armed);
         assert!(rt.clipboard().is_empty());
     }
-}
-
-#[test]
-fn any_other_answer_still_cancels_a_pending_copy() {
-    let (mut rt, _host) = pending_password_copy();
-    let answer = worker::ReplyMessage(u64::MAX, Err(Failure::Conflict));
-    rt.sender().send(Msg::Finished(answer)).unwrap();
-    rt.advance(Duration::ZERO);
-    assert!(rt.clipboard().is_empty());
-    assert!(rt.program.copy.result(true).is_none());
 }
 
 #[test]

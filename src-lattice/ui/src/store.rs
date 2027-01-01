@@ -54,7 +54,6 @@ pub(super) struct Store {
     pub(super) supports_notes: bool,
     pub(super) typing: Option<(u64, usize, std::time::Instant, Arc<()>)>,
     releasing: Option<(u64, usize, SecretField, ReleaseKind, bool)>,
-    overtaken: Option<u64>,
     mutating: Option<(u64, MutationKind)>,
 }
 
@@ -163,20 +162,6 @@ impl Store {
             .data
             .as_ref()
             .is_none_or(|data| data.desktop.asks_password)
-    }
-
-    pub(super) fn answers_in_background(&self, ticket: u64) -> bool {
-        self.connected.reading == Some(ticket)
-            || self.peeking == Some(ticket)
-            || self.account.asking == Some(ticket)
-            || self.noting_use() == Some(ticket)
-            || self.overtaken == Some(ticket)
-    }
-
-    fn forget_release(&mut self) {
-        if let Some((ticket, ..)) = self.releasing.take() {
-            self.overtaken = Some(ticket);
-        }
     }
 
     pub(super) fn noting_use(&self) -> Option<u64> {
@@ -604,15 +589,15 @@ impl Desktop {
 
     pub(super) fn retire_release(&mut self, cx: &mut Context<Msg>) {
         self.store.typing = None;
-        self.store.forget_release();
+        self.store.releasing = None;
         self.workflows.revealed.clear(Some(cx));
         self.workflows.presence.clear();
     }
 
-    pub(super) fn drop_overtaken_copy(&mut self) {
-        let waiting = matches!(self.store.releasing, Some((.., ReleaseKind::Copy, _)));
-        if waiting && self.workflows.release_armed {
-            self.store.forget_release();
+    pub(super) fn cancel_copy(&mut self) {
+        self.workflows.release_armed = false;
+        if matches!(self.store.releasing, Some((.., ReleaseKind::Copy, _))) {
+            self.store.releasing = None;
             self.items.from_list = None;
         }
     }

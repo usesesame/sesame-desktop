@@ -247,7 +247,6 @@ impl Program for Desktop {
         self.flow.asked = true;
         self.hops.asked = true;
         self.handle(msg, cx);
-        self.drop_overtaken_copy();
         self.unlock.peek &= self.can_peek();
         self.show_held(cx);
         self.tend_home(cx);
@@ -336,14 +335,9 @@ impl Desktop {
             }
             _ => {}
         }
-        let background = match &msg {
-            Msg::Workflow(WorkflowMsg::TickTotp(_)) => true,
-            Msg::Finished(reply) => self.store.answers_in_background(reply.0),
-            _ => false,
-        };
-        if !background {
+        if cx.from_input() {
             self.copy.clear(cx);
-            self.workflows.release_armed = false;
+            self.cancel_copy();
         }
         if let Msg::Finished(reply) = msg {
             self.finish_request(reply, cx);

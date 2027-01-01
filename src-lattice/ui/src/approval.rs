@@ -769,7 +769,7 @@ impl Desktop {
                     self.store.connected.proof_shown = false;
                     if !self.approval.copies_for_quick_access() {
                         self.approval.clipboard_result(false);
-                        self.workflows.release_armed = false;
+                        self.cancel_copy();
                     }
                     self.approval.proof = Secret::new();
                 }

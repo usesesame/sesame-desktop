@@ -724,6 +724,19 @@ fn copy_from_menu(rt: &mut TestRt, row: &str, action: &str) {
 }
 
 #[test]
+fn opening_the_breach_check_drops_a_password_still_on_its_way() {
+    let now = current_unix_secs() as u32;
+    let mut rt = remembering_use([now - 300, now - 200, now - 100], Needs::Nothing);
+    click(&mut rt, "nav-vault");
+    click(&mut rt, "account-0");
+    pump_worker(&mut rt);
+    click(&mut rt, "copy-password");
+    click(&mut rt, "check-breach");
+    pump_worker(&mut rt);
+    assert!(rt.clipboard().is_empty());
+}
+
+#[test]
 fn copying_twice_from_the_same_recent_row_copies_the_same_login() {
     let ago = |hours: u32| current_unix_secs() as u32 - hours * 3_600;
     let from_row = |rt: &mut TestRt| {

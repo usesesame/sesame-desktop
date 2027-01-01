@@ -76,30 +76,36 @@ fn a_list_copy_stays_in_the_list_until_the_password_is_needed() {
     }
 }
 
-fn hold_next_release(state: &Mutex<CapableVaultState>) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+fn slow_copy(open: &str, row: &str) -> (TestRt, mpsc::Sender<()>) {
+    let (mut rt, state) = vault(false);
     let (started_tx, started) = mpsc::channel();
     let (resume, resume_rx) = mpsc::channel();
     state.lock().unwrap().pause_release = Some((started_tx, resume_rx));
-    (started, resume)
+    click(&mut rt, open);
+    if open != row {
+        click(&mut rt, "back");
+    }
+    let row = input::node(&rt, row).unwrap();
+    rt.view_mut().focus(Some(row), true);
+    vault_chord(&mut rt, 'c');
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    (rt, resume)
 }
 
 #[test]
 fn a_password_still_on_its_way_never_replaces_a_newer_copy() {
-    for (open, row, notes_arrive_first) in [
-        ("account-0", "account-0", false),
-        ("account-0", "account-0", true),
-        ("account-0", "account-1", false),
-        ("account-0", "account-1", true),
-        ("account-1", "account-1", false),
-        ("account-1", "account-1", true),
+    for (row, again, notes_arrive_first) in [
+        ("account-0", false, false),
+        ("account-0", false, true),
+        ("account-0", true, false),
+        ("account-0", true, true),
+        ("account-1", false, false),
+        ("account-1", false, true),
     ] {
-        let (mut rt, state) = vault(false);
-        let (started, resume) = hold_next_release(&state);
-        click(&mut rt, open);
-        let row = input::node(&rt, row).unwrap();
-        rt.view_mut().focus(Some(row), true);
-        vault_chord(&mut rt, 'c');
-        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (mut rt, resume) = slow_copy("account-0", row);
+        if again {
+            vault_chord(&mut rt, 'c');
+        }
         click(&mut rt, "account-0");
         click(&mut rt, "copy-notes");
         if notes_arrive_first {
@@ -123,9 +129,45 @@ fn a_password_still_on_its_way_never_replaces_a_newer_copy() {
 }
 
 #[test]
+fn a_password_still_on_its_way_is_dropped_once_the_person_moves_on() {
+    for (row, step) in [
+        ("account-1", "account-0"),
+        ("account-0", "item-more"),
+        ("account-0", "another app"),
+        ("account-1", "another app"),
+    ] {
+        let (mut rt, resume) = slow_copy("account-0", row);
+        if step == "another app" {
+            let away = crate::approval::Event::Focus(false);
+            rt.sender().send(Msg::Live(away)).unwrap();
+            rt.advance(Duration::ZERO);
+        } else {
+            click(&mut rt, step);
+        }
+        resume.send(()).unwrap();
+        assert_eq!(copied(&mut rt), None, "{row} then {step}");
+        assert!(rt.program.copy.result(true).is_none());
+    }
+}
+
+#[test]
+fn a_password_still_on_its_way_arrives_when_nothing_else_happens() {
+    for (row, password) in [
+        ("account-0", "fictional-harbor-secret-99"),
+        ("account-1", "fictional-studio-secret-88"),
+    ] {
+        let (mut rt, resume) = slow_copy("account-0", row);
+        resume.send(()).unwrap();
+        assert_eq!(copied(&mut rt).as_deref(), Some(password));
+    }
+}
+
+#[test]
 fn copying_something_else_still_shows_a_password_on_its_way() {
     let (mut rt, state) = vault(false);
-    let (started, resume) = hold_next_release(&state);
+    let (started_tx, started) = mpsc::channel();
+    let (resume, resume_rx) = mpsc::channel();
+    state.lock().unwrap().pause_release = Some((started_tx, resume_rx));
     click(&mut rt, "account-0");
     click(&mut rt, "reveal-password");
     started.recv_timeout(Duration::from_secs(5)).unwrap();
