@@ -15,6 +15,8 @@ const LIMIT: u64 = 512 * 1024 * 1024;
 const INVALID: &str = "Sesame could not verify the native update.";
 const UNAVAILABLE: &str = "This build has no native update channel.";
 const STILL_PUBLISHING: &str = "The new version is still being published. Try again later.";
+const NOT_RECORDED: &str =
+    "Sesame could not save the result of the update check. Check your free space and try again.";
 const INTERRUPTED: &str = "The download stopped. Check your connection and try again.";
 
 fn endpoint(value: Option<&str>) -> VaultResult<url::Url> {
@@ -86,7 +88,11 @@ pub async fn latest(profile: &Path, installed: &str) -> VaultResult<Option<Strin
     }
     install_gate(known.as_ref(), outcome, &candidate, now)?;
     if known != stored {
-        remember(profile, known.as_ref().ok_or(REFUSED)?)?;
+        remember(
+            profile,
+            known.as_ref().ok_or(REFUSED)?,
+            crate::vault::platform::device_key_is_missing,
+        )?;
     }
     match state {
         Standing::Current { .. } => Ok(None),
@@ -95,11 +101,14 @@ pub async fn latest(profile: &Path, installed: &str) -> VaultResult<Option<Strin
     }
 }
 
-fn remember(profile: &Path, known: &freshness::Knowledge) -> VaultResult<()> {
-    let wallet_is_optional = cfg!(target_os = "linux");
+fn remember(
+    profile: &Path,
+    known: &freshness::Knowledge,
+    wallet_is_missing: impl Fn() -> bool,
+) -> VaultResult<()> {
     match freshness::record_knowledge(profile, known) {
-        Err(_) if wallet_is_optional => Ok(()),
-        recorded => recorded,
+        Err(_) if !wallet_is_missing() => Err(NOT_RECORDED.into()),
+        _ => Ok(()),
     }
 }
 
@@ -145,8 +154,16 @@ pub async fn windows_offer(version: &str, installer: &str) -> VaultResult<Window
 
 pub async fn linux_offer(version: &str, format: &str) -> VaultResult<LinuxOffer> {
     let trust = updater::updater_trust()?;
-    let manifest = manifest_of(version).await?;
-    let package = updater::verify_linux_package(&trust, &manifest, format)?;
+    verified_linux_offer(version, format, manifest_of(version).await?, &trust)
+}
+
+fn verified_linux_offer(
+    version: &str,
+    format: &str,
+    manifest: Value,
+    trust: &updater::UpdaterTrust,
+) -> VaultResult<LinuxOffer> {
+    let package = updater::verify_linux_package(trust, &manifest, format)?;
     if package.version != version || package.artifact.bytes > LIMIT {
         return Err(INVALID.into());
     }
@@ -400,15 +417,49 @@ fn the_last_confirmation_is_read_from_the_stored_statement() {
     std::fs::remove_dir_all(profile).unwrap();
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 #[test]
-fn an_update_check_works_without_a_system_wallet_to_protect_its_record() {
+fn an_older_signed_release_is_refused_under_a_newer_announcement() {
+    use crate::application::updater_fixture::{manifest, trust};
+    let package = b"fictional package";
+    let current = manifest("1.2.0", "deb", package);
+    let offer = verified_linux_offer("1.2.0", "deb", current, &trust()).unwrap();
+    assert_eq!(offer.package.artifact.bytes, package.len() as u64);
+    let mut older = manifest("1.1.0", "deb", package);
+    older["version"] = "1.2.0".into();
+    assert_eq!(require_published("1.2.0", &older), Ok(()));
+    let refused = verified_linux_offer("1.2.0", "deb", older, &trust());
+    assert_eq!(refused.err(), Some(INVALID.into()));
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_missing_wallet_lets_an_update_check_go_unrecorded() {
     let not_a_folder = std::env::current_exe().unwrap();
     let known = freshness::Knowledge {
         issued_at: 1_798_000_000,
         latest_version: Some("9.9.9".into()),
     };
     assert!(freshness::record_knowledge(&not_a_folder, &known).is_err());
-    assert_eq!(remember(&not_a_folder, &known), Ok(()));
+    assert_eq!(remember(&not_a_folder, &known, || true), Ok(()));
+    assert_eq!(
+        remember(&not_a_folder, &known, || false),
+        Err(NOT_RECORDED.into())
+    );
     assert_eq!(confirmed(&not_a_folder), None);
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_stops_an_update_check_it_cannot_record() {
+    let not_a_folder = std::env::current_exe().unwrap();
+    let known = freshness::Knowledge {
+        issued_at: 1_798_000_000,
+        latest_version: Some("9.9.9".into()),
+    };
+    let missing = crate::vault::platform::device_key_is_missing;
+    assert_eq!(
+        remember(&not_a_folder, &known, missing),
+        Err(NOT_RECORDED.into())
+    );
 }

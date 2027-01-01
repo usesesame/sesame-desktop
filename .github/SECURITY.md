@@ -406,12 +406,14 @@ good-faith report that turns out to be out of scope is not held against you.
   releases page at usesesame.app/releases explains how to check it. The
   updater also checks each update's own signature before it installs it.
 - On Linux, an update is installed only when the release key signed the list
-  of packages and the download matches it. The AppImage replaces its own file,
-  so any program that runs as you can replace it too. For the deb and rpm, the
-  part that runs as administrator checks the signature, the version and the
-  package again before it installs anything. Without a system wallet, Sesame
-  can't remember the newest announcement it saw, so someone who controls the
-  download could show it an older one for up to 30 days. It never installs a
-  version older than the one you have.
+  of packages and the download matches it. The AppImage replaces its own file
+  only while that is still the file you started, but any program that runs as
+  you can replace it too. For the deb and rpm, the part that runs as
+  administrator checks the signature, the version and the package again, and
+  installs only the release you agreed to. Until you turn on PIN unlock or
+  Sync, or when no system wallet answers, Sesame can't remember the newest
+  announcement it saw, so someone who controls the download could show it an
+  older one for up to 30 days. It never installs a version older than the one
+  you have.
 - Sesame has one maintainer, who is the single code owner of every path in
   this repository. No second person approves a change before it merges.

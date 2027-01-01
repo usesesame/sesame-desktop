@@ -192,24 +192,35 @@ impl Update<'_> {
         offer.download(self.live, &received).await
     }
 
-    async fn still_the_newest(&self) -> Result<(), String> {
-        let profile = self.core.paths().data_dir();
-        let newest = native_updates::latest(profile, self.installed).await?;
-        if newest.as_deref() != Some(self.version) || !(self.live)() {
+    async fn newest(&self) -> Result<Option<String>, String> {
+        native_updates::latest(self.core.paths().data_dir(), self.installed).await
+    }
+
+    async fn finish(
+        &self,
+        newest: impl Future<Output = Result<Option<String>, String>>,
+        install: impl FnOnce() -> Result<(), String>,
+        restart: impl FnOnce(),
+    ) -> Result<(), String> {
+        if newest.await?.as_deref() != Some(self.version) || !(self.live)() {
             return Err(REJECTED.into());
         }
-        Ok(())
-    }
-
-    fn past_cancelling(&self) -> Result<Arc<()>, String> {
-        self.token.upgrade().ok_or_else(|| CANCELLED.into())
-    }
-
-    fn installing(&self) {
+        let _past_cancelling = self.token.upgrade().ok_or(CANCELLED)?;
         (self.report)(UpdateProgress {
             version: self.version.into(),
             step: UpdateStep::Installing,
         });
+        install()?;
+        self.wait_for_edits();
+        restart();
+        self.core.bridge.send(Event::Quit);
+        Ok(())
+    }
+
+    fn wait_for_edits(&self) {
+        while self.core.background.is_editing() {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
     }
 }
 
@@ -217,7 +228,6 @@ impl Update<'_> {
 mod place {
     use super::{Update, native_updates};
     use sesame_app::application::updater::InstallerSignature;
-    use sesame_native_ui::approval::Event;
     use sesame_platform::held_installer::{
         handoff_result, installer_parameters, refusal_message, stage_installer,
     };
@@ -248,16 +258,16 @@ mod place {
             format!("Sesame will lock the vault and close to install version {version}."),
             "Lock and install",
         )?;
-        update.still_the_newest().await?;
-        let _past_cancelling = update.past_cancelling()?;
-        update.core.lock_for_update(update.live)?;
-        update.installing();
-        let started = held
-            .launch(&installer_parameters(&[]))
-            .map_err(refusal_message)?;
-        handoff_result(started.hand_off(std::time::Duration::from_secs(60)))
-            .map_err(refusal_message)?;
-        update.core.bridge.send(Event::Quit);
+        let install = || {
+            update.wait_for_edits();
+            update.core.lock_for_update(update.live)?;
+            let started = held
+                .launch(&installer_parameters(&[]))
+                .map_err(refusal_message)?;
+            handoff_result(started.hand_off(std::time::Duration::from_secs(60)))
+                .map_err(refusal_message)
+        };
+        update.finish(update.newest(), install, || ()).await?;
         Ok("The installer has started.".into())
     }
 }
@@ -265,7 +275,6 @@ mod place {
 #[cfg(target_os = "linux")]
 mod place {
     use super::{Update, native_updates};
-    use sesame_native_ui::approval::Event;
     use sesame_platform::linux_update::Installed;
 
     pub(super) fn find() -> Option<Installed> {
@@ -283,12 +292,9 @@ mod place {
             restart_question(update.version, place.asks_for_a_password()),
             "Install and restart",
         )?;
-        update.still_the_newest().await?;
-        let _past_cancelling = update.past_cancelling()?;
-        update.installing();
-        place.install(&bytes, &offer.manifest)?;
-        crate::restart::after_closing(place.program());
-        update.core.bridge.send(Event::Quit);
+        let install = || place.install(&bytes, &offer.manifest);
+        let restart = || crate::restart::after_closing(place.program());
+        update.finish(update.newest(), install, restart).await?;
         Ok("Sesame is updated. Restarting now.".into())
     }
 
@@ -304,15 +310,5 @@ mod place {
 }
 
 #[cfg(test)]
-#[test]
-fn a_download_reports_each_percent_once() {
-    let seen = std::cell::RefCell::new(Vec::new());
-    let report = |progress: UpdateProgress| seen.borrow_mut().push(progress);
-    let received = each_percent("9.9.9", 1000, &report);
-    for bytes in [0, 4, 9, 10, 500, 505, 1000] {
-        received(bytes);
-    }
-    let steps: Vec<_> = seen.borrow().iter().map(|seen| seen.step).collect();
-    assert_eq!(steps, [0, 1, 50, 100].map(UpdateStep::Downloading));
-    assert_eq!(seen.borrow()[0].version, "9.9.9");
-}
+#[path = "updater_bridge_tests.rs"]
+mod tests;

@@ -10,14 +10,16 @@ use crate::VaultResult;
 mod windows;
 #[cfg(windows)]
 pub use windows::{
-    device_protection_available, ensure_device_protection, protect_for_device, unprotect_for_device,
+    device_key_is_missing, device_protection_available, ensure_device_protection,
+    protect_for_device, unprotect_for_device,
 };
 
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::{
-    device_protection_available, ensure_device_protection, protect_for_device, unprotect_for_device,
+    device_key_is_missing, device_protection_available, ensure_device_protection,
+    protect_for_device, unprotect_for_device,
 };
 
 mod fs;
@@ -28,6 +30,11 @@ pub use fs::{
 
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn device_protection_available() -> bool {
+    false
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn device_key_is_missing() -> bool {
     false
 }
 

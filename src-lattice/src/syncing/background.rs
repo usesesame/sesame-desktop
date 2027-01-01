@@ -65,6 +65,10 @@ impl Background {
         self.ask(|asked| asked.editing = editing);
     }
 
+    pub fn is_editing(&self) -> bool {
+        self.asked.lock().is_ok_and(|asked| asked.editing)
+    }
+
     fn take(&self, wait: Duration) -> Asked {
         let Ok(asked) = self.asked.lock() else {
             std::thread::sleep(wait);

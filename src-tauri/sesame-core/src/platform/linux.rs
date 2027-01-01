@@ -43,6 +43,15 @@ pub fn device_protection_available() -> bool {
     secret_tool_path().is_some()
 }
 
+pub fn device_key_is_missing() -> bool {
+    secret_tool_path()
+        .is_none_or(|secret_tool| holds_no_key(&lookup_linux_device_key(&secret_tool)))
+}
+
+fn holds_no_key(lookup: &VaultResult<ToolOutput>) -> bool {
+    lookup.as_ref().is_ok_and(|output| !output.status.success())
+}
+
 struct ToolOutput {
     status: std::process::ExitStatus,
     stdout: zeroize::Zeroizing<Vec<u8>>,
@@ -516,6 +525,28 @@ mod tests {
             stderr: b"The name is not activatable".to_vec(),
         };
         assert!(!device_key_lookup_settled(&unsettled));
+    }
+
+    #[test]
+    fn only_a_wallet_without_an_answer_or_a_key_counts_as_missing() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let lookup = |status, stdout: &[u8], stderr: &[u8]| {
+            Ok(ToolOutput {
+                status: std::process::ExitStatus::from_raw(status),
+                stdout: zeroize::Zeroizing::new(stdout.to_vec()),
+                stderr: stderr.to_vec(),
+            })
+        };
+        assert!(holds_no_key(&lookup(256, b"", b"")));
+        assert!(holds_no_key(&lookup(
+            256,
+            b"",
+            b"The name is not activatable"
+        )));
+        assert!(!holds_no_key(&lookup(0, b"fictional key", b"")));
+        assert!(!holds_no_key(&lookup(0, b"damaged", b"")));
+        assert!(!holds_no_key(&Err("The wallet took too long.".into())));
     }
 
     #[test]

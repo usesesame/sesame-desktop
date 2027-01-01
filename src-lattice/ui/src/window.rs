@@ -123,6 +123,7 @@ impl Window {
             broker.bind(sender);
             broker.bind_reset(self.runtime.reset_sender());
         }
+        self.runtime.program.tell_editing();
     }
 }
 

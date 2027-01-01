@@ -24,9 +24,11 @@ impl Drop for Scratch {
 #[test]
 fn the_administrator_part_installs_its_own_checked_copy() {
     let scratch = Scratch::new("copy");
-    let handed_over = hand_over(&scratch.0, PACKAGE, &manifest("1.2.3", "deb", PACKAGE)).unwrap();
+    let signed = manifest("1.2.3", "deb", PACKAGE);
+    let (handed_over, approved) = hand_over(&scratch.0, PACKAGE, &signed).unwrap();
     let (folder, file) = take_over(
         &handed_over.0,
+        &approved,
         &scratch.0,
         &Installed::Deb,
         "1.2.2",
@@ -66,12 +68,54 @@ fn the_administrator_part_refuses_anything_but_a_newer_signed_sesame() {
         (PACKAGE, &signed, Installed::Deb, "1.3.0"),
     ];
     for (package, manifest, installed, version) in attempts {
-        let handed_over = hand_over(&scratch.0, package, manifest).unwrap();
-        let taken = take_over(&handed_over.0, &scratch.0, &installed, version, &trust());
+        let (handed_over, approved) = hand_over(&scratch.0, package, manifest).unwrap();
+        let taken = take_over(
+            &handed_over.0,
+            &approved,
+            &scratch.0,
+            &installed,
+            version,
+            &trust(),
+        );
         assert!(taken.is_err(), "{package:?} {installed:?} {version}");
     }
-    assert!(take_over(&scratch.0, &scratch.0, &Installed::Deb, "1.2.2", &trust()).is_err());
+    assert!(take_over(
+        &scratch.0,
+        "",
+        &scratch.0,
+        &Installed::Deb,
+        "1.2.2",
+        &trust()
+    )
+    .is_err());
     assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 0);
+}
+
+#[test]
+fn the_administrator_part_installs_only_the_release_that_was_approved() {
+    let scratch = Scratch::new("approved");
+    let (theirs, approved) =
+        hand_over(&scratch.0, PACKAGE, &manifest("1.2.0", "deb", PACKAGE)).unwrap();
+    let older = b"fictional older package";
+    let (other, other_digest) =
+        hand_over(&scratch.0, older, &manifest("1.1.0", "deb", older)).unwrap();
+    let take = |digest: &str| {
+        take_over(
+            &theirs.0,
+            digest,
+            &scratch.0,
+            &Installed::Deb,
+            "1.0.0",
+            &trust(),
+        )
+        .map(|(_, file)| file)
+    };
+    assert!(take(&approved).is_ok());
+    for name in [MANIFEST_FILE, PACKAGE_FILE] {
+        fs::copy(other.0.join(name), theirs.0.join(name)).unwrap();
+    }
+    assert!(take(&other_digest).is_ok());
+    assert_eq!(take(&approved), Err(NOT_TRUSTED.into()));
 }
 
 #[test]
@@ -82,19 +126,26 @@ fn only_an_image_this_program_runs_from_is_replaced() {
     fs::write(&image, b"old").unwrap();
     fs::create_dir(&mounted).unwrap();
     let here = |program: &Path, image: &Path, mounted: &Path| {
-        running_image(program, Some(image.into()), Some(mounted.into()))
+        started_image(program, Some(image.into()), Some(mounted.into())).map(|found| found.path)
     };
     let inside = mounted.join("usr/bin/sesame");
     assert_eq!(here(&inside, &image, &mounted), Some(image.clone()));
     assert_eq!(here(Path::new(PROGRAM), &image, &mounted), None);
     assert_eq!(here(Path::new(PROGRAM), &image, Path::new("/")), None);
     assert_eq!(here(&inside, &scratch.0.join("gone"), &mounted), None);
-    assert_eq!(running_image(&inside, Some(image.clone()), None), None);
-    assert_eq!(running_image(&inside, None, Some(mounted.clone())), None);
+    assert_eq!(started_image(&inside, Some(image.clone()), None), None);
+    assert_eq!(started_image(&inside, None, Some(mounted.clone())), None);
 
     let link = scratch.0.join("link");
     std::os::unix::fs::symlink(&image, &link).unwrap();
     assert_eq!(here(&inside, &link, &mounted), Some(image));
+}
+
+fn started(image: &Path) -> Installed {
+    Installed::AppImage(StartedImage {
+        path: image.into(),
+        file: FileIdentity::at(image).unwrap(),
+    })
 }
 
 #[test]
@@ -104,7 +155,7 @@ fn an_image_is_swapped_whole_and_stays_runnable() {
     fs::write(&image, b"old").unwrap();
     fs::set_permissions(&image, fs::Permissions::from_mode(0o755)).unwrap();
     let mut running = File::open(&image).unwrap();
-    let place = Installed::AppImage(image.clone());
+    let place = started(&image);
     assert_eq!(place.can_be_replaced(), Ok(()));
     place.install(PACKAGE, &Value::Null).unwrap();
     assert_eq!(fs::read(&image).unwrap(), PACKAGE);
@@ -116,19 +167,49 @@ fn an_image_is_swapped_whole_and_stays_runnable() {
 }
 
 #[test]
-fn an_image_that_cannot_be_written_keeps_the_old_one() {
-    let scratch = Scratch::new("kept");
+fn an_update_never_touches_a_file_other_than_the_started_image() {
+    let scratch = Scratch::new("other");
     let image = scratch.0.join("Sesame.AppImage");
+    let beside = scratch.0.join(".Sesame.AppImage.new");
     fs::write(&image, b"old").unwrap();
-    fs::create_dir(scratch.0.join(".Sesame.AppImage.new")).unwrap();
-    let place = Installed::AppImage(image.clone());
-    assert_eq!(
-        place.install(PACKAGE, &Value::Null),
-        Err(NOT_REPLACED.into())
-    );
-    assert_eq!(fs::read(&image).unwrap(), b"old");
-    let gone = Installed::AppImage(scratch.0.join("gone/Sesame.AppImage"));
-    assert_eq!(gone.can_be_replaced(), Err(FOLDER_IS_READ_ONLY.into()));
+    fs::write(&beside, b"kept").unwrap();
+    let _running = File::open(&image).unwrap();
+
+    let place = started(&image);
+    fs::write(&image, b"new in place").unwrap();
+    let changed = || Err(IMAGE_CHANGED.into());
+    assert_eq!(place.install(PACKAGE, &Value::Null), changed());
+    assert_eq!(fs::read(&image).unwrap(), b"new in place");
+
+    let place = started(&image);
+    let newer = scratch.0.join("newer");
+    fs::write(&newer, b"new in place").unwrap();
+    fs::rename(&newer, &image).unwrap();
+    assert_eq!(place.install(PACKAGE, &Value::Null), changed());
+    assert_eq!(fs::read(&image).unwrap(), b"new in place");
+
+    let place = started(&image);
+    fs::rename(&image, scratch.0.join("moved")).unwrap();
+    assert_eq!(place.install(PACKAGE, &Value::Null), changed());
+    assert!(!image.exists());
+    assert_eq!(fs::read(&beside).unwrap(), b"kept");
+    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 2);
+
+    fs::write(&image, b"old").unwrap();
+    started(&image).install(PACKAGE, &Value::Null).unwrap();
+    assert_eq!(fs::read(&image).unwrap(), PACKAGE);
+    assert_eq!(fs::read(&beside).unwrap(), b"kept");
+}
+
+#[test]
+fn an_image_in_a_folder_that_is_gone_is_not_updated() {
+    let scratch = Scratch::new("gone");
+    let image = scratch.0.join("folder/Sesame.AppImage");
+    fs::create_dir(scratch.0.join("folder")).unwrap();
+    fs::write(&image, b"old").unwrap();
+    let place = started(&image);
+    fs::remove_dir_all(scratch.0.join("folder")).unwrap();
+    assert_eq!(place.can_be_replaced(), Err(FOLDER_IS_READ_ONLY.into()));
 }
 
 #[test]

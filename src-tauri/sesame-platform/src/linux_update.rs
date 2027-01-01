@@ -1,15 +1,16 @@
-use std::ffi::{CString, OsStr};
+use std::ffi::CString;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::LazyLock;
 
 use crate::application::updater::{
-    self, is_newer_release, matches_receipt, staging_name, verify_linux_package, UpdaterTrust,
+    self, is_newer_release, matches_receipt, sha256_hex, staging_name, verify_linux_package,
+    UpdaterTrust,
 };
-use crate::browser_host::registration::appimage::replace_file;
 
 pub const INSTALL_ARGUMENT: &str = "--install-update";
 const PROGRAM: &str = "/usr/bin/sesame";
@@ -21,6 +22,7 @@ const DISMISSED: i32 = 126;
 const NOT_ALLOWED: i32 = 127;
 
 const FOLDER_IS_READ_ONLY: &str = "Sesame can't change its file in this folder. Move the AppImage to a folder you own, then try again.";
+const IMAGE_CHANGED: &str = "This AppImage was replaced while Sesame was open, so Sesame left it alone. Close Sesame and open it again.";
 const NOT_REPLACED: &str = "Sesame couldn't save the update. Check your free space and try again.";
 const NOT_PREPARED: &str =
     "Sesame couldn't prepare the update. Check your free space and try again.";
@@ -31,20 +33,57 @@ const NOT_INSTALLED: &str =
 const NOT_TRUSTED: &str = "Sesame could not verify the update.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartedImage {
+    path: PathBuf,
+    file: FileIdentity,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileIdentity {
+    device: u64,
+    inode: u64,
+    bytes: u64,
+    modified: (i64, i64),
+}
+
+impl FileIdentity {
+    fn at(path: &Path) -> io::Result<Self> {
+        let found = fs::symlink_metadata(path)?;
+        Ok(Self {
+            device: found.dev(),
+            inode: found.ino(),
+            bytes: found.len(),
+            modified: (found.mtime(), found.mtime_nsec()),
+        })
+    }
+}
+
+static STARTED_IMAGE: LazyLock<Option<StartedImage>> = LazyLock::new(|| {
+    let variable = |name| std::env::var_os(name).map(PathBuf::from);
+    started_image(
+        &std::env::current_exe().ok()?,
+        variable("APPIMAGE"),
+        variable("APPDIR"),
+    )
+});
+
+pub fn remember_started_image() {
+    LazyLock::force(&STARTED_IMAGE);
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Installed {
-    AppImage(PathBuf),
+    AppImage(StartedImage),
     Deb,
     Rpm,
 }
 
 impl Installed {
     pub fn here() -> Option<Self> {
-        let program = std::env::current_exe().ok()?;
-        let variable = |name| std::env::var_os(name).map(PathBuf::from);
-        if let Some(image) = running_image(&program, variable("APPIMAGE"), variable("APPDIR")) {
+        if let Some(image) = STARTED_IMAGE.clone() {
             return Some(Self::AppImage(image));
         }
-        if program != Path::new(PROGRAM)
+        if std::env::current_exe().ok()? != Path::new(PROGRAM)
             || !Path::new(PKEXEC).is_file()
             || Path::new("/run/ostree-booted").exists()
         {
@@ -67,7 +106,7 @@ impl Installed {
 
     pub fn program(&self) -> &Path {
         match self {
-            Self::AppImage(image) => image,
+            Self::AppImage(image) => &image.path,
             Self::Deb | Self::Rpm => Path::new(PROGRAM),
         }
     }
@@ -78,19 +117,23 @@ impl Installed {
 
     pub fn can_be_replaced(&self) -> Result<(), String> {
         match self {
-            Self::AppImage(image) if !folder_is_writable(image) => Err(FOLDER_IS_READ_ONLY.into()),
+            Self::AppImage(image) if !folder_is_writable(&image.path) => {
+                Err(FOLDER_IS_READ_ONLY.into())
+            }
             _ => Ok(()),
         }
     }
 
     pub fn install(&self, package: &[u8], manifest: &serde_json::Value) -> Result<(), String> {
         match self {
-            Self::AppImage(image) => replace_image(image, package).map_err(|_| NOT_REPLACED.into()),
+            Self::AppImage(image) => replace_image(image, package).map_err(Into::into),
             Self::Deb | Self::Rpm => {
-                let handed_over = hand_over(&std::env::temp_dir(), package, manifest)
+                let (folder, approved) = hand_over(&std::env::temp_dir(), package, manifest)
                     .map_err(|_| NOT_PREPARED)?;
                 let mut ask = Command::new(PKEXEC);
-                ask.arg(PROGRAM).arg(INSTALL_ARGUMENT).arg(&handed_over.0);
+                ask.args([PROGRAM, INSTALL_ARGUMENT])
+                    .arg(&folder.0)
+                    .arg(approved);
                 answer(quietly(&mut ask).map_err(|_| NOT_ASKED)?.code())
             }
         }
@@ -133,14 +176,18 @@ impl Installed {
     }
 }
 
-fn running_image(
+fn started_image(
     program: &Path,
     image: Option<PathBuf>,
     mounted: Option<PathBuf>,
-) -> Option<PathBuf> {
+) -> Option<StartedImage> {
     let mounted = fs::canonicalize(mounted?).ok()?;
-    let image = fs::canonicalize(image?).ok()?;
-    (mounted != Path::new("/") && program.starts_with(mounted) && image.is_file()).then_some(image)
+    let path = fs::canonicalize(image?).ok()?;
+    if mounted == Path::new("/") || !program.starts_with(mounted) || !path.is_file() {
+        return None;
+    }
+    let file = FileIdentity::at(&path).ok()?;
+    Some(StartedImage { path, file })
 }
 
 fn folder_is_writable(image: &Path) -> bool {
@@ -154,16 +201,34 @@ fn folder_is_writable(image: &Path) -> bool {
     unsafe { libc::access(folder.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
 }
 
-fn replace_image(image: &Path, package: &[u8]) -> io::Result<()> {
-    let refused = || io::Error::from(io::ErrorKind::InvalidInput);
-    let folder = image.parent().ok_or_else(refused)?;
-    let name = image
-        .file_name()
-        .and_then(OsStr::to_str)
-        .ok_or_else(refused)?;
-    let mode = fs::metadata(image)?.mode() & 0o777;
-    replace_file(folder, name, package, mode)?;
-    File::open(folder)?.sync_all()
+fn replace_image(image: &StartedImage, package: &[u8]) -> Result<(), &'static str> {
+    let folder = image.path.parent().ok_or(NOT_REPLACED)?;
+    let mode = fs::metadata(&image.path).map_err(|_| IMAGE_CHANGED)?.mode() & 0o777;
+    let pending = folder.join(format!(".{}", staging_name("")));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(&pending)
+        .map_err(|_| NOT_REPLACED)?;
+    let swapped = file
+        .write_all(package)
+        .and_then(|()| file.set_permissions(fs::Permissions::from_mode(mode)))
+        .and_then(|()| file.sync_all())
+        .map_err(|_| NOT_REPLACED)
+        .and_then(|()| match FileIdentity::at(&image.path) {
+            Ok(found) if found == image.file => {
+                fs::rename(&pending, &image.path).map_err(|_| NOT_REPLACED)
+            }
+            _ => Err(IMAGE_CHANGED),
+        });
+    if swapped.is_err() {
+        let _ = fs::remove_file(&pending);
+        return swapped;
+    }
+    File::open(folder)
+        .and_then(|folder| folder.sync_all())
+        .map_err(|_| NOT_REPLACED)
 }
 
 fn quietly(command: &mut Command) -> io::Result<std::process::ExitStatus> {
@@ -214,20 +279,22 @@ fn hand_over(
     root: &Path,
     package: &[u8],
     manifest: &serde_json::Value,
-) -> io::Result<PrivateFolder> {
+) -> io::Result<(PrivateFolder, String)> {
     let folder = PrivateFolder::create(root)?;
-    folder.write(MANIFEST_FILE, &serde_json::to_vec(manifest)?)?;
+    let manifest = serde_json::to_vec(manifest)?;
+    folder.write(MANIFEST_FILE, &manifest)?;
     folder.write(PACKAGE_FILE, package)?;
-    Ok(folder)
+    Ok((folder, sha256_hex(&manifest)))
 }
 
 pub fn install_as_administrator(
     arguments: &[std::ffi::OsString],
     installed: &str,
 ) -> Result<(), String> {
-    let [_, folder] = arguments else {
+    let [_, folder, approved] = arguments else {
         return Err(NOT_TRUSTED.into());
     };
+    let approved = approved.to_str().ok_or(NOT_TRUSTED)?;
     // SAFETY: geteuid cannot fail and touches no memory.
     if unsafe { libc::geteuid() } != 0 {
         return Err("Only an administrator can install an update.".into());
@@ -239,6 +306,7 @@ pub fn install_as_administrator(
     let trust = updater::updater_trust()?;
     let (_folder, file) = take_over(
         Path::new(folder),
+        approved,
         &std::env::temp_dir(),
         &package,
         installed,
@@ -253,6 +321,7 @@ pub fn install_as_administrator(
 
 fn take_over(
     handed_over: &Path,
+    approved: &str,
     root: &Path,
     installed: &Installed,
     installed_version: &str,
@@ -267,8 +336,11 @@ fn take_over(
             .then_some(bytes)
             .ok_or_else(|| NOT_TRUSTED.into())
     };
-    let manifest = serde_json::from_slice(&read(MANIFEST_FILE, MAX_MANIFEST_BYTES)?)
-        .map_err(|_| NOT_TRUSTED)?;
+    let manifest = read(MANIFEST_FILE, MAX_MANIFEST_BYTES)?;
+    if sha256_hex(&manifest) != approved {
+        return Err(NOT_TRUSTED.into());
+    }
+    let manifest = serde_json::from_slice(&manifest).map_err(|_| NOT_TRUSTED)?;
     let package = verify_linux_package(trust, &manifest, installed.format())?;
     if !is_newer_release(installed_version, &package.version) {
         return Err("This update is not newer than the installed Sesame.".into());

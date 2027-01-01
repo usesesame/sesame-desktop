@@ -69,6 +69,10 @@ fn main() -> std::process::ExitCode {
             }
         };
     }
+    #[cfg(target_os = "linux")]
+    if sesame_lattice::edition::INSTALLED {
+        linux_update::remember_started_image();
+    }
     if sesame_lattice::crash_protection::harden_process().is_err() {
         eprintln!("Sesame could not start process protection.");
         return std::process::ExitCode::FAILURE;

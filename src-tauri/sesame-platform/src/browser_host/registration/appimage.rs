@@ -89,12 +89,12 @@ fn stage_into(
     host_bytes
         .extend(desktop_stamp(&source_host.with_file_name("sesame")).map_err(|_| host_missing())?);
     prepare_directory(directory)?;
-    replace_file(directory, HOST_FILE_NAME, &host_bytes, HOST_MODE).map_err(|_| stage_failed())?;
+    replace_file(directory, HOST_FILE_NAME, &host_bytes, HOST_MODE)?;
     let record = serde_json::to_vec_pretty(&AppRecord {
         app_image: app_image.to_path_buf(),
     })
     .map_err(|_| stage_failed())?;
-    replace_file(directory, RECORD_FILE_NAME, &record, RECORD_MODE).map_err(|_| stage_failed())
+    replace_file(directory, RECORD_FILE_NAME, &record, RECORD_MODE)
 }
 
 fn staged_app_image_in(directory: &Path, host: &Path) -> io::Result<Option<PathBuf>> {
@@ -134,17 +134,17 @@ fn prepare_directory(directory: &Path) -> Result<(), RegistrationError> {
         .map_err(|_| stage_failed())
 }
 
-pub(crate) fn replace_file(
+fn replace_file(
     directory: &Path,
     name: &str,
     bytes: &[u8],
     mode: u32,
-) -> io::Result<()> {
+) -> Result<(), RegistrationError> {
     let pending = directory.join(format!(".{name}.new"));
     match fs::remove_file(&pending) {
         Ok(()) => {}
         Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
+        Err(_) => return Err(stage_failed()),
     }
     let written = OpenOptions::new()
         .write(true)
@@ -159,8 +159,9 @@ pub(crate) fn replace_file(
         .and_then(|()| fs::rename(&pending, directory.join(name)));
     if written.is_err() {
         let _ = fs::remove_file(&pending);
+        return Err(stage_failed());
     }
-    written
+    Ok(())
 }
 
 fn host_missing() -> RegistrationError {
