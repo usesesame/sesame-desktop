@@ -464,7 +464,7 @@ jobs:
           {
             echo "Early access build for Linux x86_64: deb, rpm, and AppImage packages."
             echo
-            echo "The packages are not signed by a distribution key. Every file was built in"
+            echo "The packages are not signed by a distribution key. Each package was built in"
             echo "public CI from tag $GITHUB_REF_NAME and signed keylessly with Sigstore."
             echo
             echo "SHA-256 digests are in SHA256SUMS-linux. Check a package before you install"

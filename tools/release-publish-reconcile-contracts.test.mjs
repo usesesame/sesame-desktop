@@ -666,6 +666,11 @@ test('the release notes merge refuses an empty section, a section with a digest 
   assert.throws(() => mergeReleaseNotes('notes', { section: linuxSection, setDigest: 'not-a-digest' }), /valid release set digest/)
 })
 
+test('the Linux publish tool uploads the update list with the packages', async () => {
+  const source = await readFile(new URL('./publish-linux-release.mjs', import.meta.url), 'utf8')
+  assert.match(source, /\[LATEST_LINUX_MANIFEST_FILENAME, updateManifestPath\]\]\) \{/)
+})
+
 test('both publish tools write the release body through the one merge', async () => {
   for (const file of ['reconcile-github-release.mjs', 'publish-linux-release.mjs']) {
     const source = await readFile(new URL(`./${file}`, import.meta.url), 'utf8')
