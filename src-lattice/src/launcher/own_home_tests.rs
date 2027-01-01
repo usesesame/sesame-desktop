@@ -9,6 +9,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const VAULT: &[u8] = b"fictional vault saved by the current app";
@@ -258,6 +259,65 @@ fn the_demo_starts_with_no_outside_connection_and_website_icons_off() {
     let doc = &window.runtime.view().doc;
     let switch = doc.element(icons).unwrap();
     assert_eq!(switch.get_attr("aria-checked"), Some("false"));
+}
+
+fn internet_sockets() -> Vec<String> {
+    let open: Vec<_> = fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
+        .collect();
+    ["tcp", "tcp6", "udp", "udp6"]
+        .iter()
+        .filter_map(|kind| fs::read_to_string(format!("/proc/self/net/{kind}")).ok())
+        .flat_map(|table| table.lines().map(str::to_owned).collect::<Vec<_>>())
+        .filter(|line| {
+            line.split_whitespace()
+                .nth(9)
+                .is_some_and(|inode| open.contains(&format!("socket:[{inode}]").into()))
+        })
+        .collect()
+}
+
+#[test]
+fn the_demo_never_goes_online_by_itself() {
+    if run_in_test_wallet() {
+        return;
+    }
+    let control = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    assert_eq!(internet_sockets().len(), 1);
+    drop(control);
+    let stop = AtomicBool::new(false);
+    let seen = std::thread::scope(|scope| {
+        let watcher = scope.spawn(|| {
+            let mut seen = Vec::new();
+            while !stop.load(Ordering::Acquire) {
+                seen.extend(internet_sockets());
+            }
+            seen
+        });
+        let demo = demo::Demo::open().unwrap();
+        let (mut window, _session, _profile) = unlocked_demo(&demo);
+        for page in [
+            Page::Authenticator,
+            Page::Security,
+            Page::Tools,
+            Page::Backups,
+            Page::Activity,
+            Page::History,
+            Page::Trash,
+            Page::Settings,
+            Page::Vault,
+        ] {
+            window.runtime.sender().send(Msg::Navigate(page)).unwrap();
+            let until = Instant::now() + Duration::from_millis(200);
+            wait_for(&mut window, |window| {
+                window.runtime.program.page() == Some(page) && Instant::now() > until
+            });
+        }
+        stop.store(true, Ordering::Release);
+        watcher.join().unwrap()
+    });
+    assert!(seen.is_empty(), "{seen:?}");
 }
 
 #[test]
