@@ -26,6 +26,13 @@ getting your changes until you update them.
   is closed, your browser takes over, so its own passkeys and your security keys
   keep working.
 
+### Fixed
+
+- **Passphrases are much harder to guess.** In 0.9.0 and 0.9.1 the Generator
+  page picked words from a list of 128. It now uses the full list of 7,776.
+  Replace any passphrase you made on that page in those versions, starting with
+  your master password if you made it there.
+
 ### Good to know
 
 - Sesame can't import passkeys from another password manager yet, so keep the
