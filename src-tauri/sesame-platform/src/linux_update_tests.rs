@@ -276,6 +276,20 @@ fn an_update_that_cannot_be_written_leaves_the_old_image_alone() {
 }
 
 #[test]
+fn an_image_in_a_folder_that_cannot_be_listed_is_updated() {
+    let scratch = Scratch::new("unlisted");
+    let image = scratch.0.join("Sesame.AppImage");
+    fs::write(&image, b"old").unwrap();
+    let place = started(&image);
+    let allow = |mode| fs::set_permissions(&scratch.0, fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o300);
+    let installed = place.install(PACKAGE, &Value::Null);
+    allow(0o700);
+    assert_eq!(installed, Ok(()));
+    assert_eq!(fs::read(&image).unwrap(), PACKAGE);
+}
+
+#[test]
 fn an_image_in_a_folder_that_is_gone_is_not_updated() {
     let scratch = Scratch::new("gone");
     let image = scratch.0.join("folder/Sesame.AppImage");

@@ -218,9 +218,8 @@ fn replace_image(image: &StartedImage, package: &[u8]) -> Result<(), &'static st
         let _ = fs::remove_file(&pending);
         return swapped;
     }
-    File::open(folder)
-        .and_then(|folder| folder.sync_all())
-        .map_err(|_| NOT_REPLACED)
+    let _ = File::open(folder).and_then(|folder| folder.sync_all());
+    Ok(())
 }
 
 fn quietly(command: &mut Command) -> io::Result<std::process::ExitStatus> {
