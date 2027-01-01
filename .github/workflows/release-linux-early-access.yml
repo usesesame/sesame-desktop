@@ -53,6 +53,9 @@ jobs:
       deb-rpm-digests: ${{ steps.deb-rpm.outputs.packages }}
       appimage-digests: ${{ steps.appimage.outputs.packages }}
     env:
+      SESAME_NATIVE_UPDATE_MANIFEST_URL: https://github.com/${{ github.repository }}/releases/latest/download/latest-linux.json
+      SESAME_RELEASE_CANDIDATE_PUBLIC_KEY: ${{ vars.SESAME_RELEASE_CANDIDATE_PUBLIC_KEY }}
+      SESAME_RELEASE_CANDIDATE_KEY_ID: ${{ vars.SESAME_RELEASE_CANDIDATE_KEY_ID }}
       SESAME_NATIVE_UPDATE_FRESHNESS_URL: https://github.com/${{ github.repository }}/releases/download/freshness/freshness.json
       # Public half of the account-service capability signing key, stored as a
       # repository variable. It must hold the same value the server publishes.
@@ -447,6 +450,8 @@ jobs:
 
       - name: Publish the release those candidate URLs already point at
         shell: bash
+        env:
+          SESAME_RELEASE_CANDIDATE_PUBLIC_KEY: ${{ vars.SESAME_RELEASE_CANDIDATE_PUBLIC_KEY }}
         run: |
           manifest=$(ls release-handoff/*.release.json)
           setdigest=$(node -p "JSON.parse(require('fs').readFileSync('$(ls release-artifacts/*.candidate.json)','utf8')).setDigest")

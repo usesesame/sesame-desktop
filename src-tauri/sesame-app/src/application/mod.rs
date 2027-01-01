@@ -44,6 +44,8 @@ pub mod sync_transfer;
 pub mod terminal_allowances;
 pub mod unlock;
 pub mod updater;
+#[cfg(any(test, feature = "test-support"))]
+pub mod updater_fixture;
 
 #[cfg(test)]
 pub mod backups_tests;

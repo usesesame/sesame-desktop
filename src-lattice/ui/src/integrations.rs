@@ -648,7 +648,7 @@ pub(super) struct AboutState {
     pub(super) progress: Option<crate::approval::UpdateProgress>,
     pub(super) confirmed: Option<String>,
     pub(super) update_message: Option<String>,
-    pub(super) available: Option<String>,
+    pub(super) available: Option<crate::approval::AvailableUpdate>,
     pub(super) updates_supported: bool,
     pub(super) update_status: UpdateStatus,
     pub(super) last_opened_url: Option<String>,

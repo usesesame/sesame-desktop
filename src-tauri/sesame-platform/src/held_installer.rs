@@ -1,7 +1,3 @@
-use sha2::{Digest, Sha256};
-
-use crate::application::updater::ReceiptArtifact;
-
 pub fn installer_parameters(arguments: &[String]) -> String {
     let mut parts = vec![
         "/P".to_string(),
@@ -40,14 +36,6 @@ pub fn quote_installer_argument(argument: &str) -> String {
         quoted.push('"');
     }
     quoted
-}
-
-pub fn matches_receipt(bytes: &[u8], artifact: &ReceiptArtifact) -> bool {
-    let digest = Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    bytes.len() as u64 == artifact.bytes && digest == artifact.sha256
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,10 +133,8 @@ mod held {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOW;
 
-    use super::{
-        launch_refusal, matches_receipt, wait_for_handoff, InstallerRefusal, InstallerState,
-    };
-    use crate::application::updater::ReceiptArtifact;
+    use super::{launch_refusal, wait_for_handoff, InstallerRefusal, InstallerState};
+    use crate::application::updater::{matches_receipt, ReceiptArtifact};
 
     pub struct StagedInstaller {
         folder: Option<File>,
@@ -384,11 +370,10 @@ mod tests {
     #![cfg_attr(test, allow(clippy::unwrap_used))]
 
     use super::{
-        handoff_result, installer_parameters, launch_refusal, matches_receipt,
-        quote_installer_argument, refusal_message, wait_for_handoff, InstallerRefusal,
-        InstallerState,
+        handoff_result, installer_parameters, launch_refusal, quote_installer_argument,
+        refusal_message, wait_for_handoff, InstallerRefusal, InstallerState,
     };
-    use crate::application::updater::ReceiptArtifact;
+    use crate::application::updater::{matches_receipt, ReceiptArtifact};
     use std::time::{Duration, Instant};
 
     #[test]

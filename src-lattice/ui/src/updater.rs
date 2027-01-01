@@ -81,8 +81,8 @@ pub fn release_link(update_waiting: bool) -> (&'static str, &'static str) {
     }
 }
 
-pub fn available_message(version: &str) -> String {
-    if cfg!(windows) {
+pub fn available_message(version: &str, installs: bool) -> String {
+    if installs {
         format!("Sesame {version} is available.")
     } else {
         format!(

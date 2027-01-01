@@ -541,9 +541,10 @@ impl Desktop {
                         .text(notices::UNWATCHED_SCREEN)
                 }))
                 .child(form)
-                .children(self.integrations.about.available.as_ref().map(|version| {
+                .children(self.integrations.about.available.as_ref().map(|update| {
                     el("p").class("tiny-note").text(format!(
-                        "Sesame {version} is available. Unlock to see it in Settings."
+                        "Sesame {} is available. Unlock to see it in Settings.",
+                        update.version
                     ))
                 }))
                 .children((!self.store.requires_password).then(|| {

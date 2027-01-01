@@ -23,17 +23,28 @@ const complete = {
   SESAME_RELEASE_CANDIDATE_KEY_ID: 'fictional-candidate',
 }
 
+const completeFor = (platform) => platform === 'linux'
+  ? { ...complete, SESAME_NATIVE_UPDATE_MANIFEST_URL: `${releases}/latest/download/latest-linux.json` }
+  : complete
+
 test('a native release needs every setting whose absence the app would not report', () => {
   assert.deepEqual(Object.keys(nativeReleaseSettings('windows')).sort(), Object.keys(complete).sort())
   for (const platform of releasedPlatforms) {
-    assert.doesNotThrow(() => requireNativeReleaseSettings(platform, complete))
+    assert.doesNotThrow(() => requireNativeReleaseSettings(platform, completeFor(platform)))
     for (const name of Object.keys(nativeReleaseSettings(platform))) {
       for (const value of [undefined, '', ' ', 'http://127.0.0.1:4444/latest.json', `${complete[name]} `]) {
-        assert.throws(() => requireNativeReleaseSettings(platform, { ...complete, [name]: value }), new RegExp(`${name} is missing or malformed`), `${platform} accepted ${name}=${value}`)
+        assert.throws(() => requireNativeReleaseSettings(platform, { ...completeFor(platform), [name]: value }), new RegExp(`${name} is missing or malformed`), `${platform} accepted ${name}=${value}`)
       }
     }
   }
   assert.throws(() => requireNativeReleaseSettings('macos', complete), /Name the system/)
+})
+
+test('a Linux release can install its own updates and not those for Windows', () => {
+  for (const name of ['SESAME_NATIVE_UPDATE_MANIFEST_URL', 'SESAME_RELEASE_CANDIDATE_PUBLIC_KEY', 'SESAME_RELEASE_CANDIDATE_KEY_ID']) {
+    assert.ok(Object.hasOwn(nativeReleaseSettings('linux'), name), name)
+  }
+  assert.throws(() => requireNativeReleaseSettings('linux', complete), /SESAME_NATIVE_UPDATE_MANIFEST_URL/)
 })
 
 test('the update addresses can only be those of this repository', () => {
@@ -47,7 +58,7 @@ test('a native release refuses the settings that only tests use', () => {
   assert.deepEqual(settingsNoReleaseMayCarry, ['SESAME_BROWSER_TEST_EXECUTABLE', 'SESAME_ALLOW_INSECURE_UPDATE_LOOPBACK'])
   for (const name of settingsNoReleaseMayCarry) {
     for (const platform of releasedPlatforms) {
-      assert.throws(() => requireNativeReleaseSettings(platform, { ...complete, [name]: '' }), new RegExp(`${name} is set`))
+      assert.throws(() => requireNativeReleaseSettings(platform, { ...completeFor(platform), [name]: '' }), new RegExp(`${name} is set`))
     }
   }
 })
@@ -63,7 +74,7 @@ test('the built program has to hold the settings it was built with', () => {
 test('the command line refuses an incomplete build before and after it', () => {
   const folder = mkdtempSync(path.join(tmpdir(), 'sesame-native-settings-'))
   const check = (environment, ...args) => {
-    const env = { ...process.env, ...complete, ...environment }
+    const env = { ...process.env, ...completeFor(args[0]), ...environment }
     for (const name of settingsNoReleaseMayCarry) delete env[name]
     return spawnSync(process.execPath, [path.join(import.meta.dirname, 'native-release-settings.mjs'), ...args], { encoding: 'utf8', env }).status
   }

@@ -59,9 +59,14 @@ install_files() {
   done
 }
 
+install_system_files() {
+  install_files "$1"
+  install -D -m 0644 "$SCRIPT_DIR/app.usesesame.desktop.policy" "$1/usr/share/polkit-1/actions/app.usesesame.desktop.policy"
+}
+
 if available dpkg-deb; then
   DEB_ROOT="$STAGE/deb"
-  install_files "$DEB_ROOT"
+  install_system_files "$DEB_ROOT"
   mkdir -p "$DEB_ROOT/DEBIAN" "$OUT_DIR/deb"
   install -m 0755 "$SCRIPT_DIR/pre-remove.sh" "$DEB_ROOT/DEBIAN/prerm"
   cat > "$DEB_ROOT/DEBIAN/control" <<EOF
@@ -84,7 +89,7 @@ if available rpmbuild; then
   RPM_TOP="$STAGE/rpm"
   RPM_FILES="$STAGE/rpm-files"
   mkdir -p "$RPM_TOP/SPECS" "$OUT_DIR/rpm"
-  install_files "$RPM_FILES"
+  install_system_files "$RPM_FILES"
   cat > "$RPM_TOP/SPECS/sesame.spec" <<EOF
 %global debug_package %{nil}
 %global __os_install_post %{nil}

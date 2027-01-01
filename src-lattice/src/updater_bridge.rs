@@ -1,11 +1,8 @@
 use crate::host::HostCore;
-use sesame_app::network::native_updates;
-use sesame_native_ui::approval::{Event, UpdateProgress};
+use sesame_app::network::native_updates::{self, NativeOffer};
+use sesame_native_ui::approval::{AvailableUpdate, Event, UpdateProgress, UpdateStep};
 use sesame_native_ui::updater;
 use std::sync::{Arc, Weak, atomic::Ordering};
-
-#[cfg(windows)]
-use sesame_platform::held_installer as installer;
 
 pub(crate) fn still_wanted(core: &HostCore, token: &Weak<()>, unlock: u64) -> bool {
     token.strong_count() > 0 && core.epoch_in(unlock).is_some()
@@ -64,7 +61,6 @@ fn tell_confirmed(core: &HostCore) {
     }
 }
 
-#[cfg(any(windows, test))]
 fn each_percent<'a>(
     version: &'a str,
     total: u64,
@@ -80,7 +76,7 @@ fn each_percent<'a>(
         if told.replace(Some(percent)) != Some(percent) {
             report(UpdateProgress {
                 version: version.into(),
-                percent,
+                step: UpdateStep::Downloading(percent),
             });
         }
     }
@@ -123,12 +119,13 @@ fn look(core: &HostCore) -> bool {
     if let Some(version) = found
         && updater::is_newer_version(installed, &version).unwrap_or(false)
     {
-        core.bridge.send(Event::UpdateReady(version));
+        let installs = place::find().is_some();
+        core.bridge
+            .send(Event::UpdateReady(AvailableUpdate { version, installs }));
     }
     true
 }
 
-#[cfg_attr(not(windows), allow(unused_variables))]
 async fn check(
     core: &HostCore,
     live: &dyn Fn() -> bool,
@@ -144,100 +141,169 @@ async fn check(
     if !updater::is_newer_version(installed, &version).unwrap_or(false) || !live() {
         return Err("Sesame could not confirm the update version.".into());
     }
-    #[cfg(not(windows))]
-    return Ok(sesame_native_ui::updater::available_message(&version));
-    #[cfg(windows)]
-    install(core, installed, &version, live, report).await
+    let Some(place) = place::find() else {
+        return Ok(updater::available_message(&version, false));
+    };
+    let update = Update {
+        core,
+        installed,
+        version: &version,
+        live,
+        report,
+    };
+    place::install(&update, place).await
 }
 
-#[cfg(any(windows, test))]
-fn download_question(version: &str) -> String {
-    format!("Download Sesame {version} for Windows?")
+const CANCELLED: &str = "Update cancelled.";
+const REJECTED: &str = "Sesame could not verify the native installer.";
+
+struct Update<'a> {
+    core: &'a HostCore,
+    installed: &'a str,
+    version: &'a str,
+    live: &'a dyn Fn() -> bool,
+    report: &'a dyn Fn(UpdateProgress),
+}
+
+impl Update<'_> {
+    fn ask(&self, title: &str, detail: String, action: &str) -> Result<(), String> {
+        self.core
+            .bridge
+            .ask(title, detail, vec![action.into()], false, self.live)
+            .map(|_| ())
+            .ok_or_else(|| CANCELLED.into())
+    }
+
+    async fn download(&self, offer: &NativeOffer) -> Result<Vec<u8>, String> {
+        updater::validate_release_download_url(offer.url()).map_err(|_| REJECTED)?;
+        if !(self.live)() {
+            return Err(CANCELLED.into());
+        }
+        self.ask(
+            "Download update",
+            format!("Download Sesame {}?", self.version),
+            "Download",
+        )?;
+        let received = each_percent(self.version, offer.artifact.bytes, self.report);
+        received(0);
+        offer.download(self.live, &received).await
+    }
+
+    async fn still_the_newest(&self) -> Result<(), String> {
+        let profile = self.core.paths().data_dir();
+        let newest = native_updates::latest(profile, self.installed).await?;
+        if newest.as_deref() != Some(self.version) || !(self.live)() {
+            return Err(REJECTED.into());
+        }
+        Ok(())
+    }
+
+    fn installing(&self) {
+        (self.report)(UpdateProgress {
+            version: self.version.into(),
+            step: UpdateStep::Installing,
+        });
+    }
 }
 
 #[cfg(windows)]
-async fn install(
-    core: &HostCore,
-    installed: &str,
-    version: &str,
-    live: &dyn Fn() -> bool,
-    report: &dyn Fn(UpdateProgress),
-) -> Result<String, String> {
-    use installer::{matches_receipt, refusal_message, stage_installer};
+mod place {
+    use super::{Update, native_updates};
     use sesame_app::application::updater::InstallerSignature;
-    let rejected = "Sesame could not verify the native installer.";
-    let cancelled = "Update cancelled.";
-    let offer = native_updates::offer(version, &crate::edition::installer_name(version)).await?;
-    updater::validate_release_download_url(offer.url()).map_err(|_| rejected)?;
-    let signature = InstallerSignature::read(&offer.signature)?;
-    if !live() {
-        return Err(rejected.into());
+    use sesame_native_ui::approval::Event;
+    use sesame_platform::held_installer::{
+        handoff_result, installer_parameters, refusal_message, stage_installer,
+    };
+
+    pub(super) struct Installer;
+
+    pub(super) fn find() -> Option<Installer> {
+        Some(Installer)
     }
-    core.bridge
-        .ask(
-            "Download update",
-            download_question(version),
-            vec!["Download".into()],
-            false,
-            live,
-        )
-        .ok_or(cancelled)?;
-    let received = each_percent(version, offer.artifact.bytes, report);
-    received(0);
-    let bytes = offer.download(live, &received).await?;
-    if !matches_receipt(&bytes, &offer.artifact) {
-        return Err(rejected.into());
-    }
-    signature.verify(&bytes)?;
-    if !live() {
-        return Err(cancelled.into());
-    }
-    let held = stage_installer(&std::env::temp_dir(), &bytes)
-        .map_err(refusal_message)?
-        .hold(&offer.artifact)
-        .map_err(refusal_message)?;
-    drop(bytes);
-    core.bridge
-        .ask(
+
+    pub(super) async fn install(update: &Update<'_>, _: Installer) -> Result<String, String> {
+        let version = update.version;
+        let name = crate::edition::installer_name(version);
+        let offer = native_updates::windows_offer(version, &name).await?;
+        let signature = InstallerSignature::read(&offer.signature)?;
+        let bytes = update.download(&offer.installer).await?;
+        signature.verify(&bytes)?;
+        if !(update.live)() {
+            return Err(super::CANCELLED.into());
+        }
+        let held = stage_installer(&std::env::temp_dir(), &bytes)
+            .map_err(refusal_message)?
+            .hold(&offer.installer.artifact)
+            .map_err(refusal_message)?;
+        drop(bytes);
+        update.ask(
             "Install update",
             format!("Sesame will lock the vault and close to install version {version}."),
-            vec!["Lock and install".into()],
-            false,
-            live,
-        )
-        .ok_or(cancelled)?;
-    if native_updates::latest(core.paths().data_dir(), installed)
-        .await?
-        .as_deref()
-        != Some(version)
-        || !live()
-    {
-        return Err(rejected.into());
+            "Lock and install",
+        )?;
+        update.still_the_newest().await?;
+        update.core.lock_for_update(update.live)?;
+        update.installing();
+        let started = held
+            .launch(&installer_parameters(&[]))
+            .map_err(refusal_message)?;
+        handoff_result(started.hand_off(std::time::Duration::from_secs(60)))
+            .map_err(refusal_message)?;
+        update.core.bridge.send(Event::Quit);
+        Ok("The installer has started.".into())
     }
-    core.lock_for_update(live)?;
-    let started = held
-        .launch(&installer::installer_parameters(&[]))
-        .map_err(refusal_message)?;
-    installer::handoff_result(started.hand_off(std::time::Duration::from_secs(60)))
-        .map_err(refusal_message)?;
-    core.bridge.send(Event::Quit);
-    Ok("The installer has started.".into())
+}
+
+#[cfg(target_os = "linux")]
+mod place {
+    use super::{Update, native_updates};
+    use sesame_native_ui::approval::Event;
+    use sesame_platform::linux_update::Installed;
+
+    pub(super) fn find() -> Option<Installed> {
+        (crate::edition::INSTALLED && native_updates::can_install())
+            .then(Installed::here)
+            .flatten()
+    }
+
+    pub(super) async fn install(update: &Update<'_>, place: Installed) -> Result<String, String> {
+        place.can_be_replaced()?;
+        let offer = native_updates::linux_offer(update.version, place.format()).await?;
+        let bytes = update.download(&offer.package).await?;
+        update.ask(
+            "Install update",
+            restart_question(update.version, place.asks_for_a_password()),
+            "Install and restart",
+        )?;
+        update.still_the_newest().await?;
+        update.installing();
+        place.install(&bytes, &offer.manifest)?;
+        crate::restart::after_closing(place.program());
+        update.core.bridge.send(Event::Quit);
+        Ok("Sesame is updated. Restarting now.".into())
+    }
+
+    pub(super) fn restart_question(version: &str, asks_for_a_password: bool) -> String {
+        if asks_for_a_password {
+            format!(
+                "Your system will ask for a password to install version {version}. Sesame then locks the vault and restarts."
+            )
+        } else {
+            format!("Sesame will lock the vault and restart to install version {version}.")
+        }
+    }
 }
 
 #[cfg(test)]
 #[test]
-fn a_download_reports_each_percent_once_and_asks_with_the_version_alone() {
+fn a_download_reports_each_percent_once() {
     let seen = std::cell::RefCell::new(Vec::new());
     let report = |progress: UpdateProgress| seen.borrow_mut().push(progress);
     let received = each_percent("9.9.9", 1000, &report);
     for bytes in [0, 4, 9, 10, 500, 505, 1000] {
         received(bytes);
     }
-    let percents: Vec<_> = seen.borrow().iter().map(|p| p.percent).collect();
-    assert_eq!(percents, [0, 1, 50, 100]);
+    let steps: Vec<_> = seen.borrow().iter().map(|seen| seen.step).collect();
+    assert_eq!(steps, [0, 1, 50, 100].map(UpdateStep::Downloading));
     assert_eq!(seen.borrow()[0].version, "9.9.9");
-    assert_eq!(
-        download_question("9.9.9"),
-        "Download Sesame 9.9.9 for Windows?"
-    );
 }

@@ -304,16 +304,16 @@ impl Desktop {
         let available = about
             .available
             .as_ref()
-            .map(|version| crate::updater::available_message(version.as_ref()));
+            .map(|update| crate::updater::available_message(&update.version, update.installs));
         let (releases_label, releases_url) =
             crate::updater::release_link(native && available.is_some());
         let unavailable = native && self.store.connected.data.is_none();
-        let downloading = about.downloading().filter(|_| checking);
+        let progress = about.progress_line().filter(|_| checking);
         let update_copy = if unavailable {
             "Unavailable for this vault."
         } else if native {
             if checking {
-                downloading.as_deref().unwrap_or("Checking for updates…")
+                progress.as_deref().unwrap_or("Checking for updates…")
             } else {
                 about
                     .update_message
@@ -331,7 +331,7 @@ impl Desktop {
                 .child(el("strong").text(format!("Version {}", env!("CARGO_PKG_VERSION"))))
                 .child(
                     el("p")
-                        .attr_if("role", "status", downloading.is_none())
+                        .attr_if("role", "status", progress.is_none() || about.installing())
                         .text(update_copy),
                 )
                 .children(about.details().filter(|_| native && !unavailable)),
@@ -347,13 +347,19 @@ impl Desktop {
                             .attr("type", "button")
                             .class("secondary-button settings-manage")
                             .on_click(imsg(IntegrationMsg::UpdateCheck))
-                            .text(if cfg!(windows) && available.is_some() {
-                                "Install update"
-                            } else {
-                                "Check for updates"
-                            }),
+                            .text(
+                                if about
+                                    .available
+                                    .as_ref()
+                                    .is_some_and(|update| update.installs)
+                                {
+                                    "Install update"
+                                } else {
+                                    "Check for updates"
+                                },
+                            ),
                     )
-                    .children(checking.then(|| {
+                    .children((checking && !about.installing()).then(|| {
                         el("button")
                             .id("about-cancel-update")
                             .attr("type", "button")

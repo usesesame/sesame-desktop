@@ -116,9 +116,21 @@ pub struct Offer {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AvailableUpdate {
+    pub version: String,
+    pub installs: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateStep {
+    Downloading(u8),
+    Installing,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdateProgress {
     pub version: String,
-    pub percent: u8,
+    pub step: UpdateStep,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,7 +155,7 @@ pub enum Event {
     Account(u64, Box<backend::AccountView>),
     ActivityChanged,
     Sync(u64, Box<backend::SyncDetails>),
-    UpdateReady(String),
+    UpdateReady(AvailableUpdate),
     IdleCheck(u64),
     LastUse(std::time::Instant),
     StayUnlocked,
@@ -598,8 +610,8 @@ impl Desktop {
                 }
             }
             Event::Sync(epoch, details) if !input => self.sync_changed(epoch, *details, cx),
-            Event::UpdateReady(version) if !input => {
-                self.integrations.about.available = Some(version);
+            Event::UpdateReady(update) if !input => {
+                self.integrations.about.available = Some(update);
             }
             Event::IdleCheck(serial) if !input => self.check_idle(serial, cx),
             Event::LastUse(at) if !input => self.computer_used(at, cx),

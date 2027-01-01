@@ -2,6 +2,9 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
 use ed25519_dalek::{Signature, VerifyingKey};
 
+use sha2::{Digest, Sha256};
+
+use crate::sync::floor::Version;
 use crate::vault::VaultResult;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -24,11 +27,11 @@ pub struct UpdaterTrust {
     candidate_key_id: &'static str,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl UpdaterTrust {
-    pub(crate) fn fictional_windows(public_key: &'static str) -> Self {
+    pub fn fictional(platform: &'static str, public_key: &'static str) -> Self {
         Self {
-            platform: "windows",
+            platform,
             candidate_public_key: public_key,
             candidate_key_id: "fictional-candidate-key",
         }
@@ -37,7 +40,9 @@ impl UpdaterTrust {
 
 pub fn updater_trust() -> VaultResult<UpdaterTrust> {
     let platform = updater_platform()?;
-    if option_env!("SESAME_UPDATER_PUBLIC_KEY").is_none_or(|key| key.trim().is_empty()) {
+    if platform == "windows"
+        && option_env!("SESAME_UPDATER_PUBLIC_KEY").is_none_or(|key| key.trim().is_empty())
+    {
         return Err("This Sesame build does not include an updater public key.".into());
     }
     let candidate_public_key = option_env!("SESAME_RELEASE_CANDIDATE_PUBLIC_KEY")
@@ -68,6 +73,89 @@ pub fn verify_update_manifest(
         trust.platform,
         updater_architecture()?,
     )
+}
+
+const UNTRUSTED_PACKAGE: &str =
+    "Sesame rejected an update whose package did not match its signed release receipt.";
+const PACKAGE_LIST_HEADER_LINES: usize = 7;
+const PACKAGE_RECORD_LINES: usize = 20;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct LinuxPackage {
+    pub version: String,
+    pub url: String,
+    pub artifact: ReceiptArtifact,
+}
+
+pub fn verify_linux_package(
+    trust: &UpdaterTrust,
+    manifest: &serde_json::Value,
+    format: &str,
+) -> VaultResult<LinuxPackage> {
+    let payload =
+        verified_receipt_payload(manifest, trust.candidate_public_key, trust.candidate_key_id)?;
+    let claims: Vec<&str> = payload.split('\n').collect();
+    let list = manifest
+        .get("packages")
+        .and_then(serde_json::Value::as_str)
+        .ok_or(UNTRUSTED_PACKAGE)?;
+    let lines: Vec<&str> = list.split('\n').collect();
+    let architecture = updater_architecture()?;
+    if trust.platform != "linux"
+        || claims.len() != 17
+        || claims[0] != "sesame-release-set-candidate-v1"
+        || claims[3] != trust.platform
+        || claims[4] != architecture
+        || claims[7] != sha256_hex(list.as_bytes())
+        || lines.len() < PACKAGE_LIST_HEADER_LINES
+        || lines[0] != "sesame-release-set-digest-v1"
+        || lines[1] != claims[1]
+        || lines[3] != claims[3]
+        || lines[4] != claims[4]
+    {
+        return Err(UNTRUSTED_PACKAGE.into());
+    }
+    let version = claims[1];
+    let folder =
+        format!("https://github.com/usesesame/sesame-desktop/releases/download/v{version}/");
+    let package = lines[PACKAGE_LIST_HEADER_LINES..]
+        .chunks(PACKAGE_RECORD_LINES)
+        .find(|record| {
+            record.len() == PACKAGE_RECORD_LINES
+                && record[0] == "artifact"
+                && record[1] == format
+                && record[2] == architecture
+        })
+        .ok_or(UNTRUSTED_PACKAGE)?;
+    if !package[3]
+        .strip_prefix(&folder)
+        .is_some_and(|name| !name.is_empty() && !name.contains('/'))
+        || !valid_sha256(package[5])
+    {
+        return Err(UNTRUSTED_PACKAGE.into());
+    }
+    Ok(LinuxPackage {
+        version: version.to_owned(),
+        url: package[3].to_owned(),
+        artifact: receipt_artifact(package[5], package[6])?,
+    })
+}
+
+pub fn is_newer_release(installed: &str, offered: &str) -> bool {
+    Version::parse_floor(offered)
+        .zip(Version::parse_build(installed))
+        .is_some_and(|(offered, installed)| offered > installed)
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+pub fn matches_receipt(bytes: &[u8], artifact: &ReceiptArtifact) -> bool {
+    bytes.len() as u64 == artifact.bytes && sha256_hex(bytes) == artifact.sha256
 }
 
 pub(super) const PINNED_MINISIGN_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEM0MTgyNTgwRUM5RDMwQTUKUldTbE1KM3NnQ1VZeEdPYTE0SENEMlFYZnFIN3ZvRzVndGVEWUpCY2ZYSTZvVlNDNkRLdmtSWGsK";
@@ -132,19 +220,16 @@ fn updater_platform() -> VaultResult<&'static str> {
 pub fn updater_platform_for(os: &str) -> VaultResult<&'static str> {
     match os {
         "windows" => Ok("windows"),
+        "linux" => Ok("linux"),
         _ => Err("This operating system is not supported by the Sesame updater.".into()),
     }
 }
 
-pub fn verify_candidate_receipt(
+fn verified_receipt_payload(
     manifest: &serde_json::Value,
-    announced_version: &str,
-    updater_signature: &str,
     encoded_public_key: &str,
     expected_key_id: &str,
-    expected_platform: &str,
-    expected_architecture: &str,
-) -> VaultResult<ReceiptArtifact> {
+) -> VaultResult<String> {
     let receipt: CandidateReceipt = serde_json::from_value(
         manifest
             .get("candidateReceipt")
@@ -172,7 +257,19 @@ pub fn verify_candidate_receipt(
     public_key
         .verify_strict(receipt.payload.as_bytes(), &signature)
         .map_err(|_| "Sesame rejected an update with an invalid release receipt.".to_string())?;
+    Ok(receipt.payload)
+}
 
+pub fn verify_candidate_receipt(
+    manifest: &serde_json::Value,
+    announced_version: &str,
+    updater_signature: &str,
+    encoded_public_key: &str,
+    expected_key_id: &str,
+    expected_platform: &str,
+    expected_architecture: &str,
+) -> VaultResult<ReceiptArtifact> {
+    let payload = verified_receipt_payload(manifest, encoded_public_key, expected_key_id)?;
     let manifest_url = manifest
         .get("url")
         .and_then(serde_json::Value::as_str)
@@ -182,7 +279,7 @@ pub fn verify_candidate_receipt(
         "linux" => "appimage",
         _ => "",
     };
-    let claims: Vec<&str> = receipt.payload.split('\n').collect();
+    let claims: Vec<&str> = payload.split('\n').collect();
     match claims.first().copied() {
         // Clients before 0.2.3 verify only the v3 receipt layout and 0.2.3
         // verifies only the release-set layout, so both are accepted until the
@@ -330,7 +427,7 @@ pub fn valid_base64url_sha256(value: &str) -> bool {
         .is_ok_and(|decoded| decoded.len() == 32)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub fn staging_name(suffix: &str) -> String {
     use rand::Rng;
     let mut bytes = [0_u8; 16];

@@ -408,7 +408,7 @@ impl Desktop {
     }
 
     pub(super) fn update_notice(&self, id: &str) -> Option<El<Msg>> {
-        let version = self.integrations.about.available.as_ref()?;
+        let version = &self.integrations.about.available.as_ref()?.version;
         let label = format!("Sesame {version} is available");
         Some(
             el("button")

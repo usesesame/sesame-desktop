@@ -1,4 +1,5 @@
 use super::*;
+use crate::approval::UpdateStep;
 use crate::integrations::AboutState;
 use crate::pages::setting;
 use backend::{BrowserProblem, DesktopServices};
@@ -57,14 +58,21 @@ impl Desktop {
 }
 
 impl AboutState {
-    pub(super) fn downloading(&self) -> Option<String> {
-        self.progress.as_ref().map(|progress| {
-            format!(
-                "Downloading Sesame {}, {}%.",
-                vault_text(&progress.version),
-                progress.percent
-            )
+    pub(super) fn progress_line(&self) -> Option<String> {
+        let progress = self.progress.as_ref()?;
+        let version = vault_text(&progress.version);
+        Some(match progress.step {
+            UpdateStep::Downloading(percent) => {
+                format!("Downloading Sesame {version}, {percent}%.")
+            }
+            UpdateStep::Installing => format!("Installing Sesame {version}…"),
         })
+    }
+
+    pub(super) fn installing(&self) -> bool {
+        self.progress
+            .as_ref()
+            .is_some_and(|progress| progress.step == UpdateStep::Installing)
     }
 
     pub(super) fn details(&self) -> Option<El<Msg>> {

@@ -151,9 +151,8 @@ good-faith report that turns out to be out of scope is not held against you.
   a vault when its storage is full.
 - A vault that 0.6.0 has opened is format 11 and does not open in 0.5.3 or
   earlier. Sync on Windows stops a device that is below the minimum version
-  it reads from the newest release. A Linux build has no update manifest, so
-  it never reads that minimum and keeps syncing until the server refuses its
-  version.
+  it reads from the newest release. The Linux update file holds no minimum, so
+  a Linux build keeps syncing until the server refuses its version.
 - Sync device key transfer adds a post-quantum key exchange, ML-KEM-768
   combined with X25519, when the receiving device has a hybrid key. Nobody
   independent has reviewed it, and Sesame is not quantum safe. A vault key
@@ -406,5 +405,13 @@ good-faith report that turns out to be out of scope is not held against you.
   from this repository's release workflow is its Sigstore signature, and the
   releases page at usesesame.app/releases explains how to check it. The
   updater also checks each update's own signature before it installs it.
+- On Linux, an update is installed only when the release key signed the list
+  of packages and the download matches it. The AppImage replaces its own file,
+  so any program that runs as you can replace it too. For the deb and rpm, the
+  part that runs as administrator checks the signature, the version and the
+  package again before it installs anything. Without a system wallet, Sesame
+  can't remember the newest announcement it saw, so someone who controls the
+  download could show it an older one for up to 30 days. It never installs a
+  version older than the one you have.
 - Sesame has one maintainer, who is the single code owner of every path in
   this repository. No second person approves a change before it merges.

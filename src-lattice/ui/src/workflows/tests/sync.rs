@@ -1,7 +1,7 @@
 use super::connected::focused;
 use super::vault_key::{Held, KeyVault, sent, text};
 use super::*;
-use crate::approval::{Bridge, Event};
+use crate::approval::{AvailableUpdate, Bridge, Event, UpdateStep};
 use crate::backend::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -270,22 +270,38 @@ fn a_device_that_cannot_sync_offers_to_turn_sync_off() {
     assert_eq!(sent(&held), ["off"]);
 }
 
+fn waiting_update(installs: bool) -> Event {
+    Event::UpdateReady(AvailableUpdate {
+        version: "9.9.9".into(),
+        installs,
+    })
+}
+
+#[test]
+fn an_update_sesame_cannot_install_says_where_to_get_it() {
+    let (mut rt, _, _) = opened(DesktopServices::default());
+    rt.sender().send(Msg::Live(waiting_update(false))).unwrap();
+    rt.advance(Duration::ZERO);
+    rt.view_mut().update().unwrap();
+    click(&mut rt, "sidebar-update");
+    assert!(screen_text(
+        &rt,
+        "Sesame 9.9.9 is available. Get it where you downloaded Sesame, or through your package manager."
+    ));
+    assert_eq!(text(&rt, "about-check-update"), "Check for updates");
+}
+
 #[test]
 fn a_waiting_terminal_and_an_update_show_on_the_unlock_screen() {
     let (mut rt, _, _) = opened(DesktopServices::default());
-    rt.sender()
-        .send(Msg::Live(Event::UpdateReady("9.9.9".into())))
-        .unwrap();
+    rt.sender().send(Msg::Live(waiting_update(true))).unwrap();
     rt.advance(Duration::ZERO);
     rt.view_mut().update().unwrap();
     assert_eq!(text(&rt, "sidebar-update"), "Sesame 9.9.9 is available");
     click(&mut rt, "sidebar-update");
     assert_eq!(rt.program.page, Some(Page::Settings));
-    let doc = &rt.view().doc;
-    assert!(doc.descendants(doc.root()).into_iter().any(|n| {
-        doc.text(n)
-            .is_some_and(|line| line == crate::updater::available_message("9.9.9"))
-    }));
+    assert!(screen_text(&rt, "Sesame 9.9.9 is available."));
+    assert_eq!(text(&rt, "about-check-update"), "Install update");
     rt.sender().send(Msg::Lock).unwrap();
     rt.advance(Duration::ZERO);
     pump_worker(&mut rt);
@@ -394,7 +410,7 @@ fn an_update_shows_progress_and_the_last_confirmation() {
     };
     let progress = |percent| UpdateProgress {
         version: "9.9.9".into(),
-        percent,
+        step: UpdateStep::Downloading(percent),
     };
     click(&mut rt, "nav-settings");
     click(&mut rt, "settings-tab-about");
@@ -427,6 +443,28 @@ fn an_update_shows_progress_and_the_last_confirmation() {
     click(&mut rt, "about-cancel-update");
     live(&mut rt, Event::UpdateProgress(token, progress(43)));
     assert!(screen_text(&rt, "Update check cancelled."));
+}
+
+#[test]
+fn an_update_that_is_being_installed_cannot_be_cancelled() {
+    use crate::approval::UpdateProgress;
+    let (mut rt, _, host) = opened(DesktopServices::default());
+    click(&mut rt, "nav-settings");
+    click(&mut rt, "settings-tab-about");
+    click(&mut rt, "about-check-update");
+    assert!(input::node(&rt, "about-cancel-update").is_some());
+    let token = host.update.lock().unwrap().clone();
+    let progress = UpdateProgress {
+        version: "9.9.9".into(),
+        step: UpdateStep::Installing,
+    };
+    rt.sender()
+        .send(Msg::Live(Event::UpdateProgress(token, progress)))
+        .unwrap();
+    rt.advance(Duration::ZERO);
+    rt.view_mut().update().unwrap();
+    assert!(screen_text(&rt, "Installing Sesame 9.9.9…"));
+    assert!(input::node(&rt, "about-cancel-update").is_none());
 }
 
 #[test]

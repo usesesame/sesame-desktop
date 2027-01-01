@@ -335,6 +335,7 @@ test('release visibility fails closed to draft and rejects unknown values', () =
 
 test('the counterpart lane shares the release without weakening asset checks', () => {
   const linuxNames = [
+    'latest-linux.json',
     'Sesame-1.2.3-x86_64.AppImage',
     'Sesame-1.2.3-x86_64.AppImage.sigstore.json',
     'Sesame_1.2.3_amd64.AppImage',

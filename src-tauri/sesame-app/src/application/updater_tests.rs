@@ -6,9 +6,11 @@ use serde_json::json;
 use crate::vault::VaultResult;
 
 use super::updater::{
-    updater_platform_for, valid_base64url_sha256, verify_candidate_receipt, InstallerSignature,
-    ReceiptArtifact, PINNED_MINISIGN_PUBKEY,
+    is_newer_release, updater_platform_for, valid_base64url_sha256, verify_candidate_receipt,
+    verify_linux_package, InstallerSignature, ReceiptArtifact, UpdaterTrust,
+    PINNED_MINISIGN_PUBKEY,
 };
+use super::updater_fixture::trust;
 
 fn sign_payload(payload: &str) -> (String, String) {
     let signing_key = SigningKey::from_bytes(&[7_u8; 32]);
@@ -155,7 +157,8 @@ fn rejects_a_v3_receipt_with_a_malformed_base64url_digest() {
 #[test]
 fn updater_support_matches_the_release_pipeline() {
     assert_eq!(updater_platform_for("windows").ok(), Some("windows"));
-    assert!(updater_platform_for("linux").is_err());
+    assert_eq!(updater_platform_for("linux").ok(), Some("linux"));
+    assert!(updater_platform_for("macos").is_err());
 }
 
 fn v3_claims(artifact_sha256: &str, updater_signature: &str) -> Vec<String> {
@@ -414,6 +417,125 @@ fn the_production_receipt_carries_the_publisher_signature_claims() {
     assert_eq!(claims[13], "production");
     assert_eq!(claims[19], "true");
     assert!(!claims[20].is_empty() && !claims[21].is_empty());
+}
+
+const LINUX_FIXTURE: &str =
+    include_str!("../../../tests/fixtures/update-manifests/latest-linux.json");
+
+fn linux_manifest() -> serde_json::Value {
+    serde_json::from_str(LINUX_FIXTURE).expect("fixture")
+}
+
+fn signed_again(mut manifest: serde_json::Value, packages: &str) -> serde_json::Value {
+    let digest = super::updater::sha256_hex(packages.as_bytes());
+    let payload = manifest["candidateReceipt"]["payload"]
+        .as_str()
+        .expect("payload")
+        .to_owned();
+    let mut claims: Vec<&str> = payload.split('\n').collect();
+    claims[7] = &digest;
+    let payload = claims.join("\n");
+    manifest["candidateReceipt"]["signature"] = json!(sign_payload(&payload).0);
+    manifest["candidateReceipt"]["payload"] = json!(payload);
+    manifest["packages"] = json!(packages);
+    manifest
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn every_linux_package_the_release_tool_signs_is_found() {
+    let manifest = linux_manifest();
+    for (format, name, letter) in [
+        ("appimage", "Sesame_1.2.3_amd64.AppImage", "a"),
+        ("deb", "Sesame_1.2.3_amd64.deb", "b"),
+        ("rpm", "Sesame-1.2.3-1.x86_64.rpm", "c"),
+    ] {
+        let package = verify_linux_package(&trust(), &manifest, format).expect("signed package");
+        assert_eq!(package.version, "1.2.3");
+        assert_eq!(package.artifact.sha256, letter.repeat(64));
+        assert_eq!(package.artifact.bytes, 42);
+        assert_eq!(
+            package.url,
+            format!("https://github.com/usesesame/sesame-desktop/releases/download/v1.2.3/{name}")
+        );
+    }
+    assert!(verify_linux_package(&trust(), &manifest, "nsis").is_err());
+    assert!(
+        verify_linux_package(&UpdaterTrust::fictional("windows", ""), &manifest, "deb").is_err()
+    );
+}
+
+#[test]
+fn a_changed_linux_package_list_or_signature_is_refused() {
+    let list = linux_manifest()["packages"]
+        .as_str()
+        .expect("list")
+        .to_owned();
+    let refused =
+        |manifest: &serde_json::Value| verify_linux_package(&trust(), manifest, "deb").is_err();
+    for changed in [
+        list.replace(&"b".repeat(64), &"d".repeat(64)),
+        list.replace("\n42\n", "\n43\n"),
+        list.replace("1.2.3", "1.2.4"),
+        String::new(),
+    ] {
+        let mut manifest = linux_manifest();
+        manifest["packages"] = json!(changed);
+        assert!(refused(&manifest));
+    }
+    let mut unsigned = linux_manifest();
+    unsigned["candidateReceipt"]["signature"] = json!(sign_payload("something else").0);
+    assert!(refused(&unsigned));
+    let mut renamed = linux_manifest();
+    renamed["candidateReceipt"]["signingKeyId"] = json!("another-key");
+    assert!(refused(&renamed));
+    let mut listless = linux_manifest();
+    listless.as_object_mut().expect("object").remove("packages");
+    assert!(refused(&listless));
+}
+
+#[test]
+fn a_signed_linux_list_for_something_else_is_refused() {
+    let list = linux_manifest()["packages"]
+        .as_str()
+        .expect("list")
+        .to_owned();
+    let refused = |packages: &str| {
+        let manifest = signed_again(linux_manifest(), packages);
+        verify_linux_package(&trust(), &manifest, "deb").is_err()
+    };
+    if cfg!(target_arch = "x86_64") {
+        assert!(!refused(&list));
+    }
+    for (from, to) in [
+        (
+            "sesame-release-set-digest-v1\n1.2.3",
+            "sesame-release-set-digest-v1\n1.2.2",
+        ),
+        ("\nbeta\nlinux\n", "\nbeta\nwindows\n"),
+        ("\nlinux\nx86_64\n", "\nlinux\naarch64\n"),
+        (
+            "usesesame/sesame-desktop/releases/download/v1.2.3/Sesame_1.2.3_amd64.deb",
+            "example-org/sesame-desktop/releases/download/v1.2.3/Sesame_1.2.3_amd64.deb",
+        ),
+        (
+            "releases/download/v1.2.3/Sesame_1.2.3_amd64.deb",
+            "releases/download/v1.2.3/../v1.0.0/old.deb",
+        ),
+    ] {
+        let changed = list.replace(from, to);
+        assert_ne!(changed, list, "{from}");
+        assert!(refused(&changed), "{to}");
+    }
+    assert!(refused(list.split("\nartifact\n").next().expect("header")));
+}
+
+#[test]
+fn only_a_higher_release_replaces_the_installed_one() {
+    assert!(is_newer_release("0.9.1", "0.10.0"));
+    for offered in ["0.9.1", "0.9.0", "0.10.0-beta", "", "latest"] {
+        assert!(!is_newer_release("0.9.1", offered), "{offered}");
+    }
 }
 
 const INSTALLER: &[u8] = b"abc";

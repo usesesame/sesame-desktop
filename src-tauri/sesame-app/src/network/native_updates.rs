@@ -1,5 +1,5 @@
 use crate::{
-    application::updater::{self, ReceiptArtifact},
+    application::updater::{self, matches_receipt, ReceiptArtifact},
     vault::VaultResult,
 };
 use reqwest::{redirect, ClientBuilder};
@@ -14,6 +14,8 @@ include!("update_transport.rs");
 const LIMIT: u64 = 512 * 1024 * 1024;
 const INVALID: &str = "Sesame could not verify the native update.";
 const UNAVAILABLE: &str = "This build has no native update channel.";
+const STILL_PUBLISHING: &str = "The new version is still being published. Try again later.";
+const INTERRUPTED: &str = "The download stopped. Check your connection and try again.";
 
 fn endpoint(value: Option<&str>) -> VaultResult<url::Url> {
     manifest_endpoint(value.ok_or(UNAVAILABLE)?, false)
@@ -23,9 +25,12 @@ pub fn configured() -> bool {
     endpoint(option_env!("SESAME_NATIVE_UPDATE_FRESHNESS_URL")).is_ok()
         && configured_value("freshness-key").is_some()
         && configured_value("freshness-key-id").is_some()
-        && (!cfg!(windows)
-            || (endpoint(option_env!("SESAME_NATIVE_UPDATE_MANIFEST_URL")).is_ok()
-                && updater::updater_trust().is_ok()))
+        && (!cfg!(windows) || can_install())
+}
+
+pub fn can_install() -> bool {
+    endpoint(option_env!("SESAME_NATIVE_UPDATE_MANIFEST_URL")).is_ok()
+        && updater::updater_trust().is_ok()
 }
 
 async fn get(url: url::Url, timeout: Duration) -> VaultResult<reqwest::Response> {
@@ -81,12 +86,20 @@ pub async fn latest(profile: &Path, installed: &str) -> VaultResult<Option<Strin
     }
     install_gate(known.as_ref(), outcome, &candidate, now)?;
     if known != stored {
-        record_knowledge(profile, known.as_ref().ok_or(REFUSED)?)?;
+        remember(profile, known.as_ref().ok_or(REFUSED)?)?;
     }
     match state {
         Standing::Current { .. } => Ok(None),
         Standing::Newer { version } if version == candidate => Ok(Some(version)),
         _ => Err(REFUSED.into()),
+    }
+}
+
+fn remember(profile: &Path, known: &freshness::Knowledge) -> VaultResult<()> {
+    let wallet_is_optional = cfg!(target_os = "linux");
+    match freshness::record_knowledge(profile, known) {
+        Err(_) if wallet_is_optional => Ok(()),
+        recorded => recorded,
     }
 }
 
@@ -97,15 +110,53 @@ pub fn confirmed(profile: &Path) -> Option<u64> {
 #[derive(Debug, PartialEq, Eq)]
 pub struct NativeOffer {
     pub artifact: ReceiptArtifact,
-    pub signature: String,
     url: String,
-    pub version: String,
 }
 
-pub async fn offer(version: &str, installer: &str) -> VaultResult<NativeOffer> {
-    let trust = updater::updater_trust()?;
+#[derive(Debug, PartialEq, Eq)]
+pub struct WindowsOffer {
+    pub installer: NativeOffer,
+    pub signature: String,
+}
+
+pub struct LinuxOffer {
+    pub package: NativeOffer,
+    pub manifest: Value,
+}
+
+async fn manifest_of(version: &str) -> VaultResult<Value> {
     let manifest = metadata(endpoint(option_env!("SESAME_NATIVE_UPDATE_MANIFEST_URL"))?).await?;
-    verified_offer(version, installer, &manifest, &trust)
+    require_published(version, &manifest)?;
+    Ok(manifest)
+}
+
+fn require_published(version: &str, manifest: &Value) -> VaultResult<()> {
+    match manifest.get("version").and_then(Value::as_str) {
+        Some(named) if named == version => Ok(()),
+        Some(_) => Err(STILL_PUBLISHING.into()),
+        None => Err(INVALID.into()),
+    }
+}
+
+pub async fn windows_offer(version: &str, installer: &str) -> VaultResult<WindowsOffer> {
+    let trust = updater::updater_trust()?;
+    verified_offer(version, installer, &manifest_of(version).await?, &trust)
+}
+
+pub async fn linux_offer(version: &str, format: &str) -> VaultResult<LinuxOffer> {
+    let trust = updater::updater_trust()?;
+    let manifest = manifest_of(version).await?;
+    let package = updater::verify_linux_package(&trust, &manifest, format)?;
+    if package.version != version || package.artifact.bytes > LIMIT {
+        return Err(INVALID.into());
+    }
+    Ok(LinuxOffer {
+        package: NativeOffer {
+            artifact: package.artifact,
+            url: package.url,
+        },
+        manifest,
+    })
 }
 
 fn verified_offer(
@@ -113,7 +164,7 @@ fn verified_offer(
     installer: &str,
     manifest: &Value,
     trust: &updater::UpdaterTrust,
-) -> VaultResult<NativeOffer> {
+) -> VaultResult<WindowsOffer> {
     let arch = std::env::consts::ARCH;
     let target = format!("windows-{arch}-nsis");
     let entry = manifest
@@ -138,11 +189,9 @@ fn verified_offer(
     if artifact.bytes == 0 || artifact.bytes > LIMIT {
         return Err(INVALID.into());
     }
-    Ok(NativeOffer {
-        artifact,
+    Ok(WindowsOffer {
+        installer: NativeOffer { artifact, url },
         signature: signature.into(),
-        url,
-        version: version.into(),
     })
 }
 
@@ -168,14 +217,14 @@ impl NativeOffer {
         }
         let mut result = Vec::new();
         result.try_reserve_exact(expected).map_err(|_| INVALID)?;
-        while let Some(chunk) = response.chunk().await.map_err(|_| INVALID)? {
+        while let Some(chunk) = response.chunk().await.map_err(|_| INTERRUPTED)? {
             if !live() || chunk.len() > expected - result.len() {
                 return Err(INVALID.into());
             }
             result.extend_from_slice(&chunk);
             received(result.len() as u64);
         }
-        if result.len() != expected || !live() {
+        if !live() || !matches_receipt(&result, &self.artifact) {
             return Err(INVALID.into());
         }
         Ok(result)
@@ -191,7 +240,7 @@ fn native_offers_require_the_named_installer_and_a_matching_signed_receipt() {
     let key = SigningKey::from_bytes(&[7; 32]);
     let public = URL_SAFE_NO_PAD.encode(key.verifying_key().to_bytes());
     static PUBLIC: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    let trust = updater::UpdaterTrust::fictional_windows(PUBLIC.get_or_init(|| public));
+    let trust = updater::UpdaterTrust::fictional("windows", PUBLIC.get_or_init(|| public));
     let arch = std::env::consts::ARCH;
     let target = format!("windows-{arch}-nsis");
     let signed = |filename: &str| {
@@ -227,8 +276,8 @@ fn native_offers_require_the_named_installer_and_a_matching_signed_receipt() {
     let name = format!("Sesame-Native-{arch}-setup.exe");
     let mut native = signed(&name);
     let offer = verified_offer("1.2.3", &name, &native, &trust).unwrap();
-    assert_eq!(offer.artifact.bytes, 42);
-    assert_eq!(offer.url(), native["url"]);
+    assert_eq!(offer.installer.artifact.bytes, 42);
+    assert_eq!(offer.installer.url(), native["url"]);
     assert!(verified_offer("1.2.4", &name, &native, &trust).is_err());
     for notes in [
         json!("Sesame was hacked. Sign in at https://phish.example"),
@@ -252,6 +301,21 @@ fn native_offers_require_the_named_installer_and_a_matching_signed_receipt() {
 
 #[cfg(test)]
 #[test]
+fn a_release_that_is_still_being_published_asks_to_try_later() {
+    let manifest = serde_json::json!({"version": "1.2.4"});
+    assert_eq!(require_published("1.2.4", &manifest), Ok(()));
+    assert_eq!(
+        require_published("1.2.3", &manifest),
+        Err(STILL_PUBLISHING.into())
+    );
+    assert_eq!(
+        require_published("1.2.3", &serde_json::json!({})),
+        Err(INVALID.into())
+    );
+}
+
+#[cfg(test)]
+#[test]
 fn the_last_confirmation_is_read_from_the_stored_statement() {
     let profile = std::env::temp_dir().join(format!(
         "sesame-native-confirmed-{}",
@@ -266,4 +330,17 @@ fn the_last_confirmation_is_read_from_the_stored_statement() {
     freshness::record_knowledge(&profile, &known).unwrap();
     assert_eq!(confirmed(&profile), Some(1_798_000_000));
     std::fs::remove_dir_all(profile).unwrap();
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn an_update_check_works_without_a_system_wallet_to_protect_its_record() {
+    let not_a_folder = std::env::current_exe().unwrap();
+    let known = freshness::Knowledge {
+        issued_at: 1_798_000_000,
+        latest_version: Some("9.9.9".into()),
+    };
+    assert!(freshness::record_knowledge(&not_a_folder, &known).is_err());
+    assert_eq!(remember(&not_a_folder, &known), Ok(()));
+    assert_eq!(confirmed(&not_a_folder), None);
 }

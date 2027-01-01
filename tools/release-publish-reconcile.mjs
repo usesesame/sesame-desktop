@@ -4,6 +4,7 @@ import path from 'node:path'
 import { assertSafeReleaseFilename, fileSha256, validateEvidenceDirectory } from './release-evidence-lib.mjs'
 
 export const LATEST_MANIFEST_FILENAME = 'latest.json'
+export const LATEST_LINUX_MANIFEST_FILENAME = 'latest-linux.json'
 export const RELEASE_SET_DIGEST_LABEL = 'Release set digest'
 export const RELEASE_VISIBILITY_DRAFT = 'draft'
 export const RELEASE_VISIBILITY_PUBLISHED = 'published'
@@ -43,6 +44,7 @@ export function windowsLaneAssetPatterns(version) {
 export function linuxLaneAssetPatterns(version) {
   const escaped = escapeRegExp(version)
   return [
+    /^latest-linux\.json$/,
     /^SHA256SUMS-linux$/,
     /^sesame-linux\.cdx\.json$/,
     /^linux-sigstore-evidence\.json$/,
