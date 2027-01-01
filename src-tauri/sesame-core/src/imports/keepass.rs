@@ -1,0 +1,498 @@
+use std::collections::HashMap;
+
+use base64::{
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    Engine as _,
+};
+use chacha20::{cipher::StreamCipher, ChaCha20};
+use roxmltree::{Document, Node, NodeId};
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+use zeroize::{Zeroize, Zeroizing};
+
+use super::{
+    check_import_item_count, clean_import_field, imported_entry, kdbx, legacy_field,
+    normalise_folder, normalise_tags, otpauth_url, unsupported_otpauth_reason, usable_unique_urls,
+    usable_web_url, ImportedDocument, ParsedImport,
+};
+use crate::{
+    snapshot::totp_from_value,
+    types::*,
+    util::{non_empty, normalise_url, random_id, unix_timestamp},
+    VaultEntry, VaultResult,
+};
+
+const MAX_IMPORTED_FILES_BYTES: usize = 45 * 1024 * 1024;
+const SECONDS_FROM_YEAR_ONE_TO_1970: i64 = 62_135_596_800;
+const MAX_OWNER_TITLE_CHARS: usize = 140;
+const TEXT_FIELD: u8 = 0;
+const HIDDEN_FIELD: u8 = 1;
+
+pub(super) const UNREADABLE: &str =
+    "Sesame could not read that KeePassXC database. Save it again in KeePassXC and try once more.";
+
+struct KeepassDatabase<'a> {
+    document: &'a Document<'a>,
+    files: HashMap<String, Zeroizing<Vec<u8>>>,
+    revealed: HashMap<NodeId, Zeroizing<String>>,
+}
+
+pub(super) fn import_keepass_database(
+    database: &[u8],
+    password: &str,
+) -> VaultResult<ParsedImport> {
+    let mut opened = kdbx::open(database, password)?;
+    let xml = std::str::from_utf8(&opened.content[opened.xml_start..]).map_err(|_| UNREADABLE)?;
+    let document = read_document(xml)?;
+    KeepassDatabase {
+        revealed: reveal(&document, &mut opened.protected_values)?,
+        document: &document,
+        files: opened.files,
+    }
+    .import()
+}
+
+fn read_document(xml: &str) -> VaultResult<Document<'_>> {
+    let document = Document::parse(xml).map_err(|_| UNREADABLE.to_string())?;
+    if !document.root_element().has_tag_name("KeePassFile") {
+        return Err(UNREADABLE.into());
+    }
+    Ok(document)
+}
+
+fn reveal(
+    document: &Document,
+    stream: &mut ChaCha20,
+) -> VaultResult<HashMap<NodeId, Zeroizing<String>>> {
+    document
+        .descendants()
+        .filter(|node| is_true(node.attribute("Protected")))
+        .map(|node| {
+            let hidden = node.text().unwrap_or_default();
+            let mut value = Zeroizing::new(STANDARD.decode(hidden).map_err(|_| UNREADABLE)?);
+            stream
+                .try_apply_keystream(&mut value)
+                .map_err(|_| UNREADABLE)?;
+            let value = std::str::from_utf8(&value).map_err(|_| UNREADABLE)?;
+            Ok((node.id(), Zeroizing::new(value.to_string())))
+        })
+        .collect()
+}
+
+struct Field {
+    key: String,
+    value: Zeroizing<String>,
+    hidden: bool,
+}
+
+struct Fields(Vec<Field>);
+
+impl Fields {
+    fn take(&mut self, key: &str) -> String {
+        let Some(index) = self.0.iter().position(|field| field.key == key) else {
+            return String::new();
+        };
+        std::mem::take(&mut *self.0.remove(index).value)
+    }
+
+    fn get(&self, key: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|field| field.key == key)
+            .map(|field| field.value.as_str())
+    }
+
+    fn keep(&mut self, key: &str, value: String, hidden: bool) {
+        self.0.push(Field {
+            key: key.to_string(),
+            value: Zeroizing::new(value),
+            hidden,
+        });
+    }
+}
+
+fn child<'a, 'b>(node: Node<'a, 'b>, name: &str) -> Option<Node<'a, 'b>> {
+    node.children().find(|child| child.has_tag_name(name))
+}
+
+fn child_text<'a>(node: Node<'a, '_>, name: &str) -> &'a str {
+    child(node, name)
+        .and_then(|child| child.text())
+        .unwrap_or_default()
+}
+
+fn is_true(value: Option<&str>) -> bool {
+    value.is_some_and(|value| value.eq_ignore_ascii_case("true"))
+}
+
+fn keepass_seconds(value: &str) -> Option<i64> {
+    if let Ok(time) = OffsetDateTime::parse(value, &Rfc3339) {
+        return Some(time.unix_timestamp());
+    }
+    let bytes: [u8; 8] = STANDARD.decode(value).ok()?.try_into().ok()?;
+    i64::from_le_bytes(bytes).checked_sub(SECONDS_FROM_YEAR_ONE_TO_1970)
+}
+
+fn keepass_id(value: &str) -> Option<String> {
+    let bytes = STANDARD.decode(value.trim()).ok()?;
+    Some(bytes.iter().map(|byte| format!("{byte:02X}")).collect())
+}
+
+fn folder_of(entry: Node) -> VaultResult<String> {
+    let mut groups: Vec<&str> = entry
+        .ancestors()
+        .filter(|node| node.has_tag_name("Group"))
+        .map(|group| child_text(group, "Name").trim())
+        .collect();
+    groups.pop();
+    groups.reverse();
+    normalise_folder(&groups.join("/"))
+}
+
+impl KeepassDatabase<'_> {
+    fn value(&self, entry: Node, key: &str) -> Option<Zeroizing<String>> {
+        entry
+            .children()
+            .filter(|node| node.has_tag_name("String"))
+            .find(|node| child_text(*node, "Key") == key)
+            .and_then(|node| child(node, "Value"))
+            .map(|value| self.text(value))
+    }
+
+    fn text(&self, value: Node) -> Zeroizing<String> {
+        match self.revealed.get(&value.id()) {
+            Some(revealed) => revealed.clone(),
+            None => Zeroizing::new(value.text().unwrap_or_default().to_string()),
+        }
+    }
+
+    fn fields(&self, entry: Node) -> Fields {
+        Fields(
+            entry
+                .children()
+                .filter(|node| node.has_tag_name("String"))
+                .filter_map(|node| {
+                    let value = child(node, "Value")?;
+                    Some(Field {
+                        key: child_text(node, "Key").to_string(),
+                        value: self.text(value),
+                        hidden: is_true(value.attribute("Protected"))
+                            || is_true(value.attribute("ProtectInMemory")),
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    fn follow_references(&self, fields: &mut Fields, entries: &HashMap<String, Node>) {
+        for field in &mut fields.0 {
+            let target = field
+                .value
+                .strip_prefix("{REF:")
+                .and_then(|rest| rest.strip_suffix('}'))
+                .and_then(|rest| rest.split_once("@I:"))
+                .and_then(|(name, id)| {
+                    let key = match name {
+                        "T" => "Title",
+                        "U" => "UserName",
+                        "P" => "Password",
+                        "A" => "URL",
+                        "N" => "Notes",
+                        _ => return None,
+                    };
+                    self.value(*entries.get(&id.to_ascii_uppercase())?, key)
+                });
+            if let Some(target) = target {
+                field.value = target;
+            }
+        }
+    }
+
+    fn import(&self) -> VaultResult<ParsedImport> {
+        let nodes: Vec<Node> = self
+            .document
+            .descendants()
+            .filter(|node| {
+                node.has_tag_name("Entry")
+                    && node
+                        .parent()
+                        .is_some_and(|parent| parent.has_tag_name("Group"))
+            })
+            .collect();
+        check_import_item_count(nodes.len())?;
+        let by_id: HashMap<String, Node> = nodes
+            .iter()
+            .filter_map(|node| Some((keepass_id(child_text(*node, "UUID"))?, *node)))
+            .collect();
+        let mut parsed = ParsedImport::default();
+        let mut file_bytes = 0;
+        for node in nodes {
+            let mut fields = self.fields(node);
+            self.follow_references(&mut fields, &by_id);
+            let empty = fields.0.iter().all(|field| field.value.trim().is_empty());
+            if empty && child(node, "Binary").is_none() {
+                parsed.accounting.omit(ImportItemReason::MissingCredentials);
+                continue;
+            }
+            let entry = self.login(node, fields, &mut parsed)?;
+            self.attach_files(node, &entry, &mut parsed, &mut file_bytes)?;
+            parsed.entries.push(entry);
+        }
+        Ok(parsed)
+    }
+
+    fn login(
+        &self,
+        node: Node,
+        mut fields: Fields,
+        parsed: &mut ParsedImport,
+    ) -> VaultResult<VaultEntry> {
+        let times = child(node, "Times");
+        let time = |name: &str| times.and_then(|times| keepass_seconds(child_text(times, name)));
+        let past = |name: &str| {
+            time(name)
+                .and_then(|seconds| u64::try_from(seconds).ok())
+                .filter(|seconds| (1..=unix_timestamp()).contains(seconds))
+        };
+        let totp = take_totp(&mut fields);
+        let passkey = take_passkey(&mut fields);
+        let mut addresses = Vec::new();
+        let mut keys: Vec<(String, bool)> = fields
+            .0
+            .iter()
+            .filter(|field| field.key == "URL" || field.key.starts_with("KP2A_URL"))
+            .map(|field| (field.key.clone(), field.hidden))
+            .collect();
+        keys.sort_by_key(|(key, _)| key != "URL");
+        for (key, hidden) in keys {
+            let address = fields.take(&key);
+            if usable_web_url(&normalise_url(&address)) {
+                addresses.push(address);
+            } else {
+                fields.keep(&key, address, hidden);
+            }
+        }
+        if times.is_some_and(|times| is_true(Some(child_text(times, "Expires")))) {
+            if let Some(date) =
+                time("ExpiryTime").and_then(|time| OffsetDateTime::from_unix_timestamp(time).ok())
+            {
+                fields.keep("Expires", date.date().to_string(), false);
+            }
+        }
+        let fidelity = &mut parsed.fidelity.logins;
+        let mut entry = imported_entry(
+            fields.take("Title"),
+            addresses.first().cloned().unwrap_or_default(),
+            fields.take("UserName"),
+            fields.take("Password"),
+            totp,
+            Vec::new(),
+            None,
+            None,
+            non_empty(fields.take("Notes")),
+            fidelity,
+        )?;
+        if addresses.len() > 1 {
+            entry.urls = usable_unique_urls(addresses.into_iter())?;
+        }
+        entry.folder = folder_of(node)?;
+        entry.tags = normalise_tags(vec![child_text(node, "Tags").to_string()])?;
+        if let Some(created) = past("CreationTime") {
+            entry.created_at = created;
+        }
+        if let Some(modified) = past("LastModificationTime") {
+            entry.password_updated_at = modified;
+        }
+        match passkey {
+            Some(Some(mut passkey)) => {
+                passkey.created_at = entry.created_at;
+                entry.passkeys.push(passkey);
+            }
+            Some(None) => parsed.passkeys_not_imported += 1,
+            None => {}
+        }
+        for mut field in std::mem::take(&mut fields.0) {
+            if field.value.trim().is_empty() {
+                continue;
+            }
+            let kind = if field.hidden {
+                HIDDEN_FIELD
+            } else {
+                TEXT_FIELD
+            };
+            let kept = if field.value.len() > super::MAX_IMPORT_FIELD_BYTES {
+                None
+            } else {
+                legacy_field(&field.key, std::mem::take(&mut *field.value), Some(kind))?
+            };
+            match kept {
+                Some(field) => {
+                    fidelity.record(FieldDisposition::Legacy);
+                    entry
+                        .custom_fields
+                        .extend(crate::custom_fields::from_legacy(&[field]));
+                }
+                None => parsed.parts_not_imported += 1,
+            }
+        }
+        Ok(entry)
+    }
+
+    fn attach_files(
+        &self,
+        node: Node,
+        entry: &VaultEntry,
+        parsed: &mut ParsedImport,
+        file_bytes: &mut usize,
+    ) -> VaultResult<()> {
+        let mut attachments = Vec::new();
+        for file in node.children().filter(|node| node.has_tag_name("Binary")) {
+            let data = child(file, "Value")
+                .and_then(|value| value.attribute("Ref"))
+                .and_then(|reference| self.files.get(reference));
+            let Some(data) = data.filter(|data| !data.is_empty()) else {
+                parsed.parts_not_imported += 1;
+                continue;
+            };
+            if data.len() > MAX_ATTACHMENT_BYTES {
+                parsed.parts_not_imported += 1;
+                continue;
+            }
+            *file_bytes += data.len();
+            if *file_bytes > MAX_IMPORTED_FILES_BYTES {
+                return Err(
+                    "The files in that database don't fit in a Sesame vault. Remove some in KeePassXC and try again."
+                        .into(),
+                );
+            }
+            let name = clean_import_field("file name", child_text(file, "Key").to_string())?;
+            attachments.push(Attachment {
+                id: random_id(),
+                filename: non_empty(name.trim().chars().take(200).collect())
+                    .unwrap_or_else(|| "file".to_string()),
+                content_type: "application/octet-stream".to_string(),
+                size: data.len() as u64,
+                data: data.to_vec(),
+            });
+        }
+        let owner: String = entry.title.chars().take(MAX_OWNER_TITLE_CHARS).collect();
+        let mut number = 1;
+        while !attachments.is_empty() {
+            let rest = attachments.split_off(attachments.len().min(MAX_ATTACHMENTS_PER_DOCUMENT));
+            let mut document = DocumentMetadata::default();
+            document.id = random_id();
+            document.title = if number == 1 {
+                format!("{owner} files")
+            } else {
+                format!("{owner} files {number}")
+            };
+            document.created_at = entry.created_at;
+            document.updated_at = entry.updated_at;
+            document.revision = 1;
+            document.attachments = std::mem::replace(&mut attachments, rest);
+            parsed.documents.push(ImportedDocument {
+                folder: entry.folder.clone(),
+                document,
+            });
+            number += 1;
+        }
+        Ok(())
+    }
+}
+
+fn take_totp(fields: &mut Fields) -> Option<String> {
+    let (key, link) = if let Some(value) = fields.get("otp") {
+        ("otp", readable_totp(value)?)
+    } else {
+        let settings = fields.get("TOTP Settings").unwrap_or("30;6");
+        let (period, digits) = settings.split_once(';')?;
+        let seed = fields.get("TOTP Seed")?;
+        let link = otpauth_url(
+            "",
+            "",
+            seed,
+            digits.parse().ok()?,
+            period.parse().ok()?,
+            "SHA1",
+        );
+        ("TOTP Seed", link)
+    };
+    if unsupported_otpauth_reason(&link).is_some() || totp_from_value(&link).is_none() {
+        return None;
+    }
+    fields.take(key).zeroize();
+    fields.take("TOTP Settings").zeroize();
+    Some(link)
+}
+
+fn readable_totp(value: &str) -> Option<String> {
+    if value.starts_with("otpauth://") {
+        return Some(value.to_string());
+    }
+    let pairs: HashMap<_, _> = url::form_urlencoded::parse(value.as_bytes()).collect();
+    let number = |name: &str, default: u64| {
+        pairs
+            .get(name)
+            .map_or(Some(default), |value| value.parse().ok())
+    };
+    let algorithm = pairs.get("otpHashMode").map_or("", |value| value.as_ref());
+    Some(otpauth_url(
+        "",
+        "",
+        pairs.get("key")?,
+        u32::try_from(number("size", 6)?).ok()?,
+        number("step", 30)?,
+        super::normalised_algorithm(algorithm)?,
+    ))
+}
+
+fn take_passkey(fields: &mut Fields) -> Option<Option<Passkey>> {
+    fields.get("KPEX_PASSKEY_PRIVATE_KEY_PEM")?;
+    let pem = Zeroizing::new(fields.take("KPEX_PASSKEY_PRIVATE_KEY_PEM"));
+    let mut first_of = |names: [&str; 2]| {
+        let [preferred, other] = names.map(|name| fields.take(name));
+        non_empty(preferred).unwrap_or(other)
+    };
+    let credential_id = first_of([
+        "KPEX_PASSKEY_GENERATED_USER_ID",
+        "KPEX_PASSKEY_CREDENTIAL_ID",
+    ]);
+    let username = first_of(["KPXC_PASSKEY_USERNAME", "KPEX_PASSKEY_USERNAME"]);
+    let user_handle = fields.take("KPEX_PASSKEY_USER_HANDLE");
+    let rp_id = fields.take("KPEX_PASSKEY_RELYING_PARTY");
+    Some(passkey(&pem, credential_id, username, user_handle, rp_id))
+}
+
+fn passkey(
+    pem: &str,
+    credential_id: String,
+    username: String,
+    user_handle: String,
+    rp_id: String,
+) -> Option<Passkey> {
+    let encoded: Zeroizing<String> = Zeroizing::new(
+        pem.trim()
+            .strip_prefix("-----BEGIN PRIVATE KEY-----")?
+            .strip_suffix("-----END PRIVATE KEY-----")?
+            .split_whitespace()
+            .collect(),
+    );
+    let key = Zeroizing::new(STANDARD.decode(encoded.as_bytes()).ok()?);
+    let id = |value: &str| {
+        let value = value.trim().trim_end_matches('=');
+        URL_SAFE_NO_PAD
+            .decode(value)
+            .is_ok_and(|bytes| !bytes.is_empty())
+            .then(|| value.to_string())
+    };
+    let mut passkey = Passkey::default();
+    passkey.credential_id = id(&credential_id)?;
+    passkey.user_handle = id(&user_handle)?;
+    passkey.rp_id = non_empty(rp_id.trim().to_ascii_lowercase())?;
+    passkey.username = clean_import_field("passkey username", username).ok()?;
+    passkey.private_key = URL_SAFE_NO_PAD.encode(&*key);
+    Some(passkey)
+}
+
+#[cfg(test)]
+#[path = "keepass_tests.rs"]
+mod tests;

@@ -19,7 +19,7 @@ pub(super) enum Request {
     PrepareReport(Stamp, std::sync::Weak<()>),
     SaveReport(Stamp, String),
     SendReport(Stamp, String),
-    ImportFile(Stamp, usize, std::sync::Weak<()>),
+    ImportFile(Stamp, usize, Secret, std::sync::Weak<()>),
     Preview(Stamp, Version, std::sync::Weak<()>),
     Change(Stamp, Change),
     Save(Box<Draft<usize, Destination>>, Option<Secret>),
@@ -237,8 +237,10 @@ impl Worker {
                     Request::SendReport(stamp, id) => vault
                         .send_report(stamp, id, &live)
                         .map(ResultData::ReportSent),
-                    Request::ImportFile(stamp, source, page) => vault
-                        .import_file(stamp, source, &|| live() && page.strong_count() > 0)
+                    Request::ImportFile(stamp, source, password, page) => vault
+                        .import_file(stamp, source, password, &|| {
+                            live() && page.strong_count() > 0
+                        })
                         .map(ResultData::ImportPlan),
                     Request::Preview(stamp, version, _) => vault
                         .preview(stamp, version, &live)

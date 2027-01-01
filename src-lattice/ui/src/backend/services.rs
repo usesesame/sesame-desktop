@@ -472,6 +472,8 @@ pub enum FileChange {
     Remove(String),
 }
 
+pub use sesame_core::imports::KEEPASS_DATABASE;
+
 pub const IMPORT_SOURCES: &[(&str, &str)] = &[
     ("bitwarden-json", "Bitwarden JSON"),
     ("bitwarden-csv", "Bitwarden CSV"),
@@ -482,6 +484,7 @@ pub const IMPORT_SOURCES: &[(&str, &str)] = &[
     ("edge-csv", "Edge CSV"),
     ("brave-csv", "Brave CSV"),
     ("google-csv", "Google CSV"),
+    (KEEPASS_DATABASE, "KeePassXC"),
     ("keepass-csv", "KeePass CSV"),
     ("proton-pass-csv", "Proton Pass CSV"),
     ("lastpass-csv", "LastPass CSV"),
@@ -503,6 +506,7 @@ pub struct ImportPlan {
     pub source: &'static str,
     pub file: String,
     pub codes: bool,
+    pub encrypted: bool,
     pub supplied: usize,
     pub groups: Vec<ImportGroup>,
     pub left_out: usize,

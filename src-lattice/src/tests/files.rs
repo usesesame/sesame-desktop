@@ -1,6 +1,8 @@
 use super::*;
 use crate::attachments::CHOSEN;
-use sesame_native_ui::backend::{ExportFormat, FileChange, IMPORT_SOURCES, ImportPlan, Stamp};
+use sesame_native_ui::backend::{
+    ExportFormat, FileChange, IMPORT_SOURCES, ImportPlan, KEEPASS_DATABASE, Stamp,
+};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -62,7 +64,8 @@ impl Profile {
             .unwrap();
         CHOSEN.set(Some(file.to_owned()));
         let stamp = self.stamp();
-        self.host.import_file(stamp, source, &|| true)
+        self.host
+            .import_file(stamp, source, "open sesame demo".into(), &|| true)
     }
     fn logins(&self) -> usize {
         self.host.core().current().unwrap().1.entries.len()
@@ -187,6 +190,39 @@ fn a_keepass_import_files_logins_in_their_groups_and_says_what_the_csv_lacks() {
         sesame_core::snapshot::folder_name_for(&payload, quay),
         "Work"
     );
+}
+
+#[test]
+fn a_keepassxc_database_brings_everything_and_says_what_stays_behind() {
+    let mut profile = Profile::new("keepassxc-import");
+    let database = profile.file("Passwords.kdbx");
+    std::fs::write(
+        &database,
+        include_bytes!(
+            "../../../src-tauri/sesame-core/tests/fixtures/imports/keepassxc-2.7.6/everything.kdbx"
+        ),
+    )
+    .unwrap();
+    let plan = profile.preview(KEEPASS_DATABASE, &database).unwrap();
+    assert_eq!((plan.supplied, plan.left_out, plan.total), (6, 1, 7));
+    assert!(plan.encrypted);
+    for note in [
+        "Sesame can't use 1 passkey from this file. Keep KeePassXC until you have made a new one.",
+        "Sesame will leave out 1 attached file or field. Save it from KeePassXC separately.",
+        "Older versions of your logins stay in KeePassXC.",
+    ] {
+        assert!(plan.notes.iter().any(|shown| shown == note), "{note}");
+    }
+    let proof = profile.proof();
+    let said = profile
+        .change(Change::Import {
+            plan,
+            proof,
+            include_duplicates: false,
+        })
+        .unwrap()
+        .unwrap();
+    assert!(said.contains("5 logins and 2 documents"), "{said}");
 }
 
 #[test]

@@ -24,6 +24,7 @@ impl RecordVault for KeyVault {
         &mut self,
         _: Stamp,
         source: usize,
+        _: Secret,
         _: &dyn Fn() -> bool,
     ) -> Result<Arc<ImportPlan>, Failure> {
         self.0.lock().unwrap().sent.push(IMPORT_SOURCES[source].0);
@@ -31,6 +32,7 @@ impl RecordVault for KeyVault {
             source: IMPORT_SOURCES[source].1,
             file: "fictional.csv".into(),
             codes: false,
+            encrypted: false,
             supplied: 3,
             groups: vec![],
             left_out: 0,

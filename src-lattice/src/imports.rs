@@ -1,4 +1,5 @@
 use crate::{attachments::choose_file, host::HostCore, services::told};
+use latticeui::secret::Secret;
 use sesame_app::application::{
     file_choices::{FilePurpose, FileSelectionState},
     imports,
@@ -6,7 +7,9 @@ use sesame_app::application::{
 use sesame_core::{
     ImportAccounting, ImportItemOutcome, ImportItemReason, ImportPreview, ImportResult,
 };
-use sesame_native_ui::backend::{Failure, IMPORT_SOURCES, ImportGroup, ImportPlan, Stamp};
+use sesame_native_ui::backend::{
+    Failure, IMPORT_SOURCES, ImportGroup, ImportPlan, KEEPASS_DATABASE, Stamp,
+};
 use std::sync::{Arc, Weak};
 
 pub(crate) struct Pending {
@@ -87,19 +90,35 @@ fn notes(preview: &ImportPreview, format: &str, codes: bool) -> Vec<String> {
             if left_out == 1 { "it" } else { "them" },
         ));
     }
+    let keepassxc = format == KEEPASS_DATABASE;
     if preview.passkeys_not_imported > 0 {
-        notes.push(format!(
-            "{} in your old manager until Sesame can import passkeys.",
-            counted(
-                preview.passkeys_not_imported,
-                "passkey stays",
-                "passkeys stay"
+        let count = preview.passkeys_not_imported;
+        notes.push(if keepassxc {
+            format!(
+                "Sesame can't use {} from this file. Keep KeePassXC until you have made {}.",
+                counted(count, "passkey", "passkeys"),
+                if count == 1 { "a new one" } else { "new ones" },
             )
+        } else {
+            format!(
+                "{} in your old manager until Sesame can import passkeys.",
+                counted(count, "passkey stays", "passkeys stay")
+            )
+        });
+    }
+    if preview.parts_not_imported > 0 {
+        let count = preview.parts_not_imported;
+        notes.push(format!(
+            "Sesame will leave out {}. Save {} from KeePassXC separately.",
+            counted(count, "attached file or field", "attached files or fields"),
+            if count == 1 { "it" } else { "them" },
         ));
     }
-    if format == "keepass-csv" {
+    if keepassxc {
+        notes.push("Older versions of your logins stay in KeePassXC.".into());
+    } else if format == "keepass-csv" {
         notes.push(
-            "A KeePass CSV leaves out attachments, passkeys, tags, history and fields you added. Keep your old database until you have moved them."
+            "A KeePass CSV leaves out attachments, passkeys, tags, history and fields you added. Choose KeePassXC instead to bring them."
                 .into(),
         );
     } else if !codes {
@@ -121,6 +140,7 @@ fn outcome(result: &ImportResult) -> String {
         (result.imported_cards, "card", "cards"),
         (result.imported_identities, "identity", "identities"),
         (result.imported_ssh_keys, "SSH key", "SSH keys"),
+        (result.imported_documents, "document", "documents"),
     ]
     .into_iter()
     .filter(|(n, ..)| *n > 0)
@@ -150,6 +170,7 @@ pub(crate) fn choose(
     core: &Arc<HostCore>,
     stamp: Stamp,
     source: usize,
+    password: &Secret,
     live: &dyn Fn() -> bool,
 ) -> Result<(Pending, Arc<ImportPlan>), Failure> {
     let &(format, label) = IMPORT_SOURCES.get(source).ok_or(Failure::Unsupported)?;
@@ -182,9 +203,17 @@ pub(crate) fn choose(
         if host.current()?.0 != stamp {
             return Err(Failure::Conflict);
         }
-        let result =
+        let result = if format == KEEPASS_DATABASE {
+            imports::preview_keepass_import_in_state(
+                &host.state,
+                &choices,
+                &token,
+                password.expose(),
+            )
+        } else {
             imports::preview_import_in_state(&host.state, &choices, Some(&token), None, format)
-                .map_err(told)?;
+        }
+        .map_err(told)?;
         let p = result.preview;
         let owner = Arc::downgrade(core);
         let id = result.import_id.clone();
@@ -192,11 +221,17 @@ pub(crate) fn choose(
             source: label,
             file,
             codes,
+            encrypted: format == KEEPASS_DATABASE,
             supplied: p.accounting.supplied,
             left_out: p.accounting.omitted(),
             groups: groups(&p.accounting),
             notes: notes(&p, format, codes),
-            total: p.total_entries + p.secure_notes + p.cards + p.identities + p.ssh_keys,
+            total: p.total_entries
+                + p.secure_notes
+                + p.cards
+                + p.identities
+                + p.ssh_keys
+                + p.documents,
             already_saved: p.already_saved,
             counts: vec![
                 ("Logins", p.total_entries),
@@ -204,6 +239,7 @@ pub(crate) fn choose(
                 ("Cards", p.cards),
                 ("Identities", p.identities),
                 ("SSH keys", p.ssh_keys),
+                ("Documents with attached files", p.documents),
                 ("Accounts already saved", p.already_saved),
                 ("Repeated logins in file", p.duplicate_entries),
                 ("Missing websites", p.missing_urls),

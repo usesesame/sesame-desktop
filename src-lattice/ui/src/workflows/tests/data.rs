@@ -2,6 +2,7 @@ use super::account::{open, page, refresh};
 use super::sync::opened;
 use super::vault_key::sent;
 use super::*;
+use crate::backend::{IMPORT_SOURCES, KEEPASS_DATABASE};
 
 #[test]
 fn an_import_starts_from_the_chosen_format() {
@@ -27,6 +28,37 @@ fn an_import_starts_from_the_chosen_format() {
     assert!(page(&rt).contains("Import 3 items"));
     click(&mut rt, "import-cancel");
     assert!(input::node(&rt, "import-commit").is_none());
+}
+
+#[test]
+fn a_keepassxc_database_asks_for_its_password_before_the_file() {
+    let (mut rt, held, _) = opened(Default::default());
+    open(&mut rt, "settings-tab-data");
+    let database = IMPORT_SOURCES
+        .iter()
+        .position(|(id, _)| *id == KEEPASS_DATABASE)
+        .unwrap();
+    let choose = |rt: &mut _, index: usize| {
+        click(rt, "import-source");
+        click(rt, &format!("import-source-option-{index}"));
+    };
+    choose(&mut rt, database);
+    click(&mut rt, "import-choose");
+    pump_worker(&mut rt);
+    assert!(sent(&held).is_empty());
+
+    type_into(&mut rt, "import-database-password", "fictional password");
+    choose(&mut rt, database + 1);
+    assert!(input::node(&rt, "import-database-password").is_none());
+    assert!(rt.program.store.connected.proof.is_empty());
+
+    choose(&mut rt, database);
+    type_into(&mut rt, "import-database-password", "fictional password");
+    click(&mut rt, "import-choose");
+    pump_worker(&mut rt);
+    assert_eq!(sent(&held), [KEEPASS_DATABASE]);
+    assert!(rt.program.store.connected.proof.is_empty());
+    assert!(input::node(&rt, "import-proof").is_some());
 }
 
 #[test]

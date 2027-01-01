@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use zeroize::Zeroize;
 
-use crate::imports::ParsedImport;
+use crate::imports::{ImportedDocument, ParsedImport};
 use crate::secret_fields::SecretSlots;
 use crate::types::{Card, Identity, SecureNote, SshKey, VaultEntry};
 use crate::util::random_id;
@@ -20,6 +20,7 @@ pub struct PendingImport {
     pub cards: Vec<Card>,
     pub identities: Vec<Identity>,
     pub ssh_keys: Vec<SshKey>,
+    pub documents: Vec<ImportedDocument>,
     created: Instant,
 }
 
@@ -36,6 +37,7 @@ impl PendingImport {
             cards: parsed.cards,
             identities: parsed.identities,
             ssh_keys: parsed.ssh_keys,
+            documents: parsed.documents,
             created,
         }
     }
@@ -66,6 +68,7 @@ impl PendingImport {
                 .for_each(|item| item.visit_secrets(&mut note));
         }
         found
+            || !self.documents.is_empty()
             || self.entries.iter().any(|entry| {
                 entry.totp.as_deref().is_some_and(|totp| !totp.is_empty())
                     || entry.backup_codes.iter().any(|code| !code.is_empty())
@@ -82,6 +85,7 @@ impl PendingImport {
         Vec<Card>,
         Vec<Identity>,
         Vec<SshKey>,
+        Vec<ImportedDocument>,
     ) {
         (
             std::mem::take(&mut self.entries),
@@ -89,6 +93,7 @@ impl PendingImport {
             std::mem::take(&mut self.cards),
             std::mem::take(&mut self.identities),
             std::mem::take(&mut self.ssh_keys),
+            std::mem::take(&mut self.documents),
         )
     }
 }
@@ -109,6 +114,9 @@ impl Drop for PendingImport {
         }
         for key in &mut self.ssh_keys {
             key.zeroize();
+        }
+        for imported in &mut self.documents {
+            imported.document.zeroize();
         }
     }
 }

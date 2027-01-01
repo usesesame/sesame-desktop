@@ -1160,8 +1160,19 @@ impl Desktop {
                     && s.import_plan.is_none()
                     && index < backend::IMPORT_SOURCES.len() =>
             {
+                if backend::IMPORT_SOURCES[index].0 == backend::KEEPASS_DATABASE
+                    && s.proof.is_empty()
+                {
+                    cx.focus("import-database-password");
+                    return;
+                }
                 (
-                    Request::ImportFile(stamp, index, Arc::downgrade(&s.page_lifetime)),
+                    Request::ImportFile(
+                        stamp,
+                        index,
+                        std::mem::take(&mut s.proof),
+                        Arc::downgrade(&s.page_lifetime),
+                    ),
                     "",
                 )
             }

@@ -984,47 +984,76 @@ impl Desktop {
             |e| Msg::Workflow(WorkflowMsg::PickImport(e)),
             |option, _| option.child(el("span").class("menu-check").child(icon("check", 16, 1.8))),
         );
-        let logins_only = chosen
+        let source = chosen
             .and_then(|i| backend::IMPORT_SOURCES.get(i))
-            .is_some_and(|(id, _)| *id == "bitwarden-csv");
-        let detail = if logins_only {
-            "Bitwarden CSV brings only logins. Bitwarden JSON also brings notes, cards, identities and SSH keys."
-        } else {
-            ""
+            .map(|(id, _)| *id);
+        let detail = match source {
+            Some("bitwarden-csv") => {
+                "Bitwarden CSV brings only logins. Bitwarden JSON also brings notes, cards, identities and SSH keys."
+            }
+            Some("keepass-csv") => {
+                "KeePass CSV leaves out attachments and passkeys. Choose KeePassXC to bring them."
+            }
+            _ => "",
         };
-        el("div").class("settings-list").child(
+        let choose_file = chosen.map(|format| {
+            s.button(
+                "import-choose",
+                "Choose file",
+                "primary-button",
+                ServiceAction::ChooseImport(format),
+            )
+        });
+        let (choose_here, choose_below) = if source == Some(backend::KEEPASS_DATABASE) {
+            (None, choose_file)
+        } else {
+            (choose_file, None)
+        };
+        let password = chosen.zip(choose_below).map(|(format, choose_file)| {
             el("article")
-                .class("data-row import-row")
-                .child(crate::pages::setting("Import from another app", detail))
+                .class("workflow-form")
+                .child(s.proof_submits(
+                    "import-database-password",
+                    "Database password",
+                    ServiceAction::ChooseImport(format),
+                ))
                 .child(
                     el("div")
-                        .class("import-choice")
-                        .child(
-                            el("div")
-                                .class("sort-control")
-                                .child(
-                                    picker
-                                        .trigger
-                                        .class("sort-select-trigger")
-                                        .children(chosen.is_none().then(|| {
-                                            el("span")
-                                                .class("picker-placeholder")
-                                                .text("Choose an app")
-                                        }))
-                                        .child(chevron_down()),
-                                )
-                                .children(picker.popup.map(|p| p.class("choice-menu select-menu"))),
-                        )
-                        .children(chosen.map(|format| {
-                            s.button(
-                                "import-choose",
-                                "Choose file",
-                                "primary-button",
-                                ServiceAction::ChooseImport(format),
+                        .class("workflow-actions form-end")
+                        .child(choose_file),
+                )
+        });
+        el("div")
+            .class("settings-list")
+            .child(
+                el("article")
+                    .class("data-row import-row")
+                    .child(crate::pages::setting("Import from another app", detail))
+                    .child(
+                        el("div")
+                            .class("import-choice")
+                            .child(
+                                el("div")
+                                    .class("sort-control")
+                                    .child(
+                                        picker
+                                            .trigger
+                                            .class("sort-select-trigger")
+                                            .children(chosen.is_none().then(|| {
+                                                el("span")
+                                                    .class("picker-placeholder")
+                                                    .text("Choose an app")
+                                            }))
+                                            .child(chevron_down()),
+                                    )
+                                    .children(
+                                        picker.popup.map(|p| p.class("choice-menu select-menu")),
+                                    ),
                             )
-                        })),
-                ),
-        )
+                            .children(choose_here),
+                    ),
+            )
+            .children(password)
     }
 
     fn import_panel(&self) -> El<Msg> {
@@ -1104,7 +1133,11 @@ impl Desktop {
             let confirm = el("article")
                 .class("workflow-form")
                 .children(plan.notes.iter().map(|note| el("p").key(note.clone()).text(note)))
-                .child(el("p").text("This never overwrites your logins. The file isn't encrypted, so delete it after you check the import."))
+                .child(el("p").text(if plan.encrypted {
+                    "This never overwrites your logins."
+                } else {
+                    "This never overwrites your logins. The file isn't encrypted, so delete it after you check the import."
+                }))
                 .child(if count == 0 {
                     s.proof_field("import-proof", "Master password")
                 } else {

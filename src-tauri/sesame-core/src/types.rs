@@ -494,7 +494,8 @@ pub struct ImportPreview {
     pub cards: usize,
     pub identities: usize,
     pub ssh_keys: usize,
-    /// Passkeys are readable in the export but Sesame cannot import them yet.
+    pub documents: usize,
+    pub parts_not_imported: usize,
     pub passkeys_not_imported: usize,
     pub intentionally_omitted_items: usize,
     pub accounting: ImportAccounting,
@@ -647,6 +648,7 @@ pub struct ImportResult {
     pub imported_cards: usize,
     pub imported_identities: usize,
     pub imported_ssh_keys: usize,
+    pub imported_documents: usize,
     pub skipped_exact_duplicates: usize,
     pub revision_backup_name: Option<String>,
 }
@@ -1483,6 +1485,9 @@ pub struct DocumentMetadata {
     pub attachments: Vec<Attachment>,
 }
 
+pub const MAX_ATTACHMENT_BYTES: usize = 5 * 1024 * 1024;
+pub const MAX_ATTACHMENTS_PER_DOCUMENT: usize = 5;
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Attachment {
@@ -1643,13 +1648,16 @@ pub struct VaultEntry {
 impl VaultEntry {
     pub(crate) fn add_missing_passkeys(&mut self, source: &[Passkey]) {
         for passkey in source {
-            let present = self.passkeys.iter().any(|kept| {
-                kept.rp_id == passkey.rp_id && kept.credential_id == passkey.credential_id
-            });
-            if !present {
+            if !self.has_passkey(passkey) {
                 self.passkeys.push(passkey.clone());
             }
         }
+    }
+
+    pub(crate) fn has_passkey(&self, passkey: &Passkey) -> bool {
+        self.passkeys
+            .iter()
+            .any(|kept| kept.rp_id == passkey.rp_id && kept.credential_id == passkey.credential_id)
     }
 }
 

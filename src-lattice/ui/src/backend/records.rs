@@ -200,6 +200,7 @@ pub trait RecordVault: Send + 'static {
         &mut self,
         _stamp: Stamp,
         _source: usize,
+        _password: Secret,
         _live: &dyn Fn() -> bool,
     ) -> Result<Arc<ImportPlan>, Failure> {
         Err(Failure::Unsupported)
@@ -432,6 +433,7 @@ pub(crate) trait Source: Send + 'static {
         &mut self,
         _stamp: Stamp,
         _source: usize,
+        _password: Secret,
         _live: &dyn Fn() -> bool,
     ) -> Result<Arc<ImportPlan>, Failure> {
         Err(Failure::Unsupported)
@@ -849,9 +851,10 @@ impl<V: RecordVault> Source for Indexed<V> {
         &mut self,
         stamp: Stamp,
         source: usize,
+        password: Secret,
         live: &dyn Fn() -> bool,
     ) -> Result<Arc<ImportPlan>, Failure> {
-        self.vault.import_file(stamp, source, live)
+        self.vault.import_file(stamp, source, password, live)
     }
     fn preview(
         &mut self,

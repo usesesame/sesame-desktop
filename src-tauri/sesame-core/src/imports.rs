@@ -14,7 +14,12 @@ use crate::{
     VaultEntry, VaultResult,
 };
 
+mod kdbx;
+mod keepass;
+
 const MAX_IMPORT_BYTES: u64 = 25 * 1024 * 1024;
+pub const KEEPASS_DATABASE: &str = "keepass-kdbx";
+const MAX_KEEPASS_DATABASE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_IMPORT_ITEMS: usize = 100_000;
 const MAX_IMPORT_FIELD_BYTES: usize = 64 * 1024;
 const IMPORT_TOO_MANY_ENTRIES: &str =
@@ -123,6 +128,11 @@ fn usable_web_url(value: &str) -> bool {
     value.chars().count() <= 2_048 && crate::util::saved_web_url(value).is_some()
 }
 
+pub struct ImportedDocument {
+    pub folder: String,
+    pub document: DocumentMetadata,
+}
+
 #[derive(Default)]
 pub struct ParsedImport {
     pub entries: Vec<VaultEntry>,
@@ -130,7 +140,8 @@ pub struct ParsedImport {
     pub cards: Vec<Card>,
     pub identities: Vec<Identity>,
     pub ssh_keys: Vec<SshKey>,
-    /// Readable in the export, but Sesame cannot import passkeys: reported, never dropped in silence.
+    pub documents: Vec<ImportedDocument>,
+    pub parts_not_imported: usize,
     pub passkeys_not_imported: usize,
     /// Aggregate-only: disclosure must not release import content to the webview.
     pub intentionally_omitted_items: usize,
@@ -143,7 +154,7 @@ pub fn parse_import_entries(content: &str, source: &str) -> VaultResult<ParsedIm
     if content.len() > 25 * 1024 * 1024 {
         return Err("This import file is too large for Sesame to process safely.".into());
     }
-    let mut parsed = match source {
+    let parsed = match source {
         "bitwarden-csv" => {
             let (entries, logins, omissions) = import_bitwarden_csv_entries(content)?;
             login_only_parsed_import(entries, logins, omissions)
@@ -215,11 +226,37 @@ pub fn parse_import_entries(content: &str, source: &str) -> VaultResult<ParsedIm
         }
         _ => return Err("Choose a supported import type before selecting a file.".into()),
     };
+    accept_import(parsed, source)
+}
+
+pub fn read_keepass_database(path: &Path) -> VaultResult<Vec<u8>> {
+    if !path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("kdbx"))
+    {
+        return Err("Choose a KeePassXC database, a file that ends in .kdbx.".into());
+    }
+    crate::util::require_file_with_limit(
+        path,
+        MAX_KEEPASS_DATABASE_BYTES,
+        "Sesame could not read that database.",
+    )
+}
+
+pub fn parse_keepass_database(database: &[u8], password: &str) -> VaultResult<ParsedImport> {
+    accept_import(
+        keepass::import_keepass_database(database, password)?,
+        KEEPASS_DATABASE,
+    )
+}
+
+fn accept_import(mut parsed: ParsedImport, source: &str) -> VaultResult<ParsedImport> {
     if parsed.entries.is_empty()
         && parsed.secure_notes.is_empty()
         && parsed.cards.is_empty()
         && parsed.identities.is_empty()
         && parsed.ssh_keys.is_empty()
+        && parsed.documents.is_empty()
     {
         return Err("No login entries were found in that import file.".into());
     }
@@ -228,7 +265,8 @@ pub fn parse_import_entries(content: &str, source: &str) -> VaultResult<ParsedIm
             + parsed.secure_notes.len()
             + parsed.cards.len()
             + parsed.identities.len()
-            + parsed.ssh_keys.len(),
+            + parsed.ssh_keys.len()
+            + parsed.documents.len(),
     )?;
     for entry in &mut parsed.entries {
         entry.import_source = Some(source.to_string());
@@ -543,6 +581,7 @@ pub fn import_bitwarden_json_entries(content: &str) -> VaultResult<ParsedImport>
         intentionally_omitted_items: 0,
         accounting: omissions,
         fidelity,
+        ..ParsedImport::default()
     })
 }
 

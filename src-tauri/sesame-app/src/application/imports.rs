@@ -1,16 +1,20 @@
 use std::collections::HashSet;
 
 use crate::application::file_choices::{resolve_path, FilePurpose, FileSelectionState};
+use crate::application::passkey_keys::can_sign;
 use crate::vault::backup::snapshot_vault_revision;
-use crate::vault::imports::{parse_import_entries, read_import_file, validate_import_entries};
+use crate::vault::imports::{
+    parse_import_entries, parse_keepass_database, read_import_file, read_keepass_database,
+    validate_import_entries, ImportedDocument, ParsedImport,
+};
 use crate::vault::pending_import::{take_matching, PendingImport};
 use crate::vault::snapshot::{
     duplicate_key, entries_by_duplicate_key, is_duplicate_key_eligible, should_skip_exact_duplicate,
 };
-use crate::vault::storage::{commit_payload_change, materialize_entry_folder};
+use crate::vault::storage::{commit_payload_change, ensure_folder_named, materialize_entry_folder};
 use crate::vault::{
-    Card, Identity, ImportPreview, ImportPreviewResult, ImportResult, SecureNote, SshKey,
-    TaggedItem, VaultEntry, VaultPayload, VaultResult, VaultState,
+    Card, DocumentMetadata, Identity, ImportPreview, ImportPreviewResult, ImportResult, SecureNote,
+    SshKey, TaggedItem, VaultEntry, VaultPayload, VaultResult, VaultState,
 };
 
 /// Same global ID namespace as editor, history, and trash mutations.
@@ -21,6 +25,7 @@ fn insert_imported_items(
     cards: Vec<Card>,
     identities: Vec<Identity>,
     ssh_keys: Vec<SshKey>,
+    documents: Vec<ImportedDocument>,
 ) -> VaultResult<()> {
     for entry in &mut entries {
         materialize_entry_folder(payload, entry)?;
@@ -40,7 +45,27 @@ fn insert_imported_items(
     for key in ssh_keys {
         payload.insert_active_item(&mut TaggedItem::SshKey(key))?;
     }
+    for ImportedDocument {
+        folder,
+        mut document,
+    } in documents
+    {
+        document.folder_id = ensure_folder_named(payload, &folder)?;
+        payload.insert_active_item(&mut TaggedItem::Document(document))?;
+    }
     Ok(())
+}
+
+fn holds_same_files(saved: &DocumentMetadata, imported: &DocumentMetadata) -> bool {
+    saved.title == imported.title
+        && saved.attachments.len() == imported.attachments.len()
+        && saved
+            .attachments
+            .iter()
+            .zip(&imported.attachments)
+            .all(|(saved, imported)| {
+                saved.filename == imported.filename && saved.data == imported.data
+            })
 }
 
 pub fn preview_import_in_state(
@@ -50,7 +75,34 @@ pub fn preview_import_in_state(
     path: Option<&str>,
     source: &str,
 ) -> VaultResult<ImportPreviewResult> {
-    // Unlock check first: a locked renderer must not use this as a file-format oracle.
+    require_unlocked(state)?;
+    let path = resolve_path(selection, token, path, FilePurpose::ImportSource, true)?;
+    let content = read_import_file(&path)?;
+    let parsed = parse_import_entries(&content, source)?;
+    drop(content);
+    hold_import(state, parsed)
+}
+
+pub fn preview_keepass_import_in_state(
+    state: &VaultState,
+    selection: &FileSelectionState,
+    token: &str,
+    password: &str,
+) -> VaultResult<ImportPreviewResult> {
+    require_unlocked(state)?;
+    let path = resolve_path(
+        selection,
+        Some(token),
+        None,
+        FilePurpose::ImportSource,
+        true,
+    )?;
+    let parsed = parse_keepass_database(&read_keepass_database(&path)?, password)?;
+    hold_import(state, parsed)
+}
+
+/// Comes first: a locked renderer must not use this as a file-format oracle.
+fn require_unlocked(state: &VaultState) -> VaultResult<()> {
     let unlocked = state
         .session
         .lock()
@@ -59,10 +111,10 @@ pub fn preview_import_in_state(
     if !unlocked {
         return Err("Unlock your vault before importing.".into());
     }
-    let path = resolve_path(selection, token, path, FilePurpose::ImportSource, true)?;
-    let content = read_import_file(&path)?;
-    let mut parsed = parse_import_entries(&content, source)?;
-    drop(content);
+    Ok(())
+}
+
+fn hold_import(state: &VaultState, mut parsed: ParsedImport) -> VaultResult<ImportPreviewResult> {
     let missing_urls = parsed
         .entries
         .iter()
@@ -74,6 +126,11 @@ pub fn preview_import_in_state(
         .filter(|entry| entry.totp.as_deref().unwrap_or_default().is_empty())
         .count();
     let issues = validate_import_entries(&mut parsed.entries);
+    for entry in &mut parsed.entries {
+        let read = entry.passkeys.len();
+        entry.passkeys.retain(can_sign);
+        parsed.passkeys_not_imported += read - entry.passkeys.len();
+    }
     let preserved_legacy_fields: usize = parsed
         .entries
         .iter()
@@ -132,6 +189,8 @@ pub fn preview_import_in_state(
         cards: parsed.cards.len(),
         identities: parsed.identities.len(),
         ssh_keys: parsed.ssh_keys.len(),
+        documents: parsed.documents.len(),
+        parts_not_imported: parsed.parts_not_imported,
         passkeys_not_imported: parsed.passkeys_not_imported,
         intentionally_omitted_items: parsed.intentionally_omitted_items,
         accounting: parsed.accounting.clone(),
@@ -165,7 +224,7 @@ pub fn commit_import_in_state(
     let session = session
         .as_mut()
         .ok_or("Unlock your vault before importing.")?;
-    let (imported, secure_notes, cards, identities, ssh_keys) = {
+    let (imported, secure_notes, cards, identities, ssh_keys, mut documents) = {
         let mut slot = state
             .pending_import
             .lock()
@@ -196,11 +255,22 @@ pub fn commit_import_in_state(
     } else {
         imported
     };
+    if skip_exact_duplicates {
+        documents.retain(|imported| {
+            let saved = payload
+                .documents
+                .iter()
+                .any(|saved| holds_same_files(saved, &imported.document));
+            skipped_exact_duplicates += usize::from(saved);
+            !saved
+        });
+    }
     let imported_entries = entries.len();
     let imported_secure_notes = secure_notes.len();
     let imported_cards = cards.len();
     let imported_identities = identities.len();
     let imported_ssh_keys = ssh_keys.len();
+    let imported_documents = documents.len();
     // No duplicate-key model for notes, cards, identities, and SSH keys: every one is kept.
     let mut next_payload = payload.clone();
     insert_imported_items(
@@ -210,6 +280,7 @@ pub fn commit_import_in_state(
         cards,
         identities,
         ssh_keys,
+        documents,
     )?;
     commit_payload_change(session, next_payload)?;
     state.advance_session_epoch();
@@ -219,6 +290,7 @@ pub fn commit_import_in_state(
         imported_cards,
         imported_identities,
         imported_ssh_keys,
+        imported_documents,
         imported_entries,
         skipped_exact_duplicates,
         revision_backup_name,
