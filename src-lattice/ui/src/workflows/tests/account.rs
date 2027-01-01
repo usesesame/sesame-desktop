@@ -301,6 +301,8 @@ fn first_steps_offer_a_pin_and_then_explain_sync_once() {
     rt.program.store.new_vault = true;
     refresh(&mut rt);
     assert!(input::node(&rt, "first-pin").is_none());
+    keep(&mut rt, backend::RecordKind::SecureNote);
+    assert!(input::node(&rt, "first-pin").is_some());
     keep_a_login(&mut rt);
     refresh(&mut rt);
     assert!(input::node(&rt, "first-pin").is_some());

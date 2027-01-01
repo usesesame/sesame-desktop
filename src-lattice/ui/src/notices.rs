@@ -279,7 +279,7 @@ impl Desktop {
                 .any(|item| !item.deleted && item.kind == backend::RecordKind::Login)
         {
             (
-                "Fill these logins in your browser with the Sesame extension.",
+                "The Sesame extension fills passwords in your browser.",
                 [
                     el("button")
                         .id("first-browser")
