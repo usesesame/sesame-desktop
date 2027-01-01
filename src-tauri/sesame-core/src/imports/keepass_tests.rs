@@ -4,8 +4,15 @@ use crate::imports::{
     MAX_IMPORT_ITEMS,
 };
 use crate::snapshot::totp_from_value;
+use crate::{
+    backup::save_import,
+    loader::{Credential, VaultLoader},
+    UnlockedVault,
+};
 
 const PASSWORD: &str = "open sesame demo";
+const VAULT_PASSWORD: &str = "fictional master password 01";
+const VAULT: &[u8] = include_bytes!("../../tests/fixtures/compatibility/v0.1.0.sesame");
 const EVERYTHING: &[u8] =
     include_bytes!("../../tests/fixtures/imports/keepassxc-2.7.6/everything.kdbx");
 const CHACHA20_AND_AES_KDF: &[u8] =
@@ -209,6 +216,52 @@ fn a_code_sesame_cannot_use_is_hidden_even_when_keepassxc_shows_it() {
             "{key}"
         );
     }
+}
+
+#[test]
+fn a_secret_under_an_untidy_field_name_is_hidden_after_the_vault_is_opened_again() {
+    let untidy = [
+        "TOTP Seed ",
+        " otp",
+        "OTP",
+        "totp seed",
+        "timeotp-secret-base32 ",
+        "HMACOTP-SECRET",
+        "Password ",
+        "password",
+    ];
+    let directory = std::env::temp_dir().join(format!("sesame-untidy-{}", random_id()));
+    std::fs::create_dir(&directory).expect("vault folder");
+    let path = directory.join("vault.sesame");
+    std::fs::write(&path, VAULT).expect("vault file");
+    let reopen = || {
+        let file = std::fs::read(&path).expect("vault bytes");
+        VaultLoader::load(&file, Credential::MasterPassword(VAULT_PASSWORD)).expect("opened vault")
+    };
+    for name in untidy {
+        let parsed = imported_after(
+            |xml| with_fields(xml, "Old boat", &[(name, "JBSWY3DPEHPK3PXP")]),
+            &[],
+        )
+        .expect("changed database");
+        let is_code = !name.trim().eq_ignore_ascii_case("Password");
+        assert_eq!(parsed.codes_kept_hidden, 1 + usize::from(is_code), "{name}");
+
+        let mut session = UnlockedVault::from_opened(path.clone(), &reopen()).expect("session");
+        let mut payload = session.open_payload().expect("payload").clone();
+        payload.entries = parsed.entries;
+        save_import(&mut session, payload).expect("saved import");
+
+        let reopened = reopen();
+        let saved = &reopened.payload.entries;
+        let boat = saved.iter().find(|entry| entry.title == "Old boat");
+        assert_eq!(
+            field(boat.expect("saved login"), name.trim()),
+            Some(("JBSWY3DPEHPK3PXP", "secret")),
+            "{name}"
+        );
+    }
+    std::fs::remove_dir_all(directory).expect("removed vault folder");
 }
 
 #[test]

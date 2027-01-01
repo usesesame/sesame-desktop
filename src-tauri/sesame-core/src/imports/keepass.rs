@@ -165,9 +165,10 @@ fn holds_reference(value: &str) -> bool {
 }
 
 fn is_secret(key: &str) -> bool {
-    matches!(key, "Password" | "otp" | "TOTP Seed")
-        || key.starts_with("TimeOtp-Secret")
-        || key.starts_with("HmacOtp-Secret")
+    let key = key.to_ascii_lowercase();
+    matches!(key.as_str(), "password" | "otp" | "totp seed")
+        || key.starts_with("timeotp-secret")
+        || key.starts_with("hmacotp-secret")
 }
 
 fn folder_of(entry: Node) -> VaultResult<String> {
@@ -352,7 +353,7 @@ impl KeepassDatabase<'_> {
             if field.value.trim().is_empty() {
                 continue;
             }
-            let kind = if field.hidden || is_secret(&field.key) {
+            let kind = if field.hidden {
                 HIDDEN_FIELD
             } else {
                 TEXT_FIELD
@@ -363,8 +364,10 @@ impl KeepassDatabase<'_> {
                 legacy_field(&field.key, std::mem::take(&mut *field.value), Some(kind))?
             };
             match kept {
-                Some(field) => {
-                    keeps_code |= field.label != "Password" && is_secret(&field.label);
+                Some(mut field) => {
+                    let secret = is_secret(&field.label);
+                    field.secret |= secret;
+                    keeps_code |= secret && !field.label.eq_ignore_ascii_case("Password");
                     fidelity.record(FieldDisposition::Legacy);
                     entry
                         .custom_fields
