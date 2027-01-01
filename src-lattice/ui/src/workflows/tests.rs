@@ -4873,7 +4873,8 @@ fn screens_login_shortcuts_respect_focus_and_open_the_requested_editor() {
     let search = input::node(&rt, SEARCH_ID).unwrap();
     rt.view_mut().focus(Some(search), true);
     vault_chord(&mut rt, 'n');
-    assert!(!rt.program.editing());
+    assert!(rt.program.editing());
+    click(&mut rt, "editor-close");
     rt.view_mut().focus(None, false);
     vault_chord(&mut rt, 'n');
     assert!(rt.program.editing());

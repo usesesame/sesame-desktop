@@ -276,3 +276,79 @@ fn the_lock_shortcut_leaves_a_replacement_recovery_kit_on_screen() {
         Ok(crate::approval::Reply::Declined)
     ));
 }
+
+fn search_for(rt: &mut TestRt, query: &str) {
+    type_into(rt, SEARCH_ID, query);
+    pump_worker(rt);
+}
+
+#[test]
+fn shortcuts_in_the_search_box_act_on_the_item_shown_beside_it() {
+    let (mut rt, _) = vault(false);
+    vault_chord(&mut rt, 'c');
+    assert_eq!(copied(&mut rt), None);
+    search_for(&mut rt, "studio");
+    vault_chord(&mut rt, 'c');
+    assert_eq!(
+        copied(&mut rt).as_deref(),
+        Some("fictional-studio-secret-88")
+    );
+    assert!(!rt.program.list.detail);
+    vault_chord(&mut rt, 'a');
+    vault_chord(&mut rt, 'c');
+    assert_eq!(copied(&mut rt), None);
+    search_for(&mut rt, "nothing like this");
+    vault_chord(&mut rt, 'c');
+    assert_eq!(copied(&mut rt), None);
+    type_into(&mut rt, SEARCH_ID, "studio");
+    assert!(rt.program.store.searching());
+    vault_chord(&mut rt, 'c');
+    pump_worker(&mut rt);
+    assert_eq!(copied(&mut rt), None);
+}
+
+#[test]
+fn enter_before_the_results_arrive_opens_the_first_one() {
+    let (mut rt, _) = vault(false);
+    type_into(&mut rt, SEARCH_ID, "studio");
+    assert!(rt.program.store.searching());
+    send_key(&mut rt, Key::Enter);
+    assert!(!rt.program.list.detail);
+    pump_worker(&mut rt);
+    assert!(rt.program.list.detail);
+    assert_eq!(rt.program.list.selected, Some(1));
+}
+
+#[test]
+fn typing_on_leaving_the_page_or_locking_drops_an_early_enter() {
+    for reason in ["typing", "leaving", "locking"] {
+        let (mut rt, _) = vault(false);
+        type_into(&mut rt, SEARCH_ID, "stud");
+        send_key(&mut rt, Key::Enter);
+        assert!(rt.program.store.open_first);
+        match reason {
+            "typing" => type_into(&mut rt, SEARCH_ID, "studio"),
+            "leaving" => click(&mut rt, "nav-tools"),
+            _ => {
+                rt.sender().send(Msg::Lock).unwrap();
+                rt.advance(Duration::ZERO);
+            }
+        }
+        assert!(!rt.program.store.open_first, "{reason}");
+        pump_worker(&mut rt);
+        assert!(!rt.program.list.detail);
+    }
+}
+
+#[test]
+fn the_preview_follows_the_arrow_keys_and_starts_over_with_each_search() {
+    let mut rt = make_runtime(Desktop::scene(false, true, "list"));
+    type_into(&mut rt, SEARCH_ID, "go");
+    let found = rt.program.shown_indices().to_vec();
+    assert!(found.len() > 1);
+    send_key(&mut rt, Key::Down);
+    send_key(&mut rt, Key::Down);
+    assert_eq!(rt.program.previewed(), Some(found[1]));
+    type_into(&mut rt, SEARCH_ID, "goo");
+    assert_eq!(rt.program.previewed(), rt.program.top_result());
+}

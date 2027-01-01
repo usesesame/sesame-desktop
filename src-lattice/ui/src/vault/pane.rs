@@ -7,7 +7,7 @@ impl Desktop {
         !self.list.query.trim().is_empty()
     }
 
-    pub(super) fn top_result(&self) -> Option<usize> {
+    pub(crate) fn top_result(&self) -> Option<usize> {
         self.list.order.keys().first().copied()
     }
 
@@ -16,7 +16,7 @@ impl Desktop {
         if self.store.searching() {
             return pane.key("searching");
         }
-        match self.top_result() {
+        match self.previewed().or_else(|| self.top_result()) {
             Some(key) => pane.key("found").child(self.spotlight(key)),
             None => pane.key("missing").child(self.no_match()),
         }
@@ -26,7 +26,12 @@ impl Desktop {
         let previewing =
             self.wide && !self.list.detail && self.bulk.is_none() && !self.list.pinned_list;
         (previewing && self.searched() && !self.store.searching())
-            .then(|| self.top_result())
+            .then(|| {
+                let chosen = self.list.selected;
+                chosen
+                    .filter(|&key| self.result_position(key).is_some())
+                    .or_else(|| self.top_result())
+            })
             .flatten()
     }
 

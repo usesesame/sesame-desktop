@@ -37,6 +37,14 @@ pub(super) fn vault_shortcut(key: &KeyEvent, page: Option<Page>) -> Option<Msg> 
     }
 }
 
+fn text_selected<M: TextMeasure>(rt: &Runtime<Desktop, M>) -> bool {
+    let field = rt.view().focused().and_then(|node| rt.view().field(node));
+    field.is_some_and(|text| {
+        let (from, to) = text.selection();
+        from != to
+    })
+}
+
 pub fn dispatch<M: TextMeasure>(rt: &mut Runtime<Desktop, M>, event: &Event) -> Reply {
     match event {
         Event::Modifiers(m) => rt.program.shift_click = m.shift,
@@ -66,6 +74,10 @@ pub fn dispatch<M: TextMeasure>(rt: &mut Runtime<Desktop, M>, event: &Event) -> 
             .and_then(|n| rt.view().doc.element(n))
             .is_some_and(latticeui::field::is_text_field);
         let from_search = focused == Some(SEARCH_ID) && (key.modifiers.ctrl || key.modifiers.logo);
+        let shown = rt
+            .program
+            .previewed()
+            .filter(|_| from_search && !text_selected(rt));
         let row = focused.and_then(|id| {
             id.strip_prefix("account-")
                 .or_else(|| id.strip_prefix("check-"))?
@@ -73,10 +85,10 @@ pub fn dispatch<M: TextMeasure>(rt: &mut Runtime<Desktop, M>, event: &Event) -> 
                 .ok()
         });
         if let Some(action) = vault_shortcut(key, rt.program.page)
-            && (!typing || (from_search && !matches!(action, Msg::NewLogin | Msg::Item(_))))
+            && (!typing || from_search && (shown.is_some() || !matches!(action, Msg::Item(_))))
             && let Some(target) = node(rt, "nav-vault")
         {
-            rt.program.items.row = row;
+            rt.program.items.row = row.or(shown);
             return rt.apply(vec![latticeui::view::Action::Key {
                 target: Some(target),
                 event: key.clone(),
@@ -88,10 +100,7 @@ pub fn dispatch<M: TextMeasure>(rt: &mut Runtime<Desktop, M>, event: &Event) -> 
         && crate::copies(key)
         && focused == Some("quick-search")
         && let Some(field) = rt.view().focused()
-        && rt.view().field(field).is_none_or(|text| {
-            let (from, to) = text.selection();
-            from == to
-        })
+        && !text_selected(rt)
     {
         return rt.apply(vec![latticeui::view::Action::Key {
             target: Some(field),
