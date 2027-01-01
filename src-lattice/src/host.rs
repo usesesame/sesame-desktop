@@ -77,6 +77,10 @@ fn answering<T>(window: Option<Window>, work: impl FnOnce() -> T) -> T {
     work()
 }
 
+pub fn without_a_window<T>(work: impl FnOnce() -> T) -> T {
+    answering(None, work)
+}
+
 impl HostCore {
     pub fn new(paths: AppPaths) -> Arc<Self> {
         let presence = ReleasePresence::default();
@@ -142,7 +146,7 @@ impl HostCore {
     }
 
     fn asking_window(&self) -> Option<Window> {
-        let window = self.reset.lock().ok()?.clone();
+        let window = self.window_to_tell();
         if self.state.session.lock().is_ok_and(|open| open.is_none())
             && !self.state.has_closed()
             && let Ok(mut opener) = self.opener.lock()
@@ -150,6 +154,12 @@ impl HostCore {
             opener.clone_from(&window);
         }
         window
+    }
+
+    fn window_to_tell(&self) -> Option<Window> {
+        ASKED_BY
+            .with_borrow(Clone::clone)
+            .unwrap_or_else(|| self.reset.lock().ok().and_then(|guard| guard.clone()))
     }
 
     pub fn paths(&self) -> &AppPaths {
@@ -266,10 +276,7 @@ impl DesktopEffects for HostCore {
     fn emit_vault_locked(&self) -> Result<(), ()> {
         self.forget_last_scan();
         self.cli.cancel_pending();
-        let window = ASKED_BY
-            .with_borrow(Clone::clone)
-            .unwrap_or_else(|| self.reset.lock().ok().and_then(|guard| guard.clone()));
-        if let Some(sender) = window {
+        if let Some(sender) = self.window_to_tell() {
             let _ = sender.send(sesame_native_ui::Msg::Lock);
         }
         Ok(())

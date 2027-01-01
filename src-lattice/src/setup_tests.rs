@@ -9,7 +9,7 @@ use sesame_native_ui::{Msg, Page, Window, load, stylist};
 use std::sync::Arc;
 use std::time::Duration;
 
-fn open_window(dir: &TempDataDir, create: bool) -> (Window, HostSession, Arc<HostCore>) {
+pub(crate) fn open_window(dir: &TempDataDir, create: bool) -> (Window, HostSession, Arc<HostCore>) {
     let assets = load();
     let core = HostCore::new(AppPaths::from_data_dir(dir.0.clone()));
     let (monitor, session) = Monitor::from_host(HostState::Active);
