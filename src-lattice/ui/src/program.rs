@@ -246,6 +246,7 @@ impl Program for Desktop {
             cx.from_input() && !msg.opens_or_closes_a_list() && self.edits_or_filters_secrets();
         self.flow.asked = true;
         self.hops.asked = true;
+        self.store.open_first &= !cx.from_input();
         self.handle(msg, cx);
         self.unlock.peek &= self.can_peek();
         self.show_held(cx);
@@ -271,6 +272,19 @@ impl Desktop {
         self.list.collection = Collection::All;
         self.store.matches = None;
         self.refresh_shown();
+    }
+
+    pub(super) fn open_result(&mut self, key: usize, focus: bool, cx: &mut Context<Msg>) {
+        if self.list.selected != Some(key) {
+            self.store.connected.leave();
+            self.retire_release(cx);
+            self.integrations.about.link_error = None;
+        }
+        if focus {
+            cx.remember_item("results", key);
+            cx.focus("back");
+        }
+        self.list.open(key);
     }
 
     fn handle(&mut self, msg: Msg, cx: &mut Context<Msg>) {
@@ -838,16 +852,13 @@ impl Desktop {
                     self.result_position(i).is_some()
                 };
                 if self.page == Some(Page::Vault) && available {
-                    if self.list.selected != Some(i) {
-                        self.store.connected.leave();
-                        self.retire_release(cx);
-                        self.integrations.about.link_error = None;
-                    }
-                    if !self.list.detail || recent {
-                        cx.remember_item("results", i);
-                        cx.focus("back");
-                    }
-                    self.list.open(i);
+                    self.open_result(i, !self.list.detail || recent, cx);
+                }
+            }
+            Msg::OpenFirst if self.store.searching() => self.store.open_first = true,
+            Msg::OpenFirst => {
+                if let Some(first) = self.top_result() {
+                    self.handle(Msg::Select(first), cx);
                 }
             }
             Msg::Back if self.list.detail && self.list.fix.is_some() => {

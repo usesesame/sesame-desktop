@@ -516,7 +516,6 @@ impl Desktop {
                     ),
                 );
         }
-        let first = self.list.order.keys().first().copied();
         let editing_bulk = self
             .bulk
             .as_ref()
@@ -539,7 +538,7 @@ impl Desktop {
                         }
                         Key::Escape => Some(Msg::ClearSearch),
                         Key::Down if plain(e) => Some(Msg::Move(None, Key::Home)),
-                        Key::Enter if plain(e) => first.map(Msg::Select),
+                        Key::Enter if plain(e) => Some(Msg::OpenFirst),
                         _ => None,
                     })
                     .on_click(Msg::FocusSearch)

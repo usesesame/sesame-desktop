@@ -276,3 +276,36 @@ fn the_lock_shortcut_leaves_a_replacement_recovery_kit_on_screen() {
         Ok(crate::approval::Reply::Declined)
     ));
 }
+
+#[test]
+fn enter_before_the_results_arrive_opens_the_first_one() {
+    let (mut rt, _) = vault(false);
+    type_into(&mut rt, SEARCH_ID, "studio");
+    assert!(rt.program.store.searching());
+    send_key(&mut rt, Key::Enter);
+    assert!(!rt.program.list.detail);
+    pump_worker(&mut rt);
+    assert!(rt.program.list.detail);
+    assert_eq!(rt.program.list.selected, Some(1));
+}
+
+#[test]
+fn typing_on_leaving_the_page_or_locking_drops_an_early_enter() {
+    for reason in ["typing", "leaving", "locking"] {
+        let (mut rt, _) = vault(false);
+        type_into(&mut rt, SEARCH_ID, "stud");
+        send_key(&mut rt, Key::Enter);
+        assert!(rt.program.store.open_first);
+        match reason {
+            "typing" => type_into(&mut rt, SEARCH_ID, "studio"),
+            "leaving" => click(&mut rt, "nav-tools"),
+            _ => {
+                rt.sender().send(Msg::Lock).unwrap();
+                rt.advance(Duration::ZERO);
+            }
+        }
+        assert!(!rt.program.store.open_first, "{reason}");
+        pump_worker(&mut rt);
+        assert!(!rt.program.list.detail);
+    }
+}
