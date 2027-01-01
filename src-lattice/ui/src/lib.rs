@@ -144,6 +144,7 @@ pub enum Msg {
     OpenSync,
     OpenSecurity,
     OpenImport,
+    OpenBrowser,
     ListWidth(u32),
     OpenAbout,
     Navigate(Page),

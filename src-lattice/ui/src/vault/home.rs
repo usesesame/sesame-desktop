@@ -845,16 +845,11 @@ impl Desktop {
     }
 
     fn due_order(&self) -> Vec<usize> {
-        let breached = self.breached_logins();
-        let reason = |key: usize| {
-            findings::issue_label(self.logins[key].options.as_deref(), breached.contains(&key))
-        };
-        let mut keys: Vec<usize> = self
+        let keys: Vec<usize> = self
             .live()
             .filter(|(_, item)| item.needs_work)
             .map(|(key, _)| key)
             .collect();
-        keys.sort_by_key(|&key| reason(key) == "Website missing");
         self.below_held(|held| &held.due, keys)
     }
 
@@ -1052,7 +1047,11 @@ impl Desktop {
                 Msg::OpenPass(key),
             )
         });
-        let more = self.other_checks();
+        let more = self.other_checks()
+            || self.live().any(|(_, item)| {
+                let options = item.options.as_ref();
+                options.is_some_and(|options| !options.issue_kinds.is_empty())
+            });
         let face = match affected {
             0 if more => widgets::keyhole(),
             0 => icon("check", 26, 2.2),
@@ -1078,9 +1077,7 @@ impl Desktop {
                         el("span")
                             .class("home-row-text")
                             .child(el("strong").text(verdict))
-                            .children((affected < count).then(|| {
-                                el("small").text(security::in_good_shape(affected, count))
-                            })),
+                            .child(el("small").text(security::logins_checked(count))),
                     )
                     .child(icon("chevron-right", 17, 1.9)),
             )

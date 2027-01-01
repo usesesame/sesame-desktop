@@ -63,7 +63,6 @@ impl RecordVault for Shown {
                 diagnostics: Some(0),
                 two_factor: vec!["item-3".into(), "item-5".into()],
                 two_factor_total: 2,
-                good_logins: 9,
                 row_keys: (0..NAMES.len())
                     .map(|i| (std::sync::Arc::from(format!("item-{i}")), i))
                     .collect(),
@@ -397,12 +396,6 @@ fn fill_busy<M: TextMeasure>(rt: &mut Runtime<Desktop, M>) {
     desktop.row_keys = (0..64)
         .map(|index| (format!("item-{index}").into(), index))
         .collect();
-    desktop.good_logins = rt
-        .program
-        .logins
-        .iter()
-        .filter(|login| login.options.as_ref().unwrap().issue_kinds.is_empty())
-        .count();
     desktop.breach = BreachSummary {
         finished: true,
         message: "2 passwords appear in known breaches. Replace these first.".into(),

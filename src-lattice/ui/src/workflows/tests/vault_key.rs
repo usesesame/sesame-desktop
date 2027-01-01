@@ -147,6 +147,14 @@ impl RecordVault for KeyVault {
                 held.desktop.sync_unseen = false;
                 "notice"
             }
+            Change::BrowserStepSeen => {
+                held.desktop.browser_unseen = false;
+                "browser-step"
+            }
+            Change::Import { proof, .. } => {
+                assert!(proof.expose() == "fictional");
+                "import"
+            }
             Change::Sync {
                 action: SyncAction::Pair,
                 proof,

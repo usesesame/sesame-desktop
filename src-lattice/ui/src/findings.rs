@@ -168,6 +168,12 @@ pub(super) fn finding_kind(name: &str) -> Option<&'static str> {
     KINDS.iter().find(|kind| kind.name == name)?.issue
 }
 
+pub(super) fn needs_a_look(issues: &[&str]) -> bool {
+    KINDS
+        .iter()
+        .any(|kind| kind.urgent && kind.issue.is_some_and(|issue| issues.contains(&issue)))
+}
+
 pub(super) fn issue_label(options: Option<&backend::LoginOptions>, breached: bool) -> String {
     let kinds = options.map_or(&[][..], |options| &options.issue_kinds);
     let mut reasons = KINDS
@@ -219,10 +225,6 @@ fn passed_list(clear: &[&'static str]) -> El<Msg> {
 impl Findings {
     pub(super) fn any(&self) -> bool {
         self.rows.iter().any(|rows| !rows.is_empty())
-    }
-
-    pub(super) fn affected(&self) -> usize {
-        self.listed.len()
     }
 
     pub(super) fn any_passed(&self) -> bool {

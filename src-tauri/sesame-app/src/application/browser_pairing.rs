@@ -255,6 +255,13 @@ impl Pairings {
             .map(|window| (format!("cancel:{}", state.revision), window.expires)))
     }
 
+    pub fn has_browsers(&self, vault: &VaultState) -> bool {
+        self.with_vault(vault, |_, session, _| {
+            Some(store::load(session).is_none_or(|browsers| !browsers.is_empty()))
+        })
+        .unwrap_or(false)
+    }
+
     pub fn manage(&self, vault: &VaultState, action: &str) -> VaultResult<String> {
         if action == "status" {
             return Ok(self

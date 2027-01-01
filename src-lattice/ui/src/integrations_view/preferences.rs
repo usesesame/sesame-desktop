@@ -28,6 +28,7 @@ pub(super) fn field(id: &str, label: &str, input: El<Msg>) -> El<Msg> {
         .child(input.id(id))
 }
 
+const EXTENSION_PAGE: &str = "https://usesesame.app/releases#browser";
 const BEFORE_JOINING: &str =
     "Opens with your password or kit from then. It can't replace the synced vault.";
 
@@ -1249,7 +1250,7 @@ impl Desktop {
         let (title, detail, link) = if pairing {
             (
                 "Waiting for the extension",
-                "Start there, then confirm the matching request here.",
+                "In its options, choose Pair with desktop. Then confirm here.",
                 s.button(
                     "pair-stop",
                     "Stop pairing",
@@ -1286,8 +1287,21 @@ impl Desktop {
         };
         let extension = list()
             .children(self.browser_repair(connected))
+            .children((!connected.browser_paired).then(|| {
+                el("article")
+                    .child(setting(
+                        "Get the extension",
+                        "Add Sesame to your browser first.",
+                    ))
+                    .child(action(
+                        "get-extension",
+                        "Open download page",
+                        "secondary-button settings-manage",
+                        IntegrationMsg::OpenExternalUrl(EXTENSION_PAGE.into()),
+                    ))
+            }))
             .child(el("article").child(setting(title, detail)).child(link))
-            .child(
+            .children(connected.browser_paired.then(|| {
                 el("article")
                     .child(setting(
                         "Disconnect every browser",
@@ -1298,8 +1312,8 @@ impl Desktop {
                         "Disconnect",
                         "secondary-button settings-manage",
                         ForgetBrowsers,
-                    )),
-            );
+                    ))
+            }));
         let browsers = (!connected.registrations.is_empty()).then(|| {
             let rows = connected.registrations.iter().enumerate();
             group(

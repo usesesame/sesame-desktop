@@ -42,7 +42,7 @@ fn welcome_card() -> El<Msg> {
                 .class("welcome-steps")
                 .child(step("vault", "Choose a master password."))
                 .child(step("file-key", "Save your recovery kit."))
-                .child(step("key", "Set a PIN if you want one.")),
+                .child(step("key", "Bring in your passwords.")),
         )
         .child(
             el("button")
