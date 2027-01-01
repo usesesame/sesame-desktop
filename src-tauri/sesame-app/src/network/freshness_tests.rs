@@ -405,9 +405,10 @@ fn what_is_known_is_stored_an_old_file_still_reads_and_an_edited_file_is_not_tru
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     let dir = folder.as_path();
-    assert_eq!(read_knowledge(dir), None);
+    let read = || read_knowledge(dir, &DEVICE_PROTECTOR);
+    assert_eq!(read(), Ok(None));
     record_knowledge(dir, &known("0.7.1", 123), &DEVICE_PROTECTOR).unwrap();
-    assert_eq!(read_knowledge(dir), Some(known("0.7.1", 123)));
+    assert_eq!(read(), Ok(Some(known("0.7.1", 123))));
     write_tagged(
         &confirmation_path(dir),
         TAG_LABEL,
@@ -415,11 +416,11 @@ fn what_is_known_is_stored_an_old_file_still_reads_and_an_edited_file_is_not_tru
     )
     .unwrap();
     assert_eq!(
-        read_knowledge(dir),
-        Some(Knowledge {
+        read(),
+        Ok(Some(Knowledge {
             issued_at: 456,
             latest_version: None
-        })
+        }))
     );
     write_tagged(
         &confirmation_path(dir),
@@ -427,15 +428,14 @@ fn what_is_known_is_stored_an_old_file_still_reads_and_an_edited_file_is_not_tru
         br#"{"confirmedAt":456,"latestVersion":"not a version"}"#,
     )
     .unwrap();
-    assert_eq!(
-        read_knowledge(dir).and_then(|known| known.latest_version),
-        None
-    );
+    assert_eq!(read().unwrap().unwrap().latest_version, None);
+    write_tagged(&confirmation_path(dir), TAG_LABEL, b"{}").unwrap();
+    assert_eq!(read(), Err(UNREADABLE.to_string()));
     record_knowledge(dir, &known("0.7.1", 123), &DEVICE_PROTECTOR).unwrap();
     let path = confirmation_path(dir);
     let body = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&path, body.replace("0.7.1", "0.6.0")).unwrap();
-    assert_eq!(read_knowledge(dir), None);
+    assert!(read().is_err());
     let _ = std::fs::remove_dir_all(&folder);
 }
 

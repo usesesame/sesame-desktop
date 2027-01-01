@@ -17,8 +17,11 @@ const LIMIT: u64 = 512 * 1024 * 1024;
 const INVALID: &str = "Sesame could not verify the native update.";
 const UNAVAILABLE: &str = "This build has no native update channel.";
 const STILL_PUBLISHING: &str = "The new version is still being published. Try again later.";
-const NOT_RECORDED: &str =
-    "Sesame could not save the result of the update check. Check your free space and try again.";
+const NOT_RECORDED: &str = if cfg!(windows) {
+    "Sesame could not save the result of the update check. Check your free space and try again."
+} else {
+    "Sesame could not save the result of the update check. Unlock your system wallet, check your free space and try again."
+};
 const INTERRUPTED: &str = "The download stopped. Check your connection and try again.";
 
 fn endpoint(value: Option<&str>) -> VaultResult<url::Url> {
@@ -62,24 +65,36 @@ async fn metadata(url: url::Url) -> VaultResult<Value> {
 }
 
 pub async fn latest(profile: &Path, installed: &str) -> VaultResult<Option<String>> {
-    use freshness::*;
     if !configured() {
         return Err(UNAVAILABLE.into());
     }
     let url = endpoint(option_env!("SESAME_NATIVE_UPDATE_FRESHNESS_URL"))?;
     let fetched = metadata(url).await?;
-    let statement = verify_statement(
-        &fetched,
-        configured_value("freshness-key").ok_or(UNAVAILABLE)?,
-        configured_value("freshness-key-id").ok_or(UNAVAILABLE)?,
-    )
-    .map_err(|_| REFUSED)?;
-    let candidate = statement.latest_version.clone();
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(|_| WRONG_CLOCK)?
+        .map_err(|_| freshness::WRONG_CLOCK)?
         .as_secs();
-    let stored = read_knowledge(profile);
+    let key = configured_value("freshness-key").ok_or(UNAVAILABLE)?;
+    let key_id = configured_value("freshness-key-id").ok_or(UNAVAILABLE)?;
+    let statement =
+        freshness::verify_statement(&fetched, key, key_id).map_err(|_| freshness::REFUSED)?;
+    newest_of(statement, profile, installed, now, &DEVICE_PROTECTOR)
+}
+
+fn newest_of(
+    statement: freshness::Statement,
+    profile: &Path,
+    installed: &str,
+    now: u64,
+    wallet: &dyn DeviceProtector,
+) -> VaultResult<Option<String>> {
+    use freshness::*;
+    let candidate = statement.latest_version.clone();
+    let (stored, can_record) = match read_knowledge(profile, wallet) {
+        Ok(stored) => (stored, true),
+        Err(reason) if means_no_device_key(&reason) => (None, false),
+        Err(_) => return Err(UNREADABLE.into()),
+    };
     let (known, outcome) = learn(stored.clone(), Some(Ok(statement)), now);
     let state = standing(known.as_ref(), installed, None, now);
     if let Some(problem) = problem_for(outcome, &state, now) {
@@ -89,8 +104,8 @@ pub async fn latest(profile: &Path, installed: &str) -> VaultResult<Option<Strin
         return Err(REFUSED.into());
     }
     install_gate(known.as_ref(), outcome, &candidate, now)?;
-    if known != stored {
-        remember(profile, known.as_ref().ok_or(REFUSED)?, &DEVICE_PROTECTOR)?;
+    if can_record && known != stored {
+        remember(profile, known.as_ref().ok_or(REFUSED)?, wallet)?;
     }
     match state {
         Standing::Current { .. } => Ok(None),
@@ -111,7 +126,10 @@ fn remember(
 }
 
 pub fn confirmed(profile: &Path) -> Option<u64> {
-    freshness::read_knowledge(profile).map(|known| known.issued_at)
+    freshness::read_knowledge(profile, &DEVICE_PROTECTOR)
+        .ok()
+        .flatten()
+        .map(|known| known.issued_at)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -440,17 +458,27 @@ fn an_older_signed_release_is_refused_under_a_newer_announcement() {
 struct Wallet(std::sync::Mutex<Vec<&'static str>>);
 
 #[cfg(test)]
+impl Wallet {
+    fn answers(&self, data: &[u8]) -> VaultResult<Vec<u8>> {
+        match self.0.lock().unwrap().remove(0) {
+            "" => Ok(data.to_vec()),
+            reason => Err(reason.into()),
+        }
+    }
+}
+
+#[cfg(test)]
 impl DeviceProtector for Wallet {
     fn ensure_available(&self) -> VaultResult<()> {
         unreachable!()
     }
 
-    fn protect(&self, _: &[u8]) -> VaultResult<Vec<u8>> {
-        Err(self.0.lock().unwrap().remove(0).into())
+    fn protect(&self, data: &[u8]) -> VaultResult<Vec<u8>> {
+        self.answers(data)
     }
 
-    fn unprotect(&self, _: &[u8]) -> VaultResult<Vec<u8>> {
-        unreachable!()
+    fn unprotect(&self, data: &[u8]) -> VaultResult<Vec<u8>> {
+        self.answers(data)
     }
 }
 
@@ -487,5 +515,64 @@ fn only_a_missing_wallet_key_lets_an_update_check_go_unrecorded() {
     assert_eq!(confirmed(&profile), None);
     assert_eq!(remember(&profile, &known, &DEVICE_PROTECTOR), Ok(()));
     assert_eq!(confirmed(&profile), Some(1_798_000_000));
+    std::fs::remove_dir_all(profile).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn an_older_release_is_refused_while_the_saved_check_cannot_be_read() {
+    const AT: u64 = 1_798_000_000;
+    let profile = std::env::temp_dir().join(format!(
+        "sesame-native-unreadable-{}",
+        crate::vault::random_id()
+    ));
+    std::fs::create_dir(&profile).unwrap();
+    let check = |answers: &[&'static str]| {
+        let older = freshness::Statement {
+            latest_version: "0.4.4".into(),
+            issued_at: AT - 1,
+        };
+        let wallet = Wallet(answers.to_vec().into());
+        newest_of(older, &profile, "0.4.3", AT, &wallet)
+    };
+    let newer = freshness::Knowledge {
+        issued_at: AT,
+        latest_version: Some("0.4.5".into()),
+    };
+    let save = || freshness::record_knowledge(&profile, &newer, &DEVICE_PROTECTOR).unwrap();
+    let saved = || freshness::read_knowledge(&profile, &DEVICE_PROTECTOR);
+    let offered = || Ok(Some("0.4.4".to_string()));
+    let unreadable = || Err(freshness::UNREADABLE.to_string());
+    save();
+    assert_eq!(check(&[""]), Err(freshness::ROLLED_BACK.into()));
+    assert_eq!(check(&["The wallet took too long.", ""]), unreadable());
+    assert_eq!(saved(), Ok(Some(newer.clone())));
+    #[cfg(target_os = "linux")]
+    {
+        use crate::vault::platform::NO_DEVICE_KEY;
+        assert_eq!(check(&[NO_DEVICE_KEY, ""]), offered());
+        assert_eq!(saved(), Ok(Some(newer.clone())));
+    }
+    let record = profile.join("update-freshness.json");
+    let tag = profile.join("update-freshness.json.tag");
+    let told = "delete update-freshness.json and update-freshness.json.tag from";
+    assert!(freshness::UNREADABLE.contains(told));
+    for (damage, file) in [("edited", &record), ("removed", &record), ("removed", &tag)] {
+        save();
+        std::fs::remove_file(file).unwrap();
+        if damage == "edited" {
+            std::fs::write(file, r#"{"confirmedAt":1}"#).unwrap();
+        }
+        assert_eq!(check(&["", ""]), unreadable());
+        assert!(saved().is_err());
+    }
+    save();
+    std::fs::remove_file(&tag).unwrap();
+    std::fs::create_dir(&tag).unwrap();
+    assert_eq!(check(&["", ""]), unreadable());
+    std::fs::remove_dir(&tag).unwrap();
+    std::fs::remove_file(&record).unwrap();
+    assert_eq!(check(&[""]), offered());
+    assert_eq!(saved().unwrap().unwrap().issued_at, AT - 1);
     std::fs::remove_dir_all(profile).unwrap();
 }

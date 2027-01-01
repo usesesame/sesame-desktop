@@ -341,6 +341,7 @@ fn next_path(path: &Path) -> PathBuf {
 }
 
 const STATE_TAG_LABEL: &[u8] = b"sesame-sync-state-tag-v1";
+const UNREADABLE: &str = "Sesame could not read a file it saved on this device.";
 const UPGRADE_TAG_LABEL: &[u8] = b"sesame-sync-format-upgrade-tag-v1";
 
 pub fn upgrade_path(app_local_data_dir: &Path) -> PathBuf {
@@ -432,22 +433,35 @@ pub fn read_tagged_with(
     label: &[u8],
     protector: &dyn DeviceProtector,
 ) -> Option<Vec<u8>> {
-    let protected = std::fs::read(tag_path(path)).ok()?;
-    let expected = protector.unprotect(&protected).ok()?;
-    if let Ok(body) = std::fs::read(path) {
+    find_tagged_with(path, label, protector).ok().flatten()
+}
+
+pub fn find_tagged_with(
+    path: &Path,
+    label: &[u8],
+    protector: &dyn DeviceProtector,
+) -> VaultResult<Option<Vec<u8>>> {
+    let missing = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
+    let saved = std::fs::read(path);
+    let protected = match std::fs::read(tag_path(path)) {
+        Err(error) if missing(&error) && saved.as_ref().is_err_and(missing) => return Ok(None),
+        tag => tag.map_err(|_| UNREADABLE)?,
+    };
+    let expected = protector.unprotect(&protected)?;
+    if let Ok(body) = saved {
         if matches_tag(label, &body, &expected) {
-            return Some(body);
+            return Ok(Some(body));
         }
     }
     let next = next_path(path);
-    let body = std::fs::read(&next).ok()?;
+    let body = std::fs::read(&next).map_err(|_| UNREADABLE)?;
     if !matches_tag(label, &body, &expected) {
-        return None;
+        return Err(UNREADABLE.into());
     }
     if sesame_core::storage::atomic_replace(path, &body).is_ok() {
         let _ = std::fs::remove_file(&next);
     }
-    Some(body)
+    Ok(Some(body))
 }
 
 pub fn write_protected_with(
@@ -722,6 +736,21 @@ mod tests {
     }
 
     #[test]
+    fn a_first_save_interrupted_before_the_tag_counts_as_never_saved() {
+        let dir = dir_for("interrupted-first-save");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = path_for(&dir);
+        std::fs::write(next_path(&path), b"first").unwrap();
+
+        let found = find_tagged_with(&path, STATE_TAG_LABEL, &StopsBeforeSaving);
+        assert_eq!(found, Ok(None));
+        std::fs::write(&path, b"first").unwrap();
+        let found = find_tagged_with(&path, STATE_TAG_LABEL, &StopsBeforeSaving);
+        assert_eq!(found, Err(UNREADABLE.to_string()));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn a_leftover_next_file_that_does_not_match_the_tag_is_never_adopted() {
         let dir = dir_for("forged-next");
         std::fs::create_dir_all(&dir).unwrap();
@@ -732,6 +761,8 @@ mod tests {
         std::fs::write(next_path(&path), forged).unwrap();
 
         assert_eq!(read_protected(&path), None);
+        let found = find_tagged_with(&path, STATE_TAG_LABEL, &TestProtector);
+        assert_eq!(found, Err(UNREADABLE.to_string()));
         std::fs::remove_dir_all(&dir).ok();
     }
 
