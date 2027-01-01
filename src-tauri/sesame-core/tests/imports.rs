@@ -123,7 +123,10 @@ fn a_keepassxc_export_adds_no_extra_fields_of_its_own() {
 #[test]
 fn a_keepassxc_export_keeps_when_a_login_was_made_and_last_changed() {
     let entries = keepass(KEEPASSXC);
-    let quay = entries.iter().find(|entry| entry.title == "Quay").unwrap();
+    let quay = entries
+        .iter()
+        .find(|entry| entry.title == "Quay")
+        .expect("login");
     assert_eq!(quay.created_at, 1_641_092_645);
     assert_eq!(quay.password_updated_at, 1_793_588_645);
 }

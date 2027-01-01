@@ -93,18 +93,18 @@ struct Header<'a> {
     compressed: bool,
     seed: &'a [u8],
     iv: &'a [u8],
-    derivation: Derivation,
+    derivation: Derivation<'a>,
 }
 
-enum Derivation {
+enum Derivation<'a> {
     Aes {
         rounds: u64,
-        seed: [u8; 32],
+        seed: &'a [u8],
     },
     Argon2 {
         algorithm: Algorithm,
         version: Version,
-        salt: Vec<u8>,
+        salt: &'a [u8],
         params: Params,
     },
 }
@@ -166,7 +166,7 @@ fn read_header<'a>(bytes: &mut Bytes<'a>) -> VaultResult<Header<'a>> {
     })
 }
 
-fn read_derivation(dictionary: &[u8]) -> VaultResult<Derivation> {
+fn read_derivation(dictionary: &[u8]) -> VaultResult<Derivation<'_>> {
     let mut bytes = Bytes(dictionary);
     bytes.array::<2>()?;
     let mut values: HashMap<&[u8], &[u8]> = HashMap::new();
@@ -189,7 +189,7 @@ fn read_derivation(dictionary: &[u8]) -> VaultResult<Derivation> {
             }
             return Ok(Derivation::Aes {
                 rounds,
-                seed: fixed(value("S")?)?,
+                seed: value("S")?,
             });
         }
         ARGON2D => Algorithm::Argon2d,
@@ -210,13 +210,13 @@ fn read_derivation(dictionary: &[u8]) -> VaultResult<Derivation> {
         algorithm,
         version: Version::try_from(u32::from_le_bytes(fixed(value("V")?)?))
             .map_err(|_| UNREADABLE)?,
-        salt: value("S")?.to_vec(),
+        salt: value("S")?,
         params: Params::new(small(memory)?, small(iterations)?, lanes, Some(32))
             .map_err(|_| UNREADABLE)?,
     })
 }
 
-impl Derivation {
+impl Derivation<'_> {
     fn transform(&self, password: &str) -> VaultResult<KeyBytes> {
         let mut key = KeyBytes::zeroed();
         with_cleared_stack(|| {
@@ -226,8 +226,8 @@ impl Derivation {
         });
         match self {
             Self::Aes { rounds, seed } => {
+                let cipher = Aes256::new_from_slice(seed).map_err(|_| UNREADABLE)?;
                 with_cleared_stack(|| {
-                    let cipher = Aes256::new(seed.into());
                     let mut blocks = [aes::Block::default(), aes::Block::default()];
                     for (block, half) in blocks.iter_mut().zip(key.as_chunks::<16>().0) {
                         block.copy_from_slice(half);
@@ -267,7 +267,7 @@ impl Derivation {
     }
 }
 
-fn keys(seed: &[u8], transformed: &KeyBytes) -> (KeyBytes, Zeroizing<[u8; 64]>) {
+fn keys(seed: &[u8], transformed: &KeyBytes) -> (KeyBytes, Zeroizing<Vec<u8>>) {
     let mut key = KeyBytes::zeroed();
     key.copy_from_slice(
         &Sha256::new()
@@ -275,18 +275,16 @@ fn keys(seed: &[u8], transformed: &KeyBytes) -> (KeyBytes, Zeroizing<[u8; 64]>) 
             .chain_update(transformed.as_slice())
             .finalize(),
     );
-    let mut block_key = Zeroizing::new([0; 64]);
-    block_key.copy_from_slice(
-        &Sha512::new()
-            .chain_update(seed)
-            .chain_update(transformed.as_slice())
-            .chain_update([1])
-            .finalize(),
-    );
-    (key, block_key)
+    let block_key = Sha512::new()
+        .chain_update(seed)
+        .chain_update(transformed.as_slice())
+        .chain_update([1])
+        .finalize()
+        .to_vec();
+    (key, Zeroizing::new(block_key))
 }
 
-fn authentic(block_key: &[u8; 64], index: u64, parts: &[&[u8]], tag: &[u8]) -> bool {
+fn authentic(block_key: &[u8], index: u64, parts: &[&[u8]], tag: &[u8]) -> bool {
     with_cleared_stack(|| {
         let key = Sha512::new()
             .chain_update(index.to_le_bytes())
@@ -302,7 +300,7 @@ fn authentic(block_key: &[u8; 64], index: u64, parts: &[&[u8]], tag: &[u8]) -> b
     })
 }
 
-fn read_blocks(bytes: &mut Bytes, block_key: &[u8; 64]) -> VaultResult<Zeroizing<Vec<u8>>> {
+fn read_blocks(bytes: &mut Bytes, block_key: &[u8]) -> VaultResult<Zeroizing<Vec<u8>>> {
     let mut payload = Zeroizing::new(Vec::with_capacity(bytes.0.len()));
     for index in 0_u64.. {
         let tag = bytes.take(32)?;

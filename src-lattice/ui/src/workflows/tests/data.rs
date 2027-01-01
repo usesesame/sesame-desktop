@@ -31,37 +31,6 @@ fn an_import_starts_from_the_chosen_format() {
 }
 
 #[test]
-fn a_keepassxc_database_asks_for_its_password_before_the_file() {
-    let (mut rt, held, _) = opened(Default::default());
-    open(&mut rt, "settings-tab-data");
-    let database = IMPORT_SOURCES
-        .iter()
-        .position(|(id, _)| *id == KEEPASS_DATABASE)
-        .unwrap();
-    let choose = |rt: &mut _, index: usize| {
-        click(rt, "import-source");
-        click(rt, &format!("import-source-option-{index}"));
-    };
-    choose(&mut rt, database);
-    click(&mut rt, "import-choose");
-    pump_worker(&mut rt);
-    assert!(sent(&held).is_empty());
-
-    type_into(&mut rt, "import-database-password", "fictional password");
-    choose(&mut rt, database + 1);
-    assert!(input::node(&rt, "import-database-password").is_none());
-    assert!(rt.program.store.connected.proof.is_empty());
-
-    choose(&mut rt, database);
-    type_into(&mut rt, "import-database-password", "fictional password");
-    click(&mut rt, "import-choose");
-    pump_worker(&mut rt);
-    assert_eq!(sent(&held), [KEEPASS_DATABASE]);
-    assert!(rt.program.store.connected.proof.is_empty());
-    assert!(input::node(&rt, "import-proof").is_some());
-}
-
-#[test]
 fn each_export_shows_its_own_warning_before_the_password() {
     let (mut rt, _, _) = opened(Default::default());
     open(&mut rt, "settings-tab-data");
@@ -95,6 +64,37 @@ fn a_csv_export_says_when_passkeys_stay_behind() {
         assert_eq!(page(&rt).contains("without their passkeys"), has_passkey);
         click(&mut rt, "export-cancel");
     }
+}
+
+#[test]
+fn a_keepassxc_database_asks_for_its_password_before_the_file() {
+    let (mut rt, held, _) = opened(Default::default());
+    open(&mut rt, "settings-tab-data");
+    let database = IMPORT_SOURCES
+        .iter()
+        .position(|(id, _)| *id == KEEPASS_DATABASE)
+        .unwrap();
+    let choose = |rt: &mut _, index: usize| {
+        click(rt, "import-source");
+        click(rt, &format!("import-source-option-{index}"));
+    };
+    choose(&mut rt, database);
+    click(&mut rt, "import-choose");
+    pump_worker(&mut rt);
+    assert!(sent(&held).is_empty());
+
+    type_into(&mut rt, "import-database-password", "fictional password");
+    choose(&mut rt, database + 1);
+    assert!(input::node(&rt, "import-database-password").is_none());
+    assert!(rt.program.store.connected.proof.is_empty());
+
+    choose(&mut rt, database);
+    type_into(&mut rt, "import-database-password", "fictional password");
+    click(&mut rt, "import-choose");
+    pump_worker(&mut rt);
+    assert_eq!(sent(&held), [KEEPASS_DATABASE]);
+    assert!(rt.program.store.connected.proof.is_empty());
+    assert!(input::node(&rt, "import-proof").is_some());
 }
 
 #[test]

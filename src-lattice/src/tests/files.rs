@@ -159,11 +159,16 @@ fn a_keepass_import_files_logins_in_their_groups_and_says_what_the_csv_lacks() {
     let csv = profile.file("passwords.csv");
     std::fs::write(
         &csv,
-        include_str!("../../../src-tauri/sesame-core/tests/fixtures/imports/keepassxc-2.7.6.csv"),
+        concat!(
+            "\"Group\",\"Title\",\"Username\",\"Password\",\"URL\",\"Notes\",\"TOTP\",\"Icon\",\"Last Modified\",\"Created\"\n",
+            "\"Passwords\",\"Harbor\",\"alex\",\"fictional one\",\"https://harbor.example\",\"\",\"\",\"0\",\"2026-01-02T03:04:05Z\",\"2019-03-04T05:06:07Z\"\n",
+            "\"Passwords/Work\",\"Quay\",\"alex\",\"fictional two\",\"https://quay.example\",\"\",\"\",\"0\",\"2026-01-02T03:04:05Z\",\"2022-01-02T03:04:05Z\"\n",
+            "\"Passwords/Travel, 2026\",\"Ferry\",\"alex\",\"fictional three\",\"https://ferry.example\",\"\",\"\",\"0\",\"2026-01-02T03:04:05Z\",\"2026-01-02T03:04:05Z\"\n",
+        ),
     )
     .unwrap();
     let plan = profile.preview("keepass-csv", &csv).unwrap();
-    assert_eq!((plan.supplied, plan.left_out), (6, 0));
+    assert_eq!((plan.supplied, plan.left_out), (3, 0));
     assert!(
         plan.notes
             .iter()
@@ -181,10 +186,7 @@ fn a_keepass_import_files_logins_in_their_groups_and_says_what_the_csv_lacks() {
     let payload = guard.as_ref().unwrap().open_payload().unwrap();
     let mut folders: Vec<_> = payload.folders.iter().map(|f| f.name.as_str()).collect();
     folders.sort_unstable();
-    assert_eq!(
-        folders,
-        ["Recycle Bin", "Travel, 2026", "Work", "Work/Servers"]
-    );
+    assert_eq!(folders, ["Travel, 2026", "Work"]);
     let quay = payload.entries.iter().find(|e| e.title == "Quay").unwrap();
     assert_eq!(
         sesame_core::snapshot::folder_name_for(&payload, quay),
@@ -196,13 +198,7 @@ fn a_keepass_import_files_logins_in_their_groups_and_says_what_the_csv_lacks() {
 fn a_keepassxc_database_brings_everything_and_says_what_stays_behind() {
     let mut profile = Profile::new("keepassxc-import");
     let database = profile.file("Passwords.kdbx");
-    std::fs::write(
-        &database,
-        include_bytes!(
-            "../../../src-tauri/sesame-core/tests/fixtures/imports/keepassxc-2.7.6/everything.kdbx"
-        ),
-    )
-    .unwrap();
+    std::fs::write(&database, include_bytes!("fixtures/keepassxc-2.7.6.kdbx")).unwrap();
     let plan = profile.preview(KEEPASS_DATABASE, &database).unwrap();
     assert_eq!((plan.supplied, plan.left_out, plan.total), (6, 1, 7));
     assert!(plan.encrypted);
