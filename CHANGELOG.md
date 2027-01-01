@@ -6,39 +6,28 @@ release cannot be published without saying what changed in it.
 
 ## 0.10.0
 
-**Sesame can keep your passkeys.**
+**Passkeys and easier import**
 
 ### Before you update
 
-Update Sesame on every device you sync before you save your first passkey. Sesame
-0.9.1 and older can't open a vault with a passkey in it, so those devices stop
-getting your changes until you update them.
+- Update every device you sync before you save or import your first passkey.
+  Older versions can't open a vault with one.
 
-### What's new
+### After you update
 
-- **Create passkeys and sign in with them in your browser.** Sesame asks you
-  each time and saves the passkey with the login you choose. This needs version
-  0.7.0 of the browser extension, with **Use Sesame for passkeys** turned on in
-  its settings.
-- **See your passkeys on the login they belong to.** Backups and Sync carry them
-  too.
-- **Your browser still handles the rest.** When you choose **Not now** or Sesame
-  is closed, your browser takes over, so its own passkeys and your security keys
-  keep working.
+- Replace any passphrase you made on the Generator page in 0.9.0 or 0.9.1. They
+  were easier to guess than they should be.
 
-### Fixed
+### New
 
-- **Passphrases are much harder to guess.** In 0.9.0 and 0.9.1 the Generator
-  page picked words from a list of 128. It now uses the full list of 7,776.
-  Replace any passphrase you made on that page in those versions, starting with
-  your master password if you made it there.
-
-### Good to know
-
-- Sesame can't import passkeys from another password manager yet, so keep the
-  old one until you have made new passkeys.
-- To remove a passkey, you have to delete the login that holds it.
-- A CSV export leaves passkeys out.
+- Save passkeys and sign in with them in your browser. Turn on **Use Sesame for
+  passkeys** in extension 0.7.0.
+- Import a KeePassXC database with its folders, and the attachments and passkeys
+  that Sesame supports.
+- Bring in your passwords first when you start with an empty vault.
+- Press Enter while search is still loading to open the first result.
+- Quick access matches several words.
+- Only weak, reused, predictable or breached passwords mark a login now.
 
 ## 0.9.1
 
