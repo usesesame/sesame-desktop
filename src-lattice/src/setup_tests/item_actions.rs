@@ -189,6 +189,57 @@ fn copying_details_and_codes_records_when_the_login_was_used() {
 }
 
 #[test]
+fn a_password_copy_is_recorded_only_once_the_clipboard_has_it() {
+    #[cfg(target_os = "linux")]
+    if run_in_test_wallet() {
+        return;
+    }
+    let dir = TempDataDir::new("item-copy-record");
+    let (mut w, _session, core) = opened(&dir, harbor());
+    w.bind_broker(core.clone());
+    click(&mut w, "account-0");
+    let copies = |core: &HostCore| {
+        let copied = |kind: &EntryKind| *kind == EntryKind::Copy;
+        kinds(core).into_iter().filter(copied).count()
+    };
+    let arrive = |w: &mut Window| {
+        for _ in 0..40 {
+            w.runtime.advance(Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+
+    click(&mut w, "copy-password");
+    arrive(&mut w);
+    w.event(&latticeui::platform::Event::Focus(false));
+    assert!(w.clipboard().is_empty());
+
+    click(&mut w, "copy-password");
+    arrive(&mut w);
+    assert_eq!(w.clipboard().len(), 1);
+    w.clipboard_written(false);
+
+    click(&mut w, "copy-password");
+    arrive(&mut w);
+    click(&mut w, "copy-login-email-detail");
+    assert_eq!(copied(&mut w), " alex@harbor.example ");
+    arrive(&mut w);
+    assert_eq!(copies(&core), 0);
+
+    click(&mut w, "copy-password");
+    arrive(&mut w);
+    assert_eq!(copies(&core), 0);
+    let busy = core.state.session.lock().unwrap();
+    assert_eq!(copied(&mut w), "fictional-harbor-password");
+    drop(busy);
+    wait_for(&mut w, |_| copies(&core) == 1);
+
+    click(&mut w, "reveal-password");
+    wait_for(&mut w, |_| kinds(&core).contains(&EntryKind::Reveal));
+    assert_eq!(copies(&core), 1);
+}
+
+#[test]
 fn noting_a_use_keeps_a_shown_password_and_an_open_editor() {
     #[cfg(target_os = "linux")]
     if run_in_test_wallet() {

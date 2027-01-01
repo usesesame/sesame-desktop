@@ -272,6 +272,12 @@ impl App for Window {
     }
 
     fn clipboard_written(&mut self, success: bool) {
+        if success
+            && self.runtime.program.copy.releases_secret()
+            && let Some(broker) = &self.broker
+        {
+            broker.clone().secret_copied();
+        }
         if let Some(result) = self.runtime.program.copy.written(success) {
             let _ = self.runtime.sender().send(result);
         }

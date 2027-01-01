@@ -22,6 +22,7 @@ pub trait Bridge: Send + Sync {
         false
     }
     fn sync_soon(&self) {}
+    fn secret_copied(self: Arc<Self>) {}
     fn editing(&self, _editing: bool) {}
     fn bind(&self, sender: latticeui::ui::Sender<Msg>);
     fn focus(&self, focused: bool);
