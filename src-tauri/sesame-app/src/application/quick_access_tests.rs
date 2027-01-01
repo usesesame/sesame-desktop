@@ -224,6 +224,65 @@ fn search_never_matches_a_stored_secret() {
     }
 }
 
+fn titles_and_usernames(query: &str) -> Vec<String> {
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    vault.seed(|payload| {
+        payload.entries.clear();
+        for (title, username, used) in [
+            ("Alpine", "casey@mailbox.example", Some(50)),
+            ("Birch", "casey@mailbox.example", None),
+            ("Mailbox", "casey", Some(10)),
+            ("Orchard", "casey", Some(20)),
+            ("Orchard", "studio", Some(30)),
+        ] {
+            let mut entry = VaultEntry::default();
+            entry.id = format!("fictional-{title}-{username}");
+            entry.title = title.to_string();
+            entry.username = username.to_string();
+            entry.last_used_at = used;
+            payload.entries.push(entry);
+        }
+    });
+    search_quick_access_items_in_state(&vault.state, query)
+        .expect("search")
+        .into_iter()
+        .map(|item| format!("{} {}", item.title, item.subtitle))
+        .collect()
+}
+
+#[test]
+fn an_empty_search_starts_with_what_was_used_last() {
+    assert_eq!(
+        titles_and_usernames(""),
+        [
+            "Alpine casey@mailbox.example",
+            "Orchard studio",
+            "Orchard casey",
+            "Mailbox casey",
+            "Birch casey@mailbox.example",
+        ]
+    );
+}
+
+#[test]
+fn every_word_has_to_match_but_not_in_the_same_field() {
+    assert_eq!(titles_and_usernames("orchard casey"), ["Orchard casey"]);
+    assert_eq!(titles_and_usernames(" Studio  ORCH "), ["Orchard studio"]);
+    assert!(titles_and_usernames("orchard nobody").is_empty());
+}
+
+#[test]
+fn a_match_in_the_name_comes_before_one_in_the_username() {
+    assert_eq!(
+        titles_and_usernames("mailbox"),
+        [
+            "Mailbox casey",
+            "Alpine casey@mailbox.example",
+            "Birch casey@mailbox.example",
+        ]
+    );
+}
+
 #[test]
 fn search_sorts_results_by_title_and_stops_at_the_limit() {
     let vault = TestVault::with_login("fictional-login", "https://northwind.example");

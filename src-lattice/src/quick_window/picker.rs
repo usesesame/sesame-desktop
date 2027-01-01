@@ -17,6 +17,7 @@ enum Action {
     Rows(Arc<Screen>),
     Move(bool),
     Select(u64, usize, Option<usize>),
+    Enter(bool),
     Close,
     Start,
     Highlight(u64, usize),
@@ -26,6 +27,7 @@ struct Picker {
     query: String,
     requested: u64,
     selected: usize,
+    early_enter: Option<bool>,
     page: Arc<Screen>,
     focused: bool,
     floating: bool,
@@ -50,17 +52,6 @@ impl Program for Picker {
         let mut results = el("div")
             .class("quick-results")
             .attr("aria-label", "Saved items");
-        let primary = self
-            .page
-            .rows
-            .get(selected)
-            .and_then(|row| (!row.actions.is_empty()).then_some(0));
-        let second = self
-            .page
-            .rows
-            .get(selected)
-            .and_then(|row| (row.actions.len() > 1).then_some(1))
-            .or(primary);
         if self.requested != serial {
             results = results.child(el("p").attr("role", "status").text("Searching…"));
         } else if self.page.rows.is_empty() {
@@ -180,11 +171,9 @@ impl Program for Picker {
                                     Key::Up | Key::Down if e.pressed => {
                                         Some(Action::Move(e.key == Key::Down))
                                     }
-                                    Key::Enter if e.pressed && !e.repeat => Some(Action::Select(
-                                        serial,
-                                        selected,
-                                        if e.modifiers.shift { second } else { primary },
-                                    )),
+                                    Key::Enter if e.pressed && !e.repeat => {
+                                        Some(Action::Enter(e.modifiers.shift))
+                                    }
                                     _ => None,
                                 }),
                         )
@@ -202,6 +191,9 @@ impl Program for Picker {
         )
     }
     fn update(&mut self, action: Action, cx: &mut Context<Action>) {
+        if cx.from_input() {
+            self.early_enter = None;
+        }
         match action {
             Action::Start => cx.focus("picker-input"),
             Action::Close => cx.close(),
@@ -209,6 +201,16 @@ impl Program for Picker {
                 self.page = page;
                 self.selected = 0;
                 cx.cancel_press();
+                if let Some(second) = self.early_enter.take() {
+                    self.enter(second, cx);
+                }
+            }
+            Action::Enter(second) if cx.from_input() && self.focused => {
+                if self.page.serial == self.requested {
+                    self.enter(second, cx);
+                } else {
+                    self.early_enter = Some(second);
+                }
             }
             Action::Search(query) if self.focused && cx.from_input() => {
                 self.query = query.chars().take(240).collect();
@@ -249,24 +251,35 @@ impl Program for Picker {
                 };
             }
             Action::Select(serial, index, choice)
-                if cx.from_input()
-                    && self.focused
-                    && serial == self.page.serial
-                    && serial == self.requested
-                    && index < self.page.rows.len() =>
+                if cx.from_input() && serial == self.page.serial && serial == self.requested =>
             {
-                if self
-                    .pipe
-                    .try_send(Request::Select(serial, index, choice))
-                    .is_err()
-                {
-                    cx.close()
-                }
-                self.focused = false;
-                self.requested += 1;
+                self.choose(index, choice, cx);
             }
             _ => {}
         }
+    }
+}
+
+impl Picker {
+    fn enter(&mut self, second: bool, cx: &mut Context<Action>) {
+        let Some(row) = self.page.rows.get(self.selected) else {
+            return;
+        };
+        let last = row.actions.len().checked_sub(1);
+        let choice = last.map(|last| last.min(usize::from(second)));
+        self.choose(self.selected, choice, cx);
+    }
+
+    fn choose(&mut self, index: usize, choice: Option<usize>, cx: &mut Context<Action>) {
+        if !self.focused || index >= self.page.rows.len() {
+            return;
+        }
+        let request = Request::Select(self.page.serial, index, choice);
+        if self.pipe.try_send(request).is_err() {
+            cx.close()
+        }
+        self.focused = false;
+        self.requested += 1;
     }
 }
 
@@ -366,6 +379,7 @@ pub fn run() -> Result<(), String> {
         query: String::new(),
         requested: 1,
         selected: 0,
+        early_enter: None,
         page: Arc::new(first),
         focused: false,
         floating,
@@ -415,12 +429,21 @@ mod tests {
     }
 
     fn popup_on(floating: bool, dark: bool, rows: Vec<Row>) -> Popup {
+        popup_sending_to(std::sync::mpsc::sync_channel(4).0, floating, dark, rows)
+    }
+
+    fn popup_sending_to(
+        pipe: std::sync::mpsc::SyncSender<Request>,
+        floating: bool,
+        dark: bool,
+        rows: Vec<Row>,
+    ) -> Popup {
         let assets = load();
-        let (pipe, _) = std::sync::mpsc::sync_channel(4);
         let picker = Picker {
             query: String::new(),
             requested: 1,
             selected: 0,
+            early_enter: None,
             page: Arc::new(Screen {
                 serial: 1,
                 dark,
@@ -567,6 +590,92 @@ mod tests {
         popup.0.program.requested += 1;
         redraw(&mut popup);
         assert!(labels(&mut popup, "picker-actions").is_empty());
+    }
+
+    fn press_key(popup: &mut Popup, key: Key, shift: bool) {
+        let doc = &popup.0.view().doc;
+        let field = doc.descendants(doc.root()).into_iter().find(|node| {
+            doc.element(*node)
+                .is_some_and(|found| found.id.as_deref() == Some("picker-input"))
+        });
+        popup.0.view_mut().focus(field, true);
+        popup.event(&Input::Key(platform::KeyEvent {
+            key,
+            pressed: true,
+            repeat: false,
+            text: None,
+            modifiers: platform::Modifiers {
+                shift,
+                ..Default::default()
+            },
+        }));
+    }
+
+    fn answer(popup: &mut Popup, serial: u64, rows: Vec<Row>) {
+        let (dark, capture) = (false, true);
+        let page = Screen {
+            serial,
+            dark,
+            capture,
+            rows,
+        };
+        popup.0.sender().send(Action::Rows(Arc::new(page))).unwrap();
+        popup.0.advance(Duration::ZERO);
+    }
+
+    #[test]
+    fn enter_takes_the_first_action_and_shift_enter_the_second() {
+        for (shift, selected, choice) in [(false, 0, 0), (true, 2, 1), (true, 4, 0)] {
+            let (pipe, sent) = std::sync::mpsc::sync_channel(4);
+            let mut popup = popup_sending_to(pipe, false, false, saved_rows());
+            popup.0.program.selected = selected;
+            press_key(&mut popup, Key::Enter, shift);
+            assert!(matches!(
+                sent.try_recv(),
+                Ok(Request::Select(1, index, Some(action))) if index == selected && action == choice
+            ));
+        }
+    }
+
+    #[test]
+    fn enter_before_the_results_arrive_waits_for_them() {
+        let (pipe, sent) = std::sync::mpsc::sync_channel(4);
+        let mut popup = popup_sending_to(pipe, false, false, saved_rows());
+        popup.0.program.requested = 2;
+        press_key(&mut popup, Key::Enter, true);
+        assert!(sent.try_recv().is_err());
+        answer(&mut popup, 1, saved_rows());
+        assert!(sent.try_recv().is_err());
+        answer(&mut popup, 2, saved_rows());
+        assert!(matches!(
+            sent.try_recv(),
+            Ok(Request::Select(2, 0, Some(1)))
+        ));
+        answer(&mut popup, 2, saved_rows());
+        assert!(sent.try_recv().is_err());
+    }
+
+    #[test]
+    fn an_early_enter_is_dropped_by_another_key_lost_focus_and_no_results() {
+        for reason in ["arrow", "focus", "nothing"] {
+            let (pipe, sent) = std::sync::mpsc::sync_channel(4);
+            let mut popup = popup_sending_to(pipe, false, false, saved_rows());
+            popup.0.program.requested = 2;
+            press_key(&mut popup, Key::Enter, false);
+            let rows = match reason {
+                "arrow" => {
+                    press_key(&mut popup, Key::Down, false);
+                    saved_rows()
+                }
+                "focus" => {
+                    popup.event(&Input::Focus(false));
+                    saved_rows()
+                }
+                _ => Vec::new(),
+            };
+            answer(&mut popup, 2, rows);
+            assert!(sent.try_recv().is_err(), "{reason}");
+        }
     }
 
     #[test]
