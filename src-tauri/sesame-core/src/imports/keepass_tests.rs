@@ -227,6 +227,9 @@ fn a_secret_under_an_untidy_field_name_is_hidden_after_the_vault_is_opened_again
         "totp seed",
         "timeotp-secret-base32 ",
         "HMACOTP-SECRET",
+        "TOTP  Seed",
+        "TOTP_Seed",
+        "TimeOtp - Secret - Base32",
         "Password ",
         "password",
     ];
@@ -372,6 +375,58 @@ fn a_protected_extra_address_stays_hidden() {
     );
     assert!(!boat.url.contains("boat.example"));
     assert!(boat.urls.iter().all(|url| !url.contains("boat.example")));
+}
+
+#[test]
+fn a_protected_address_stays_hidden_next_to_a_readable_one_with_the_same_name() {
+    for hidden_first in [true, false] {
+        let mut addresses = ["https://berth.example", "https://quay.example"];
+        if !hidden_first {
+            addresses.reverse();
+        }
+        let parsed = imported_after(
+            |xml| {
+                with_fields(
+                    xml,
+                    "Old boat",
+                    &addresses.map(|address| ("KP2A_URL_9", address)),
+                )
+                .replace(
+                    "<Value>https://berth.example</Value>",
+                    "<Value ProtectInMemory=\"True\">https://berth.example</Value>",
+                )
+            },
+            &[],
+        )
+        .expect("changed database");
+        let boat = login(&parsed, "Old boat");
+        assert_eq!(
+            field(boat, "KP2A_URL_9"),
+            Some(("https://berth.example", "secret"))
+        );
+        assert!(!boat.url.contains("berth.example"));
+        assert!(boat.urls.iter().all(|url| !url.contains("berth.example")));
+        assert!(
+            boat.url.contains("quay.example")
+                || boat.urls.iter().any(|url| url.contains("quay.example"))
+        );
+    }
+}
+
+#[test]
+fn a_private_key_under_a_misspelled_passkey_name_stays_hidden() {
+    let key = "-----BEGIN PRIVATE KEY-----ZmljdGlvbmFs-----END PRIVATE KEY-----";
+    let parsed = imported_after(
+        |xml| with_fields(xml, "Old boat", &[("KPEX_PASKEY_PRIVATE_KEY", key)]),
+        &[],
+    )
+    .expect("changed database");
+    let boat = login(&parsed, "Old boat");
+    assert_eq!(
+        field(boat, "KPEX_PASKEY_PRIVATE_KEY"),
+        Some((key, "secret"))
+    );
+    assert_eq!(parsed.codes_kept_hidden, 1);
 }
 
 #[test]

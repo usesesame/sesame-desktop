@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     types::*,
-    util::{non_empty, normalise_url, random_id, unix_timestamp},
+    util::{non_empty, normalise_header, normalise_url, random_id, unix_timestamp},
     VaultEntry, VaultResult,
 };
 
@@ -27,6 +27,7 @@ const SECONDS_FROM_YEAR_ONE_TO_1970: i64 = 62_135_596_800;
 const MAX_OWNER_TITLE_CHARS: usize = 140;
 const TEXT_FIELD: u8 = 0;
 const HIDDEN_FIELD: u8 = 1;
+const PRIVATE_KEY_LINE: &str = "PRIVATE KEY-----";
 
 pub(super) const UNREADABLE: &str =
     "Sesame could not read that KeePassXC database. Save it again in KeePassXC and try once more.";
@@ -164,11 +165,15 @@ fn holds_reference(value: &str) -> bool {
         .any(|part| part.eq_ignore_ascii_case(REFERENCE_START.as_bytes()))
 }
 
-fn is_secret(key: &str) -> bool {
-    let key = key.to_ascii_lowercase();
-    matches!(key.as_str(), "password" | "otp" | "totp seed")
-        || key.starts_with("timeotp-secret")
-        || key.starts_with("hmacotp-secret")
+fn names_password(key: &str) -> bool {
+    normalise_header(key) == "password"
+}
+
+fn names_code(key: &str) -> bool {
+    let key = normalise_header(key);
+    matches!(key.as_str(), "otp" | "totpseed")
+        || key.starts_with("timeotpsecret")
+        || key.starts_with("hmacotpsecret")
 }
 
 fn folder_of(entry: Node) -> VaultResult<String> {
@@ -226,7 +231,7 @@ impl KeepassDatabase<'_> {
                 let Some(target) = self.referenced(&field.value, entries) else {
                     break;
                 };
-                let shows_hidden = target.hidden && !is_secret(&field.key);
+                let shows_hidden = target.hidden && !names_password(&field.key);
                 if field.key != target.key || shows_hidden {
                     break;
                 }
@@ -292,21 +297,18 @@ impl KeepassDatabase<'_> {
         let totp = take_totp(&mut fields);
         let passkey = take_passkey(&mut fields);
         let mut addresses = Vec::new();
-        let mut keys: Vec<(String, bool)> = fields
-            .0
-            .iter()
-            .filter(|field| {
+        let (mut address_fields, others): (Vec<Field>, Vec<Field>) = std::mem::take(&mut fields.0)
+            .into_iter()
+            .partition(|field| {
                 field.key == "URL" || (field.key.starts_with("KP2A_URL") && !field.hidden)
-            })
-            .map(|field| (field.key.clone(), field.hidden))
-            .collect();
-        keys.sort_by_key(|(key, _)| key != "URL");
-        for (key, hidden) in keys {
-            let address = fields.take(&key);
-            if usable_web_url(&normalise_url(&address)) {
-                addresses.push(address);
+            });
+        fields.0 = others;
+        address_fields.sort_by_key(|field| field.key != "URL");
+        for mut field in address_fields {
+            if usable_web_url(&normalise_url(&field.value)) {
+                addresses.push(std::mem::take(&mut *field.value));
             } else {
-                fields.keep(&key, address, hidden);
+                fields.0.push(field);
             }
         }
         if times.is_some_and(|times| is_true(Some(child_text(times, "Expires")))) {
@@ -365,9 +367,11 @@ impl KeepassDatabase<'_> {
             };
             match kept {
                 Some(mut field) => {
-                    let secret = is_secret(&field.label);
-                    field.secret |= secret;
-                    keeps_code |= secret && !field.label.eq_ignore_ascii_case("Password");
+                    let code = names_code(&field.label);
+                    field.secret |= code
+                        || names_password(&field.label)
+                        || field.value.contains(PRIVATE_KEY_LINE);
+                    keeps_code |= code;
                     fidelity.record(FieldDisposition::Legacy);
                     entry
                         .custom_fields
