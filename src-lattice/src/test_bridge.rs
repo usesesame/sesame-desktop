@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use sesame_app::application::file_choices::{FilePurpose, FileSelectionState};
 use sesame_app::application::{backups, records, unlock};
 use sesame_core::RestoreBackupRequest;
-use sesame_lattice::host::{HostCore, LatticeVaultHost};
+use sesame_lattice::host::{HostCore, LatticeVaultHost, without_a_window};
 use sesame_lattice::paths::AppPaths;
 use sesame_native_ui::backend::{
     BulkMutation, Change, Draft, Failure, Fields, LoginChanges, Password, RecordVault, ReleaseKind,
@@ -201,7 +201,7 @@ impl App {
             Ok(command) => command,
             Err(error) => return json!({ "id": 0, "ok": false, "error": error.to_string() }),
         };
-        match self.run(&command.command, &command.args) {
+        match without_a_window(|| self.run(&command.command, &command.args)) {
             Ok(value) => json!({ "id": command.id, "ok": true, "value": value }),
             Err(error) => json!({ "id": command.id, "ok": false, "error": error }),
         }
