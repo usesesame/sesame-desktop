@@ -25,7 +25,11 @@ const NO_SECRET_TOOL: &str =
     "Linux PIN unlock requires Secret Service support from libsecret and your desktop wallet.";
 const NO_WALLET: &str = "Sesame could not reach a Linux Secret Service wallet. Start KWallet, GNOME Keyring, or another Secret Service provider and try again.";
 pub const NO_DEVICE_KEY: &str = "Your system wallet does not hold a Sesame device key. If you use more than one wallet app, start the one that held it, or unlock with your master password or recovery kit.";
-const LOOKUP_INTERRUPTED: &str = "Sesame could not read the Linux credential store.";
+const WALLET_UNREADABLE: &str = "Sesame could not read your system wallet. Make sure it is running and unlocked, then try again.";
+const NO_WALLET_SERVICE: [&str; 2] = [
+    "The name org.freedesktop.secrets was not provided by any .service files",
+    "The name is not activatable",
+];
 const DEVICE_KEY_CHANGED: &str = "The Sesame key in your system wallet changed, usually after a wallet reset. Unlock with your master password or recovery kit, then set your PIN again in Settings.";
 
 const SECRET_TOOL_STDOUT_LIMIT: usize = 4096;
@@ -86,7 +90,7 @@ fn wait_with_timeout(
                 });
             }
             Ok(None) => {}
-            Err(_) => return Err(LOOKUP_INTERRUPTED.into()),
+            Err(_) => return Err(WALLET_UNREADABLE.into()),
         }
         if std::time::Instant::now() >= deadline {
             let _ = child.kill();
@@ -97,15 +101,16 @@ fn wait_with_timeout(
     }
 }
 
-fn run_linux_device_key_lookup(
+fn ask_linux_device_key(
     secret_tool: &Path,
+    action: &str,
     timeout: std::time::Duration,
 ) -> VaultResult<ToolOutput> {
     use std::process::Stdio;
 
     let child = std::process::Command::new(secret_tool)
         .args([
-            "lookup",
+            action,
             "application",
             "app.usesesame.desktop",
             "purpose",
@@ -160,8 +165,12 @@ fn start_wallet_daemon_in(directories: &[&str], desktop: &str) -> Option<&'stati
     None
 }
 
+fn silent(output: &[u8]) -> bool {
+    output.iter().all(u8::is_ascii_whitespace)
+}
+
 fn device_key_lookup_settled(output: &ToolOutput) -> bool {
-    output.status.success() || output.stderr.iter().all(u8::is_ascii_whitespace)
+    output.status.success() || silent(&output.stderr)
 }
 
 fn lookup_linux_device_key(secret_tool: &Path) -> VaultResult<ToolOutput> {
@@ -175,7 +184,7 @@ fn lookup_linux_device_key_within(
     lookup_linux_device_key_within_using(
         &NO_WALLET_ANSWERED,
         budget,
-        |timeout| run_linux_device_key_lookup(secret_tool, timeout),
+        |timeout| ask_linux_device_key(secret_tool, "lookup", timeout),
         start_wallet_daemons,
     )
 }
@@ -191,10 +200,11 @@ where
     R: FnOnce(),
 {
     let deadline = std::time::Instant::now() + budget;
-    let mut output = lookup(SECRET_SERVICE_TIMEOUT.min(budget))?;
+    let timeout = budget / 4;
+    let mut output = lookup(timeout)?;
     if !device_key_lookup_settled(&output) && !no_wallet_answered.load(Ordering::Acquire) {
         remediate();
-        output = retry_device_key_lookup(output, deadline, lookup);
+        output = retry_device_key_lookup(output, deadline, timeout, lookup)?;
     }
     no_wallet_answered.store(!device_key_lookup_settled(&output), Ordering::Release);
     Ok(output)
@@ -203,35 +213,25 @@ where
 fn retry_device_key_lookup(
     mut output: ToolOutput,
     deadline: std::time::Instant,
+    timeout: std::time::Duration,
     mut lookup: impl FnMut(std::time::Duration) -> VaultResult<ToolOutput>,
-) -> ToolOutput {
-    let left = || deadline.saturating_duration_since(std::time::Instant::now());
-    while !device_key_lookup_settled(&output) && !left().is_zero() {
-        std::thread::sleep(std::time::Duration::from_millis(100).min(left()));
-        let remaining = left();
-        if remaining.is_zero() {
-            break;
-        }
-        match lookup(remaining.min(SECRET_SERVICE_TIMEOUT)) {
-            Ok(next) => output = next,
-            Err(_) => break,
-        }
+) -> VaultResult<ToolOutput> {
+    let pause = std::time::Duration::from_millis(100).min(timeout);
+    while !device_key_lookup_settled(&output)
+        && std::time::Instant::now() + pause + timeout <= deadline
+    {
+        std::thread::sleep(pause);
+        output = lookup(timeout)?;
     }
-    output
+    Ok(output)
 }
 
 fn read_linux_device_key(secret_tool: &Path) -> VaultResult<Option<KeyBytes>> {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 
     let output = lookup_linux_device_key(secret_tool)?;
-    if output.status.code().is_none() {
-        return Err(LOOKUP_INTERRUPTED.into());
-    }
     if !output.status.success() {
-        if output.stderr.iter().any(|byte| !byte.is_ascii_whitespace()) {
-            return Err(NO_WALLET.into());
-        }
-        return Ok(None);
+        return why_no_device_key(secret_tool, &output).map(|()| None);
     }
     let encoded = std::str::from_utf8(&output.stdout)
         .map_err(|_| "The Sesame device key in the Linux credential store is invalid.")?
@@ -250,6 +250,20 @@ fn read_linux_device_key(secret_tool: &Path) -> VaultResult<Option<KeyBytes>> {
         return Err("The Sesame device key in the Linux credential store is invalid.".into());
     }
     Ok(Some(key))
+}
+
+fn why_no_device_key(secret_tool: &Path, lookup: &ToolOutput) -> VaultResult<()> {
+    let said = String::from_utf8_lossy(&lookup.stderr);
+    if NO_WALLET_SERVICE.iter().any(|reason| said.contains(reason)) {
+        return Err(NO_WALLET.into());
+    }
+    if lookup.status.code().is_some() && silent(&lookup.stderr) {
+        let found = ask_linux_device_key(secret_tool, "search", SECRET_SERVICE_TIMEOUT)?;
+        if found.status.success() && silent(&found.stdout) && silent(&found.stderr) {
+            return Ok(());
+        }
+    }
+    Err(WALLET_UNREADABLE.into())
 }
 
 fn create_linux_device_key(secret_tool: &Path) -> VaultResult<KeyBytes> {
@@ -530,35 +544,53 @@ mod tests {
     }
 
     #[test]
-    fn a_wallet_that_keeps_failing_gives_up_inside_the_total_budget() -> VaultResult<()> {
+    fn a_retry_that_fails_after_the_wallet_was_started_is_reported() {
         use std::os::unix::process::ExitStatusExt;
 
-        let budget = std::time::Duration::from_millis(250);
         let mut calls = 0;
-        let started = std::time::Instant::now();
-        let output = lookup_linux_device_key_within_using(
+        let answer = lookup_linux_device_key_within_using(
+            &AtomicBool::new(false),
+            std::time::Duration::from_millis(400),
+            |_| {
+                calls += 1;
+                if calls > 1 {
+                    return Err("The wallet took too long.".into());
+                }
+                Ok(ToolOutput {
+                    status: std::process::ExitStatus::from_raw(256),
+                    stdout: zeroize::Zeroizing::new(Vec::new()),
+                    stderr: NO_WALLET_SERVICE[0].into(),
+                })
+            },
+            || {},
+        );
+
+        assert_eq!(answer.err(), Some("The wallet took too long.".into()));
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn a_wallet_that_never_starts_is_asked_with_full_time_inside_the_budget() -> VaultResult<()> {
+        use std::os::unix::process::ExitStatusExt;
+
+        let budget = std::time::Duration::from_millis(400);
+        let mut given = Vec::new();
+        lookup_linux_device_key_within_using(
             &AtomicBool::new(false),
             budget,
             |timeout| {
-                calls += 1;
-                if calls == 1 {
-                    return Ok(ToolOutput {
-                        status: std::process::ExitStatus::from_raw(256),
-                        stdout: zeroize::Zeroizing::new(Vec::new()),
-                        stderr: b"not activatable".to_vec(),
-                    });
-                }
-                std::thread::sleep(timeout);
-                Err("retry interrupted".into())
+                given.push(timeout);
+                Ok(ToolOutput {
+                    status: std::process::ExitStatus::from_raw(256),
+                    stdout: zeroize::Zeroizing::new(Vec::new()),
+                    stderr: NO_WALLET_SERVICE[0].into(),
+                })
             },
             || {},
         )?;
-        let elapsed = started.elapsed();
 
-        assert_eq!(calls, 2);
-        assert!(!output.status.success());
-        assert!(elapsed >= budget);
-        assert!(elapsed < budget + std::time::Duration::from_secs(10));
+        assert!(given.len() > 1);
+        assert!(given.iter().all(|timeout| *timeout == budget / 4));
         Ok(())
     }
 
@@ -650,7 +682,7 @@ mod tests {
 
     #[test]
     fn a_missing_device_key_is_none_and_a_wrong_length_key_is_refused() -> VaultResult<()> {
-        let missing = fake_secret_tool("missing", "exit 1")?;
+        let missing = fake_secret_tool("missing", "[ $1 = search ]")?;
         assert!(read_linux_device_key(&missing)?.is_none());
 
         let short = fake_secret_tool("short", "printf 'AAAA'")?;
@@ -665,12 +697,23 @@ mod tests {
 
     #[test]
     fn only_a_wallet_that_answers_without_a_key_counts_as_holding_none() -> VaultResult<()> {
+        let says = |words: &str| format!("echo 'secret-tool: {words}' >&2; exit 1");
         for (name, script, holds_none) in [
-            ("no-key", "exit 1", true),
-            ("interrupted", "kill -TERM $$", false),
-            ("damaged", "printf 'AAAA'", false),
+            ("no-key", "[ $1 = search ]".into(), true),
+            ("no-service", says(NO_WALLET_SERVICE[0]), true),
+            ("no-service-broker", says(NO_WALLET_SERVICE[1]), true),
+            ("denied", says("Access denied"), false),
+            ("unknown", says("Process exited with status 1"), false),
+            ("locked", "[ $1 = search ] && echo '[/1]'".into(), false),
+            ("search-fails", "exit 1".into(), false),
+            (
+                "interrupted",
+                "[ $1 = search ] || kill -TERM $$".into(),
+                false,
+            ),
+            ("damaged", "printf 'AAAA'".into(), false),
         ] {
-            let binary = fake_secret_tool(name, script)?;
+            let binary = fake_secret_tool(name, &script)?;
             let reason = linux_device_key_from(&binary, false)
                 .err()
                 .ok_or("a key was found")?;
