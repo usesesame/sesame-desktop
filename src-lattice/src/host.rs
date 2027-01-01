@@ -77,6 +77,7 @@ fn answering<T>(window: Option<Window>, work: impl FnOnce() -> T) -> T {
     work()
 }
 
+#[cfg(feature = "test-bridge")]
 pub fn without_a_window<T>(work: impl FnOnce() -> T) -> T {
     answering(None, work)
 }
@@ -147,9 +148,10 @@ impl HostCore {
 
     fn asking_window(&self) -> Option<Window> {
         let window = self.window_to_tell();
-        if self.state.session.lock().is_ok_and(|open| open.is_none())
-            && !self.state.has_closed()
-            && let Ok(mut opener) = self.opener.lock()
+        let closed =
+            self.state.session.lock().is_ok_and(|open| open.is_none()) && !self.state.has_closed();
+        if let Ok(mut opener) = self.opener.lock()
+            && (closed || opener.is_none())
         {
             opener.clone_from(&window);
         }

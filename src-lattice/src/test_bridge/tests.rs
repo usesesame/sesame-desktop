@@ -184,33 +184,48 @@ fn every_other_lock_still_reaches_the_window_next_to_the_bridge() {
     let (mut window, mut session, core) = open_window(&folder, false);
     let mut app = App::new(core.clone());
     let sign_in = |window: &mut Window| {
+        core.bind_reset_sender(window.runtime.reset_sender());
         window.runtime.view_mut().update().unwrap();
         enter(window, "master-password", &password);
         click(window, "unlock-vault");
         wait_for(window, |w| w.runtime.program.page().is_some());
-        core.bind_reset_sender(window.runtime.reset_sender());
     };
-    let cleared = |window: &mut Window| {
-        assert!(window.runtime.advance(Duration::ZERO).session_reset);
+    let cleared = |window: &mut Window, after: &str| {
+        assert!(
+            window.runtime.advance(Duration::ZERO).session_reset,
+            "{after}"
+        );
         assert!(window.runtime.program.page().is_none());
-        core.bind_reset_sender(window.runtime.reset_sender());
     };
 
-    call(&mut app, "unlock_vault", unlock).unwrap();
+    call(&mut app, "unlock_vault", unlock.clone()).unwrap();
     session.notify(HostState::Blocked);
-    session.notify(HostState::Active);
-    cleared(&mut window);
+    cleared(&mut window, "the computer locked");
     wait_for(&mut window, |_| {
-        core.state.session.lock().unwrap().is_none()
+        core.state.session.lock().unwrap().is_none() && !core.state.has_closed()
     });
+    session.notify(HostState::Active);
+    window.runtime.advance(Duration::ZERO);
 
+    call(&mut app, "unlock_vault", unlock.clone()).unwrap();
     sign_in(&mut window);
     call(&mut app, "lock_vault", json!({})).unwrap();
-    cleared(&mut window);
+    cleared(
+        &mut window,
+        "the bridge locked after the window signed in to its session",
+    );
+
+    sign_in(&mut window);
+    call(&mut app, "unlock_vault", unlock).unwrap();
+    call(&mut app, "lock_vault", json!({})).unwrap();
+    cleared(
+        &mut window,
+        "the bridge locked after it unlocked an open session",
+    );
 
     sign_in(&mut window);
     lifecycle::lock_and_notify(&core.state, core.as_ref()).unwrap();
-    cleared(&mut window);
+    cleared(&mut window, "the app locked");
 }
 
 #[test]
