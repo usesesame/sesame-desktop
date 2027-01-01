@@ -143,6 +143,7 @@ pub struct ParsedImport {
     pub documents: Vec<ImportedDocument>,
     pub parts_not_imported: usize,
     pub passkeys_not_imported: usize,
+    pub references_not_followed: usize,
     /// Aggregate-only: disclosure must not release import content to the webview.
     pub intentionally_omitted_items: usize,
     pub accounting: ImportAccounting,
@@ -1000,6 +1001,9 @@ pub fn import_keepass_csv_entries(
         },
     )?;
     remove_shared_root_folder(&mut entries);
+    for entry in &mut entries {
+        entry.folder = normalise_folder(&entry.folder)?;
+    }
     Ok((entries, fidelity, omissions))
 }
 
@@ -1559,7 +1563,8 @@ fn import_flexible_csv_entries(
         if !entry.tags.is_empty() {
             fidelity.record(FieldDisposition::Transformed);
         }
-        entry.folder = normalise_folder(&record_value(&record, &headers, columns.folder))?;
+        entry.folder =
+            clean_import_field("folder", record_value(&record, &headers, columns.folder))?;
         if !entry.folder.is_empty() {
             fidelity.record(FieldDisposition::Transformed);
         }

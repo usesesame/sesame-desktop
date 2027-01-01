@@ -2,14 +2,15 @@ use std::collections::HashSet;
 
 use crate::application::file_choices::{resolve_path, FilePurpose, FileSelectionState};
 use crate::application::passkey_keys::can_sign;
-use crate::vault::backup::snapshot_vault_revision;
+use crate::vault::backup::change_after_vault_revision;
 use crate::vault::imports::{
     parse_import_entries, parse_keepass_database, read_import_file, read_keepass_database,
     validate_import_entries, ImportedDocument, ParsedImport,
 };
 use crate::vault::pending_import::{take_matching, PendingImport};
 use crate::vault::snapshot::{
-    duplicate_key, entries_by_duplicate_key, is_duplicate_key_eligible, should_skip_exact_duplicate,
+    duplicate_key, entries_by_duplicate_key, is_duplicate_key_eligible, is_filed_under,
+    should_skip_exact_duplicate,
 };
 use crate::vault::storage::{commit_payload_change, ensure_folder_named, materialize_entry_folder};
 use crate::vault::{
@@ -192,6 +193,7 @@ fn hold_import(state: &VaultState, mut parsed: ParsedImport) -> VaultResult<Impo
         documents: parsed.documents.len(),
         parts_not_imported: parsed.parts_not_imported,
         passkeys_not_imported: parsed.passkeys_not_imported,
+        references_not_followed: parsed.references_not_followed,
         intentionally_omitted_items: parsed.intentionally_omitted_items,
         accounting: parsed.accounting.clone(),
         fidelity: parsed.fidelity.clone(),
@@ -237,7 +239,6 @@ pub fn commit_import_in_state(
         }
         take_matching(&mut slot, import_id.trim())?.into_parts()
     };
-    let revision_backup_name = snapshot_vault_revision(&session.path, "import")?;
     let payload = session.open_payload()?;
     let existing_by_key = entries_by_duplicate_key(&payload.entries);
     let mut skipped_exact_duplicates = 0;
@@ -245,7 +246,7 @@ pub fn commit_import_in_state(
         imported
             .into_iter()
             .filter(|entry| {
-                let skip = should_skip_exact_duplicate(entry, &existing_by_key);
+                let skip = should_skip_exact_duplicate(entry, &existing_by_key, &payload.folders);
                 if skip {
                     skipped_exact_duplicates += 1;
                 }
@@ -257,10 +258,15 @@ pub fn commit_import_in_state(
     };
     if skip_exact_duplicates {
         documents.retain(|imported| {
-            let saved = payload
-                .documents
-                .iter()
-                .any(|saved| holds_same_files(saved, &imported.document));
+            let saved = payload.documents.iter().any(|saved| {
+                holds_same_files(saved, &imported.document)
+                    && is_filed_under(
+                        &payload.folders,
+                        saved.folder_id.as_deref(),
+                        "",
+                        &imported.folder,
+                    )
+            });
             skipped_exact_duplicates += usize::from(saved);
             !saved
         });
@@ -282,7 +288,10 @@ pub fn commit_import_in_state(
         ssh_keys,
         documents,
     )?;
-    commit_payload_change(session, next_payload)?;
+    let path = session.path.clone();
+    let revision_backup_name = change_after_vault_revision(&path, "import", || {
+        commit_payload_change(session, next_payload)
+    })?;
     state.advance_session_epoch();
     Ok(ImportResult {
         snapshot: session.snapshot(),

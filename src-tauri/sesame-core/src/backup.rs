@@ -350,7 +350,16 @@ fn safe_csv_cell(value: &str) -> std::borrow::Cow<'_, str> {
 
 /// Pre-change encrypted copy; the change can be undone by restoring it.
 pub fn snapshot_vault_revision(vault: &Path, label: &str) -> VaultResult<Option<String>> {
+    change_after_vault_revision(vault, label, || Ok(()))
+}
+
+pub fn change_after_vault_revision(
+    vault: &Path,
+    label: &str,
+    change: impl FnOnce() -> VaultResult<()>,
+) -> VaultResult<Option<String>> {
     if !vault.exists() {
+        change()?;
         return Ok(None);
     }
     let backup_dir = vault
@@ -366,6 +375,10 @@ pub fn snapshot_vault_revision(vault: &Path, label: &str) -> VaultResult<Option<
     );
     copy_private_file(vault, &backup_dir.join(&name))
         .map_err(|_| "Sesame could not create a revision before this change.".to_string())?;
+    if let Err(error) = change() {
+        let _ = fs::remove_file(backup_dir.join(&name));
+        return Err(error);
+    }
     if PRUNED_REVISION_LABELS.contains(&label) {
         prune_revision_backups(&backup_dir, label, &name, KEPT_REVISIONS_PER_LABEL);
     }

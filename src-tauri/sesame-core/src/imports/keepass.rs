@@ -21,7 +21,9 @@ use crate::{
     VaultEntry, VaultResult,
 };
 
-const MAX_IMPORTED_FILES_BYTES: usize = 45 * 1024 * 1024;
+const MAX_IMPORTED_FILES_BYTES: usize = 35 * 1024 * 1024;
+const MAX_REFERENCE_STEPS: usize = 10;
+const REFERENCE_START: &str = "{REF:";
 const SECONDS_FROM_YEAR_ONE_TO_1970: i64 = 62_135_596_800;
 const MAX_OWNER_TITLE_CHARS: usize = 140;
 const TEXT_FIELD: u8 = 0;
@@ -137,6 +139,38 @@ fn keepass_id(value: &str) -> Option<String> {
     Some(bytes.iter().map(|byte| format!("{byte:02X}")).collect())
 }
 
+fn reference(value: &str) -> Option<(&'static str, String)> {
+    let (start, rest) = value
+        .strip_suffix('}')?
+        .split_at_checked(REFERENCE_START.len())?;
+    if !start.eq_ignore_ascii_case(REFERENCE_START) {
+        return None;
+    }
+    let (name, id) = rest.split_once(':')?;
+    let key = match name.to_ascii_uppercase().as_str() {
+        "T@I" => "Title",
+        "U@I" => "UserName",
+        "P@I" => "Password",
+        "A@I" => "URL",
+        "N@I" => "Notes",
+        _ => return None,
+    };
+    Some((key, id.to_ascii_uppercase()))
+}
+
+fn holds_reference(value: &str) -> bool {
+    value
+        .as_bytes()
+        .windows(REFERENCE_START.len())
+        .any(|part| part.eq_ignore_ascii_case(REFERENCE_START.as_bytes()))
+}
+
+fn holds_code_secret(key: &str) -> bool {
+    matches!(key, "otp" | "TOTP Seed")
+        || key.starts_with("TimeOtp-Secret")
+        || key.starts_with("HmacOtp-Secret")
+}
+
 fn folder_of(entry: Node) -> VaultResult<String> {
     let mut groups: Vec<&str> = entry
         .ancestors()
@@ -149,15 +183,6 @@ fn folder_of(entry: Node) -> VaultResult<String> {
 }
 
 impl KeepassDatabase<'_> {
-    fn value(&self, entry: Node, key: &str) -> Option<Zeroizing<String>> {
-        entry
-            .children()
-            .filter(|node| node.has_tag_name("String"))
-            .find(|node| child_text(*node, "Key") == key)
-            .and_then(|node| child(node, "Value"))
-            .map(|value| self.text(value))
-    }
-
     fn text(&self, value: Node) -> Zeroizing<String> {
         match self.revealed.get(&value.id()) {
             Some(revealed) => revealed.clone(),
@@ -165,46 +190,51 @@ impl KeepassDatabase<'_> {
         }
     }
 
+    fn field(&self, node: Node) -> Option<Field> {
+        let value = child(node, "Value")?;
+        Some(Field {
+            key: child_text(node, "Key").to_string(),
+            value: self.text(value),
+            hidden: is_true(value.attribute("Protected"))
+                || is_true(value.attribute("ProtectInMemory")),
+        })
+    }
+
     fn fields(&self, entry: Node) -> Fields {
         Fields(
             entry
                 .children()
                 .filter(|node| node.has_tag_name("String"))
-                .filter_map(|node| {
-                    let value = child(node, "Value")?;
-                    Some(Field {
-                        key: child_text(node, "Key").to_string(),
-                        value: self.text(value),
-                        hidden: is_true(value.attribute("Protected"))
-                            || is_true(value.attribute("ProtectInMemory")),
-                    })
-                })
+                .filter_map(|node| self.field(node))
                 .collect(),
         )
     }
 
-    fn follow_references(&self, fields: &mut Fields, entries: &HashMap<String, Node>) {
+    fn referenced(&self, value: &str, entries: &HashMap<String, Node>) -> Option<Field> {
+        let (key, id) = reference(value)?;
+        entries
+            .get(&id)?
+            .children()
+            .filter(|node| node.has_tag_name("String"))
+            .find(|node| child_text(*node, "Key") == key)
+            .and_then(|node| self.field(node))
+    }
+
+    fn follow_references(&self, fields: &mut Fields, entries: &HashMap<String, Node>) -> usize {
         for field in &mut fields.0 {
-            let target = field
-                .value
-                .strip_prefix("{REF:")
-                .and_then(|rest| rest.strip_suffix('}'))
-                .and_then(|rest| rest.split_once("@I:"))
-                .and_then(|(name, id)| {
-                    let key = match name {
-                        "T" => "Title",
-                        "U" => "UserName",
-                        "P" => "Password",
-                        "A" => "URL",
-                        "N" => "Notes",
-                        _ => return None,
-                    };
-                    self.value(*entries.get(&id.to_ascii_uppercase())?, key)
-                });
-            if let Some(target) = target {
-                field.value = target;
+            for _ in 0..MAX_REFERENCE_STEPS {
+                let Some(target) = self.referenced(&field.value, entries) else {
+                    break;
+                };
+                field.value = target.value;
+                field.hidden |= target.hidden;
             }
         }
+        fields
+            .0
+            .iter()
+            .filter(|field| holds_reference(&field.value))
+            .count()
     }
 
     fn import(&self) -> VaultResult<ParsedImport> {
@@ -227,7 +257,7 @@ impl KeepassDatabase<'_> {
         let mut file_bytes = 0;
         for node in nodes {
             let mut fields = self.fields(node);
-            self.follow_references(&mut fields, &by_id);
+            parsed.references_not_followed += self.follow_references(&mut fields, &by_id);
             let empty = fields.0.iter().all(|field| field.value.trim().is_empty());
             if empty && child(node, "Binary").is_none() {
                 parsed.accounting.omit(ImportItemReason::MissingCredentials);
@@ -314,7 +344,7 @@ impl KeepassDatabase<'_> {
             if field.value.trim().is_empty() {
                 continue;
             }
-            let kind = if field.hidden {
+            let kind = if field.hidden || holds_code_secret(&field.key) {
                 HIDDEN_FIELD
             } else {
                 TEXT_FIELD

@@ -3,9 +3,11 @@ use crate::application::imports::{commit_import_in_state, preview_keepass_import
 use crate::application::passkey_keys::sign;
 use crate::release::{ReleasePresence, PRESENCE_REQUIRED};
 use crate::test_support::{granted_presence, TestVault};
+use crate::vault::backup::KEPT_REVISIONS_PER_LABEL;
 use crate::vault::imports::{ImportedDocument, ParsedImport};
 use crate::vault::pending_import::PendingImport;
 use crate::vault::{random_id, Attachment, DocumentMetadata, ImportPreviewResult, ImportResult};
+use sesame_core::VAULT_SIZE_LIMIT_MESSAGE;
 
 const DATABASE: &[u8] =
     include_bytes!("../../../sesame-core/tests/fixtures/imports/keepassxc-2.7.6/everything.kdbx");
@@ -28,6 +30,10 @@ fn commit(vault: &TestVault, id: &str) -> ImportResult {
 }
 
 fn hold_file(vault: &TestVault, contents: &[u8]) -> String {
+    hold_file_in(vault, "Work", contents)
+}
+
+fn hold_file_in(vault: &TestVault, folder: &str, contents: &[u8]) -> String {
     let mut document = DocumentMetadata::default();
     document.id = random_id();
     document.title = "Steam files".to_string();
@@ -40,7 +46,7 @@ fn hold_file(vault: &TestVault, contents: &[u8]) -> String {
     }];
     let pending = PendingImport::new(ParsedImport {
         documents: vec![ImportedDocument {
-            folder: "Work".to_string(),
+            folder: folder.to_string(),
             document,
         }],
         ..ParsedImport::default()
@@ -120,6 +126,46 @@ fn imported_files_share_the_folder_of_their_login_and_come_in_once() {
 
     let id = hold_file(&vault, b"A newer map");
     assert_eq!(commit(&vault, &id).imported_documents, 1);
+
+    let id = hold_file_in(&vault, "Boats", b"Fictional map");
+    assert_eq!(commit(&vault, &id).imported_documents, 1);
+}
+
+fn saved_backups(vault: &TestVault) -> Vec<(String, Vec<u8>)> {
+    let folder = vault.path().with_file_name("backups");
+    let mut backups: Vec<_> = std::fs::read_dir(folder)
+        .expect("backup folder")
+        .map(|entry| {
+            let entry = entry.expect("backup");
+            let contents = std::fs::read(entry.path()).expect("backup contents");
+            (entry.file_name().to_string_lossy().into_owned(), contents)
+        })
+        .collect();
+    backups.sort();
+    backups
+}
+
+#[test]
+fn a_refused_import_leaves_the_vault_and_every_backup_alone() {
+    let vault = TestVault::with_login("fictional-login", "https://northwind.example");
+    for number in 0..KEPT_REVISIONS_PER_LABEL {
+        let id = hold_file(&vault, format!("Fictional map {number}").as_bytes());
+        commit(&vault, &id);
+    }
+    let backups = saved_backups(&vault);
+    assert_eq!(backups.len(), KEPT_REVISIONS_PER_LABEL);
+    let saved = std::fs::read(vault.path()).expect("vault file");
+
+    let id = hold_file(&vault, &vec![7; 49 * 1024 * 1024]);
+    let presence = granted_presence(&vault);
+    let refusal = commit_import_in_state(&vault.state, &presence, &id, true).err();
+    assert_eq!(refusal.as_deref(), Some(VAULT_SIZE_LIMIT_MESSAGE));
+    assert!(std::fs::read(vault.path()).expect("vault file") == saved);
+    assert!(saved_backups(&vault) == backups);
+
+    let id = hold_file(&vault, b"A small map");
+    assert_eq!(commit(&vault, &id).imported_documents, 1);
+    assert_eq!(saved_backups(&vault).len(), KEPT_REVISIONS_PER_LABEL);
 }
 
 #[test]

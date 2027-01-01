@@ -151,6 +151,15 @@ fn keepass_groups_without_a_shared_top_group_keep_their_whole_path() {
 }
 
 #[test]
+fn a_long_database_name_does_not_swallow_the_group_below_it() {
+    let name = "D".repeat(120);
+    let entries = keepass(&format!(
+        "\"Group\",\"Title\",\"Username\",\"Password\",\"URL\"\n\"{name}/Work\",\"Example\",\"person\",\"secret\",\"\"\n"
+    ));
+    assert_eq!(entries[0].folder, "Work");
+}
+
+#[test]
 fn a_very_long_keepass_group_is_shortened_instead_of_stopping_the_import() {
     let group = "Deep/".repeat(60);
     let entries = keepass(&format!(

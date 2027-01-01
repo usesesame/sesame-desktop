@@ -169,10 +169,12 @@ fn a_keepass_import_files_logins_in_their_groups_and_says_what_the_csv_lacks() {
     .unwrap();
     let plan = profile.preview("keepass-csv", &csv).unwrap();
     assert_eq!((plan.supplied, plan.left_out), (3, 0));
-    assert!(
-        plan.notes
-            .iter()
-            .any(|note| note.starts_with("A KeePass CSV leaves out attachments"))
+    assert_eq!(
+        plan.notes,
+        [
+            "A KeePass CSV leaves out attachments, passkeys, tags and fields you added. Choose KeePassXC instead to bring them.",
+            "Either way, older versions of your logins stay behind.",
+        ]
     );
     let proof = profile.proof();
     profile
@@ -202,13 +204,15 @@ fn a_keepassxc_database_brings_everything_and_says_what_stays_behind() {
     let plan = profile.preview(KEEPASS_DATABASE, &database).unwrap();
     assert_eq!((plan.supplied, plan.left_out, plan.total), (6, 1, 7));
     assert!(plan.encrypted);
-    for note in [
-        "Sesame can't use 1 passkey from this file. Keep KeePassXC until you have made a new one.",
-        "Sesame will leave out 1 attached file or field. Save it from KeePassXC separately.",
-        "Older versions of your logins stay in KeePassXC.",
-    ] {
-        assert!(plan.notes.iter().any(|shown| shown == note), "{note}");
-    }
+    let notes: Vec<_> = plan.notes.iter().skip(1).collect();
+    assert_eq!(
+        notes,
+        [
+            "Sesame can't use 1 passkey from this file. Keep KeePassXC until you have made a new one.",
+            "Sesame will leave out 1 attached file or field. Save it from KeePassXC separately.",
+            "Older versions of your logins stay in KeePassXC.",
+        ]
+    );
     let proof = profile.proof();
     let said = profile
         .change(Change::Import {

@@ -355,6 +355,9 @@ fn inflate(payload: &[u8]) -> VaultResult<Zeroizing<Vec<u8>>> {
         .take(u64::from(length) + 1)
         .read_to_end(&mut content)
         .map_err(|_| UNREADABLE)?;
+    if content.len() != length as usize {
+        return Err(UNREADABLE.into());
+    }
     Ok(content)
 }
 
@@ -393,4 +396,39 @@ fn read_content(content: Zeroizing<Vec<u8>>) -> VaultResult<OpenedDatabase> {
         files,
         protected_values,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::{write::GzEncoder, Compression};
+    use std::io::Write;
+
+    fn packed(content: &[u8], claimed: u32) -> Vec<u8> {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(content).expect("packed");
+        let mut packed = encoder.finish().expect("packed");
+        let length = packed.len() - 4;
+        packed[length..].copy_from_slice(&claimed.to_le_bytes());
+        packed
+    }
+
+    #[test]
+    fn content_is_unpacked_only_up_to_the_size_it_claims_and_sesame_allows() {
+        let content = vec![b' '; 1 << 20];
+        assert_eq!(
+            *inflate(&packed(&content, 1 << 20)).expect("content"),
+            content
+        );
+        assert_eq!(
+            inflate(&packed(&content, MAX_OPENED_BYTES + 1))
+                .err()
+                .as_deref(),
+            Some(TOO_LARGE)
+        );
+        assert_eq!(
+            inflate(&packed(&content, 16)).err().as_deref(),
+            Some(UNREADABLE)
+        );
+    }
 }

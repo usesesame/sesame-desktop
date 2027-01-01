@@ -479,7 +479,7 @@ pub struct MergeDuplicateLoginsResult {
     pub revision_backup_name: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportPreview {
     pub total_entries: usize,
@@ -497,6 +497,7 @@ pub struct ImportPreview {
     pub documents: usize,
     pub parts_not_imported: usize,
     pub passkeys_not_imported: usize,
+    pub references_not_followed: usize,
     pub intentionally_omitted_items: usize,
     pub accounting: ImportAccounting,
     pub fidelity: ImportFidelity,

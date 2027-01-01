@@ -114,13 +114,26 @@ fn notes(preview: &ImportPreview, format: &str, codes: bool) -> Vec<String> {
             if count == 1 { "it" } else { "them" },
         ));
     }
+    if preview.references_not_followed > 0 {
+        let count = preview.references_not_followed;
+        notes.push(format!(
+            "Sesame can't follow {} to another login. Copy {} from KeePassXC.",
+            counted(count, "field that points", "fields that point"),
+            if count == 1 {
+                "its value"
+            } else {
+                "their values"
+            },
+        ));
+    }
     if keepassxc {
         notes.push("Older versions of your logins stay in KeePassXC.".into());
     } else if format == "keepass-csv" {
         notes.push(
-            "A KeePass CSV leaves out attachments, passkeys, tags, history and fields you added. Choose KeePassXC instead to bring them."
+            "A KeePass CSV leaves out attachments, passkeys, tags and fields you added. Choose KeePassXC instead to bring them."
                 .into(),
         );
+        notes.push("Either way, older versions of your logins stay behind.".into());
     } else if !codes {
         notes.push(
             "Exports leave out file attachments. Save them from your old manager separately."
@@ -293,5 +306,25 @@ impl Pending {
         .map_err(told)?;
         core.say(outcome(&result));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pointer_that_leads_nowhere_is_named_before_importing() {
+        let preview = ImportPreview {
+            references_not_followed: 2,
+            ..ImportPreview::default()
+        };
+        assert_eq!(
+            notes(&preview, KEEPASS_DATABASE, false),
+            [
+                "Sesame can't follow 2 fields that point to another login. Copy their values from KeePassXC.",
+                "Older versions of your logins stay in KeePassXC.",
+            ]
+        );
     }
 }

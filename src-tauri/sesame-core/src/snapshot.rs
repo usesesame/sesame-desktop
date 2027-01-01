@@ -527,6 +527,7 @@ pub fn entries_by_duplicate_key(entries: &[VaultEntry]) -> HashMap<String, Vec<&
 pub fn existing_import_relation(
     imported: &VaultEntry,
     existing_by_key: &HashMap<String, Vec<&VaultEntry>>,
+    folders: &[Folder],
 ) -> ExistingImportRelation {
     if !is_duplicate_key_eligible(imported) {
         return ExistingImportRelation::None;
@@ -534,10 +535,15 @@ pub fn existing_import_relation(
     let Some(existing) = existing_by_key.get(&duplicate_key(imported)) else {
         return ExistingImportRelation::None;
     };
-    if existing
-        .iter()
-        .any(|entry| entry_contents_match(entry, imported))
-    {
+    if existing.iter().any(|entry| {
+        entry_contents_match(entry, imported)
+            && is_filed_under(
+                folders,
+                entry.folder_id.as_deref(),
+                &entry.folder,
+                &imported.folder,
+            )
+    }) {
         ExistingImportRelation::ExactDuplicate
     } else {
         ExistingImportRelation::AccountConflict
@@ -547,8 +553,20 @@ pub fn existing_import_relation(
 pub fn should_skip_exact_duplicate(
     imported: &VaultEntry,
     existing_by_key: &HashMap<String, Vec<&VaultEntry>>,
+    folders: &[Folder],
 ) -> bool {
-    existing_import_relation(imported, existing_by_key) == ExistingImportRelation::ExactDuplicate
+    existing_import_relation(imported, existing_by_key, folders)
+        == ExistingImportRelation::ExactDuplicate
+}
+
+pub fn is_filed_under(
+    folders: &[Folder],
+    folder_id: Option<&str>,
+    fallback: &str,
+    imported_folder: &str,
+) -> bool {
+    imported_folder.is_empty()
+        || folder_name_from(folders, folder_id, fallback).eq_ignore_ascii_case(imported_folder)
 }
 
 pub fn entry_contents_match(left: &VaultEntry, right: &VaultEntry) -> bool {
@@ -564,6 +582,7 @@ pub fn entry_contents_match(left: &VaultEntry, right: &VaultEntry) -> bool {
         && left.notes == right.notes
         && left.urls == right.urls
         && left.email == right.email
+        && right.tags.iter().all(|tag| left.tags.contains(tag))
         && right
             .passkeys
             .iter()

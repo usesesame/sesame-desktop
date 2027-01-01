@@ -4,7 +4,7 @@ use sesame_core::snapshot::{
     duplicate_key, entries_by_duplicate_key, entry_contents_match, is_duplicate_key_eligible,
     should_skip_exact_duplicate,
 };
-use sesame_core::types::{CustomFieldEntry, LegacyField};
+use sesame_core::types::{CustomFieldEntry, Folder, LegacyField};
 use support::login;
 
 #[test]
@@ -42,7 +42,7 @@ fn importing_the_same_row_twice_skips_the_second_copy() {
     let existing = vec![login("https://example.test", "person", "secret")];
     let index = entries_by_duplicate_key(&existing);
     let again = login("https://example.test", "person", "secret");
-    assert!(should_skip_exact_duplicate(&again, &index));
+    assert!(should_skip_exact_duplicate(&again, &index, &[]));
 }
 
 #[test]
@@ -51,7 +51,7 @@ fn a_changed_password_for_a_known_account_is_not_skipped() {
     let index = entries_by_duplicate_key(&existing);
     let rotated = login("https://example.test", "person", "new-secret");
     assert!(
-        !should_skip_exact_duplicate(&rotated, &index),
+        !should_skip_exact_duplicate(&rotated, &index, &[]),
         "a rotated password would have been discarded"
     );
 }
@@ -62,11 +62,13 @@ fn an_account_that_is_not_in_the_vault_is_never_skipped() {
     let index = entries_by_duplicate_key(&existing);
     assert!(!should_skip_exact_duplicate(
         &login("https://other.test", "person", "secret"),
-        &index
+        &index,
+        &[]
     ));
     assert!(!should_skip_exact_duplicate(
         &login("https://example.test", "someone", "secret"),
-        &index
+        &index,
+        &[]
     ));
 }
 
@@ -95,7 +97,7 @@ fn an_import_differing_only_in_extra_fields_is_not_skipped() {
         value: "cat".into(),
         kind: "text".into(),
     });
-    assert!(!should_skip_exact_duplicate(&custom, &index));
+    assert!(!should_skip_exact_duplicate(&custom, &index, &[]));
 
     let mut custom_kind = existing[0].clone();
     custom_kind.custom_fields = custom.custom_fields.clone();
@@ -112,18 +114,42 @@ fn an_import_differing_only_in_extra_fields_is_not_skipped() {
         value: "fictional-1234".into(),
         secret: true,
     });
-    assert!(!should_skip_exact_duplicate(&legacy, &index));
+    assert!(!should_skip_exact_duplicate(&legacy, &index, &[]));
 
     let mut addressed = login("https://example.test", "person", "secret");
     addressed.urls.push("https://login.example.test".into());
-    assert!(!should_skip_exact_duplicate(&addressed, &index));
+    assert!(!should_skip_exact_duplicate(&addressed, &index, &[]));
 
     let mut emailed = login("https://example.test", "person", "secret");
     emailed.email = "person@example.test".into();
-    assert!(!should_skip_exact_duplicate(&emailed, &index));
+    assert!(!should_skip_exact_duplicate(&emailed, &index, &[]));
 
     assert!(should_skip_exact_duplicate(
         &login("https://example.test", "person", "secret"),
-        &index
+        &index,
+        &[]
     ));
+}
+
+#[test]
+fn an_import_that_brings_a_tag_or_another_folder_is_not_skipped() {
+    let mut saved = login("https://example.test", "person", "secret");
+    saved.tags = vec!["boats".into(), "added in Sesame".into()];
+    saved.folder_id = Some("fictional-folder".into());
+    let folders = [Folder {
+        id: "fictional-folder".into(),
+        name: "Work".into(),
+    }];
+    let existing = vec![saved];
+    let index = entries_by_duplicate_key(&existing);
+    let skips = |tag: &str, folder: &str| {
+        let mut imported = login("https://example.test", "person", "secret");
+        imported.tags = vec![tag.into()];
+        imported.folder = folder.into();
+        should_skip_exact_duplicate(&imported, &index, &folders)
+    };
+    assert!(skips("boats", "work"));
+    assert!(skips("boats", ""));
+    assert!(!skips("family", "Work"));
+    assert!(!skips("boats", "Home"));
 }

@@ -45,6 +45,27 @@ fn imported_after(
     .import()
 }
 
+fn start_of(xml: &str, title: &str, tag: &str) -> usize {
+    let title = xml
+        .find(&format!("<Value>{title}</Value>"))
+        .expect("login in the database");
+    xml[..title].rfind(tag).expect("start")
+}
+
+fn id_of<'a>(xml: &'a str, title: &str) -> &'a str {
+    let id = &xml[start_of(xml, title, "<UUID>") + "<UUID>".len()..];
+    &id[..id.find('<').expect("end of the id")]
+}
+
+fn with_fields(xml: &str, title: &str, fields: &[(&str, &str)]) -> String {
+    let (before, after) = xml.split_at(start_of(xml, title, "<String>"));
+    let fields: String = fields
+        .iter()
+        .map(|(key, value)| format!("<String><Key>{key}</Key><Value>{value}</Value></String>"))
+        .collect();
+    format!("{before}{fields}{after}")
+}
+
 fn login<'a>(parsed: &'a ParsedImport, title: &str) -> &'a VaultEntry {
     parsed
         .entries
@@ -163,11 +184,75 @@ fn a_steam_code_stays_as_a_hidden_field() {
 }
 
 #[test]
+fn a_code_sesame_cannot_use_is_hidden_even_when_keepassxc_shows_it() {
+    let secrets = [
+        (
+            "otp",
+            "otpauth://totp/Boat?secret=JBSWY3DPEHPK3PXP&amp;encoder=steam",
+        ),
+        ("TOTP Seed", "JBSWY3DPEHPK3PXP"),
+        ("TimeOtp-Secret-Base32", "JBSWY3DPEHPK3PXP"),
+        ("HmacOtp-Secret-Base32", "JBSWY3DPEHPK3PXP"),
+    ];
+    let parsed = imported_after(|xml| with_fields(xml, "Old boat", &secrets), &[])
+        .expect("changed database");
+    let boat = login(&parsed, "Old boat");
+    assert_eq!(boat.totp, None);
+    for (key, _) in secrets {
+        assert_eq!(
+            field(boat, key).map(|(_, kind)| kind),
+            Some("secret"),
+            "{key}"
+        );
+    }
+}
+
+#[test]
 fn a_password_that_points_at_another_login_is_replaced_by_the_real_one() {
     assert_eq!(
         login(&imported(), "Lighthouse").password,
         "fictional-harbor"
     );
+}
+
+#[test]
+fn a_field_that_points_at_a_pointer_gets_the_real_value_and_stays_hidden() {
+    let parsed = imported_after(
+        |xml| {
+            let lighthouse = keepass_id(id_of(xml, "Lighthouse")).expect("id");
+            let pointer = format!("{{REF:P@I:{lighthouse}}}");
+            with_fields(xml, "Old boat", &[("Shared", &pointer)])
+        },
+        &[],
+    )
+    .expect("changed database");
+    assert_eq!(
+        field(login(&parsed, "Old boat"), "Shared"),
+        Some(("fictional-harbor", "secret"))
+    );
+    assert_eq!(parsed.references_not_followed, 0);
+}
+
+#[test]
+fn a_pointer_that_leads_nowhere_is_counted() {
+    let parsed = imported_after(
+        |xml| {
+            let harbor = keepass_id(id_of(xml, "Harbor")).expect("id");
+            let itself = format!("<Value>{{REF:N@I:{harbor}}}</Value>");
+            with_fields(
+                &xml.replace("<Value>Berth 12</Value>", &itself),
+                "Old boat",
+                &[
+                    ("Missing", "{REF:P@I:00000000000000000000000000000000}"),
+                    ("Inside", "call {ref:U@T:Harbor}"),
+                    ("Plain", "no pointer"),
+                ],
+            )
+        },
+        &[],
+    )
+    .expect("changed database");
+    assert_eq!(parsed.references_not_followed, 3);
 }
 
 #[test]
@@ -250,8 +335,8 @@ fn more_files_than_a_vault_can_hold_stop_the_import() {
             &[("0", MAX_ATTACHMENT_BYTES)],
         )
     };
-    assert!(with_copies(7).is_ok());
-    let error = with_copies(9).err().expect("refused");
+    assert!(with_copies(5).is_ok());
+    let error = with_copies(7).err().expect("refused");
     assert!(error.contains("don't fit"), "{error}");
 }
 
