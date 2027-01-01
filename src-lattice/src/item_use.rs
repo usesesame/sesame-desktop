@@ -3,7 +3,7 @@ use sesame_app::application::{logins, release_record, reveal};
 use sesame_core::release_record::{EntryKind, Outcome, ReleaseDraft};
 use sesame_core::{TaggedItem, VaultResult, VaultSnapshot};
 use sesame_native_ui::backend::{CardEnds, Failure, ImportedField, ItemExtra, UseKind};
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 impl HostCore {
     pub(crate) fn item_extras(
@@ -121,13 +121,40 @@ impl HostCore {
             let session = guard.as_ref().ok_or("Unlock your vault first.")?;
             session.open_item(id)?.kind()
         };
-        reveal::release_item_field_in_state(
-            &self.state,
-            &self.presence,
-            entry,
-            id,
-            kind,
-            &format!("legacy:{index}"),
-        )
+        self.release_field(entry, id, kind, &format!("legacy:{index}"))
+    }
+
+    pub(crate) fn release_field(
+        &self,
+        entry: EntryKind,
+        id: &str,
+        kind: &str,
+        field: &str,
+    ) -> VaultResult<zeroize::Zeroizing<String>> {
+        let (state, presence) = (&self.state, &self.presence);
+        if entry != EntryKind::Copy {
+            return reveal::reveal_item_field_in_state(state, presence, id, kind, field);
+        }
+        let value = reveal::item_field_in_state(state, presence, id, kind, field)?;
+        let copy = reveal::released_field(state, entry, id, kind, field);
+        let mut waiting = self
+            .unrecorded_copy
+            .lock()
+            .map_err(|_| "Vault unavailable.")?;
+        *waiting = Some(copy);
+        Ok(value)
+    }
+
+    pub(crate) fn record_finished_copy(self: Arc<Self>) {
+        let waiting = self.unrecorded_copy.lock().ok();
+        let Some(copy) = waiting.and_then(|mut copy| copy.take()) else {
+            return;
+        };
+        let _ = std::thread::Builder::new()
+            .name("copy-record".into())
+            .spawn(move || {
+                release_record::record(&self.state, copy);
+                self.activity_changed();
+            });
     }
 }

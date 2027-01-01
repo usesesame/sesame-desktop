@@ -1183,6 +1183,11 @@ impl CopyFeedback {
         }
     }
 
+    pub(super) fn releases_secret(&self) -> bool {
+        matches!(self.waiting, Waiting::Taken(None))
+            && matches!(&self.from, Some(CopiedFrom::Secret(_, field)) if field.is_sensitive())
+    }
+
     pub(super) fn written(&mut self, success: bool) -> Option<Msg> {
         if !matches!(self.waiting, Waiting::Taken(_)) {
             return None;

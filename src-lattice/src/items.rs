@@ -505,13 +505,6 @@ impl HostCore {
                 .ok_or("Choose a hidden field.")?;
             (item.kind(), slot)
         };
-        sesame_app::application::reveal::release_item_field_in_state(
-            &self.state,
-            &self.presence,
-            entry,
-            id,
-            kind,
-            &slot,
-        )
+        self.release_field(entry, id, kind, &slot)
     }
 }

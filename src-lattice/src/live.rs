@@ -95,6 +95,9 @@ impl Bridge for HostCore {
     fn excluded_from_capture(&self) -> bool {
         self.screen_capture() == Some(false)
     }
+    fn secret_copied(self: Arc<Self>) {
+        self.record_finished_copy();
+    }
     fn sync_soon(&self) {
         self.background.soon(true);
     }

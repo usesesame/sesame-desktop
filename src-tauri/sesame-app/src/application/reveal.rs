@@ -60,7 +60,13 @@ fn field_value(item: &TaggedItem, field: &str) -> VaultResult<Zeroizing<String>>
         .ok_or_else(|| "Nothing is saved in that field for this item.".to_string())
 }
 
-fn record_field(state: &VaultState, entry: EntryKind, id: &str, kind: &str, field: &str) {
+pub fn released_field(
+    state: &VaultState,
+    entry: EntryKind,
+    id: &str,
+    kind: &str,
+    field: &str,
+) -> ReleaseDraft {
     let opened = state.session.lock().ok().and_then(|session| {
         session
             .as_ref()
@@ -70,12 +76,9 @@ fn record_field(state: &VaultState, entry: EntryKind, id: &str, kind: &str, fiel
         || FieldKind::from_key(field),
         |item| FieldKind::of_item_key(&item, field),
     );
-    record(
-        state,
-        ReleaseDraft::new(entry, Outcome::Released)
-            .item(id.trim(), kind)
-            .field_kind(released),
-    );
+    ReleaseDraft::new(entry, Outcome::Released)
+        .item(id.trim(), kind)
+        .field_kind(released)
 }
 
 pub struct TerminalRelease<'a> {
@@ -157,19 +160,11 @@ pub fn reveal_item_field_in_state(
     kind: &str,
     field: &str,
 ) -> VaultResult<Zeroizing<String>> {
-    release_item_field_in_state(state, presence, EntryKind::Reveal, id, kind, field)
-}
-
-pub fn release_item_field_in_state(
-    state: &VaultState,
-    presence: &ReleasePresence,
-    entry: EntryKind,
-    id: &str,
-    kind: &str,
-    field: &str,
-) -> VaultResult<Zeroizing<String>> {
     let value = item_field_in_state(state, presence, id, kind, field)?;
-    record_field(state, entry, id, kind, field);
+    record(
+        state,
+        released_field(state, EntryKind::Reveal, id, kind, field),
+    );
     Ok(value)
 }
 
@@ -184,7 +179,10 @@ pub fn copy_item_field_in_state(
 ) -> VaultResult<u64> {
     let value = item_field_in_state(state, presence, id, kind, field)?;
     let copied = effects.copy_secret(value, clear_after_ms)?;
-    record_field(state, EntryKind::Copy, id, kind, field);
+    record(
+        state,
+        released_field(state, EntryKind::Copy, id, kind, field),
+    );
     Ok(copied)
 }
 

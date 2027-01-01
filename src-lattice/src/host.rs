@@ -58,6 +58,7 @@ pub struct HostCore {
     pub approvals: BrowserFillState,
     reset: Mutex<Option<Window>>,
     opener: Mutex<Option<Window>>,
+    pub(crate) unrecorded_copy: Mutex<Option<sesame_core::release_record::ReleaseDraft>>,
 }
 
 type Window = Arc<ResetSender<sesame_native_ui::Msg>>;
@@ -122,6 +123,7 @@ impl HostCore {
             approvals: BrowserFillState::sharing(slot),
             reset: Mutex::new(None),
             opener: Mutex::new(None),
+            unrecorded_copy: Mutex::new(None),
         })
     }
 
@@ -1313,16 +1315,8 @@ impl RecordVault for LatticeVaultHost {
                     } else {
                         EntryKind::Reveal
                     };
-                    let login_field = |field: &str| {
-                        application::reveal::release_item_field_in_state(
-                            state,
-                            &self.core.presence,
-                            entry,
-                            id,
-                            "login",
-                            field,
-                        )
-                    };
+                    let login_field =
+                        |field: &str| self.core.release_field(entry, id, "login", field);
                     match field {
                         SecretField::Imported(index) => {
                             self.core.reveal_imported_field(id, index, entry)
