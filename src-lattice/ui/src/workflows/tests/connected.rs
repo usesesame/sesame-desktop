@@ -92,6 +92,9 @@ impl RecordVault for Attached {
         Err(Failure::Unsupported)
     }
     fn search(&mut self, query: &str) -> Result<Vec<String>, Failure> {
+        if query == "unreadable" {
+            return Err(Failure::Storage);
+        }
         let found = (query == "harbor").then(|| "sample-login".to_owned());
         Ok(found.into_iter().collect())
     }
@@ -1685,6 +1688,19 @@ fn a_saved_code_can_be_removed_from_the_codes_page() {
     assert!(rt.program.editing());
     assert_eq!(focused(&rt), Some("save-login"));
     assert!(screen_text(&rt, "Keep saved code"));
+}
+
+#[test]
+fn enter_after_a_failed_search_keeps_the_message() {
+    let (mut rt, _) = setup(false);
+    saved_logins(&mut rt, 1);
+    click(&mut rt, "nav-vault");
+    type_into(&mut rt, SEARCH_ID, "unreadable");
+    pump_worker(&mut rt);
+    let failed = Some("Search failed. Try again.");
+    assert_eq!(rt.program.store.notice, failed);
+    send_key(&mut rt, Key::Enter);
+    assert_eq!(rt.program.store.notice, failed);
 }
 
 #[test]

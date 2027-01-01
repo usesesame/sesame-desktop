@@ -516,6 +516,8 @@ impl Desktop {
                     ),
                 );
         }
+        let first = self.top_result();
+        let searching = self.store.searching();
         let editing_bulk = self
             .bulk
             .as_ref()
@@ -538,7 +540,8 @@ impl Desktop {
                         }
                         Key::Escape => Some(Msg::ClearSearch),
                         Key::Down if plain(e) => Some(Msg::Move(None, Key::Home)),
-                        Key::Enter if plain(e) => Some(Msg::OpenFirst),
+                        Key::Enter if plain(e) && searching => Some(Msg::OpenFirst),
+                        Key::Enter if plain(e) => first.map(Msg::Select),
                         _ => None,
                     })
                     .on_click(Msg::FocusSearch)

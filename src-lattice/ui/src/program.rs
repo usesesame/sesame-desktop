@@ -855,12 +855,7 @@ impl Desktop {
                     self.open_result(i, !self.list.detail || recent, cx);
                 }
             }
-            Msg::OpenFirst if self.store.searching() => self.store.open_first = true,
-            Msg::OpenFirst => {
-                if let Some(first) = self.top_result() {
-                    self.handle(Msg::Select(first), cx);
-                }
-            }
+            Msg::OpenFirst => self.store.open_first = self.store.searching(),
             Msg::Back if self.list.detail && self.list.fix.is_some() => {
                 let opened = self.list.selected;
                 self.list.fix = None;
