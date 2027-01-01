@@ -1367,6 +1367,7 @@ impl Desktop {
                 }
                 Ok(ResultData::VaultDeleted) => {
                     self.workflows.data.vault_deleted = true;
+                    self.unlock.hint = None;
                     self.logins = Rc::new(Vec::new());
                     self.lock(cx);
                     if self.store.has_sign_in() {

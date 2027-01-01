@@ -354,14 +354,16 @@ fn preview(_: LaunchConfig) -> Result<(), String> {
 }
 
 #[cfg(any(target_os = "linux", windows))]
-fn preview_demo(config: LaunchConfig) -> Result<(), String> {
-    let demo = demo::Demo::open()?;
-    let (monitor, _session) = Monitor::from_host(HostState::Active);
+fn open_demo(
+    demo: &demo::Demo,
+    theme: Option<Theme>,
+    monitor: Monitor,
+) -> Result<(Window, Theme, OpenProfile), String> {
     let (window, theme, profile) = open(
         Opening {
             paths: demo.paths.clone(),
             create: false,
-            theme: config.theme,
+            theme,
             integrations: false,
             shell: None,
             #[cfg(feature = "test-bridge")]
@@ -369,9 +371,17 @@ fn preview_demo(config: LaunchConfig) -> Result<(), String> {
         },
         || Ok((monitor, None)),
     )?;
+    Ok((window.with_unlock_hint(demo::HINT), theme, profile))
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn preview_demo(config: LaunchConfig) -> Result<(), String> {
+    let demo = demo::Demo::open()?;
+    let (monitor, _session) = Monitor::from_host(HostState::Active);
+    let (window, theme, profile) = open_demo(&demo, config.theme, monitor)?;
     show(
         Some(profile),
-        window.with_unlock_hint(demo::HINT),
+        window,
         theme,
         PREVIEW_ID,
         config.start_minimized,

@@ -5,8 +5,7 @@ use sesame_core::generator::{PasswordStyle, generate_password};
 use sesame_core::{Folder, TaggedItem, UnlockedVault, VaultEntry, VaultPayload, VaultResult};
 
 pub(super) const PASSWORD: &str = "open sesame demo";
-pub(super) const HINT: &str =
-    "The demo password is \u{201c}open sesame demo\u{201d}. Nothing you add is kept.";
+pub(super) const HINT: &str = "The demo password is \u{201c}open sesame demo\u{201d}. Use made-up data, and close the window to remove this vault.";
 
 const DAY: u64 = 86_400;
 const PERSONAL: &str = "personal";
@@ -132,7 +131,7 @@ fn add_samples(items: &mut VaultPayload, now: u64) -> VaultResult<()> {
         let mut entry = login(sample, now)?;
         entry.favourite = FAVOURITES.contains(&index);
         if WEAK.contains(&index) {
-            entry.password = format!("slack{index}");
+            entry.password = generate_password(PasswordStyle::Characters(6))?.to_string();
         }
         if !WITHOUT_CODES.contains(&index) {
             entry.totp = Some(code_secret()?);
@@ -171,5 +170,35 @@ mod tests {
         drop(first);
         assert!(!folder.exists());
         assert!(second.paths.vault_path().is_file());
+    }
+
+    #[test]
+    fn only_the_two_slack_logins_have_a_weak_password() {
+        let mut items = VaultPayload::default();
+        add_samples(&mut items, sesame_core::unix_timestamp()).unwrap();
+        for (index, entry) in items.entries.iter().enumerate() {
+            let analysis = sesame_core::password_analysis::analyse_password(entry, false);
+            assert_eq!(analysis.has("weak-password"), WEAK.contains(&index));
+        }
+    }
+
+    #[test]
+    fn two_demos_share_no_password_and_no_code_secret() {
+        let secrets = || {
+            let mut items = VaultPayload::default();
+            add_samples(&mut items, sesame_core::unix_timestamp()).unwrap();
+            let TaggedItem::Login(older) = &items.history[0].item else {
+                panic!("the older version is a login");
+            };
+            items
+                .entries
+                .iter()
+                .chain([older])
+                .flat_map(|entry| [Some(entry.password.clone()), entry.totp.clone()])
+                .flatten()
+                .collect::<Vec<_>>()
+        };
+        let first = secrets();
+        assert!(secrets().iter().all(|secret| !first.contains(secret)));
     }
 }
