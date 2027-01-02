@@ -296,8 +296,6 @@ pub enum ActivityKind {
     TotpCopied,
     VaultUnlocked,
     VaultLocked,
-    BackupCreated,
-    BackupRestored,
 }
 
 impl ActivityKind {
@@ -309,8 +307,6 @@ impl ActivityKind {
             Self::TotpCopied => "Authenticator code copied",
             Self::VaultUnlocked => "Vault unlocked",
             Self::VaultLocked => "Vault locked",
-            Self::BackupCreated => "Backup created",
-            Self::BackupRestored => "Backup restored",
         }
     }
 }
@@ -322,26 +318,6 @@ pub struct ActivityEntry {
     pub target: String,
     pub outcome: String,
     pub when: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HistoryVersion {
-    pub record_index: usize,
-    pub revision: u64,
-    pub title: String,
-    pub username: String,
-    pub site: String,
-    pub notes: String,
-    pub timestamp: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BackupRecord {
-    pub id: String,
-    pub created_at: String,
-    pub item_count: usize,
-    pub verified: bool,
-    pub older_than_current: bool,
 }
 
 #[derive(Clone)]

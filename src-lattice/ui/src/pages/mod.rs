@@ -16,11 +16,6 @@ impl Sheet {
         self.body = self.body.child(child);
         self
     }
-
-    fn children<C: Into<Child<Msg>>>(mut self, children: impl IntoIterator<Item = C>) -> Self {
-        self.body = self.body.children(children);
-        self
-    }
 }
 
 impl From<El<Msg>> for Sheet {

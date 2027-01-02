@@ -349,12 +349,6 @@ impl Desktop {
                 p.regenerate_tool_secret();
             }
             "activity" => p.page = Some(Page::Activity),
-            "history" => p.page = Some(Page::History),
-            "trash" => {
-                Rc::make_mut(&mut Rc::make_mut(&mut p.logins)[1]).deleted = true;
-                p.page = Some(Page::Trash);
-            }
-            "backups" => p.page = Some(Page::Backups),
             "security" => p.page = Some(Page::Security),
             "settings" | "settings-general" => p.page = Some(Page::Settings),
             "settings-security" => {

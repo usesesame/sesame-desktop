@@ -1,5 +1,4 @@
 use super::*;
-use crate::backend::{HistoryVersion, RecordKind};
 
 fn details(class: &str, title: &str, description: &str) -> El<Msg> {
     el("div")
@@ -9,36 +8,6 @@ fn details(class: &str, title: &str, description: &str) -> El<Msg> {
             (!description.is_empty())
                 .then(|| el("small").child(el("bdi").text(vault_text(description)))),
         )
-}
-
-fn changes(version: &HistoryVersion, newer: Option<&HistoryVersion>, login: &Login) -> String {
-    let fields = [
-        (
-            "name",
-            &version.title,
-            newer.map_or(&login.title, |v| &v.title),
-        ),
-        (
-            "username",
-            &version.username,
-            newer.map_or(&login.username, |v| &v.username),
-        ),
-        (
-            "website",
-            &version.site,
-            newer.map_or(&login.site, |v| &v.site),
-        ),
-        (
-            "notes",
-            &version.notes,
-            newer.map_or(&login.notes, |v| &v.notes),
-        ),
-    ];
-    let changed: Vec<_> = fields
-        .into_iter()
-        .filter_map(|(name, old, new)| (old != new).then_some(name))
-        .collect();
-    edited(&changed)
 }
 
 fn capital(text: &str) -> String {
@@ -66,35 +35,6 @@ fn edited(changed: &[&str]) -> String {
         [] => "You edited this item".into(),
         [one] => format!("You changed the {one}"),
         [others @ .., last] => format!("You changed the {} and {last}", others.join(", ")),
-    }
-}
-
-fn version_row(index: usize, version: &HistoryVersion, preview: bool, summary: &str) -> El<Msg> {
-    let id = format!("history-preview-{index}");
-    let toggle = WorkflowMsg::HistoryPreview(index);
-    let actions = el("div").class("history-row-actions");
-    let row = el("li").class("history-row").key(index);
-    if preview {
-        let detail = [version.username.as_str(), version.site.as_str()]
-            .into_iter()
-            .filter(|v| !v.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ");
-        row.child(
-            details("history-row-detail", &version.title, &detail)
-                .child(el("small").text("Your password stays the same.")),
-        )
-        .child(actions.child(button(&id, "Cancel", toggle)).child(primary(
-            &format!("history-restore-{index}"),
-            "Restore",
-            WorkflowMsg::HistoryRestore(index),
-        )))
-    } else {
-        row.child(details("history-row-detail", summary, &version.timestamp))
-            .child(
-                actions
-                    .child(button(&id, "Restore…", toggle).attr("aria-label", "Restore version")),
-            )
     }
 }
 
@@ -471,343 +411,37 @@ impl Desktop {
         if let Some(data) = &self.store.connected.data {
             return self.stored_versions(Page::History, &data.history);
         }
-        let state = &self.workflows;
-        let mut groups = std::collections::BTreeMap::new();
-        let mut count = 0;
-        for (index, version) in state.history.iter().enumerate() {
-            if self
-                .logins
-                .get(version.record_index)
-                .is_some_and(|item| !item.deleted && item.kind == RecordKind::Login)
-            {
-                groups
-                    .entry(version.record_index)
-                    .or_insert_with(Vec::new)
-                    .push((index, version));
-                count += 1;
-            }
-        }
-        if count == 0 || self.store.backed_by_vault() {
-            return workspace(page(Page::History, "", None).child(empty(
-                "refresh",
-                if self.store.backed_by_vault() {
-                    "History unavailable"
-                } else {
-                    "No saved versions yet"
-                },
-                if self.store.backed_by_vault() {
-                    "The preview can't read this vault's history."
-                } else {
-                    "Edited logins keep their old version here."
-                },
-            )));
-        }
-        let panel =
-            page(Page::History, "", None).children(state.history_notice.as_deref().map(notice));
-        let list = el("ul")
-            .class("history-groups utility-list")
-            .children(groups.into_iter().map(|(i, versions)| {
-                let open = state.history_group == Some(i);
-                let login = &self.logins[i];
-                let header = action(
-                    &format!("history-group-{i}"),
-                    "history-group-header",
-                    WorkflowMsg::HistoryGroup(i),
-                )
-                .attr("aria-expanded", if open { "true" } else { "false" })
-                .child(widgets::entry_avatar(login, false))
-                .child(details(
-                    "history-row-detail",
-                    &login.title,
-                    &format!("Login · {}", quantity(versions.len(), "saved version")),
-                ))
-                .child(
-                    el("span")
-                        .class("history-group-chevron")
-                        .class_if("expanded", open)
-                        .child(icon("chevron-right", 16, 1.8)),
-                );
-                el("li")
-                    .key(i)
-                    .class("history-group")
-                    .child(header)
-                    .children(open.then(|| {
-                        el("ul")
-                            .class("history-list")
-                            .children(versions.iter().enumerate().map(
-                                |(position, &(index, version))| {
-                                    let newer = position.checked_sub(1).map(|p| versions[p].1);
-                                    version_row(
-                                        index,
-                                        version,
-                                        state.history_preview == Some(index),
-                                        &changes(version, newer, login),
-                                    )
-                                },
-                            ))
-                    }))
-            }));
-        workspace(panel.child(list))
+        workspace(page(Page::History, "", None).child(empty(
+            "refresh",
+            "History unavailable",
+            "The preview can't read this vault's history.",
+        )))
     }
 
     pub(crate) fn trash_view(&self) -> El<Msg> {
         if let Some(data) = &self.store.connected.data {
             return self.stored_versions(Page::Trash, &data.trash);
         }
-        let state = &self.workflows;
-        let mut items = self
-            .logins
-            .iter()
-            .enumerate()
-            .filter(|(_, l)| l.deleted && !l.title.is_empty())
-            .peekable();
-        if self.store.backed_by_vault() || items.peek().is_none() {
-            return workspace(page(Page::Trash, "", None).child(empty(
-                "trash",
-                if self.store.backed_by_vault() {
-                    "Trash unavailable"
-                } else {
-                    "Trash is empty"
-                },
-                if self.store.backed_by_vault() {
-                    "The preview can't read this vault's Trash."
-                } else {
-                    "Deleted items appear here."
-                },
-            )));
-        }
-        let panel = page(
-            Page::Trash,
-            "",
-            state.trash_confirm_empty.is_none().then(|| {
-                button("trash-empty", "Empty Trash", WorkflowMsg::TrashRequestEmpty).class("danger")
-            }),
-        );
-        if state.trash_confirm_empty.is_some() {
-            return workspace(
-                panel.child(
-                    el("div")
-                        .class("workflow-confirm")
-                        .child(el("strong").text("Permanently delete every item in Trash?"))
-                        .child(
-                            el("div")
-                                .class("workflow-actions")
-                                .child(button(
-                                    "trash-cancel-empty",
-                                    "Cancel",
-                                    WorkflowMsg::TrashCancelConfirm,
-                                ))
-                                .child(
-                                    action(
-                                        "trash-confirm-empty",
-                                        "danger-button",
-                                        WorkflowMsg::TrashConfirmEmpty,
-                                    )
-                                    .text("Empty Trash"),
-                                ),
-                        ),
-                ),
-            );
-        }
-        workspace(
-            panel.child(
-                el("ul")
-                    .class("trash-list utility-list")
-                    .children(items.map(|(i, login)| {
-                        let preview = state.trash_preview == Some((i, login.rev));
-                        let purge = state
-                            .trash_confirm_purge
-                            .is_some_and(|(index, _)| index == i);
-                        let actions = el("div").class("trash-row-actions");
-                        let actions = if purge {
-                            actions
-                                .child(button(
-                                    "trash-cancel-purge",
-                                    "Cancel",
-                                    WorkflowMsg::TrashCancelConfirm,
-                                ))
-                                .child(
-                                    action(
-                                        &format!("trash-confirm-purge-{i}"),
-                                        "danger-button",
-                                        WorkflowMsg::TrashConfirmPurge,
-                                    )
-                                    .text("Delete forever"),
-                                )
-                        } else {
-                            let actions = if preview {
-                                actions
-                                    .child(button(
-                                        "trash-close",
-                                        "Cancel",
-                                        WorkflowMsg::TrashPreview(None),
-                                    ))
-                                    .child(primary(
-                                        &format!("trash-restore-{i}"),
-                                        "Restore",
-                                        WorkflowMsg::TrashRestore(i),
-                                    ))
-                            } else {
-                                actions.child(
-                                    button(
-                                        &format!("trash-preview-{i}"),
-                                        "Restore…",
-                                        WorkflowMsg::TrashPreview(Some(i)),
-                                    )
-                                    .attr("aria-label", &format!("Restore {}", login.title)),
-                                )
-                            };
-                            actions.child(symbol(
-                                &format!("trash-purge-{i}"),
-                                "trash",
-                                "Delete forever",
-                                WorkflowMsg::TrashRequestPurge(i),
-                            ))
-                        };
-                        let detail = if purge {
-                            "You can't undo this."
-                        } else if !login.username.is_empty() {
-                            &login.username
-                        } else {
-                            login.kind.label()
-                        };
-                        el("li")
-                            .class("trash-row")
-                            .key(i)
-                            .child(widgets::entry_avatar(login, false))
-                            .child(details("trash-row-detail", &login.title, detail))
-                            .child(actions)
-                    })),
-            ),
-        )
+        workspace(page(Page::Trash, "", None).child(empty(
+            "trash",
+            "Trash unavailable",
+            "The preview can't read this vault's Trash.",
+        )))
     }
 
     pub(crate) fn backups_view(&self) -> El<Msg> {
-        let state = &self.store.connected;
-        if let Some(data) = &state.data {
+        if let Some(data) = &self.store.connected.data {
             return self.local_backups_view(data);
         }
-        if self.store.backed_by_vault() {
-            return workspace(page(Page::Backups, "", None).child(empty(
-                "archive",
-                "Backups unavailable",
-                "The preview can't back up this vault.",
-            )));
-        }
-        let state = &self.workflows;
-        let restoring = state
-            .backup_restore_id
-            .as_ref()
-            .and_then(|id| state.backups.iter().find(|backup| &backup.id == id));
-        let made_any = !state.backups.is_empty();
-        let panel = page(Page::Backups, "", None)
-            .children(restoring.is_none().then(|| {
-                backup_stage(
-                    if made_any {
-                        "Backed up"
-                    } else {
-                        "No backup yet"
-                    },
-                    "Demo backups disappear when you close Sesame.",
-                    made_any,
-                    primary("backup-create", "Back up now", WorkflowMsg::BackupCreate),
-                )
-            }))
-            .children(state.backup_notice.as_deref().map(|text| {
-                el("p")
-                    .class("workflow-notice")
-                    .attr("role", "status")
-                    .text(text)
-            }));
-        if let Some(backup) = restoring {
-            let accepted = state.backup_rollback_accepted;
-            let older = self.backup_needs_confirmation(backup);
-            return workspace(
-                panel.child(
-                    el("div")
-                        .class("workflow-confirm")
-                        .child(el("strong").text("Replace your items with this backup?"))
-                        .child(el("p").text(made(backup)))
-                        .children(older.then(|| {
-                            button(
-                                "backup-accept-rollback",
-                                if accepted {
-                                    "Replacement accepted"
-                                } else {
-                                    "I accept losing newer changes"
-                                },
-                                WorkflowMsg::BackupAcceptRollback,
-                            )
-                            .attr("aria-pressed", if accepted { "true" } else { "false" })
-                        }))
-                        .child(
-                            el("div")
-                                .class("workflow-actions")
-                                .child(button(
-                                    "backup-cancel-restore",
-                                    "Cancel",
-                                    WorkflowMsg::BackupCancelRestore,
-                                ))
-                                .child(primary(
-                                    "backup-confirm-restore",
-                                    "Restore",
-                                    WorkflowMsg::BackupConfirmRestore,
-                                )),
-                        ),
-                ),
-            );
-        }
-        let rows = state.backups.iter().map(|backup| {
-            let id = &backup.id;
-            el("article")
-                .key(id.as_str())
-                .child(setting(&backup.created_at, &made(backup)))
-                .child(
-                    el("div")
-                        .class("backup-actions")
-                        .children((!backup.verified).then(|| {
-                            let id = format!("backup-verify-{id}");
-                            let check = WorkflowMsg::BackupVerify(backup.id.clone());
-                            action(&id, "secondary-button", check).text("Check")
-                        }))
-                        .children(backup.verified.then(|| {
-                            action(
-                                &format!("backup-restore-{id}"),
-                                "secondary-button",
-                                WorkflowMsg::BackupRequestRestore(id.clone()),
-                            )
-                            .text("Restore…")
-                        })),
-                )
-        });
-        let file = |id: &str, label: &str| {
-            action(id, "secondary-button", WorkflowMsg::BackupFile).text(label)
-        };
-        workspace(
-            panel.child(backup_groups(
-                rows.collect(),
-                el("article")
-                    .child(setting("Save a copy", AT_RISK))
-                    .child(file("backup-save-copy", "Save…")),
-                file("backup-open", "Choose…"),
-            )),
-        )
+        workspace(page(Page::Backups, "", None).child(empty(
+            "archive",
+            "Backups unavailable",
+            "The preview can't back up this vault.",
+        )))
     }
 }
 
 const AT_RISK: &str = "Keeps your items if this disk fails.";
-
-fn made(backup: &backend::BackupRecord) -> String {
-    format!(
-        "{} · {}",
-        quantity(backup.item_count, "item"),
-        if backup.verified {
-            "Opens fine"
-        } else {
-            "Doesn't open"
-        }
-    )
-}
 
 fn backup_stage(headline: &str, about: &str, recent: bool, action: El<Msg>) -> El<Msg> {
     el("div")

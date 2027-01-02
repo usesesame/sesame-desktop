@@ -1,8 +1,7 @@
 use super::*;
 use crate::backend::{
-    ActivityEntry, ActivityKind, AttachmentMeta, BackupRecord, CustomFieldMeta, FolderOp,
-    HistoryVersion, ItemPayload, RecordKind, ReleaseKind, RetentionPolicy, SecretField, TotpEntry,
-    UnlockMethod,
+    ActivityEntry, ActivityKind, AttachmentMeta, CustomFieldMeta, FolderOp, ItemPayload,
+    RecordKind, ReleaseKind, RetentionPolicy, SecretField, TotpEntry, UnlockMethod,
 };
 use crate::crypto_util::{
     ImportedLoginRow, PassphraseOptions, PasswordOptions, evaluate_strength, export_csv_rows,
@@ -162,27 +161,6 @@ pub enum WorkflowMsg {
     ActivityRetention(RetentionPolicy),
     ActivityClear,
     ActivityConfirm(bool),
-    HistoryGroup(usize),
-    TrashPreview(Option<usize>),
-
-    HistoryPreview(usize),
-    HistoryRestore(usize),
-
-    TrashRestore(usize),
-    TrashRequestPurge(usize),
-    TrashConfirmPurge,
-    TrashRequestEmpty,
-    TrashConfirmEmpty,
-    TrashCancelConfirm,
-
-    BackupCreate,
-    BackupFile,
-    BackupVerify(String),
-    BackupRequestRestore(String),
-    BackupAcceptRollback,
-    BackupConfirmRestore,
-    BackupCancelRestore,
-
     SecurityStartScan,
     SecurityFinishScan(u64),
     SecurityCancelScan,
@@ -811,62 +789,6 @@ impl DataState {
     }
 }
 
-pub(super) struct BackupSnapshot {
-    pub(super) logins: Vec<Rc<Login>>,
-    pub(super) passwords: std::collections::HashMap<usize, Secret>,
-    pub(super) field_secrets: std::collections::HashMap<(usize, u8), Secret>,
-    pub(super) checksum: u64,
-}
-
-fn compute_backup_checksum(
-    logins: &[Rc<Login>],
-    passwords: &std::collections::HashMap<usize, Secret>,
-    secrets: &std::collections::HashMap<(usize, u8), Secret>,
-) -> u64 {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    let mut mix = |bytes: &[u8]| {
-        for &b in bytes {
-            hash ^= u64::from(b);
-            hash = hash.wrapping_mul(0x100000001b3);
-        }
-        hash ^= 0xff;
-        hash = hash.wrapping_mul(0x100000001b3);
-    };
-    mix(&(logins.len() as u64).to_le_bytes());
-    for login in logins {
-        mix(&[u8::from(login.deleted), u8::from(login.favourite)]);
-        mix(login.kind.id().as_bytes());
-        mix(login.title.as_bytes());
-        mix(login.username.as_bytes());
-        mix(login.site.as_bytes());
-        mix(login.notes.as_bytes());
-        if let Some(folder) = &login.folder {
-            mix(folder.label().as_bytes());
-        }
-        for tag in &login.tags {
-            mix(tag.as_bytes());
-        }
-    }
-    let mut pw_keys: Vec<usize> = passwords.keys().copied().collect();
-    pw_keys.sort_unstable();
-    for key in pw_keys {
-        mix(&(key as u64).to_le_bytes());
-        if let Some(sec) = passwords.get(&key) {
-            mix(sec.expose().as_bytes());
-        }
-    }
-    let mut keys: Vec<(usize, u8)> = secrets.keys().copied().collect();
-    keys.sort_unstable();
-    for key in keys {
-        mix(&(key.0 as u64).to_le_bytes());
-        mix(&[key.1]);
-        if let Some(sec) = secrets.get(&key) {
-            mix(sec.expose().as_bytes());
-        }
-    }
-    hash
-}
-
 pub(super) struct Workflows {
     pub(super) folder_panel_open: bool,
     pub(super) typed_create: Option<TypedCreateForm>,
@@ -881,19 +803,7 @@ pub(super) struct Workflows {
     pub(super) activity: Vec<ActivityEntry>,
     pub(super) next_activity_id: u64,
     pub(super) retention: RetentionPolicy,
-    pub(super) history: Vec<HistoryVersion>,
     pub(super) clearing: bool,
-    pub(super) history_group: Option<usize>,
-    pub(super) trash_preview: Option<(usize, u64)>,
-    pub(super) history_preview: Option<usize>,
-    pub(super) history_notice: Option<String>,
-    pub(super) trash_confirm_purge: Option<(usize, u64)>,
-    pub(super) trash_confirm_empty: Option<Vec<(usize, u64)>>,
-    pub(super) backups: Vec<BackupRecord>,
-    pub(super) backup_snapshots: std::collections::HashMap<String, BackupSnapshot>,
-    pub(super) backup_restore_id: Option<String>,
-    pub(super) backup_rollback_accepted: bool,
-    pub(super) backup_notice: Option<String>,
     pub(super) scan_status: ScanStatus,
     pub(super) scan_serial: u64,
     pub(super) scan_timer: Option<latticeui::ui::TimerId>,
@@ -945,27 +855,7 @@ impl Default for Workflows {
             ],
             next_activity_id: 3,
             retention: RetentionPolicy::Days30,
-            history: vec![HistoryVersion {
-                record_index: 0,
-                revision: 0,
-                title: "Figma".into(),
-                username: "alex-old@studio.test".into(),
-                site: "figma.com".into(),
-                notes: "Previous workspace account details.".into(),
-                timestamp: "18 Dec, 14:20".into(),
-            }],
             clearing: false,
-            history_group: None,
-            trash_preview: None,
-            history_preview: None,
-            history_notice: None,
-            trash_confirm_purge: None,
-            trash_confirm_empty: None,
-            backups: Vec::new(),
-            backup_snapshots: std::collections::HashMap::new(),
-            backup_restore_id: None,
-            backup_rollback_accepted: false,
-            backup_notice: None,
             scan_status: ScanStatus::Idle,
             scan_serial: 0,
             scan_timer: None,
@@ -1009,7 +899,6 @@ impl Workflows {
         self.security_prefs.recovery_kit.wipe();
         self.auth.entries.clear();
         self.activity.clear();
-        self.history.clear();
     }
 
     pub(super) fn log_activity(&mut self, kind: ActivityKind, target: &str, outcome: &str) {
@@ -1062,30 +951,6 @@ impl Workflows {
         self.auth.close_form();
         self.auth.query.clear();
         self.clearing = false;
-        self.history_preview = None;
-        self.history_group = None;
-        self.history_notice = None;
-        self.trash_preview = None;
-        self.trash_confirm_purge = None;
-        self.trash_confirm_empty = None;
-        self.backup_restore_id = None;
-        self.backup_rollback_accepted = false;
-        self.backup_notice = None;
-    }
-
-    pub(super) fn remember_login(&mut self, record_index: usize, login: &Login, timestamp: &str) {
-        self.history.insert(
-            0,
-            HistoryVersion {
-                record_index,
-                revision: login.rev,
-                title: login.title.clone(),
-                username: login.username.clone(),
-                site: login.site.clone(),
-                notes: login.notes.clone(),
-                timestamp: timestamp.into(),
-            },
-        );
     }
 
     pub(super) fn wipe_secrets(&mut self, mut cx: Option<&mut Context<Msg>>) {
@@ -1153,16 +1018,6 @@ impl Workflows {
         self.security_prefs.recovery_kit.wipe();
         self.security_prefs.stored_pin.wipe();
         self.security_prefs.pin_enabled = false;
-        self.history.clear();
-        self.backups.clear();
-        for (_, mut snap) in self.backup_snapshots.drain() {
-            for (_, mut secret) in snap.passwords.drain() {
-                secret.wipe();
-            }
-            for (_, mut secret) in snap.field_secrets.drain() {
-                secret.wipe();
-            }
-        }
     }
 
     pub(super) fn secret_field_key(field: SecretField) -> u8 {
@@ -1243,28 +1098,6 @@ impl Desktop {
         self.workflows.auth.entries.len()
     }
 
-    pub(super) fn backup_needs_confirmation(&self, backup: &backend::BackupRecord) -> bool {
-        backup.older_than_current
-            || self
-                .workflows
-                .backup_snapshots
-                .get(&backup.id)
-                .is_some_and(|snapshot| {
-                    self.logins.len() != snapshot.logins.len()
-                        || self
-                            .logins
-                            .iter()
-                            .zip(&snapshot.logins)
-                            .any(|(now, then)| !Rc::ptr_eq(now, then))
-                        || self.passwords != snapshot.passwords
-                        || self.workflows.field_secrets != snapshot.field_secrets
-                })
-    }
-
-    pub fn backup_count(&self) -> usize {
-        self.workflows.backups.len()
-    }
-
     pub fn duplicate_login_groups(&self) -> Vec<Vec<usize>> {
         let mut groups: std::collections::BTreeMap<(String, String), Vec<usize>> =
             std::collections::BTreeMap::new();
@@ -1282,48 +1115,6 @@ impl Desktop {
             .into_values()
             .filter(|members| members.len() > 1)
             .collect()
-    }
-
-    fn deleted_item(&self, index: usize) -> Option<(usize, u64)> {
-        self.logins
-            .get(index)
-            .filter(|l| l.deleted && !l.title.is_empty())
-            .map(|l| (index, l.rev))
-    }
-
-    fn deleted_items(&self) -> Vec<(usize, u64)> {
-        (0..self.logins.len())
-            .filter_map(|i| self.deleted_item(i))
-            .collect()
-    }
-
-    fn purge_items(&mut self, targets: &[(usize, u64)]) {
-        if self.store.backed_by_vault() || self.page != Some(Page::Trash) {
-            return;
-        }
-        let logins = Rc::make_mut(&mut self.logins);
-        let mut removed = std::collections::HashSet::new();
-        for &(i, revision) in targets {
-            logins[i] = Rc::new(Login {
-                deleted: true,
-                rev: revision.saturating_add(1),
-                ..Default::default()
-            });
-            self.passwords.remove(&i);
-            removed.insert(i);
-        }
-        self.workflows
-            .history
-            .retain(|version| !removed.contains(&version.record_index));
-        self.workflows.field_secrets.retain(|(index, _), secret| {
-            if removed.contains(index) {
-                secret.wipe();
-                false
-            } else {
-                true
-            }
-        });
-        self.recompute_findings();
     }
 
     pub(super) fn handle_workflow(&mut self, msg: WorkflowMsg, cx: &mut Context<Msg>) {
@@ -2481,274 +2272,6 @@ impl Desktop {
                 } else {
                     cx.focus("activity-clear");
                 }
-            }
-            WorkflowMsg::HistoryGroup(i) => {
-                self.workflows.history_group =
-                    (self.workflows.history_group != Some(i)).then_some(i);
-                self.workflows.history_preview = None;
-                self.workflows.history_notice = None;
-            }
-            WorkflowMsg::HistoryPreview(idx) => {
-                if !self
-                    .workflows
-                    .history
-                    .get(idx)
-                    .is_some_and(|ver| Some(ver.record_index) == self.workflows.history_group)
-                {
-                    return;
-                }
-                self.workflows.history_preview =
-                    (self.workflows.history_preview != Some(idx)).then_some(idx);
-                self.workflows.history_notice = None;
-            }
-            WorkflowMsg::HistoryRestore(idx) => {
-                if self.workflows.history_preview != Some(idx) {
-                    return;
-                }
-                if self.store.backed_by_vault() {
-                    self.workflows.history_notice =
-                        Some("History restore is not connected to this vault yet.".into());
-                    return;
-                }
-                let Some(ver) = self.workflows.history.get(idx).cloned() else {
-                    return;
-                };
-                if let Some(slot) = Rc::make_mut(&mut self.logins)
-                    .get_mut(ver.record_index)
-                    .filter(|l| !l.deleted && l.kind == RecordKind::Login)
-                {
-                    let login = Rc::make_mut(slot);
-                    self.workflows
-                        .remember_login(ver.record_index, login, "Before restore");
-                    if login.has_password {
-                        self.passwords
-                            .entry(ver.record_index)
-                            .or_insert_with(|| program::demo_password(login));
-                    }
-                    login.replace_details(ver.title, ver.site, ver.username, ver.notes);
-                    login.changed = u32::MAX;
-                    login.rev += 1;
-                    self.recompute_findings();
-                    self.workflows.history_preview = None;
-                    self.tell("Earlier version restored");
-                    self.refresh_shown();
-                } else {
-                    self.workflows.history_notice =
-                        Some("Target item no longer exists. Current vault unchanged.".into());
-                }
-            }
-            WorkflowMsg::TrashPreview(i) => {
-                self.workflows.trash_preview = i.and_then(|index| self.deleted_item(index));
-                self.workflows.trash_confirm_purge = None;
-                self.workflows.trash_confirm_empty = None;
-            }
-            WorkflowMsg::TrashRestore(i) => {
-                if self.workflows.trash_confirm_purge.is_some()
-                    || !self
-                        .workflows
-                        .trash_preview
-                        .is_some_and(|target| self.deleted_item(i) == Some(target))
-                {
-                    return;
-                }
-                self.workflows.trash_preview = None;
-                if self.store.backed_by_vault() {
-                    self.store.notice = Some("Trash restore is not connected to this vault yet.");
-                    return;
-                }
-                if let Some(slot) = Rc::make_mut(&mut self.logins).get_mut(i)
-                    && slot.deleted
-                    && !slot.title.is_empty()
-                {
-                    let login = Rc::make_mut(slot);
-                    login.deleted = false;
-                    login.rev += 1;
-                    self.recompute_findings();
-                    self.refresh_shown();
-                    self.tell_item(i, "restored");
-                }
-            }
-            WorkflowMsg::TrashRequestPurge(i) => {
-                if self.store.backed_by_vault() {
-                    return;
-                }
-                self.workflows.trash_confirm_empty = None;
-                self.workflows.trash_confirm_purge = self.deleted_item(i);
-                if self.workflows.trash_preview != self.workflows.trash_confirm_purge {
-                    self.workflows.trash_preview = None;
-                }
-                cx.focus("trash-cancel-purge");
-            }
-            WorkflowMsg::TrashConfirmPurge => {
-                self.workflows.trash_preview = None;
-                if let Some((i, revision)) = self.workflows.trash_confirm_purge.take()
-                    && self.deleted_item(i) == Some((i, revision))
-                {
-                    self.purge_items(&[(i, revision)]);
-                }
-            }
-            WorkflowMsg::TrashRequestEmpty => {
-                if self.store.backed_by_vault() {
-                    return;
-                }
-                self.workflows.trash_confirm_purge = None;
-                self.workflows.trash_preview = None;
-                self.workflows.trash_confirm_empty = Some(self.deleted_items());
-                cx.focus("trash-cancel-empty");
-            }
-            WorkflowMsg::TrashConfirmEmpty => {
-                if let Some(expected) = self.workflows.trash_confirm_empty.take()
-                    && expected == self.deleted_items()
-                {
-                    self.purge_items(&expected);
-                }
-            }
-            WorkflowMsg::TrashCancelConfirm => {
-                self.workflows.trash_confirm_purge = None;
-                self.workflows.trash_confirm_empty = None;
-            }
-            WorkflowMsg::BackupCreate => {
-                if self.store.backed_by_vault() {
-                    self.workflows.backup_notice =
-                        Some("Backup creation is not connected to this vault yet.".into());
-                    return;
-                }
-                let id = format!("backup-{}", self.workflows.backups.len() + 1);
-                let count = self.entry_count();
-                let logins_copy: Vec<Rc<Login>> = self.logins.iter().cloned().collect();
-                let passwords_copy: std::collections::HashMap<usize, Secret> = self
-                    .passwords
-                    .iter()
-                    .map(|(&k, v)| (k, v.clone()))
-                    .collect();
-                let secrets_copy: std::collections::HashMap<(usize, u8), Secret> = self
-                    .workflows
-                    .field_secrets
-                    .iter()
-                    .map(|(&k, v)| (k, v.clone()))
-                    .collect();
-                let checksum =
-                    compute_backup_checksum(&logins_copy, &passwords_copy, &secrets_copy);
-                self.workflows.backup_snapshots.insert(
-                    id.clone(),
-                    BackupSnapshot {
-                        logins: logins_copy,
-                        passwords: passwords_copy,
-                        field_secrets: secrets_copy,
-                        checksum,
-                    },
-                );
-                for existing in &mut self.workflows.backups {
-                    existing.older_than_current = true;
-                }
-                self.workflows.backups.insert(
-                    0,
-                    BackupRecord {
-                        id: id.clone(),
-                        created_at: "Just now".into(),
-                        item_count: count,
-                        verified: true,
-                        older_than_current: false,
-                    },
-                );
-                self.tell("Backup made and verified");
-                self.workflows
-                    .log_activity(ActivityKind::BackupCreated, &id, "Verified");
-            }
-            WorkflowMsg::BackupFile => {
-                self.workflows.backup_notice = Some("The demo doesn't open or save files.".into());
-            }
-            WorkflowMsg::BackupVerify(id) => {
-                let valid = self
-                    .workflows
-                    .backup_snapshots
-                    .get(&id)
-                    .is_some_and(|snap| {
-                        compute_backup_checksum(&snap.logins, &snap.passwords, &snap.field_secrets)
-                            == snap.checksum
-                    });
-                if let Some(b) = self.workflows.backups.iter_mut().find(|b| b.id == id) {
-                    b.verified = valid;
-                    self.workflows.backup_notice = None;
-                    if valid {
-                        self.tell("This backup is intact");
-                    } else {
-                        self.workflows.backup_notice = Some("This backup is damaged.".into());
-                    }
-                }
-            }
-            WorkflowMsg::BackupRequestRestore(id) => {
-                self.workflows.backup_restore_id = Some(id);
-                cx.focus("backup-cancel-restore");
-                self.workflows.backup_rollback_accepted = false;
-                self.workflows.backup_notice = None;
-            }
-            WorkflowMsg::BackupAcceptRollback => {
-                self.workflows.backup_rollback_accepted = !self.workflows.backup_rollback_accepted;
-            }
-            WorkflowMsg::BackupConfirmRestore => {
-                if self.store.backed_by_vault() {
-                    self.workflows.backup_notice =
-                        Some("Backup restore is not connected to this vault yet.".into());
-                    return;
-                }
-                let Some(id) = self.workflows.backup_restore_id.clone() else {
-                    return;
-                };
-                let Some(backup) = self.workflows.backups.iter().find(|b| b.id == id) else {
-                    return;
-                };
-                if self.backup_needs_confirmation(backup)
-                    && !self.workflows.backup_rollback_accepted
-                {
-                    self.workflows.backup_notice =
-                        Some("Accept losing newer changes first.".into());
-                    return;
-                }
-                let Some(snap) = self.workflows.backup_snapshots.get(&id) else {
-                    self.workflows.backup_notice =
-                        Some("This backup is no longer available.".into());
-                    self.workflows.backup_restore_id = None;
-                    self.workflows.backup_rollback_accepted = false;
-                    return;
-                };
-                if compute_backup_checksum(&snap.logins, &snap.passwords, &snap.field_secrets)
-                    != snap.checksum
-                {
-                    self.workflows.backup_notice =
-                        Some("This backup is damaged. Nothing changed.".into());
-                    return;
-                }
-                let restored_logins: Vec<Rc<Login>> = snap.logins.to_vec();
-                let restored_passwords: std::collections::HashMap<usize, Secret> = snap
-                    .passwords
-                    .iter()
-                    .map(|(&k, v)| (k, v.clone()))
-                    .collect();
-                let restored_secrets: std::collections::HashMap<(usize, u8), Secret> = snap
-                    .field_secrets
-                    .iter()
-                    .map(|(&k, v)| (k, v.clone()))
-                    .collect();
-                self.list.forget_recent();
-                self.workflows.history.clear();
-                self.logins = Rc::new(restored_logins);
-                self.passwords = restored_passwords;
-                self.workflows.field_secrets = restored_secrets;
-                self.list.selected = None;
-                self.list.detail = false;
-                self.recompute_findings();
-                self.refresh_shown();
-                self.workflows.backup_restore_id = None;
-                self.workflows.backup_rollback_accepted = false;
-                self.workflows.backup_notice = None;
-                self.tell("Backup restored");
-                self.workflows
-                    .log_activity(ActivityKind::BackupRestored, &id, "Restored");
-            }
-            WorkflowMsg::BackupCancelRestore => {
-                self.workflows.backup_restore_id = None;
-                self.workflows.backup_rollback_accepted = false;
             }
             WorkflowMsg::SecurityStartScan => {
                 if self.store.backed_by_vault()

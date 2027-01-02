@@ -110,7 +110,8 @@ fn less_motion_leaves_every_card_still() {
 
 #[test]
 fn the_history_title_and_tabs_stay_while_their_page_changes() {
-    let mut rt = styled("history", false);
+    let mut rt = styled("list", false);
+    press(&mut rt, "nav-history");
     let title = only(&rt, "view-header");
     let page = only(&rt, "page-body");
     press(&mut rt, "nav-activity");
