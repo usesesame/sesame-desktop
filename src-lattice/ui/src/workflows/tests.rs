@@ -1001,7 +1001,7 @@ fn tools_generator_constraints_copy_and_wipe_on_lock() {
 }
 
 #[test]
-fn activity_history_trash_and_backups_workflows() {
+fn activity_can_be_cleared_and_turned_off() {
     let mut rt = make_runtime(Desktop::overview(false, true, 6));
 
     rt.sender().send(Msg::Navigate(Page::Activity)).unwrap();
@@ -1012,74 +1012,6 @@ fn activity_history_trash_and_backups_workflows() {
     assert!(rt.program.activity_entries().is_empty());
     click(&mut rt, "retention-off");
     assert_eq!(rt.program.workflows.retention, RetentionPolicy::Off);
-
-    rt.sender().send(Msg::Navigate(Page::History)).unwrap();
-    rt.advance(Duration::ZERO);
-    let before_title = rt.program.logins[0].title.clone();
-    click(&mut rt, "history-group-0");
-    click(&mut rt, "history-preview-0");
-    assert_eq!(rt.program.workflows.history_preview, Some(0));
-    click(&mut rt, "history-restore-0");
-    assert_eq!(rt.program.logins[0].title, "Figma");
-    assert!(rt.program.workflows.history.len() >= 2);
-    assert!(!before_title.is_empty());
-
-    Rc::make_mut(&mut Rc::make_mut(&mut rt.program.logins)[1]).deleted = true;
-    Rc::make_mut(&mut Rc::make_mut(&mut rt.program.logins)[2]).deleted = true;
-    rt.sender().send(Msg::Navigate(Page::Trash)).unwrap();
-    rt.advance(Duration::ZERO);
-    click(&mut rt, "trash-preview-1");
-    click(&mut rt, "trash-restore-1");
-    assert!(!rt.program.logins[1].deleted);
-
-    rt.sender()
-        .send(Msg::Workflow(WorkflowMsg::TrashConfirmPurge))
-        .unwrap();
-    rt.advance(Duration::ZERO);
-    assert!(!rt.program.logins[2].title.is_empty());
-
-    click(&mut rt, "trash-purge-2");
-    click(&mut rt, "trash-confirm-purge-2");
-    assert!(rt.program.logins[2].title.is_empty());
-
-    rt.sender().send(Msg::Navigate(Page::Backups)).unwrap();
-    rt.advance(Duration::ZERO);
-    let before_backups = rt.program.backup_count();
-    let original_count = rt.program.entry_count();
-    click(&mut rt, "backup-create");
-    assert_eq!(rt.program.backup_count(), before_backups + 1);
-    let created_id = rt.program.workflows.backups[0].id.clone();
-
-    Rc::make_mut(&mut Rc::make_mut(&mut rt.program.logins)[0]).deleted = true;
-    rt.program.refresh_shown();
-    assert_eq!(rt.program.entry_count(), original_count - 1);
-
-    assert!(rt.program.workflows.backups[0].verified);
-
-    assert!(
-        rt.program
-            .backup_needs_confirmation(&rt.program.workflows.backups[0])
-    );
-    click(&mut rt, &format!("backup-restore-{created_id}"));
-    click(&mut rt, "backup-confirm-restore");
-    assert!(rt.program.workflows.backup_restore_id.is_some());
-    click(&mut rt, "backup-accept-rollback");
-    click(&mut rt, "backup-confirm-restore");
-    assert!(rt.program.workflows.backup_restore_id.is_none());
-    assert_eq!(rt.program.entry_count(), original_count);
-
-    rt.program
-        .workflows
-        .backup_snapshots
-        .get_mut(&created_id)
-        .unwrap()
-        .checksum ^= 1;
-    rt.program.workflows.backups[0].verified = false;
-    click(&mut rt, "nav-history");
-    click(&mut rt, "nav-backups");
-    assert!(input::node(&rt, &format!("backup-restore-{created_id}")).is_none());
-    click(&mut rt, &format!("backup-verify-{created_id}"));
-    assert!(!rt.program.workflows.backups[0].verified);
 }
 
 #[test]
@@ -1746,7 +1678,6 @@ fn round1_regressions_live_audit_timeouts_csv_totp_retirement_and_default_caps()
             .stored_pin
             .is_empty()
     );
-    assert!(def_rt.program.workflows.history.is_empty());
     assert!(def_rt.program.workflows.activity.is_empty());
 }
 
@@ -2022,9 +1953,6 @@ fn all_workflow_views_render_at_desktop_and_phone_in_light_and_dark() {
         "authenticator",
         "tools",
         "activity",
-        "history",
-        "trash",
-        "backups",
         "security",
         "settings-security",
         "settings-data",
@@ -3335,42 +3263,6 @@ fn unified_recent_distinguishes_accounts_and_wipes_prior_reveals() {
 }
 
 #[test]
-fn unified_recent_forgets_reused_slots_after_restoring_a_backup() {
-    let mut rt = make_runtime(Desktop::overview(false, true, 1));
-    click(&mut rt, "nav-history");
-    click(&mut rt, "nav-backups");
-    click(&mut rt, "backup-create");
-    let id = rt.program.workflows.backups[0].id.clone();
-    click(&mut rt, "nav-vault");
-    click(&mut rt, "add-item");
-    click(&mut rt, "add-secure-note");
-    type_into(&mut rt, "typed-title", "Packing");
-    type_into(&mut rt, "typed-primary", "Water bottle");
-    click(&mut rt, "typed-save");
-    assert_eq!(rt.program.list.recent_keys(), [1]);
-    click(&mut rt, "nav-history");
-    click(&mut rt, "nav-backups");
-    click(&mut rt, &format!("backup-restore-{id}"));
-    click(&mut rt, "backup-accept-rollback");
-    click(&mut rt, "backup-confirm-restore");
-    assert_eq!(rt.program.entry_count(), 1);
-    click(&mut rt, "nav-settings");
-    click(&mut rt, "settings-tab-data");
-    type_into(
-        &mut rt,
-        "import-csv-input",
-        "name,website,username,tags\nHarbor,harbor.test,alex,work\n",
-    );
-    click(&mut rt, "import-preview");
-    click(&mut rt, "import-commit");
-    assert_eq!(rt.program.entry_count(), 2);
-    click(&mut rt, "nav-vault");
-    click(&mut rt, "account-0");
-    assert!(input::node(&rt, "recent-1").is_none());
-    assert_eq!(rt.program.list.recent_keys(), [0]);
-}
-
-#[test]
 fn unified_search_cannot_leave_a_pending_deletion() {
     let mut rt = make_runtime(Desktop::scene(false, true, "settings-data"));
     click(&mut rt, "delete-local-vault");
@@ -3578,72 +3470,6 @@ fn native_pages_activity_requires_current_confirmation() {
     click(&mut rt, "activity-clear");
     click(&mut rt, "activity-confirm");
     assert!(rt.program.activity_entries().is_empty());
-}
-
-#[test]
-fn native_pages_revision_requires_preview_and_tracks_local_edits() {
-    let mut rt = make_runtime(Desktop::overview(false, true, 4));
-    let before = rt.program.logins[0].title.clone();
-    click(&mut rt, "account-0");
-    click(&mut rt, "edit-login");
-    type_into(&mut rt, "login-title", "Other studio");
-    click(&mut rt, "save-login");
-    rt.advance(Duration::from_millis(40));
-    assert_eq!(rt.program.logins[0].title, "Other studio");
-    assert_eq!(rt.program.workflows.history[0].title, before);
-    click(&mut rt, "nav-history");
-    click(&mut rt, "history-group-0");
-    for close in [false, true] {
-        if close {
-            click(&mut rt, "history-preview-0");
-            click(&mut rt, "history-group-0");
-        }
-        rt.program
-            .handle_workflow(WorkflowMsg::HistoryRestore(0), &mut Context::default());
-        rt.advance(Duration::ZERO);
-        assert_eq!(rt.program.logins[0].title, "Other studio");
-    }
-    click(&mut rt, "history-group-0");
-    click(&mut rt, "history-preview-0");
-    click(&mut rt, "history-restore-0");
-    assert_eq!(rt.program.logins[0].title, before);
-    assert_eq!(rt.program.logins[0].initials, "NM");
-}
-
-#[test]
-fn native_pages_trash_requires_selection_and_excludes_purged_slots() {
-    let mut model = Desktop::overview(false, true, 4);
-    Rc::make_mut(&mut Rc::make_mut(&mut model.logins)[1]).deleted = true;
-    let mut rt = make_runtime(model);
-    click(&mut rt, "nav-trash");
-    click(&mut rt, "trash-preview-1");
-    click(&mut rt, "trash-close");
-    rt.program
-        .handle_workflow(WorkflowMsg::TrashRestore(1), &mut Context::default());
-    rt.advance(Duration::ZERO);
-    assert!(rt.program.logins[1].deleted);
-    click(&mut rt, "trash-purge-1");
-    click(&mut rt, "trash-confirm-purge-1");
-    assert!(input::node(&rt, "trash-preview-1").is_none());
-    assert!(input::node(&rt, "trash-purge-1").is_none());
-}
-
-#[test]
-fn native_pages_backups_only_offer_real_snapshots_and_cancel_on_leave() {
-    let mut rt = make_runtime(Desktop::overview(false, true, 4));
-    click(&mut rt, "nav-history");
-    click(&mut rt, "nav-backups");
-    assert_eq!(rt.program.backup_count(), 0);
-    click(&mut rt, "backup-create");
-    let id = rt.program.workflows.backups[0].id.clone();
-    assert!(rt.program.workflows.backups[0].verified);
-    click(&mut rt, &format!("backup-restore-{id}"));
-    click(&mut rt, "nav-history");
-    assert!(rt.program.workflows.backup_restore_id.is_none());
-    click(&mut rt, "nav-backups");
-    click(&mut rt, &format!("backup-restore-{id}"));
-    click(&mut rt, "backup-confirm-restore");
-    assert!(rt.program.workflows.history.is_empty());
 }
 
 #[test]
@@ -4082,12 +3908,11 @@ fn native_pages_attached_vault_does_not_inherit_samples() {
         };
         assert!(model.activity_entries().is_empty());
         assert_eq!(model.totp_count(), 0);
-        assert!(model.workflows.history.is_empty());
         if !locked {
             let (mut rt, _host) = make_monitored_runtime(model);
             for (nav, hidden) in [
                 ("nav-authenticator", "totp-show-form"),
-                ("nav-trash", "trash-empty"),
+                ("nav-trash", "empty-trash"),
                 ("nav-history", "history-group-0"),
                 ("nav-backups", "backup-create"),
                 ("nav-security", "breach-start"),
@@ -4097,53 +3922,6 @@ fn native_pages_attached_vault_does_not_inherit_samples() {
             }
         }
     }
-}
-
-#[test]
-fn native_pages_restore_confirmation_has_one_target() {
-    let mut rt = make_runtime(Desktop::scene(false, true, "backups"));
-    click(&mut rt, "backup-create");
-    let id = rt.program.workflows.backups[0].id.clone();
-    click(&mut rt, &format!("backup-restore-{id}"));
-    assert!(input::node(&rt, "backup-create").is_none());
-    assert!(input::node(&rt, &format!("backup-restore-{id}")).is_none());
-    click(&mut rt, "backup-cancel-restore");
-    assert!(input::node(&rt, "backup-create").is_some());
-}
-
-#[test]
-fn native_pages_trash_only_purges_confirmed_rows() {
-    let mut rt = make_runtime(Desktop::scene(false, true, "trash"));
-    let title = rt.program.logins[1].title.clone();
-    let can_restore = |rt: &TestRt| input::node(rt, "trash-restore-1").is_some();
-    assert!(!can_restore(&rt));
-    click(&mut rt, "trash-purge-1");
-    assert!(!can_restore(&rt));
-    click(&mut rt, "trash-cancel-purge");
-    click(&mut rt, "trash-preview-1");
-    assert!(can_restore(&rt));
-    click(&mut rt, "trash-purge-1");
-    assert!(!can_restore(&rt));
-    Rc::make_mut(&mut Rc::make_mut(&mut rt.program.logins)[1]).rev += 1;
-    rt.sender().send(Msg::Theme(true)).unwrap();
-    rt.advance(Duration::ZERO);
-    rt.view_mut().update().unwrap();
-    click(&mut rt, "trash-confirm-purge-1");
-    assert_eq!(rt.program.logins[1].title, title);
-    click(&mut rt, "trash-empty");
-    Rc::make_mut(&mut Rc::make_mut(&mut rt.program.logins)[0]).deleted = true;
-    click(&mut rt, "trash-confirm-empty");
-    assert_eq!(rt.program.logins[1].title, title);
-    assert!(!rt.program.logins[0].title.is_empty());
-    click(&mut rt, "trash-empty");
-    click(&mut rt, "trash-cancel-empty");
-    assert_eq!(rt.program.logins[1].title, title);
-    click(&mut rt, "trash-empty");
-    click(&mut rt, "trash-confirm-empty");
-    assert!(rt.program.logins[0].title.is_empty());
-    assert!(rt.program.logins[1].title.is_empty());
-    assert!(rt.program.workflows.history.is_empty());
-    assert!(input::node(&rt, "trash-empty").is_none());
 }
 
 #[test]
@@ -4181,53 +3959,6 @@ fn native_pages_copy_feedback_waits_for_publication() {
 }
 
 #[test]
-fn native_pages_purge_removes_only_the_confirmed_items_and_their_secrets() {
-    for empty in [false, true] {
-        let mut model = Desktop::overview(false, true, 3);
-        model.workflows.history.clear();
-        let field = Workflows::secret_field_key(SecretField::Password);
-        for i in 0..3 {
-            let item = Rc::make_mut(&mut Rc::make_mut(&mut model.logins)[i]);
-            item.deleted = i < 2;
-            model.workflows.remember_login(i, item, "Before edit");
-            let mut password = Secret::new();
-            password.push_str(&format!("fictional password {i}"));
-            model.passwords.insert(i, password);
-            let mut value = Secret::new();
-            value.push_str(&format!("fictional field {i}"));
-            model.workflows.field_secrets.insert((i, field), value);
-        }
-        let mut rt = make_runtime(model);
-        click(&mut rt, "nav-trash");
-        if empty {
-            click(&mut rt, "trash-empty");
-            click(&mut rt, "trash-confirm-empty");
-        } else {
-            click(&mut rt, "trash-purge-0");
-            click(&mut rt, "trash-confirm-purge-0");
-        }
-        for i in 0..3 {
-            let removed = i == 0 || (empty && i == 1);
-            let workflows = &rt.program.workflows;
-            assert_eq!(rt.program.logins[i].title.is_empty(), removed);
-            assert_eq!(
-                workflows.history.iter().any(|v| v.record_index == i),
-                !removed
-            );
-            if removed {
-                assert!(!rt.program.passwords.contains_key(&i));
-                assert!(!workflows.field_secrets.keys().any(|&(index, _)| index == i));
-            } else {
-                assert!(rt.program.passwords[&i].expose() == format!("fictional password {i}"));
-                assert!(
-                    workflows.field_secrets[&(i, field)].expose() == format!("fictional field {i}")
-                );
-            }
-        }
-    }
-}
-
-#[test]
 fn native_pages_code_activity_waits_for_matching_success() {
     let mut rt = make_runtime(Desktop::overview(false, true, 4));
     click(&mut rt, "nav-authenticator");
@@ -4259,98 +3990,6 @@ fn native_pages_code_activity_waits_for_matching_success() {
     rt.sender().send(retired).unwrap();
     rt.advance(Duration::ZERO);
     assert_eq!(rt.program.activity_entries().len(), initial + 1);
-}
-
-#[test]
-fn native_pages_history_preserves_the_password_while_updating_initials() {
-    for explicit in [false, true] {
-        let mut rt = make_runtime(Desktop::overview(false, true, 4));
-        if explicit {
-            let mut password = Secret::new();
-            password.push_str("fictional account");
-            rt.program.passwords.insert(0, password);
-        }
-        let before = rt
-            .program
-            .local_secret_for(0, SecretField::Password)
-            .unwrap();
-        click(&mut rt, "nav-history");
-        click(&mut rt, "history-group-0");
-        click(&mut rt, "history-preview-0");
-        click(&mut rt, "history-restore-0");
-        assert_eq!(rt.program.logins[0].initials, "F");
-        let after = rt
-            .program
-            .local_secret_for(0, SecretField::Password)
-            .unwrap();
-        assert!(before.expose() == after.expose());
-    }
-}
-
-#[test]
-fn native_pages_lock_and_navigation_dismiss_every_recovery_selection() {
-    for lock in [false, true] {
-        for (page, actions) in [
-            ("history", &["history-group-0", "history-preview-0"][..]),
-            ("trash", &["trash-preview-1"][..]),
-            ("trash", &["trash-purge-1"][..]),
-            ("trash", &["trash-empty"][..]),
-            ("backups", &["backup-create", "backup-restore-backup-1"][..]),
-            ("activity", &["activity-clear"][..]),
-        ] {
-            let mut rt = make_runtime(Desktop::scene(lock, true, "trash"));
-            let nav = format!("nav-{page}");
-            if matches!(page, "backups" | "activity") {
-                click(&mut rt, "nav-history");
-            }
-            click(&mut rt, &nav);
-            for &id in actions {
-                click(&mut rt, id);
-            }
-            let has_selection = |state: &Workflows| {
-                state.history_group.is_some()
-                    || state.history_preview.is_some()
-                    || state.trash_preview.is_some()
-                    || state.trash_confirm_purge.is_some()
-                    || state.trash_confirm_empty.is_some()
-                    || state.backup_restore_id.is_some()
-                    || state.backup_rollback_accepted
-                    || state.clearing
-            };
-            assert!(has_selection(&rt.program.workflows));
-            if lock {
-                rt.sender().send(Msg::Lock).unwrap();
-                rt.advance(Duration::ZERO);
-                assert!(rt.program.page.is_none());
-            } else {
-                click(&mut rt, "nav-tools");
-            }
-            assert!(
-                !has_selection(&rt.program.workflows),
-                "{actions:?} lock {lock}"
-            );
-            if lock {
-                type_secret(&mut rt, PASSWORD_ID, "fictional");
-                click(&mut rt, "unlock-vault");
-            }
-            if matches!(page, "backups" | "activity") {
-                click(&mut rt, "nav-history");
-            }
-            click(&mut rt, &nav);
-            assert!(!has_selection(&rt.program.workflows));
-            assert!(rt.program.logins[1].deleted);
-            for id in [
-                "trash-restore-1",
-                "trash-confirm-empty",
-                "trash-confirm-purge-1",
-                "history-restore-0",
-                "activity-confirm",
-                "backup-confirm-restore",
-            ] {
-                assert!(input::node(&rt, id).is_none());
-            }
-        }
-    }
 }
 
 #[test]
@@ -4684,20 +4323,6 @@ fn screens_direct_authenticator_ticks_and_stops() {
 }
 
 #[test]
-fn screens_history_explains_the_edit_before_preview() {
-    let mut rt = make_runtime(Desktop::overview(false, true, 4));
-    click(&mut rt, "account-0");
-    click(&mut rt, "edit-login");
-    type_into(&mut rt, "login-title", "Other studio");
-    click(&mut rt, "save-login");
-    rt.advance(Duration::from_millis(40));
-    click(&mut rt, "nav-history");
-    click(&mut rt, "history-group-0");
-    assert!(screen_text(&rt, "You changed the name"));
-    assert!(input::node(&rt, "history-restore-0").is_none());
-}
-
-#[test]
 fn screens_general_discloses_shortcuts_and_cancels_invalid_edits() {
     let mut rt = make_runtime(Desktop::scene(false, true, "settings"));
     assert!(input::node(&rt, "shell-toggle-minimized").is_none());
@@ -4776,11 +4401,13 @@ fn screens_history_hover_covers_the_indent_only_on_the_active_row() {
         .history-row-actions button{width:32px;height:32px}",
         include_str!("../../design/pages.css")
     ));
-    let mut rt = Application::new(Desktop::scene(false, true, "history")).into_runtime(
+    let mut rt = Application::new(crate::design_sheet::real_vault(false, true)).into_runtime(
         stylist(sheet, 900., 600., false),
         latticeui::layout::FixedAdvance,
     );
+    click(&mut rt, "nav-history");
     click(&mut rt, "history-group-0");
+    pump_worker(&mut rt);
     let mut c = Canvas::new(900, 600, 1., Rgba::WHITE);
     rt.view_mut().draw(&mut c);
     let bounds = |id| {
@@ -4793,7 +4420,7 @@ fn screens_history_hover_covers_the_indent_only_on_the_active_row() {
             .border_box
     };
     let header = bounds("history-group-0");
-    let row = bounds("history-preview-0");
+    let row = bounds("history-restore-0");
     let x = header.x + 8.;
     let y = row.y + 10.;
     for (pointer, hovered) in [(y, true), (header.y + 10., false)] {
@@ -5382,6 +5009,7 @@ mod idle;
 mod items;
 mod motion;
 mod pin;
+mod recovery;
 mod shown;
 mod sync;
 mod typing;

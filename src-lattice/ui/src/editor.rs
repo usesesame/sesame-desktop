@@ -1034,7 +1034,6 @@ impl Desktop {
         let key = if let Some((i, _)) = form.target {
             let login = Rc::make_mut(&mut items[i]);
             if !self.store.backed_by_vault() {
-                self.workflows.remember_login(i, login, "Before edit");
                 if !form.password.is_empty() {
                     self.passwords.insert(i, form.password);
                 } else {

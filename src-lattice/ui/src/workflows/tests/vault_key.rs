@@ -11,6 +11,10 @@ pub(super) struct Held {
     pub check: Option<ServerCheck>,
     pub report: Option<Report>,
     pub backups: Option<Vec<LocalBackup>>,
+    pub verified: Option<BackupInfo>,
+    pub history: Vec<SavedVersion>,
+    pub trash: Vec<SavedVersion>,
+    pub purged: Vec<(String, u64)>,
 }
 
 pub(super) struct KeyVault(pub Arc<Mutex<Held>>);
@@ -63,10 +67,10 @@ impl RecordVault for KeyVault {
             pending: None,
             terminal_requests: vec![],
             backups: held.backups.clone(),
-            verified: None,
+            verified: held.verified.clone(),
             stamp: stamp(held.revision),
-            history: vec![],
-            trash: vec![],
+            history: held.history.clone(),
+            trash: held.trash.clone(),
             excluded: vec![],
             alias_domain: String::new(),
             name_site: false,
@@ -220,6 +224,42 @@ impl RecordVault for KeyVault {
                     ExportFormat::Json => "export-json",
                 }
             }
+            Change::Restore(Version::History(id)) => {
+                assert_eq!(id, "old");
+                "restore-old"
+            }
+            Change::Restore(Version::Trash(id)) => {
+                assert_eq!(id, "second");
+                "restore-from-trash"
+            }
+            Change::Purge { shown, all, proof } => {
+                assert!(proof.expose() == "fictional");
+                held.purged = shown;
+                if all { "empty-trash" } else { "purge" }
+            }
+            Change::VerifyBackup(file, secret) => {
+                assert!(secret.expose() == "backup password");
+                held.verified = Some(BackupInfo {
+                    file,
+                    logins: 12,
+                    revision: 2,
+                });
+                "verify"
+            }
+            Change::RestoreBackup {
+                file,
+                proof,
+                secret,
+                allow_older,
+            } => {
+                assert!(held.verified.as_ref().unwrap().file == file);
+                assert!(proof.expose() == "fictional" && secret.expose() == "backup password");
+                if allow_older {
+                    "restore"
+                } else {
+                    "restore-unasked"
+                }
+            }
             Change::SaveKit(kit, proof) => {
                 assert!(kit.expose().len() == 29 && proof.expose() == "fictional");
                 "file"
@@ -238,6 +278,18 @@ impl RecordVault for KeyVault {
         held.sent.push(label);
         held.revision += 1;
         Ok(())
+    }
+    fn preview(
+        &mut self,
+        _: Stamp,
+        _: Version,
+        live: &dyn Fn() -> bool,
+    ) -> Result<Preview, Failure> {
+        assert!(live());
+        Ok(Preview {
+            title: "Harbor".into(),
+            detail: "alex@example.test".into(),
+        })
     }
     fn save(
         &mut self,

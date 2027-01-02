@@ -40,10 +40,6 @@ impl Desktop {
             && self.workflows.typed_create.is_none()
             && !self.integrations.has_active_approval()
             && !self.workflows.data.delete_confirm
-            && (self.page != Some(Page::Backups) || self.workflows.backup_restore_id.is_none())
-            && (self.page != Some(Page::Trash)
-                || (self.workflows.trash_confirm_purge.is_none()
-                    && self.workflows.trash_confirm_empty.is_none()))
     }
 
     fn can_lock(&self) -> bool {
