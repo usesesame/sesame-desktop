@@ -25,7 +25,10 @@ impl Desktop {
             return;
         };
         let same = self.store.item_log.as_ref().filter(|log| log.id == id);
-        if same.is_some_and(|log| log.stamp == stamp && !log.stale) || self.store.peeking.is_some()
+        if same.is_some_and(|log| log.stamp == stamp && !log.stale)
+            || self.store.peeking.is_some()
+            || self.store.copy_on_its_way()
+            || self.workflows.release_armed
         {
             return;
         }

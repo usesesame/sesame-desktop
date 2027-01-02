@@ -5376,6 +5376,7 @@ fn screens_user_theme_choice_still_cancels_pending_copy() {
 }
 mod account;
 mod connected;
+mod copying;
 mod data;
 mod home;
 mod idle;
