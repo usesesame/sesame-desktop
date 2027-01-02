@@ -19,6 +19,7 @@ sesame-core = { path = "../sesame-core" }
 sesame-sync = { path = "../sesame-sync" }
 base64 = "0.23"
 ed25519-dalek = "3"
+minisign-verify = "0.3.0"
 time = { version = "0.3", features = ["formatting", "parsing", "serde"] }
 rand = "0.10"
 ring = "=0.17.14"

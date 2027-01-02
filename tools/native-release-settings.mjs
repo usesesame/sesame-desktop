@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { INSECURE_UPDATE_SETTINGS } from './refuse-insecure-update-build.mjs'
 import { releasedPlatforms } from './release-app.mjs'
 import { RELEASE_REPOSITORY } from './release-evidence-lib.mjs'
+import { LATEST_LINUX_MANIFEST_FILENAME, LATEST_MANIFEST_FILENAME } from './release-publish-reconcile.mjs'
 
 const publicKey = (value) => /^[A-Za-z0-9_-]{43}$/.test(value)
 const updaterKey = (value) => /^[A-Za-z0-9+/]{40,}={0,2}$/.test(value)
@@ -12,6 +13,11 @@ const keyId = (value) => /^[A-Za-z0-9._-]{1,64}$/.test(value)
 const origin = (value) => URL.canParse(value) && new URL(value).protocol === 'https:' && new URL(value).origin === value
 const asset = (name) => (value) => value === `https://github.com/${RELEASE_REPOSITORY}/releases/${name}`
 
+const installsUpdates = (manifest) => ({
+  SESAME_NATIVE_UPDATE_MANIFEST_URL: asset(`latest/download/${manifest}`),
+  SESAME_RELEASE_CANDIDATE_PUBLIC_KEY: publicKey,
+  SESAME_RELEASE_CANDIDATE_KEY_ID: keyId,
+})
 const everySystem = {
   SESAME_API_BASE_URL: origin,
   VITE_SESAME_SITE_ORIGIN: origin,
@@ -21,14 +27,12 @@ const everySystem = {
   SESAME_UPDATE_FRESHNESS_KEY_ID: keyId,
 }
 const settings = {
-  linux: everySystem,
+  linux: { ...everySystem, ...installsUpdates(LATEST_LINUX_MANIFEST_FILENAME) },
   windows: {
     ...everySystem,
-    SESAME_NATIVE_UPDATE_MANIFEST_URL: asset('latest/download/latest.json'),
+    ...installsUpdates(LATEST_MANIFEST_FILENAME),
     SESAME_UPDATE_MANIFEST_URL: asset('latest/download/latest.json'),
     SESAME_UPDATER_PUBLIC_KEY: updaterKey,
-    SESAME_RELEASE_CANDIDATE_PUBLIC_KEY: publicKey,
-    SESAME_RELEASE_CANDIDATE_KEY_ID: keyId,
   },
 }
 export const settingsNoReleaseMayCarry = ['SESAME_BROWSER_TEST_EXECUTABLE', ...INSECURE_UPDATE_SETTINGS]

@@ -12,6 +12,8 @@ pub mod certificate_environment;
 pub mod crash_protection;
 pub mod dll_search;
 pub mod held_installer;
+#[cfg(target_os = "linux")]
+pub mod linux_update;
 pub mod local_time;
 pub mod machine_path;
 pub mod rollback_record;

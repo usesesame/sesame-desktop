@@ -1341,6 +1341,7 @@ dependencies = [
  "ed25519-dalek",
  "ico",
  "idna",
+ "minisign-verify",
  "png",
  "psl",
  "rand",

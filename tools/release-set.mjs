@@ -29,7 +29,7 @@ function validateURL(value, label) {
   }
 }
 
-function releaseSetDigestPayload(releaseSet) {
+export function releaseSetDigestPayload(releaseSet) {
   const records = [...releaseSet.artifacts].sort((left, right) => recordKey(left).localeCompare(recordKey(right)))
   const lines = [
     'sesame-release-set-digest-v1', releaseSet.version, releaseSet.channel, releaseSet.platform,

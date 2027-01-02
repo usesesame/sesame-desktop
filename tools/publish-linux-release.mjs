@@ -5,7 +5,9 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 
 import { assertSafeReleaseFilename, fileSha256 } from './release-evidence-lib.mjs'
+import { linuxUpdateManifest } from './linux-update-manifest.mjs'
 import {
+  LATEST_LINUX_MANIFEST_FILENAME,
   RELEASE_LIST_JQ,
   RELEASE_VISIBILITY_DRAFT,
   mergeReleaseNotes,
@@ -50,9 +52,15 @@ for (const name of expected) {
   assertSafeReleaseFilename(name, 'publish asset filename')
   if (!existing.has(name)) throw new Error(`Linux release evidence is missing ${name}.`)
 }
+const candidate = JSON.parse(await readFile(path.resolve(candidateFilename), 'utf8'))
+if (candidate?.platform !== 'linux' || candidate?.version !== manifest.version || !/^[0-9a-f]{64}$/.test(candidate?.setDigest ?? '')) {
+  throw new Error('The candidate does not describe this Linux release.')
+}
+const updateManifestPath = path.join(path.dirname(path.resolve(candidateFilename)), LATEST_LINUX_MANIFEST_FILENAME)
+await writeFile(updateManifestPath, `${JSON.stringify(linuxUpdateManifest(candidate, process.env.SESAME_RELEASE_CANDIDATE_PUBLIC_KEY), null, 2)}\n`)
+
 const assets = []
-for (const name of expected) {
-  const filePath = path.join(handoff, name)
+for (const [name, filePath] of [...expected.map((name) => [name, path.join(handoff, name)]), [LATEST_LINUX_MANIFEST_FILENAME, updateManifestPath]]) {
   const fileStat = await stat(filePath)
   if (!fileStat.isFile()) throw new Error(`Linux release evidence entry ${name} is not a regular file.`)
   assets.push({ name, path: filePath, sha256: await fileSha256(filePath), bytes: fileStat.size })
@@ -63,10 +71,6 @@ for (const asset of assets) {
   names.add(asset.name)
 }
 
-const candidate = JSON.parse(await readFile(path.resolve(candidateFilename), 'utf8'))
-if (candidate?.platform !== 'linux' || candidate?.version !== manifest.version || !/^[0-9a-f]{64}$/.test(candidate?.setDigest ?? '')) {
-  throw new Error('The candidate does not describe this Linux release.')
-}
 assertCandidateArtifactsBindAssets(candidate, assets, { repository, tag })
 
 const gh = async (args) => promisify(execFile)('gh', args, { env: process.env, maxBuffer: 16 * 1024 * 1024 })

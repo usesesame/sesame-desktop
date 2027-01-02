@@ -18,7 +18,7 @@ h1, h2, h3, h4, p, ul, ol, dl, dd { margin: 0; padding: 0; font-weight: inherit;
 ul, ol { list-style: none; }
 button, input, textarea { font: inherit; font-family: var(--font-ui); }
 button { border: 0; padding: 0; color: inherit; background: transparent; cursor: pointer; }
-button:disabled { cursor: not-allowed; opacity: .45; }
+button:is(:disabled, [aria-disabled="true"]) { cursor: not-allowed; opacity: .45; }
 code { font-family: var(--font-code); }
 a { color: var(--accent-link); }
 .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
@@ -50,8 +50,8 @@ h1[tabindex="-1"]:focus, h2[tabindex="-1"]:focus, h3[tabindex="-1"]:focus { outl
 :is(.primary-button, .add-login-button, .copy-button.main):active:not(:disabled) { background-color: var(--gold-press); transform: scale(.98); transition-duration: var(--t-press); }
 .primary-button.full { width: 100%; min-height: var(--control-lg); }
 .secondary-button, .sort-select-trigger { color: var(--text); background-color: var(--soft); }
-:is(.secondary-button, .sort-select-trigger):hover:not(:disabled) { background-color: var(--soft-hover); }
-:is(.secondary-button, .sort-select-trigger):active:not(:disabled) { background-color: var(--soft-press); transform: scale(.98); transition-duration: var(--t-press); }
+:is(.secondary-button, .sort-select-trigger):hover:not(:disabled, [aria-disabled="true"]) { background-color: var(--soft-hover); }
+:is(.secondary-button, .sort-select-trigger):active:not(:disabled, [aria-disabled="true"]) { background-color: var(--soft-press); transform: scale(.98); transition-duration: var(--t-press); }
 :is(.primary-button, .secondary-button, .danger-button, .add-login-button, .sort-select-trigger):disabled { opacity: 1; color: var(--off-ink); background-color: var(--off); }
 .secondary-button.danger:not(:disabled) { color: var(--danger); }
 .danger-button { color: #fff; background-color: var(--danger-fill); }

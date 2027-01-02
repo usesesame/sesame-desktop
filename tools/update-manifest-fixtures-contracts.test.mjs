@@ -7,7 +7,8 @@ import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import test from 'node:test'
 
-import { RELEASE_REPOSITORY, RELEASE_WORKFLOW, SIGSTORE_ISSUER, releaseIdentity } from './release-evidence-lib.mjs'
+import { linuxUpdateManifest } from './linux-update-manifest.mjs'
+import { LINUX_RELEASE_WORKFLOW, RELEASE_REPOSITORY, RELEASE_WORKFLOW, SIGSTORE_ISSUER, releaseIdentity } from './release-evidence-lib.mjs'
 import { prepareReleaseSet, releaseSetSigningPayload, updateReceiptV3 } from './release-set.mjs'
 
 const run = promisify(execFile)
@@ -113,6 +114,52 @@ const fixtures = [
   { file: 'v3-production.latest.json', distributionClass: 'production', receiptLayout: 'v3', header: 'sesame-release-candidate-v3', lines: 23 },
 ]
 
+function fictionalLinuxCandidate() {
+  const identity = releaseIdentity(RELEASE_REPOSITORY, LINUX_RELEASE_WORKFLOW, ref)
+  const packages = [
+    ['appimage', `Sesame_${version}_amd64.AppImage`, 'a'],
+    ['deb', `Sesame_${version}_amd64.deb`, 'b'],
+    ['rpm', `Sesame-${version}-1.x86_64.rpm`, 'c'],
+  ]
+  const candidate = prepareReleaseSet({
+    version,
+    channel: 'beta',
+    platform: 'linux',
+    architecture: 'x86_64',
+    releaseNotesUrl: `https://github.com/${RELEASE_REPOSITORY}/releases/tag/v${version}`,
+    artifacts: packages.map(([format, filename, letter]) => ({
+      format,
+      architecture: 'x86_64',
+      url: `https://github.com/${RELEASE_REPOSITORY}/releases/download/v${version}/${filename}`,
+      objectKey: `linux/v${version}/${filename}`,
+      sha256: letter.repeat(64),
+      bytes: 42,
+      updaterCapable: false,
+      distributionClass: 'early_access',
+      sigstoreVerified: true,
+      sigstoreIssuer: SIGSTORE_ISSUER,
+      sigstoreIdentity: identity,
+      sigstoreBundleSha256: 'e'.repeat(64),
+      sigstoreEvidence: {
+        schemaVersion: 1,
+        verified: true,
+        transparencyLogVerified: true,
+        issuer: SIGSTORE_ISSUER,
+        certificateIdentity: identity,
+        repository: RELEASE_REPOSITORY,
+        workflow: LINUX_RELEASE_WORKFLOW,
+        ref,
+        artifactSha256: letter.repeat(64),
+        artifactBundleSha256: 'e'.repeat(64),
+      },
+      authenticodeVerified: false,
+    })),
+  })
+  candidate.candidateSigningKeyId = candidateKeyId
+  candidate.candidateSignature = sign(null, Buffer.from(releaseSetSigningPayload(candidate)), privateKey).toString('base64url')
+  return candidate
+}
+
 const receiptKeyFile = 'receipt-key.json'
 const receiptKeyContent = `${JSON.stringify({ publicKey: candidatePublicKey, keyId: candidateKeyId }, null, 2)}\n`
 
@@ -147,3 +194,18 @@ for (const fixture of fixtures) {
     }
   })
 }
+
+test('latest-linux.json is the exact output of the release tool', async () => {
+  const manifest = linuxUpdateManifest(fictionalLinuxCandidate(), candidatePublicKey)
+  await assertFixture('latest-linux.json', `${JSON.stringify(manifest, null, 2)}\n`)
+})
+
+test('a Linux update file needs a signature that installed apps accept', () => {
+  const candidate = fictionalLinuxCandidate()
+  const stranger = Buffer.alloc(32, 9).toString('base64url')
+  for (const key of [undefined, '', 'short', stranger]) assert.throws(() => linuxUpdateManifest(candidate, key))
+  for (const changed of [{ candidateSignature: undefined }, { candidateSignature: 'A'.repeat(86) }, { candidateSigningKeyId: '' }, { version: '1.2.4' }]) {
+    assert.throws(() => linuxUpdateManifest({ ...candidate, ...changed }, candidatePublicKey))
+  }
+  assert.throws(() => linuxUpdateManifest(fictionalCandidate('early_access'), candidatePublicKey), /needs a Linux release/)
+})

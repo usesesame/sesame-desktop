@@ -335,6 +335,7 @@ test('release visibility fails closed to draft and rejects unknown values', () =
 
 test('the counterpart lane shares the release without weakening asset checks', () => {
   const linuxNames = [
+    'latest-linux.json',
     'Sesame-1.2.3-x86_64.AppImage',
     'Sesame-1.2.3-x86_64.AppImage.sigstore.json',
     'Sesame_1.2.3_amd64.AppImage',
@@ -663,6 +664,11 @@ test('the release notes merge refuses an empty section, a section with a digest 
   assert.throws(() => mergeReleaseNotes('notes', { section: '\n\n', setDigest: linuxDigest }), /section is empty/)
   assert.throws(() => mergeReleaseNotes('notes', { section: `${linuxSection}\n${digestLine(linuxDigest)}`, setDigest: linuxDigest }), /must not carry a release set digest/)
   assert.throws(() => mergeReleaseNotes('notes', { section: linuxSection, setDigest: 'not-a-digest' }), /valid release set digest/)
+})
+
+test('the Linux publish tool uploads the update list with the packages', async () => {
+  const source = await readFile(new URL('./publish-linux-release.mjs', import.meta.url), 'utf8')
+  assert.match(source, /\[LATEST_LINUX_MANIFEST_FILENAME, updateManifestPath\]\]\) \{/)
 })
 
 test('both publish tools write the release body through the one merge', async () => {

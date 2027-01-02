@@ -66,7 +66,7 @@ system, run `npm run desktop:lattice:bundle`. The guide to the
 | Unlock with Windows Hello | Yes | No |
 | Auto-type | Yes | No |
 | Account linking | Yes | Secret Service wallet, validation pending |
-| Signed desktop updates | Yes | No |
+| Signed desktop updates | Yes | AppImage, DEB and RPM |
 | New version notice | Yes | Yes |
 | `sesame` command line tool | Yes, every request asks | Yes, DEB and RPM put it on the path |
 
@@ -84,8 +84,13 @@ A few things on Linux need your attention:
 - PIN unlock and account linking need a Secret Service wallet. Sesame starts
   `gnome-keyring-daemon` or `ksecretd` when one is installed, so on Arch
   install `gnome-keyring` or `kwallet` if you have neither.
-- After you update the AppImage, start it once so it refreshes the browser
-  helper it copies to `~/.local/share/sesame/browser-host`.
+- The AppImage updates itself when it sits in a folder you can change. DEB and
+  RPM installs ask for your system password through `pkexec`. Quit and reopen
+  Sesame afterwards to use the new version. On systems that can't do either,
+  such as Fedora Silverblue, Sesame tells you about a new version and you
+  install it yourself.
+- If you replace the AppImage yourself, start it once so it refreshes the
+  browser helper it copies to `~/.local/share/sesame/browser-host`.
 
 The rest of the limits, including what the PIN does and doesn't protect, are
 in [SECURITY.md](.github/SECURITY.md#known-limits).

@@ -57,7 +57,7 @@ test('the native app starts without an assets folder', () => {
 })
 
 test('the app trusts the update key that installed versions already trust', () => {
-  const pinned = read('src-lattice', 'src', 'updater_bridge.rs').match(/PINNED_MINISIGN_PUBKEY: &str = "([^"]+)"/)
+  const pinned = read('src-tauri', 'sesame-app', 'src', 'application', 'updater.rs').match(/PINNED_MINISIGN_PUBKEY: &str = "([^"]+)"/)
   assert.ok(pinned, 'the update key moved')
   assert.equal(pinned[1], 'dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEM0MTgyNTgwRUM5RDMwQTUKUldTbE1KM3NnQ1VZeEdPYTE0SENEMlFYZnFIN3ZvRzVndGVEWUpCY2ZYSTZvVlNDNkRLdmtSWGsK')
 })

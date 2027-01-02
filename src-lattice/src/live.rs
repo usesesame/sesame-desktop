@@ -7,11 +7,13 @@ use sesame_app::application::{
 use sesame_app::release::ReleasePresence;
 use sesame_native_ui::{
     Msg,
-    approval::{Answer, Bridge, Choice, ClipboardJob, Display, Entry, Event, Offer, Reply},
+    approval::{
+        Answer, AvailableUpdate, Bridge, Choice, ClipboardJob, Display, Entry, Event, Offer, Reply,
+    },
 };
 use sesame_platform::browser_host::registration;
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc,
 };
@@ -25,6 +27,7 @@ pub(crate) struct DesktopBridge {
     pub(crate) quick_active: AtomicBool,
     pub(crate) quick_closed: AtomicBool,
     pub(crate) update_active: AtomicBool,
+    pub(crate) installed_update: OnceLock<AvailableUpdate>,
     pub(crate) focus: AtomicBool,
     pub(crate) copies_in_background: AtomicBool,
     pub cli_ready: AtomicBool,
@@ -74,6 +77,7 @@ impl Bridge for HostCore {
         if let Ok(mut slot) = self.bridge.sender.lock() {
             *slot = Some(sender);
         }
+        self.bridge.tell_installed();
     }
     fn bind_reset(&self, sender: latticeui::ui::ResetSender<Msg>) {
         self.bind_reset_sender(sender);
@@ -106,6 +110,11 @@ impl Bridge for HostCore {
 impl DesktopBridge {
     pub fn revoke(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
+    }
+    pub(crate) fn tell_installed(&self) {
+        if let Some(update) = self.installed_update.get() {
+            self.send(Event::UpdateReady(update.clone()));
+        }
     }
     pub fn bound(&self) -> bool {
         self.sender.lock().is_ok_and(|sender| sender.is_some())

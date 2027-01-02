@@ -6,8 +6,9 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
 use crate::sync::floor::Version;
-use crate::sync::state::{read_tagged, write_tagged};
+use crate::sync::state::{find_tagged_with, write_tagged_with};
 use crate::vault::VaultResult;
+use sesame_sync::DeviceProtector;
 
 pub const PAYLOAD_LABEL: &str = "sesame-update-freshness-v1";
 pub const MAX_STATEMENT_AGE_SECONDS: u64 = 30 * 24 * 60 * 60;
@@ -185,6 +186,11 @@ pub const WRONG_CLOCK: &str = "The update information does not match this comput
 pub const ROLLED_BACK: &str = "The update information Sesame received is older than what it already knows, so Sesame did not use it.";
 pub const TOO_OLD: &str = "The update information Sesame received is more than 30 days old by this computer's clock, so Sesame cannot confirm that no newer version exists. Check that the date and time are right.";
 
+pub const UNREADABLE: &str = if cfg!(windows) {
+    "Sesame could not read its last update check. Restart your computer and try again. If it still fails, quit Sesame and delete update-freshness.json and update-freshness.json.tag from its data folder."
+} else {
+    "Sesame could not read its last update check. Unlock your system wallet and try again. If it still fails, quit Sesame and delete update-freshness.json and update-freshness.json.tag from its data folder."
+};
 pub const NEWER_THAN_OFFERED: &str =
     "A newer version exists, so Sesame didn't install this one. Check for updates again.";
 pub const NOT_A_RELEASE: &str = "This update isn't a regular release, so Sesame didn't install it.";
@@ -242,25 +248,33 @@ fn confirmation_path(data_dir: &Path) -> PathBuf {
     data_dir.join(FILE_NAME)
 }
 
-pub fn read_knowledge(data_dir: &Path) -> Option<Knowledge> {
-    let body = read_tagged(&confirmation_path(data_dir), TAG_LABEL)?;
-    serde_json::from_slice::<StoredConfirmation>(&body)
-        .ok()
-        .map(|stored| Knowledge {
-            issued_at: stored.confirmed_at,
-            latest_version: stored
-                .latest_version
-                .filter(|version| Version::parse_floor(version).is_some()),
-        })
+pub fn read_knowledge(
+    data_dir: &Path,
+    protector: &dyn DeviceProtector,
+) -> VaultResult<Option<Knowledge>> {
+    let Some(body) = find_tagged_with(&confirmation_path(data_dir), TAG_LABEL, protector)? else {
+        return Ok(None);
+    };
+    let stored: StoredConfirmation = serde_json::from_slice(&body).map_err(|_| UNREADABLE)?;
+    Ok(Some(Knowledge {
+        issued_at: stored.confirmed_at,
+        latest_version: stored
+            .latest_version
+            .filter(|version| Version::parse_floor(version).is_some()),
+    }))
 }
 
-pub fn record_knowledge(data_dir: &Path, known: &Knowledge) -> VaultResult<()> {
+pub fn record_knowledge(
+    data_dir: &Path,
+    known: &Knowledge,
+    protector: &dyn DeviceProtector,
+) -> VaultResult<()> {
     let body = serde_json::to_vec(&StoredConfirmation {
         confirmed_at: known.issued_at,
         latest_version: known.latest_version.clone(),
     })
     .map_err(|_| "Sesame could not record the update check.".to_string())?;
-    write_tagged(&confirmation_path(data_dir), TAG_LABEL, &body)
+    write_tagged_with(&confirmation_path(data_dir), TAG_LABEL, &body, protector)
 }
 
 #[derive(Serialize, Deserialize)]

@@ -1,4 +1,4 @@
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::json;
@@ -6,10 +6,11 @@ use serde_json::json;
 use crate::vault::VaultResult;
 
 use super::updater::{
-    download_failure_message, require_available_update, update_status, updater_platform_for,
-    valid_base64url_sha256, verify_artifact_digest, verify_candidate_receipt, DownloadFailureKind,
-    ReceiptArtifact, SizeRefusal, UpdateRelease,
+    is_newer_release, updater_platform_for, valid_base64url_sha256, verify_candidate_receipt,
+    verify_linux_package, InstallerSignature, ReceiptArtifact, UpdaterTrust,
+    PINNED_MINISIGN_PUBKEY,
 };
+use super::updater_fixture::trust;
 
 fn sign_payload(payload: &str) -> (String, String) {
     let signing_key = SigningKey::from_bytes(&[7_u8; 32]);
@@ -121,30 +122,6 @@ fn rejects_a_candidate_for_another_platform_or_architecture() {
 }
 
 #[test]
-fn rejects_a_candidate_whose_artifact_digest_does_not_match_its_receipt() {
-    let (manifest, public_key, updater_signature) = signed_manifest();
-    let artifact = verify_candidate_receipt(
-        &manifest,
-        "1.2.3",
-        &updater_signature,
-        &public_key,
-        "fictional-candidate-key",
-        "windows",
-        "x86_64",
-    )
-    .expect("verify receipt");
-    assert_eq!(
-        verify_artifact_digest(artifact.sha256.as_str(), &artifact),
-        Ok(())
-    );
-    let error = verify_artifact_digest(&"0".repeat(64), &artifact).expect_err("digest mismatch");
-    assert!(
-        error.contains("did not match its signed release receipt"),
-        "{error}"
-    );
-}
-
-#[test]
 fn rejects_a_v3_receipt_with_a_malformed_base64url_digest() {
     let mut claims = v3_claims(&"a".repeat(64), &"s".repeat(64));
     claims[18] = "not-a-base64url-digest".to_owned();
@@ -180,7 +157,8 @@ fn rejects_a_v3_receipt_with_a_malformed_base64url_digest() {
 #[test]
 fn updater_support_matches_the_release_pipeline() {
     assert_eq!(updater_platform_for("windows").ok(), Some("windows"));
-    assert!(updater_platform_for("linux").is_err());
+    assert_eq!(updater_platform_for("linux").ok(), Some("linux"));
+    assert!(updater_platform_for("macos").is_err());
 }
 
 fn v3_claims(artifact_sha256: &str, updater_signature: &str) -> Vec<String> {
@@ -441,51 +419,246 @@ fn the_production_receipt_carries_the_publisher_signature_claims() {
     assert!(!claims[20].is_empty() && !claims[21].is_empty());
 }
 
+const LINUX_FIXTURE: &str =
+    include_str!("../../../tests/fixtures/update-manifests/latest-linux.json");
+
+fn linux_manifest() -> serde_json::Value {
+    serde_json::from_str(LINUX_FIXTURE).expect("fixture")
+}
+
+fn signed_again(mut manifest: serde_json::Value, packages: &str) -> serde_json::Value {
+    let digest = super::updater::sha256_hex(packages.as_bytes());
+    let payload = manifest["candidateReceipt"]["payload"]
+        .as_str()
+        .expect("payload")
+        .to_owned();
+    let mut claims: Vec<&str> = payload.split('\n').collect();
+    claims[7] = &digest;
+    let payload = claims.join("\n");
+    manifest["candidateReceipt"]["signature"] = json!(sign_payload(&payload).0);
+    manifest["candidateReceipt"]["payload"] = json!(payload);
+    manifest["packages"] = json!(packages);
+    manifest
+}
+
+#[cfg(target_arch = "x86_64")]
 #[test]
-fn download_failures_report_the_size_and_timeout_messages() {
-    assert_eq!(
-        download_failure_message(DownloadFailureKind::Refused(SizeRefusal::AnnouncedLength)),
-        "The update server announced a download size that differs from the signed size, so Sesame stopped it."
-    );
-    assert_eq!(
-        download_failure_message(DownloadFailureKind::Refused(
-            SizeRefusal::ExceededSignedSize
-        )),
-        "The update download was larger than its signed size, so Sesame stopped it."
-    );
-    assert_eq!(
-        download_failure_message(DownloadFailureKind::Refused(SizeRefusal::ReceivedLength)),
-        "The update download was shorter than its signed size, so Sesame stopped it."
-    );
-    assert_eq!(
-        download_failure_message(DownloadFailureKind::TimedOut),
-        "The update download took too long and was stopped."
-    );
-    assert_eq!(
-        download_failure_message(DownloadFailureKind::Failed),
-        "Sesame could not download or verify the update."
+fn every_linux_package_the_release_tool_signs_is_found() {
+    let manifest = linux_manifest();
+    for (format, name, letter) in [
+        ("appimage", "Sesame_1.2.3_amd64.AppImage", "a"),
+        ("deb", "Sesame_1.2.3_amd64.deb", "b"),
+        ("rpm", "Sesame-1.2.3-1.x86_64.rpm", "c"),
+    ] {
+        let package = verify_linux_package(&trust(), &manifest, format).expect("signed package");
+        assert_eq!(package.version, "1.2.3");
+        assert_eq!(package.artifact.sha256, letter.repeat(64));
+        assert_eq!(package.artifact.bytes, 42);
+        assert_eq!(
+            package.url,
+            format!("https://github.com/usesesame/sesame-desktop/releases/download/v1.2.3/{name}")
+        );
+    }
+    assert!(verify_linux_package(&trust(), &manifest, "nsis").is_err());
+    assert!(
+        verify_linux_package(&UpdaterTrust::fictional("windows", ""), &manifest, "deb").is_err()
     );
 }
 
 #[test]
-fn a_verified_update_becomes_an_available_status_and_no_update_becomes_unavailable() {
-    let available = update_status(Some(UpdateRelease {
-        version: "1.2.3".to_owned(),
-    }));
-    assert!(available.available);
-    assert_eq!(available.version.as_deref(), Some("1.2.3"));
-
-    let up_to_date = update_status(None);
-    assert!(!up_to_date.available);
-    assert!(up_to_date.version.is_none());
+fn a_changed_linux_package_list_or_signature_is_refused() {
+    let list = linux_manifest()["packages"]
+        .as_str()
+        .expect("list")
+        .to_owned();
+    let refused =
+        |manifest: &serde_json::Value| verify_linux_package(&trust(), manifest, "deb").is_err();
+    for changed in [
+        list.replace(&"b".repeat(64), &"d".repeat(64)),
+        list.replace("\n42\n", "\n43\n"),
+        list.replace("1.2.3", "1.2.4"),
+        String::new(),
+    ] {
+        let mut manifest = linux_manifest();
+        manifest["packages"] = json!(changed);
+        assert!(refused(&manifest));
+    }
+    let mut unsigned = linux_manifest();
+    unsigned["candidateReceipt"]["signature"] = json!(sign_payload("something else").0);
+    assert!(refused(&unsigned));
+    let mut renamed = linux_manifest();
+    renamed["candidateReceipt"]["signingKeyId"] = json!("another-key");
+    assert!(refused(&renamed));
+    let mut listless = linux_manifest();
+    listless.as_object_mut().expect("object").remove("packages");
+    assert!(refused(&listless));
 }
 
 #[test]
-fn installing_without_a_verified_update_is_refused() {
-    let error = require_available_update::<()>(None).expect_err("no update");
-    assert_eq!(
-        error,
-        "The update is no longer offered. Check again in a moment."
+fn a_signed_linux_list_for_something_else_is_refused() {
+    let list = linux_manifest()["packages"]
+        .as_str()
+        .expect("list")
+        .to_owned();
+    let refused = |packages: &str| {
+        let manifest = signed_again(linux_manifest(), packages);
+        verify_linux_package(&trust(), &manifest, "deb").is_err()
+    };
+    if cfg!(target_arch = "x86_64") {
+        assert!(!refused(&list));
+    }
+    for (from, to) in [
+        (
+            "sesame-release-set-digest-v1\n1.2.3",
+            "sesame-release-set-digest-v1\n1.2.2",
+        ),
+        ("\nbeta\nlinux\n", "\nbeta\nwindows\n"),
+        ("\nlinux\nx86_64\n", "\nlinux\naarch64\n"),
+        (
+            "usesesame/sesame-desktop/releases/download/v1.2.3/Sesame_1.2.3_amd64.deb",
+            "example-org/sesame-desktop/releases/download/v1.2.3/Sesame_1.2.3_amd64.deb",
+        ),
+        (
+            "releases/download/v1.2.3/Sesame_1.2.3_amd64.deb",
+            "releases/download/v1.2.3/../v1.0.0/old.deb",
+        ),
+    ] {
+        let changed = list.replace(from, to);
+        assert_ne!(changed, list, "{from}");
+        assert!(refused(&changed), "{to}");
+    }
+    assert!(refused(list.split("\nartifact\n").next().expect("header")));
+}
+
+#[test]
+fn only_a_higher_release_replaces_the_installed_one() {
+    assert!(is_newer_release("0.9.1", "0.10.0"));
+    for offered in ["0.9.1", "0.9.0", "0.10.0-beta", "", "latest"] {
+        assert!(!is_newer_release("0.9.1", offered), "{offered}");
+    }
+}
+
+const INSTALLER: &[u8] = b"abc";
+const BLAKE2B_OF_ABC: &str = "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923";
+const KEY_ID: [u8; 8] = [0x11; 8];
+
+fn installer_signer() -> SigningKey {
+    SigningKey::from_bytes(&[0x37; 32])
+}
+
+fn wrapped(comment: &str, line: &[u8], rest: &str) -> String {
+    let line = STANDARD.encode(line);
+    STANDARD.encode(format!("untrusted comment: {comment}\n{line}\n{rest}"))
+}
+
+fn public_installer_key(signer: &SigningKey, key_id: [u8; 8], comment: &str) -> String {
+    let public = signer.verifying_key().to_bytes();
+    wrapped(comment, &[&b"Ed"[..], &key_id, &public].concat(), "")
+}
+
+fn sign_installer(
+    signer: &SigningKey,
+    key_id: [u8; 8],
+    kind: &[u8; 2],
+    signed_comment: &str,
+    shown_comment: &str,
+) -> String {
+    let digest: Vec<u8> = (0..64)
+        .map(|at| u8::from_str_radix(&BLAKE2B_OF_ABC[at * 2..at * 2 + 2], 16).expect("hex"))
+        .collect();
+    let content = if kind == b"ED" { &digest } else { INSTALLER };
+    let signature = signer.sign(content).to_bytes();
+    let whole = signer.sign(&[&signature[..], signed_comment.as_bytes()].concat());
+    let rest = format!(
+        "trusted comment: {shown_comment}\n{}\n",
+        STANDARD.encode(whole.to_bytes())
     );
-    assert_eq!(require_available_update(Some(7)).expect("available"), 7);
+    wrapped(
+        "fictional signature",
+        &[&kind[..], &key_id, &signature].concat(),
+        &rest,
+    )
+}
+
+#[test]
+fn an_installer_signed_with_the_pinned_key_is_accepted_and_a_changed_one_refused() {
+    let signer = installer_signer();
+    let key = public_installer_key(&signer, KEY_ID, "pinned");
+    let signed = sign_installer(&signer, KEY_ID, b"ED", "file:setup.exe", "file:setup.exe");
+    let signature = InstallerSignature::made_with(&key, &key, &signed).expect("signature");
+    assert!(signature.verify(INSTALLER).is_ok());
+    assert!(signature.verify(b"abd").is_err());
+    assert!(signature.verify(b"").is_err());
+
+    let renamed = sign_installer(&signer, KEY_ID, b"ED", "file:setup.exe", "file:other.exe");
+    let renamed = InstallerSignature::made_with(&key, &key, &renamed).expect("signature");
+    assert!(renamed.verify(INSTALLER).is_err());
+}
+
+#[test]
+fn a_signature_from_another_key_is_refused() {
+    let signer = installer_signer();
+    let key = public_installer_key(&signer, KEY_ID, "pinned");
+    let stranger = SigningKey::from_bytes(&[0x38; 32]);
+    let named = sign_installer(&stranger, [0x22; 8], b"ED", "file", "file");
+    assert!(InstallerSignature::made_with(&key, &key, &named).is_err());
+    let posing = sign_installer(&stranger, KEY_ID, b"ED", "file", "file");
+    let posing = InstallerSignature::made_with(&key, &key, &posing).expect("signature");
+    assert!(posing.verify(INSTALLER).is_err());
+}
+
+#[test]
+fn a_signature_over_the_whole_file_is_refused_before_the_download() {
+    let signer = installer_signer();
+    let key = public_installer_key(&signer, KEY_ID, "pinned");
+    let whole_file = sign_installer(&signer, KEY_ID, b"Ed", "file", "file");
+    assert!(InstallerSignature::made_with(&key, &key, &whole_file).is_err());
+}
+
+#[test]
+fn a_build_with_another_update_key_refuses_every_installer() {
+    let signer = installer_signer();
+    let pinned = public_installer_key(&signer, KEY_ID, "pinned");
+    let signed = sign_installer(&signer, KEY_ID, b"ED", "file", "file");
+    let stranger = SigningKey::from_bytes(&[0x38; 32]);
+    for built_in in [
+        public_installer_key(&stranger, KEY_ID, "pinned"),
+        public_installer_key(&signer, [0x22; 8], "pinned"),
+        String::new(),
+    ] {
+        assert!(InstallerSignature::made_with(&pinned, &built_in, &signed).is_err());
+    }
+    let same_key = public_installer_key(&signer, KEY_ID, "another comment");
+    assert!(InstallerSignature::made_with(&pinned, &same_key, &signed).is_ok());
+}
+
+#[test]
+fn damaged_keys_and_signatures_are_refused() {
+    let signer = installer_signer();
+    let key = public_installer_key(&signer, KEY_ID, "pinned");
+    let signed = sign_installer(&signer, KEY_ID, b"ED", "file", "file");
+    for damaged in [
+        "",
+        "not base64",
+        &STANDARD.encode("untrusted comment: nothing else"),
+        &wrapped("short", b"ED", "trusted comment: file\n"),
+        &signed[..signed.len() / 2],
+    ] {
+        assert!(InstallerSignature::made_with(&key, &key, damaged).is_err());
+        assert!(InstallerSignature::made_with(damaged, damaged, &signed).is_err());
+    }
+}
+
+#[test]
+fn the_pinned_installer_key_can_be_read() {
+    let signed = sign_installer(
+        &installer_signer(),
+        [0xA5, 0x30, 0x9D, 0xEC, 0x80, 0x25, 0x18, 0xC4],
+        b"ED",
+        "file",
+        "file",
+    );
+    let signature =
+        InstallerSignature::made_with(PINNED_MINISIGN_PUBKEY, PINNED_MINISIGN_PUBKEY, &signed);
+    assert!(signature.expect("pinned key").verify(INSTALLER).is_err());
 }

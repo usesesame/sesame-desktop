@@ -272,6 +272,7 @@ impl Desktop {
             return None;
         } else if desktop.browser_unseen
             && desktop.browser_ready
+            && !self.integrations.about.browser_waits()
             && !desktop.browser_paired
             && self
                 .logins
@@ -435,8 +436,7 @@ impl Desktop {
     }
 
     pub(super) fn update_notice(&self, id: &str) -> Option<El<Msg>> {
-        let version = self.integrations.about.available.as_ref()?;
-        let label = format!("Sesame {version} is available");
+        let label = self.integrations.about.available.as_ref()?.title();
         Some(
             el("button")
                 .id(id)
