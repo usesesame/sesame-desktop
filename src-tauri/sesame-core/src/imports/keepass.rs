@@ -27,6 +27,21 @@ const SECONDS_FROM_YEAR_ONE_TO_1970: i64 = 62_135_596_800;
 const MAX_OWNER_TITLE_CHARS: usize = 140;
 const TEXT_FIELD: u8 = 0;
 const HIDDEN_FIELD: u8 = 1;
+const PASSWORD_AND_KEY_NAMES: [&str; 2] = ["password", "privatekey"];
+const CODE_NAMES: [&str; 6] = [
+    "otp",
+    "otpsecret",
+    "totp",
+    "totpsecret",
+    "totpseed",
+    "2fasecret",
+];
+const CODE_NAME_STARTS: [&str; 2] = ["timeotpsecret", "hmacotpsecret"];
+const PRIVATE_KEY_MARKS: [&str; 3] = [
+    "PRIVATE KEY-----",
+    "PRIVATE KEY BLOCK-----",
+    "PuTTY-User-Key-File-",
+];
 
 pub(super) const UNREADABLE: &str =
     "Sesame could not read that KeePassXC database. Save it again in KeePassXC and try once more.";
@@ -164,11 +179,21 @@ fn holds_reference(value: &str) -> bool {
         .any(|part| part.eq_ignore_ascii_case(REFERENCE_START.as_bytes()))
 }
 
-fn is_secret(key: &str) -> bool {
-    let key = key.to_ascii_lowercase();
-    matches!(key.as_str(), "password" | "otp" | "totp seed")
-        || key.starts_with("timeotp-secret")
-        || key.starts_with("hmacotp-secret")
+fn plain_name(key: &str) -> String {
+    let name: String = key
+        .chars()
+        .filter(|character| character.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    name.trim_end_matches(char::is_numeric).to_string()
+}
+
+fn names_code(name: &str) -> bool {
+    CODE_NAMES.contains(&name) || CODE_NAME_STARTS.iter().any(|start| name.starts_with(start))
+}
+
+fn holds_private_key(value: &str) -> bool {
+    PRIVATE_KEY_MARKS.iter().any(|mark| value.contains(mark))
 }
 
 fn folder_of(entry: Node) -> VaultResult<String> {
@@ -226,7 +251,7 @@ impl KeepassDatabase<'_> {
                 let Some(target) = self.referenced(&field.value, entries) else {
                     break;
                 };
-                let shows_hidden = target.hidden && !is_secret(&field.key);
+                let shows_hidden = target.hidden && field.key != "Password";
                 if field.key != target.key || shows_hidden {
                     break;
                 }
@@ -291,22 +316,25 @@ impl KeepassDatabase<'_> {
         };
         let totp = take_totp(&mut fields);
         let passkey = take_passkey(&mut fields);
-        let mut addresses = Vec::new();
-        let mut keys: Vec<(String, bool)> = fields
+        let is_usable = |field: &Field| usable_web_url(&normalise_url(&field.value));
+        let has_readable_main_address = fields
             .0
             .iter()
-            .filter(|field| {
-                field.key == "URL" || (field.key.starts_with("KP2A_URL") && !field.hidden)
-            })
-            .map(|field| (field.key.clone(), field.hidden))
-            .collect();
-        keys.sort_by_key(|(key, _)| key != "URL");
-        for (key, hidden) in keys {
-            let address = fields.take(&key);
-            if usable_web_url(&normalise_url(&address)) {
-                addresses.push(address);
+            .any(|field| field.key == "URL" && !field.hidden && is_usable(field));
+        let mut addresses = Vec::new();
+        let (mut address_fields, others): (Vec<Field>, Vec<Field>) = std::mem::take(&mut fields.0)
+            .into_iter()
+            .partition(|field| match field.key.as_str() {
+                "URL" => !field.hidden || !has_readable_main_address,
+                key => key.starts_with("KP2A_URL") && !field.hidden,
+            });
+        fields.0 = others;
+        address_fields.sort_by_key(|field| field.key != "URL");
+        for mut field in address_fields {
+            if is_usable(&field) {
+                addresses.push(std::mem::take(&mut *field.value));
             } else {
-                fields.keep(&key, address, hidden);
+                fields.0.push(field);
             }
         }
         if times.is_some_and(|times| is_true(Some(child_text(times, "Expires")))) {
@@ -365,9 +393,12 @@ impl KeepassDatabase<'_> {
             };
             match kept {
                 Some(mut field) => {
-                    let secret = is_secret(&field.label);
-                    field.secret |= secret;
-                    keeps_code |= secret && !field.label.eq_ignore_ascii_case("Password");
+                    let name = plain_name(&field.label);
+                    let code = names_code(&name);
+                    field.secret |= code
+                        || PASSWORD_AND_KEY_NAMES.contains(&name.as_str())
+                        || holds_private_key(&field.value);
+                    keeps_code |= code;
                     fidelity.record(FieldDisposition::Legacy);
                     entry
                         .custom_fields
