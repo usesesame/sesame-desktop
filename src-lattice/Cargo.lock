@@ -1718,7 +1718,7 @@ dependencies = [
 [[package]]
 name = "latticeui"
 version = "0.1.0"
-source = "git+https://github.com/usesesame/lattice.git?rev=7fb54513c0bc1b1a6258fbaf092fc16214c1a1d0#7fb54513c0bc1b1a6258fbaf092fc16214c1a1d0"
+source = "git+https://github.com/usesesame/lattice.git?rev=b22a6a06a80f13f78dd700642d4df576ab72d642#b22a6a06a80f13f78dd700642d4df576ab72d642"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -3494,7 +3494,7 @@ dependencies = [
 [[package]]
 name = "taffy"
 version = "0.16.1"
-source = "git+https://github.com/usesesame/lattice.git?rev=7fb54513c0bc1b1a6258fbaf092fc16214c1a1d0#7fb54513c0bc1b1a6258fbaf092fc16214c1a1d0"
+source = "git+https://github.com/usesesame/lattice.git?rev=b22a6a06a80f13f78dd700642d4df576ab72d642#b22a6a06a80f13f78dd700642d4df576ab72d642"
 dependencies = [
  "cssparser",
  "rustc-hash 2.1.5",

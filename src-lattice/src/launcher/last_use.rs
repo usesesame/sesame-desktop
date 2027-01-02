@@ -20,8 +20,9 @@ impl ComputerUse {
         connect: impl Fn() -> zbus::Result<zbus::blocking::connection::Builder<'static>>
         + Send
         + 'static,
+        elsewhere: impl FnMut() -> Option<Duration> + Send + 'static,
     ) -> Self {
-        Self(system::Input::on(connect))
+        Self(system::Input::on(connect, elsewhere))
     }
 }
 
@@ -68,6 +69,7 @@ pub(super) fn ticks_between(earlier: u32, now: u32) -> Duration {
 #[cfg(target_os = "linux")]
 mod system {
     use super::Duration;
+    use latticeui::platform::LastInput;
     use zbus::blocking::{Connection, connection::Builder};
 
     pub(crate) const MUTTER: &str = "org.gnome.Mutter.IdleMonitor";
@@ -75,29 +77,38 @@ mod system {
     const TIMEOUT: Duration = Duration::from_millis(500);
 
     type Connect = Box<dyn Fn() -> zbus::Result<Builder<'static>> + Send>;
+    type Elsewhere = Box<dyn FnMut() -> Option<Duration> + Send>;
 
     pub(super) struct Input {
         connect: Connect,
         bus: Option<Connection>,
+        elsewhere: Elsewhere,
     }
 
     impl Default for Input {
         fn default() -> Self {
-            Self::on(Builder::session)
+            let mut input = LastInput::watch();
+            Self::on(Builder::session, move || input.idle_for())
         }
     }
 
     impl Input {
         pub(super) fn on(
             connect: impl Fn() -> zbus::Result<Builder<'static>> + Send + 'static,
+            elsewhere: impl FnMut() -> Option<Duration> + Send + 'static,
         ) -> Self {
             Self {
                 connect: Box::new(connect),
                 bus: None,
+                elsewhere: Box::new(elsewhere),
             }
         }
 
         pub(super) fn idle_for(&mut self) -> Option<Duration> {
+            self.gnome_idle().or_else(|| (self.elsewhere)())
+        }
+
+        fn gnome_idle(&mut self) -> Option<Duration> {
             let bus = match self.bus.take() {
                 Some(bus) => bus,
                 None => (self.connect)()
