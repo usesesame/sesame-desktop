@@ -374,30 +374,6 @@ fn main_colour(pixels: impl Iterator<Item = [u8; 3]>) -> [u8; 3] {
         .map_or(CHARCOAL, |colour| colour.map(|n| n.round() as u8))
 }
 
-fn hex(colour: &str) -> Option<[u8; 3]> {
-    let [_, r, g, b] = u32::from_str_radix(colour, 16).ok()?.to_be_bytes();
-    Some([r, g, b])
-}
-
-pub fn drawn_icon(lines: &str) -> Option<Arc<SiteImage>> {
-    use latticeui::style::value::Rgba;
-    let mut image = Graphic::new(ViewBox::new(0., 0., 16., 16.).ok()?);
-    let mut tint = CHARCOAL;
-    for line in lines.lines().filter(|line| !line.is_empty()) {
-        if let Some(colour) = line.strip_prefix("tint #") {
-            tint = hex(colour)?;
-            continue;
-        }
-        let (colour, path) = line.strip_prefix('#')?.split_once(' ')?;
-        let [r, g, b] = hex(colour)?;
-        let paint = Paint::Color(Rgba::from_u8(r, g, b, 255));
-        image = image
-            .with(Shape::path(path).ok()?.fill(paint).stroke(Paint::None))
-            .ok()?;
-    }
-    Some(SiteImage::new(image, tint))
-}
-
 pub fn site_graphic(width: u32, height: u32, rgba: &[u8]) -> Option<Arc<SiteImage>> {
     let pixels = rgba.as_chunks::<4>().0.iter();
     let shows = pixels.clone().any(|pixel| pixel[3] >= 48);
@@ -425,12 +401,12 @@ impl Desktop {
     }
 
     pub(super) fn apply_icons(&mut self) {
+        let none = SiteImages::default();
         let saved = self.store.connected.data.as_ref();
-        let (images, latest) = match saved.map(|data| &data.desktop.icons) {
-            Some(icons) => (&icons.images, icons.generation),
-            None => (&self.sample_icons, 1),
-        };
-        let shown = saved.is_some() || self.workflows.security_prefs.website_icons;
+        let (images, latest) = saved.map_or((&none, 0), |data| {
+            let icons = &data.desktop.icons;
+            (&icons.images, icons.generation)
+        });
         if images.is_empty() && !self.logins.iter().any(|r| r.icon.is_some()) {
             return;
         }
@@ -439,7 +415,6 @@ impl Desktop {
                 continue;
             }
             let image = sesame_core::saved_web_url(&item.site)
-                .filter(|_| shown)
                 .and_then(|u| images.get(u.host_str()?).cloned());
             let generation = if image.is_some() { latest } else { 0 };
             if item.icon_generation != generation {

@@ -44,9 +44,10 @@ To run the app while you work:
 npm run desktop:lattice -- --trial
 ```
 
-The trial keeps its own vault. `npm run desktop:lattice -- --demo` shows the
-same interface with made-up logins and never touches a vault file. It is
-quicker for interface work, but anything touching the vault needs the trial.
+The trial keeps its own vault. `npm run desktop:lattice -- --demo` opens the
+same app on a temporary vault filled with made-up logins, and removes it when
+you close the window. Use it for interface work. Use the trial when your
+changes have to survive a restart.
 
 ## Never commit secrets
 

@@ -1,12 +1,15 @@
 use super::login_session_tests::{FakeSession, TestBus};
 use super::*;
-use crate::test_profile::TempDataDir;
+use crate::test_profile::{TempDataDir, fictional_password, run_in_test_wallet};
+use crate::test_window::{click, enter, node, wait_for};
 use latticeui::platform::App;
 use sesame_core::profile_lock::{PROFILE_IN_USE, ProfileLock};
+use sesame_native_ui::{Msg, Page};
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 const VAULT: &[u8] = b"fictional vault saved by the current app";
 const CHILD: &str = "SESAME_TEST_OWN_HOME";
@@ -16,6 +19,10 @@ fn in_own_home() -> Option<PathBuf> {
 }
 
 fn in_own_home_on(system_bus: &str) -> Option<PathBuf> {
+    in_own_home_with(system_bus, "")
+}
+
+fn in_own_home_with(system_bus: &str, temporary: &str) -> Option<PathBuf> {
     if env::var_os(CHILD).is_some() {
         return Some(env::home_dir().unwrap());
     }
@@ -27,7 +34,7 @@ fn in_own_home_on(system_bus: &str) -> Option<PathBuf> {
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", &home.0)
-        .env("TMPDIR", &home.0)
+        .env("TMPDIR", home.0.join(temporary))
         .env("XDG_RUNTIME_DIR", home.0.join("runtime"))
         .env("XDG_DATA_HOME", home.0.join("data"))
         .env("DBUS_SYSTEM_BUS_ADDRESS", system_bus)
@@ -176,6 +183,106 @@ fn the_trial_refuses_every_way_into_the_installed_profile() {
 }
 
 #[test]
+fn the_demo_refuses_a_temporary_folder_inside_the_installed_profile() {
+    let inside = format!("data/{APP_IDENTIFIER}/backups");
+    let Some(home) = in_own_home_with("unix:path=/nonexistent", &inside) else {
+        return;
+    };
+    let installed = profile_at(&home.join("data").join(APP_IDENTIFIER));
+    let backups = home.join(&inside);
+    profile_at(&backups.join("older"));
+    assert_eq!(env::temp_dir(), backups);
+    let parsed = parse_args(arguments(["--demo"])).unwrap();
+    assert_eq!(preview(parsed), Err(NOT_APART.into()));
+    assert_eq!(names(installed.data_dir()), ["backups", "vault.sesame"]);
+    assert_eq!(names(&backups), ["older"]);
+    assert_eq!(names(&backups.join("older")), ["vault.sesame"]);
+    for vault in [installed.vault_path(), backups.join("older/vault.sesame")] {
+        assert_eq!(fs::read(vault).unwrap(), VAULT);
+    }
+}
+
+fn shows(window: &Window, words: &str) -> bool {
+    let doc = &window.runtime.view().doc;
+    doc.descendants(doc.root())
+        .into_iter()
+        .any(|node| doc.text(node).is_some_and(|text| text.contains(words)))
+}
+
+fn reach(window: &mut Window, id: &str) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while node(window, id).is_none() {
+        assert!(Instant::now() < until, "missing {id}");
+        std::thread::sleep(Duration::from_millis(5));
+        window.runtime.advance(Duration::from_millis(5));
+        window.runtime.view_mut().update().unwrap();
+    }
+}
+
+fn settings_tab(window: &mut Window, tab: &str) {
+    let settings = Msg::Navigate(Page::Settings);
+    window.runtime.sender().send(settings).unwrap();
+    wait_for(window, |window| node(window, tab).is_some());
+    click(window, tab);
+}
+
+fn unlocked_demo(demo: &demo::Demo) -> (Window, HostSession, OpenProfile) {
+    let (monitor, session) = Monitor::from_host(HostState::Active);
+    let (mut window, _, profile) = open_demo(demo, None, monitor).unwrap();
+    window.runtime.view_mut().update().unwrap();
+    assert!(shows(&window, demo::HINT));
+    enter(&mut window, "master-password", demo::PASSWORD);
+    click(&mut window, "unlock-vault");
+    wait_for(&mut window, |window| {
+        window.runtime.program.page() == Some(Page::Vault)
+    });
+    (window, session, profile)
+}
+
+#[test]
+fn the_demo_starts_with_the_system_tray_and_website_icons_off() {
+    if run_in_test_wallet() {
+        return;
+    }
+    let demo = demo::Demo::open().unwrap();
+    let (mut window, _session, _profile) = unlocked_demo(&demo);
+    let runtime = names(Path::new(&env::var_os("XDG_RUNTIME_DIR").unwrap()));
+    assert!(
+        runtime.iter().all(|name| !name.contains("sesame")),
+        "{runtime:?}"
+    );
+    settings_tab(&mut window, "settings-tab-general");
+    assert!(shows(&window, "The system tray is unavailable."));
+    assert!(shows(&window, "Unavailable for this vault."));
+    let icons = node(&window, "toggle-website-icons").unwrap();
+    let doc = &window.runtime.view().doc;
+    let switch = doc.element(icons).unwrap();
+    assert_eq!(switch.get_attr("aria-checked"), Some("false"));
+}
+
+#[test]
+fn a_new_vault_in_the_demo_does_not_show_the_demo_password() {
+    if run_in_test_wallet() {
+        return;
+    }
+    let demo = demo::Demo::open().unwrap();
+    let (mut window, _session, _profile) = unlocked_demo(&demo);
+    settings_tab(&mut window, "settings-tab-data");
+    click(&mut window, "delete-local-vault");
+    enter(&mut window, "delete-vault-proof", demo::PASSWORD);
+    click(&mut window, "confirm-delete-vault");
+    reach(&mut window, "setup-create");
+    let password = fictional_password();
+    enter(&mut window, "setup-password", &password);
+    enter(&mut window, "setup-confirm", &password);
+    click(&mut window, "setup-create");
+    wait_for(&mut window, |window| node(window, "setup-saved").is_some());
+    click(&mut window, "setup-interrupt-recovery");
+    reach(&mut window, "master-password");
+    assert!(!shows(&window, demo::HINT));
+}
+
+#[test]
 fn website_icons_share_the_cache_folder_of_the_current_app() {
     let Some(home) = in_own_home() else { return };
     let paths = AppPaths::installed().unwrap();
@@ -247,6 +354,7 @@ fn nothing_opens_the_profile_before_its_lock_and_copy() {
         create: false,
         theme: None,
         integrations: false,
+        unlock_hint: None,
         shell: None,
         #[cfg(feature = "test-bridge")]
         test: None,
@@ -282,6 +390,7 @@ fn a_computer_without_a_login_session_opens_and_keeps_its_gate_open() {
             create: false,
             theme: None,
             integrations: false,
+            unlock_hint: None,
             shell: None,
             #[cfg(feature = "test-bridge")]
             test: None,
@@ -343,6 +452,7 @@ fn a_second_graphical_login_keeps_the_vault_closed() {
             create: false,
             theme: None,
             integrations: false,
+            unlock_hint: None,
             shell: None,
             #[cfg(feature = "test-bridge")]
             test: None,
@@ -382,8 +492,6 @@ fn a_second_start_opens_what_it_was_asked_for_in_the_first() {
     use latticeui::css::sheet::Stylesheet;
     use latticeui::layout::FixedAdvance;
     use latticeui::ui::{Context, El, Program, Runtime, el};
-    use sesame_native_ui::Msg;
-    use std::time::{Duration, Instant};
 
     #[derive(Default)]
     struct Heard(Vec<Msg>);

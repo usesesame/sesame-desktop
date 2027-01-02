@@ -14,6 +14,7 @@ pub(super) struct Unlock {
     pub(super) error: Option<std::borrow::Cow<'static, str>>,
     pub(super) waiting: Option<String>,
     pub(super) note: Option<std::borrow::Cow<'static, str>>,
+    pub(super) hint: Option<&'static str>,
 }
 
 pub(super) fn drags_window<M: TextMeasure>(view: &View<M>, x: f32, y: f32) -> bool {
@@ -549,11 +550,11 @@ impl Desktop {
                     };
                     el("p").class("tiny-note").text(note)
                 }))
-                .children((!self.store.requires_password).then(|| {
-                    el("p")
-                        .class("tiny-note")
-                        .text("This is a preview. Nothing you add is saved.")
-                })),
+                .children(
+                    self.unlock
+                        .hint
+                        .map(|hint| el("p").class("tiny-note").text(hint)),
+                ),
         )
     }
 

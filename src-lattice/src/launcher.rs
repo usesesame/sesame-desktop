@@ -3,10 +3,8 @@ use std::env;
 use std::io::Write;
 use std::path::PathBuf;
 
-#[cfg(target_os = "linux")]
-use latticeui::platform::session::HostState;
 #[cfg(any(target_os = "linux", windows))]
-use latticeui::platform::session::{HostSession, Monitor};
+use latticeui::platform::session::{HostSession, HostState, Monitor};
 #[cfg(any(target_os = "linux", windows))]
 use latticeui::platform::shell::{ActivationKind, ShellError, SingleInstance, SingleInstanceRole};
 use latticeui::platform::{self, WindowOptions};
@@ -22,6 +20,8 @@ use sesame_native_ui::remembered::Theme;
 use sesame_native_ui::shell_bridge::{Activator, DesktopShell};
 use sesame_native_ui::{Application, Desktop, Window, load, stylist};
 
+#[cfg(any(target_os = "linux", windows))]
+mod demo;
 #[cfg(any(target_os = "linux", windows))]
 mod last_use;
 #[cfg(all(test, target_os = "linux"))]
@@ -137,6 +137,7 @@ struct Opening {
     create: bool,
     theme: Option<Theme>,
     integrations: bool,
+    unlock_hint: Option<&'static str>,
     shell: Option<DesktopShell>,
     #[cfg(feature = "test-bridge")]
     test: Option<crate::test_bridge::Test>,
@@ -196,6 +197,9 @@ fn open(
         core.record_unwatched_screen();
         let _ = writeln!(std::io::stderr(), "screen_lock_unwatched");
         app = app.without_screen_lock(session);
+    }
+    if let Some(hint) = opening.unlock_hint {
+        app = app.with_unlock_hint(hint);
     }
     if let Some(shell) = opening.shell {
         app = app.with_shell_host(shell);
@@ -329,6 +333,7 @@ fn installed(args: impl Iterator<Item = std::ffi::OsString>) -> Result<(), Strin
                 paths,
                 theme: None,
                 integrations: true,
+                unlock_hint: None,
                 shell: Some(shell),
                 #[cfg(feature = "test-bridge")]
                 test: Some(test),
@@ -349,41 +354,43 @@ fn installed(args: impl Iterator<Item = std::ffi::OsString>) -> Result<(), Strin
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]
-fn preview(config: LaunchConfig) -> Result<(), String> {
-    if !config.demo {
-        return Err("OS session monitoring requires Windows or Linux.".into());
-    }
-    preview_demo(config)
+fn preview(_: LaunchConfig) -> Result<(), String> {
+    Err("Sesame runs on Windows and Linux.".into())
 }
 
+#[cfg(any(target_os = "linux", windows))]
+fn open_demo(
+    demo: &demo::Demo,
+    theme: Option<Theme>,
+    monitor: Monitor,
+) -> Result<(Window, Theme, OpenProfile), String> {
+    open(
+        Opening {
+            paths: demo.paths.clone(),
+            create: false,
+            theme,
+            integrations: false,
+            unlock_hint: Some(demo::HINT),
+            shell: None,
+            #[cfg(feature = "test-bridge")]
+            test: None,
+        },
+        || Ok((monitor, None)),
+    )
+}
+
+#[cfg(any(target_os = "linux", windows))]
 fn preview_demo(config: LaunchConfig) -> Result<(), String> {
-    let theme = config.theme.unwrap_or_default();
-    let dark = theme == Theme::Dark;
-    let desktop = Desktop::new(dark).with_site_images(preview_images());
-    let window = window_for(Application::new(desktop), dark);
-    show(None, window, theme, PREVIEW_ID, config.start_minimized)
-}
-
-fn preview_images() -> sesame_native_ui::SiteImages {
-    let folder = env::current_exe()
-        .ok()
-        .and_then(|program| Some(program.parent()?.join("demo-icons")));
-    let Some(files) = folder.and_then(|folder| folder.read_dir().ok()) else {
-        return Default::default();
-    };
-    files
-        .flatten()
-        .take(64)
-        .filter_map(|file| {
-            let path = file.path();
-            let host = path.file_name()?.to_str()?.strip_suffix(".txt")?;
-            if file.metadata().ok()?.len() > 32 * 1024 {
-                return None;
-            }
-            let lines = std::fs::read_to_string(&path).ok()?;
-            Some((host.to_owned(), sesame_native_ui::drawn_icon(&lines)?))
-        })
-        .collect()
+    let demo = demo::Demo::open()?;
+    let (monitor, _session) = Monitor::from_host(HostState::Active);
+    let (window, theme, profile) = open_demo(&demo, config.theme, monitor)?;
+    show(
+        Some(profile),
+        window,
+        theme,
+        PREVIEW_ID,
+        config.start_minimized,
+    )
 }
 
 #[cfg(any(target_os = "linux", windows))]
@@ -425,6 +432,7 @@ fn preview(config: LaunchConfig) -> Result<(), String> {
             create,
             theme: config.theme,
             integrations: config.integrations,
+            unlock_hint: None,
             shell,
             #[cfg(feature = "test-bridge")]
             test: None,

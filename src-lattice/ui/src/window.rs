@@ -66,6 +66,11 @@ impl Application {
         self
     }
 
+    pub fn with_unlock_hint(mut self, hint: &'static str) -> Self {
+        self.model.unlock.hint = Some(hint);
+        self
+    }
+
     pub fn into_runtime<M: TextMeasure>(self, stylist: Stylist, text: M) -> Runtime<Desktop, M> {
         let mut runtime = Runtime::new(self.model, stylist, text);
         if let Some(monitor) = self.monitor {
