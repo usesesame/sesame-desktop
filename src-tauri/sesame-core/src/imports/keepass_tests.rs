@@ -461,6 +461,7 @@ fn a_whole_private_key_in_an_added_field_is_hidden_whatever_the_field_is_called(
     for (name, key) in [
         ("KPEX_PASKEY_PRIVATE_KEY", pem("PRIVATE KEY")),
         ("Server", pem("OPENSSH PRIVATE KEY")),
+        ("Mail", pem("PGP PRIVATE KEY BLOCK")),
         (
             "Server",
             "PuTTY-User-Key-File-3: ssh-ed25519 Private-Lines: 1 ZmljdGlvbmFs".to_string(),

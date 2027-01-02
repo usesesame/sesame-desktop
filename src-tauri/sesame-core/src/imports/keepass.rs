@@ -37,7 +37,11 @@ const CODE_NAMES: [&str; 6] = [
     "2fasecret",
 ];
 const CODE_NAME_STARTS: [&str; 2] = ["timeotpsecret", "hmacotpsecret"];
-const PRIVATE_KEY_MARKS: [&str; 2] = ["PRIVATE KEY-----", "PuTTY-User-Key-File-"];
+const PRIVATE_KEY_MARKS: [&str; 3] = [
+    "PRIVATE KEY-----",
+    "PRIVATE KEY BLOCK-----",
+    "PuTTY-User-Key-File-",
+];
 
 pub(super) const UNREADABLE: &str =
     "Sesame could not read that KeePassXC database. Save it again in KeePassXC and try once more.";
