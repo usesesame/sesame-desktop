@@ -181,6 +181,7 @@ pub(super) struct Panel {
     text: String,
     held: Vec<Arc<Offer>>,
     pub(super) focused: bool,
+    pub(super) focus_losses: u32,
     pub(super) pending_icons: Option<(u64, backend::SiteIcons)>,
     ready: Option<Instant>,
 }
@@ -638,18 +639,7 @@ impl Desktop {
             Event::ActivityChanged if !input => self.activity_changed(cx),
             Event::Ready(id) if !input && same(id) => {}
             Event::Clipboard(job) if !input => {
-                if !job.active.load(Ordering::Acquire)
-                    || !(self.approval.focused || job.from_quick_access)
-                    || self.approval.visible()
-                    || self.key_dialog_open()
-                    || self.page.is_none()
-                    || self.is_setup_active()
-                    || !self.store.allows_secret_release()
-                    || self.editor.active()
-                    || self.workflows.typed_create.is_some()
-                    || self.workflows.presence.active()
-                    || self.integrations.has_active_approval()
-                {
+                if !job.active.load(Ordering::Acquire) || !self.job_may_leave(&job) {
                     let _ = job.reply.try_send(false);
                     return;
                 }

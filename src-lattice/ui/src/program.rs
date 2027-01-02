@@ -150,13 +150,7 @@ impl Program for Desktop {
     }
 
     fn allow_clipboard_export(&self) -> bool {
-        !self.store.backed_by_vault()
-            || (!self.editor.active()
-                && self.workflows.typed_create.is_none()
-                && !self.integrations.has_active_approval()
-                && !self.workflows.presence.active()
-                && self.store.allows_secret_release()
-                && self.copy.ready())
+        !self.store.backed_by_vault() || (self.copy.ready() && self.copy_may_leave())
     }
 
     fn clipboard_drained(&mut self) {
@@ -249,6 +243,7 @@ impl Program for Desktop {
         self.hops.asked = true;
         self.store.open_first &= !cx.from_input();
         self.handle(msg, cx);
+        self.watch_copy();
         self.unlock.peek &= self.can_peek();
         self.show_held(cx);
         self.tend_home(cx);

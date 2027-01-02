@@ -178,8 +178,9 @@ impl App for Window {
         {
             if !*active {
                 broker.focus(false);
-                self.runtime.program.approval.focused = false;
-                self.runtime.program.copy.lose_focus();
+                let panel = &mut self.runtime.program.approval;
+                panel.focused = false;
+                panel.focus_losses = panel.focus_losses.wrapping_add(1);
             }
             let _ = self
                 .runtime

@@ -702,7 +702,11 @@ fn copied_password(rt: &mut TestRt) -> String {
     text
 }
 
-fn copy_from_menu(rt: &mut TestRt, row: &str, action: &str) {
+pub(super) fn copy_from_menu<M: TextMeasure>(
+    rt: &mut Runtime<Desktop, M>,
+    row: &str,
+    action: &str,
+) {
     let node = input::node(rt, row).unwrap();
     rt.view_mut().scroll_into_view(node);
     rt.view_mut().focus(Some(node), true);

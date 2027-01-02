@@ -53,7 +53,6 @@ pub enum ItemMsg {
 #[derive(Default)]
 pub(super) struct ItemActions {
     pub(super) row: Option<usize>,
-    pub(super) from_list: Option<usize>,
     pub(super) deleting: Option<usize>,
     trashing: Vec<String>,
     undo: Vec<String>,
@@ -419,9 +418,6 @@ impl Desktop {
             };
             self.update(copy, cx);
             return;
-        }
-        if !self.list.detail || self.list.selected != Some(key) {
-            self.items.from_list = Some(key);
         }
         self.request_attached_release(key, field, backend::ReleaseKind::Copy, None, cx);
     }

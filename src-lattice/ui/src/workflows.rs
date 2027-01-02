@@ -1993,7 +1993,7 @@ impl Desktop {
             WorkflowMsg::HideRevealed(expiry) => {
                 let shown = &self.workflows.revealed;
                 if shown.expiry == expiry && !shown.dirty {
-                    self.stop_showing(cx);
+                    self.retire_release(cx);
                 }
             }
             WorkflowMsg::CopyField(i, field) => {

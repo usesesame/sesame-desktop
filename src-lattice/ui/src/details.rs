@@ -1059,6 +1059,15 @@ const CODE_COPIED: &str = "Authenticator code copied";
 
 pub(super) type Asked = (u64, usize, SecretField, backend::ReleaseKind, bool);
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Place {
+    page: Option<Page>,
+    item: Option<usize>,
+    stage: workflows::SetupStage,
+    quick: bool,
+    focus_losses: u32,
+}
+
 #[derive(Default)]
 enum Waiting {
     #[default]
@@ -1071,6 +1080,7 @@ enum Waiting {
 #[derive(Default)]
 pub(super) struct CopyFeedback {
     waiting: Waiting,
+    place: Option<Place>,
     serial: u64,
     pending: Option<&'static str>,
     activity: Option<(backend::ActivityKind, String, &'static str)>,
@@ -1194,18 +1204,6 @@ impl CopyFeedback {
         None
     }
 
-    pub(super) fn leave_item(&mut self) {
-        if self.job().is_none() {
-            self.cancel();
-        }
-    }
-
-    pub(super) fn lose_focus(&mut self) {
-        if self.job().is_none_or(|job| !job.from_quick_access) {
-            self.cancel();
-        }
-    }
-
     pub(super) fn cancel(&mut self) {
         match std::mem::take(&mut self.waiting) {
             Waiting::Ready(Some(job)) | Waiting::Taken(Some(job)) => {
@@ -1218,6 +1216,7 @@ impl CopyFeedback {
             }
             _ => {}
         }
+        self.place = None;
     }
 
     pub(super) fn begin(&mut self, label: &'static str) {
@@ -1316,6 +1315,48 @@ impl CopyFeedback {
 }
 
 impl Desktop {
+    fn place(&self) -> Place {
+        Place {
+            page: self.page,
+            item: self.list.selected.filter(|_| self.list.detail),
+            stage: self.workflows.setup.stage,
+            quick: self.quick.is_some(),
+            focus_losses: self.approval.focus_losses,
+        }
+    }
+
+    pub(super) fn watch_copy(&mut self) {
+        let place = self.place();
+        self.copy.place.get_or_insert(place);
+        if !self.copy_may_leave() {
+            self.copy.cancel();
+        }
+    }
+
+    pub(super) fn secrets_may_leave(&self) -> bool {
+        !self.editor.active()
+            && self.workflows.typed_create.is_none()
+            && !self.integrations.has_active_approval()
+            && !self.workflows.presence.active()
+            && !self.approval.visible()
+            && !self.key_dialog_open()
+            && self.store.allows_secret_release()
+    }
+
+    pub(super) fn job_may_leave(&self, job: &ClipboardJob) -> bool {
+        self.secrets_may_leave()
+            && (self.approval.focused || job.from_quick_access)
+            && self.page.is_some()
+            && !self.is_setup_active()
+    }
+
+    pub(super) fn copy_may_leave(&self) -> bool {
+        match self.copy.job() {
+            Some(job) => self.job_may_leave(job),
+            None => self.secrets_may_leave() && self.copy.place == Some(self.place()),
+        }
+    }
+
     fn document_files(&self, index: usize, files: &[backend::AttachmentMeta]) -> El<Msg> {
         use crate::connected::{DocumentAction as File, ServiceAction as Action};
         let s = &self.store.connected;

@@ -590,11 +590,6 @@ impl Desktop {
     }
 
     pub(super) fn retire_release(&mut self, cx: &mut Context<Msg>) {
-        self.copy.leave_item();
-        self.stop_showing(cx);
-    }
-
-    pub(super) fn stop_showing(&mut self, cx: &mut Context<Msg>) {
         self.store.typing = None;
         self.store.releasing = None;
         self.workflows.revealed.clear(Some(cx));
@@ -605,7 +600,7 @@ impl Desktop {
         self.hold_home();
         self.quick = None;
         let draft = self.note_draft();
-        self.stop_showing(cx);
+        self.retire_release(cx);
         cx.cancel_press();
         self.account_menu = None;
         let Loaded {
@@ -791,7 +786,7 @@ impl Desktop {
             if kind != ReleaseKind::Reveal || self.store.saving_text() {
                 return;
             }
-            self.stop_showing(cx);
+            self.retire_release(cx);
             if !self.workflows.revealed.arm(cx) {
                 return;
             }
@@ -1137,13 +1132,13 @@ impl Desktop {
             if released.is_some() && self.store.typing.take().is_some() {
                 self.workflows.presence.clear();
             }
-            let from_list = asked.is_some() && self.items.from_list.take() == Some(key);
-            if self.page != Some(Page::Vault)
-                || !from_list && (!self.list.detail || self.list.selected != Some(key))
-            {
+            let open = self.page == Some(Page::Vault)
+                && self.list.detail
+                && self.list.selected == Some(key);
+            if !open && asked.is_none() {
                 return;
             }
-            if from_list && matches!(result, Err(Failure::Denied)) {
+            if !open && matches!(result, Err(Failure::Denied)) {
                 self.list.open(key);
                 self.markers_dirty = true;
             }
@@ -1419,7 +1414,7 @@ impl Desktop {
                         kind,
                         MutationKind::Bulk | MutationKind::Folder | MutationKind::Favourite
                     ) {
-                        self.stop_showing(cx);
+                        self.retire_release(cx);
                         self.refresh_vault(cx);
                     }
                     self.store.notice = Some(

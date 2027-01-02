@@ -315,7 +315,11 @@ impl Desktop {
         cx: &mut Context<Msg>,
     ) {
         use ServiceAction::*;
-        if self.store.mutation_blocked() && !matches!(action, Cancel | Refresh) {
+        let recording_use = self.store.noting_use().is_some();
+        if self.store.mutation_blocked()
+            && !matches!(action, Cancel | Refresh)
+            && !(recording_use && matches!(action, CopyCode(_)))
+        {
             return;
         }
         let release = self.store.allows_secret_release();
