@@ -218,6 +218,27 @@ fn a_code_sesame_cannot_use_is_hidden_even_when_keepassxc_shows_it() {
     }
 }
 
+fn saved_and_opened_again(parsed: ParsedImport) -> ParsedImport {
+    let directory = std::env::temp_dir().join(format!("sesame-keepass-{}", random_id()));
+    std::fs::create_dir(&directory).expect("vault folder");
+    let path = directory.join("vault.sesame");
+    std::fs::write(&path, VAULT).expect("vault file");
+    let open = || {
+        let file = std::fs::read(&path).expect("vault bytes");
+        VaultLoader::load(&file, Credential::MasterPassword(VAULT_PASSWORD)).expect("opened vault")
+    };
+    let mut session = UnlockedVault::from_opened(path.clone(), &open()).expect("session");
+    let mut payload = session.open_payload().expect("payload").clone();
+    payload.entries = parsed.entries;
+    save_import(&mut session, payload).expect("saved import");
+    let entries = open().payload.entries.clone();
+    std::fs::remove_dir_all(directory).expect("removed vault folder");
+    ParsedImport {
+        entries,
+        ..ParsedImport::default()
+    }
+}
+
 #[test]
 fn a_secret_under_an_untidy_field_name_is_hidden_after_the_vault_is_opened_again() {
     let untidy = [
@@ -241,15 +262,11 @@ fn a_secret_under_an_untidy_field_name_is_hidden_after_the_vault_is_opened_again
         ("Password #2", 1),
         ("Private Key", 1),
         ("private_key 3", 1),
+        ("OTP ٢", 2),
+        ("TOTP Seed #２", 2),
+        ("Password ２", 1),
+        ("Private Key ３", 1),
     ];
-    let directory = std::env::temp_dir().join(format!("sesame-untidy-{}", random_id()));
-    std::fs::create_dir(&directory).expect("vault folder");
-    let path = directory.join("vault.sesame");
-    std::fs::write(&path, VAULT).expect("vault file");
-    let reopen = || {
-        let file = std::fs::read(&path).expect("vault bytes");
-        VaultLoader::load(&file, Credential::MasterPassword(VAULT_PASSWORD)).expect("opened vault")
-    };
     for (name, codes_kept_hidden) in untidy {
         let parsed = imported_after(
             |xml| with_fields(xml, "Old boat", &[(name, "JBSWY3DPEHPK3PXP")]),
@@ -258,21 +275,13 @@ fn a_secret_under_an_untidy_field_name_is_hidden_after_the_vault_is_opened_again
         .expect("changed database");
         assert_eq!(parsed.codes_kept_hidden, codes_kept_hidden, "{name}");
 
-        let mut session = UnlockedVault::from_opened(path.clone(), &reopen()).expect("session");
-        let mut payload = session.open_payload().expect("payload").clone();
-        payload.entries = parsed.entries;
-        save_import(&mut session, payload).expect("saved import");
-
-        let reopened = reopen();
-        let saved = &reopened.payload.entries;
-        let boat = saved.iter().find(|entry| entry.title == "Old boat");
+        let saved = saved_and_opened_again(parsed);
         assert_eq!(
-            field(boat.expect("saved login"), name.trim()),
+            field(login(&saved, "Old boat"), name.trim()),
             Some(("JBSWY3DPEHPK3PXP", "secret")),
             "{name}"
         );
     }
-    std::fs::remove_dir_all(directory).expect("removed vault folder");
 }
 
 #[test]
@@ -412,12 +421,45 @@ fn a_protected_address_stays_hidden_next_to_a_readable_one_with_the_same_name() 
             field(boat, "KP2A_URL_9"),
             Some(("https://berth.example", "secret"))
         );
-        assert!(!boat.url.contains("berth.example"));
+        assert_eq!(boat.url, "https://quay.example");
         assert!(boat.urls.iter().all(|url| !url.contains("berth.example")));
+    }
+}
+
+#[test]
+fn a_protected_main_address_is_hidden_only_next_to_a_readable_one_sesame_can_open() {
+    let hidden = "https://berth.example";
+    let readable = "https://quay.example";
+    let unusable = "ssh://quay.example";
+    for (addresses, website, kept) in [
+        (vec![hidden, readable], readable, Some((hidden, "secret"))),
+        (vec![readable, hidden], readable, Some((hidden, "secret"))),
+        (vec![hidden], hidden, None),
+        (vec![hidden, unusable], hidden, Some((unusable, "text"))),
+    ] {
+        let fields: Vec<_> = [("Title", "Pier")]
+            .into_iter()
+            .chain(addresses.iter().map(|address| ("URL", *address)))
+            .collect();
+        let parsed = imported_after(
+            |xml| {
+                with_entry(xml, &fields).replace(
+                    "<Value>https://berth.example</Value>",
+                    "<Value ProtectInMemory=\"True\">https://berth.example</Value>",
+                )
+            },
+            &[],
+        )
+        .expect("changed database");
+        let saved = saved_and_opened_again(parsed);
+        let pier = login(&saved, "Pier");
+        assert_eq!(pier.url, website, "{addresses:?}");
         assert!(
-            boat.url.contains("quay.example")
-                || boat.urls.iter().any(|url| url.contains("quay.example"))
+            pier.urls.iter().all(|url| url == website),
+            "{addresses:?}: {:?}",
+            pier.urls
         );
+        assert_eq!(field(pier, "URL"), kept, "{addresses:?}");
     }
 }
 

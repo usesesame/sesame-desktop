@@ -185,8 +185,7 @@ fn plain_name(key: &str) -> String {
         .filter(|character| character.is_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect();
-    name.trim_end_matches(|character: char| character.is_ascii_digit())
-        .to_string()
+    name.trim_end_matches(char::is_numeric).to_string()
 }
 
 fn names_code(name: &str) -> bool {
@@ -317,16 +316,22 @@ impl KeepassDatabase<'_> {
         };
         let totp = take_totp(&mut fields);
         let passkey = take_passkey(&mut fields);
+        let is_usable = |field: &Field| usable_web_url(&normalise_url(&field.value));
+        let has_readable_main_address = fields
+            .0
+            .iter()
+            .any(|field| field.key == "URL" && !field.hidden && is_usable(field));
         let mut addresses = Vec::new();
         let (mut address_fields, others): (Vec<Field>, Vec<Field>) = std::mem::take(&mut fields.0)
             .into_iter()
-            .partition(|field| {
-                field.key == "URL" || (field.key.starts_with("KP2A_URL") && !field.hidden)
+            .partition(|field| match field.key.as_str() {
+                "URL" => !field.hidden || !has_readable_main_address,
+                key => key.starts_with("KP2A_URL") && !field.hidden,
             });
         fields.0 = others;
         address_fields.sort_by_key(|field| field.key != "URL");
         for mut field in address_fields {
-            if usable_web_url(&normalise_url(&field.value)) {
+            if is_usable(&field) {
                 addresses.push(std::mem::take(&mut *field.value));
             } else {
                 fields.0.push(field);
