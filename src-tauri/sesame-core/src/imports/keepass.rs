@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     types::*,
-    util::{non_empty, normalise_header, normalise_url, random_id, unix_timestamp},
+    util::{non_empty, normalise_url, random_id, unix_timestamp},
     VaultEntry, VaultResult,
 };
 
@@ -27,7 +27,17 @@ const SECONDS_FROM_YEAR_ONE_TO_1970: i64 = 62_135_596_800;
 const MAX_OWNER_TITLE_CHARS: usize = 140;
 const TEXT_FIELD: u8 = 0;
 const HIDDEN_FIELD: u8 = 1;
-const PRIVATE_KEY_LINE: &str = "PRIVATE KEY-----";
+const PASSWORD_AND_KEY_NAMES: [&str; 2] = ["password", "privatekey"];
+const CODE_NAMES: [&str; 6] = [
+    "otp",
+    "otpsecret",
+    "totp",
+    "totpsecret",
+    "totpseed",
+    "2fasecret",
+];
+const CODE_NAME_STARTS: [&str; 2] = ["timeotpsecret", "hmacotpsecret"];
+const PRIVATE_KEY_MARKS: [&str; 2] = ["PRIVATE KEY-----", "PuTTY-User-Key-File-"];
 
 pub(super) const UNREADABLE: &str =
     "Sesame could not read that KeePassXC database. Save it again in KeePassXC and try once more.";
@@ -165,15 +175,22 @@ fn holds_reference(value: &str) -> bool {
         .any(|part| part.eq_ignore_ascii_case(REFERENCE_START.as_bytes()))
 }
 
-fn names_password(key: &str) -> bool {
-    normalise_header(key) == "password"
+fn plain_name(key: &str) -> String {
+    let name: String = key
+        .chars()
+        .filter(|character| character.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    name.trim_end_matches(|character: char| character.is_ascii_digit())
+        .to_string()
 }
 
-fn names_code(key: &str) -> bool {
-    let key = normalise_header(key);
-    matches!(key.as_str(), "otp" | "totpseed")
-        || key.starts_with("timeotpsecret")
-        || key.starts_with("hmacotpsecret")
+fn names_code(name: &str) -> bool {
+    CODE_NAMES.contains(&name) || CODE_NAME_STARTS.iter().any(|start| name.starts_with(start))
+}
+
+fn holds_private_key(value: &str) -> bool {
+    PRIVATE_KEY_MARKS.iter().any(|mark| value.contains(mark))
 }
 
 fn folder_of(entry: Node) -> VaultResult<String> {
@@ -231,7 +248,7 @@ impl KeepassDatabase<'_> {
                 let Some(target) = self.referenced(&field.value, entries) else {
                     break;
                 };
-                let shows_hidden = target.hidden && !names_password(&field.key);
+                let shows_hidden = target.hidden && field.key != "Password";
                 if field.key != target.key || shows_hidden {
                     break;
                 }
@@ -367,10 +384,11 @@ impl KeepassDatabase<'_> {
             };
             match kept {
                 Some(mut field) => {
-                    let code = names_code(&field.label);
+                    let name = plain_name(&field.label);
+                    let code = names_code(&name);
                     field.secret |= code
-                        || names_password(&field.label)
-                        || field.value.contains(PRIVATE_KEY_LINE);
+                        || PASSWORD_AND_KEY_NAMES.contains(&name.as_str())
+                        || holds_private_key(&field.value);
                     keeps_code |= code;
                     fidelity.record(FieldDisposition::Legacy);
                     entry

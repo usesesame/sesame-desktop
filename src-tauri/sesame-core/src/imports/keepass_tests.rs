@@ -221,17 +221,26 @@ fn a_code_sesame_cannot_use_is_hidden_even_when_keepassxc_shows_it() {
 #[test]
 fn a_secret_under_an_untidy_field_name_is_hidden_after_the_vault_is_opened_again() {
     let untidy = [
-        "TOTP Seed ",
-        " otp",
-        "OTP",
-        "totp seed",
-        "timeotp-secret-base32 ",
-        "HMACOTP-SECRET",
-        "TOTP  Seed",
-        "TOTP_Seed",
-        "TimeOtp - Secret - Base32",
-        "Password ",
-        "password",
+        ("TOTP Seed ", 2),
+        (" otp", 2),
+        ("OTP", 2),
+        ("totp seed", 2),
+        ("timeotp-secret-base32 ", 2),
+        ("HMACOTP-SECRET", 2),
+        ("TOTP  Seed", 2),
+        ("TOTP_Seed", 2),
+        ("TOTP Seed #2", 2),
+        ("TimeOtp - Secret - Base32", 2),
+        ("TOTP", 2),
+        ("TOTP Secret", 2),
+        ("OTP Secret", 2),
+        ("2FA Secret", 2),
+        ("Password ", 1),
+        ("password", 1),
+        ("Pass - Word", 1),
+        ("Password #2", 1),
+        ("Private Key", 1),
+        ("private_key 3", 1),
     ];
     let directory = std::env::temp_dir().join(format!("sesame-untidy-{}", random_id()));
     std::fs::create_dir(&directory).expect("vault folder");
@@ -241,14 +250,13 @@ fn a_secret_under_an_untidy_field_name_is_hidden_after_the_vault_is_opened_again
         let file = std::fs::read(&path).expect("vault bytes");
         VaultLoader::load(&file, Credential::MasterPassword(VAULT_PASSWORD)).expect("opened vault")
     };
-    for name in untidy {
+    for (name, codes_kept_hidden) in untidy {
         let parsed = imported_after(
             |xml| with_fields(xml, "Old boat", &[(name, "JBSWY3DPEHPK3PXP")]),
             &[],
         )
         .expect("changed database");
-        let is_code = !name.trim().eq_ignore_ascii_case("Password");
-        assert_eq!(parsed.codes_kept_hidden, 1 + usize::from(is_code), "{name}");
+        assert_eq!(parsed.codes_kept_hidden, codes_kept_hidden, "{name}");
 
         let mut session = UnlockedVault::from_opened(path.clone(), &reopen()).expect("session");
         let mut payload = session.open_payload().expect("payload").clone();
@@ -414,17 +422,68 @@ fn a_protected_address_stays_hidden_next_to_a_readable_one_with_the_same_name() 
 }
 
 #[test]
-fn a_private_key_under_a_misspelled_passkey_name_stays_hidden() {
-    let key = "-----BEGIN PRIVATE KEY-----ZmljdGlvbmFs-----END PRIVATE KEY-----";
+fn addresses_sesame_cannot_open_keep_their_own_protection_under_the_same_name() {
+    for hidden_first in [true, false] {
+        let mut addresses = ["ssh://berth.example", "ssh://quay.example"];
+        if !hidden_first {
+            addresses.reverse();
+        }
+        let parsed = imported_after(
+            |xml| {
+                with_fields(
+                    xml,
+                    "Old boat",
+                    &addresses.map(|address| ("KP2A_URL_9", address)),
+                )
+                .replace(
+                    "<Value>ssh://berth.example</Value>",
+                    "<Value ProtectInMemory=\"True\">ssh://berth.example</Value>",
+                )
+            },
+            &[],
+        )
+        .expect("changed database");
+        let boat = login(&parsed, "Old boat");
+        let kind_of = |address: &str| {
+            boat.custom_fields
+                .iter()
+                .find(|field| field.value == address)
+                .map(|field| field.kind.as_str())
+        };
+        assert_eq!(kind_of("ssh://berth.example"), Some("secret"));
+        assert_eq!(kind_of("ssh://quay.example"), Some("text"));
+    }
+}
+
+#[test]
+fn a_whole_private_key_in_an_added_field_is_hidden_whatever_the_field_is_called() {
+    let pem = |kind: &str| format!("-----BEGIN {kind}-----ZmljdGlvbmFs-----END {kind}-----");
+    for (name, key) in [
+        ("KPEX_PASKEY_PRIVATE_KEY", pem("PRIVATE KEY")),
+        ("Server", pem("OPENSSH PRIVATE KEY")),
+        (
+            "Server",
+            "PuTTY-User-Key-File-3: ssh-ed25519 Private-Lines: 1 ZmljdGlvbmFs".to_string(),
+        ),
+    ] {
+        let parsed = imported_after(|xml| with_fields(xml, "Old boat", &[(name, &key)]), &[])
+            .expect("changed database");
+        let boat = login(&parsed, "Old boat");
+        assert_eq!(field(boat, name), Some((key.as_str(), "secret")));
+        assert_eq!(parsed.codes_kept_hidden, 1);
+    }
+}
+
+#[test]
+fn an_ordinary_field_that_only_resembles_a_code_stays_readable() {
     let parsed = imported_after(
-        |xml| with_fields(xml, "Old boat", &[("KPEX_PASKEY_PRIVATE_KEY", key)]),
+        |xml| with_fields(xml, "Old boat", &[("OTP 说明", "fictional hint")]),
         &[],
     )
     .expect("changed database");
-    let boat = login(&parsed, "Old boat");
     assert_eq!(
-        field(boat, "KPEX_PASKEY_PRIVATE_KEY"),
-        Some((key, "secret"))
+        field(login(&parsed, "Old boat"), "OTP 说明"),
+        Some(("fictional hint", "text"))
     );
     assert_eq!(parsed.codes_kept_hidden, 1);
 }
