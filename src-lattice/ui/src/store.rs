@@ -172,6 +172,10 @@ impl Store {
             || self.noting_use() == Some(ticket)
     }
 
+    pub(super) fn copy_on_its_way(&self) -> bool {
+        matches!(self.releasing, Some((_, _, _, ReleaseKind::Copy, _)))
+    }
+
     pub(super) fn noting_use(&self) -> Option<u64> {
         match self.mutating {
             Some((ticket, MutationKind::Used)) => Some(ticket),
