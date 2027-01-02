@@ -174,10 +174,15 @@ mod tests {
     fn only_the_two_slack_logins_have_a_weak_password() {
         let mut items = VaultPayload::default();
         add_samples(&mut items, sesame_core::unix_timestamp()).unwrap();
-        for (index, entry) in items.entries.iter().enumerate() {
-            let analysis = sesame_core::password_analysis::analyse_password(entry, false);
-            assert_eq!(analysis.has("weak-password"), WEAK.contains(&index));
-        }
+        let weak: Vec<_> = items
+            .entries
+            .iter()
+            .filter(|entry| {
+                sesame_core::password_analysis::analyse_password(entry, false).has("weak-password")
+            })
+            .map(|entry| entry.title.as_str())
+            .collect();
+        assert_eq!(weak, ["Slack", "Slack"]);
     }
 
     #[test]
