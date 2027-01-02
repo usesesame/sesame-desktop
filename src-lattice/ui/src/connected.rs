@@ -315,7 +315,11 @@ impl Desktop {
         cx: &mut Context<Msg>,
     ) {
         use ServiceAction::*;
-        if self.store.mutation_blocked() && !matches!(action, Cancel | Refresh) {
+        let recording_use = self.store.noting_use().is_some();
+        if self.store.mutation_blocked()
+            && !matches!(action, Cancel | Refresh)
+            && !(recording_use && matches!(action, CopyCode(_)))
+        {
             return;
         }
         let release = self.store.allows_secret_release();
@@ -857,7 +861,6 @@ impl Desktop {
                 {
                     let seconds = (code.expires_at - now)
                         .min(self.workflows.security_prefs.clipboard_seconds.into());
-                    self.workflows.release_armed = true;
                     cx.copy_secret(&code.value, Some(std::time::Duration::from_secs(seconds)));
                     self.copy.begin_totp(code.title.clone(), code.id.clone());
                     self.copy.clears_after(seconds);

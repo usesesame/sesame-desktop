@@ -910,7 +910,6 @@ pub(super) struct Workflows {
     pub(super) pin_presses: usize,
     pub(super) unlock_recovery: Secret,
     pub(super) setup: SetupState,
-    pub(super) release_armed: bool,
     pub(super) field_secrets: std::collections::HashMap<(usize, u8), Secret>,
 }
 
@@ -996,7 +995,6 @@ impl Default for Workflows {
             pin_presses: 0,
             unlock_recovery: Secret::new(),
             setup: SetupState::default(),
-            release_armed: false,
             field_secrets: std::collections::HashMap::new(),
         }
     }
@@ -1102,7 +1100,6 @@ impl Workflows {
         }
         self.presence.clear();
         self.vault_key = Default::default();
-        self.release_armed = false;
         self.folder_panel_open = false;
         self.folder_removing = None;
         self.typed_create = None;
@@ -2332,7 +2329,6 @@ impl Desktop {
                     let clear_after = Duration::from_secs(u64::from(
                         self.workflows.security_prefs.clipboard_seconds,
                     ));
-                    self.workflows.release_armed = true;
                     cx.copy_secret(&secret, Some(clear_after));
                     self.copy.begin_totp(issuer, id.to_string());
                     self.copy.clears_after(clear_after.as_secs());
@@ -2457,7 +2453,6 @@ impl Desktop {
                     let clear_after = Duration::from_secs(u64::from(
                         self.workflows.security_prefs.clipboard_seconds,
                     ));
-                    self.workflows.release_armed = true;
                     cx.copy_secret(value, Some(clear_after));
                     self.copy
                         .begin(if self.workflows.tools.mode == Tool::Passphrase {
@@ -3292,7 +3287,6 @@ impl Desktop {
             WorkflowMsg::SetupCopyKit => {
                 if self.can_copy_setup_kit() {
                     let seconds = self.workflows.security_prefs.clipboard_seconds;
-                    self.workflows.release_armed = true;
                     cx.copy_secret(
                         &self.workflows.setup.recovery_kit,
                         Some(Duration::from_secs(u64::from(seconds))),
@@ -3692,7 +3686,6 @@ impl Desktop {
         if secret.is_empty() {
             return;
         }
-        self.workflows.release_armed = true;
         if field.is_sensitive() {
             let clear_after =
                 Duration::from_secs(u64::from(self.workflows.security_prefs.clipboard_seconds));

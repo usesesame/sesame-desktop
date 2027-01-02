@@ -150,17 +150,12 @@ impl Program for Desktop {
     }
 
     fn allow_clipboard_export(&self) -> bool {
-        !self.store.backed_by_vault()
-            || (!self.editor.active()
-                && self.workflows.typed_create.is_none()
-                && !self.integrations.has_active_approval()
-                && !self.workflows.presence.active()
-                && self.store.allows_secret_release()
-                && self.workflows.release_armed)
+        !self.store.backed_by_vault() || (self.copy.ready() && self.copy_may_leave())
     }
 
     fn clipboard_drained(&mut self) {
-        self.workflows.release_armed = false;
+        let allowed = self.allow_clipboard_export();
+        self.copy.drained(allowed);
     }
 
     fn document_retired(&mut self) {
@@ -169,9 +164,9 @@ impl Program for Desktop {
         self.doubt_the_pin();
         self.store.retire();
         self.approval.close();
-        self.approval.clipboard_result(false);
         self.approval.stop_sync();
         self.idle.stop();
+        self.copy.cancel();
         self.copy = Default::default();
         if self.window_command != Some(WindowCommand::Close) {
             self.window_command = None;
@@ -248,6 +243,7 @@ impl Program for Desktop {
         self.hops.asked = true;
         self.store.open_first &= !cx.from_input();
         self.handle(msg, cx);
+        self.watch_copy();
         self.unlock.peek &= self.can_peek();
         self.show_held(cx);
         self.tend_home(cx);
@@ -294,7 +290,6 @@ impl Desktop {
                 return;
             }
             Msg::CopyResult(id, success) => {
-                self.workflows.release_armed = false;
                 if let Some((key, kind)) = self.copy.finish(id, success, cx, &mut self.workflows) {
                     self.record_use(key, kind, cx);
                 }
@@ -326,7 +321,6 @@ impl Desktop {
                 return;
             }
             Msg::ClearCopy(id) => {
-                self.workflows.release_armed = false;
                 self.copy.expire(id, cx);
                 return;
             }
@@ -349,15 +343,9 @@ impl Desktop {
             }
             _ => {}
         }
-        let background = match &msg {
-            Msg::Workflow(WorkflowMsg::TickTotp(_)) => true,
-            Msg::Finished(reply) => self.store.answers_in_background(reply.0),
-            _ => false,
-        };
-        if !background {
+        if cx.from_input() {
             self.copy.clear(cx);
         }
-        self.workflows.release_armed = false;
         if let Msg::Finished(reply) = msg {
             self.finish_request(reply, cx);
             self.arm_idle_warning(cx);

@@ -1,4 +1,5 @@
 use super::*;
+use crate::approval::ClipboardJob;
 use crate::backend::{ItemPayload, SecretField};
 use crate::workflows::WorkflowMsg;
 
@@ -1056,8 +1057,30 @@ impl Desktop {
 
 const CODE_COPIED: &str = "Authenticator code copied";
 
+pub(super) type Asked = (u64, usize, SecretField, backend::ReleaseKind, bool);
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Place {
+    page: Option<Page>,
+    item: Option<usize>,
+    stage: workflows::SetupStage,
+    quick: bool,
+    focus_losses: u32,
+}
+
+#[derive(Default)]
+enum Waiting {
+    #[default]
+    Nothing,
+    Asked(Asked),
+    Ready(Option<Arc<ClipboardJob>>),
+    Taken(Option<Arc<ClipboardJob>>),
+}
+
 #[derive(Default)]
 pub(super) struct CopyFeedback {
+    waiting: Waiting,
+    place: Option<Place>,
     serial: u64,
     pending: Option<&'static str>,
     activity: Option<(backend::ActivityKind, String, &'static str)>,
@@ -1129,7 +1152,76 @@ impl CopyFeedback {
         matches!(&self.copied, Some(CopiedFrom::Card(copied)) if copied == id)
     }
 
+    pub(super) fn ask(&mut self, asked: Asked) {
+        self.waiting = Waiting::Asked(asked);
+    }
+
+    pub(super) fn answered(&mut self, ticket: u64) -> Option<Asked> {
+        let Waiting::Asked(asked) = self.waiting else {
+            return None;
+        };
+        (asked.0 == ticket).then(|| {
+            self.waiting = Waiting::Nothing;
+            asked
+        })
+    }
+
+    pub(super) fn hold(&mut self, job: Arc<ClipboardJob>) {
+        self.cancel();
+        self.waiting = Waiting::Ready(Some(job));
+    }
+
+    pub(super) fn job(&self) -> Option<&Arc<ClipboardJob>> {
+        match &self.waiting {
+            Waiting::Ready(job) | Waiting::Taken(job) => job.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn ready(&self) -> bool {
+        matches!(self.waiting, Waiting::Ready(_))
+    }
+
+    pub(super) fn drained(&mut self, allowed: bool) {
+        if !self.ready() {
+            return;
+        }
+        if !allowed {
+            self.cancel();
+        } else if let Waiting::Ready(job) = std::mem::take(&mut self.waiting) {
+            self.waiting = Waiting::Taken(job);
+        }
+    }
+
+    pub(super) fn written(&mut self, success: bool) -> Option<Msg> {
+        if !matches!(self.waiting, Waiting::Taken(_)) {
+            return None;
+        }
+        let Waiting::Taken(Some(job)) = std::mem::take(&mut self.waiting) else {
+            return self.result(success);
+        };
+        let _ = job.reply.try_send(success);
+        None
+    }
+
+    pub(super) fn cancel(&mut self) {
+        match std::mem::take(&mut self.waiting) {
+            Waiting::Ready(Some(job)) | Waiting::Taken(Some(job)) => {
+                let _ = job.reply.try_send(false);
+            }
+            Waiting::Ready(None) | Waiting::Taken(None) => {
+                self.pending = None;
+                self.activity = None;
+                self.used = None;
+            }
+            _ => {}
+        }
+        self.place = None;
+    }
+
     pub(super) fn begin(&mut self, label: &'static str) {
+        self.cancel();
+        self.waiting = Waiting::Ready(None);
         self.serial = self.serial.wrapping_add(1);
         self.pending = Some(label);
         self.from = None;
@@ -1217,16 +1309,54 @@ impl CopyFeedback {
         if let Some(timer) = self.timer.take() {
             cx.cancel(timer);
         }
-        self.pending = None;
-        self.activity = None;
-        self.used = None;
-        self.from = None;
         self.copied = None;
         self.notice = None;
     }
 }
 
 impl Desktop {
+    fn place(&self) -> Place {
+        Place {
+            page: self.page,
+            item: self.list.selected.filter(|_| self.list.detail),
+            stage: self.workflows.setup.stage,
+            quick: self.quick.is_some(),
+            focus_losses: self.approval.focus_losses,
+        }
+    }
+
+    pub(super) fn watch_copy(&mut self) {
+        let place = self.place();
+        self.copy.place.get_or_insert(place);
+        if !self.copy_may_leave() {
+            self.copy.cancel();
+        }
+    }
+
+    pub(super) fn secrets_may_leave(&self) -> bool {
+        !self.editor.active()
+            && self.workflows.typed_create.is_none()
+            && !self.integrations.has_active_approval()
+            && !self.workflows.presence.active()
+            && !self.approval.visible()
+            && !self.key_dialog_open()
+            && self.store.allows_secret_release()
+    }
+
+    pub(super) fn job_may_leave(&self, job: &ClipboardJob) -> bool {
+        self.secrets_may_leave()
+            && (self.approval.focused || job.from_quick_access)
+            && self.page.is_some()
+            && !self.is_setup_active()
+    }
+
+    pub(super) fn copy_may_leave(&self) -> bool {
+        match self.copy.job() {
+            Some(job) => self.job_may_leave(job),
+            None => self.secrets_may_leave() && self.copy.place == Some(self.place()),
+        }
+    }
+
     fn document_files(&self, index: usize, files: &[backend::AttachmentMeta]) -> El<Msg> {
         use crate::connected::{DocumentAction as File, ServiceAction as Action};
         let s = &self.store.connected;

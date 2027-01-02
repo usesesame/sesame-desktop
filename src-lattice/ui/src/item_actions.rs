@@ -53,7 +53,6 @@ pub enum ItemMsg {
 #[derive(Default)]
 pub(super) struct ItemActions {
     pub(super) row: Option<usize>,
-    pub(super) from_list: Option<usize>,
     pub(super) deleting: Option<usize>,
     trashing: Vec<String>,
     undo: Vec<String>,
@@ -186,7 +185,6 @@ impl Desktop {
         cx: &mut Context<Msg>,
     ) {
         let seconds = u64::from(self.workflows.security_prefs.clipboard_seconds);
-        self.workflows.release_armed = true;
         cx.copy_secret(value, Some(Duration::from_secs(seconds)));
         self.copy.begin(label);
         self.copy.clears_after(seconds);
@@ -421,9 +419,6 @@ impl Desktop {
             self.update(copy, cx);
             return;
         }
-        if !self.list.detail || self.list.selected != Some(key) {
-            self.items.from_list = Some(key);
-        }
         self.request_attached_release(key, field, backend::ReleaseKind::Copy, None, cx);
     }
 
@@ -490,7 +485,6 @@ impl Desktop {
                 if let Some((code, left)) = self.code_for(key) {
                     let seconds = left.min(self.workflows.security_prefs.clipboard_seconds.into());
                     let value = code.value.clone();
-                    self.workflows.release_armed = true;
                     cx.copy_secret(&value, Some(Duration::from_secs(seconds)));
                     self.copy
                         .begin_from("One-time code copied", CopiedFrom::Code(key));

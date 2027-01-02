@@ -608,7 +608,7 @@ fn attached_capable_vault_routes_folders_bulk_favourite_and_presence_gated_relea
             clear_after: Some(d)
         }] if text.expose() == "fictional-harbor-secret-99" && *d == Duration::from_secs(30)
     ));
-    assert!(!rt.program.workflows.release_armed);
+    assert!(!rt.program.copy.ready());
     type_into(&mut rt, SEARCH_ID, "harbor");
     let search = input::node(&rt, SEARCH_ID).unwrap();
     rt.view_mut().focus(Some(search), true);
@@ -628,7 +628,7 @@ fn attached_capable_vault_routes_folders_bulk_favourite_and_presence_gated_relea
     assert!(rt.clipboard().is_empty());
     type_into(&mut rt, SEARCH_ID, "");
     pump_worker(&mut rt);
-    assert!(!rt.program.workflows.release_armed);
+    assert!(!rt.program.copy.ready());
     click(&mut rt, "account-0");
 
     click(&mut rt, "edit-login");
@@ -5334,7 +5334,7 @@ fn pending_password_copy() -> (TestRt, HostSession) {
     click(&mut rt, "account-0");
     click(&mut rt, "copy-password");
     pump_worker(&mut rt);
-    assert!(rt.program.workflows.release_armed);
+    assert!(rt.program.copy.ready());
     (rt, host)
 }
 
@@ -5360,7 +5360,7 @@ fn screens_system_theme_preserves_only_an_authorized_pending_copy() {
         }
         rt.sender().send(Msg::Theme(false)).unwrap();
         rt.advance(Duration::ZERO);
-        assert!(!rt.program.workflows.release_armed);
+        assert!(!rt.program.copy.ready());
         assert!(rt.clipboard().is_empty());
     }
 }
@@ -5376,6 +5376,7 @@ fn screens_user_theme_choice_still_cancels_pending_copy() {
 }
 mod account;
 mod connected;
+mod copying;
 mod data;
 mod home;
 mod idle;

@@ -178,6 +178,9 @@ impl App for Window {
         {
             if !*active {
                 broker.focus(false);
+                let panel = &mut self.runtime.program.approval;
+                panel.focused = false;
+                panel.focus_losses = panel.focus_losses.wrapping_add(1);
             }
             let _ = self
                 .runtime
@@ -270,18 +273,21 @@ impl App for Window {
     }
 
     fn clipboard_written(&mut self, success: bool) {
-        if self.runtime.program.approval.clipboard_result(success) {
-            return;
-        }
-        if let Some(result) = self.runtime.program.copy.result(success) {
+        if let Some(result) = self.runtime.program.copy.written(success) {
             let _ = self.runtime.sender().send(result);
         }
     }
 
     fn clipboard(&mut self) -> Vec<ClipboardRequest> {
         let mut requests = self.runtime.clipboard();
-        let panel = &mut self.runtime.program.approval;
-        if let Some(job) = panel.clipboard.as_ref() {
+        let newest = requests
+            .iter()
+            .rposition(|request| matches!(request, ClipboardRequest::Copy { .. }));
+        let mut place = 0..;
+        requests
+            .retain(|request| place.next() == newest || matches!(request, ClipboardRequest::Paste));
+        let copy = &mut self.runtime.program.copy;
+        if let Some(job) = copy.job() {
             let [
                 ClipboardRequest::Copy {
                     text,
@@ -290,20 +296,20 @@ impl App for Window {
                 },
             ] = requests.as_mut_slice()
             else {
-                panel.clipboard_result(false);
+                copy.cancel();
                 return vec![];
             };
             if !job.active.load(std::sync::atomic::Ordering::Acquire)
                 || *time != job.lifetime
                 || text.expose() != job.value.expose()
             {
-                panel.clipboard_result(false);
+                copy.cancel();
                 return vec![];
             }
             if let Some(expires) = job.expires {
                 *time = (*time).min(expires.saturating_duration_since(std::time::Instant::now()));
                 if *time < std::time::Duration::from_millis(250) {
-                    panel.clipboard_result(false);
+                    copy.cancel();
                     return vec![];
                 }
             }

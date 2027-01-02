@@ -54,7 +54,7 @@ pub(super) struct Store {
     pub(super) matches: Option<Vec<usize>>,
     pub(super) supports_notes: bool,
     pub(super) typing: Option<(u64, usize, std::time::Instant, Arc<()>)>,
-    releasing: Option<(u64, usize, SecretField, ReleaseKind, bool)>,
+    releasing: Option<crate::details::Asked>,
     mutating: Option<(u64, MutationKind)>,
 }
 
@@ -163,13 +163,6 @@ impl Store {
             .data
             .as_ref()
             .is_none_or(|data| data.desktop.asks_password)
-    }
-
-    pub(super) fn answers_in_background(&self, ticket: u64) -> bool {
-        self.connected.reading == Some(ticket)
-            || self.peeking == Some(ticket)
-            || self.account.asking == Some(ticket)
-            || self.noting_use() == Some(ticket)
     }
 
     pub(super) fn noting_use(&self) -> Option<u64> {
@@ -798,6 +791,9 @@ impl Desktop {
                 return;
             }
         }
+        if kind == ReleaseKind::Copy {
+            self.copy.cancel();
+        }
         let ticket = self.store.ticket();
         if let Some(worker) = self.store.worker.as_mut() {
             if worker
@@ -808,7 +804,12 @@ impl Desktop {
                 )
                 .is_ok()
             {
-                self.store.releasing = Some((ticket, key, field, kind, had_proof));
+                let asked = (ticket, key, field, kind, had_proof);
+                if kind == ReleaseKind::Copy {
+                    self.copy.ask(asked);
+                } else {
+                    self.store.releasing = Some(asked);
+                }
             } else {
                 self.store.notice = Some("The vault is busy. Try again.");
             }
@@ -1125,20 +1126,19 @@ impl Desktop {
             }
             return;
         }
-        if let Some((pending, key, field, kind, had_proof)) = self.store.releasing
-            && pending == ticket
-        {
-            if self.store.typing.take().is_some() {
+        let asked = self.copy.answered(ticket);
+        let released = self.store.releasing.take_if(|asked| asked.0 == ticket);
+        if let Some((_, key, field, kind, had_proof)) = asked.or(released) {
+            if released.is_some() && self.store.typing.take().is_some() {
                 self.workflows.presence.clear();
             }
-            self.store.releasing = None;
-            let from_list = self.items.from_list.take() == Some(key);
-            if self.page != Some(Page::Vault)
-                || !from_list && (!self.list.detail || self.list.selected != Some(key))
-            {
+            let open = self.page == Some(Page::Vault)
+                && self.list.detail
+                && self.list.selected == Some(key);
+            if !open && asked.is_none() {
                 return;
             }
-            if from_list && matches!(result, Err(Failure::Denied)) {
+            if !open && matches!(result, Err(Failure::Denied)) {
                 self.list.open(key);
                 self.markers_dirty = true;
             }

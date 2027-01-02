@@ -1255,6 +1255,30 @@ fn an_authenticator_code_is_recorded_only_after_it_was_delivered() {
     }
 }
 
+#[test]
+fn a_code_can_be_copied_while_the_last_one_is_being_recorded() {
+    let (mut rt, _events) = setup(false);
+    saved_logins(&mut rt, 2);
+    click(&mut rt, "nav-authenticator");
+    pump_worker(&mut rt);
+    click(&mut rt, "totp-copy-0");
+    rt.clipboard();
+    let result = rt.program.copy.result(true).unwrap();
+    rt.sender().send(result).unwrap();
+    rt.advance(Duration::ZERO);
+    assert!(rt.program.store.noting_use().is_some());
+    let codes = rt.program.store.connected.codes.clone();
+    rt.program.store.connected.codes.as_mut().unwrap()[0].expires_at = 0;
+    click(&mut rt, "totp-copy-0");
+    assert!(rt.clipboard().is_empty());
+    rt.program.store.connected.codes = codes;
+    click(&mut rt, "totp-copy-0");
+    let tick = WorkflowMsg::TickTotp(current_unix_secs() + 1);
+    rt.sender().send(Msg::Workflow(tick)).unwrap();
+    rt.advance(Duration::ZERO);
+    assert_eq!(rt.clipboard().len(), 1);
+}
+
 fn browser_page(problem: Option<BrowserProblem>) -> (TestRt, mpsc::Receiver<&'static str>) {
     let (mut rt, events) = setup(false);
     let desktop = &mut rt.program.store.connected.data.as_mut().unwrap().desktop;
